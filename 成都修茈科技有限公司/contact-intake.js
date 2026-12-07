@@ -1459,6 +1459,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     return Boolean(form.querySelector('.intake-wizard-body')?.classList.contains('is-submitted'))
   }
 
+  // 统一解决方案页支持历史签名链接和页内问卷锚点。
+  const deepIntake = document.getElementById('full-inquiry')
+  const initialQuery = new URLSearchParams(window.location.search)
+  const signedIntake = initialQuery.has('cs_uid') && initialQuery.has('cs_t')
+  function revealDeepIntake() {
+    if (deepIntake && (signedIntake || window.location.hash === '#full-inquiry')) {
+      deepIntake.open = true
+    }
+  }
+  revealDeepIntake()
+  if (signedIntake && deepIntake && !window.location.hash) {
+    deepIntake.scrollIntoView({ block: 'start' })
+  }
+  window.addEventListener('hashchange', revealDeepIntake)
+
   const csrfOk = await ensureCsrfCookie()
   if (!csrfOk && apiError) {
     apiError.textContent = '会话初始化未完成，提交前请刷新页面（Cmd+Shift+R）。'
