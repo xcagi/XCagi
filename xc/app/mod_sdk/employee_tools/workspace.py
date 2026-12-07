@@ -304,7 +304,10 @@ async def _patch_locked(
             patch_tmp = Path(stream.name)
             stream.write(patch)
         check = await ports.run(
-            ["git", "apply", "--check", "--numstat", "-z", str(patch_tmp)], cwd=root, timeout=15
+            ["git", "apply", "--check", "--numstat", "-z", str(patch_tmp)],
+            cwd=root,
+            timeout=15,
+            env={"GIT_CEILING_DIRECTORIES": str(root.parent)},
         )
         if not check.get("ok"):
             return _err(f"patch 校验失败: {check.get('stderr', '')[:500]}")
@@ -314,7 +317,12 @@ async def _patch_locked(
         if os.name == "posix":
             apply = await _apply_private_patch(ports, root, target, before, patch_tmp)
         else:
-            apply = await ports.run(["git", "apply", str(patch_tmp)], cwd=root, timeout=15)
+            apply = await ports.run(
+                ["git", "apply", str(patch_tmp)],
+                cwd=root,
+                timeout=15,
+                env={"GIT_CEILING_DIRECTORIES": str(root.parent)},
+            )
         if not apply.get("ok"):
             return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
         after = target.read_bytes() if target.is_file() else None
@@ -343,7 +351,12 @@ async def _apply_private_patch(
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.write_bytes(before)
         staged.chmod(stat.S_IMODE(original.st_mode))
-        result = await ports.run(["git", "apply", str(patch_file)], cwd=directory, timeout=15)
+        result = await ports.run(
+            ["git", "apply", str(patch_file)],
+            cwd=directory,
+            timeout=15,
+            env={"GIT_CEILING_DIRECTORIES": str(directory.parent)},
+        )
         if not result.get("ok"):
             return result
         current = target.lstat()
@@ -356,6 +369,9 @@ async def _apply_private_patch(
         try:
             replacement = staged.lstat()
         except FileNotFoundError:
+            creator = directory.stat()
+            if (creator.st_uid, creator.st_gid) != (original.st_uid, original.st_gid):
+                return {"ok": False, "stderr": "无法保证还原原文件的所属用户和组"}
             target.unlink()
             return result
         if not stat.S_ISREG(replacement.st_mode):
