@@ -480,8 +480,29 @@ def answer_agent_clarification(
     body: dict[str, Any] = Body(default_factory=dict),
     principal: AgentPrincipal = Depends(require_agent_principal),
 ) -> dict[str, Any] | JSONResponse:
+    from app.application import kellai_binding_app_service as binding
+    from app.application.agent_orchestrator.kellai_owner_question import (
+        owner_question,
+        resume_owner_reply,
+    )
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+    from app.infrastructure.kellai_client import KellaiRequestError
+
     step_id, parameters = body.get("step_id"), body.get("parameters")
-    if not isinstance(step_id, str) or not step_id.strip() or not isinstance(parameters, dict):
+    prepare = (
+        set(body) == {"step_id", "prepare_kellai_question"}
+        and body["prepare_kellai_question"] is True
+    )
+    external = set(body) == {"step_id", "kellai_reply"}
+    if (
+        not isinstance(step_id, str)
+        or not step_id.strip()
+        or (
+            ("kellai_reply" in body or "prepare_kellai_question" in body)
+            and not (external or prepare)
+        )
+        or not (prepare or external or isinstance(parameters, dict))
+    ):
         return JSONResponse(
             {"success": False, "message": "请提供 step_id 和参数对象"}, status_code=400
         )
@@ -489,28 +510,54 @@ def answer_agent_clarification(
         with run_operation_lock(run_id):
             runs = get_agent_run_repository()
             orchestrator = AgentOrchestrator(repository=runs)
-            _, error = _owned_run(orchestrator, run_id, principal)
+            current, error = _owned_run(orchestrator, run_id, principal)
             if error is not None:
                 return error
+            context = authenticated_runtime_context({}, principal) if prepare or external else {}
+            if prepare:
+                proposal = owner_question(current, step_id, binding.owner_contact_for(context))
+                return {
+                    "success": True,
+                    "tool_id": "kellai",
+                    "action": "send",
+                    "params": proposal["send_params"],
+                }
             queue = get_task_execution_repository()
             durable = isinstance(runs, SQLAlchemyAgentRunRepository)
             if durable != isinstance(queue, SQLAlchemyTaskExecutionRepository):
                 return JSONResponse(
                     {"success": False, "message": "任务与执行队列存储不匹配"}, status_code=503
                 )
-            run = orchestrator.stage_clarification_answer(
-                run_id,
-                step_id=step_id,
-                parameters=parameters,
-                requested_by=principal.user_id,
-                queue=queue,
-            )
+            if external:
+                run = resume_owner_reply(
+                    current,
+                    step_id,
+                    body["kellai_reply"],
+                    context=context,
+                    repository=runs,
+                    orchestrator=orchestrator,
+                    queue=queue,
+                )
+            else:
+                run = orchestrator.stage_clarification_answer(
+                    run_id,
+                    step_id=step_id,
+                    parameters=parameters,
+                    requested_by=principal.user_id,
+                    queue=queue,
+                )
             if run is None:
                 return JSONResponse(
                     {"success": False, "message": "任务状态已变化，请刷新原任务"}, status_code=409
                 )
         notify_agent_task_dispatcher()
         return JSONResponse(_run_response(run, principal=principal), status_code=202)
+    except binding.KellaiAuthorizationError as exc:
+        return JSONResponse({"success": False, "message": str(exc)}, status_code=exc.status_code)
+    except AgentModAuthorizationError:
+        return JSONResponse({"success": False, "message": "主人授权无效"}, status_code=403)
+    except KellaiRequestError:
+        return JSONResponse({"success": False, "message": "渠道回读不可用"}, status_code=502)
     except ClarificationAnswerError as exc:
         return JSONResponse({"success": False, "message": str(exc)}, status_code=400)
     except RECOVERABLE_ERRORS:
