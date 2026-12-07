@@ -53,14 +53,15 @@ export const PRODUCT_FLOW_STEPS: ProductFlowStepMeta[] = [
 ]
 
 /** 引导「行业定型」当前开放可选（其余仅展示）；运行时以服务器 catalog 为准 */
-export const ONBOARDING_OPEN_INDUSTRY_IDS = ['涂料', '考勤'] as const
+export const ONBOARDING_OPEN_INDUSTRY_IDS = ['涂料'] as const
 
 export type OnboardingOpenIndustryId = (typeof ONBOARDING_OPEN_INDUSTRY_IDS)[number]
 
 let runtimeOpenIndustryIds: readonly string[] | null = null
 
 export function setRuntimeOnboardingOpenIndustryIds(ids: string[] | null | undefined): void {
-  runtimeOpenIndustryIds = ids?.length ? ids : null
+  const selectable = ids?.filter((id) => id.trim() !== '考勤')
+  runtimeOpenIndustryIds = selectable?.length ? selectable : null
 }
 
 export function readRuntimeOnboardingOpenIndustryIds(): readonly string[] {
