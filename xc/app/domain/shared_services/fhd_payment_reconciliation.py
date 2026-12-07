@@ -76,13 +76,16 @@ def compute_fhd_period_snapshot(
     *,
     include_activity: bool = False,
     review_older_activity: bool = False,
+    require_settled_source: bool = False,
 ) -> dict[str, Any]:
     """汇总创建时间落在 [start, end) 的本地订单：按状态计数与金额，并列出需人工核对的异常单。"""
     from app.di.registry import get_service_registry
 
     start, end = _aware(start), _aware(end)
     rows = []
-    all_orders = get_service_registry().list_payment_orders(require_complete=include_activity)
+    all_orders = get_service_registry().list_payment_orders(
+        require_complete=include_activity, require_source=require_settled_source
+    )
     for order in all_orders:
         created = _parse_dt(order.get("created_at"))
         if created and start <= _aware(created) < end:
@@ -119,13 +122,16 @@ def compute_fhd_period_snapshot(
         older_activity_counts: dict[str, int] = {}
         for order in all_orders:
             issue = _anomaly(order, end)
-            has_confirmed_refund = False
+            confirmed_refund_cents = 0
+            has_payment = False
             for kind, occurred_at, source_id, amount in _order_activity(order):
                 if kind == "payment_observed":
+                    has_payment = True
                     if source_id in payment_ids:
                         raise ValueError("payment identity belongs to multiple orders")
                     payment_ids.add(source_id)
-                has_confirmed_refund |= kind == "refund_confirmed"
+                if kind == "refund_confirmed" and amount is not None:
+                    confirmed_refund_cents += amount
                 if review_older_activity and occurred_at < start:
                     older_activity_counts[kind] = older_activity_counts.get(kind, 0) + 1
                 if start <= occurred_at < end:
@@ -140,9 +146,35 @@ def compute_fhd_period_snapshot(
                     )
             if (
                 order.get("status") in {"refunded", "partially_refunded"}
-                and not has_confirmed_refund
+                and not confirmed_refund_cents
             ):
+                if require_settled_source:
+                    raise ValueError("missing confirmed refund evidence")
                 issue = "退款状态缺少可核对的逐笔确认原件"
+            if require_settled_source and confirmed_refund_cents:
+                original = order.get("amount_cents")
+                recorded = order.get("refunded_amount_cents", confirmed_refund_cents)
+                if (
+                    type(original) is not int
+                    or confirmed_refund_cents > original
+                    or type(recorded) is not int
+                    or recorded != confirmed_refund_cents
+                    or (order.get("status") == "refunded" and confirmed_refund_cents != original)
+                ):
+                    raise ValueError("confirmed refund evidence does not reconcile")
+            if (
+                require_settled_source
+                and not has_payment
+                and order.get("status")
+                in {
+                    "paid",
+                    "paid_pending_fulfillment",
+                    "partially_refunded",
+                    "refunded",
+                    "refund_pending_reconciliation",
+                }
+            ):
+                raise ValueError("missing original payment evidence")
             if issue:
                 anomalies.append({"out_trade_no": order["out_trade_no"], "issue": issue})
         snapshot["activity"] = activity

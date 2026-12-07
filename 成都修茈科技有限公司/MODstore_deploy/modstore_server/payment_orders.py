@@ -63,11 +63,13 @@ def _reject_local_write(action: str, out_trade_no: str) -> bool:
     return True
 
 
-def _orders_dir() -> Path:
+def _orders_dir(*, create: bool = True) -> Path:
     d = Path(
-        os.environ.get(_ORDERS_DIR_VAR, "") or (Path(__file__).resolve().parent / "payment_orders")
+        os.environ.get(_ORDERS_DIR_VAR, "")
+        or (Path(__file__).resolve().parent / "payment_orders")
     )
-    d.mkdir(parents=True, exist_ok=True)
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
     return d
 
 
@@ -290,25 +292,40 @@ def list_orders(
     *,
     user_id: int = 0,
     status: Optional[str] = None,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
+    require_complete: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """按创建时间倒序列出订单。"""
     rows = []
-    for p in _orders_dir().glob("order_*.json"):
+    directory = _orders_dir(create=not require_complete)
+    if require_complete and not is_local_source_of_truth():
+        raise ValueError("市场本地订单不是当前支付来源")
+    paths = (
+        (p for p in directory.iterdir() if p.match("order_*.json"))
+        if require_complete
+        else directory.glob("order_*.json")
+    )
+    for p in paths:
         try:
             doc = json.loads(p.read_text(encoding="utf-8"))
+            if require_complete and (
+                not isinstance(doc, dict) or not doc.get("out_trade_no")
+            ):
+                raise ValueError("市场订单缺少原件身份")
             if user_id and doc.get("user_id") != user_id:
                 continue
             if status and doc.get("status") != status:
                 continue
             rows.append(doc)
         except RECOVERABLE_ERRORS:
+            if require_complete:
+                raise
             continue
 
     rows.sort(key=lambda d: d.get("created_at", ""), reverse=True)
     total = len(rows)
-    return rows[offset : offset + limit], total
+    return rows[offset : offset + limit if limit is not None else None], total
 
 
 def _parse_iso(value: Any) -> Optional[datetime]:
