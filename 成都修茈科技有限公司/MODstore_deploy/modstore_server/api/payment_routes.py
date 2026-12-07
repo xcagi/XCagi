@@ -267,15 +267,18 @@ def api_payment_query(out_trade_no: str, user: User = Depends(_get_current_user)
                                 remote_amt,
                             )
                         else:
-                            payment_orders.update_status(
+                            committed = payment_orders.update_status(
                                 out_trade_no=out_trade_no,
                                 status="paid",
                                 trade_no=raw.get("trade_no"),
                                 buyer_id=raw.get("buyer_id"),
                                 paid_at=datetime.now(UTC).isoformat(),
                             )
-                            _fulfill_paid_order(out_trade_no)
-                            order = payment_orders.find(out_trade_no) or order
+                            order = payment_orders.find(out_trade_no)
+                            if not order:
+                                raise HTTPException(404, "订单不存在")
+                            if not committed:
+                                return order
             except RECOVERABLE_ERRORS as e:
                 logger.error("查询支付宝订单状态异常: %s", e)
                 # 继续返回本地订单状态，不影响查询

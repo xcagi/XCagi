@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -254,3 +255,47 @@ def test_notify_missing_order_returns_fail(
         },
     )
     assert _notify_plain_text(r) == "fail"
+
+
+@pytest.mark.parametrize("outcome", ["success", "conflict", "write_failure"])
+def test_payment_query_fulfills_only_after_committed_update(tmp_path, monkeypatch, outcome):
+    from modstore_server import models, payment_orders
+    from modstore_server.api import payment_routes
+
+    client = _make_client(tmp_path, monkeypatch)
+    client.app.dependency_overrides[payment_routes._get_current_user] = lambda: models.User(id=1)
+    number = "MOD-QUERY-COMMIT"
+    payment_orders.create(out_trade_no=number, subject="wallet", total_amount="8.00", user_id=1)
+
+    def provider_query(*, out_trade_no):
+        if outcome == "conflict":
+            # A callback wins the race while this query is waiting on the provider.
+            assert payment_orders.update_status(
+                out_trade_no=out_trade_no,
+                status="paid",
+                trade_no="FIRST",
+                paid_at="2026-12-01T00:00:00+00:00",
+            )
+        return {
+            "ok": True,
+            "raw": {"trade_status": "TRADE_SUCCESS", "trade_no": "SECOND", "total_amount": "8.00"},
+        }
+
+    if outcome == "write_failure":
+        monkeypatch.setattr(payment_orders, "_write_order", Mock(side_effect=OSError("disk full")))
+    monkeypatch.setattr(payment_routes.alipay_service, "query_order", provider_query)
+    fulfill = Mock(wraps=payment_routes._fulfill_paid_order)
+    monkeypatch.setattr(payment_routes, "_fulfill_paid_order", fulfill)
+
+    response = client.get(f"/api/payment/query/{number}")
+    assert response.status_code == 200
+    assert response.json() == payment_orders.find(number)
+    with models.get_session_factory()() as db:
+        receipt = db.get(models.PaymentFulfilmentReceipt, number)
+        assert (receipt is not None) == (outcome == "success")
+    if outcome == "success":
+        fulfill.assert_called_once_with(number)
+        assert response.json()["fulfilled"] is True
+    else:
+        fulfill.assert_not_called()
+        assert response.json()["trade_no"] == ("FIRST" if outcome == "conflict" else None)

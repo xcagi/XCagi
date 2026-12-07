@@ -170,6 +170,8 @@ def test_real_host_http_supplies_exact_market_and_stored_totals(case, host, mark
         CYCLE, json={**BODY, "auto_confirm": True, "alipay_statement_total_cny": gmv}, headers=KEY
     )
     assert run.status_code == 200 and run.json()["auto_confirmed"], run.text
+    assert run.json()["report"]["status"] == "confirmed"
+    assert run.json()["report"]["confirmed_at"] is not None
     engine.dispose()
     with engine.connect() as conn:
         stored = conn.execute(select(Report.total_orders, Report.total_gmv, Report.status)).one()
@@ -437,3 +439,111 @@ def test_refunds_on_same_order_match_only_original_refund_request(
         expected_count,
         expected_amount,
     )
+
+
+def _account_refund(number, *, credit_source="cash", **changes):
+    import hashlib
+    from datetime import datetime
+
+    from modstore_server.models import Transaction
+
+    fields = {
+        "user_id": 302,
+        "txn_type": "refund",
+        "status": "completed",
+        "idempotency_key": "refund:302:" + hashlib.sha256(number.encode()).hexdigest(),
+        "allocation_json": json.dumps({"source_order_id": number, "refund_amount": "3.25"}),
+        "amount": "0.00" if credit_source == "membership" else "-3.25",
+        "credit_source": credit_source,
+        "created_at": datetime.fromisoformat(START).replace(tzinfo=None),
+    }
+    return Transaction(**{**fields, **changes})
+
+
+@pytest.mark.parametrize("projected", [False, True])
+@pytest.mark.parametrize("credit_source", ["cash", "membership"])
+def test_native_account_refund_uses_committed_receipt_before_or_after_projection(
+    case, projected, credit_source
+):
+    from sqlalchemy.orm import Session
+
+    client, ledger, directory, engine, Report = case
+    order = market_order("account-order", "3.25", created_at=OLD, paid_at=OLD, user_id=302)
+    if credit_source == "membership":
+        order.update(order_kind="plan", membership_contract={"version": 1})
+    if projected:
+        order.update(refunded=True, updated_at=END)
+    write_rows(ledger, directory, [], [order])
+    number = order["out_trade_no"]
+    with Session(engine) as db, db.begin():
+        db.add(_account_refund(number, credit_source=credit_source))
+    for path in (PREVIEW, CYCLE):
+        result = client.post(path, json=BODY, headers=KEY)
+        assert result.status_code == 200, result.text
+        if path == PREVIEW:
+            snap = result.json()["payment_reconcile"]["platform_snapshot"]
+            assert (snap["total_gmv"], snap["refunds_count"], snap["refunds_amount"]) == (
+                0,
+                1,
+                3.25,
+            )
+    with engine.connect() as db:
+        row = db.execute(
+            select(Report.total_gmv, Report.refunds_count, Report.refunds_amount)
+        ).one()
+        assert (str(row.total_gmv), row.refunds_count, str(row.refunds_amount)) == (
+            "0.00",
+            1,
+            "3.25",
+        )
+
+
+@pytest.mark.parametrize("edited_at", [OLD, WHEN])
+def test_order_edit_time_cannot_date_a_legacy_refund(case, edited_at):
+    client, ledger, directory, engine, Report = case
+    order = market_order(
+        "legacy",
+        "10.00",
+        refunded=True,
+        out_request_no="r1",
+        refund_amount="1.25",
+        updated_at=edited_at,
+    )
+    write_rows(ledger, directory, [], [order])
+    for path in (PREVIEW, CYCLE):
+        result = client.post(path, json={**BODY, "auto_confirm": True}, headers=KEY)
+        assert result.status_code == 503, result.text
+        assert result.json()["detail"]["code"] == "payment_reconciliation_incomplete"
+    with engine.connect() as db:
+        assert db.scalar(select(func.count()).select_from(Report)) == 0
+
+
+@pytest.mark.parametrize("fault", ["orphan", "key", "amount", "owner", "duplicate", "request"])
+def test_conflicting_account_refund_receipts_never_create_a_report(case, fault):
+    from modstore_server.models import RefundRequest
+    from sqlalchemy.orm import Session
+
+    client, ledger, directory, engine, Report = case
+    number = "account-order"
+    order = market_order(number, "3.25", user_id=301 if fault == "owner" else 302)
+    write_rows(ledger, directory, [], [] if fault == "orphan" else [order])
+    receipt = _account_refund(number)
+    if fault == "key":
+        receipt.idempotency_key = "refund:302:wrong-order"
+    if fault == "amount":
+        receipt.amount = "-3.24"
+    with Session(engine) as db, db.begin():
+        db.add(receipt)
+        if fault == "duplicate":
+            db.add(_account_refund(number))
+        if fault == "request":
+            db.add(
+                RefundRequest(
+                    user_id=302, order_no=number, amount="3.25", reason="test", status="refunded"
+                )
+            )
+    result = client.post(CYCLE, json={**BODY, "auto_confirm": True}, headers=KEY)
+    assert result.status_code == 503, result.text
+    assert result.json()["detail"]["code"] == "payment_reconciliation_incomplete"
+    with engine.connect() as db:
+        assert db.scalar(select(func.count()).select_from(Report)) == 0
