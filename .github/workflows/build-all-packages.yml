@@ -89,6 +89,9 @@ jobs:
           cache: npm
           cache-dependency-path: xc/frontend/package-lock.json
       - name: Build shared vue-dist
+        env:
+          # These static browser assets do not use optional Node GPU providers.
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: bash scripts/package/build-frontend.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -148,6 +151,9 @@ jobs:
           cache: npm
           cache-dependency-path: xc/frontend/package-lock.json
       - name: Install frontend dependencies
+        env:
+          # These static browser assets do not use optional Node GPU providers.
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: npm ci --prefix frontend
       - name: Build admin console
         run: npm run build --prefix admin-console

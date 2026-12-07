@@ -92,3 +92,17 @@ def test_same_version_on_another_commit_cannot_replace_nightly_source(tmp_path):
         else:
             assert "Requested source SHA" in checked.stdout
             assert not output.exists()
+
+
+def test_static_build_dependency_install_does_not_download_node_gpu_providers():
+    packaging = jobs()
+    engineering = yaml.safe_load(
+        (ROOT.parent / ".github/workflows/engineering-checks.yml").read_text()
+    )["jobs"]
+    for job, command in [
+        (packaging["frontend"], "bash scripts/package/build-frontend.sh"),
+        (packaging["admin-console"], "npm ci --prefix frontend"),
+        (engineering["web-builds"], "npm ci --no-audit --no-fund"),
+    ]:
+        install = next(step for step in job["steps"] if step.get("run") == command)
+        assert install["env"]["ONNXRUNTIME_NODE_INSTALL"] == "skip"
