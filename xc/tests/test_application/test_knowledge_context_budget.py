@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+
+import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -138,3 +141,95 @@ def test_route_forwards_budget_and_validates_range() -> None:
     assert accepted.status_code == 200
     assert calls[0]["params"]["max_context_chars"] == 1200
     assert rejected.status_code == 422
+
+
+def _citation_budget_result(chunk_count: int) -> dict:
+    return {
+        "success": True,
+        "answer_grounded": True,
+        "query": "证据",
+        "chunks": [
+            {
+                "text": "证据" * 250,
+                "score": 1.0,
+                "source": "hybrid",
+                "chunk_index": i,
+                "char_start": i * 500,
+                "char_end": (i + 1) * 500,
+                "metadata": {"document_id": f"doc-{i}", "context": "扩展" * 250},
+            }
+            for i in range(chunk_count)
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("chunk_count", "budget", "truncated"),
+    [(2, 500, True), (2, 1000, False), (30, 20000, True)],
+)
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.asyncio
+async def test_citations_only_bind_emitted_evidence(
+    tmp_path, monkeypatch, chunk_count, budget, truncated, streaming
+) -> None:
+    service = _service(tmp_path)
+    source = _citation_budget_result(chunk_count)
+    prompts = []
+
+    def model(_query, prompt):
+        prompts.append(prompt)
+        return "回答 " + "".join(f"[{i}]" for i in range(1, chunk_count + 2))
+
+    async def stream(query, prompt):
+        yield model(query, prompt)
+
+    if streaming:
+        monkeypatch.setattr(service, "query", lambda **_kwargs: source)
+        events = [
+            event
+            async for event in service.stream_answer(
+                dataset_id="kb", query="证据", max_context_chars=budget, llm_stream=stream
+            )
+        ]
+        result = events[-1]["data"]
+    else:
+        result = service._synthesize_answer(
+            source, llm_call=model, max_context_chars=budget
+        )
+
+    visible = [int(i) for i in re.findall(r"(?m)^  \[(\d+)\]", prompts[0])]
+    assert visible
+    if truncated:
+        assert len(visible) < chunk_count
+    else:
+        assert len(visible) == chunk_count
+    assert result["context_truncated"] is truncated
+    assert [item["index"] for item in result["citations"]] == visible
+    for citation, index in zip(result["citations"], visible, strict=True):
+        original = source["chunks"][index - 1]
+        assert citation["text"] == original["text"]
+        assert citation["document_id"] == original["metadata"]["document_id"]
+        assert citation["char_range"] == [original["char_start"], original["char_end"]]
+
+
+@pytest.mark.asyncio
+async def test_empty_model_preserves_deterministic_evidence(tmp_path, monkeypatch) -> None:
+    service = _service(tmp_path)
+    source = _citation_budget_result(2)
+    result = service._synthesize_answer(source, llm_call=lambda *_: "", max_context_chars=500)
+    assert [item["index"] for item in result["citations"]] == [1]
+    assert result["citations"][0]["text"] == source["chunks"][0]["text"]
+
+    async def empty_stream(*_args):
+        if False:
+            yield ""
+
+    monkeypatch.setattr(service, "query", lambda **_kwargs: source)
+    events = [
+        event
+        async for event in service.stream_answer(
+            dataset_id="kb", query="证据", max_context_chars=500, llm_stream=empty_stream
+        )
+    ]
+    assert [item["index"] for item in events[-1]["data"]["citations"]] == [1]
+    assert events[-1]["data"]["citations"][0]["text"] == source["chunks"][0]["text"]
