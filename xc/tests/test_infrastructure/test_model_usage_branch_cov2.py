@@ -854,13 +854,14 @@ class TestApplyMarketWalletRefund:
 
     def test_refund_success(self):
         with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
-            mock_post.return_value = ({"balance": "100.00", "refund": {"id": "R1"}}, None)
+            refund = {"hold_no": "H1", "amount": "10.00", "status": "refunded", "refund_transaction_id": 1}
+            mock_post.return_value = ({"ok": True, "balance": "100.00", "refund": refund}, None)
             status, info = mu._apply_market_wallet_refund(
                 user_id="u1", hold_no="H1", amount_yuan="10.00", refund_key="rk", reason="r"
             )
         assert status == "refunded"
         assert info["balance_after_yuan"] == "100.00"
-        assert info["refund"] == {"id": "R1"}
+        assert info["refund"] == refund
 
 
 # ---------------------------------------------------------------------------
@@ -1049,7 +1050,7 @@ class TestRefundToolUsage:
             mock_post.side_effect = [
                 ({"hold": {"hold_no": "H1"}}, None),
                 ({"balance": "100.00"}, None),
-                ({"balance": "110.00", "refund": {"id": "R1"}}, None),
+                ({"ok": True, "balance": "110.00", "refund": {"hold_no": "H1", "amount": "0.10", "status": "refunded", "refund_transaction_id": 1}}, None),
             ]
             mu.record_model_usage(usage_key="market-test", cost_units=10, user_id="u1")
             result = mu.refund_tool_usage(usage_key="market-test")
@@ -1156,7 +1157,7 @@ class TestRecordUsageEntryBackends:
         monkeypatch.delenv("MODEL_USAGE_MARKET_AUTH_TOKEN", raising=False)
         monkeypatch.delenv("XCAGI_MARKET_AUTH_TOKEN", raising=False)
         monkeypatch.delenv("MODSTORE_AUTH_TOKEN", raising=False)
-        with patch("builtins.__import__", side_effect=ImportError("no")):
+        with patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""):
             entry = _shared_setup_case_0(
                 case_value_1="test-auth-miss", case_value_2="test-auth-miss", case_value_3=10
             )

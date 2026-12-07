@@ -212,6 +212,9 @@ def refund_tool_usage(
                     return dict(target)
                 previous = dict(target)
                 refund = {**target["refund"], **result, "status": status}
+                if status == "refunded":
+                    refund.pop("outcome_unknown", None)
+                    refund.pop("message", None)
                 target.update(refund=refund, refund_status=status)
                 mu._save_entry(db, target, previous=previous, storage_key=key)
         return dict(target)

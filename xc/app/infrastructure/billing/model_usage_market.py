@@ -277,6 +277,25 @@ def _apply_market_wallet_debit(
     )
 
 
+def _matches_refund_receipt(data: dict[str, Any] | None, hold_no: str, amount: Decimal) -> bool:
+    if not data or data.get("ok") is not True or not isinstance(data.get("refund"), dict):
+        return False
+    refund = data["refund"]
+    try:
+        received = Decimal(str(refund.get("amount")))
+    except (InvalidOperation, ValueError):
+        return False
+    tx_id = refund.get("refund_transaction_id")
+    return (
+        received.is_finite()
+        and received == amount
+        and refund.get("hold_no") == hold_no
+        and refund.get("status") == "refunded"
+        and type(tx_id) is int
+        and tx_id > 0
+    )
+
+
 def _apply_market_wallet_refund(
     *,
     user_id: str,
@@ -328,13 +347,20 @@ def _apply_market_wallet_refund(
     }
     if err:
         return ("refund_pending", {**base_payload, **err, "status": "refund_pending"})
-    refund = data.get("refund") if isinstance(data, dict) else {}
+    if not _matches_refund_receipt(data, hold_no, amount):
+        return "refund_pending", {
+            **base_payload,
+            "status": "refund_pending",
+            "message": "market_refund_receipt_unconfirmed",
+            "outcome_unknown": True,
+        }
+    assert data is not None
     return (
         "refunded",
         {
             **base_payload,
             "status": "refunded",
-            "balance_after_yuan": data.get("balance") if isinstance(data, dict) else None,
-            "refund": refund if isinstance(refund, dict) else {},
+            "balance_after_yuan": data.get("balance"),
+            "refund": data["refund"],
         },
     )

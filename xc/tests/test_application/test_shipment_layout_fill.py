@@ -504,3 +504,35 @@ def test_insert_rejects_unsupported_formula_instead_of_delivering_corrupted_work
     with pytest.raises(EltError):
         _expand_formulas(worksheet, old_total_row=6, extra=2, single_slot=False)
     workbook.close()
+
+
+def test_insert_updates_formulas_and_names_pointing_back_to_delivery_sheet(tmp_path):
+    from openpyxl.workbook.defined_name import DefinedName
+
+    from app.application.elt.shipment_layout_fill import _expand_formulas
+
+    workbook = Workbook()
+    delivery = workbook.active
+    delivery.title = "Shipping"
+    prices = workbook.create_sheet("Prices")
+    delivery["C1"] = "=A6"
+    prices["A1"] = "=Shipping!A6+B6"
+    prices["B6"] = 9
+    workbook.defined_names.add(DefinedName("TotalCell", attr_text="'Shipping'!$A$6"))
+    prices.defined_names.add(DefinedName("LocalCost", attr_text="$B$6"))
+    delivery.defined_names.add(DefinedName("LocalTotal", attr_text="$A$6"))
+    delivery.insert_rows(6, 2)
+    _expand_formulas(delivery, old_total_row=6, extra=2, single_slot=False)
+    destination = tmp_path / "links.xlsx"
+    workbook.save(destination)
+    workbook.close()
+    reopened = load_workbook(destination)
+    try:
+        assert reopened["Shipping"]["C1"].value == "=A8"
+        assert reopened["Prices"]["A1"].value == "=Shipping!A8+B6"
+        assert reopened["Prices"]["B6"].value == 9
+        assert reopened.defined_names["TotalCell"].attr_text == "'Shipping'!$A$8"
+        assert reopened["Prices"].defined_names["LocalCost"].attr_text == "$B$6"
+        assert reopened["Shipping"].defined_names["LocalTotal"].attr_text == "$A$8"
+    finally:
+        reopened.close()
