@@ -26,39 +26,97 @@
     </div>
   </Teleport>
   <Teleport v-if="isAdvisorPage" to="#xc-career-advisor">
-    <section class="career-advisor-chat" aria-label="小X职业顾问">
-      <div v-if="agentStore.messages.length" class="career-advisor-messages" role="log" aria-label="咨询记录" aria-live="polite">
-        <article v-for="msg in agentStore.messages" :key="msg.id" :class="['career-advisor-message', 'career-advisor-message--' + msg.role]">
-          <strong>{{ msg.role === 'user' ? '你' : '小X' }}</strong>
-          <p>{{ msg.isLoading ? '正在思考…' : msg.content }}</p>
-          <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && msg.content"
-            type="button" class="btn" @click="reviewAdvisorPlan(msg.content)">用这条回复整理需求</button>
-        </article>
+    <section class="career-advisor-chat" aria-label="小X在线咨询">
+      <div class="career-advisor-conversation">
+        <header class="career-advisor-header">
+          <span class="career-advisor-avatar" aria-hidden="true">X</span>
+          <div class="career-advisor-identity">
+            <strong>小X</strong>
+            <span>AI 职业顾问 · 企业方案咨询</span>
+          </div>
+          <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
+        </header>
+
+        <div ref="advisorLog" class="career-advisor-messages" role="log" aria-label="咨询记录" aria-live="polite" aria-relevant="additions text">
+          <p class="career-advisor-divider">咨询开始</p>
+          <article class="career-advisor-message career-advisor-message--assistant">
+            <span class="career-advisor-message-avatar" aria-hidden="true">X</span>
+            <div class="career-advisor-bubble">
+              <strong>小X</strong>
+              <p>你好，我是小X，你的职业顾问。你现在从事什么工作？或者，有哪些重复的事情想交给 AI 员工？</p>
+              <div v-if="!advisorMessages.length" class="career-advisor-quick" aria-label="快捷咨询">
+                <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="chooseAdvisorPrompt(prompt)">{{ prompt }} <span aria-hidden="true">↗</span></button>
+              </div>
+            </div>
+          </article>
+          <article v-for="msg in advisorMessages" :key="msg.id"
+            :class="['career-advisor-message', 'career-advisor-message--' + msg.role, { 'career-advisor-message--error': msg.isError }]">
+            <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true">X</span>
+            <div class="career-advisor-bubble">
+              <strong>{{ msg.role === 'user' ? '你' : '小X' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
+              <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
+              <p v-else>{{ msg.content }}</p>
+              <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && msg.content"
+                type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg.content)">整理为需求草稿</button>
+              <button v-if="msg.isError && msg.id === advisorMessages[advisorMessages.length - 1]?.id"
+                type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorDraft">重新编辑问题</button>
+            </div>
+          </article>
+        </div>
+
+        <div class="career-advisor-composer">
+          <form class="career-advisor-form" @submit.prevent="submitAdvisor">
+            <label for="career-advisor-input" class="career-advisor-sr-only">输入你的咨询问题</label>
+            <textarea id="career-advisor-input" ref="advisorInput" v-model="advisorDraft" maxlength="2000" rows="2"
+              placeholder="输入你的问题，或聊聊现在的业务…" :disabled="agentStore.isLoading" @keydown="onAdvisorKeydown"></textarea>
+            <div class="career-advisor-compose-actions">
+              <a href="#contact-channels">人工联系</a>
+              <span>{{ advisorDraft.length }}/2000</span>
+              <button class="career-advisor-send" type="submit" :disabled="agentStore.isLoading || !advisorDraft.trim()">{{ agentStore.isLoading ? '回复中' : '发送' }} <span aria-hidden="true">↑</span></button>
+            </div>
+          </form>
+          <p class="career-advisor-note">AI 咨询仅供参考，请勿发送密码、验证码或客户隐私。<a href="/privacy.html">隐私政策</a></p>
+        </div>
       </div>
-      <div v-else class="career-advisor-quick">
-        <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="advisorDraft = prompt">{{ prompt }}</button>
-      </div>
-      <form class="career-advisor-form" @submit.prevent="submitAdvisor">
-        <label for="career-advisor-input" class="career-advisor-label">你的行业、工作或业务难题</label>
-        <textarea id="career-advisor-input" v-model="advisorDraft" maxlength="2000" rows="3" placeholder="例如：我是电商卖家，想减少每天处理订单的时间。" :disabled="agentStore.isLoading"></textarea>
-        <button class="btn btn-primary" type="submit" :disabled="agentStore.isLoading || !advisorDraft.trim()">发送</button>
-      </form>
-      <p class="career-advisor-note">请勿提交密码、验证码或客户隐私。推荐以正式市场目录为准。</p>
-      <form v-if="reviewingPlan" class="career-advisor-form" @submit.prevent="transferAdvisorPlan">
-        <label for="advisor-plan-summary" class="career-advisor-label">要带入企业需求表的方案摘要</label>
+
+      <aside class="career-advisor-side" aria-label="咨询服务">
+        <div class="career-advisor-side-intro">
+          <h2>咨询服务</h2>
+          <p>从业务交流到企业落地。</p>
+        </div>
+        <ol class="career-advisor-steps">
+          <li><span>01</span><div><strong>了解需求</strong><small>行业、岗位与实际业务</small></div></li>
+          <li><span>02</span><div><strong>整理方案</strong><small>选择员工与业务模块</small></div></li>
+          <li><span>03</span><div><strong>企业落地</strong><small>确认需求与正式授权</small></div></li>
+        </ol>
+        <div class="career-advisor-service-links">
+          <button v-if="latestAdvisorReply" type="button" class="career-advisor-side-action" @click="reviewAdvisorPlan(latestAdvisorReply)">整理咨询方案 <span aria-hidden="true">↗</span></button>
+          <a href="#full-inquiry">提交企业需求 <span aria-hidden="true">↗</span></a>
+          <a href="/market/">浏览 AI 员工与模块 <span aria-hidden="true">↗</span></a>
+          <a href="#quick-inquiry">留言咨询 <span aria-hidden="true">↗</span></a>
+          <a href="#contact-channels">人工联系渠道 <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="career-advisor-note">企业邀请码由正式授权流程签发，咨询不等于开通。</p>
+      </aside>
+
+      <form v-if="reviewingPlan" class="career-advisor-plan" @submit.prevent="transferAdvisorPlan">
+        <div class="career-advisor-plan-heading">
+          <label for="advisor-plan-summary">核对方案草稿</label>
+          <button type="button" class="career-advisor-text-action" @click="reviewingPlan = false">取消</button>
+        </div>
         <textarea id="advisor-plan-summary" ref="planInput" v-model="planSummary" maxlength="2000" rows="5"></textarea>
-        <button type="submit" class="btn btn-primary"
-          :disabled="!planSummary.trim() || planSummary.trim().length > 2000">确认并填写需求表</button>
-        <small class="career-advisor-label">{{ planSummary.trim().length }} / 2000 字</small>
-        <p v-if="handoffError" role="alert" class="career-advisor-label">{{ handoffError }}</p>
+        <div class="career-advisor-plan-heading">
+          <small>{{ planSummary.trim().length }} / 2000 字 · 确认后带入原需求表，不会自动提交。</small>
+          <button type="submit" class="career-advisor-send" :disabled="!planSummary.trim() || planSummary.trim().length > 2000">确认并填写</button>
+        </div>
+        <p v-if="handoffError" role="alert">{{ handoffError }}</p>
       </form>
-      <a v-if="agentStore.messages.length" class="btn" href="#full-inquiry">直接填写需求表</a>
     </section>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
@@ -90,6 +148,52 @@ const introSpeaking = ref(false)
 const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
 const advisorDraft = ref('')
 const advisorPrompts = ['我是企业老板', '我是电商卖家', '我想降低经营成本', '我想招聘AI员工']
+const advisorInput = ref<HTMLTextAreaElement | null>(null)
+const advisorLog = ref<HTMLElement | null>(null)
+const advisorMessages = computed(() => agentStore.messages.filter(m => m.role === 'user' || m.role === 'assistant'))
+const latestAdvisorReply = computed(() => [...advisorMessages.value].reverse().find(m => m.role === 'assistant' && !m.isLoading && !m.isError)?.content || '')
+const advisorStatus = computed(() => agentStore.isLoading ? '正在回复' : agentStore.mode === 'error' ? '可重试' : '文字咨询')
+
+function advisorTime(timestamp: number) {
+  return new Date(timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+function scrollAdvisorLog() {
+  const log = advisorLog.value
+  if (log) log.scrollTop = log.scrollHeight
+}
+
+async function chooseAdvisorPrompt(prompt: string) {
+  if (agentStore.isLoading) return
+  advisorDraft.value = prompt
+  await nextTick()
+  advisorInput.value?.focus()
+}
+
+function retryAdvisorDraft() {
+  const previous = [...advisorMessages.value].reverse().find(m => m.role === 'user')
+  if (previous) void chooseAdvisorPrompt(previous.content)
+}
+
+function onAdvisorKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void submitAdvisor()
+}
+
+watch(
+  () => {
+    const last = advisorMessages.value[advisorMessages.value.length - 1]
+    return [advisorMessages.value.length, last?.content, last?.isLoading]
+  },
+  async () => {
+    if (!isAdvisorPage) return
+    const log = advisorLog.value
+    const nearBottom = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 120
+    await nextTick()
+    if (nearBottom) scrollAdvisorLog()
+  },
+)
 const reviewingPlan = ref(false)
 const planSummary = ref('')
 const planInput = ref<HTMLTextAreaElement | null>(null)
@@ -127,7 +231,10 @@ async function submitAdvisor() {
     return
   }
   advisorDraft.value = ''
-  await engineHandleInput(message)
+  const request = engineHandleInput(message)
+  await nextTick()
+  scrollAdvisorLog()
+  await request
 }
 let introTimer: number | null = null
 let introSeq = 0
@@ -330,21 +437,87 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
-/* 仅官网解决方案页：沿用官网按钮、容器、字体及主题。 */
-.career-advisor-chat { max-width: 760px; margin: 32px auto; text-align: left; }
-.career-advisor-quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 20px 0; }
-.career-advisor-quick button { font: inherit; color: inherit; background: transparent; border: 1px solid #deddd9; border-radius: 999px; padding: 9px 15px; cursor: pointer; }
-.career-advisor-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; padding: 18px; border: 1px solid #deddd9; border-radius: 20px; }
-.career-advisor-label { grid-column: 1 / -1; font-size: 0.875rem; }
-.career-advisor-form textarea { min-width: 0; width: 100%; resize: vertical; background: transparent; border: 0; font: inherit; color: inherit; padding: 8px; }
-.career-advisor-form textarea:focus-visible, .career-advisor-quick button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-.career-advisor-messages { max-height: 55vh; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 0 20px; }
-.career-advisor-message { padding: 14px 18px; border: 1px solid #deddd9; border-radius: 16px; max-width: 90%; overflow-wrap: anywhere; }
+/* 官网在线咨询：复用同一 agent store、公开引擎和确认式方案交接。 */
+.career-advisor-chat { display: grid; grid-template-columns: minmax(0, 1fr) 268px; gap: 0; text-align: left; border: 1px solid #dfe3e8; border-radius: 22px; overflow: hidden; background: #fff; box-shadow: 0 14px 44px rgba(22, 34, 51, .06); color: #273344; }
+.career-advisor-conversation { min-width: 0; height: clamp(540px, 68vh, 740px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.career-advisor-header { display: flex; align-items: center; gap: 13px; padding: 17px 24px; border-bottom: 1px solid #e7e9ed; background: #fff; }
+.career-advisor-avatar, .career-advisor-message-avatar { flex-shrink: 0; display: grid; place-items: center; font-weight: 700; color: #fff; background: #263e56; border-radius: 14px; }
+.career-advisor-avatar { width: 44px; height: 44px; font-size: 23px; box-shadow: 0 3px 12px #263e5620; }
+.career-advisor-identity { display: grid; gap: 3px; min-width: 0; }
+.career-advisor-identity strong { font-size: 17px; }
+.career-advisor-identity span { color: #667181; font-size: 12px; }
+.career-advisor-status { margin-left: auto; flex-shrink: 0; font-size: 12px; color: #627183; }
+.career-advisor-messages { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 26px; display: flex; flex-direction: column; gap: 20px; background: #f6f8fa; }
+.career-advisor-divider { margin: 0 auto; font-size: 12px; color: #7b8795; }
+.career-advisor-message { display: flex; align-items: flex-start; gap: 10px; max-width: 90%; min-width: 0; align-self: flex-start; }
 .career-advisor-message--user { align-self: flex-end; }
-.career-advisor-message p { white-space: pre-wrap; margin: 6px 0 0; }
-.career-advisor-note { font-size: 0.8rem; opacity: .75; }
-.career-advisor-note { margin-top: 12px; }
-@media (max-width: 600px) { .career-advisor-form { grid-template-columns: 1fr; } .career-advisor-form button { justify-self: end; } }
+.career-advisor-message-avatar { width: 30px; height: 30px; border-radius: 10px; font-size: 14px; }
+.career-advisor-bubble { min-width: 0; padding: 13px 16px; border: 1px solid #e4e7eb; border-radius: 4px 16px 16px 16px; background: #fff; overflow-wrap: anywhere; }
+.career-advisor-message--user .career-advisor-bubble { border-color: #d9e7f2; border-radius: 16px 4px 16px 16px; background: #e5eef6; }
+.career-advisor-message--error .career-advisor-bubble { border-color: #d9b9a7; }
+.career-advisor-bubble strong { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #536274; }
+.career-advisor-bubble time { font-size: 11px; font-weight: 400; color: #7b8795; }
+.career-advisor-bubble p { white-space: pre-wrap; margin: 7px 0 0; line-height: 1.75; font-size: 14px; }
+.career-advisor-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 15px; }
+.career-advisor-quick button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; text-align: left; font: inherit; font-size: 12px; color: #334e67; background: #f7f9fb; border: 1px solid #e0e6ec; border-radius: 9px; cursor: pointer; }
+.career-advisor-quick button:hover, .career-advisor-service-links a:hover, .career-advisor-side-action:hover { background: #e9f0f6; }
+.career-advisor-text-action { display: inline-block; border: 0; padding: 6px 0 0; color: #3d6080; background: transparent; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.career-advisor-typing span { animation: advisor-pulse 1.25s ease-in-out infinite; }
+@keyframes advisor-pulse { 50% { opacity: .3; } }
+.career-advisor-composer { min-width: 0; padding: 14px 20px 10px; border-top: 1px solid #e7e9ed; background: #fff; }
+.career-advisor-form { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid #dce2e9; border-radius: 14px; background: #fff; }
+.career-advisor-form:focus-within { border-color: #7892a9; box-shadow: 0 0 0 2px #d7e3ee; }
+.career-advisor-form textarea, .career-advisor-plan textarea { display: block; min-width: 0; width: 100%; resize: vertical; font: inherit; font-size: 14px; line-height: 1.6; color: inherit; padding: 5px; background: transparent; border: 0; }
+.career-advisor-form textarea { max-height: 112px; }
+.career-advisor-form textarea:focus { outline: none; }
+.career-advisor-compose-actions { display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
+.career-advisor-compose-actions a { margin-right: auto; color: #52667b; font-size: 12px; }
+.career-advisor-compose-actions > span { color: #7b8795; font-size: 11px; }
+.career-advisor-send { padding: 9px 16px; border: 0; border-radius: 9px; background: #263e56; color: #fff; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.career-advisor-send:disabled { opacity: .45; cursor: not-allowed; }
+.career-advisor-note { margin: 9px 0 0; font-size: 11px; line-height: 1.6; color: #697585; }
+.career-advisor-note a { margin-left: 5px; text-decoration: underline; }
+.career-advisor-side { min-width: 0; padding: 24px 20px; border-left: 1px solid #e7e9ed; background: #fafbfc; }
+.career-advisor-side h2 { margin: 0 0 6px; font-size: 17px; }
+.career-advisor-side-intro p { font-size: 12px; color: #697585; margin: 0; }
+.career-advisor-steps { display: grid; gap: 20px; list-style: none; margin: 24px 0; padding: 0; }
+.career-advisor-steps li { display: flex; gap: 11px; align-items: flex-start; }
+.career-advisor-steps li > span { display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: 10px; color: #45627d; background: #e8eff5; font-size: 11px; font-weight: 700; }
+.career-advisor-steps strong, .career-advisor-steps small { display: block; font-size: 13px; line-height: 1.5; }
+.career-advisor-steps small { font-size: 11px; color: #697585; }
+.career-advisor-service-links { border-top: 1px solid #e4e7eb; padding-top: 12px; display: grid; gap: 5px; }
+.career-advisor-service-links a, .career-advisor-side-action { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-radius: 8px; background: transparent; padding: 10px 8px; color: #334e67; text-align: left; text-decoration: none; font: inherit; font-size: 12px; cursor: pointer; }
+.career-advisor-plan { grid-column: 1/-1; padding: 20px 24px; border-top: 1px solid #e7e9ed; background: #f8fafc; }
+.career-advisor-plan textarea { border: 1px solid #cbd5e0; border-radius: 10px; background: #fff; padding: 12px; margin: 12px 0; }
+.career-advisor-plan-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.career-advisor-plan-heading label { font-size: 16px; font-weight: 650; }
+.career-advisor-plan-heading small { color: #697585; font-size: 12px; }
+.career-advisor-plan p[role="alert"] { color: #8c5134; font-size: 13px; }
+.career-advisor-chat button:focus-visible, .career-advisor-chat a:focus-visible, .career-advisor-plan textarea:focus-visible { outline: 2px solid #4d7194; outline-offset: 3px; }
+.career-advisor-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 840px) {
+  .career-advisor-chat { grid-template-columns: minmax(0, 1fr); border-radius: 16px; }
+  .career-advisor-conversation { height: clamp(490px, 68vh, 650px); }
+  .career-advisor-side { border-left: 0; border-top: 1px solid #e7e9ed; padding: 16px; }
+  .career-advisor-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 15px 0; }
+  .career-advisor-steps li { flex-direction: column; gap: 5px; }
+  .career-advisor-service-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .career-advisor-header { padding: 12px; gap: 10px; }
+  .career-advisor-avatar { width: 36px; height: 36px; border-radius: 11px; font-size: 19px; }
+  .career-advisor-identity span { font-size: 10px; }
+  .career-advisor-status { font-size: 10px; }
+  .career-advisor-messages { padding: 14px 10px; gap: 14px; }
+  .career-advisor-message { max-width: 97%; gap: 6px; }
+  .career-advisor-message-avatar { width: 24px; height: 24px; font-size: 12px; }
+  .career-advisor-bubble { padding: 10px 12px; }
+  .career-advisor-quick { grid-template-columns: minmax(0, 1fr); }
+  .career-advisor-composer, .career-advisor-plan { padding: 10px; }
+  .career-advisor-send { padding: 8px 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .career-advisor-typing span { animation: none; } }
+
 .panel-pop-enter-active {
   transition: all 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
