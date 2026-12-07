@@ -136,17 +136,15 @@ def parse_attendance_dataset(path: Path, *, max_rows: int) -> ParsedDataset:
                 index: _header_text(sheet, header_row, index) for index in columns.values()
             }
             seen: set[str] = set()
-            emitted = 0
             for row_number, values in enumerate(
                 sheet.iter_rows(min_row=header_row + 1, values_only=True), start=header_row + 1
             ):
-                if emitted >= max_rows:
+                if not any(str(value or "").strip() for value in values):
+                    continue
+                if len(rows) >= max_rows:
                     raise EltError(
                         "ELT_ROW_LIMIT_EXCEEDED", f"文件超过 {max_rows} 行限制", status_code=413
                     )
-                if not any(str(value or "").strip() for value in values):
-                    continue
-                emitted += 1
                 raw = {
                     header_names[col]: _text(value)
                     for col, value in enumerate(values)
