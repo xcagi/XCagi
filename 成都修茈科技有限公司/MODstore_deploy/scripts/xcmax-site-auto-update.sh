@@ -52,7 +52,14 @@ git_sync_repo() {
     log "WARN: $label 不是 git 仓库: $dir"
     return 1
   fi
-  git_step "$dir" fetch 180s fetch --progress origin "$BRANCH" || return $?
+  # A shallow clone must stay shallow: a plain fetch would deepen it to the full
+  # history, which for this repository is far larger than the server link can
+  # carry on every cron tick.
+  local fetch_depth=()
+  if [[ -f "$dir/.git/shallow" ]]; then
+    fetch_depth=(--depth 1)
+  fi
+  git_step "$dir" fetch 180s fetch --progress "${fetch_depth[@]}" origin "$BRANCH" || return $?
   local remote_sha local_sha
   remote_sha="$(git -C "$dir" rev-parse "origin/${BRANCH}")" || return $?
   local_sha="$(git -C "$dir" rev-parse HEAD)" || return $?
@@ -66,6 +73,14 @@ git_sync_repo() {
     return 0
   fi
   log "$label 发现更新 ${local_sha:0:12} -> ${remote_sha:0:12}"
+  # A shallow checkout keeps no shared ancestry between two depth-1 tips, so a
+  # fast-forward is impossible there; align the worktree directly instead.
+  if [[ -f "$dir/.git/shallow" ]]; then
+    log "$label 浅克隆，直接 reset --hard origin/${BRANCH}"
+    git_step "$dir" reset 120s reset --hard "origin/${BRANCH}" || return $?
+    echo "$remote_sha"
+    return 0
+  fi
   local merge_status=0
   git_step "$dir" merge 120s merge --ff-only "origin/${BRANCH}" || merge_status=$?
   if [[ "$merge_status" == 0 ]]; then
@@ -307,7 +322,8 @@ paths_changed_since() {
   fi
   # The recorded SHA may belong to a previous repository layout; an unknown
   # commit means there is no comparable diff, so treat it as "no change".
-  git -C "$repo" cat-file -e "${old_sha}^{commit}" 2>/dev/null || return 0
+  # A partial clone would lazily fetch an unknown commit; probe locally only.
+  GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file -e "${old_sha}^{commit}" 2>/dev/null || return 0
   # Keep non-ASCII paths literal: quoted C-style paths cannot match the
   # Chinese repository prefixes used by the market and corporate site.
   git -C "$repo" -c core.quotePath=false diff --name-only "$old_sha" "$new_sha" | grep -qE "$pattern"
@@ -319,7 +335,7 @@ sync_site_static() {
   if [[ -z "$old_sha" || "$old_sha" == "$new_sha" ]]; then
     return 0
   fi
-  if ! git -C "$XCMAX_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
+  if ! GIT_NO_LAZY_FETCH=1 git -C "$XCMAX_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
     log "INFO: recorded sha ${old_sha:0:12} is unknown in this repository; publishing current site tree"
     publish_site_static_to_live
     return 0
@@ -576,7 +592,9 @@ if [[ -n "${live_release_sha}" ]]; then
     # this script syncs. A foreign SHA never equals this repo's main tip and
     # would freeze every cron tick forever, so hold only when the SHA is known
     # here and genuinely diverges from main.
-    if git -C "$XCMAX_ROOT" cat-file -e "${live_release_sha}^{commit}" 2>/dev/null; then
+    # A partial clone would fetch a missing object from the remote here; the
+    # pinned SHA may simply belongs to another repository, so probe locally only.
+    if GIT_NO_LAZY_FETCH=1 git -C "$XCMAX_ROOT" cat-file -e "${live_release_sha}^{commit}" 2>/dev/null; then
       log "hotfix hold: live release ${live_release_sha:0:12} != origin/${BRANCH} ${remote_main_sha:0:12}; skip overwrite"
       exit 0
     fi

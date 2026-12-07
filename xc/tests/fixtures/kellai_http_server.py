@@ -1,22 +1,26 @@
-"""Start a real isolated Kellai application with a single synthetic Chatwoot contact."""
+"""Start a real isolated Kellai application with synthetic Chatwoot and Douyin contacts."""
 
+import asyncio
 import json
 import os
 import socket
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import uvicorn
 
 from app.channels import config_store
 from app.channels.chatwoot import ChatwootSettings
 from app.main import create_app
-from app.services import auth, xcmax_integration
+from app.services import auth, douyin_channel, xcmax_integration
 from app.services.pipeline import create_customer, save_pipeline
 from app.services.tenant_context import tenant_scope
 
 
 def main():
+    provider = sys.argv[1]
+    assert urlsplit(provider).hostname == "127.0.0.1"
     account = auth.register_user(
         email="contract@example.test", password=os.urandom(32).hex(), display_name="Contract"
     )
@@ -36,7 +40,16 @@ def main():
         )
         target = ChatwootSettings.load().target(28)
         customer = create_customer({"name": "Contract recipient"})
-        customer["channel_contacts"] = {"chatwoot": target}
+        config_store.save(
+            "douyin", {"client_key": "test-key", "client_secret": "test-secret"}, enabled=True
+        )
+        douyin_channel.DOUYIN_API_BASE = provider
+        pairing = douyin_channel.create_oauth_url(team_id=team, user_id=actor["id"])
+        grant = asyncio.run(
+            douyin_channel.complete_oauth(state=pairing["state"], code="test-grant")
+        )
+        assert grant["authorized"] and grant["open_id"] == "isolated-sender"
+        customer["channel_contacts"] = {"chatwoot": target, "douyin": "isolated-recipient"}
         save_pipeline(customer)
         xcmax_integration._write(
             {
