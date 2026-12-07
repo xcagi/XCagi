@@ -72,7 +72,8 @@ def site(tmp_path):
 echo "$*" >> "$TEST_CALLS"
 case "$1:$2" in
   cat:modstore-payment.service|cat:fhd-sandbox.service) exit 1 ;;
-  restart:modstore) test "$FAULT" != restart ;;
+  restart:modstore) test "$FAULT" != restart && test "$FAULT" != missing ;;
+  cat:modstore.service|is-enabled:modstore) test "$FAULT" != missing ;;
   is-active:--quiet) test "$3:$FAULT" != modstore-scheduler:inactive ;;
   *) exit 0 ;;
 esac
@@ -105,7 +106,7 @@ esac
     return previous, candidate, live, state, run
 
 
-@pytest.mark.parametrize("fault", ["rsync", "manifest", "upgrade", "install", "restart", "inactive"])
+@pytest.mark.parametrize("fault", ["rsync", "manifest", "source", "upgrade", "install", "restart", "missing", "inactive"])
 @pytest.mark.parametrize("first_sync", [False, True], ids=["previous", "first"])
 def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
     previous, candidate, live, state, run = site
@@ -117,6 +118,9 @@ def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
         put(live / "modstore_server", "not a directory")
     if fault == "manifest":
         (live / "pyproject.toml").mkdir()
+    source = tmp_path / "checkout" / SITE / "MODstore_deploy/modstore_server"
+    if fault == "source":
+        source.rename(source.with_name("withdrawn"))
 
     failed = run(fault)
     assert failed.returncode != 0
@@ -127,9 +131,10 @@ def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
             assert (state / name).read_text().strip() == previous
     log = tmp_path / "cron.log"
     failed_stage = {
-        "rsync": "后端源码同步失败", "manifest": "后端源码同步失败",
+        "rsync": "后端源码同步失败", "manifest": "后端源码同步失败", "source": "后端源码同步失败",
         "upgrade": "后端依赖同步失败", "install": "后端依赖同步失败",
         "restart": "modstore 重启或活动状态核验失败",
+        "missing": "modstore 重启或活动状态核验失败",
         "inactive": "modstore-scheduler 重启或活动状态核验失败",
     }
     assert failed_stage[fault] in log.read_text(), (failed.stderr, log.read_text())
@@ -138,6 +143,8 @@ def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
         (live / "modstore_server").unlink()
     if fault == "manifest":
         (live / "pyproject.toml").rmdir()
+    if fault == "source":
+        source.with_name("withdrawn").rename(source)
     (tmp_path / "calls").write_text("")
     recovered = run()
     assert recovered.returncode == 0, (recovered.stderr, log.read_text())
@@ -149,3 +156,21 @@ def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
     assert "is-active --quiet modstore" in calls and "is-active --quiet modstore-scheduler" in calls
     assert run().returncode == 0
     assert (tmp_path / "calls").read_text().splitlines() == calls
+
+
+def test_updater_change_repairs_previously_advanced_receipt(tmp_path, site):
+    _, stale_receipt, live, state, run = site
+    source = tmp_path / "origin"
+    for name in RECEIPTS:
+        put(state / name, stale_receipt + "\n")
+    put(source / SITE / "MODstore_deploy/scripts" / SCRIPT.name, "updated updater")
+    # The changed list is larger than a pipe buffer; the only backend match is early.
+    for index in range(1200):
+        put(source / ("轨迹" * 12) / f"工作记录-{index:04}.txt", "fixture")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "update the publisher")
+    target = git(source, "rev-parse", "HEAD")
+    result = run()
+    assert result.returncode == 0, (result.stderr, (tmp_path / "cron.log").read_text())
+    assert (live / "modstore_server/api.py").read_text() == "new-code"
+    assert all((state / name).read_text().strip() == target for name in RECEIPTS)
