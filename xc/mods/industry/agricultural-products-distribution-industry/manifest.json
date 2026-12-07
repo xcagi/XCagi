@@ -1,0 +1,75 @@
+{
+  "id": "agricultural-products-distribution-industry",
+  "name": "农产品流通行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "农产品流通基础业务配置，复用唯一通用 ERP；行业专属模块须单独验收，不以配置代替功能。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "农产品流通",
+    "name": "农产品流通",
+    "description": "产地、分级、批次、冷链与损耗",
+    "product_fields": {
+      "name": "农产品名称",
+      "model": "商品编码",
+      "category": "农产品类别",
+      "price": "单价",
+      "unit": "单位"
+    },
+    "order_types": {
+      "shipment": "销售订单",
+      "receipt": "入库单",
+      "return": "退货单"
+    },
+    "intent_keywords": {
+      "product": [
+        "农产品",
+        "商品编码",
+        "商品",
+        "库存"
+      ],
+      "customer": [
+        "采购客户",
+        "客户",
+        "联系人"
+      ]
+    }
+  },
+  "ui_labels": {
+    "entity": "农产品",
+    "entity_plural": "农产品",
+    "query_title": "农产品查询",
+    "query_description": "查询农产品及商品编码",
+    "query_placeholder": "输入商品编码或名称",
+    "records": "出货记录",
+    "entity_list": "农产品管理"
+  },
+  "ui_starter_pack": [
+    {
+      "text": "查农产品库存",
+      "label": "查商品",
+      "hint": "查农产品库存"
+    },
+    {
+      "text": "查看农产品订单",
+      "label": "查订单",
+      "hint": "查看农产品订单"
+    },
+    {
+      "text": "查看库存预警",
+      "label": "库存预警",
+      "hint": "查看库存预警"
+    }
+  ],
+  "frontend": {
+    "menu": []
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

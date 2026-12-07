@@ -4,15 +4,23 @@
     "taiyangniao-pro": "attendance-industry",
     "sz-qsm-pro": "coating-industry"
   },
-  "retired_runtime_mod_ids": ["taiyangniao-pro"],
+  "retired_runtime_mod_ids": [
+    "taiyangniao-pro"
+  ],
   "industry_to_canonical_mod_id": {
     "通用": "xcagi-planner-bridge",
     "饰品包装": "accessories-packaging-industry",
     "考勤": "attendance-industry",
     "涂料": "coating-industry",
-    "批发": "xcagi-erp-domain-bridge",
-    "电商": "xcagi-customer-service-bridge",
+    "批发": "wholesale-distribution-industry",
+    "电商": "ecommerce-retail-industry",
     "餐饮": "xcagi-erp-domain-bridge",
-    "物流": "xcagi-erp-domain-bridge"
+    "物流": "logistics-transport-industry",
+    "连锁零售": "chain-retail-industry",
+    "进出口": "import-export-industry",
+    "供应链贸易": "supply-chain-trade-industry",
+    "汽车流通": "automotive-sales-service-industry",
+    "农产品流通": "agricultural-products-distribution-industry",
+    "仓储配送": "warehousing-distribution-industry"
   }
 }

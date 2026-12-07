@@ -74,6 +74,15 @@ SOURCE_ONLY_MODS = frozenset({"sunbird-attendance-custom"}) | _store_employee_id
 NO_XCAGI_EXPORT_MODS = frozenset(
     {
         "accessories-packaging-industry",
+        "wholesale-distribution-industry",
+        "ecommerce-retail-industry",
+        "chain-retail-industry",
+        "import-export-industry",
+        "supply-chain-trade-industry",
+        "automotive-sales-service-industry",
+        "agricultural-products-distribution-industry",
+        "logistics-transport-industry",
+        "warehousing-distribution-industry",
         "coating-industry",
         "lan-gate-ai-employee",
         "sz-qsm-pro",

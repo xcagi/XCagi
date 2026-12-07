@@ -8,6 +8,12 @@
     "电商",
     "餐饮",
     "物流",
+    "连锁零售",
+    "进出口",
+    "供应链贸易",
+    "汽车流通",
+    "农产品流通",
+    "仓储配送",
     "管理端"
   ],
   "presets": {
@@ -211,82 +217,78 @@
     },
     "批发": {
       "id": "批发",
-      "name": "批发/分销",
-      "scenario": "批发分销。",
-      "welcomeIntro": "你好，批发助手。",
+      "name": "批发分销",
+      "scenario": "采购、经销商与分级报价",
+      "welcomeIntro": "你好，我是批发分销业务助手。",
       "welcomeBullets": [
-        "查价开单",
-        "库存"
+        "查询商品及批发订单",
+        "采购、库存及业务记录"
       ],
       "quickButtons": [
         {
-          "text": "查一下畅销品库存",
-          "label": "查库存"
+          "text": "查批发商品库存",
+          "label": "查商品"
         },
         {
-          "text": "批发客户列表",
-          "label": "客户"
+          "text": "查看批发订单",
+          "label": "查订单"
         },
         {
-          "text": "今天的批发单",
-          "label": "批发单"
-        },
-        {
-          "text": "低于安全库存的SKU",
+          "text": "查看库存预警",
           "label": "库存预警"
-        },
-        {
-          "text": "测试预览",
-          "label": "测试预览"
         }
       ],
-      "placeholderNormal": "查库存",
+      "placeholderNormal": "查询商品、批发订单或库存",
       "menuLabels": {
         "products": "商品管理",
-        "orders": "批发单",
+        "customers": "批发客户管理",
+        "orders": "批发订单管理",
         "shipment-records": "出货记录",
-        "customers": "客户管理",
-        "print": "单据打印"
+        "materials": "库存资源"
       },
       "uiLabels": {
         "entity": "商品",
-        "shipment_order": "批发单"
+        "model_label": "货号",
+        "shipment_order": "批发订单",
+        "records": "出货记录"
       }
     },
     "电商": {
       "id": "电商",
-      "name": "电商/零售",
-      "scenario": "电商零售。",
-      "welcomeIntro": "你好，电商助手。",
+      "name": "电商零售",
+      "scenario": "多店铺、SKU、订单、售后与平台对账",
+      "welcomeIntro": "你好，我是电商零售业务助手。",
       "welcomeBullets": [
-        "查 SKU",
-        "待发货"
+        "查询商品及商品订单",
+        "采购、库存及业务记录"
       ],
       "quickButtons": [
         {
-          "text": "查 SKU 10001 库存",
+          "text": "查 SKU 库存",
           "label": "查商品"
         },
         {
-          "text": "今日待发货订单",
-          "label": "待发货"
+          "text": "查看待处理订单",
+          "label": "查订单"
         },
         {
-          "text": "测试预览",
-          "label": "测试预览"
+          "text": "查看库存预警",
+          "label": "库存预警"
         }
       ],
-      "placeholderNormal": "查商品",
+      "placeholderNormal": "查询商品、商品订单或库存",
       "menuLabels": {
         "products": "商品管理",
-        "orders": "订单管理",
-        "shipment-records": "出货记录",
         "customers": "买家管理",
-        "print": "面单打印"
+        "orders": "商品订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
       },
       "uiLabels": {
         "entity": "商品",
-        "shipment_order": "订单"
+        "model_label": "SKU",
+        "shipment_order": "商品订单",
+        "records": "出货记录"
       }
     },
     "餐饮": {
@@ -327,37 +329,40 @@
     },
     "物流": {
       "id": "物流",
-      "name": "物流",
-      "scenario": "物流运单。",
-      "welcomeIntro": "你好，物流助手。",
+      "name": "物流运输",
+      "scenario": "运单、车辆、司机、调度与签收",
+      "welcomeIntro": "你好，我是物流运输业务助手。",
       "welcomeBullets": [
-        "查运单",
-        "发运"
+        "查询货物及业务订单",
+        "采购、库存及业务记录"
       ],
       "quickButtons": [
         {
-          "text": "查在途运单",
-          "label": "在途"
+          "text": "查货物记录",
+          "label": "查商品"
         },
         {
-          "text": "今日新建运单",
-          "label": "运单"
+          "text": "查看业务订单",
+          "label": "查订单"
         },
         {
-          "text": "测试预览",
-          "label": "测试预览"
+          "text": "查看库存预警",
+          "label": "库存预警"
         }
       ],
-      "placeholderNormal": "查运单",
+      "placeholderNormal": "查询货物、业务订单或库存",
       "menuLabels": {
         "products": "货物管理",
-        "orders": "运单管理",
-        "customers": "收发方",
-        "print": "运单打印"
+        "customers": "客户管理",
+        "orders": "业务订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
       },
       "uiLabels": {
         "entity": "货物",
-        "shipment_order": "运单"
+        "model_label": "货物编码",
+        "shipment_order": "业务订单",
+        "records": "出货记录"
       }
     },
     "管理端": {
@@ -408,6 +413,234 @@
         "model_label": "编号",
         "shipment_order": "任务",
         "records": "运维记录"
+      }
+    },
+    "连锁零售": {
+      "id": "连锁零售",
+      "name": "连锁零售",
+      "scenario": "POS、门店、会员、促销与调拨",
+      "welcomeIntro": "你好，我是连锁零售业务助手。",
+      "welcomeBullets": [
+        "查询商品及零售订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查商品库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看零售订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询商品、零售订单或库存",
+      "menuLabels": {
+        "products": "商品管理",
+        "customers": "客户管理",
+        "orders": "零售订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "商品编码",
+        "shipment_order": "零售订单",
+        "records": "出货记录"
+      }
+    },
+    "进出口": {
+      "id": "进出口",
+      "name": "进出口贸易",
+      "scenario": "外贸订单、合同、报关单证与外币结算",
+      "welcomeIntro": "你好，我是进出口贸易业务助手。",
+      "welcomeBullets": [
+        "查询商品及贸易订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查贸易商品",
+          "label": "查商品"
+        },
+        {
+          "text": "查看贸易订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询商品、贸易订单或库存",
+      "menuLabels": {
+        "products": "商品管理",
+        "customers": "贸易客户管理",
+        "orders": "贸易订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "货号",
+        "shipment_order": "贸易订单",
+        "records": "出货记录"
+      }
+    },
+    "供应链贸易": {
+      "id": "供应链贸易",
+      "name": "供应链贸易",
+      "scenario": "供应商、采购协同与供应链计划",
+      "welcomeIntro": "你好，我是供应链贸易业务助手。",
+      "welcomeBullets": [
+        "查询商品及贸易订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查商品库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看采购关联订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询商品、贸易订单或库存",
+      "menuLabels": {
+        "products": "商品管理",
+        "customers": "贸易客户管理",
+        "orders": "贸易订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "物料编码",
+        "shipment_order": "贸易订单",
+        "records": "出货记录"
+      }
+    },
+    "汽车流通": {
+      "id": "汽车流通",
+      "name": "汽车销售与服务",
+      "scenario": "车辆、销售、维修、配件与售后",
+      "welcomeIntro": "你好，我是汽车销售与服务业务助手。",
+      "welcomeBullets": [
+        "查询商品及销售订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查商品和配件库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看销售订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询商品、销售订单或库存",
+      "menuLabels": {
+        "products": "商品管理",
+        "customers": "客户管理",
+        "orders": "销售订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "商品编码",
+        "shipment_order": "销售订单",
+        "records": "出货记录"
+      }
+    },
+    "农产品流通": {
+      "id": "农产品流通",
+      "name": "农产品流通",
+      "scenario": "产地、分级、批次、冷链与损耗",
+      "welcomeIntro": "你好，我是农产品流通业务助手。",
+      "welcomeBullets": [
+        "查询农产品及销售订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查农产品库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看农产品订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询农产品、销售订单或库存",
+      "menuLabels": {
+        "products": "农产品管理",
+        "customers": "采购客户管理",
+        "orders": "销售订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "农产品",
+        "model_label": "商品编码",
+        "shipment_order": "销售订单",
+        "records": "出货记录"
+      }
+    },
+    "仓储配送": {
+      "id": "仓储配送",
+      "name": "仓储配送",
+      "scenario": "库位、波次、拣货、配送与盘点",
+      "welcomeIntro": "你好，我是仓储配送业务助手。",
+      "welcomeBullets": [
+        "查询商品及业务订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查商品库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看待处理订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询商品、业务订单或库存",
+      "menuLabels": {
+        "products": "商品管理",
+        "customers": "客户管理",
+        "orders": "业务订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "SKU",
+        "shipment_order": "业务订单",
+        "records": "出货记录"
       }
     }
   }

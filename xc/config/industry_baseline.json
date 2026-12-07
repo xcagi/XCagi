@@ -21,7 +21,13 @@
     "批发",
     "电商",
     "餐饮",
-    "物流"
+    "物流",
+    "连锁零售",
+    "进出口",
+    "供应链贸易",
+    "汽车流通",
+    "农产品流通",
+    "仓储配送"
   ],
   "industry_packages": {
     "通用": {
@@ -47,14 +53,16 @@
       "initialization_profile": true
     },
     "批发": {
-      "mod_id": "xcagi-erp-domain-bridge",
-      "product_name": "批发分销基础行业包",
-      "note": "开放行业基础种子；正式专属行业包进入 pilot/ga 前可由扩展市场替换"
+      "mod_id": "wholesale-distribution-industry",
+      "product_name": "批发分销行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
     },
     "电商": {
-      "mod_id": "xcagi-customer-service-bridge",
-      "product_name": "电商客服基础行业包",
-      "note": "开放行业基础种子；正式订单/店铺专属行业包进入 pilot/ga 前可由扩展市场替换"
+      "mod_id": "ecommerce-retail-industry",
+      "product_name": "电商零售行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
     },
     "餐饮": {
       "mod_id": "xcagi-erp-domain-bridge",
@@ -62,9 +70,46 @@
       "note": "开放行业基础种子；正式食材/门店专属行业包进入 pilot/ga 前可由扩展市场替换"
     },
     "物流": {
-      "mod_id": "xcagi-erp-domain-bridge",
-      "product_name": "物流运单基础行业包",
-      "note": "开放行业基础种子；正式运单专属行业包进入 pilot/ga 前可由扩展市场替换"
+      "mod_id": "logistics-transport-industry",
+      "product_name": "物流运输行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
+    },
+    "连锁零售": {
+      "mod_id": "chain-retail-industry",
+      "product_name": "连锁零售行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
+    },
+    "进出口": {
+      "mod_id": "import-export-industry",
+      "product_name": "进出口贸易行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
+    },
+    "供应链贸易": {
+      "mod_id": "supply-chain-trade-industry",
+      "product_name": "供应链贸易行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
+    },
+    "汽车流通": {
+      "mod_id": "automotive-sales-service-industry",
+      "product_name": "汽车销售与服务行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
+    },
+    "农产品流通": {
+      "mod_id": "agricultural-products-distribution-industry",
+      "product_name": "农产品流通行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
+    },
+    "仓储配送": {
+      "mod_id": "warehousing-distribution-industry",
+      "product_name": "仓储配送行业包",
+      "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
+      "initialization_profile": true
     }
   },
   "mod_labels": {
@@ -79,7 +124,16 @@
     "xcagi-office-employee-pack-bridge": "办公员工侧栏桥接",
     "xcagi-customer-service-bridge": "客服能力桥接",
     "xcagi-lan-license-bridge": "局域网许可",
-    "lan-gate-ai-employee": "局域网网关侧栏入口"
+    "lan-gate-ai-employee": "局域网网关侧栏入口",
+    "wholesale-distribution-industry": "批发分销行业包",
+    "ecommerce-retail-industry": "电商零售行业包",
+    "chain-retail-industry": "连锁零售行业包",
+    "import-export-industry": "进出口贸易行业包",
+    "supply-chain-trade-industry": "供应链贸易行业包",
+    "automotive-sales-service-industry": "汽车销售与服务行业包",
+    "agricultural-products-distribution-industry": "农产品流通行业包",
+    "logistics-transport-industry": "物流运输行业包",
+    "warehousing-distribution-industry": "仓储配送行业包"
   },
   "industries": {
     "通用": {
@@ -127,7 +181,7 @@
       ]
     },
     "批发": {
-      "summary": "批发：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "summary": "批发分销：默认通用 ERP 和独立行业配置；采购、经销商与分级报价等专属功能按实际已验收模块扩展。",
       "host_mod_ids": [
         "xcagi-erp-domain-bridge"
       ],
@@ -138,14 +192,14 @@
       ]
     },
     "电商": {
-      "summary": "电商：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "summary": "电商零售：默认通用 ERP 和独立行业配置；多店铺、SKU、订单、售后与平台对账等专属功能按实际已验收模块扩展。",
       "host_mod_ids": [
         "xcagi-erp-domain-bridge"
       ],
       "optional_host_mod_ids": [
         "xcagi-planner-excel-tools",
-        "xcagi-customer-service-bridge",
-        "xcagi-approval-bridge"
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
       ]
     },
     "餐饮": {
@@ -159,13 +213,80 @@
       ]
     },
     "物流": {
-      "summary": "物流：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "summary": "物流运输：默认通用 ERP 和独立行业配置；运单、车辆、司机、调度与签收等专属功能按实际已验收模块扩展。",
       "host_mod_ids": [
         "xcagi-erp-domain-bridge"
       ],
       "optional_host_mod_ids": [
         "xcagi-planner-excel-tools",
-        "xcagi-approval-bridge"
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "连锁零售": {
+      "summary": "连锁零售：默认通用 ERP 和独立行业配置；POS、门店、会员、促销与调拨等专属功能按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "进出口": {
+      "summary": "进出口贸易：默认通用 ERP 和独立行业配置；外贸订单、合同、报关单证与外币结算等专属功能按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "供应链贸易": {
+      "summary": "供应链贸易：默认通用 ERP 和独立行业配置；供应商、采购协同与供应链计划等专属功能按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "汽车流通": {
+      "summary": "汽车销售与服务：默认通用 ERP 和独立行业配置；车辆、销售、维修、配件与售后等专属功能按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "农产品流通": {
+      "summary": "农产品流通：默认通用 ERP 和独立行业配置；产地、分级、批次、冷链与损耗等专属功能按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "仓储配送": {
+      "summary": "仓储配送：默认通用 ERP 和独立行业配置；库位、波次、拣货、配送与盘点等专属功能按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
       ]
     }
   }
