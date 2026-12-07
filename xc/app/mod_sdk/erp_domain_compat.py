@@ -139,19 +139,13 @@ def list_erp_domains_registry() -> dict[str, Any]:
     handler_domains = _mod_handler_domains()
     domains = []
     for spec in DOMAIN_SPECS:
-        dom_id = str(spec.get("domain_id") or "")
-        if dom_id in handler_domains:
-            delegate = "mod.domain_handlers"
-        elif via_mod:
-            delegate = "host.fastapi_routes"
-        else:
-            delegate = "host.fastapi_routes"
+        mod_handler = spec["domain_id"] in handler_domains
         domains.append(
             {
                 **spec,
                 "facade_enabled": via_mod,
-                "delegate": delegate,
-                "mod_domain_handler": dom_id in handler_domains,
+                "delegate": "mod.domain_handlers" if mod_handler else "host.fastapi_routes",
+                "mod_domain_handler": mod_handler,
             }
         )
     handlers_on = bool(handler_domains) and via_mod
