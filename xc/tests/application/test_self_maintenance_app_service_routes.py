@@ -195,10 +195,32 @@ async def test_local_command_preserves_a_rejected_caller_identity(name):
     assert seen[0][1] == "Bearer caller"
 
 
+def _merged_receipt(**changes):
+    return {
+        "status": "completed_merged",
+        "run_id": "original-run",
+        "policy_decision": {
+            "action": "auto_merged_low_risk",
+            "merge_result": {"ok": True, "merge_commit_sha": "a" * 40, **changes},
+        },
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload,confirmed",
     [
+        (_merged_receipt(), True),
+        ({"ok": True, "result": _merged_receipt(recovered=True)}, True),
+        (_merged_receipt(ok=False), False),
+        (_merged_receipt(merge_requested=True), False),
+        (_merged_receipt(merge_commit_sha=None), False),
+        (_merged_receipt(merge_commit_sha="0" * 40), False),
+        (_merged_receipt(merge_commit_sha="unverified"), False),
+        ({**_merged_receipt(), "status": "completed_merge_requested"}, False),
+        ({**_merged_receipt(), "status": "completed_held_for_remediation"}, False),
+        ({**_merged_receipt(), "policy_decision": None}, False),
+        ({"ok": False, "result": _merged_receipt()}, False),
         ({"status": "completed", "run_id": "run-1"}, True),
         ({"ok": True, "result": {"status": "completed", "run_id": "run-2"}}, True),
         ({"ok": False, "result": {"status": "completed", "run_id": "run-2"}}, False),
