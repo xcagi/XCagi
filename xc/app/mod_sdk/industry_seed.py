@@ -17,7 +17,9 @@ logger = logging.getLogger(__name__)
 
 def _system_mod_ids() -> set[str]:
     doc = load_industry_baseline_document()
-    return set(_dedupe(doc.get("system_mod_ids") or ["attendance-industry"]))
+    packages = doc.get("industry_packages") or {}
+    legacy = ["attendance-industry"] if "考勤" in packages else []
+    return set(_dedupe(doc.get("system_mod_ids") or legacy))
 
 
 def open_industry_seed_mod_ids() -> list[str]:
