@@ -120,8 +120,10 @@ def test_neuro_bus_shared_deployment_flags(
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        (b'{"config":{"neuro_bus_handlers_via_mod":true}}',
-         {"config": {"neuro_bus_handlers_via_mod": True}}),
+        (
+            b'{"config":{"neuro_bus_handlers_via_mod":true}}',
+            {"config": {"neuro_bus_handlers_via_mod": True}},
+        ),
         (b"[]", {}),
         (b"null", {}),
         (b"1", {}),

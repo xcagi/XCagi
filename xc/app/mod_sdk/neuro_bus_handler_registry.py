@@ -17,7 +17,6 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 
-
 def is_neuro_bus_handlers_via_mod_enabled() -> bool:
     if env_flag("XCAGI_DISABLE_NEURO_BUS_HANDLERS_MOD"):
         return False
