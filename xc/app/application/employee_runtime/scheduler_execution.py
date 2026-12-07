@@ -325,6 +325,8 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
     from app.application.employee_runtime.scheduler_admission import observe_discovery
+    from copy import copy
+    from app.application.employee_runtime.scheduler_scoped_admission import observe_scoped, scoped_status
     from app.application.employee_runtime.scheduler_canonical import (
         read_occurrence,
         registered_contexts,
@@ -360,24 +362,35 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
         discovery_is_current = _tick_still_active(configured, original_due)
     discovery_audit = (observe_discovery(job, slot, failed=discovery_failed)
                        if discovery_is_current else {"audit_status": "cancelled"})
+    audit_unavailable = False
+    routing_unavailable = False
     for index, context in enumerate(contexts):
         with _facade()._lock:
             if not _tick_still_active(configured, original_due):
                 unaccounted += len(contexts) - index
                 break
+        reason = None
+        generation = ""
+        account_slot = slot
         try:
             generation = context.pop("_cron_registration_generation", "")
             context = renew_registered_context(context)
+            if generation:
+                prior = scoped_status(job, context, repository)
+                if prior and prior["status"] == "pending":
+                    account_slot = min(slot, datetime.fromisoformat(prior["scheduled_for"]))
+            account_job = copy(job)
+            account_job.next_run_at = account_slot
             original = read_occurrence(job, context, repository)
-            if _covers_slot(original, slot):
+            if _covers_slot(original, account_slot):
                 receipt = original
-            elif not _dependencies_ready(dependencies, context, repository, slot):
+            elif not _dependencies_ready(dependencies, context, repository, account_slot):
                 dependency_pending = True
                 unaccounted += 1
                 continue
             else:
                 _, receipt, _ = _facade()._execute_job_task(
-                    job,
+                    account_job,
                     task=None,
                     input_data=None,
                     user_id=int(context["user_id"]),
@@ -387,11 +400,33 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
                     runtime_context={**context, "_cron_registration_generation": generation},
                 )
             receipts.append(receipt)
-            if not _covers_slot(receipt, slot):
+            if not _covers_slot(receipt, account_slot):
+                unaccounted += 1
+                if receipt.get("error_code") == "employee_cron_dependency_pending":
+                    dependency_pending = True
+                    continue
+                reason = "admission_unconfirmed"
+            elif account_slot < slot:
+                # The restored occurrence has priority; keep the current slot due.
                 unaccounted += 1
         except BOUNDARY_ERRORS:
             unaccounted += 1
-            logger.exception("employee cron scoped admission unavailable job_id=%s", job.job_id)
+            reason = "scope_or_readback_unavailable"
+            logger.warning("employee cron scope or occurrence unavailable job_id=%s", job.job_id)
+        if generation:
+            with _facade()._lock:
+                still_active = _tick_still_active(configured, original_due)
+            if still_active:
+                observation = observe_scoped(job, context, generation, repository, account_slot, failure=reason)
+                audit_unavailable |= observation == "unknown"
+                routing_unavailable |= observation in {"unknown", "scope_unavailable", "no_registration"}
+        elif reason:
+            # A legacy task is dispatchable but supplies no explicit notice recipient.
+            routing_unavailable = True
+    with _facade()._lock:
+        current_tick = _tick_still_active(configured, original_due)
+    routing_audit = (observe_discovery(job, slot, failed=routing_unavailable, scope_routing=True)
+                     if current_tick and not discovery_failed else {"audit_status": "not_evaluated"})
 
     # A durable run for the requested slot, not business success, accounts for
     # admission. Failed discovery, blocked prior runs and dependency waits retain
@@ -431,6 +466,8 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
         ),
         "scheduled_for": slot.astimezone(UTC).isoformat(),
         "discovery_audit": discovery_audit,
+        "scoped_audit_unavailable": audit_unavailable,
+        "routing_audit": routing_audit,
         "admission_complete": active and not discovery_failed and not unaccounted,
         "admitted": active and bool(receipts) and not discovery_failed and not unaccounted,
         **({"error_code": "employee_cron_registration_required"}

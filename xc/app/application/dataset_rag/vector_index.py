@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from app.application.dataset_rag.models import _DatasetState, _utc_now_iso
+from app.application.dataset_rag.models import _DatasetState, _utc_now_iso, enabled_chunks
 from app.domain.dataset_rag.vector_similarity import embedding_fingerprint as _embedding_fingerprint
 from app.infrastructure.rag import RetrievedChunk
 from app.infrastructure.rag.dataset_vector_index import (
@@ -108,7 +108,7 @@ def _chunks_source_digest(state: _DatasetState) -> str:
                     "page": chunk.page,
                     "metadata": chunk.metadata,
                 }
-                for chunk in state.chunks
+                for chunk in enabled_chunks(state)
             ],
             ensure_ascii=False,
             sort_keys=True,
@@ -174,9 +174,10 @@ class VectorIndexService:
 
     def _expected_projection_chunks(self, state: _DatasetState) -> int:
         """Use the selected backend's row contract for every publication and reload."""
+        projection = enabled_chunks(state)
         if self._vector_index_backend_name() == "sqlite_vector":
-            return len(state.chunks)
-        return sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in state.chunks)
+            return len(projection)
+        return sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in projection)
 
     def _clear_projection_receipt(self, state: _DatasetState) -> None:
         self.loaded_projections.pop(state.dataset_id, None)
@@ -197,7 +198,7 @@ class VectorIndexService:
         try:
             digest = _chunks_source_digest(state)
             expected = self._expected_projection_chunks(state)
-            count = self.backend.replace_dataset(state.dataset_id, state.chunks)
+            count = self.backend.replace_dataset(state.dataset_id, enabled_chunks(state))
             status = self.backend.status(state.dataset_id)
             if (
                 type(count) is not int

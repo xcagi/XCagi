@@ -1,0 +1,198 @@
+"""Durable original-account admission observations, including real inbox delivery."""
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
+
+from app.application.employee_runtime import scheduler, scheduler_execution
+from app.application.employee_runtime import scheduler_canonical as cron
+from app.application.employee_runtime.scheduler_scoped_admission import observe_scoped, scoped_status
+from app.db.models import NeuroEventLog
+from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+from app.db.models.mobile_notification import MobileNotificationOutbox
+from app.fastapi_routes.mobile_extensions.routes_devices import DeviceRoutes, DeviceRoutesPorts
+from app.infrastructure.auth.dependencies import resolve_session_user
+from app.utils.time import utc_now_naive
+from tests.application.test_employee_runtime_scheduler import _reset_scheduler, canonical_cron
+from tests.fixtures.backend_ci_isolation import trusted_actor
+
+
+def enrolled(case, monkeypatch):
+    job = scheduler._jobs["daily-orchestrator"]
+    assert scheduler.set_employee_cron_registration(
+        job.job_id, enabled=True, runtime_context=case.actor.context,
+    )["success"]
+    job.next_run_at += timedelta(days=1)
+
+    class Clock(datetime):
+        instant = job.next_run_at
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz)
+    monkeypatch.setattr(scheduler_execution, "datetime", Clock)
+    return job, Clock
+
+
+def test_scoped_failure_restart_delivery_and_original_recovery(canonical_cron, monkeypatch):
+    case = canonical_cron
+    actor = case.actor
+    job, clock = enrolled(case, monkeypatch)
+    due = clock.instant
+    other = case.create_actor(tenant_id=99)
+    same_tenant = case.create_actor(tenant_id=actor.tenant_id)
+    execute = scheduler._execute_job_task
+    monkeypatch.setattr(scheduler, "_execute_job_task", lambda *a, **k: (False, {}, "unknown"))
+    for _ in range(2):
+        tick = scheduler.run_employee_cron_job(job.job_id, source="cron")
+        assert not tick["admitted"] and not tick["scoped_audit_unavailable"]
+    note = scheduler.get_employee_cron_jobs(runtime_context=actor.context)[0]["admission_observation"]
+    assert note["status"] == "pending" and note["reason"] == "admission_unconfirmed"
+    assert note["scheduled_for"] == due.astimezone(UTC).isoformat()
+    with actor.factory() as db:
+        outbox = db.query(MobileNotificationOutbox).one()
+        assert outbox.user_id == actor.user_id and not outbox.delivered and outbox.data_json == "{}"
+        assert db.query(AgentRunRecord).count() == 0
+    # A new interpreter opens the host database, verifies the saved enrollment and
+    # sees the original incident. It cannot send a second notice during cooldown.
+    child_env = os.environ.copy()
+    with actor.factory() as db:
+        if db.bind.dialect.name == "postgresql":
+            from sqlalchemy import text
+            schema = db.scalar(text("SELECT current_schema()"))
+            child_env["PGOPTIONS"] = "-c search_path=" + schema
+    subprocess.run([sys.executable, "-c", """
+import os, sys
+from datetime import datetime
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from app import db
+from app.db import session
+from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+from app.application.employee_runtime import scheduler, scheduler_canonical as cron
+from app.application.employee_runtime.scheduler_scoped_admission import scoped_status, observe_scoped
+from app.application.facades import session_facade
+from app.domain.shared_services.session_service import SessionService
+factory = sessionmaker(bind=create_engine(os.environ["DATABASE_URL"]))
+db.HostSessionLocal = session.SessionLocal = factory
+session_facade.get_session_service = SessionService
+repo = SQLAlchemyAgentRunRepository(session_factory=factory)
+job = scheduler._jobs.get("daily-orchestrator")
+if job is None:
+    scheduler.refresh_employee_scheduler_jobs()
+    job = scheduler._jobs["daily-orchestrator"]
+job.next_run_at = datetime.fromisoformat(sys.argv[1])
+ctx, = cron.registered_contexts(job, repo)
+generation = ctx.pop("_cron_registration_generation")
+prior = scoped_status(job, ctx, repo)
+assert prior["status"] == "pending" and prior["notification_id"] == int(sys.argv[2])
+assert observe_scoped(job, ctx, generation, repo, job.next_run_at, failure="admission_unconfirmed") == "pending"
+""", due.isoformat(), str(note["notification_id"])], env=child_env, check=True, timeout=40)
+    app = FastAPI()
+    ports = DeviceRoutesPorts(database=actor.factory.begin, warning=lambda *_: None,
+                              ensure_mobile_device_table=lambda: None, now=utc_now_naive,
+                              ensure_outbox_table=lambda: None)
+    app.include_router(DeviceRoutes(ports, resolve_session_user).router)
+    with TestClient(app) as client:
+        url = "/notifications/pending/ack-required"
+        ack = f"/notifications/{note['notification_id']}/delivered"
+        for denied in (other, same_tenant):
+            assert client.get(url, headers=denied.headers).json()["data"]["notifications"] == []
+            assert client.post(ack, headers=denied.headers).status_code == 404
+            assert scoped_status(job, denied.context, case.repository) is None
+        for _ in range(2):
+            items = client.get(url, headers=actor.headers).json()["data"]["notifications"]
+            assert [item["id"] for item in items] == [note["notification_id"]]
+        assert client.post(ack, headers=actor.headers).json()["data"]["delivered"] is True
+        assert client.get(url, headers=actor.headers).json()["data"]["notifications"] == []
+    # Rebuild process-local state on a later day; the original SQL slot is still due.
+    monkeypatch.setattr(scheduler, "_jobs", {})
+    scheduler.refresh_employee_scheduler_jobs()
+    clock.instant = due + timedelta(days=1)
+    monkeypatch.setattr(scheduler, "_execute_job_task", execute)
+    scheduler.run_employee_cron_job(job.job_id, source="cron")
+    after = scheduler.get_employee_cron_jobs(runtime_context=actor.context)[0]["admission_observation"]
+    assert after["status"] == "admitted" and after["scheduled_for"] == note["scheduled_for"]
+    assert after["first_seen_at"] == note["first_seen_at"]
+    assert [item["status"] for item in after["history"]] == ["admitted", "pending", "pending", "pending"]
+    with actor.factory() as db:
+        run = db.query(AgentRunRecord).one()
+        assert db.query(AgentTaskExecutionRecord).one().run_id == run.run_id
+        assert run.status != "completed"
+        assert db.query(NeuroEventLog).filter_by(event_type="cron.admission.admitted").count() == 1
+        assert db.query(MobileNotificationOutbox).one().delivered
+
+
+def test_scoped_atomic_rollback_concurrency_and_revoked_registration(canonical_cron, monkeypatch):
+    case = canonical_cron
+    actor = case.actor
+    job, clock = enrolled(case, monkeypatch)
+    generation = cron.registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+
+    def fail():
+        return observe_scoped(job, actor.context, generation, case.repository, clock.instant,
+                              failure="admission_unconfirmed")
+
+    def reject(mapper, connection, target):
+        raise OperationalError("audit write unavailable", None, Exception("test failure"))
+
+    event.listen(NeuroEventLog, "before_insert", reject)
+    try:
+        assert fail() == "unknown"
+    finally:
+        event.remove(NeuroEventLog, "before_insert", reject)
+    with actor.factory() as db:
+        assert db.query(MobileNotificationOutbox).count() == 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(lambda _: fail(), range(4))) == ["pending"] * 4
+    with actor.factory() as db:
+        assert db.query(MobileNotificationOutbox).count() == 1
+        assert db.query(NeuroEventLog).filter_by(event_type="cron.admission.pending").count() == 4
+    for enabled in (False, True):
+        assert scheduler.set_employee_cron_registration(
+            job.job_id, enabled=enabled, runtime_context=actor.context,
+        )["success"]
+        assert scoped_status(job, actor.context, case.repository) is None
+        assert fail() == "unknown"
+    with actor.factory() as db:
+        assert db.query(MobileNotificationOutbox).count() == 1
+
+
+def test_read_only_host_reports_unknown_then_recovers(canonical_cron, monkeypatch):
+    from sqlalchemy.orm import Session as DatabaseSession, sessionmaker
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.employee_runtime import scheduler_scoped_admission
+
+    case = canonical_cron
+    job, clock = enrolled(case, monkeypatch)
+    slot = clock.instant
+    ctx = case.actor.context
+    generation = cron.registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+
+    class ReadOnly(DatabaseSession):
+        pass
+
+    @event.listens_for(ReadOnly, "after_begin")
+    def read_only(session, transaction, connection):
+        statement = ("SET TRANSACTION READ ONLY" if connection.dialect.name == "postgresql"
+                     else "PRAGMA query_only=ON")
+        connection.exec_driver_sql(statement)
+
+    with case.actor.factory() as db:
+        limited = SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=db.bind, class_=ReadOnly))
+    args = (job, ctx, generation)
+    assert observe_scoped(*args, limited, slot, failure="admission_unconfirmed") == "unknown"
+    assert scoped_status(job, ctx, case.repository) is None
+    monkeypatch.setattr(scheduler_scoped_admission, "datetime", clock)
+    created = slot.astimezone(UTC)
+    for delay in (0, 299, 300):
+        clock.instant = created + timedelta(seconds=delay)
+        assert observe_scoped(*args, case.repository, slot, failure="admission_unconfirmed") == "pending"
+        with case.actor.factory() as db:
+            assert db.query(MobileNotificationOutbox).count() == (2 if delay == 300 else 1)

@@ -987,6 +987,25 @@ class DatasetRagApplicationService:
             )
         return result
 
+    def set_chunk_enabled(
+        self,
+        dataset_id: str,
+        document_id: str,
+        key: str,
+        *,
+        version: int,
+        enabled: bool,
+        access_context: DatasetAccessContext | dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        return self._documents.set_chunk_enabled(
+            dataset_id,
+            document_id,
+            key,
+            version=version,
+            enabled=enabled,
+            access_context=access_context,
+        )
+
     def document_chunks(
         self,
         dataset_id: str,
@@ -1386,6 +1405,14 @@ class DatasetRagApplicationService:
                 protected or retained_standalone or other_qa
             ) and backup.synonyms != normalize_synonyms(state.index.get("synonyms")):
                 return invalid("restore would replace shared dataset synonyms")
+            for key, doc in state.documents.items():
+                if key in protected or not doc.disabled_chunk_keys:
+                    continue
+                incoming = backup.documents.get(key)
+                if incoming is None or not doc.disabled_chunk_keys.issubset(
+                    incoming.disabled_chunk_keys
+                ):
+                    return invalid("disabled chunk identities require review before replacement")
             state.documents = {key: doc for key, doc in state.documents.items() if key in protected}
             state.chunks = [
                 chunk

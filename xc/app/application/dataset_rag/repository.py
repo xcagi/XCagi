@@ -16,6 +16,7 @@ from app.application.dataset_rag.models import (
     _dict_to_retrieved_chunk,
     _document_from_dict,
     _rebuild_job_from_dict,
+    verify_disabled_chunks,
 )
 from app.application.dataset_rag.store_identity import _constant, _float, _pairs
 from app.application.tool_execution_deadline import (
@@ -106,6 +107,10 @@ def _dataset_lock_budget() -> float | None:
 
 
 def _verify_record_owners(state: _DatasetState) -> None:
+    try:
+        verify_disabled_chunks(state.documents, state.chunks)
+    except ValueError as exc:
+        raise DatasetSnapshotError("disabled chunk identity requires review") from exc
     for key, doc in state.documents.items():
         owner = doc.metadata.get("tenant_id")
         if not key or doc.document_id != key or (owner and owner != doc.tenant_id):
