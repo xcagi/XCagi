@@ -51,7 +51,7 @@ class _ChatRichBody extends StatelessWidget {
       final heading = RegExp(r'^(#{1,6})\s+(.+)$').firstMatch(raw);
       final bullet = RegExp(r'^(\s*)[-*+]\s+(.+)$').firstMatch(raw);
       final content = heading?.group(2) ??
-          (bullet == null ? raw : '• '+(bullet.group(2) ?? ''));
+          (bullet == null ? raw : '• ${bullet.group(2) ?? ''}');
       if (line.key != 0) spans.add(const TextSpan(text: '\n'));
       final lineStyle = heading == null ? style :
           style.copyWith(fontWeight: FontWeight.w600, fontSize: (style.fontSize ?? 15) + (heading.group(1)!.length <= 2 ? 3 : 1));

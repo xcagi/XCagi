@@ -1,7 +1,7 @@
-// CI SSOT: generated from FHD/config/duty_roster.json + FHD/{mods,mods_admin}/_employees/*/manifest.json — DO NOT EDIT BY HAND
+// CI SSOT: generated from xc/config/duty_roster.json + xc/{mods,mods_admin}/_employees/*/manifest.json — DO NOT EDIT BY HAND
 /**
  * 编制矩阵（CI SSOT 生成，禁止人手修改）。
- * 来源：FHD/config/duty_roster.json + mods 与 mods_admin 的 _employees 下各 manifest.json
+ * 来源：xc/config/duty_roster.json + mods 与 mods_admin 的 _employees 下各 manifest.json
  * 生成命令：python scripts/dev/sync_duty_roster.py --generate --target frontend
  */
 
@@ -202,7 +202,7 @@ export const YUANGON_PKG_DESCRIPTIONS: Record<string, string> = {
   'intake-dispatcher': '把外部输入（admin 自然语言下达、邮件、微信、客服工单、`mianshi/` 候补包、外部 webhook）规整成结构化 task，写入「待派发」队列；本岗只做语义解析与归一化，不直接选员工、不直接改业务代码。',
   'intent-analyst': '解析用户自然语言需求，提取结构化意图、领域关键词与建议能力；识别用户身份与权限',
   'java-payment-bridge-officer': 'P-W MODstore Java 支付面：PaymentController、OrderService、PAYMENT_CONTRACT 与 Python 代理对齐。',
-  'legacy-archive-curator': 'S-R R3 工作区与 legacy 归档：_archive/、FHD/.archive/、LEGACY_CLEANUP_TRACKING、xcmax-tree 排除项治理。',
+  'legacy-archive-curator': 'S-R R3 工作区与 legacy 归档：_archive/、xc/.archive/、LEGACY_CLEANUP_TRACKING、xcmax-tree 排除项治理。',
   'llm-ops-engineer': '负责 LLM API key 健康检查、真实额度与成本追踪、模型选型、全平台 AI 资产接口盘点，并通过后台巡检主动切换所有平台 AI 员工的运行时模型；切换前确认额度、密钥、目录与健康，切换后复验并在失败时自动回滚。',
   'log-monitor-incident': '归并和分析 xiu-ci.com 所有运行日志、测试报告与覆盖率数据；生成告警摘要并推动事故处置；不修改源码。',
   'market-frontend-dev': '维护 MODstore 市场前端（非工作台视图）：路由视图、API 对接层、Pinia store、HTTP client；严格遵守 Vue 3 Only，禁止引入 React。',
@@ -226,7 +226,7 @@ export const YUANGON_PKG_DESCRIPTIONS: Record<string, string> = {
   'site-content-editor': '维护 xiu-ci.com 营销静态页面的内容、文案、图片引用与数据 JSON；不涉及服务器配置或后端逻辑。',
   'task-router-officer': '把 `intake-dispatcher` 产出的结构化 task 派发给最合适的员工：基于 task.files_hint 与各员工 scope_globs 做匹配，命中多人时按仲裁规则选一人，无人匹配则升级 admin；本岗只做路由决策，不直接改业务代码、不执行任务。',
   'test-qa-runner': '负责全站测试套件的维护与执行：pytest 单元/集成测试、vitest 前端单测、Playwright E2E 测试、pre-commit hooks、覆盖率门禁、CI 工作流测试步骤、TypeScript 类型检查；输出测试结果并推动覆盖率达标；不修改被测源码。',
-  'top-architect': '掌握 XCMAX/FHD/MODstore/移动端/员工体系的全局架构地图，负责架构答疑、学习辅导、升级路线、ADR、跨端影响评审与风险拆解；默认只读分析，变更需派发给对应岗位执行。',
+  'top-architect': '掌握 XCMAX/xc/MODstore/移动端/员工体系的全局架构地图，负责架构答疑、学习辅导、升级路线、ADR、跨端影响评审与风险拆解；默认只读分析，变更需派发给对应岗位执行。',
   'user-customer-service-officer': '面向终端用户的客服 AI 员工：绑定微信账号资产，在 Mac 本地协助沟通；首要能力为需求采集（询问客户需求并推送表单链接）。',
   'vibe-coding-maintainer': '全权维护 vibe-coding 平台核心库（代码工厂、工作流工厂、自然语言解析、运行时校验器、Agent 层、安全模块）、配套测试、文档、示例代码；为 employee-pack-curator 提供稳定的 vibe_eskill_adapter 接口。',
   'workbench-ux-stylist': '专注维护 MODstore 工作台（Workbench）的 UX 与交互：画布、右侧边栏、工作台 Shell、AI 草稿审核组件与整体暗色设计系统；严格遵守 Vue 3 Only。',

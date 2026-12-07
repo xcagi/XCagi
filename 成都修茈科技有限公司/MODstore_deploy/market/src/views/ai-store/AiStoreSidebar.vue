@@ -42,7 +42,7 @@ defineEmits<{
 
 <template>
   <aside class="store-sidebar" aria-label="分类与筛选">
-    <nav class="store-nav" aria-label="商品分类">
+    <nav v-if="tabs.length" class="store-nav" aria-label="员工分类">
       <button
         v-for="tab in tabs"
         :key="tab.id"

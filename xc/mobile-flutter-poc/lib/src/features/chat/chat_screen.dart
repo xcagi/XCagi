@@ -237,7 +237,9 @@ class _ChatScreenState extends _ChatStateActions
             SimpleDialogOption(onPressed: () => Navigator.pop(dialog, item.key), child: Text(item.value)),
         ],
       ));
-      if (mode == null || !mounted || _sending || !_chatScopeCurrent || scope != await _currentToolScope()) return;
+      if (mode == null || !mounted || _sending || !_chatScopeCurrent || scope != await _currentToolScope()) {
+        return;
+      }
       if (mode == 'full') {
         if (!mounted) return;
         final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
@@ -249,7 +251,9 @@ class _ChatScreenState extends _ChatStateActions
         if (confirmed != true) return;
       }
       if (!mounted || _sending || !_chatScopeCurrent || scope != await _currentToolScope() ||
-          generation != client.authGeneration || base != await client.resolveSessionBaseUrl()) return;
+          generation != client.authGeneration || base != await client.resolveSessionBaseUrl()) {
+        return;
+      }
       if (!mounted) return;
       setState(() => _nextApproval = mode == 'manual' ? null : (mode: mode, generation: generation, base: base));
     } catch (_) {
@@ -304,12 +308,12 @@ class _ChatScreenState extends _ChatStateActions
         title: const Text('智能等级'),
         children: [
           Padding(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-              child: Text('当前选择：'+(level == null ? '未设置' : 'L$level')+
-                  '\n当前生效：'+(effective is int ? 'L$effective' : '待核实或未授权')+
-                  (editable ? '' : '\n当前账号仅可查看'))),
+              child: Text('当前选择：${level == null ? '未设置' : 'L$level'}'
+                  '\n当前生效：${effective is int ? 'L$effective' : '待核实或未授权'}'
+                  '${editable ? '' : '\n当前账号仅可查看'}')),
           for (var i = 1; i <= 6; i++)
             SimpleDialogOption(onPressed: editable && i <= maxLevel ? () => Navigator.pop(dialog, i) : null,
-                child: Text('L$i · '+labels[i - 1]+(i > maxLevel ? '（未授权）' : ''))),
+                child: Text('L$i · ${labels[i - 1]}${i > maxLevel ? '（未授权）' : ''}')),
         ],
       ));
       if (chosen == null || !mounted || !_chatScopeCurrent || scope != await _currentToolScope()) return;
@@ -354,21 +358,23 @@ class _ChatScreenState extends _ChatStateActions
         if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope() || result['success'] != true) throw StateError('任务未核实');
         return result;
       }
-      final history = await read('api/conversations/'+Uri.encodeComponent(room), query: {'turn_id': message.turnId});
+      final history = await read('api/conversations/${Uri.encodeComponent(room)}', query: {'turn_id': message.turnId});
       final receipt = history['turn_receipt'] ?? history['active_turn'];
       if (history['id'] != room || history['durable'] != true || history['mod_id'] != '' ||
           receipt is! Map || receipt['turn_id'] != message.turnId || receipt['durable'] != true ||
-          receipt['receipt_kind'] != 'run') throw StateError('未核实原任务');
+          receipt['receipt_kind'] != 'run') {
+        throw StateError('未核实原任务');
+      }
       final runId = receipt['run_id'];
       if (runId is! String || !RegExp(r'^[\w.:-]{1,256}$').hasMatch(runId)) throw StateError('原任务编号无效');
-      final run = (await read('api/agent/runs/'+Uri.encodeComponent(runId)))['data'];
+      final run = (await read('api/agent/runs/${Uri.encodeComponent(runId)}'))['data'];
       if (run is! Map || run['run_id'] != runId) throw StateError('原执行记录未核实');
       final metadata = run['metadata'];
       final runtime = metadata is Map ? metadata['runtime_context'] : null;
       if (runtime is! Map || (runtime['parent_run_id'] ?? '') != '' || (metadata is Map && metadata['subtask_contract'] != null)) throw StateError('原任务范围未核实');
       final taskId = (runtime['task_id'] ?? runId).toString();
       if (taskId.isEmpty || taskId.length > 160) throw StateError('原任务编号无效');
-      final task = (await read('api/mobile/v1/workspace/agent/tasks/'+Uri.encodeComponent(taskId)))['data'];
+      final task = (await read('api/mobile/v1/workspace/agent/tasks/${Uri.encodeComponent(taskId)}'))['data'];
       // Never route an older reply to controls for a newer attempt.
       if (task is! Map || task['task_id'] != taskId ||
           (task['conversation_id'] != null && task['conversation_id'] != '' && task['conversation_id'] != room) ||

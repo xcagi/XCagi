@@ -1,10 +1,12 @@
 <template>
   <div class="industry-step">
     <p class="eyebrow">理解您的业务</p>
-    <h1>{{ companyName || '您的公司' }}属于什么行业？</h1>
+    <h1>告诉小C你的行业是什么</h1>
     <p class="lead">选择接近的方向，也可以用自己的话描述。没有专版的行业使用通用工作空间。</p>
     <label class="sr-only" for="onboarding-industry-search">搜索或描述行业</label>
-    <input id="onboarding-industry-search" class="industry-search" :value="query" placeholder="搜索或描述行业，例如：软件、工厂、设计服务" maxlength="32" @input="$emit('update:query', ($event.target as HTMLInputElement).value)" />
+    <div class="studio-industry-circle">
+      <input id="onboarding-industry-search" class="industry-search" :value="query" placeholder="所属行业" maxlength="32" @input="$emit('update:query', ($event.target as HTMLInputElement).value)" @keydown.enter="confirmInput" />
+    </div>
     <div class="industry-categories" aria-label="行业分类">
       <button v-for="item in [{ id: 'popular', label: '常用' }, ...categories, { id: 'all', label: '全部' }]" :key="item.id" type="button" :aria-pressed="category === item.id" @click="$emit('category', item.id)">{{ item.label }}</button>
     </div>
@@ -21,6 +23,17 @@
 </template>
 <script setup lang="ts">
 import type { CatalogChipRow } from './useProductOnboardingState'
-defineProps<{ companyName: string; query: string; category: string; categories: readonly { id: string; label: string }[]; options: CatalogChipRow[]; hiddenCount: number; selected: string; selectedName: string; hasSpecialPlan: boolean; busy: boolean; loginRequired: boolean }>()
-defineEmits<{ 'update:query': [value: string]; category: [value: string]; select: [value: string]; custom: [value: string]; expand: []; continue: []; back: [] }>()
+const props = defineProps<{ companyName: string; query: string; category: string; categories: readonly { id: string; label: string }[]; options: CatalogChipRow[]; hiddenCount: number; selected: string; selectedName: string; hasSpecialPlan: boolean; busy: boolean; loginRequired: boolean }>()
+const emit = defineEmits<{ 'update:query': [value: string]; category: [value: string]; select: [value: string]; custom: [value: string]; expand: []; continue: []; back: [] }>()
+function confirmInput(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || props.busy) return
+  event.preventDefault()
+  const value = props.query.trim()
+  if (value) {
+    const exact = props.options.find(item => item.name === value || item.id === value)
+    if (exact) emit('select', exact.id)
+    else emit('custom', value)
+  }
+  if (!props.loginRequired && (value || props.selected)) emit('continue')
+}
 </script>

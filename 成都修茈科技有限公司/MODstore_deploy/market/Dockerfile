@@ -1,18 +1,16 @@
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 
-WORKDIR /app
-COPY package*.json ./
-# node:20-alpine 自带 npm 10.8.x 对部分 lockfile 会抛 edgesOut；先升级 npm 再 ci
+WORKDIR /repo/成都修茈科技有限公司/MODstore_deploy/market
+COPY ["成都修茈科技有限公司/MODstore_deploy/market/", "./"]
+COPY ["xc/frontend/src/constants/marketCatalogClassification.ts", "xc/frontend/src/constants/modStoreNavigation.ts", "xc/frontend/src/constants/officeEmployeePack.ts", "/repo/xc/frontend/src/constants/"]
 RUN npm install -g npm@11.13.0 && npm ci
-COPY . .
-
 RUN npm run build
 
 FROM nginx:1.27-alpine
 
-COPY nginx-errors/ /etc/nginx/errors/
-COPY nginx-snippets/ /etc/nginx/snippets/
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/dist /usr/share/nginx/html/market
+COPY ["成都修茈科技有限公司/MODstore_deploy/market/nginx-errors/", "/etc/nginx/errors/"]
+COPY ["成都修茈科技有限公司/MODstore_deploy/market/nginx-snippets/", "/etc/nginx/snippets/"]
+COPY ["成都修茈科技有限公司/MODstore_deploy/market/nginx.conf", "/etc/nginx/conf.d/default.conf"]
+COPY --from=build /repo/成都修茈科技有限公司/MODstore_deploy/market/dist /usr/share/nginx/html/market
 
 EXPOSE 80

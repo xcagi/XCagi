@@ -1,4 +1,4 @@
-# CI SSOT: generated from FHD/config/duty_roster.json + FHD/{mods,mods_admin}/_employees/*/manifest.json — DO NOT EDIT BY HAND
+# CI SSOT: generated from xc/config/duty_roster.json + xc/{mods,mods_admin}/_employees/*/manifest.json — DO NOT EDIT BY HAND
 """与前端 AdminDutyEmployeeGraph 编制矩阵对齐的岗位 ID（单一后端来源）。"""
 
 from __future__ import annotations
@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 # CI SSOT BEGIN
-# 与 FHD config/duty_roster.json areas 块、market yuangonDutyRoster.ts 保持一致
+# 与 xc config/duty_roster.json areas 块、market yuangonDutyRoster.ts 保持一致
 YUANGON_AREAS: Dict[str, Dict[str, object]] = {
     "site-and-marketing": {
         "label": "对外网站与 SEO",
@@ -107,7 +107,7 @@ YUANGON_AREAS: Dict[str, Dict[str, object]] = {
 # CI SSOT END
 
 # CI SSOT BEGIN
-# 六线部门（与 FHD config/duty_roster.json departments 块一致）
+# 六线部门（与 xc config/duty_roster.json departments 块一致）
 SIX_LINE_DEPARTMENTS: Dict[str, Dict[str, object]] = {
     "ops_acquisition": {
         "label": "市场营销部",

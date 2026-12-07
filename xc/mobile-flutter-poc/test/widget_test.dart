@@ -1319,7 +1319,8 @@ void main() {
     await tester.tap(find.text('小C').first);
     await tester.pumpAndSettle();
 
-    expect(find.text('发消息'), findsOneWidget);
+    expect(find.byType(ChatScreen), findsOneWidget);
+    expect(find.text('发消息或安排工作'), findsOneWidget);
     expect(find.text('消息'), findsNothing);
     expect(find.text('AI员工'), findsNothing);
     expect(find.text('工作台'), findsNothing);

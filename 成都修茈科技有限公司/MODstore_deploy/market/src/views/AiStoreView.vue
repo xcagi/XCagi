@@ -3,8 +3,10 @@
     <header class="store-top">
       <div class="store-top__brand">
         <p class="store-eyebrow"><a class="store-home-link" href="/index.html">修茈科技官网</a> / XCAGI · AI 市场</p>
-        <h1 class="store-title">选购 AI 员工与数字素材</h1>
+        <h1 class="store-title">AI 市场</h1>
+        <p class="store-sub">发现业务模块，挑选 AI 员工</p>
       </div>
+      <ElSegmented class="store-types" :model-value="marketType" :options="marketTypes" aria-label="市场类型" @change="setMarketType" />
       <form class="store-search" @submit.prevent="applyFilters">
         <label class="sr-only" for="store-search">搜索</label>
         <input
@@ -12,7 +14,7 @@
           v-model="searchQ"
           class="input store-search__input"
           type="search"
-          placeholder="搜索名称、包名…"
+          :placeholder="marketType === 'module' ? '搜索模块、行业或能力' : '搜索员工、岗位或包名'"
         />
         <button type="submit" class="btn btn-ghost">搜索</button>
       </form>
@@ -61,7 +63,7 @@
         <div v-if="loading" class="state-msg">加载中…</div>
         <div v-else-if="!items.length" class="state-msg muted">
           <template v-if="storeNav === 'office_aux'">暂无商品。JSON 量化报告员与 chart-* 可视化员上架后将显示在此。</template>
-          <template v-else>暂无商品，可切换左侧分类或调整筛选。</template>
+          <template v-else>暂无符合条件的{{ marketType === 'module' ? '模块' : '员工' }}，请调整搜索条件或切换分类。</template>
         </div>
 
         <AiStoreResults
@@ -104,6 +106,10 @@
 
 <script setup lang="ts">
 // 拆分后本文件为组装入口（façade）：逻辑在 ./ai-store/，模板子组件在 ./ai-store/，样式在 ./ai-store/ai-store.css。
+import { ElSegmented } from 'element-plus'
+import 'element-plus/theme-chalk/base.css'
+import 'element-plus/theme-chalk/el-segmented.css'
+import { MOD_STORE_MARKET_TYPES } from '../../../../../xc/frontend/src/constants/modStoreNavigation'
 import AdminDigestUnlockModal from '../components/admin/AdminDigestUnlockModal.vue'
 import { useAdminDigestUnlock } from '../composables/useAdminDigestUnlock'
 import AiStoreSidebar from './ai-store/AiStoreSidebar.vue'
@@ -122,7 +128,9 @@ const truncate = aiStoreTypes.truncate
 const formatSocialCount = aiStoreTypes.formatSocialCount
 const customerServiceLink = aiStoreTypes.customerServiceLink
 
+const marketTypes = [...MOD_STORE_MARKET_TYPES]
 const {
+  marketType, setMarketType,
   loading, err, items, total, storeNav, storeNavTabsDisplay, showAdvancedFilters, bundleDownloading,
   attachModId, mainListTitle, advancedFilterCount, isPackCollectionNav, filters, searchQ, appliedQ,
   facetIndustries, facetArtifacts, facetMaterialCategories, facetLicenseScopes,

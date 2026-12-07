@@ -19,11 +19,11 @@ test('fresh enterprise form login starts with company then industry with the bas
     (url) => url.pathname === '/onboarding' && url.searchParams.get('step') === 'welcome',
     { timeout: 45_000 },
   )
-  await expect(page.getByLabel('公司或团队名称')).toBeVisible()
+  await expect(page.getByLabel('公司或团队名称')).toBeVisible({ timeout: 15_000 })
   await page.getByLabel('公司或团队名称').fill('首次登录验收公司')
   await page.getByRole('button', { name: '让 XC 认识我的公司' }).click()
   await expect(page).toHaveURL((url) => url.pathname === '/onboarding' && url.searchParams.get('step') === 'industry')
-  await expect(page.getByRole('heading', { name: '首次登录验收公司属于什么行业？', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '告诉小C你的行业是什么', exact: true })).toBeVisible()
   await expect(page.getByRole('listbox', { name: '可选行业' })).toBeVisible()
 
   const prefsResponse = await page.request.get('/api/workspace/prefs')

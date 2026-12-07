@@ -76,7 +76,7 @@ def test_admin_on_duty_is_planned_intersect_installed():
 
 # ── 单一生成器守卫：sync_duty_roster.py 产品投影无漂移 ──────────────────────
 def test_sync_duty_roster_targets_in_sync():
-    """通过产品生成器核对桌面端、目录、企业端和移动端投影。"""
+    """通过产品生成器核对桌面端、目录、企业端、移动端及统一仓商店投影。"""
     result = subprocess.run(
         [sys.executable, str(FHD / "scripts" / "dev" / "sync_duty_roster.py"), "--check"],
         capture_output=True,
@@ -87,6 +87,50 @@ def test_sync_duty_roster_targets_in_sync():
         + result.stdout
         + result.stderr
     )
+
+
+def test_retiring_employee_updates_store_projections(tmp_path, monkeypatch):
+    """Synthetic retirement must invalidate stale store projections without deleting a real role."""
+    import ast
+    import runpy
+
+    generator = runpy.run_path(str(FHD / "scripts" / "dev" / "sync_duty_roster.py"))
+    doc = _doc()
+    retired = "seo-sitemap-curator"
+    for block in doc["areas"].values():
+        block["ids"] = [eid for eid in block["ids"] if eid != retired]
+    for department in doc["departments"].values():
+        for block in department["subzones"].values():
+            block["ids"] = [eid for eid in block["ids"] if eid != retired]
+    for name, ids in doc["management_professions"].items():
+        doc["management_professions"][name] = [eid for eid in ids if eid != retired]
+
+    targets = generator["TARGETS"]
+    for target in ("market", "modstore"):
+        original = targets[target].read_text(encoding="utf-8")
+        assert retired in original
+        path = tmp_path / targets[target].name
+        path.write_text(original, encoding="utf-8")
+        monkeypatch.setitem(targets, target, path)
+        manifests = generator["scan_employee_manifests"]()
+        assert not generator["check_target"](target, doc, manifests)
+        updated = generator["generate_target"](target, doc, manifests)
+        assert retired not in updated
+        path.write_text(updated, encoding="utf-8")
+        assert generator["check_target"](target, doc, manifests)
+        if target == "modstore":
+            tree = ast.parse(updated)
+            values = {
+                node.target.id: ast.literal_eval(node.value)
+                for node in tree.body
+                if isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id in {"YUANGON_AREAS", "SIX_LINE_DEPARTMENTS"}
+            }
+            assert values == {
+                "YUANGON_AREAS": doc["areas"],
+                "SIX_LINE_DEPARTMENTS": doc["departments"],
+            }
 
 
 # ── 守卫：前端 EMP_ID_LAYER 不得与 SSOT enterprise_employees 重叠 ──────────
