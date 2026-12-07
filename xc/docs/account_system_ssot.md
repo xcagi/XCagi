@@ -185,7 +185,7 @@ AI 等级定义以产品宪章 P014、P042、§2 为唯一规范；下表是面�
 `request.state.industry_id ← User.industry_id`（admin → 管理端，兜底 通用），再派生 Persona 身份。
 - 实现：[app/middleware/industry_context.py](../app/middleware/industry_context.py)、[app/application/ai_chat/compat/entry.py](../app/application/ai_chat/compat/entry.py)。
 
-行业体系的当前可注册范围为 8 选 1：通用、饰品包装、涂料、考勤、批发、电商、餐饮、物流；管理端为 admin 专用行业，不出现在企业注册选择中。后续新增行业只能先进入 [config/industry_presets.json](../config/industry_presets.json)，再绑定对应 Mod、字段词表、导航标签、示例数据与权限策略。
+企业首次设置支持行业目录与自定义行业描述。基础行业包开放范围为通用、饰品包装、涂料、批发、电商、餐饮、物流；管理端为 admin 专用行业。考勤不再作为新客户行业选项，保留历史账号兼容和通用考勤模块。专属行业包须绑定对应 Mod、字段词表、导航标签、示例数据与权限策略。
 
 Persona 不作为用户可随意填写的字段持久化，统一运行时派生：
 
@@ -240,11 +240,12 @@ Persona 不作为用户可随意填写的字段持久化，统一运行时派生
 | 类型 | 行业 | 状态 | 说明 |
 |------|------|------|------|
 | 基础行业 | 通用 | ga | 所有账号兜底行业；不绑定专属行业包 |
-| 首批行业包 | 饰品包装、涂料、考勤 | pilot/ga 优先 | 已在 `industry_baseline.json` 明确 `industry_packages`，可作为首批真实交付行业；考勤包保留历史行业选择兼容，新交付可作为跨行业通用模块组合使用 |
+| 首批行业包 | 饰品包装、涂料 | pilot/ga 优先 | 已在 `industry_baseline.json` 明确 `industry_packages`，可作为首批真实交付行业 |
+| 通用业务模块 | 考勤 | 历史兼容 | 不作为新行业选择，保留既有账号与跨行业安装能力 |
 | 预置方向 | 批发、电商、餐饮、物流 | draft/pilot | 已有 UI 词表与基础 Mod 组合，正式开放前必须补行业包、测试数据和闭环验证 |
-| 平台行业 | 管理端 | admin-only | 平台运维专用，不进入企业注册 8 选 1 |
+| 平台行业 | 管理端 | admin-only | 平台运维专用，不进入企业注册选择 |
 
-企业注册当前展示 8 选 1：通用、饰品包装、涂料、考勤、批发、电商、餐饮、物流。开放策略不能只看展示列表，还要看 `industry_baseline.json.onboarding_open_industry_ids`：只有进入该列表的行业才允许作为首批自助开通行业；其余行业可以保留为销售/实施选择，但不能声称已完整交付。
+基础行业包开放列表为通用、饰品包装、涂料、批发、电商、餐饮、物流，以 `industry_baseline.json.onboarding_open_industry_ids` 为准。其他行业可选择通用工作空间，不代表专属行业包已完整交付。考勤模块的分发与历史兼容不依赖新行业选项。
 
 行业包必须包含：
 
