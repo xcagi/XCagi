@@ -26,10 +26,10 @@ describe('auth router guards', () => {
     vi.mocked(api.me).mockReset()
   })
 
-  it('redirects legacy home hash to AI store', async () => {
+  it('redirects the legacy about-page market hash to AI store', async () => {
     const guard = installAndGetGuard()
 
-    await expect(guard({ name: 'home', hash: '#ai-market', meta: {}, query: {}, fullPath: '/' })).resolves.toEqual({
+    await expect(guard({ name: 'about', hash: '#ai-market', meta: {}, query: {}, fullPath: '/about#ai-market' })).resolves.toEqual({
       name: 'ai-store',
       replace: true,
     })

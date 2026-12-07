@@ -73,6 +73,23 @@ it('the consolidated solutions entry preserves legacy contact destinations and f
   }
 })
 
+it('official storefront links open the public catalog including the legacy shop landing', () => {
+  const store = '/market/ai-store'
+  expect(market.getAttribute('href')).toBe(store)
+  for (const [page, selector] of [
+    ['download.html', '.web-row a'],
+    ['services.html', 'a.card-link'],
+    ['developer.html', 'main article a'],
+  ]) {
+    const links = Array.from(parse(readFileSync(join(site, page), 'utf8')).querySelectorAll(selector))
+    const entry = links.find((link) => page === 'download.html' || link.textContent?.includes('AI 市场'))
+    expect(entry?.getAttribute('href')).toBe(store)
+  }
+  const legacy = parse(readFileSync(join(site, 'app.html'), 'utf8'))
+  expect(legacy.querySelector('meta[http-equiv="refresh"]')?.getAttribute('content')).toBe('0;url=' + store)
+  expect(legacy.querySelector('a')?.getAttribute('href')).toBe(store)
+})
+
 it('native homepage destinations match the shared header and expose a no-script footer fallback', () => {
   const page = parse(html)
   for (const selector of selectors) {

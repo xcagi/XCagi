@@ -17,6 +17,25 @@ afterEach(() => {
 })
 
 describe('router index behavior', () => {
+  it('routes guests to the catalog, protects checkout and keeps the signed-in workbench entry', async () => {
+    const router = (await import('./index')).default
+    localStorage.removeItem('modstore_token')
+
+    await router.push('/')
+    expect(router.currentRoute.value.name).toBe('ai-store')
+    await router.push('/catalog/42')
+    expect(router.currentRoute.value.name).toBe('catalog-detail')
+    await router.push('/checkout/42')
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.redirect).toBe('/checkout/42')
+
+    localStorage.setItem('modstore_token', 'router-token')
+    await router.push('/')
+    expect(router.currentRoute.value.name).toBe('workbench-home')
+    await router.push('/#ai-market')
+    expect(router.currentRoute.value.name).toBe('ai-store')
+  })
+
   it('exposes the market overview behind the existing admin guard', async () => {
     const router = (await import('./index')).default
     expect(router.getRoutes().find((route) => route.path === '/admin')?.redirect).toBe('/admin/overview')

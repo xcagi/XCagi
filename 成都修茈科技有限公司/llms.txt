@@ -32,7 +32,7 @@
 - [可视化展示](https://xiu-ci.com/visualization)：AI 业务与软件下载数据可视化。
 - [新闻资讯](https://xiu-ci.com/news.html)：产品动态与企业业务自动化行业观察。
 - [开发者中心](https://xiu-ci.com/developer.html)：第三方开发者门户与开放生态说明。
-- [AI 市场](https://xiu-ci.com/market/)：Mod 与 AI 员工市场。
+- [AI 市场](https://xiu-ci.com/market/ai-store)：Mod 与 AI 员工市场。
 - [隐私政策](https://xiu-ci.com/privacy.html)：数据处理与隐私说明。
 - [Excel 转 AI](https://xiu-ci.com/excel-to-ai.html)：Excel 单据自动化场景说明。
 
