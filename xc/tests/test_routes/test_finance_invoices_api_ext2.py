@@ -359,3 +359,83 @@ class TestFinanceMarketInvoiceReview:
                 json={"action": "reject", "reject_reason": "invalid"},
             )
         assert resp.status_code == 200
+
+
+
+class TestFinanceCrmInvoiceOwnership:
+    @pytest.fixture
+    def crm(self, monkeypatch, tmp_path):
+        import sqlite3
+
+        from app.domain.shared_services import user_cs_crm_store as store
+        from app.domain.shared_services import user_cs_pipeline as pipeline
+
+        root = tmp_path / "user_cs_pipelines"
+        root.mkdir()
+        monkeypatch.setattr(pipeline, "_pipeline_roots", lambda: [root])
+        monkeypatch.setattr(store, "_pipeline_roots", lambda: [root])
+        first = store._ensure_opportunity(101)
+        second = store._ensure_opportunity(202)
+        return store, pipeline, root, first["id"], second["id"], sqlite3
+
+    @pytest.mark.parametrize("mode", ["both", "customer", "opportunity"])
+    def test_valid_route(self, crm, mode):
+        store, pipeline, _, first, _, sqlite3 = crm
+        payload = {"market_user_id": 101, "opportunity_id": first}
+        if mode == "customer":
+            payload.pop("opportunity_id")
+        elif mode == "opportunity":
+            payload.pop("market_user_id")
+        with _admin_session():
+            response = TestClient(_make_app()).post(
+                "/api/finance/invoices/crm/issue", json=payload
+            )
+        assert response.status_code == 200
+        invoice = response.json()["invoice"]
+        assert invoice["market_user_id"] == 101
+        assert invoice["opportunity_id"] == first
+        with sqlite3.connect(store._crm_db_path()) as conn:
+            assert conn.execute(
+                "SELECT market_user_id, opportunity_id FROM cs_crm_invoices"
+            ).fetchall() == [(101, first)]
+        assert pipeline.load_pipeline(101)["crm_invoice_id"] == invoice["id"]
+
+    @pytest.mark.parametrize("mode", ["wrong", "missing", "new_customer", "stale"])
+    def test_invalid_route_no_new_business_records(self, crm, mode):
+        store, pipeline, root, first, second, sqlite3 = crm
+        payload = {"market_user_id": 101, "opportunity_id": second}
+        if mode == "missing":
+            payload["opportunity_id"] = max(first, second) + 100
+        elif mode == "new_customer":
+            payload["market_user_id"] = 303
+        elif mode == "stale":
+            doc = pipeline.load_pipeline(101)
+            doc["crm_opportunity_id"] = second
+            pipeline.save_pipeline(doc)
+            payload.pop("opportunity_id")
+        before = {p.name: p.read_bytes() for p in root.glob("*.json")}
+        with _admin_session():
+            response = TestClient(_make_app()).post(
+                "/api/finance/invoices/crm/issue", json=payload
+            )
+        assert response.status_code == 400
+        assert response.json()["success"] is False
+        assert {p.name: p.read_bytes() for p in root.glob("*.json")} == before
+        with sqlite3.connect(store._crm_db_path()) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM cs_crm_invoices").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM cs_crm_opportunities").fetchone()[0] == 2
+
+    def test_store_rejects_invalid_pair_without_creating_opportunity(self, crm):
+        store, _, root, first, second, sqlite3 = crm
+        before = {p.name: p.read_bytes() for p in root.glob("*.json")}
+        for uid, oid in [(101, second), (101, max(first, second) + 100), (303, second)]:
+            with pytest.raises(ValueError, match="商机"):
+                store.create_crm_invoice_for_pipeline(uid, opportunity_id=oid)
+        result = store.create_crm_invoice_for_pipeline(101, amount_cents=100)
+        assert result["opportunity_id"] == first
+        assert {p.name: p.read_bytes() for p in root.glob("*.json")} == before
+        with sqlite3.connect(store._crm_db_path()) as conn:
+            assert conn.execute(
+                "SELECT market_user_id, opportunity_id, amount_cents FROM cs_crm_invoices"
+            ).fetchall() == [(101, first, 100)]
+            assert conn.execute("SELECT COUNT(*) FROM cs_crm_opportunities").fetchone()[0] == 2
