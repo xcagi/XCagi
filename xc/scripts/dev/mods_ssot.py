@@ -75,6 +75,12 @@ NO_XCAGI_EXPORT_MODS = frozenset(
     {
         "accessories-packaging-industry",
         "coating-industry",
+        "chemical-materials-industry",
+        "food-beverage-industry",
+        "textile-apparel-industry",
+        "pharma-medical-industry",
+        "packaging-printing-industry",
+        "home-furniture-industry",
         "lan-gate-ai-employee",
         "sz-qsm-pro",
         "taiyangniao-pro",
