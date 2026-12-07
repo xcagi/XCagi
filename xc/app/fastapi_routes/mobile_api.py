@@ -84,6 +84,20 @@ async def get_mobile_user(
                 if user is not None:
                     if not user.is_active:
                         return None
+                    session_id = str(jwt_payload.get("session_id") or "").strip()
+                    if not session_id.startswith("mobile-relay-"):
+                        from app.db.models.user import Session
+                        from app.infrastructure.session.session_manager import session_has_expired
+
+                        if not session_id:
+                            return None
+                        session = (
+                            db.query(Session)
+                            .filter(Session.session_id == session_id, Session.user_id == uid)
+                            .first()
+                        )
+                        if session is None or session_has_expired(db, session):
+                            return None
                     _ = (
                         user.id,
                         user.username,

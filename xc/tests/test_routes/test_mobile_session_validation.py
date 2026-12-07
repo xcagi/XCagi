@@ -110,3 +110,70 @@ def test_invalid_session_stops_before_market_readback(state, mobile_validation, 
     entitlements.assert_not_awaited()
     access.assert_not_awaited()
     refresh.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["valid", "revoked", "expired", "owner-changed", "disabled", "trial-expired",
+     "missing-session", "invalid-signature", "refresh-token", "unavailable"],
+)
+def test_ordinary_bearer_business_identity_requires_live_bound_session(
+    state, mobile_validation, trusted_actor, monkeypatch
+):
+    from app.db.models.user import User
+    from sqlalchemy.exc import OperationalError
+
+    client, entitlements, access, refresh = mobile_validation
+    owner = trusted_actor()
+    other = trusted_actor()
+    session_id = get_session_manager().create_session(owner.user_id)["session_id"]
+    # An ambient valid cookie/header must not replace the signed session.
+    client.cookies.set("session_id", other.session_id)
+    tokens = issue_mobile_tokens(
+        user_id=owner.user_id,
+        session_id="" if state == "missing-session" else session_id,
+        account_kind="enterprise",
+    )
+    token = tokens["refresh_token" if state == "refresh-token" else "access_token"]
+    if state == "invalid-signature":
+        head, payload, signature = token.split(".")
+        signature = ("A" if signature[0] != "A" else "B") + signature[1:]
+        token = ".".join((head, payload, signature))
+    with owner.factory.begin() as db:
+        row = db.query(Session).filter_by(session_id=session_id).one()
+        if state == "revoked":
+            db.delete(row)
+        elif state == "expired":
+            row.expires_at = utc_now_naive() - timedelta(minutes=1)
+        elif state == "owner-changed":
+            row.user_id = other.user_id
+        elif state == "disabled":
+            db.get(User, owner.user_id).is_active = False
+        elif state == "trial-expired":
+            row.verified_trial_expires_at = utc_now_naive() - timedelta(minutes=1)
+
+    if state == "unavailable":
+        monkeypatch.setattr(
+            "app.db.session.get_host_db",
+            Mock(side_effect=OperationalError("synthetic unavailable", {}, None)),
+        )
+
+    headers = {"Authorization": "Bearer " + token, "X-Session-ID": other.session_id}
+    expected = 200 if state == "valid" else 503 if state == "unavailable" else 401
+    identity = client.get("/api/mobile/v1/me", headers=headers)
+    validation = client.get(VALIDATE, headers=headers)
+    assert identity.status_code == expected, identity.text
+    assert validation.status_code == expected, validation.text
+    if state == "valid":
+        assert identity.json()["data"]["user"]["id"] == owner.user_id
+        assert validation.json()["data"]["session_id"] == session_id
+        entitlements.assert_awaited_once_with(session_id)
+        access.assert_awaited_once_with(session_id)
+        refresh.assert_called_once_with(session_id)
+    else:
+        entitlements.assert_not_awaited()
+        access.assert_not_awaited()
+        refresh.assert_not_called()
+    if state == "unavailable":
+        for response in (identity, validation):
+            assert response.json()["detail"]["code"] == "AUTH_BACKEND_UNAVAILABLE"
