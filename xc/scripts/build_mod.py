@@ -154,6 +154,42 @@ def _build_staged(
                 _write_reproducible_file(zf, full, rel)
                 written.append(rel)
 
+        # Admin employee archives are self-contained. Compose only official,
+        # roster-owned skill modules, before hashing/signing all ZIP members.
+        # Do not allow an arbitrary third-party manifest to name local files.
+        if (
+            src.resolve().parent
+            in {
+                REPO_ROOT / "mods_admin" / "_employees",
+                REPO_ROOT / "mods" / "_employees",
+            }
+            and (src / "management_skills").is_dir()
+        ):
+            roster = json.loads(
+                (REPO_ROOT / "config" / "duty_roster.json").read_text(encoding="utf-8")
+            )
+            owners = roster["management_skill_owners"]
+            for contract in sorted((src / "management_skills").glob("*/contract.json")):
+                skill = contract.parent.name
+                if owners.get(skill) != mod_id or src.name != mod_id:
+                    raise ValueError("skill is not assigned to this official employee")
+                metadata = json.loads(contract.read_text(encoding="utf-8"))
+                module = metadata["module"]
+                if not module.isidentifier():
+                    raise ValueError("invalid management skill module")
+                rel = Path("backend", "employees", module + ".py")
+                source = REPO_ROOT / "mods" / "employees" / ("store-" + skill) / rel
+                if (
+                    source.resolve() != source
+                    or hashlib.sha256(source.read_bytes()).hexdigest() != metadata["module_sha256"]
+                ):
+                    raise ValueError("management skill module does not match reviewed contract")
+                member = (contract.parent.relative_to(src) / rel).as_posix()
+                if member in written:
+                    raise ValueError("duplicate management skill module")
+                _write_reproducible_file(zf, source, member)
+                written.append(member)
+
     if sign:
         assert private_key is not None
         if str(REPO_ROOT) not in sys.path:

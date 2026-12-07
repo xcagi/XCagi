@@ -49,6 +49,27 @@ def test_same_digest_retry_preserves_original_provenance_and_rejects_old_release
     assert store.append_package(_record(), source) == saved
 
 
+@pytest.mark.parametrize("missing", [False, True])
+def test_local_archive_retry_requires_original_bytes(monkeypatch, tmp_path, missing):
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    source = tmp_path / "package.zip"
+    source.write_bytes(b"original release")
+    saved = store.append_package(_record(), source)
+    archive = store.files_dir() / saved["stored_filename"]
+    index = store.packages_path().read_bytes()
+    if missing:
+        archive.unlink()
+    else:
+        archive.write_bytes(b"other bytes")
+    with pytest.raises(store.PackageConflictError):
+        store.append_package(_record(source="b"), source)
+    assert store.packages_path().read_bytes() == index
+    if missing:
+        assert not archive.exists()
+    else:
+        assert archive.read_bytes() == b"other bytes"
+
+
 def test_failed_catalog_commit_leaves_previous_files_intact(monkeypatch, tmp_path):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     source = tmp_path / "package.zip"

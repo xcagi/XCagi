@@ -66,3 +66,23 @@ def test_host_employee_denial_reaches_the_user_instead_of_generic_text():
         },
     )
     assert public_step_error(step) == "宿主管理员工和专用工具需要平台管理员权限"
+
+
+
+def test_market_employee_uses_own_entitlement_at_execution_and_after_revocation(trusted_actor, monkeypatch):
+    from app.application.employee_runtime.tool_scope import store_employee_denial
+    from app.db.models.user import Session as UserSession
+    from app.mod_sdk import duty_roster
+
+    monkeypatch.setattr(duty_roster, "retired_duty_employee_ids", lambda: {"former-role"})
+    sku = "store-former-role"
+    account = trusted_actor(mod_id=sku)
+    other = trusted_actor(mod_id="another-product")
+    assert store_employee_denial([sku], {}, account.context) is None
+    assert store_employee_denial([sku], {}, {})["error_code"] == "employee_store_entitlement_required"
+    assert store_employee_denial([sku], {}, other.context)["error_code"] == "employee_store_entitlement_required"
+    assert store_employee_denial([sku], {"handler": "specialized"}, account.context)["success"] is False
+    assert store_employee_denial([sku], {"assignments": []}, account.context)["success"] is False
+    with account.factory.begin() as db:
+        db.get(UserSession, account.session_row_id).entitled_mod_ids_json = "[]"
+    assert store_employee_denial([sku], {}, account.context)["error_code"] == "employee_store_entitlement_required"

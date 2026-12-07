@@ -7,7 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import contains_eager, joinedload
 
 logger = logging.getLogger("app.domain.shared_services.inventory_service")
 INVENTORY_EXPORT_ROW_LIMIT = 50_000
@@ -60,10 +60,14 @@ class InventoryLookupMixin:
                 keyword=keyword,
             )
             total = query.count()
+            ledger = _facade().InventoryLedger
             items = (
-                query.order_by(
-                    _facade().InventoryLedger.created_at.desc(), _facade().InventoryLedger.id.desc()
+                query.options(
+                    contains_eager(ledger.product),
+                    joinedload(ledger.warehouse),
+                    joinedload(ledger.location),
                 )
+                .order_by(ledger.created_at.desc(), ledger.id.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()

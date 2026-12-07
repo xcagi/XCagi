@@ -41,7 +41,7 @@ export function useCorpAgentEngine() {
   const agentStore = useAgentStore()
 
   async function finishWithReply(thinkingMsgId: string, text: string, mode: 'idle' | 'error' = 'idle') {
-    agentStore.updateLastMessage({ content: text, isLoading: false })
+    agentStore.updateLastMessage({ content: text, isLoading: false, isError: mode === 'error' })
     agentStore.setMode(mode)
     agentStore.isLoading = false
   }
@@ -61,11 +61,12 @@ export function useCorpAgentEngine() {
 
     const pathname = `${location.pathname}`
     const pageId = resolveCorpPageId(pathname)
-    const domExcerpt = serializeVisibleDom().slice(0, 800)
+    // 合并页包含企业需求表单，公开咨询不隐式采集表单或签名链接。
+    const domExcerpt = pageId === 'solutions' ? '' : serializeVisibleDom().slice(0, 800)
 
     try {
       const context: AgentContext = {
-        route: `${location.pathname}${location.search}`,
+        route: pageId === 'solutions' ? pathname : `${location.pathname}${location.search}`,
         pageTitle: document.title,
         pageSummary: getStructuredPageSummary({ corpPathname: pathname, domExcerpt }),
         userMessage: text || displayText,
@@ -105,8 +106,8 @@ export function useCorpAgentEngine() {
         context.history,
         imageDataUrl || null,
       )
-      const reply = llmReply || (pageId === 'solutions' ? '咨询暂不可用，请稍后重试，或通过联系我们页提交需求。' : fallbackReply(location.origin))
-      await finishWithReply('', reply)
+      const reply = llmReply || (pageId === 'solutions' ? '咨询暂不可用，请稍后重试，或在本页提交需求。' : fallbackReply(location.origin))
+      await finishWithReply('', reply, !llmReply && pageId === 'solutions' ? 'error' : 'idle')
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
       await finishWithReply('', `暂时无法处理：${msg}`, 'error')
@@ -161,19 +162,26 @@ async function tryCorpLlmChat(
 ): Promise<string | null> {
   try {
     const page = getCorpPageKnowledge(pageId)
-    const historyMsgs = history
-      .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.isLoading)
-      .slice(-8)
+    const recent = history.filter((m) =>
+      (m.role === 'user' || m.role === 'assistant') && !m.isLoading && !m.isError,
+    )
+    // handleInput 已将本轮用户消息写入 store，最终请求末尾会再加入其多模态正文。
+    // 解决方案页不应重复发送当前问题，或把失败提示作为成功历史。
+    if (pageId === 'solutions') {
+      const last = recent[recent.length - 1]
+      if (last?.role === 'user' && last.content === userText) recent.pop()
+    }
+    const historyMsgs = recent.slice(-8)
       .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
 
     const visitorId = getOrCreateCorpVisitorId()
     try {
-      const intakeName = String(getBridge()?.getState?.()?.name || '').trim()
+      const intakeName = pageId === 'solutions' ? '' : String(getBridge()?.getState?.()?.name || '').trim()
       if (intakeName) setCorpVisitorLabel(intakeName)
     } catch {
       // ignore
     }
-    const visitorLabel = getCorpVisitorLabel()
+    const visitorLabel = pageId === 'solutions' ? '' : getCorpVisitorLabel()
     const userContent = buildUserMultimodalContent(userText, imageDataUrl ? [imageDataUrl] : [])
 
     const res = (await api.agentCorpChat({

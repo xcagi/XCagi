@@ -44,23 +44,7 @@ def _craft_workshop_pkg_ids() -> frozenset[str]:
             raise TypeError("craft-workshop employee IDs must be a collection")
         return frozenset((str(x).strip() for x in ids if str(x).strip()))
     except RECOVERABLE_ERRORS:
-        return frozenset(
-            {
-                "intent-analyst",
-                "employee-planner",
-                "artifact-generator",
-                "quality-validator",
-                "miniapp-builder",
-                "script-binder",
-                "workflow-automator",
-                "pack-registrar",
-                "sandbox-tester",
-                "code-validator",
-                "self-checker",
-                "host-checker",
-                "hex-quality-assessor",
-            }
-        )
+        return frozenset()
 
 
 CRAFT_WORKSHOP_STANDBY_IDS = _craft_workshop_pkg_ids()

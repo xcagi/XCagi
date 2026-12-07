@@ -17,7 +17,9 @@ from modstore_server.eventing.global_bus import neuro_bus as default_neuro_bus
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 from modstore_server.services.employee import (
     EmployeeRuntimeClient,
+    ManagementDispatchRequired,
     get_default_employee_client,
+    require_store_execution_id,
 )
 
 
@@ -47,6 +49,7 @@ class EmployeeApplicationService:
         *,
         user_id: int = 0,
     ) -> dict[str, Any]:
+        require_store_execution_id(employee_id)
         data = payload or {}
         try:
             out = self._runtime.execute_task(
@@ -70,6 +73,8 @@ class EmployeeApplicationService:
                 )
             )
             return out
+        except ManagementDispatchRequired:
+            raise
         except RECOVERABLE_ERRORS:
             self._bus.publish(
                 new_event(

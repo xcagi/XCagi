@@ -53,3 +53,15 @@ def test_missing_duty_roster_cannot_admit_an_old_management_pack(monkeypatch):
     )
     assert employee_pack_allowed_in_runtime("top-architect", {}) is False
     assert employee_pack_allowed_in_runtime("excel-generate-employee", {}) is True
+
+
+
+def test_retired_employee_denied_on_both_planes_even_with_stale_manifest(monkeypatch):
+    from app.mod_sdk import duty_roster
+
+    monkeypatch.setattr(duty_roster, "retired_duty_employee_ids", lambda: frozenset({"former-role"}))
+    for plane in ("personal", "enterprise"):
+        monkeypatch.setenv("XCAGI_PRODUCT_SKU", plane)
+        assert not employee_pack_allowed_in_runtime("former-role", {"id": "former-role"})
+        assert not employee_pack_allowed_in_runtime("stale-install", {"id": "former-role"})
+        assert employee_execution_block_reason("former-role", {}) == "员工岗位已退役。"

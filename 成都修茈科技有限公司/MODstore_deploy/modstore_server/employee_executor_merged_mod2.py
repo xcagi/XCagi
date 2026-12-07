@@ -12,6 +12,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.services.employee import is_migrated_store_product, require_store_execution_id
 
 
 def _load_public_module():
@@ -896,6 +897,7 @@ def execute_employee_task(
     *,
     bench_llm_override: _facade().Optional[_facade().Tuple[str, str]] = None,
 ) -> _facade().Dict[str, _facade().Any]:
+    require_store_execution_id(employee_id)
     t0 = _facade().time.perf_counter()
     payload = dict(input_data or {})
     payload.pop("_trusted_duty_contract_execution", None)
@@ -919,6 +921,15 @@ def execute_employee_task(
             pack = _facade().load_employee_pack_resolved(
                 session, employee_id, user_id=user_id or None, execute=True
             )
+            require_store_execution_id(str(pack["pack_id"]))
+            manifest = pack.get("manifest") or {}
+            manifest_id = str(manifest.get("id") or "")
+            require_store_execution_id(manifest_id)
+            if is_migrated_store_product(str(pack["pack_id"])) or is_migrated_store_product(manifest_id):
+                if manifest_id != str(pack["pack_id"]) or not manifest.get("employee_config_v2"):
+                    raise PermissionError("商店员工包与已授权的商品不匹配")
+                if payload.get("handler") == "specialized" or "assignments" in payload:
+                    raise PermissionError("商店员工只执行本商品声明的技能")
             from modstore_server.strategic_execution_contract import verify_execution_binding
 
             verify_execution_binding(employee_id, user_id=user_id, pack=pack, payload=payload)

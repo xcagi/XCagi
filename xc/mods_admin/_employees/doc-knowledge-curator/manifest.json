@@ -75,9 +75,8 @@
         "name": "文档知识管理员"
       },
       "depends_on": [
-        "mods-and-eskill-curator",
-        "vibe-coding-maintainer",
-        "employee-pack-curator"
+        "top-architect",
+        "employee-interview-assistant"
       ]
     },
     "actions": {
@@ -92,12 +91,27 @@
         "read_only": true,
         "input_schema": {
           "type": "object",
-          "required": ["facts"],
-          "properties": {"facts": {"type": "array"}}
+          "required": [
+            "facts"
+          ],
+          "properties": {
+            "facts": {
+              "type": "array"
+            }
+          }
         },
         "output_schema": {
           "type": "object",
-          "required": ["ok", "status", "summary", "accepted_entries", "rejected_entries", "evidence", "read_only", "side_effects"]
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "accepted_entries",
+            "rejected_entries",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
         },
         "burn_in_fixture": {
           "facts": [
@@ -178,13 +192,17 @@
     "init": "mod_init"
   },
   "depends_on": [
-    "mods-and-eskill-curator",
-    "vibe-coding-maintainer",
-    "employee-pack-curator"
+    "top-architect",
+    "employee-interview-assistant"
   ],
   "triggers": {
     "on_error": true,
     "on_quality_fail": true,
     "on_coverage_miss": false
-  }
+  },
+  "management_skill_dependencies": [
+    "mods-and-eskill-curator",
+    "vibe-coding-maintainer",
+    "employee-pack-curator"
+  ]
 }

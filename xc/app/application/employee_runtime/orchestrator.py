@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
@@ -23,6 +25,7 @@ from app.application.workflow.workflow_types import PlanGraph, WorkflowNode, val
 from app.domain.employee.collaboration_graph import CollaborationGraph
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.subtask_contract import EmployeeAssignment, SubtaskContractError
+from app.mod_sdk.duty_roster import load_duty_roster_document
 
 logger = logging.getLogger(__name__)
 ASSIGNMENT_PROTOCOL = "employee.assignments.v1"
@@ -141,6 +144,12 @@ def _collaboration_failure(employee_id: str, code: str, message: str) -> dict[st
 
 
 def _resolve_depends_on(manifest: dict[str, Any], config: dict[str, Any]) -> list[str]:
+    if "management_skill_dependencies" in manifest:
+        owners = load_duty_roster_document().get("management_skill_owners", {})
+        return [
+            "skill:" + key if key in owners else key
+            for key in manifest["management_skill_dependencies"]
+        ]
     deps: list[str] = []
     collab = config.get("collaboration") if isinstance(config.get("collaboration"), dict) else {}
     if not isinstance(collab, dict):
@@ -167,6 +176,16 @@ def build_global_collaboration_graph() -> CollaborationGraph:
             continue
         cfg = parse_employee_config_v2(manifest)
         graph.add(pid, _resolve_depends_on(manifest, cfg))
+        if not pack.get("pack_dir") or "management_skill_dependencies" not in manifest:
+            continue
+        owners = load_duty_roster_document().get("management_skill_owners", {})
+        directory = Path(pack["pack_dir"]) / "management_skills"
+        for path in directory.glob("*/contract.json"):
+            skill = path.parent.name
+            if owners.get(skill) != pid or path.resolve() != path.absolute():
+                continue
+            contract = json.loads(path.read_text(encoding="utf-8"))
+            graph.add("skill:" + skill, _resolve_depends_on(contract, {}))
     return graph
 
 
@@ -198,13 +217,16 @@ class EmployeeOrchestrator:
         scope = _request_scope(eid, task, dict(runtime_context or {}))
         if assignments is not None:
             return self._assignment_plan(eid, task, assignments, scope)
-        cycle = self.graph.execution_cycle(eid)
+        owners = load_duty_roster_document().get("management_skill_owners", {})
+        skill = (runtime_context or {}).get("_management_skill_id")
+        root = "skill:" + skill if isinstance(skill, str) and owners.get(skill) == eid else eid
+        cycle = self.graph.execution_cycle(root)
         if cycle:
             logger.warning("employee collaboration cycle rejected")
             raise CollaborationPlanError(
                 "员工协作依赖存在环，未执行任何节点", "employee_dependency_cycle"
             )
-        order = self.graph.execution_order(eid)
+        order = self.graph.execution_order(root)
         if len(order) <= 1:
             return None
         if any(worker not in self.graph.edges for worker in order):
@@ -212,7 +234,7 @@ class EmployeeOrchestrator:
                 "员工协作依赖的员工包不存在，未执行任何节点", "employee_dependency_missing"
             )
 
-        exec_order = order if include_root else [n for n in order if n != eid]
+        exec_order = order if include_root else [n for n in order if n != root]
         if not exec_order:
             return None
 
@@ -230,6 +252,10 @@ class EmployeeOrchestrator:
             direct_deps = [
                 d for d in self.graph.edges.get(node_eid, []) if d in exec_order and d != node_eid
             ]
+            skill_id = node_eid.removeprefix("skill:") if node_eid.startswith("skill:") else None
+            if skill_id is not None and skill_id not in owners:
+                raise CollaborationPlanError("员工技能无承接者", "employee_dependency_missing")
+            employee = owners[skill_id] if skill_id is not None else node_eid
             nodes.append(
                 WorkflowNode(
                     node_id=task_ids[node_eid],
@@ -238,11 +264,12 @@ class EmployeeOrchestrator:
                     risk=context_spec.risk,
                     idempotent=context_spec.idempotent,
                     params={
-                        "employee_id": node_eid,
+                        "employee_id": employee,
                         "task": (
-                            task if include_root and node_eid == eid else f"上游协作：{node_eid}"
+                            task if include_root and node_eid == root else f"上游协作：{node_eid}"
                         ),
                         "input": {
+                            **({"management_skill_id": skill_id} if skill_id is not None else {}),
                             "invoke_mode": "collaboration_context",
                             "source": "employee_collaboration",
                             "client_surface": "employee_runtime",
@@ -375,7 +402,14 @@ class EmployeeOrchestrator:
         manifest = manifest or {}
         config = config or {}
         if assignments is None:
-            self.depends_on(employee_id, manifest, config)
+            owner = (runtime_context or {}).get("_management_skill_id")
+            owners = load_duty_roster_document().get("management_skill_owners", {})
+            graph_id = (
+                "skill:" + owner
+                if isinstance(owner, str) and owners.get(owner) == employee_id
+                else employee_id
+            )
+            self.depends_on(graph_id, manifest, config)
         try:
             plan = self.build_plan(
                 employee_id,
@@ -510,6 +544,8 @@ def _project_collaboration_result(employee_id: str, plan: PlanGraph, run: Any) -
             and step.action == node.action
             and list(step.depends_on) == list(node.depends_on)
             and step.params.get("employee_id") == node.params.get("employee_id")
+            and (step.params.get("input") or {}).get("management_skill_id")
+            == (node.params.get("input") or {}).get("management_skill_id")
         )
         exact = exact and bound
         seen.add(step.node_id)

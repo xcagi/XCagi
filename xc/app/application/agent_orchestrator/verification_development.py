@@ -66,6 +66,16 @@ def development_action(params: dict) -> tuple[str, str]:
     payload = params.get("input")
     if not isinstance(payload, dict) or payload.get("handler") != "specialized":
         return "", ""
+    skill = payload.get("management_skill_id")
+    if skill:
+        from app.mod_sdk.duty_roster import load_duty_roster_document
+
+        if (
+            not isinstance(skill, str)
+            or load_duty_roster_document().get("management_skill_owners", {}).get(skill) != employee
+        ):
+            return "", ""
+        employee = skill
     tool = str(payload.get("tool") or "").strip()
     return (employee, tool) if (employee, tool) in _ACTIONS else ("", "")
 
@@ -75,11 +85,13 @@ def _pack(employee: str) -> dict:
         load_employee_pack_from_disk,
         verify_direct_python_pack_trust,
     )
+    from app.mod_sdk.duty_roster import load_duty_roster_document
     from app.mod_sdk.employee_specialized_tools import get_employee_tools
 
-    pack = load_employee_pack_from_disk(employee)
+    official = load_duty_roster_document().get("management_skill_owners", {}).get(employee)
+    pack = load_employee_pack_from_disk(official or employee)
     if (
-        pack.get("pack_id") != employee
+        pack.get("pack_id") != (official or employee)
         or not verify_direct_python_pack_trust(pack["pack_dir"])[0]
         or not any(
             owner == employee and tool in get_employee_tools(employee) for owner, tool in _ACTIONS
@@ -441,6 +453,9 @@ def development_preflight(step: Any, context: dict) -> tuple[dict, dict | None]:
 
 def specialized_development_context(employee: str, payload: dict, context: dict) -> dict:
     """Preserve legacy local tool ports; signed/SQL calls must rebind their real scope."""
+    payload = dict(payload)
+    if context.get("_management_skill_id"):
+        payload.setdefault("management_skill_id", context["_management_skill_id"])
     params = {"employee_id": employee, "input": payload}
     if not development_action(params)[1]:
         if "_development_contract" in context:
@@ -456,9 +471,13 @@ def specialized_development_context(employee: str, payload: dict, context: dict)
     step = (
         next((s for s in run.steps if s.step_id == context.get("step_id")), None) if run else None
     )
-    if step is None or any(
-        (step.params.get("input") or {}).get(key) != payload.get(key)
-        for key in ("handler", "tool", "params")
+    if (
+        step is None
+        or step.params.get("employee_id") != employee
+        or any(
+            (step.params.get("input") or {}).get(key) != payload.get(key)
+            for key in ("handler", "tool", "params", "management_skill_id")
+        )
     ):
         raise PermissionError("development employee payload differs from its original SQL call")
     return development_context(step.params, context)

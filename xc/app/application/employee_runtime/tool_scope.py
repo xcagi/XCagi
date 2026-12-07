@@ -182,10 +182,53 @@ def employee_tool_names(
 __all__ = ["employee_tool_names", "is_read_only", "resolve_employee_tools"]
 
 
+def store_employee_denial(
+    employee_ids: list[str], payload: dict[str, Any], context: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The storefront edition of a management skill uses its own live entitlement."""
+    from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+    store_id = next((
+        name for name in employee_ids
+        if name.startswith("store-") and is_retired_duty_employee_id(name.removeprefix("store-"))
+    ), None)
+    if store_id is None:
+        return None
+    if payload.get("handler") == "specialized" or "assignments" in payload:
+        return {
+            "success": False,
+            "error_code": "employee_host_admin_required",
+            "error": "商店员工只执行本商品声明的技能",
+        }
+
+    from app.db import HostSessionLocal
+    from app.db.models.user import Session as UserSession
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor, _check_row
+
+    try:
+        with HostSessionLocal() as db:
+            actor = _bound_actor(context, session=db)
+            binding = context["_actor_authorization"]
+            active_mod = binding.get("mod_id")
+            if active_mod and active_mod != store_id:
+                raise AgentModAuthorizationError("任务绑定了其他商品")
+            row = db.get(UserSession, binding["session_row_id"])
+            _check_row(db, row, user_id=str(actor.id), mod_id=store_id)
+    except AgentModAuthorizationError:
+        return {
+            "success": False,
+            "error_code": "employee_store_entitlement_required",
+            "error": "需要当前登录账号对该商店员工的有效授权",
+        }
+    return None
+
+
 def host_employee_denial(
     employee_ids: list[str], payload: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any] | None:
     """Customer execution grants do not grant host-side management tools."""
+    if denial := store_employee_denial(employee_ids, payload, context):
+        return denial
     if "_actor_authorization" not in context:
         return None
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor

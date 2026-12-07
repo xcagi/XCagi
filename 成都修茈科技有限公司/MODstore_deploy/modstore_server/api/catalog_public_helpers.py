@@ -17,7 +17,13 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException
 
 from modstore_server.catalog_publication_policy import stable_version
-from modstore_server.catalog_store import catalog_write_lock, load_store, packages_path
+from modstore_server.catalog_store import (
+    PackageConflictError,
+    catalog_write_lock,
+    load_store,
+    packages_path,
+    require_registered_archive,
+)
 from modstore_server.catalog_sync import upsert_catalog_item_from_xc_package_dict
 from modstore_server.models import get_session_factory
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
@@ -170,9 +176,19 @@ def upsert_market_listing(saved: Dict[str, Any], *, public_listing: bool) -> Non
     # Keep the JSON release ordering check and market pointer update serialized:
     # replaying an old version must never downgrade the one-row market listing.
     with catalog_write_lock():
+        rows = load_store().get("packages") or []
+        matching = [
+            row for row in rows
+            if row.get("id") == saved.get("id") and row.get("version") == saved.get("version")
+        ]
+        if matching != [saved]:
+            raise HTTPException(409, "该版本登记已变更，请重新核对目录")
+        try:
+            require_registered_archive(saved)
+        except PackageConflictError as exc:
+            raise HTTPException(409, str(exc)) from exc
         if saved.get("automation_provenance"):
             candidate = stable_version(saved.get("version"))
-            rows = load_store().get("packages") or []
             for package in rows:
                 if (
                     package.get("id") == saved.get("id")

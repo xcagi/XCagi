@@ -186,10 +186,45 @@ def execute_kellai(action: str, params: dict[str, Any], context: dict[str, Any])
     try:
         connection = _connection(context, action)
         body = None
+        if action == "prepare_owner_notification":
+            from app.application.agent_orchestrator import AgentOrchestrator
+            from app.application.agent_orchestrator.kellai_owner_notification import (
+                prepare_owner_notification,
+            )
+            from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+
+            repository = get_agent_run_repository()
+            source = repository.get(params["run_id"])
+            if source is None:
+                return {"success": False, "error_code": "owner_notification_source_unavailable"}
+            try:
+                send = prepare_owner_notification(
+                    source,
+                    params["event_id"],
+                    context=context,
+                    repository=repository,
+                    orchestrator=AgentOrchestrator(repository=repository),
+                )
+            except ValueError:
+                return {"success": False, "error_code": "owner_notification_source_unavailable"}
+            return {
+                "success": True,
+                "data": {"notification_run_id": send.run_id, "status": send.status},
+            }
         if action == "send":
             origin = _approved_delivery(params, context, connection)
             request_id = origin["client_request_id"]
             body = {**params, **origin}
+            if "owner_notification" in params:
+                from app.application.agent_orchestrator.kellai_owner_notification import (
+                    guard_owner_notification,
+                )
+
+                guard_owner_notification(params, context)
+                connection["expected_owner_binding_id"] = params["owner_notification"][
+                    "owner_binding_id"
+                ]
+                body.pop("owner_notification")
             if "owner_question" in params:
                 from app.application.agent_orchestrator.kellai_owner_question import (
                     register_owner_question,

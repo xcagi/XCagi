@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -11,6 +12,27 @@ from fastapi.responses import JSONResponse
 from app.application.admin_control.protocols import AdminGate, ErrorPolicy, JsonObject
 
 from .common import read_json_object
+
+
+def _completed_maintenance_receipt(receipt: dict[str, Any]) -> bool:
+    if receipt.get("status") == "completed":
+        return True
+    policy = receipt.get("policy_decision")
+    if (
+        receipt.get("status") != "completed_merged"
+        or not isinstance(policy, dict)
+        or policy.get("action") != "auto_merged_low_risk"
+    ):
+        return False
+    merge = policy.get("merge_result")
+    if not isinstance(merge, dict) or merge.get("ok") is not True or merge.get("merge_requested"):
+        return False
+    commit = merge.get("merge_commit_sha")
+    return (
+        isinstance(commit, str)
+        and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) is not None
+        and bool(commit.strip("0"))
+    )
 
 
 class AutonomyAdmin:
@@ -284,8 +306,6 @@ class AutonomyAdmin:
             if isinstance(result, JSONResponse):
                 return result
             # A transport-level success is not a maintenance execution receipt.
-            # Accept the explicit completed state only; retain unrecognized states
-            # for reconciliation instead of asserting that the loop was triggered.
             receipt = result.get("result", result) if isinstance(result, dict) else None
             if (
                 isinstance(result, dict)
@@ -295,7 +315,7 @@ class AutonomyAdmin:
                     for node in (result, receipt)
                     for flag in ("ok", "success")
                 )
-                and receipt.get("status") == "completed"
+                and _completed_maintenance_receipt(receipt)
                 and isinstance(receipt.get("run_id"), str)
                 and receipt["run_id"].strip()
             ):

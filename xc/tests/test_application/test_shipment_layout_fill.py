@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -144,10 +145,11 @@ def test_fill_keeps_headers_date_formulas_and_contract(tmp_path, monkeypatch):
     workbook.close()
 
 
-def test_fill_inserts_lines_without_dropping_the_contract(tmp_path, monkeypatch):
+@pytest.mark.parametrize("slots", [1, 2])
+def test_fill_inserts_lines_without_dropping_the_contract(tmp_path, monkeypatch, slots):
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
     source = tmp_path / "layout.xlsx"
-    _layout(source, slots=2)
+    _layout(source, slots=slots)
     records = _records() + [
         {
             "id": 3,

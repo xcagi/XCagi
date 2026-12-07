@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from sqlalchemy import inspect, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from app.db.db_base import Base
 from app.db.models.tenant import Tenant
@@ -27,3 +27,18 @@ def ensure_tenant_rbac_schema(engine: Engine) -> None:
     Base.metadata.create_all(
         engine, tables=[Base.metadata.tables[TenantInvitation.__tablename__]], checkfirst=True
     )
+
+    with engine.begin() as connection:
+        ensure_invitation_revocation_column(connection)
+
+
+def ensure_invitation_revocation_column(connection: Connection) -> None:
+    table = TenantInvitation.__tablename__
+    inspector = inspect(connection)
+    if not inspector.has_table(table):
+        # A previously stamped host can start without this feature table.
+        TenantInvitation.__table__.create(connection, checkfirst=True)
+        return
+    columns = {c["name"] for c in inspector.get_columns(table)}
+    if "revoked_at" not in columns:
+        connection.execute(text("ALTER TABLE tenant_invitations ADD COLUMN revoked_at TIMESTAMP"))

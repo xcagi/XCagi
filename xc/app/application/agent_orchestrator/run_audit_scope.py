@@ -82,13 +82,13 @@ def _result_scope(run: Any, *, require_tenant: bool = True) -> tuple[str, str, s
 
 
 def _child_result_scope(parent: Any, child: Any) -> tuple[str, str, str] | None:
-    from app.application.agent_orchestrator.subtask_contracts import platform_engineering_child
+    from app.application.agent_orchestrator.subtask_contracts import platform_management_child
 
     scope = _result_scope(parent, require_tenant=False)
     if scope is None or scope != _result_scope(child, require_tenant=False):
         return None
     if not scope[1] and not (
-        child.metadata.get("subtask_contract") and platform_engineering_child(child, parent)
+        child.metadata.get("subtask_contract") and platform_management_child(child, parent)
     ):
         return None
     return scope

@@ -221,7 +221,9 @@ def _record_request_result(
     # Observe the final SQL payload after the request acknowledgement, not an
     # earlier terminal snapshot whose digest the acknowledgement would change.
     if isinstance(store.repository, SQLAlchemyAgentRunRepository):
-        from app.application.agent_orchestrator.run_knowledge import record_terminal_learning_feedback
+        from app.application.agent_orchestrator.run_knowledge import (
+            record_terminal_learning_feedback,
+        )
 
         record_terminal_learning_feedback(committed)
 
@@ -261,11 +263,14 @@ async def run_runtime_task_async(
     start_queued: bool = False,
     _repository: SQLAlchemyAgentRunRepository | None = None,
     _task_id: str | None = None,
+    _management_dispatch: bool = False,
 ) -> dict[str, Any]:
     """Create or explicitly resume a durable host-owned runtime parent."""
     resolved_id = str(run_id or "")
     if passive_node_enabled():
-        return _failure("desktop_host_required", "请连接主运行电脑以执行或恢复任务", run_id=resolved_id)
+        return _failure(
+            "desktop_host_required", "请连接主运行电脑以执行或恢复任务", run_id=resolved_id
+        )
     store = None
     request_key = ""
     admitted = False
@@ -344,8 +349,7 @@ async def run_runtime_task_async(
                 or (ancestor.metadata.get("runtime_context") or {}).get("source")
                 != "employee_trigger"
                 or len(ancestor.steps) != 1
-                or (ancestor.steps[0].tool_id, ancestor.steps[0].action)
-                != ("employee", "execute")
+                or (ancestor.steps[0].tool_id, ancestor.steps[0].action) != ("employee", "execute")
             ):
                 raise XiaoxBindingError(
                     "employee_patch_budget_scope", "专项修复预算不允许启动独立子执行循环"
@@ -387,6 +391,10 @@ async def run_runtime_task_async(
             "history": canonical_digest(history),
             "task_id": _task_id,
         }
+        if _management_dispatch or (
+            parent is not None and parent.metadata.get("management_dispatch_sha256")
+        ):
+            requested["management_dispatch"] = True
         is_resume = bool(run_id)
         if is_resume:
             assert parent is not None  # Resolved and owner-checked before loading credentials.
@@ -596,6 +604,16 @@ async def run_runtime_task_async(
                 _xiaox_input_data=copy.deepcopy(input_data),
                 _xiaox_history=copy.deepcopy(history),
             )
+            if _management_dispatch:
+                # This is issued only by host admission. The tool bridge checks the
+                # original operation again after a queue handoff or an explicit resume.
+                if not isinstance((input_data or {}).get("employee_call"), dict) or actions != [
+                    "employee.execute"
+                ]:
+                    raise XiaoxBindingError("invalid_request", "缺少管理端原始派工参数")
+                parent.metadata["management_dispatch_sha256"] = canonical_digest(
+                    input_data["employee_call"]
+                )
             # Freeze the original task and trace identity before any staged/queued event.
             apply_task_context(parent, context)
             admit_runtime_request(parent, request_key, digest, context["turn_id"])

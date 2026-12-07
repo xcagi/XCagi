@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ def build_employee_dispatch_map(
                 continue
             step_ids = list(step.get("primary") or []) + list(step.get("support") or [])
             for eid in step_ids:
-                eid_s = str(eid).strip()
+                eid_s = MANAGEMENT_SKILL_OWNERS.get(str(eid).strip(), str(eid).strip())
                 if eid_s and (not planned_ids or eid_s in planned_ids):
                     out[eid_s].add(dispatch)
     for eid in planned_ids:
@@ -120,7 +121,7 @@ def build_employee_dispatch_map(
             out[eid_s].add(DISPATCH_PS)
     # 移动发布岗位强制归入 P-App（覆盖部门映射可能给到的 P-S/P-W）。
     for eid in APP_LANE_EMPLOYEE_IDS:
-        out[eid] = {DISPATCH_APP}
+        out[MANAGEMENT_SKILL_OWNERS.get(eid, eid)].add(DISPATCH_APP)
     return dict(out)
 
 
@@ -134,7 +135,7 @@ def pick_dispatch_line(
     # 移动发布岗位优先级最高：直接进 P-App。
     if employee_id in APP_LANE_EMPLOYEE_IDS:
         return DISPATCH_APP
-    kinds = emp_lines.get(employee_id) or set()
+    kinds = emp_lines.get(MANAGEMENT_SKILL_OWNERS.get(employee_id, employee_id)) or set()
     if not kinds:
         return DISPATCH_PS
 
@@ -232,11 +233,14 @@ def split_vibe_prep_to_production_lines(
     def _append(list_kind: str, source_md: str) -> None:
         for eid, body in _parse_employee_sections(source_md):
             line = pick_dispatch_line(eid, emp_lines, list_kind=list_kind)
-            section_md = f"## [{eid}]\n{body}".strip()
+            owner = MANAGEMENT_SKILL_OWNERS.get(eid, eid)
+            skill_label = f" · 技能 {eid}" if owner != eid else ""
+            section_md = f"## [{owner}]{skill_label}\n{body}".strip()
             buckets[line][list_kind].append(section_md)
             routing.append(
                 {
-                    "employee_id": eid,
+                    "employee_id": owner,
+                    **({"management_skill_id": eid} if owner != eid else {}),
                     "list_kind": list_kind,
                     "dispatch_line": line,
                 }

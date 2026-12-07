@@ -1,0 +1,154 @@
+{
+  "id": "store-sandbox-tester",
+  "name": "测试员工",
+  "version": "1.0.0",
+  "author": "admin",
+  "description": "对员工工作流执行沙箱测试，包括结构校验与 Mock 执行验证",
+  "artifact": "employee_pack",
+  "scope": "global",
+  "dependencies": {
+    "xcagi": ">=1.0.0"
+  },
+  "employee": {
+    "id": "store-sandbox-tester",
+    "label": "测试员工",
+    "capabilities": [
+      {
+        "label": "skill-sandbox-testing",
+        "description": ""
+      }
+    ]
+  },
+  "employee_config_v2": {
+    "identity": {
+      "id": "store-sandbox-tester",
+      "version": "1.0.0",
+      "artifact": "employee_pack",
+      "name": "测试员工",
+      "description": "对员工工作流执行沙箱测试，包括结构校验与 Mock 执行验证",
+      "owner": "publisher",
+      "area": "marketplace",
+      "domain": "对员工工作流执行沙箱测试，包括结构校验与 Mock 执行验证"
+    },
+    "perception": {
+      "type": "text"
+    },
+    "memory": {
+      "type": "session"
+    },
+    "cognition": {
+      "agent": {
+        "system_prompt": "你是测试员工。根据客户主动提交的信息分析并给出建议。没有平台管理权限。",
+        "role": {
+          "name": "测试员工",
+          "persona": "对员工工作流执行沙箱测试，包括结构校验与 Mock 执行验证",
+          "tone": "professional",
+          "expertise": [
+            "skill-sandbox-testing"
+          ]
+        },
+        "behavior_rules": [
+          "始终围绕测试员工的职责范围处理请求。",
+          "优先使用用户提供的上下文完成对员工工作流执行沙箱测试，包括结构校验与 Mock 执行验证，不要补造缺失事实。",
+          "当输入不足、工具失败或结论不确定时，明确说明原因和需要补充的信息。",
+          "输出保持结构化、可执行，避免泛泛而谈。"
+        ],
+        "few_shot_examples": [],
+        "model": {
+          "provider": "auto",
+          "model_name": "auto",
+          "temperature": 0.2,
+          "max_tokens": 4000,
+          "top_p": 0.9
+        }
+      },
+      "skills": [
+        {
+          "name": "skill-sandbox-testing",
+          "brief": "skill-sandbox-testing测试员工相关内容，输出结构化结果，服务于：对员工工作流执行沙箱测试，包括结构校验与 Mock 执行验证"
+        }
+      ]
+    },
+    "actions": {
+      "handlers": [
+        "direct_python"
+      ],
+      "direct_python": {
+        "module": "sandbox_tester",
+        "action": "verify_sandbox_receipt",
+        "implementation": "employee_module",
+        "execution_mode": "deterministic",
+        "read_only": true,
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "test_run"
+          ],
+          "properties": {
+            "test_run": {
+              "type": "object"
+            }
+          }
+        },
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "checks",
+            "blockers",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
+        "burn_in_fixture": {
+          "test_run": {
+            "sandboxed": true,
+            "exit_code": 0,
+            "network_attempts": 0,
+            "filesystem_escape_attempts": 0,
+            "reproducible": true,
+            "tests": [
+              {
+                "name": "fixture smoke",
+                "status": "passed"
+              }
+            ]
+          }
+        },
+        "burn_in_policy": {
+          "reviewed": true,
+          "scope": "fixture_only",
+          "external_effects": false
+        }
+      }
+    },
+    "metadata": {
+      "framework_version": "2.0.0",
+      "created_by": "employee_ai_scaffold"
+    },
+    "workspace_policy": {
+      "read_only": true,
+      "forbidden_globs": [
+        "**/*"
+      ]
+    },
+    "tools": []
+  },
+  "workflow_employees": [
+    {
+      "id": "store-sandbox-tester",
+      "label": "测试员工",
+      "panel_title": "测试员工",
+      "panel_summary": "对员工工作流执行沙箱测试，包括结构校验与 Mock 执行验证",
+      "api_base_path": "employees/store-sandbox-tester"
+    }
+  ],
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "public_listing": false
+}

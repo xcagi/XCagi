@@ -39,14 +39,16 @@ async function open(files: Record<string, unknown>) {
 }
 afterEach(() => { stop(); vi.unstubAllGlobals() })
 
-it('highlights product changes and architecture, hides build-only entries and preserves non-release status', async () => {
+it('highlights product changes and architecture, keeps build-only version nodes without exposing internal notes or claiming release', async () => {
   const fetchMock = await open({ [historyPath]: { release_history: [
     row, { ...row },
     { ...row, version: '1.0.0.8', notes: ['原包哈希、签名、安装及真机验收待核对。'] },
     { ...row, version: '1.0.0.7', publication_state: 'withdrawn' },
     { ...row, version: '1.0.0.6', publication_state: 'published', title: '统一桌面发布', notes: ['新增：桌面工作台。'] },
   ] } })
-  expect(history().querySelectorAll('article')).toHaveLength(2)
+  expect(history().querySelectorAll('article')).toHaveLength(3)
+  expect(history().textContent).toContain('1.0.0.8')
+  expect(history().textContent).toContain('暂无已整理的产品功能说明')
   expect(history().querySelectorAll('.featured')).toHaveLength(1)
   expect(history().textContent).toContain('新增能力')
   expect(history().textContent).toContain('核心架构')
@@ -54,13 +56,26 @@ it('highlights product changes and architecture, hides build-only entries and pr
   expect(history().textContent).toContain('桌面与移动端共享任务状态')
   expect(history().textContent).toContain('研发进展 · 尚未正式发布')
   expect(history().textContent).toContain('正式发布')
-  for (const hidden of ['1.0.0.8', '1.0.0.7', 'SHA-256', 'CI 门禁', '签名回执', '候选构建入口', 'private.example', 'onerror']) {
+  for (const hidden of ['1.0.0.7', 'SHA-256', 'CI 门禁', '签名回执', '候选构建入口', 'private.example', 'onerror']) {
     expect(history().textContent).not.toContain(hidden)
   }
   expect(history().querySelector('img')).toBeNull()
   expect(history().querySelector('a')).toBeNull()
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([historyPath])
   expect(document.querySelector('main a[href="/download"]')).not.toBeNull()
+})
+
+it('retains intermediate HarmonyOS versions from curated history without promoting candidates', async () => {
+  const projection = JSON.parse(readFileSync(join(site, 'data/release-history.json'), 'utf8'))
+  await open({ [historyPath]: projection })
+  const versions = Array.from(history().querySelectorAll('.version-number'), el => el.textContent)
+  expect(versions.slice(0, 4)).toEqual(['v1.0.0.9', 'v1.0.0.8', 'v1.0.0.7', 'v1.0.0.6'])
+  expect(history().textContent).toContain('鸿蒙端架构统一')
+  expect(history().textContent).toContain('鸿蒙端适配进展')
+  expect(history().textContent).toContain('鸿蒙客户端接入统一产品版本管理')
+  expect(history().textContent).toContain('推进鸿蒙 ARM64 客户端构建')
+  expect(history().textContent).not.toContain('未签名构建候选')
+  expect(history().textContent).not.toContain('AppScope')
 })
 
 it('keeps historical milestones without inventing formal publication', async () => {

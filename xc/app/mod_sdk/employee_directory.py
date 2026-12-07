@@ -11,7 +11,9 @@ Python 运行时的员工（如导入的对话型专家）一并纳入目录；�
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from app.application.employee_runtime.loader import candidate_pack_ids, list_installed_pack_records
@@ -103,6 +105,27 @@ def _has_explicit_system_prompt(manifest: dict[str, Any]) -> bool:
     return bool(str(agent.get("system_prompt") or "").strip())
 
 
+def _management_skills(records: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, str]]]:
+    from app.mod_sdk.duty_roster import load_duty_roster_document
+
+    result: dict[str, list[dict[str, str]]] = {}
+    for skill, owner in load_duty_roster_document().get("management_skill_owners", {}).items():
+        root = records.get(owner, {}).get("pack_dir")
+        if not root:
+            continue
+        try:
+            contract = json.loads(
+                (Path(root) / "management_skills" / skill / "contract.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            label = contract["name"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        result.setdefault(owner, []).append({"id": skill, "label": label})
+    return result
+
+
 def build_employee_directory(
     include_prompt_only: bool = False,
     *,
@@ -131,6 +154,7 @@ def build_employee_directory(
         for row in list_installed_pack_records()
         if isinstance(row, dict) and row.get("pack_id")
     }
+    skills = _management_skills(records) if include_admin or include_management else {}
     area_labels = _roster_area_labels()
     enterprise_roster = load_enterprise_employees()
 
@@ -172,6 +196,7 @@ def build_employee_directory(
                 "prompt_only": prompt_only,
                 "runtime_kind": "direct_python" if runtime_ok else "prompt_only",
                 "handlers": handlers,
+                **({"management_skills": skills[pack_id]} if pack_id in skills else {}),
             }
         )
     employees.sort(key=lambda row: (row["label"], row["pack_id"]))

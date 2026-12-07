@@ -88,19 +88,55 @@
       ]
     },
     "actions": {
-      "handlers": ["direct_python"],
+      "handlers": [
+        "direct_python"
+      ],
       "direct_python": {
         "module": "user_customer_service_officer",
         "action": "audit_ticket_grounding",
         "implementation": "employee_module",
         "execution_mode": "deterministic",
         "read_only": true,
-        "input_schema": {"type": "object", "required": ["ticket"], "properties": {"ticket": {"type": "object"}}},
-        "output_schema": {"type": "object", "required": ["ok", "status", "summary", "issues", "ready_for_response_draft", "evidence", "read_only", "side_effects"]},
-        "burn_in_fixture": {
-          "ticket": {"id": "ticket-burn-in", "issue": "如何查看自治进度？", "severity": "normal", "knowledge_sources": ["xcmax://founder-autonomy"]}
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "ticket"
+          ],
+          "properties": {
+            "ticket": {
+              "type": "object"
+            }
+          }
         },
-        "burn_in_policy": {"reviewed": true, "scope": "fixture_only", "external_effects": false, "allow_prohibited_semantics_fixture": true}
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "issues",
+            "ready_for_response_draft",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
+        "burn_in_fixture": {
+          "ticket": {
+            "id": "ticket-burn-in",
+            "issue": "如何查看自治进度？",
+            "severity": "normal",
+            "knowledge_sources": [
+              "xcmax://founder-autonomy"
+            ]
+          }
+        },
+        "burn_in_policy": {
+          "reviewed": true,
+          "scope": "fixture_only",
+          "external_effects": false,
+          "allow_prohibited_semantics_fixture": true
+        }
       }
     },
     "metadata": {
@@ -143,5 +179,8 @@
     "on_error": true,
     "on_quality_fail": true,
     "on_coverage_miss": false
-  }
+  },
+  "management_skill_dependencies": [
+    "intake-dispatcher"
+  ]
 }

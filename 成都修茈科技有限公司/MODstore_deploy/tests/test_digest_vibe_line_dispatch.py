@@ -35,12 +35,12 @@ _SAMPLE_SIX_LINE_MAP = {
 
 def test_build_employee_dispatch_map_includes_three_lines():
     emp = build_employee_dispatch_map(_SAMPLE_SIX_LINE_MAP)
-    assert "fhd-core-maintainer" in emp
-    assert DISPATCH_PS in emp["fhd-core-maintainer"]
+    assert "top-architect" in emp
+    assert DISPATCH_PS in emp["top-architect"]
     assert "site-content-editor" in emp
     assert DISPATCH_PW in emp["site-content-editor"]
-    assert "retention-officer" in emp
-    assert DISPATCH_SR in emp["retention-officer"]
+    assert "doc-knowledge-curator" in emp
+    assert DISPATCH_SR in emp["doc-knowledge-curator"]
 
 
 def test_pick_dispatch_patches_default_ps():
@@ -81,8 +81,9 @@ def test_split_vibe_prep_to_production_lines():
 def test_mobile_release_officers_route_to_p_app():
     # 即使在编制图里只作为 support（不在 build map 的 primary），也强制进 P-App。
     emp = build_employee_dispatch_map(_SAMPLE_SIX_LINE_MAP)
-    assert emp.get("mobile-android-release-officer") == {DISPATCH_APP}
-    assert emp.get("mobile-ios-release-officer") == {DISPATCH_APP}
+    assert DISPATCH_APP in emp["deploy-release-officer"]
+    assert "mobile-android-release-officer" not in emp
+    assert "mobile-ios-release-officer" not in emp
     assert (
         pick_dispatch_line("mobile-android-release-officer", emp, list_kind="patches")
         == DISPATCH_APP

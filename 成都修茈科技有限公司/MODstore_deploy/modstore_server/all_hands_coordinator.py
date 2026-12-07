@@ -80,6 +80,21 @@ class AllHandsCoordinator:
                 "employees": [],
                 "summary": {},
             }
+        from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+
+        try:
+            for pid, _ in pairs:
+                require_store_execution_id(pid)
+        except ManagementDispatchRequired as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                **exc.detail,
+                "employees": [],
+                "summary": {},
+                "started_at": started_at,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+            }
         bench_prov, bench_mdl = self.bench_model()
         if not bench_prov or not bench_mdl:
             return {

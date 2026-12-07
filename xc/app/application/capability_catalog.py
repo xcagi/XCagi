@@ -132,6 +132,21 @@ def _authorized_registry(
         if actions:
             visible[tool_id] = {**tool, "actions": actions}
     if not trusted.get("tenant_id"):
+        from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+
+        platform_employee_dispatch = (
+            actor.role == "admin"
+            and actor.tier == "admin"
+            and actor.tenant_id is None
+            and not trusted.get("_mod_authorization")
+        )
+        if platform_employee_dispatch and "execute" in visible.get("employee", {}).get(
+            "actions", {}
+        ):
+            employee_schema = visible["employee"]["actions"]["execute"]["input_schema"][
+                "properties"
+            ]["employee_id"]
+            employee_schema["enum"] = sorted(all_planned_duty_employee_ids())
         approvals = _approval_required_actions(visible)
         for tool_id in list(visible):
             visible[tool_id]["actions"] = {
@@ -141,6 +156,7 @@ def _authorized_registry(
                 # Platform external tools retain their live admin gate and core
                 # approval without inventing a business tenant for the operator.
                 or (tool_id == "super_employee" and action in {"execute", "develop"})
+                or (platform_employee_dispatch and (tool_id, action) == ("employee", "execute"))
             }
             if not visible[tool_id]["actions"]:
                 del visible[tool_id]

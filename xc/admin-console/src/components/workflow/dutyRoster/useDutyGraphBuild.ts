@@ -361,9 +361,9 @@ function buildCraftPipelineEdgesForDept(deptId: string, idSet: Set<string>): Edg
   for (let i = 1; i < craftOrder.length; i++) {
     const prev = craftOrder[i - 1]
     const curr = craftOrder[i]
-    if (idSet.has(prev) && idSet.has(curr)) {
+    if (prev !== curr && idSet.has(prev) && idSet.has(curr)) {
       edges.push({
-        id: `pipeline-${deptId}-${prev}-${curr}`,
+        id: `pipeline-${deptId}-${i}-${prev}-${curr}`,
         source: deptNodeId(deptId, prev),
         target: deptNodeId(deptId, curr),
         label: '管线',
@@ -401,9 +401,9 @@ function buildDepEdges(idSet: Set<string>): Edge[] {
   for (let i = 1; i < craftOrder.length; i++) {
     const prev = craftOrder[i - 1]
     const curr = craftOrder[i]
-    if (idSet.has(prev) && idSet.has(curr)) {
+    if (prev !== curr && idSet.has(prev) && idSet.has(curr)) {
       edges.push({
-        id: `pipeline-${prev}-${curr}`,
+        id: `pipeline-${i}-${prev}-${curr}`,
         source: prev, target: curr,
         label: '管线',
         style: { stroke: '#4ade80', strokeWidth: 2 },

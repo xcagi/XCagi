@@ -171,7 +171,7 @@ async def test_report_one_employee_sets_context_availability(
     monkeypatch.setattr(ahr.asyncio, "to_thread", _fake_to_thread)
 
     row = await ahr._report_one_employee(
-        pkg_id="mods-and-eskill-curator",
+        pkg_id="fixture-curator",
         display_name="Mods/ESkill 策展员",
         other_employees=["employee-pack-curator"],
         user_id=100,
@@ -181,7 +181,7 @@ async def test_report_one_employee_sets_context_availability(
     )
 
     assert row["status"] == "ok"
-    assert captured["pkg_id"] == "mods-and-eskill-curator"
+    assert captured["pkg_id"] == "fixture-curator"
     assert captured["inp"]["context_availability"] == {
         "yuangon_excerpt": False,
         "research_pack": False,

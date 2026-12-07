@@ -5,11 +5,11 @@
 
 :root {
   --bg: #ffffff;
-  --bg-soft: #f5f5f7;
-  --ink: #1d1d1f;
-  --ink-2: #6e6e73;
+  --bg-soft: #f3f6fa;
+  --ink: #102033;
+  --ink-2: #526275;
   --ink-3: #86868b;
-  --line: #e8e8ed;
+  --line: #dfe6ef;
   --brand: #0b63f6;
   --brand-soft: rgba(11, 99, 246, 0.08);
   --ok: #1f9d6b;
@@ -18,10 +18,10 @@
   --warn-soft: rgba(178, 94, 9, 0.09);
   --bad: #d0342c;
   --bad-soft: rgba(208, 52, 44, 0.08);
-  --radius: 14px;
-  --radius-lg: 20px;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 10px 30px rgba(0, 0, 0, 0.05);
-  --container: 1120px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --shadow: 0 2px 10px rgba(11, 22, 42, 0.045);
+  --container: 1248px;
   --font:
     -apple-system, BlinkMacSystemFont, 'SF Pro SC', 'PingFang SC', 'HarmonyOS Sans SC', 'Segoe UI',
     'Microsoft YaHei', 'Noto Sans SC', sans-serif;
@@ -34,7 +34,7 @@ html {
 body.xc2 {
   margin: 0;
   font-family: var(--font);
-  font-size: 17px;
+  font-size: 16px;
   line-height: 1.65;
   color: var(--ink);
   background: var(--bg);
@@ -73,7 +73,7 @@ body.xc2 h4 {
   padding: 0 24px;
 }
 .xc2-section {
-  padding: clamp(72px, 10vw, 128px) 0;
+  padding: clamp(40px, 5.8vw, 76px) 0;
 }
 .xc2-section--soft {
   background: var(--bg-soft);
@@ -100,10 +100,10 @@ body.xc2 h4 {
   border-radius: 2px;
 }
 .xc2-h1 {
-  font-size: clamp(38px, 5.6vw, 62px);
+  font-size: clamp(36px, 5vw, 56px);
 }
 .xc2-h2 {
-  font-size: clamp(30px, 4vw, 44px);
+  font-size: clamp(26px, 3.3vw, 40px);
 }
 .xc2-h3 {
   font-size: clamp(20px, 2.4vw, 24px);
@@ -131,7 +131,7 @@ body.xc2 h4 {
   gap: 8px;
   height: 48px;
   padding: 0 26px;
-  border-radius: 12px;
+  border-radius: 8px;
   font-size: 16px;
   font-weight: 600;
   font-family: inherit;
@@ -595,7 +595,7 @@ body.xc2 .xc2-btn--ghost:hover {
     padding: 0 20px;
   }
   .xc2-section {
-    padding: 64px 0;
+    padding: 40px 0;
   }
   .xc2-btn {
     width: 100%;

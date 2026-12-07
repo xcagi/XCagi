@@ -31,13 +31,11 @@
         -webkit-font-smoothing: antialiased;
       }
       a { color: inherit; }
-      .container { width: min(1180px, calc(100% - 40px)); margin: 0 auto; }
+      .container { width: min(1200px, calc(100% - 48px)); margin: 0 auto; }
       .page-hero {
         border-bottom: 1px solid var(--line);
-        background:
-          radial-gradient(700px 420px at 88% 10%, rgba(18, 103, 232, 0.12), transparent 68%),
-          var(--soft);
-        padding: 56px 0 48px;
+        background: var(--soft);
+        padding: 44px 0 36px;
       }
       .eyebrow {
         margin: 0 0 12px; color: var(--blue); font-size: 11px; font-weight: 750;
@@ -53,7 +51,7 @@
         display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 22px;
       }
       .progress-sum-card {
-        padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: #fff;
+        padding: 16px 18px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
       }
       .progress-sum-card strong { display: block; font-size: 22px; letter-spacing: -0.03em; line-height: 1.1; }
       .progress-sum-card span { display: block; margin-top: 6px; color: #7b8490; font-size: 11px; font-weight: 650; }
@@ -63,7 +61,7 @@
       .progress-list { display: grid; gap: 10px; }
       .progress-item {
         display: grid; grid-template-columns: auto 1fr auto; gap: 12px 16px; align-items: start;
-        padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: #fff;
+        padding: 16px 18px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
       }
       .progress-item.is-done { opacity: 0.72; }
       .progress-pri {
@@ -185,7 +183,6 @@
         <a href="/download/releases" data-nav="evolution">版本演进</a>
         <a href="/market/" data-nav="market">AI 市场</a>
         <a href="/verify.html" data-nav="verify">验证中心</a>
-        <a href="/contact.html" data-nav="contact">联系我们</a>
         <details class="nav-secondary">
           <summary>技术与透明度</summary>
           <div class="nav-secondary-panel">
@@ -208,7 +205,6 @@
   <a href="/download/releases" class="mobile-menu-link" data-nav="evolution">版本演进</a>
   <a href="/market/" class="mobile-menu-link" data-nav="market">AI 市场</a>
   <a href="/verify.html" class="mobile-menu-link" data-nav="verify">验证中心</a>
-  <a href="/contact.html" class="mobile-menu-link" data-nav="contact">联系我们</a>
   <details class="mobile-secondary"><summary>技术与透明度</summary>
     <a href="/developer.html" class="mobile-menu-link" data-nav="developer">开发者中心</a><a href="/world-will" class="mobile-menu-link" data-nav="world-will">世界意志</a>
     <a href="/download/breakpoints" class="mobile-menu-link" data-nav="download-breakpoints">断点清单</a><a href="/download/goals" class="active mobile-menu-link" data-nav="download-goals" aria-current="page">工作目标</a>

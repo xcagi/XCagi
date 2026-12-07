@@ -75,7 +75,7 @@
         "name": "发布部署主管"
       },
       "depends_on": [
-        "nginx-config-engineer",
+        "daily-orchestrator",
         "security-secrets-guard"
       ]
     },
@@ -159,12 +159,16 @@
     "init": "mod_init"
   },
   "depends_on": [
-    "nginx-config-engineer",
+    "daily-orchestrator",
     "security-secrets-guard"
   ],
   "triggers": {
     "on_error": true,
     "on_quality_fail": true,
     "on_coverage_miss": false
-  }
+  },
+  "management_skill_dependencies": [
+    "nginx-config-engineer",
+    "security-secrets-guard"
+  ]
 }

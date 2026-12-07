@@ -1,0 +1,154 @@
+{
+  "id": "store-code-validator",
+  "name": "代码校验员工",
+  "version": "1.0.0",
+  "author": "admin",
+  "description": "对员工包体进行轻量校验，包括 manifest 合规性、Python 编译检查、包体一致性、独立可执行验证",
+  "artifact": "employee_pack",
+  "scope": "global",
+  "dependencies": {
+    "xcagi": ">=1.0.0"
+  },
+  "employee": {
+    "id": "store-code-validator",
+    "label": "代码校验员工",
+    "capabilities": [
+      {
+        "label": "skill-code-validation",
+        "description": ""
+      }
+    ]
+  },
+  "employee_config_v2": {
+    "identity": {
+      "id": "store-code-validator",
+      "version": "1.0.0",
+      "artifact": "employee_pack",
+      "name": "代码校验员工",
+      "description": "对员工包体进行轻量校验，包括 manifest 合规性、Python 编译检查、包体一致性、独立可执行验证",
+      "owner": "publisher",
+      "area": "marketplace",
+      "domain": "对员工包体进行轻量校验，包括 manifest 合规性、Python 编译检查、包体一致性、独立可执行验证"
+    },
+    "perception": {
+      "type": "text"
+    },
+    "memory": {
+      "type": "session"
+    },
+    "cognition": {
+      "agent": {
+        "system_prompt": "你是代码校验员工。根据客户主动提交的信息分析并给出建议。没有平台管理权限。",
+        "role": {
+          "name": "代码校验员工",
+          "persona": "对员工包体进行轻量校验，包括 manifest 合规性、Python 编译检查、包体一致性、独立可执行验证",
+          "tone": "professional",
+          "expertise": [
+            "skill-code-validation"
+          ]
+        },
+        "behavior_rules": [
+          "始终围绕代码校验员工的职责范围处理请求。",
+          "优先使用用户提供的上下文完成对员工包体进行轻量校验，包括 manifest 合规性、Python 编译检查、包体一致性、独立可执行验证，不要补造缺失事实。",
+          "当输入不足、工具失败或结论不确定时，明确说明原因和需要补充的信息。",
+          "输出保持结构化、可执行，避免泛泛而谈。"
+        ],
+        "few_shot_examples": [],
+        "model": {
+          "provider": "auto",
+          "model_name": "auto",
+          "temperature": 0.2,
+          "max_tokens": 4000,
+          "top_p": 0.9
+        }
+      },
+      "skills": [
+        {
+          "name": "skill-code-validation",
+          "brief": "skill-code-validation代码校验员工相关内容，输出结构化结果，服务于：对员工包体进行轻量校验，包括 manifest 合规性、Python 编译检查、包体一致性、独立可执行验证"
+        }
+      ]
+    },
+    "actions": {
+      "handlers": [
+        "direct_python"
+      ],
+      "direct_python": {
+        "module": "code_validator",
+        "action": "validate_source",
+        "implementation": "employee_module",
+        "execution_mode": "deterministic",
+        "read_only": true,
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "source",
+            "language"
+          ],
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "symbol": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "可选，精确定位传入 Python 源码中的声明，如 Invoice.total。"
+            }
+          }
+        },
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "syntax_valid",
+            "safe",
+            "issues",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
+        "burn_in_fixture": {
+          "source": "def add(left, right):\n    return left + right\n",
+          "language": "python"
+        },
+        "burn_in_policy": {
+          "reviewed": true,
+          "scope": "fixture_only",
+          "external_effects": false
+        }
+      }
+    },
+    "metadata": {
+      "framework_version": "2.0.0",
+      "created_by": "employee_ai_scaffold"
+    },
+    "workspace_policy": {
+      "read_only": true,
+      "forbidden_globs": [
+        "**/*"
+      ]
+    },
+    "tools": []
+  },
+  "workflow_employees": [
+    {
+      "id": "store-code-validator",
+      "label": "代码校验员工",
+      "panel_title": "代码校验员工",
+      "panel_summary": "对员工包体进行轻量校验，包括 manifest 合规性、Python 编译检查、包体一致性、独立可执行验证",
+      "api_base_path": "employees/store-code-validator"
+    }
+  ],
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "public_listing": false
+}

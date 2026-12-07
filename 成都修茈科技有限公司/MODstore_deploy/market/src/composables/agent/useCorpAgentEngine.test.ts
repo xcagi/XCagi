@@ -99,4 +99,31 @@ describe('useCorpAgentEngine', () => {
     const last = store.messages[store.messages.length - 1]
     expect(last.content).toContain('/download')
   })
+
+  it('keeps each advisor turn once and excludes failed replies from the model history', async () => {
+    vi.stubGlobal('location', {
+      pathname: '/solutions.html',
+      search: '?cs_uid=private-test&cs_t=private-token',
+      origin: 'https://example.com',
+    } as Location)
+    vi.mocked(api.agentCorpChat)
+      .mockResolvedValueOnce({ success: true, content: '先了解订单来源。' })
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce({ success: true, content: '可继续讨论库存。' })
+    const { handleInput } = useCorpAgentEngine()
+    await handleInput('我想优化订单流程')
+    await handleInput('每天有一百单')
+    const store = useAgentStore()
+    expect(store.messages[store.messages.length - 1].isError).toBe(true)
+    await handleInput('如何管理库存')
+    const request = vi.mocked(api.agentCorpChat).mock.calls[2][0]
+    const messages = request.messages
+    expect(messages.filter(m => m.content === '如何管理库存')).toHaveLength(1)
+    expect(messages.filter(m => m.content === '我想优化订单流程')).toHaveLength(1)
+    expect(messages.some(m => m.content === '先了解订单来源。')).toBe(true)
+    expect(messages.some(m => m.content === '咨询暂不可用，请稍后重试，或在本页提交需求。')).toBe(false)
+    expect(JSON.stringify(request)).not.toContain('private-token')
+    expect(store.messages[store.messages.length - 1].content).toBe('可继续讨论库存。')
+  })
+
 })

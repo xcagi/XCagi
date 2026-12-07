@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -36,6 +35,7 @@ from app.domain.context.current_request import (
 from app.domain.context.current_request import (
     owned_tenant_scope as owned_tenant_scope,
 )
+from app.utils.deployment import env_flag as _truthy_env
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +43,6 @@ logger = logging.getLogger(__name__)
 def _is_test_double(value: Any) -> bool:
     """测试替身不承载真实 SQLAlchemy 查询语义，避免改写 MagicMock 链。"""
     return type(value).__module__.startswith("unittest.mock")
-
-
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def tenant_strict_mode() -> bool:

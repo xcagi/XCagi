@@ -509,6 +509,46 @@ def _receipt(run: AgentRun, *, replay: bool) -> dict[str, Any]:
     return result
 
 
+def _management_receipt(
+    run: AgentRun, employee_id: str, key: str, context: dict, *, replay: bool
+) -> dict:
+    from app.application.admin_control.duty_dispatch import platform_employee_actor
+    from app.application.agent_runtime.public_result import public_runtime_result
+    from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+
+    original = run.metadata.get("runtime_context") or {}
+    selected = (run.metadata.get("_xiaox_input_data") or {}).get("employee_call") or {}
+    if (
+        run.intent != "xiaox.runtime"
+        or canonical_hash(selected) != run.metadata.get("management_dispatch_sha256")
+        or selected.get("employee_id") != employee_id
+        or original.get("turn_id") != key
+        or original.get("_actor_authorization") != context.get("_actor_authorization")
+        or _scope(original) != _scope(context)
+        or not platform_employee_actor(context)
+    ):
+        raise UnifiedTaskConflictError("原管理任务与当前员工或授权身份不匹配")
+    outcome = public_runtime_result(run.final_output.get("xiaox_result") or {})
+    verified = (
+        outcome.get("business_completed") is True and outcome.get("verified_operations") is True
+    )
+    return {
+        **outcome,
+        "run_id": run.run_id,
+        "agent_run_id": run.run_id,
+        "task_id": (run.metadata.get("task_context") or {}).get("task_id"),
+        "idempotency_key": key,
+        "turn_id": key,
+        "execution_state": outcome.get("execution_state") or run.status,
+        "state_dimensions": run_state_dimensions(run),
+        "success": verified,
+        "verified": verified,
+        "execution_accepted": run.status in {"queued", "running", "waiting_user", "paused"},
+        "deduplicated": replay,
+        "retryable": False,
+    }
+
+
 def read_employee_receipt(
     employee_id: str,
     key: str,
@@ -531,6 +571,10 @@ def read_employee_receipt(
         # Without the original run its Mod binding cannot be authenticated. The
         # route returns an unavailable/unknown receipt, never another active run.
         return None
+    if run.metadata.get("management_dispatch_sha256"):
+        if employee_log_id is not None or admission is not None:
+            return None
+        return _management_receipt(run, employee_id, key, context, replay=True)
     _assert_employee_identity(run, employee_id, key, context)
     if employee_log_id is not None:
         stored = run.final_output.get("admin_employee_receipt")
@@ -563,7 +607,71 @@ def execute_admitted_employee(
 ) -> dict[str, Any]:
     service = orchestrator or AgentOrchestrator()
     context = dict(work.runtime_context)
+    from app.application.admin_control.duty_dispatch import (
+        dispatch_management_employee,
+        management_dispatch_target,
+        platform_employee_actor,
+    )
+    from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+    if is_retired_duty_employee_id(work.employee_id):
+        return {
+            "success": False,
+            "error_code": "employee_retired",
+            "execution_state": "not_started",
+        }
     task_id = employee_task_id(context, work.idempotency_key)
+    if (
+        source in {"admin_employee_execute", "employee_pack"}
+        and management_dispatch_target(work.employee_id)
+        and (
+            work.employee_id != "user-customer-service-officer" or platform_employee_actor(context)
+        )
+    ):
+        previous = service.get_task(
+            user_id=str(work.user_id),
+            tenant_id=str(context.get("tenant_id") or ""),
+            task_id=task_id,
+        )
+        original = (
+            service.get_run(previous.root_run_id or previous.active_run_id)
+            if previous is not None
+            else None
+        )
+        if previous is not None and original is None:
+            raise UnifiedTaskConflictError("原员工回执无法核实")
+        if original is None or original.metadata.get("management_dispatch_sha256"):
+            employee_input = {
+                key: value
+                for key, value in work.payload.items()
+                if key
+                not in {
+                    "session_id",
+                    "run_id",
+                    "user_id",
+                    "tenant_id",
+                    "task",
+                    "employee_id",
+                    "workspace_root",
+                }
+            }
+            selected = {"employee_id": work.employee_id, "task": work.task, "input": employee_input}
+            context.update(turn_id=work.idempotency_key)
+            result = dispatch_management_employee(selected, context, task_id=task_id)
+            if result.get("error_code") == "request_conflict":
+                raise UnifiedTaskConflictError("原请求绑定了不同的派工")
+            if result.get("error_code"):
+                return {**result, "success": False}
+            current = service.get_run(result["run_id"])
+            if current is None:
+                raise UnifiedTaskConflictError("未找到已登记的小X原任务")
+            return _management_receipt(
+                current,
+                work.employee_id,
+                work.idempotency_key,
+                context,
+                replay=bool(result.get("deduplicated")),
+            )
     context.update(
         task_id=task_id,
         turn_id=work.idempotency_key,

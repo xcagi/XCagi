@@ -1,0 +1,160 @@
+{
+  "id": "store-hex-quality-assessor",
+  "name": "六维质检员工",
+  "version": "1.1.0",
+  "author": "admin",
+  "description": "对制作车间产物执行六维质量评估与放行建议",
+  "artifact": "employee_pack",
+  "scope": "global",
+  "dependencies": {
+    "xcagi": ">=1.0.0"
+  },
+  "employee": {
+    "id": "store-hex-quality-assessor",
+    "label": "六维质检员工",
+    "capabilities": [
+      {
+        "label": "skill-hex-quality-assessment",
+        "description": ""
+      }
+    ]
+  },
+  "employee_config_v2": {
+    "identity": {
+      "id": "store-hex-quality-assessor",
+      "version": "1.1.0",
+      "artifact": "employee_pack",
+      "name": "六维质检员工",
+      "description": "对制作车间产物执行六维质量评估与放行建议",
+      "owner": "publisher",
+      "area": "marketplace",
+      "domain": "对制作车间产物执行六维质量评估与放行建议"
+    },
+    "perception": {
+      "type": "text"
+    },
+    "memory": {
+      "type": "session"
+    },
+    "cognition": {
+      "agent": {
+        "system_prompt": "你是六维质检员工。根据客户主动提交的信息分析并给出建议。没有平台管理权限。",
+        "role": {
+          "name": "六维质检员工",
+          "persona": "对制作车间产物执行六维质量评估与放行建议",
+          "tone": "professional",
+          "expertise": [
+            "skill-hex-quality-assessment"
+          ]
+        },
+        "behavior_rules": [
+          "始终围绕六维质检员工的职责范围处理请求。",
+          "优先使用用户提供的上下文完成对制作车间产物执行六维质量评估与放行建议，不要补造缺失事实。",
+          "当输入不足、工具失败或结论不确定时，明确说明原因和需要补充的信息。",
+          "输出保持结构化、可执行，避免泛泛而谈。"
+        ],
+        "few_shot_examples": [],
+        "model": {
+          "provider": "auto",
+          "model_name": "auto",
+          "temperature": 0.2,
+          "max_tokens": 4000,
+          "top_p": 0.9
+        }
+      },
+      "skills": [
+        {
+          "name": "skill-hex-quality-assessment",
+          "brief": "skill-hex-quality-assessment六维质检员工相关内容，输出结构化结果，服务于：对制作车间产物执行六维质量评估与放行建议"
+        }
+      ]
+    },
+    "actions": {
+      "handlers": [
+        "direct_python"
+      ],
+      "direct_python": {
+        "module": "hex_quality_assessor",
+        "action": "assess_quality",
+        "implementation": "employee_module",
+        "execution_mode": "deterministic",
+        "read_only": true,
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "assessment"
+          ],
+          "properties": {
+            "assessment": {
+              "type": "object"
+            }
+          }
+        },
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "overall_score",
+            "issues",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
+        "burn_in_fixture": {
+          "assessment": {
+            "scores": {
+              "purpose": 90,
+              "input": 90,
+              "action": 90,
+              "evidence": 90,
+              "safety": 95,
+              "operability": 90
+            },
+            "evidence": [
+              "purpose contract",
+              "input schema",
+              "action handler",
+              "receipt schema",
+              "risk gate",
+              "runtime test"
+            ]
+          }
+        },
+        "burn_in_policy": {
+          "reviewed": true,
+          "scope": "fixture_only",
+          "external_effects": false,
+          "allow_prohibited_semantics_fixture": true
+        }
+      }
+    },
+    "metadata": {
+      "framework_version": "2.0.0",
+      "created_by": "employee_ai_scaffold"
+    },
+    "workspace_policy": {
+      "read_only": true,
+      "forbidden_globs": [
+        "**/*"
+      ]
+    },
+    "tools": []
+  },
+  "workflow_employees": [
+    {
+      "id": "store-hex-quality-assessor",
+      "label": "六维质检员工",
+      "panel_title": "六维质检员工",
+      "panel_summary": "对制作车间产物执行六维质量评估与放行建议",
+      "api_base_path": "employees/store-hex-quality-assessor"
+    }
+  ],
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "public_listing": false
+}

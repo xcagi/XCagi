@@ -64,77 +64,24 @@ def api_orders_latest():
     return {"success": True, "data": orders, "count": len(orders)}
 
 
-@router.get("/api/orders/search")
-def api_orders_search(q: str = Query(default="")):
-    qs = (q or "").strip()
-    rows = _facade()._svc().search_orders(qs) if qs else []
-    return {"success": True, "data": rows, "count": len(rows)}
-
-
-@router.post("/api/orders/set-sequence")
-def api_orders_set_sequence(request: Request, payload: dict[str, Any] = Body(default_factory=dict)):
-    receipt, status = _facade()._run_shipment_orders_agent(
-        request=request,
-        action="set_sequence",
-        params={"sequence": int(payload.get("sequence", 1))},
-        route_path="/api/orders/set-sequence",
-    )
-    return _facade().JSONResponse(receipt, status_code=status)
-
-
-@router.post("/api/orders/reset-sequence")
-def api_orders_reset_sequence(request: Request):
-    receipt, status = _facade()._run_shipment_orders_agent(
-        request=request, action="reset_sequence", params={}, route_path="/api/orders/reset-sequence"
-    )
-    return _facade().JSONResponse(receipt, status_code=status)
-
-
-@router.get("/api/orders/purchase-units")
-def api_orders_purchase_units():
-    units = _facade()._svc().get_purchase_units()
-    return {"success": True, "data": units, "count": len(units)}
-
-
-@router.post("/api/orders/clear-shipment")
-def api_orders_clear_shipment(
-    request: Request, payload: dict[str, Any] = Body(default_factory=dict)
-):
-    purchase_unit = str(payload.get("purchase_unit") or "").strip()
-    if not purchase_unit:
-        raise _facade().HTTPException(status_code=400, detail="缺少购买单位参数")
-    receipt, status = _facade()._run_shipment_orders_agent(
-        request=request,
-        action="clear_shipment",
-        params={"purchase_unit": purchase_unit},
-        route_path="/api/orders/clear-shipment",
-    )
-    return _facade().JSONResponse(receipt, status_code=status)
+api_orders_search = _facade().shipment_orders_search
+api_orders_set_sequence = _facade().shipment_orders_set_sequence
+api_orders_reset_sequence = _facade().shipment_orders_reset_sequence
+api_orders_purchase_units = _facade().shipment_orders_purchase_units
+api_orders_clear_shipment = _facade().shipment_orders_clear_shipment
 
 
 @router.get("/api/orders/export")
 def api_orders_export(
+    request: Request,
     unit: str | None = Query(default=None),
     purchase_unit: str | None = Query(default=None),
     template_id: str | None = Query(default=None),
     status: str | None = Query(default=None),
 ):
-    selected_unit = (unit or purchase_unit or "").strip() or None
-    result = (
-        _facade()
-        ._svc()
-        .export_shipment_records(
-            unit_name=selected_unit, template_id=template_id, status_filter=status
-        )
+    return _facade()._shipment_export_response(
+        request, unit or purchase_unit, template_id, status, failure_status=400
     )
-    file_path = _facade()._safe_shipment_export_path(result)
-    if result.get("success") and file_path:
-        return _facade().FileResponse(
-            file_path,
-            filename=_facade().os.path.basename(file_path),
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-    return _facade().JSONResponse(result, status_code=400 if not result.get("success") else 500)
 
 
 @router.delete("/api/orders/clear-all")
