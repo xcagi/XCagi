@@ -73,7 +73,7 @@ export function useCorpAgentEngine() {
       }
 
       // 有附图时跳过本地关键词/问卷技能，直接走多模态 LLM
-      if (!imageDataUrl) {
+      if (!imageDataUrl && pageId !== 'solutions') {
         const intakeMatch = matchCorpIntakeIntent(context)
         if (intakeMatch) {
           const intakeResult = await executeCorpIntakeMatch(intakeMatch, context)
@@ -105,7 +105,7 @@ export function useCorpAgentEngine() {
         context.history,
         imageDataUrl || null,
       )
-      const reply = llmReply || fallbackReply(location.origin)
+      const reply = llmReply || (pageId === 'solutions' ? '咨询暂不可用，请稍后重试，或通过联系我们页提交需求。' : fallbackReply(location.origin))
       await finishWithReply('', reply)
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
