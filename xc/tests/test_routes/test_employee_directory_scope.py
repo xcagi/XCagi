@@ -14,7 +14,7 @@ from app.fastapi_routes.system_routes import router as system_router
 from app.infrastructure.auth import dependencies
 from app.mod_sdk import employee_directory, runtime_frontend
 
-HOST = "fhd-core-maintainer"
+HOST = "top-architect"
 ENDPOINTS = ("employee-directory", "employee-ssot")
 
 
@@ -278,6 +278,7 @@ def test_real_platform_session_receives_six_departments_and_ssot_employee_ids(cl
     assert len(data["departments"]) == 6
     assert set(data["all_planned_ids"]) == set(all_planned_duty_employee_ids())
     assert HOST in data["all_planned_ids"]
+    assert "fhd-core-maintainer" not in data["all_planned_ids"]
     catalog = client.get("/api/system/workflow-employee-catalog", headers=headers)
     assert catalog.status_code == 200
     assert catalog.json()["data"]["scope"] == "platform"
