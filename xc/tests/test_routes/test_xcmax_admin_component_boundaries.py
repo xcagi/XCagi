@@ -45,6 +45,9 @@ def profiles_client(tmp_path, monkeypatch):
     [
         {"tier": "personal", "account_tier": "pro"},
         {"industry_id": "unlicensed", "entitled_industries": ["allowed"]},
+        {"tier": "enterprise", "industry_id": "考勤", "entitled_industries": ["考勤"]},
+        {"tier": "enterprise", "industry_id": "attendance-industry"},
+        {"tier": "enterprise", "industry_id": "电商", "entitled_industries": ["电商", "考勤"]},
     ],
 )
 def test_rejected_profile_does_not_create_bind_or_rename(profiles_client, existing, invalid_fields):
