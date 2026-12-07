@@ -53,6 +53,7 @@
         "title": "HarmonyOS ARM64 未签名构建候选",
         "channel": "候选构建",
         "notes": [
+          "交付：推进鸿蒙 ARM64 客户端构建，沿用 Flutter 移动端主线。",
           "使用当前 Flutter 主线和 AppScope 构建号。原包哈希、签名、安装及真机验收待核对。"
         ],
         "platforms": [
@@ -73,6 +74,7 @@
         "title": "HarmonyOS ARM64 源码候选（未签名、未验收）",
         "channel": "候选构建 · 未发布",
         "notes": [
+          "架构：鸿蒙客户端接入统一产品版本管理，保持移动端与产品版本一致。",
           "Flutter 鸿蒙 Runner 共用 VERSION.md 的产品版本；构建号由 AppScope 读取，构建器核验原包 versionName/versionCode 并写入 build-info。",
           "本条仅登记候选意图。须在合入 main 后构建并冻结原包，再登记真实 source_sha、build_run_id、artifact_sha256 与签名、实机安装及业务验收证据；当前未登记 deliveries，不提供下载地址，不代表正式发布或 OTA 可用。"
         ],

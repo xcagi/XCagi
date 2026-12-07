@@ -267,13 +267,10 @@ function loadCorpButler() {
     css.href = wantCss
     css.setAttribute('data-xc-corp-butler-css', '1')
     document.head.appendChild(css)
-  } else if ((existingCss.getAttribute('href') || '') !== wantCss) {
-    existingCss.setAttribute('href', wantCss)
   }
   const existingJs = document.querySelector('script[data-xc-corp-butler-js]')
-  if (existingJs && (existingJs.getAttribute('src') || '') === wantJs) return
-  // 页面硬编码旧版时：在 module 执行前替换，避免继续加载过期 bundle
-  if (existingJs) existingJs.remove()
+  // An explicit page bundle may already be running when DOMContentLoaded fires.
+  if (existingJs) return
   const script = document.createElement('script')
   script.type = 'module'
   script.src = wantJs

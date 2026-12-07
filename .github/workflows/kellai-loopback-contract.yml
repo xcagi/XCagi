@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      KELLAI_SHA: dc71170d709e8d6b7769e6bfcb7a32670160c71c
+      KELLAI_SHA: a44a040a5f4823b1bd4fa3d454057e0e880ec8c4
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,6 +105,8 @@ jobs:
           path = Path(os.environ["RUNNER_TEMP"]) / "kellai-contract/results.xml"
           cases = ET.parse(path).findall(".//testcase")
           required = {
+              "test_notice_of_original_event_uses_one_approved_dispatch_and_independent_readback[authorized0]",
+              "test_completion_notice_requires_verified_original_and_has_its_own_receipt[authorized0]",
               "test_two_services_confirm_original_delivery_once",
               "test_douyin_official_adapter_waits_for_independent_delivery",
               "test_life_owner_proves_original_reply_sender_and_can_revoke",

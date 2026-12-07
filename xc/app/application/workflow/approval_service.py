@@ -414,7 +414,7 @@ def process_approval_timeouts() -> dict[str, Any]:
                     note = "超时自动拒绝"
 
                 results.append({"request_id": req.id, "action": timeout_action, "note": note})
-                event_identities.append(approval_event_identity(req))
+                event_identities.append(approval_event_identity(req, include_run=True))
                 logger.info("审批超时处理: request_id=%s, action=%s", req.id, timeout_action)
 
             if results:

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.utils.excel.excel_utils import neutralize_spreadsheet_formula
 from app.utils.logging.audit_events import audit_log_path
 
 
@@ -99,15 +100,21 @@ def export_audit_log_csv(*, limit: int = 500) -> str:
     if not records:
         return "action,timestamp,success,user_id,ip\n"
 
-    fieldnames: list[str] = []
-    for row in records:
-        for key in row:
-            if key not in fieldnames:
-                fieldnames.append(key)
+    fieldnames = list(dict.fromkeys(key for row in records for key in row))
+    reserved = set(fieldnames)
+    headers = []
+    for key in fieldnames:
+        header = neutralize_spreadsheet_formula(key)
+        if header != key:
+            # Keep original literal column names distinct after escaping.
+            while header in reserved:
+                header = "'" + header
+            reserved.add(header)
+        headers.append(header)
 
     buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
-    writer.writeheader()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
     for row in records:
-        writer.writerow({k: row.get(k, "") for k in fieldnames})
+        writer.writerow(neutralize_spreadsheet_formula(row.get(key, "")) for key in fieldnames)
     return buf.getvalue()

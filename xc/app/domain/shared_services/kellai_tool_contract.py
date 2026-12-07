@@ -40,6 +40,15 @@ KELLAI_INPUT_SCHEMAS = {
                 "maxLength": 256,
                 "pattern": r"[\s\S]*\S[\s\S]*",
             },
+            "owner_notification": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["run_id", "event_id", "owner_binding_id"],
+                "properties": {
+                    key: {"type": "string", "minLength": 1, "maxLength": 160}
+                    for key in ("run_id", "event_id", "owner_binding_id")
+                },
+            },
             "owner_question": {
                 "type": "object",
                 "additionalProperties": False,

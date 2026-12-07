@@ -32,8 +32,8 @@ from app.infrastructure.tenant_scope import current_tenant_id
 __all__ = ["invoice", "credit_note"]
 
 
-def find_sale_invoice_entry(db, order_id: int) -> JournalEntry | None:
-    """查找订单的销售开票凭证（未冲销、非贷项通知单）。
+def find_sale_invoice_entry(db, order_id: int, *, posted_only: bool = True) -> JournalEntry | None:
+    """查找订单的销售开票凭证（默认仅已过账、未冲销、非贷项通知单）。
 
     幂等性按当前租户隔离（同一事务内）；无租户上下文时不加过滤（存量 NULL 租户数据可见）。
     """
@@ -41,8 +41,11 @@ def find_sale_invoice_entry(db, order_id: int) -> JournalEntry | None:
         JournalEntry.reference_type == "sale",
         JournalEntry.reference_id == int(order_id),
         JournalEntry.reversed_at.is_(None),
+        JournalEntry.reversed_of_id.is_(None),
         JournalEntry.is_credit_note == 0,
     )
+    if posted_only:
+        query = query.filter(JournalEntry.status == "posted")
     tenant_id = current_tenant_id()
     if tenant_id is not None:
         query = query.filter(JournalEntry.tenant_id == tenant_id)
@@ -87,6 +90,12 @@ def invoice(
                 "duplicate": True,
                 "entry_id": existing.id,
                 "data": existing.to_dict(),
+            }
+
+        if find_sale_invoice_entry(ctx, order_id, posted_only=False) is not None:
+            return {
+                "success": False,
+                "message": f"订单 {order_id} 存在未过账销售凭证，请核对后再开票",
             }
 
         order = _get_order(ctx, order_id)

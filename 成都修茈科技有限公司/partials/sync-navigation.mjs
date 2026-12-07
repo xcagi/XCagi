@@ -7,7 +7,7 @@ const site = fileURLToPath(new URL('../', import.meta.url))
 const template = readFileSync(join(site, 'partials/header.html'), 'utf8').trim()
 const begin = '<!-- BEGIN GENERATED SITE NAVIGATION -->'
 const end = '<!-- END GENERATED SITE NAVIGATION -->'
-const pages = ['index','about','cases','contact','developer','download','download-breakpoints','download-goals','download-releases','news','pricing','services','solutions','verify','visualization','world-will']
+const pages = ['index','about','cases','developer','download','download-breakpoints','download-goals','download-releases','news','pricing','services','solutions','verify','visualization','world-will']
 const check = process.argv.includes('--check')
 let failed = false
 const report = (message) => { console.error(message); failed = true }

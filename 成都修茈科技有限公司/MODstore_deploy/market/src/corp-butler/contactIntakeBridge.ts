@@ -25,6 +25,7 @@ export type ContactIntakeState = {
 export type AiAssistFillResult = { ok: boolean; message: string }
 
 export type XcContactIntake = {
+  applyAdvisorSummary?: (summary: string) => boolean
   getState: () => ContactIntakeState
   goToStep: (stepId: IntakeStepId | string) => void
   applyDraft: (partial: Partial<ContactIntakeState>) => void

@@ -409,10 +409,18 @@ def snapshot_payload(
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+    # The workspace change has committed. Report its undo evidence separately.
+    saved = read_snapshot(meta["snapshot_id"], target=target, context=context)
+    if saved is None or any(saved.get(key) != value for key, value in meta.items()):
+        status = {"snapshot_status": "blocked", "snapshot_reason": "unverifiable_snapshot_metadata"}
+    elif saved["snapshot_status"] == "blocked":
+        status = {"snapshot_status": "blocked", "snapshot_reason": saved["snapshot_reason"]}
+    else:
+        status = {"snapshot_status": saved["snapshot_status"]}
     return {
         "diff": diff,
         "diff_truncated": truncated,
         "snapshot_id": meta["snapshot_id"],
-        "snapshot_status": "retained",
+        **status,
         **({"prior_snapshot_usage": usage} if usage else {}),
     }
