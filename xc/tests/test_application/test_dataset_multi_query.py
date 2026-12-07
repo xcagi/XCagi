@@ -257,3 +257,42 @@ def test_multi_gap_preserves_original_across_rewrites_and_reopen(tmp_path, monke
         }
         assert reopened.query_gaps(key, access_context=other)["total"] == 0
     assert reopened.query_gaps("denied", access_context=ctx)["total"] == 0
+
+@pytest.mark.parametrize("with_empty", [False, True])
+def test_multi_answer_records_only_authorized_gaps_before_fusion(tmp_path, monkeypatch, with_empty):
+    from app.infrastructure.llm import query_rewrite
+
+    service = _service(tmp_path)
+    _seed(service)
+    ctx = _ctx()
+    original = "这些条款怎么处理"
+    # Both real datasets match one term, but neither can answer the entire question.
+    rewritten = "退款 发票 alpha bravo charlie delta echo foxtrot golf hotel"
+    monkeypatch.setattr(query_rewrite, "rewrite_query", lambda *_: rewritten)
+    query = service._retrieval.query
+
+    def retrieve(**kwargs):
+        if kwargs["dataset_id"] == "denied":
+            return {"success": False, "chunks": [], "tenant_id": "t1"}
+        result = query(**kwargs)
+        assert result["success"] and result["chunks"] and result["answer_grounded"] is False
+        if with_empty and kwargs["dataset_id"] == "kb-invoice":
+            result["chunks"] = []
+        return result
+
+    monkeypatch.setattr(service._retrieval, "query", retrieve)
+    for _ in range(2):
+        result = service.multi_answer(
+            dataset_ids=["kb-refund", "kb-invoice", "kb-refund", "denied"],
+            query=original, history=[{"role": "user", "content": "上一条"}], top_k=1,
+            tenant_id="t1", access_context=ctx, min_relevance=1.0,
+        )
+        assert result["no_answer"] and len(result["chunks"]) == 1
+    reopened = _service(tmp_path)
+    other = DatasetAccessContext(actor_id="bob", tenant_id="t2",
+                                 permissions=frozenset({"dataset.read"}), is_admin=False)
+    for dataset in ("kb-refund", "kb-invoice"):
+        rows = reopened.query_gaps(dataset, access_context=ctx)["gaps"]
+        assert [(row["query"], row["count"]) for row in rows] == [(original, 2)]
+        assert reopened.query_gaps(dataset, access_context=other)["total"] == 0
+    assert reopened.query_gaps("denied", access_context=ctx)["total"] == 0
