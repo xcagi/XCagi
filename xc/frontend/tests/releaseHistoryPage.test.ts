@@ -8,11 +8,18 @@ const html = readFileSync(join(site, 'download-releases.html'), 'utf8')
 const shared = readFileSync(join(site, 'release-data.js'), 'utf8')
 const script = html.split('<script>')[1].split('</script>')[0]
 const historyPath = '/data/release-history.json'
-const sha = 'a'.repeat(40)
-const version = '1.0.0.9'
-const base = 'https://xiu-ci.com/xcagi-v' + version
-const row = { version, kind: 'release', publication_state: 'candidate', title: '每日候选', date: '2026-12-07', notes: ['<img src=x onerror=alert(1)>'] }
-
+const row = { version: '1.0.0.9', kind: 'release', publication_state: 'candidate',
+  title: '每日候选构建', date: '2026-12-07', notes: [
+    '新增：小C身份与成长记录。',
+    '优化：长任务断线恢复。',
+    '架构：统一执行与记忆入口。',
+    '交付：桌面与移动端共享任务状态；统一候选构建入口。',
+    '待全端候选构建、签名回执和渠道读回。',
+    '修复：<img src=x onerror=alert(1)>',
+    '修复：内部记录 https://private.example/path',
+    '优化：SHA-256 与 CI 门禁。',
+  ] }
+const history = () => document.getElementById('release-history')!
 function stop() {
   ;(window as unknown as { XCReleaseData?: { stopWatching?: () => void } }).XCReleaseData?.stopWatching?.()
 }
@@ -21,56 +28,73 @@ async function open(files: Record<string, unknown>) {
   stop()
   const page = new DOMParser().parseFromString(html, 'text/html').body
   document.body.replaceChildren(...Array.from(page.childNodes, (node) => document.importNode(node, true)))
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+  const fetchMock = vi.fn(async (url: string) => ({
     ok: url in files, headers: { get: () => 'application/json' }, json: async () => files[url],
-  })))
+  }))
+  vi.stubGlobal('fetch', fetchMock)
   runInThisContext(shared)
   runInThisContext(script)
   await tick()
+  return fetchMock
 }
 afterEach(() => { stop(); vi.unstubAllGlobals() })
 
-it('shows candidates and deduplicates history without inventing a downloadable version', async () => {
-  await open({ [historyPath]: { release_history: [row, { ...row }, { ...row, version: '1.0.0.8', publication_state: 'published' }] } })
-  expect(document.querySelectorAll('#release-history article')).toHaveLength(2)
-  expect(document.getElementById('history-summary')?.textContent).toContain('2 条去重演进记录')
-  expect(document.getElementById('release-history')?.textContent).toContain('候选构建（非正式发布）')
-  expect(document.getElementById('release-history')?.textContent).toContain('历史已发布（不代表当前可下载）')
-  expect(document.getElementById('current-pointer')?.textContent).toContain('暂不可用')
-  expect(document.querySelector('#release-history img')).toBeNull()
-  expect(document.getElementById('release-history')?.textContent).toContain(row.notes[0])
+it('highlights product changes and architecture, hides build-only entries and preserves non-release status', async () => {
+  const fetchMock = await open({ [historyPath]: { release_history: [
+    row, { ...row },
+    { ...row, version: '1.0.0.8', notes: ['原包哈希、签名、安装及真机验收待核对。'] },
+    { ...row, version: '1.0.0.7', publication_state: 'withdrawn' },
+    { ...row, version: '1.0.0.6', publication_state: 'published', title: '统一桌面发布', notes: ['新增：桌面工作台。'] },
+  ] } })
+  expect(history().querySelectorAll('article')).toHaveLength(2)
+  expect(history().querySelectorAll('.featured')).toHaveLength(1)
+  expect(history().textContent).toContain('新增能力')
+  expect(history().textContent).toContain('核心架构')
+  expect(history().textContent).toContain('统一执行与记忆入口')
+  expect(history().textContent).toContain('桌面与移动端共享任务状态')
+  expect(history().textContent).toContain('研发进展 · 尚未正式发布')
+  expect(history().textContent).toContain('正式发布')
+  for (const hidden of ['1.0.0.8', '1.0.0.7', 'SHA-256', 'CI 门禁', '签名回执', '候选构建入口', 'private.example', 'onerror']) {
+    expect(history().textContent).not.toContain(hidden)
+  }
+  expect(history().querySelector('img')).toBeNull()
+  expect(history().querySelector('a')).toBeNull()
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([historyPath])
+  expect(document.querySelector('main a[href="/download"]')).not.toBeNull()
 })
 
-it('updates history on reconnect and keeps current availability independent when history fails', async () => {
-  const id = { version, git_sha: sha, release_id: 'xcagi-' + version + '-' + sha }
-  const name = 'XCAGI-Enterprise-Setup-' + version + '-x64.exe'
-  const files: Record<string, unknown> = {
-    [historyPath]: { release_history: [row] },
-    '/download-release.json': { ...id, download_version: version, release_root: base, release_ready: true },
-    [base + '/manifest.json']: { ...id, schema: 'xcagi.download_manifest/v1', release_ready: true,
-      channels: { official_download: { enterprise: { win: { filename: name, url: base + '/enterprise/' + name, sha256: 'b'.repeat(64), size: 1 } } } } },
-  }
-  await open(files)
-  files[historyPath] = { release_history: [{ ...row, version: '1.0.1.0', title: '下一每日候选' }, row] }
+it('keeps historical milestones without inventing formal publication', async () => {
+  await open({ [historyPath]: { release_history: [
+    { version: '10.0.0', kind: 'milestone', publication_state: 'unknown', title: '单轨架构', date: '2026-06-03',
+      notes: ['移除双事件入口，统一为单轨事件总线。', 'CI 覆盖率门禁提升。'] },
+    { version: '1.0.0.5', kind: 'release', publication_state: 'unknown', title: 'Mac 更新优化',
+      notes: ['修复应用内更新退出与重启；构建 SHA 与回执待核对。'] },
+  ] } })
+  expect(history().querySelectorAll('article')).toHaveLength(2)
+  expect(history().textContent).toContain('单轨事件总线')
+  expect(history().textContent).toContain('修复应用内更新退出与重启')
+  expect(history().textContent).toContain('历史里程碑')
+  expect(history().textContent).toContain('历史演进')
+  expect(history().textContent).not.toContain('正式发布')
+  expect(history().textContent).not.toContain('回执')
+})
+
+it('refreshes the one product history source and clears unavailable data without stale claims', async () => {
+  const files: Record<string, unknown> = { [historyPath]: { release_history: [row] } }
+  const fetchMock = await open(files)
+  const first = history().firstChild
   window.dispatchEvent(new Event('online'))
   await tick()
-  expect(document.querySelectorAll('#release-history article')).toHaveLength(2)
-  expect(document.getElementById('release-history')?.textContent).toContain('下一每日候选')
-  expect(document.getElementById('current-platforms')?.textContent).toContain('Windows x64：v' + version)
+  expect(history().firstChild).toBe(first)
+  files[historyPath] = { release_history: [{ ...row, version: '1.0.1.0', notes: ['新增：新的任务能力。'] }, row] }
+  window.dispatchEvent(new Event('online'))
+  await tick()
+  expect(history().querySelectorAll('article')).toHaveLength(2)
+  expect(history().textContent).toContain('新的任务能力')
   delete files[historyPath]
   window.dispatchEvent(new Event('online'))
   await tick()
-  expect(document.querySelectorAll('#release-history article')).toHaveLength(0)
+  expect(history().querySelectorAll('article')).toHaveLength(0)
   expect(document.getElementById('history-summary')?.textContent).toContain('暂不可用')
-  expect(document.getElementById('current-platforms')?.textContent).toContain('Windows x64：v' + version)
-})
-
-it('filters historical states and does not link unverified artifacts', async () => {
-  await open({ [historyPath]: { release_history: [row, { ...row, version: '1.0.0.8', publication_state: 'published' }] } })
-  const filter = document.getElementById('history-filter') as HTMLSelectElement
-  filter.value = 'published'
-  filter.dispatchEvent(new Event('change'))
-  expect(document.querySelectorAll('#release-history article')).toHaveLength(1)
-  expect(document.getElementById('release-history')?.textContent).toContain('1.0.0.8')
-  expect(document.querySelector('#current-platforms a')).toBeNull()
+  expect(fetchMock.mock.calls.every(([url]) => url === historyPath)).toBe(true)
 })
