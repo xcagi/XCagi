@@ -131,3 +131,51 @@ def test_real_ledger_route_preserves_result_and_never_writes(trusted_actor, monk
     finally:
         event.remove(Engine, "before_cursor_execute", read_sql_only)
     assert dump() == before
+
+
+@pytest.mark.parametrize("lookup", ["account_id", "account_code"])
+def test_account_pages_count_matching_lines_before_pagination(trusted_actor, lookup):
+    actor = trusted_actor(permissions=["tool.finance.ledger_query"])
+    for tenant in (actor.tenant_id, actor.tenant_id + 1):
+        with tenant_scope(tenant), actor.factory.begin() as db:
+            account = ChartOfAccount(tenant_id=tenant, code="1122", name="应收")
+            db.add(account)
+            db.flush()
+            if tenant == actor.tenant_id:
+                account_id = account.id
+            for number in range(6):
+                count = 2 if number < 2 else 1
+                db.add(
+                    JournalEntry(
+                        tenant_id=tenant,
+                        entry_no=f"{tenant}-{number}",
+                        journal_date=date(2026, 1, 1),
+                        lines=[
+                            JournalEntryLine(
+                                tenant_id=tenant,
+                                account_id=account.id if number < 2 else None,
+                                account_code="1122" if number < 2 else "6001",
+                                debit=1,
+                                credit=0,
+                                reference=f"{number}-{index}",
+                            )
+                            for index in range(count)
+                        ],
+                    )
+                )
+    pages = []
+    for page in (1, 2, 3):
+        step = AgentStep(
+            node_id="read-page",
+            tool_id="finance",
+            action="ledger_query",
+            params={
+                lookup: account_id if lookup == "account_id" else "1122",
+                "page": page,
+                "per_page": 2,
+            },
+        )
+        reply = AgentToolExecutor().execute(step, runtime_context=actor.context)
+        assert reply["success"] and reply["total"] == 4
+        pages.append([line["reference"] for line in reply["data"]])
+    assert pages == [["1-0", "1-1"], ["0-0", "0-1"], []]
