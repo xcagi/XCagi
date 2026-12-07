@@ -367,7 +367,7 @@ def _check_industries(errors: list[str]) -> None:
         errors.append("industry_baseline.onboarding_open_industry_ids 必须是 list")
         open_ids = []
     for industry_id in open_ids:
-        if industry_id not in REGISTERABLE_INDUSTRIES:
+        if industry_id not in ids:
             errors.append(f"开放行业 {industry_id!r} 不在企业可注册行业内")
 
     packages = baseline.get("industry_packages") or {}
@@ -383,7 +383,7 @@ def _check_industries(errors: list[str]) -> None:
     if not isinstance(industries, dict):
         errors.append("industry_baseline.industries 必须是 object")
         industries = {}
-    for industry_id in REGISTERABLE_INDUSTRIES:
+    for industry_id in dict.fromkeys((*REGISTERABLE_INDUSTRIES, *open_ids)):
         if industry_id not in industries:
             errors.append(f"industry_baseline.industries 缺少 {industry_id}")
 

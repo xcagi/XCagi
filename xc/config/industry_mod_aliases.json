@@ -4,7 +4,9 @@
     "taiyangniao-pro": "attendance-industry",
     "sz-qsm-pro": "coating-industry"
   },
-  "retired_runtime_mod_ids": ["taiyangniao-pro"],
+  "retired_runtime_mod_ids": [
+    "taiyangniao-pro"
+  ],
   "industry_to_canonical_mod_id": {
     "通用": "xcagi-planner-bridge",
     "饰品包装": "accessories-packaging-industry",
@@ -13,6 +15,10 @@
     "批发": "xcagi-erp-domain-bridge",
     "电商": "xcagi-customer-service-bridge",
     "餐饮": "xcagi-erp-domain-bridge",
-    "物流": "xcagi-erp-domain-bridge"
+    "物流": "xcagi-erp-domain-bridge",
+    "政府事业": "government-public-service-industry",
+    "社会组织": "association-social-organization-industry",
+    "园区运营": "industrial-park-services-industry",
+    "公用设施": "public-facility-operations-industry"
   }
 }

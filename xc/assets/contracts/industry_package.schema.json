@@ -3,7 +3,34 @@
   "$id": "https://xcagi.local/schemas/industry_package.schema.json",
   "title": "XCAGI Industry Package Manifest",
   "type": "object",
-  "allOf": [{ "$ref": "#/$defs/neutralIndustryPackage" }],
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/neutralIndustryPackage"
+            },
+            {
+              "not": {
+                "required": [
+                  "initialization_profile"
+                ],
+                "properties": {
+                  "initialization_profile": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/initializationIndustryProfile"
+        }
+      ]
+    }
+  ],
   "$defs": {
     "semver": {
       "type": "string",
@@ -15,22 +42,41 @@
     },
     "backendShell": {
       "type": "object",
-      "required": ["entry"],
+      "required": [
+        "entry"
+      ],
       "properties": {
-        "entry": { "type": "string", "minLength": 1 },
-        "init": { "type": "string" }
+        "entry": {
+          "type": "string",
+          "minLength": 1
+        },
+        "init": {
+          "type": "string"
+        }
       },
       "additionalProperties": true
     },
     "frontendShell": {
       "type": "object",
-      "required": ["routes", "pro_entry_path", "menu"],
+      "required": [
+        "routes",
+        "pro_entry_path",
+        "menu"
+      ],
       "properties": {
-        "routes": { "type": "string", "minLength": 1 },
-        "pro_entry_path": { "type": "string", "pattern": "^/" },
+        "routes": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pro_entry_path": {
+          "type": "string",
+          "pattern": "^/"
+        },
         "menu": {
           "type": "array",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         }
       },
       "additionalProperties": true
@@ -38,21 +84,33 @@
     "onboardingBinding": {
       "type": "object",
       "properties": {
-        "custom_line_hint": { "type": "string" },
+        "custom_line_hint": {
+          "type": "string"
+        },
         "custom_mod_ids": {
           "type": "array",
-          "items": { "$ref": "#/$defs/modId" }
+          "items": {
+            "$ref": "#/$defs/modId"
+          }
         }
       },
       "additionalProperties": true
     },
     "validatorSpec": {
       "type": "object",
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
         "type": {
           "type": "string",
-          "enum": ["oneOf", "not_expired", "min", "max", "pattern"]
+          "enum": [
+            "oneOf",
+            "not_expired",
+            "min",
+            "max",
+            "pattern"
+          ]
         },
         "params": {}
       },
@@ -60,16 +118,35 @@
     },
     "fieldDescriptor": {
       "type": "object",
-      "required": ["key", "label", "type"],
+      "required": [
+        "key",
+        "label",
+        "type"
+      ],
       "properties": {
-        "key": { "type": "string", "minLength": 1 },
-        "label": { "type": "string", "minLength": 1 },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
         "type": {
           "type": "string",
-          "enum": ["text", "number", "date", "enum"]
+          "enum": [
+            "text",
+            "number",
+            "date",
+            "enum"
+          ]
         },
-        "required": { "type": "boolean" },
-        "unit": { "type": "string" },
+        "required": {
+          "type": "boolean"
+        },
+        "unit": {
+          "type": "string"
+        },
         "semantic": {
           "type": "string",
           "enum": [
@@ -87,22 +164,34 @@
         },
         "validators": {
           "type": "array",
-          "items": { "$ref": "#/$defs/validatorSpec" }
+          "items": {
+            "$ref": "#/$defs/validatorSpec"
+          }
         }
       },
       "additionalProperties": true
     },
     "derivationRule": {
       "type": "object",
-      "required": ["op", "args"],
+      "required": [
+        "op",
+        "args"
+      ],
       "properties": {
         "op": {
           "type": "string",
-          "enum": ["mul", "add", "sub", "div"]
+          "enum": [
+            "mul",
+            "add",
+            "sub",
+            "div"
+          ]
         },
         "args": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "minItems": 1
         }
       },
@@ -110,98 +199,203 @@
     },
     "subsystemSchema": {
       "type": "object",
-      "required": ["label", "entity", "fields"],
+      "required": [
+        "label",
+        "entity",
+        "fields"
+      ],
       "properties": {
-        "label": { "type": "string", "minLength": 1 },
-        "entity": { "type": "string", "minLength": 1 },
-        "visible": { "type": "boolean" },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visible": {
+          "type": "boolean"
+        },
         "fields": {
           "type": "array",
-          "items": { "$ref": "#/$defs/fieldDescriptor" },
+          "items": {
+            "$ref": "#/$defs/fieldDescriptor"
+          },
           "minItems": 1
         },
         "rules": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/derivationRule" }
+          "additionalProperties": {
+            "$ref": "#/$defs/derivationRule"
+          }
         }
       },
       "additionalProperties": true
     },
     "industryProfile": {
       "type": "object",
-      "required": ["id", "subsystems"],
+      "required": [
+        "id",
+        "subsystems"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "name": { "type": "string" },
-        "description": { "type": "string" },
-        "units": { "type": "object" },
-        "quantity_fields": { "type": "object" },
-        "product_fields": { "type": "object" },
-        "order_types": { "type": "object" },
-        "intent_keywords": { "type": "object" },
-        "print_config": { "type": "object" },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "units": {
+          "type": "object"
+        },
+        "quantity_fields": {
+          "type": "object"
+        },
+        "product_fields": {
+          "type": "object"
+        },
+        "order_types": {
+          "type": "object"
+        },
+        "intent_keywords": {
+          "type": "object"
+        },
+        "print_config": {
+          "type": "object"
+        },
         "subsystems": {
           "type": "object",
           "minProperties": 1,
           "propertyNames": {
-            "enum": ["products", "customers", "orders", "shipment-records"]
+            "enum": [
+              "products",
+              "customers",
+              "orders",
+              "shipment-records"
+            ]
           },
-          "additionalProperties": { "$ref": "#/$defs/subsystemSchema" }
+          "additionalProperties": {
+            "$ref": "#/$defs/subsystemSchema"
+          }
         }
       },
       "additionalProperties": true
     },
     "importTemplate": {
       "type": "object",
-      "required": ["id", "label", "path"],
+      "required": [
+        "id",
+        "label",
+        "path"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "label": { "type": "string", "minLength": 1 },
-        "path": { "type": "string", "minLength": 1 },
-        "mime": { "type": "string" }
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mime": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     "approvalRule": {
       "type": "object",
-      "required": ["tool_id", "action"],
+      "required": [
+        "tool_id",
+        "action"
+      ],
       "properties": {
-        "tool_id": { "type": "string", "minLength": 1 },
-        "action": { "type": "string", "minLength": 1 },
+        "tool_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
         "trigger": {
           "type": "string",
-          "enum": ["always", "interactive", "never"]
+          "enum": [
+            "always",
+            "interactive",
+            "never"
+          ]
         },
-        "description": { "type": "string" }
+        "description": {
+          "type": "string"
+        }
       },
       "additionalProperties": true
     },
     "sampleRef": {
       "type": "object",
-      "required": ["id", "path"],
+      "required": [
+        "id",
+        "path"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "path": { "type": "string", "minLength": 1 },
-        "description": { "type": "string" }
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     "migrationsBlock": {
       "type": "object",
-      "required": ["schema_version"],
+      "required": [
+        "schema_version"
+      ],
       "properties": {
-        "schema_version": { "type": "integer", "minimum": 1 },
-        "scripts_dir": { "type": "string", "default": "migrations" }
+        "schema_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scripts_dir": {
+          "type": "string",
+          "default": "migrations"
+        }
       },
       "additionalProperties": false
     },
     "uiStarterItem": {
       "type": "object",
-      "required": ["label", "text"],
+      "required": [
+        "label",
+        "text"
+      ],
       "properties": {
-        "label": { "type": "string", "minLength": 1 },
-        "hint": { "type": "string" },
-        "text": { "type": "string", "minLength": 1 }
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hint": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
       },
       "additionalProperties": false
     },
@@ -218,80 +412,312 @@
       "properties": {
         "id": {
           "allOf": [
-            { "$ref": "#/$defs/modId" },
-            { "pattern": "-industry$" }
+            {
+              "$ref": "#/$defs/modId"
+            },
+            {
+              "pattern": "-industry$"
+            }
           ]
         },
-        "name": { "type": "string", "minLength": 1 },
-        "version": { "$ref": "#/$defs/semver" },
-        "author": { "type": "string" },
-        "description": { "type": "string" },
-        "primary": { "type": "boolean" },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "author": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean"
+        },
         "legacy_mod_ids": {
           "type": "array",
-          "items": { "$ref": "#/$defs/modId" }
+          "items": {
+            "$ref": "#/$defs/modId"
+          }
         },
         "dependencies": {
           "type": "object",
-          "additionalProperties": { "type": "string" }
+          "additionalProperties": {
+            "type": "string"
+          }
         },
-        "backend": { "$ref": "#/$defs/backendShell" },
-        "frontend": { "$ref": "#/$defs/frontendShell" },
-        "onboarding": { "$ref": "#/$defs/onboardingBinding" },
-        "hooks": { "type": "object" },
-        "industry": { "$ref": "#/$defs/industryProfile" },
+        "backend": {
+          "$ref": "#/$defs/backendShell"
+        },
+        "frontend": {
+          "$ref": "#/$defs/frontendShell"
+        },
+        "onboarding": {
+          "$ref": "#/$defs/onboardingBinding"
+        },
+        "hooks": {
+          "type": "object"
+        },
+        "industry": {
+          "$ref": "#/$defs/industryProfile"
+        },
         "import_templates": {
           "type": "array",
-          "items": { "$ref": "#/$defs/importTemplate" }
+          "items": {
+            "$ref": "#/$defs/importTemplate"
+          }
         },
         "approval_profile": {
           "type": "array",
-          "items": { "$ref": "#/$defs/approvalRule" }
+          "items": {
+            "$ref": "#/$defs/approvalRule"
+          }
         },
         "workflow_employees": {
           "type": "array",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         },
         "samples": {
           "type": "array",
-          "items": { "$ref": "#/$defs/sampleRef" }
+          "items": {
+            "$ref": "#/$defs/sampleRef"
+          }
         },
-        "migrations": { "$ref": "#/$defs/migrationsBlock" },
-        "ui_labels": { "type": "object" },
+        "migrations": {
+          "$ref": "#/$defs/migrationsBlock"
+        },
+        "ui_labels": {
+          "type": "object"
+        },
         "ui_starter_pack": {
           "type": "array",
-          "items": { "$ref": "#/$defs/uiStarterItem" }
+          "items": {
+            "$ref": "#/$defs/uiStarterItem"
+          }
         },
-        "comms": { "type": "object" }
+        "comms": {
+          "type": "object"
+        }
       },
       "additionalProperties": true
     },
     "accountCustomMod": {
       "type": "object",
-      "required": ["id", "name", "version", "backend", "dependencies"],
+      "required": [
+        "id",
+        "name",
+        "version",
+        "backend",
+        "dependencies"
+      ],
       "not": {
-        "required": ["industry"]
+        "required": [
+          "industry"
+        ]
       },
       "properties": {
-        "id": { "$ref": "#/$defs/modId" },
-        "name": { "type": "string", "minLength": 1 },
-        "version": { "$ref": "#/$defs/semver" },
-        "author": { "type": "string" },
-        "description": { "type": "string" },
-        "primary": { "type": "boolean" },
+        "id": {
+          "$ref": "#/$defs/modId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "author": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean"
+        },
         "dependencies": {
           "type": "object",
           "minProperties": 1,
-          "additionalProperties": { "type": "string" }
+          "additionalProperties": {
+            "type": "string"
+          }
         },
-        "backend": { "$ref": "#/$defs/backendShell" },
-        "frontend": { "$ref": "#/$defs/frontendShell" },
+        "backend": {
+          "$ref": "#/$defs/backendShell"
+        },
+        "frontend": {
+          "$ref": "#/$defs/frontendShell"
+        },
         "workflow_employees": {
           "type": "array",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         },
-        "hooks": { "type": "object" },
-        "comms": { "type": "object" }
+        "hooks": {
+          "type": "object"
+        },
+        "comms": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "initializationIndustryProfile": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "version",
+        "initialization_profile",
+        "industry",
+        "dependencies",
+        "frontend"
+      ],
+      "properties": {
+        "id": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/modId"
+            },
+            {
+              "pattern": "-industry$"
+            }
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "initialization_profile": {
+          "const": true
+        },
+        "primary": {
+          "const": false
+        },
+        "dependencies": {
+          "type": "object",
+          "required": [
+            "xcagi",
+            "xcagi-erp-domain-bridge"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "backend": false,
+        "frontend": {
+          "type": "object",
+          "required": [
+            "menu"
+          ],
+          "properties": {
+            "menu": {
+              "type": "array",
+              "maxItems": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "hooks": {
+          "type": "object",
+          "maxProperties": 0
+        },
+        "comms": {
+          "type": "object",
+          "properties": {
+            "exports": {
+              "type": "array",
+              "maxItems": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "industry": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "description",
+            "specialist_module_requirements"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1
+            },
+            "specialist_module_requirements": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name",
+                  "required_fields",
+                  "lifecycle",
+                  "acceptance",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/modId"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "required_fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "lifecycle": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "acceptance": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "status": {
+                    "const": "not_implemented"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": true
+        },
+        "workflow_employees": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "approval_profile": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "migrations": false
       },
       "additionalProperties": true
     }

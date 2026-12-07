@@ -1,12 +1,19 @@
 {
   "schema_version": 2,
-  "core_mod_ids": ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"],
+  "core_mod_ids": [
+    "xcagi-planner-bridge",
+    "xcagi-neuro-bus-bridge"
+  ],
   "custom_employee_extension_mod_ids": [
     "xcagi-core-workflow-employees",
     "xcagi-office-employee-pack-bridge"
   ],
-  "system_mod_ids": ["attendance-industry"],
-  "legacy_only_industry_ids": ["考勤"],
+  "system_mod_ids": [
+    "attendance-industry"
+  ],
+  "legacy_only_industry_ids": [
+    "考勤"
+  ],
   "onboarding_open_industry_ids": [
     "通用",
     "饰品包装",
@@ -14,7 +21,11 @@
     "批发",
     "电商",
     "餐饮",
-    "物流"
+    "物流",
+    "政府事业",
+    "社会组织",
+    "园区运营",
+    "公用设施"
   ],
   "industry_packages": {
     "通用": {
@@ -56,6 +67,30 @@
       "mod_id": "xcagi-erp-domain-bridge",
       "product_name": "物流运单基础行业包",
       "note": "开放行业基础种子；正式运单专属行业包进入 pilot/ga 前可由扩展市场替换"
+    },
+    "政府事业": {
+      "mod_id": "government-public-service-industry",
+      "product_name": "政府与公共事业行业包",
+      "note": "独立行业基础配置；专业模块按实际交付和授权安装，未实现不视为可用。",
+      "initialization_profile": true
+    },
+    "社会组织": {
+      "mod_id": "association-social-organization-industry",
+      "product_name": "协会与社会组织行业包",
+      "note": "独立行业基础配置；专业模块按实际交付和授权安装，未实现不视为可用。",
+      "initialization_profile": true
+    },
+    "园区运营": {
+      "mod_id": "industrial-park-services-industry",
+      "product_name": "园区与产业服务行业包",
+      "note": "独立行业基础配置；专业模块按实际交付和授权安装，未实现不视为可用。",
+      "initialization_profile": true
+    },
+    "公用设施": {
+      "mod_id": "public-facility-operations-industry",
+      "product_name": "公共设施运营行业包",
+      "note": "独立行业基础配置；专业模块按实际交付和授权安装，未实现不视为可用。",
+      "initialization_profile": true
     }
   },
   "mod_labels": {
@@ -70,13 +105,20 @@
     "xcagi-office-employee-pack-bridge": "办公员工侧栏桥接",
     "xcagi-customer-service-bridge": "客服能力桥接",
     "xcagi-lan-license-bridge": "局域网许可",
-    "lan-gate-ai-employee": "局域网网关侧栏入口"
+    "lan-gate-ai-employee": "局域网网关侧栏入口",
+    "government-public-service-industry": "政府与公共事业行业包",
+    "association-social-organization-industry": "协会与社会组织行业包",
+    "industrial-park-services-industry": "园区与产业服务行业包",
+    "public-facility-operations-industry": "公共设施运营行业包"
   },
   "industries": {
     "通用": {
       "summary": "保持干净页面：对话与智能生态即可起步，其它能力按需再补。",
       "host_mod_ids": [],
-      "optional_host_mod_ids": ["xcagi-planner-excel-tools", "xcagi-erp-domain-bridge"]
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-erp-domain-bridge"
+      ]
     },
     "饰品包装": {
       "summary": "饰品包装：以产品、订单、库存与标签为行业主线，考勤作为通用业务模块独立加载。",
@@ -85,13 +127,22 @@
         "xcagi-planner-excel-tools",
         "xcagi-approval-bridge"
       ],
-      "optional_host_mod_ids": ["xcagi-customer-service-bridge"],
-      "capability_mod_ids": ["attendance-industry"]
+      "optional_host_mod_ids": [
+        "xcagi-customer-service-bridge"
+      ],
+      "capability_mod_ids": [
+        "attendance-industry"
+      ]
     },
     "考勤": {
       "summary": "考勤排班：先补 ERP 门面与表格工具侧栏，再装行业包；部门/人员与 AI 员工在账号定制 Mod。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge",
+        "xcagi-planner-excel-tools"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge"
+      ]
     },
     "涂料": {
       "summary": "涂料化工：先补 ERP、审批与表格工具侧栏，再装行业包；AI 员工在账号定制 Mod。",
@@ -105,8 +156,14 @@
     },
     "批发": {
       "summary": "批发分销：侧栏基础线装齐后，可从扩展市场按需选行业 Mod。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge", "xcagi-customer-service-bridge"]
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge",
+        "xcagi-planner-excel-tools"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
     },
     "电商": {
       "summary": "电商零售：侧栏基础线装齐后，订单类 Mod 可按需安装。",
@@ -115,17 +172,69 @@
         "xcagi-planner-excel-tools",
         "xcagi-customer-service-bridge"
       ],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge"
+      ]
     },
     "餐饮": {
       "summary": "餐饮门店：侧栏基础线装齐后，食材订货 Mod 可按需安装。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-customer-service-bridge"]
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge",
+        "xcagi-planner-excel-tools"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-customer-service-bridge"
+      ]
     },
     "物流": {
       "summary": "物流运单：侧栏基础线装齐后，运单类 Mod 可按需安装。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge",
+        "xcagi-planner-excel-tools"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge"
+      ]
+    },
+    "政府事业": {
+      "summary": "政府与公共事业：政务事项、项目、公文、资产；通用 ERP 与专属业务模块分别验收。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "社会组织": {
+      "summary": "协会与社会组织：会员、会费、活动、项目；通用 ERP 与专属业务模块分别验收。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "园区运营": {
+      "summary": "园区与产业服务：入驻企业、空间、招商、企业服务；通用 ERP 与专属业务模块分别验收。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "公用设施": {
+      "summary": "公共设施运营：设施、巡检、维修、应急管理；通用 ERP 与专属业务模块分别验收。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
     }
   }
 }

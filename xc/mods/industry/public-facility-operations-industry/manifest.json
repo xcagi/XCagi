@@ -1,0 +1,108 @@
+{
+  "id": "public-facility-operations-industry",
+  "name": "公共设施运营行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "独立基础配置；专业模块为待交付合同，非可执行功能。",
+  "primary": false,
+  "initialization_profile": true,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "公用设施",
+    "name": "公共设施运营",
+    "description": "设施、巡检、维修、应急管理",
+    "welcome_intro": "你好，我是公共设施运营业务助手。",
+    "welcome_bullets": [
+      "通用业务数据与待办",
+      "按需安装并验收行业模块"
+    ],
+    "quick_buttons": [
+      {
+        "text": "查看现有业务数据",
+        "label": "业务数据"
+      },
+      {
+        "text": "查看当前待办事项",
+        "label": "待办"
+      }
+    ],
+    "placeholder_normal": "输入业务需求",
+    "specialist_module_requirements": [
+      {
+        "id": "facility-register",
+        "name": "设施台账",
+        "required_fields": [
+          "设施编号",
+          "位置",
+          "类型",
+          "责任单位",
+          "启用日期",
+          "风险级别",
+          "运行状态"
+        ],
+        "lifecycle": "登记→验收→运行→停用或报废",
+        "acceptance": "编号唯一；设备状态变更有责任人、时间和审计记录",
+        "status": "not_implemented"
+      },
+      {
+        "id": "facility-inspection",
+        "name": "巡检管理",
+        "required_fields": [
+          "巡检计划号",
+          "设施引用",
+          "路线",
+          "巡检项",
+          "检查时间",
+          "缺陷等级",
+          "检查证据"
+        ],
+        "lifecycle": "计划→分派→执行→复核→完成或转维修",
+        "acceptance": "漏检与超期报警；严重缺陷进入人工升级流程；保留原始记录",
+        "status": "not_implemented"
+      },
+      {
+        "id": "facility-maintenance",
+        "name": "维修工单",
+        "required_fields": [
+          "工单号",
+          "设施引用",
+          "缺陷引用",
+          "维修人员",
+          "配件引用",
+          "工时",
+          "验收结果"
+        ],
+        "lifecycle": "报修→分派→维修→复验→关闭",
+        "acceptance": "重复缺陷关联同一有效工单；配件复用库存事务；未复验不得关闭",
+        "status": "not_implemented"
+      },
+      {
+        "id": "facility-emergency",
+        "name": "应急管理",
+        "required_fields": [
+          "事件编号",
+          "设施引用",
+          "事件等级",
+          "报告时间",
+          "负责人",
+          "处置方案",
+          "人工指令",
+          "恢复核验"
+        ],
+        "lifecycle": "报告→研判→授权响应→处置→恢复核验→复盘",
+        "acceptance": "重大事件及时通知责任人；自动化不得直接控制关键设施、代替应急指挥或发布正式预警",
+        "status": "not_implemented"
+      }
+    ]
+  },
+  "frontend": {
+    "menu": []
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

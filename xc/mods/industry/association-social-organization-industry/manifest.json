@@ -1,0 +1,107 @@
+{
+  "id": "association-social-organization-industry",
+  "name": "协会与社会组织行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "独立基础配置；专业模块为待交付合同，非可执行功能。",
+  "primary": false,
+  "initialization_profile": true,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "社会组织",
+    "name": "协会与社会组织",
+    "description": "会员、会费、活动、项目",
+    "welcome_intro": "你好，我是协会与社会组织业务助手。",
+    "welcome_bullets": [
+      "通用业务数据与待办",
+      "按需安装并验收行业模块"
+    ],
+    "quick_buttons": [
+      {
+        "text": "查看现有业务数据",
+        "label": "业务数据"
+      },
+      {
+        "text": "查看当前待办事项",
+        "label": "待办"
+      }
+    ],
+    "placeholder_normal": "输入业务需求",
+    "specialist_module_requirements": [
+      {
+        "id": "association-member",
+        "name": "会员管理",
+        "required_fields": [
+          "会员编号",
+          "个人或单位类型",
+          "会员等级",
+          "申请材料",
+          "入会日期",
+          "有效期限",
+          "退出原因"
+        ],
+        "lifecycle": "申请→审核→生效→续期或退出",
+        "acceptance": "防重复入会；历史会费与退出记录保留；会员资料权限隔离",
+        "status": "not_implemented"
+      },
+      {
+        "id": "association-dues",
+        "name": "会费管理",
+        "required_fields": [
+          "会员引用",
+          "会费年度",
+          "缴费标准",
+          "应收金额",
+          "实收金额",
+          "凭证引用",
+          "减免审批"
+        ],
+        "lifecycle": "应收→缴费登记→财务核对→确认或退款审批",
+        "acceptance": "会员年度应收唯一；重复收款幂等；原财务账本独立对账",
+        "status": "not_implemented"
+      },
+      {
+        "id": "association-event",
+        "name": "活动管理",
+        "required_fields": [
+          "活动编号",
+          "时间地点",
+          "名额",
+          "报名人",
+          "签到",
+          "活动费用",
+          "反馈"
+        ],
+        "lifecycle": "策划→审批→报名→签到→结项",
+        "acceptance": "限制超额报名；重复签到不重复计数；结项保留实际参与记录",
+        "status": "not_implemented"
+      },
+      {
+        "id": "association-project",
+        "name": "社会组织项目",
+        "required_fields": [
+          "项目编号",
+          "服务对象范围",
+          "负责人",
+          "资金来源",
+          "预算",
+          "执行记录",
+          "成果"
+        ],
+        "lifecycle": "立项→审核→执行→评估→结项",
+        "acceptance": "资金用途与审批关联；成果可追溯；结项报告真实对应服务记录",
+        "status": "not_implemented"
+      }
+    ]
+  },
+  "frontend": {
+    "menu": []
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

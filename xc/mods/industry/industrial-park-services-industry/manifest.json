@@ -1,0 +1,107 @@
+{
+  "id": "industrial-park-services-industry",
+  "name": "园区与产业服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "独立基础配置；专业模块为待交付合同，非可执行功能。",
+  "primary": false,
+  "initialization_profile": true,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "园区运营",
+    "name": "园区与产业服务",
+    "description": "入驻企业、空间、招商、企业服务",
+    "welcome_intro": "你好，我是园区与产业服务业务助手。",
+    "welcome_bullets": [
+      "通用业务数据与待办",
+      "按需安装并验收行业模块"
+    ],
+    "quick_buttons": [
+      {
+        "text": "查看现有业务数据",
+        "label": "业务数据"
+      },
+      {
+        "text": "查看当前待办事项",
+        "label": "待办"
+      }
+    ],
+    "placeholder_normal": "输入业务需求",
+    "specialist_module_requirements": [
+      {
+        "id": "park-tenant",
+        "name": "入驻企业",
+        "required_fields": [
+          "企业编号",
+          "企业名称",
+          "联系人",
+          "入驻状态",
+          "合同引用",
+          "空间引用",
+          "入退驻时间"
+        ],
+        "lifecycle": "申请→审核→签约→入驻→续约或退驻",
+        "acceptance": "企业与租赁空间、合同、服务记录有唯一关联；退驻不删除历史",
+        "status": "not_implemented"
+      },
+      {
+        "id": "park-space",
+        "name": "空间管理",
+        "required_fields": [
+          "楼栋",
+          "楼层",
+          "空间编号",
+          "面积",
+          "用途",
+          "占用状态",
+          "合同引用"
+        ],
+        "lifecycle": "空置→预留→签约占用→退租验收→空置",
+        "acceptance": "同一时段禁止重复出租；容量边界；合同变更需审批",
+        "status": "not_implemented"
+      },
+      {
+        "id": "park-investment",
+        "name": "招商管理",
+        "required_fields": [
+          "线索编号",
+          "来源",
+          "目标企业",
+          "意向面积",
+          "洽谈记录",
+          "负责人",
+          "合同引用"
+        ],
+        "lifecycle": "线索→跟进→意向→评审→签约或流失",
+        "acceptance": "防重复线索；签约须关联正式合同；保留流失原因",
+        "status": "not_implemented"
+      },
+      {
+        "id": "park-enterprise-service",
+        "name": "企业服务",
+        "required_fields": [
+          "服务单号",
+          "入驻企业",
+          "服务类型",
+          "负责人",
+          "办理期限",
+          "交付凭证",
+          "评价"
+        ],
+        "lifecycle": "申请→分派→办理→确认→结案",
+        "acceptance": "到期提醒、企业可核实交付结果、跨企业访问拒绝",
+        "status": "not_implemented"
+      }
+    ]
+  },
+  "frontend": {
+    "menu": []
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}
