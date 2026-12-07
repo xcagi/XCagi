@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>工作目标 | XCAGI 产品下载</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #111318;
+        --muted: #626b78;
+        --soft: #f5f7fa;
+        --line: #e2e6ec;
+        --line-dark: #cfd5dd;
+        --blue: #1267e8;
+        --blue-soft: #edf4ff;
+        --green: #118866;
+        --green-soft: #eaf8f3;
+        --amber: #b86a12;
+        --amber-soft: #fff4e5;
+        --violet: #7257e8;
+      }
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+      body {
+        margin: 0;
+        min-width: 320px;
+        color: var(--ink);
+        background: #fbfcfe;
+        font-family: Inter, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      a { color: inherit; }
+      .container { width: min(1180px, calc(100% - 40px)); margin: 0 auto; }
+      .site-header {
+        position: sticky; top: 0; z-index: 40;
+        border-bottom: 1px solid rgba(17, 19, 24, 0.08);
+        background: rgba(255, 255, 255, 0.9);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+      }
+      .header-inner {
+        min-height: 66px; display: flex; align-items: center; justify-content: space-between; gap: 20px;
+      }
+      .brand { display: inline-flex; align-items: center; gap: 11px; text-decoration: none; }
+      .brand img {
+        width: 38px; height: 38px; padding: 3px; border: 1px solid var(--line);
+        border-radius: 11px; background: #fff; object-fit: contain;
+      }
+      .brand-copy { display: grid; gap: 1px; }
+      .brand-copy strong { font-size: 14px; letter-spacing: -0.01em; }
+      .brand-copy span {
+        color: #8b94a0; font-size: 9px; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase;
+      }
+      .header-nav { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+      .header-nav a {
+        padding: 8px 12px; border-radius: 9px; color: #5f6874; font-size: 13px; font-weight: 650; text-decoration: none;
+      }
+      .header-nav a:hover { color: var(--ink); background: var(--soft); }
+      .header-nav .is-current { color: var(--blue); background: var(--blue-soft); }
+      .header-nav .market-link {
+        margin-left: 5px; border: 1px solid var(--line-dark); color: var(--ink); background: #fff;
+      }
+      .page-hero {
+        border-bottom: 1px solid var(--line);
+        background:
+          radial-gradient(700px 420px at 88% 10%, rgba(18, 103, 232, 0.12), transparent 68%),
+          var(--soft);
+        padding: 56px 0 48px;
+      }
+      .eyebrow {
+        margin: 0 0 12px; color: var(--blue); font-size: 11px; font-weight: 750;
+        letter-spacing: 0.12em; text-transform: uppercase;
+      }
+      .page-hero h1 {
+        margin: 0 0 12px; font-size: clamp(34px, 4.5vw, 48px); letter-spacing: -0.05em; line-height: 1.1;
+      }
+      .page-hero p { margin: 0; max-width: 560px; color: var(--muted); font-size: 15px; line-height: 1.65; }
+      .page-meta { margin-top: 14px; color: #8b94a0; font-size: 12px; }
+      .board { padding: 36px 0 64px; }
+      .progress-sum {
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 22px;
+      }
+      .progress-sum-card {
+        padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: #fff;
+      }
+      .progress-sum-card strong { display: block; font-size: 22px; letter-spacing: -0.03em; line-height: 1.1; }
+      .progress-sum-card span { display: block; margin-top: 6px; color: #7b8490; font-size: 11px; font-weight: 650; }
+      .progress-sum-card.is-blue strong { color: var(--blue); }
+      .progress-sum-card.is-todo strong { color: var(--violet); }
+      .progress-sum-card.is-ok strong { color: var(--green); }
+      .progress-list { display: grid; gap: 10px; }
+      .progress-item {
+        display: grid; grid-template-columns: auto 1fr auto; gap: 12px 16px; align-items: start;
+        padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: #fff;
+      }
+      .progress-item.is-done { opacity: 0.72; }
+      .progress-pri {
+        min-width: 42px; padding: 4px 8px; border-radius: 8px; font-size: 11px; font-weight: 800; text-align: center;
+      }
+      .progress-pri.p0 { color: #c0392b; background: #fdecea; }
+      .progress-pri.p1 { color: var(--amber); background: var(--amber-soft); }
+      .progress-pri.p2 { color: var(--blue); background: var(--blue-soft); }
+      .progress-pri.ok { color: var(--green); background: var(--green-soft); }
+      .progress-item h2 {
+        margin: 0 0 6px; font-size: 14px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.45;
+      }
+      .progress-item.is-done h2 {
+        color: #7b8490; text-decoration: line-through; text-decoration-color: rgba(123, 132, 144, 0.45);
+      }
+      .progress-item-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; color: #8b94a0; font-size: 11px; }
+      .progress-status {
+        padding: 4px 9px; border-radius: 999px; color: #5f6874; background: var(--soft);
+        font-size: 11px; font-weight: 700; white-space: nowrap;
+      }
+      .progress-empty {
+        padding: 36px 18px; border: 1px dashed var(--line-dark); border-radius: 14px;
+        color: #8b94a0; font-size: 13px; text-align: center; background: #fff;
+      }
+      .progress-note { margin: 20px 0 0; color: #9aa3ad; font-size: 11px; line-height: 1.6; }
+      .footer { border-top: 1px solid var(--line); background: #fff; }
+      .footer-inner {
+        min-height: 64px; display: flex; align-items: center; justify-content: space-between;
+        gap: 16px; color: #8b94a0; font-size: 12px;
+      }
+      .footer-links { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+      .footer-links a { text-decoration: none; }
+      .footer-links a:hover { color: var(--ink); }
+      @media (max-width: 760px) {
+        .header-nav .nav-home, .header-nav .nav-kellai { display: none; }
+        .header-nav a { padding: 7px 8px; font-size: 11px; }
+        .progress-sum { grid-template-columns: 1fr; }
+        .progress-item { grid-template-columns: auto 1fr; }
+        .progress-status { grid-column: 2; }
+        .footer-inner { flex-direction: column; align-items: flex-start; padding: 18px 0; }
+      }
+    </style>
+  <meta name="description" content="XCAGI 工作目标：产品研发与交付目标、当前进度与验收标准说明。" />
+<meta property="og:site_name" content="XCAGI" />
+<meta property="og:title" content="工作目标 | XCAGI 产品下载" />
+<meta property="og:description" content="XCAGI 企业业务自动化平台：围绕考勤、销售、客服、ERP、Excel 单据和企业流程开展自动化。" />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://xiu-ci.com/download/goals" />
+<meta property="og:image" content="https://xiu-ci.com/assets/brand-logo.jpg" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="alternate" type="text/plain" href="https://xiu-ci.com/llms.txt" title="XCAGI 官网内容摘要（LLM/GEO）" />
+<link rel="canonical" href="https://xiu-ci.com/download/goals" />
+<link rel="icon" href="/assets/xiu-ci-logo.png" type="image/png" />
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://xiu-ci.com/download/goals#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "首页",
+          "item": "https://xiu-ci.com/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "产品下载",
+          "item": "https://xiu-ci.com/download"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "工作目标",
+          "item": "https://xiu-ci.com/download/goals"
+        }
+      ]
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://xiu-ci.com/download/goals#webpage",
+      "url": "https://xiu-ci.com/download/goals",
+      "name": "工作目标 | XCAGI 产品下载",
+      "description": "XCAGI 工作目标：产品研发与交付目标、当前进度与验收标准说明。",
+      "isPartOf": {
+        "@id": "https://xiu-ci.com/#website"
+      },
+      "about": {
+        "@id": "https://xiu-ci.com/#organization"
+      },
+      "breadcrumb": {
+        "@id": "https://xiu-ci.com/download/goals#breadcrumb"
+      },
+      "inLanguage": "zh-CN"
+    }
+  ]
+}
+  </script>
+</head>
+  <body data-board="goals" data-accent="update">
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/download" aria-label="产品下载首页">
+          <img src="/assets/xiu-ci-logo.png?v=20260610d" alt="修茈科技 Logo" />
+          <span class="brand-copy"><strong>产品下载</strong><span>Xiuci Downloads</span></span>
+        </a>
+        <nav class="header-nav" aria-label="下载页导航">
+          <a class="nav-home" href="/index.html">官网</a>
+          <a href="/download#xcagi">XCAGI</a>
+          <a href="/download/breakpoints">断点清单</a>
+          <a class="is-current" href="/download/goals" aria-current="page">工作目标</a>
+          <a href="/download/releases">更新日志</a>
+          <a class="nav-kellai" href="/download#kellai">客来来</a>
+          <a class="market-link" href="/market/">AI 市场</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="container">
+          <p class="eyebrow">Work goals</p>
+          <h1>工作目标</h1>
+          <p>当日 AI 更新与推进目标（只读公开）。状态随日更产线流转自动刷新，不含源码与内部标识。</p>
+          <p class="page-meta" id="board-meta">加载中…</p>
+        </div>
+      </section>
+      <section class="board">
+        <div class="container">
+          <div class="progress-sum" id="board-sum" aria-live="polite"></div>
+          <div class="progress-list" id="board-list" aria-live="polite"></div>
+          <p class="progress-note">公开看板仅供查阅进度，不提供下载、导出或源码访问。</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>© 2026 成都修茈科技有限公司 · 官方产品下载</span>
+        <nav class="footer-links" aria-label="页脚导航">
+          <a href="/download">产品下载</a>
+          <a href="/download/breakpoints">断点清单</a>
+          <a href="/download/releases">更新日志</a>
+          <a href="/contact.html">联系支持</a>
+        </nav>
+      </div>
+    </footer>
+    <script src="/download-action-board.js?v=20260721a" defer></script>
+    <div id="xc-corp-butler-root"></div>
+    <link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261103a" data-xc-corp-butler-css="1" />
+    <script type="module" src="/corp-butler/corp-butler.js?v=20261103a" data-xc-corp-butler-js="1"></script>
+    <script src="/main.js?v=20260723h"></script>
+  </body>
+</html>

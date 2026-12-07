@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>世界意志 · XCAGI AI 公司大厅 | 成都修茈科技有限公司</title>
+    <meta name="keywords" content="世界意志, AI 公司大厅, 无人公司, XCAGI, 六线部门, AI 员工" />
+    <link rel="stylesheet" href="./styles.css?v=20260925a" />
+    <style>
+      body[data-page='world-will'] .ww-hero {
+        padding: 72px 0 40px;
+        border-bottom: 1px solid var(--xc-line, #e2e8f2);
+        background:
+          radial-gradient(720px 380px at 88% 0%, rgba(11, 99, 246, 0.1), transparent 70%),
+          #f7f9fc;
+      }
+      body[data-page='world-will'] .ww-hero .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0 0 14px;
+        color: #0b63f6;
+        font-size: 11px;
+        font-weight: 750;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+      body[data-page='world-will'] .ww-hero .eyebrow i {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #1f9d6b;
+        box-shadow: 0 0 0 4px rgba(31, 157, 107, 0.18);
+      }
+      body[data-page='world-will'] .ww-hero h1 {
+        margin: 0 0 14px;
+        font-size: clamp(34px, 4.6vw, 48px);
+        letter-spacing: -0.04em;
+        line-height: 1.12;
+      }
+      body[data-page='world-will'] .ww-hero p {
+        margin: 0;
+        max-width: 640px;
+        color: #51627a;
+        font-size: 15px;
+        line-height: 1.65;
+      }
+      body[data-page='world-will'] .ww-meta {
+        margin-top: 16px;
+        color: #8b94a0;
+        font-size: 12px;
+      }
+      body[data-page='world-will'] .ww-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 22px;
+      }
+      body[data-page='world-will'] .ww-section {
+        padding: 40px 0 64px;
+      }
+      body[data-page='world-will'] .ww-sum {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin-bottom: 28px;
+      }
+      body[data-page='world-will'] .ww-sum-card {
+        padding: 16px 18px;
+        border: 1px solid #e2e6ec;
+        border-radius: 14px;
+        background: #fff;
+        width: 100%;
+        text-align: left;
+        cursor: pointer;
+        font: inherit;
+        color: inherit;
+      }
+      body[data-page='world-will'] .ww-sum-card.is-active {
+        border-color: #0b63f6;
+        box-shadow: 0 0 0 3px rgba(11, 99, 246, 0.12);
+      }
+      body[data-page='world-will'] .ww-pulse {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin-left: 8px;
+        color: #0b63f6;
+        font-size: 11px;
+        font-weight: 750;
+        letter-spacing: 0.06em;
+      }
+      body[data-page='world-will'] .ww-pulse::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #0b63f6;
+        box-shadow: 0 0 0 0 rgba(11, 99, 246, 0.45);
+        animation: ww-pulse 1.8s ease-out infinite;
+      }
+      @keyframes ww-pulse {
+        70% { box-shadow: 0 0 0 8px rgba(11, 99, 246, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(11, 99, 246, 0); }
+      }
+      body[data-page='world-will'] .ww-feed-empty {
+        padding: 28px 18px;
+        color: #51627a;
+        font-size: 13px;
+        line-height: 1.65;
+      }
+      body[data-page='world-will'] .ww-feed-empty .muted,
+      body[data-page='world-will'] .ww-feed-empty p.muted {
+        color: #8b94a0;
+        font-size: 12px;
+      }
+      body[data-page='world-will'] .ww-badge {
+        display: inline-flex;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: #f3f5f8;
+        color: #5f6874;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      body[data-page='world-will'] .ww-item-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        color: #8b94a0;
+        font-size: 11px;
+      }
+      body[data-page='world-will'] .ww-row {
+        padding: 14px 18px;
+        border-bottom: 1px solid #f0f3f7;
+      }
+      body[data-page='world-will'] .ww-row:last-child { border-bottom: 0; }
+      body[data-page='world-will'] .ww-row h3 {
+        margin: 0 0 6px;
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.45;
+      }
+      body[data-page='world-will'] .hall-timeline {
+        list-style: none;
+        margin: 0;
+        padding: 8px 18px 18px;
+      }
+      body[data-page='world-will'] .hall-timeline-item {
+        position: relative;
+        padding: 0 0 18px 0;
+      }
+      body[data-page='world-will'] .hall-timeline-item:last-child { padding-bottom: 0; }
+      /* 兼容旧 <a> 包整行：去掉蓝字下划线，与按钮同一栅格 */
+      body[data-page='world-will'] .hall-timeline-btn,
+      body[data-page='world-will'] .hall-timeline-item > a {
+        display: grid;
+        grid-template-columns: 72px 14px minmax(0, 1fr);
+        column-gap: 10px;
+        align-items: start;
+        width: 100%;
+        margin: 0;
+        padding: 8px 10px;
+        border: 0;
+        background: transparent;
+        text-align: left;
+        color: #0f172a;
+        text-decoration: none;
+        cursor: pointer;
+        font: inherit;
+        border-radius: 12px;
+        box-sizing: border-box;
+      }
+      body[data-page='world-will'] .hall-timeline-btn:hover,
+      body[data-page='world-will'] .hall-timeline-item > a:hover {
+        background: #f8fafc;
+        text-decoration: none;
+      }
+      body[data-page='world-will'] .hall-timeline-btn:focus-visible,
+      body[data-page='world-will'] .hall-timeline-item > a:focus-visible {
+        outline: 2px solid #93c5fd;
+        outline-offset: 2px;
+      }
+      body[data-page='world-will'] .hall-timeline-btn *,
+      body[data-page='world-will'] .hall-timeline-item > a * {
+        text-decoration: none;
+      }
+      body[data-page='world-will'] .hall-feed-more {
+        display: inline-block;
+        margin-top: 8px;
+        color: #0b63f6;
+        font-size: 11px;
+        font-weight: 650;
+      }
+      body[data-page='world-will'] .hall-feed-detail {
+        margin: 12px 0 0;
+        padding: 14px 16px;
+        border: 1px solid #e2e6ec;
+        border-radius: 12px;
+        background: #fbfdff;
+      }
+      body[data-page='world-will'] .hall-feed-detail-meta {
+        margin: 0 0 10px;
+        color: #64748b;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      body[data-page='world-will'] .hall-feed-detail-body {
+        margin: 0;
+        color: #0f172a;
+        font-size: 13px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      body[data-page='world-will'] .hall-feed-detail-note {
+        margin: 10px 0 0;
+        color: #64748b;
+        font-size: 11px;
+        line-height: 1.45;
+      }
+      body[data-page='world-will'] .hall-feed-detail-link {
+        margin: 12px 0 0;
+        font-size: 12px;
+        font-weight: 650;
+      }
+      body[data-page='world-will'] .hall-feed-detail-link a { color: #0b63f6; }
+      body[data-page='world-will'] .hall-timeline-item time {
+        color: #94a3b8;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+        padding-top: 2px;
+        grid-column: 1;
+      }
+      body[data-page='world-will'] .hall-timeline-item time span { display: block; }
+      body[data-page='world-will'] .hall-timeline-day {
+        color: #64748b;
+        font-size: 10px;
+        line-height: 1.2;
+        letter-spacing: -0.2px;
+        white-space: nowrap;
+      }
+      body[data-page='world-will'] .hall-timeline-clock {
+        line-height: 1.35;
+        color: #0f172a;
+      }
+      body[data-page='world-will'] .hall-timeline-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        margin: 6px auto 0;
+        position: relative;
+        z-index: 1;
+        box-shadow: 0 0 0 3px #fff;
+        grid-column: 2;
+        justify-self: center;
+      }
+      /* 轴线对齐圆点中心：padding-left 10 + 72 + gap 10 + 7 */
+      body[data-page='world-will'] .hall-timeline-item::before {
+        content: '';
+        position: absolute;
+        left: 99px;
+        top: 22px;
+        bottom: -2px;
+        width: 2px;
+        background: #e8edf3;
+        pointer-events: none;
+      }
+      body[data-page='world-will'] .hall-timeline-item:last-child::before { display: none; }
+      body[data-page='world-will'] .hall-timeline-item strong {
+        display: block;
+        font-size: 13px;
+        font-weight: 750;
+        color: #0f172a;
+        line-height: 1.35;
+      }
+      body[data-page='world-will'] .hall-feed-status {
+        display: inline-block;
+        margin-top: 4px;
+        padding: 1px 8px;
+        border-radius: 999px;
+        background: #f1f5f9;
+        color: #64748b;
+        font-size: 11px;
+        font-weight: 650;
+        line-height: 1.4;
+      }
+      body[data-page='world-will'] .hall-timeline-item--alert .hall-feed-status,
+      body[data-page='world-will'] .hall-timeline-item--error .hall-feed-status {
+        background: #fef2f2;
+        color: #b91c1c;
+      }
+      body[data-page='world-will'] .hall-timeline-item--working .hall-feed-status {
+        background: #eff6ff;
+        color: #1d4ed8;
+      }
+      body[data-page='world-will'] .hall-timeline-item p {
+        margin: 6px 0 0;
+        font-size: 12px;
+        line-height: 1.5;
+        color: #475569;
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      body[data-page='world-will'] .ww-sum-card strong {
+        display: block;
+        font-size: 24px;
+        letter-spacing: -0.03em;
+        line-height: 1.1;
+      }
+      body[data-page='world-will'] .ww-sum-card span {
+        display: block;
+        margin-top: 6px;
+        color: #7b8490;
+        font-size: 11px;
+        font-weight: 650;
+      }
+      body[data-page='world-will'] .ww-sum-card.is-live strong { color: #1f9d6b; }
+      body[data-page='world-will'] .ww-sum-card.is-p0 strong { color: #c0392b; }
+      body[data-page='world-will'] .ww-sum-card.is-todo strong { color: #7257e8; }
+      body[data-page='world-will'] .ww-sum-card.is-blue strong { color: #0b63f6; }
+      body[data-page='world-will'] .ww-grid {
+        display: grid;
+        grid-template-columns: 1.15fr 1fr;
+        gap: 22px;
+        align-items: start;
+      }
+      body[data-page='world-will'] .ww-panel {
+        border: 1px solid #e2e6ec;
+        border-radius: 16px;
+        background: #fff;
+        overflow: hidden;
+      }
+      body[data-page='world-will'] .ww-panel-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 16px 18px;
+        border-bottom: 1px solid #eef1f5;
+      }
+      body[data-page='world-will'] .ww-panel-head h2 {
+        margin: 0;
+        font-size: 16px;
+        letter-spacing: -0.02em;
+      }
+      body[data-page='world-will'] .ww-panel-head h2 small {
+        color: #94a3b8;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0;
+        margin-left: 6px;
+      }
+      body[data-page='world-will'] .ww-panel-head a {
+        color: #0b63f6;
+        font-size: 12px;
+        font-weight: 650;
+        text-decoration: none;
+      }
+      body[data-page='world-will'] .ww-feed {
+        display: grid;
+        gap: 0;
+        max-height: 560px;
+        overflow: auto;
+      }
+      body[data-page='world-will'] .ww-item {
+        display: grid;
+        grid-template-columns: 56px 1fr;
+        gap: 12px;
+        padding: 14px 18px;
+        border-bottom: 1px solid #f0f3f7;
+        text-decoration: none;
+        color: inherit;
+      }
+      body[data-page='world-will'] .ww-item:last-child { border-bottom: 0; }
+      body[data-page='world-will'] .ww-item:hover { background: #f8fafc; }
+      body[data-page='world-will'] .ww-item time {
+        color: #8b94a0;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+      }
+      body[data-page='world-will'] .ww-item h3 {
+        margin: 0 0 6px;
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.45;
+        letter-spacing: -0.01em;
+      }
+      body[data-page='world-will'] .ww-item-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        color: #8b94a0;
+        font-size: 11px;
+      }
+      body[data-page='world-will'] .ww-badge {
+        display: inline-flex;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: #f3f5f8;
+        color: #5f6874;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      body[data-page='world-will'] .ww-badge.is-open { background: #fff4e5; color: #b86a12; }
+      body[data-page='world-will'] .ww-badge.is-done { background: #eaf8f3; color: #118866; }
+      body[data-page='world-will'] .ww-list {
+        display: grid;
+        gap: 0;
+      }
+      body[data-page='world-will'] .ww-row {
+        padding: 14px 18px;
+        border-bottom: 1px solid #f0f3f7;
+      }
+      body[data-page='world-will'] .ww-row:last-child { border-bottom: 0; }
+      body[data-page='world-will'] .ww-row h3 {
+        margin: 0 0 6px;
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.45;
+      }
+      body[data-page='world-will'] .ww-empty {
+        padding: 36px 18px;
+        color: #8b94a0;
+        font-size: 13px;
+        text-align: center;
+      }
+      body[data-page='world-will'] .ww-note {
+        margin: 22px 0 0;
+        color: #9aa3ad;
+        font-size: 11px;
+        line-height: 1.6;
+      }
+      body[data-page='world-will'] .hall-depts {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+        margin: 8px 0 22px;
+      }
+      body[data-page='world-will'] .hall-dept {
+        text-align: left;
+        cursor: pointer;
+        border: 1px solid color-mix(in srgb, var(--dept) 35%, #e2e6ec);
+        border-radius: 16px;
+        background:
+          linear-gradient(180deg, color-mix(in srgb, var(--dept) 14%, #fff), #fff 55%);
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--dept) 0%, transparent);
+        padding: 16px;
+        transition: box-shadow 0.25s ease, transform 0.2s ease;
+      }
+      body[data-page='world-will'] .hall-dept:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 10px 28px color-mix(in srgb, var(--dept) 22%, transparent);
+      }
+      body[data-page='world-will'] .hall-dept header {
+        display: flex; justify-content: space-between; gap: 8px; margin-bottom: 12px;
+      }
+      body[data-page='world-will'] .hall-dept header strong { font-size: 15px; }
+      body[data-page='world-will'] .hall-dept header span { color: #8b94a0; font-size: 11px; }
+      body[data-page='world-will'] .hall-dots { display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px; }
+      body[data-page='world-will'] .hall-dot {
+        width: 10px; height: 10px; border-radius: 50%; background: #cbd5e1;
+      }
+      body[data-page='world-will'] .hall-dot--working { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245,158,11,.18); }
+      body[data-page='world-will'] .hall-dot--alert { background: #ef4444; box-shadow: 0 0 0 3px rgba(239,68,68,.18); }
+      body[data-page='world-will'] .hall-dot--idle { background: #22c55e; }
+      body[data-page='world-will'] .hall-dept footer {
+        display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; color: #64748b; font-size: 11px; font-weight: 650;
+      }
+      body[data-page='world-will'] .hall-dept footer .is-work { color: #b45309; }
+      body[data-page='world-will'] .hall-dept footer .is-alert { color: #b91c1c; }
+      body[data-page='world-will'] #hall-dept-detail {
+        margin-bottom: 22px; border: 1px solid #e2e6ec; border-radius: 16px; background: #fff; padding: 16px 18px;
+      }
+      body[data-page='world-will'] .hall-detail-head {
+        display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;
+        border-left: 4px solid var(--dept); padding-left: 10px;
+      }
+      body[data-page='world-will'] .hall-detail-head h2 { margin: 0; font-size: 18px; }
+      body[data-page='world-will'] .hall-close {
+        border: 1px solid #e2e6ec; background: #f8fafc; border-radius: 8px; padding: 6px 10px; cursor: pointer;
+      }
+      body[data-page='world-will'] .hall-emp-grid {
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+      }
+      body[data-page='world-will'] .hall-emp {
+        display: grid; grid-template-columns: 42px 1fr; gap: 10px; padding: 12px;
+        border: 1px solid #eef1f5; border-radius: 12px; background: #fbfdff;
+      }
+      body[data-page='world-will'] .hall-emp--working { border-color: #fcd34d; }
+      body[data-page='world-will'] .hall-emp--alert { border-color: #fca5a5; }
+      body[data-page='world-will'] .hall-avatar {
+        width: 42px; height: 42px; border-radius: 50%;
+        display: grid; place-items: center; color: #0f172a; font-weight: 800;
+        background: linear-gradient(135deg, color-mix(in srgb, var(--dept) 55%, #fff), var(--dept));
+      }
+      body[data-page='world-will'] .hall-emp h3 { margin: 0 0 2px; font-size: 13px; }
+      body[data-page='world-will'] .hall-emp-id { margin: 0; color: #94a3b8; font-size: 10px; }
+      body[data-page='world-will'] .hall-emp-act { margin: 6px 0 0; font-size: 12px; line-height: 1.4; color: #334155; }
+      body[data-page='world-will'] .hall-emp-meta { margin: 4px 0 0; color: #94a3b8; font-size: 11px; }
+      body[data-page='world-will'] .hall-layout {
+        display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 18px; align-items: start;
+      }
+      body[data-page='world-will'] .hall-feed-item {
+        display: grid; grid-template-columns: 10px 48px 1fr; gap: 10px; padding: 12px 0;
+        border-bottom: 1px solid #f0f3f7; text-decoration: none; color: inherit;
+      }
+      body[data-page='world-will'] .hall-feed-item i { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; }
+      body[data-page='world-will'] .hall-feed-item time { color: #94a3b8; font-size: 12px; font-variant-numeric: tabular-nums; }
+      body[data-page='world-will'] .hall-feed-item strong { display: block; font-size: 12px; }
+      body[data-page='world-will'] .hall-feed-item .hall-feed-status { margin-left: 6px; }
+      body[data-page='world-will'] .hall-feed-item p { margin: 4px 0 0; font-size: 12px; line-height: 1.45; color: #334155; }
+      body[data-page='world-will'] .hall-report-grid {
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;
+      }
+      body[data-page='world-will'] .hall-report-grid div {
+        border: 1px solid #e2e6ec; border-radius: 12px; padding: 12px; background: #fff;
+      }
+      body[data-page='world-will'] .hall-report-grid strong { display: block; font-size: 22px; letter-spacing: -0.03em; }
+      body[data-page='world-will'] .hall-report-grid span { color: #7b8490; font-size: 11px; font-weight: 650; }
+      body[data-page='world-will'] .hall-report-line { margin: 8px 0; font-size: 13px; color: #334155; }
+      body[data-page='world-will'] .hall-report-note { margin: 10px 0 0; color: #9aa3ad; font-size: 11px; line-height: 1.6; }
+      body[data-page='world-will'] .hall-report-grid strong.hall-report-driver {
+        color: #167a57; font-size: 14px; line-height: 1.55; letter-spacing: 0;
+      }
+      body[data-page='world-will'] .ai-driver-card {
+        position: relative; display: grid; gap: 14px; min-height: 190px; padding: 20px;
+        background:
+          radial-gradient(360px 180px at 100% 0%, rgba(36, 173, 124, 0.13), transparent 72%),
+          linear-gradient(160deg, #fbfffd, #f6fbff);
+      }
+      body[data-page='world-will'] #ai-driver { scroll-margin-top: 96px; }
+      body[data-page='world-will'] .ai-driver-top {
+        display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
+      }
+      body[data-page='world-will'] .ai-driver-person {
+        display: grid; grid-template-columns: 46px 1fr; align-items: center; gap: 12px;
+      }
+      body[data-page='world-will'] .ai-driver-avatar {
+        display: grid; place-items: center; width: 46px; height: 46px; border-radius: 14px;
+        color: #fff; background: linear-gradient(135deg, #0b63f6, #24ad7c); font-weight: 850;
+        box-shadow: 0 10px 24px rgba(11, 99, 246, 0.18);
+      }
+      body[data-page='world-will'] .ai-driver-person strong { display: block; font-size: 16px; }
+      body[data-page='world-will'] .ai-driver-person span { color: #718096; font-size: 11px; }
+      body[data-page='world-will'] .ai-driver-state {
+        display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+        padding: 6px 10px; border-radius: 999px; color: #167a57; background: #e8f8f1;
+        font-size: 11px; font-weight: 800;
+      }
+      body[data-page='world-will'] .ai-driver-state::before {
+        content: ''; width: 7px; height: 7px; border-radius: 50%; background: #24ad7c;
+        box-shadow: 0 0 0 4px rgba(36, 173, 124, 0.13);
+      }
+      body[data-page='world-will'] .ai-driver-state.is-degraded { color: #a15c08; background: #fff4df; }
+      body[data-page='world-will'] .ai-driver-state.is-degraded::before { background: #f59e0b; }
+      body[data-page='world-will'] .ai-driver-state.is-standby { color: #64748b; background: #edf2f7; }
+      body[data-page='world-will'] .ai-driver-state.is-standby::before { background: #94a3b8; }
+      body[data-page='world-will'] .ai-driver-route {
+        display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end;
+        padding: 14px; border: 1px solid #dceae5; border-radius: 13px; background: rgba(255,255,255,.8);
+      }
+      body[data-page='world-will'] .ai-driver-route small,
+      body[data-page='world-will'] .ai-driver-quota small { display: block; color: #94a3b8; font-size: 10px; }
+      body[data-page='world-will'] .ai-driver-route strong { display: block; margin-top: 4px; font-size: 14px; word-break: break-word; }
+      body[data-page='world-will'] .ai-driver-quota { text-align: right; }
+      body[data-page='world-will'] .ai-driver-quota strong { color: #167a57; font-size: 20px; }
+      body[data-page='world-will'] .ai-driver-foot { margin: 0; color: #536273; font-size: 11px; line-height: 1.6; }
+      @media (max-width: 900px) {
+        body[data-page='world-will'] .ww-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        body[data-page='world-will'] .ww-grid { grid-template-columns: 1fr; }
+        body[data-page='world-will'] .hall-depts { grid-template-columns: 1fr; }
+        body[data-page='world-will'] .hall-emp-grid { grid-template-columns: 1fr; }
+        body[data-page='world-will'] .hall-layout { grid-template-columns: 1fr; }
+        body[data-page='world-will'] .hall-report-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+    </style>
+      <meta name="description" content="世界意志 · XCAGI AI 公司大厅：查看成都修茈科技有限公司 XCAGI 平台上的 AI 公司与 AI 员工协作实况。" />
+    <meta property="og:site_name" content="XCAGI" />
+    <meta property="og:title" content="世界意志 · XCAGI AI 公司大厅 | 成都修茈科技有限公司" />
+    <meta property="og:description" content="XCAGI 企业业务自动化平台：围绕考勤、销售、客服、ERP、Excel 单据和企业流程开展自动化。" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://xiu-ci.com/world-will" />
+    <meta property="og:image" content="https://xiu-ci.com/assets/brand-logo.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="alternate" type="text/plain" href="https://xiu-ci.com/llms.txt" title="XCAGI 官网内容摘要（LLM/GEO）" />
+    <link rel="canonical" href="https://xiu-ci.com/world-will" />
+    <link rel="icon" href="/assets/xiu-ci-logo.png" type="image/png" />
+    <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://xiu-ci.com/world-will#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "首页",
+          "item": "https://xiu-ci.com/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "世界意志",
+          "item": "https://xiu-ci.com/world-will"
+        }
+      ]
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://xiu-ci.com/world-will#webpage",
+      "url": "https://xiu-ci.com/world-will",
+      "name": "世界意志 · XCAGI AI 公司大厅 | 成都修茈科技有限公司",
+      "description": "世界意志 · XCAGI AI 公司大厅：查看成都修茈科技有限公司 XCAGI 平台上的 AI 公司与 AI 员工协作实况。",
+      "isPartOf": {
+        "@id": "https://xiu-ci.com/#website"
+      },
+      "about": {
+        "@id": "https://xiu-ci.com/#organization"
+      },
+      "breadcrumb": {
+        "@id": "https://xiu-ci.com/world-will#breadcrumb"
+      },
+      "inLanguage": "zh-CN"
+    }
+  ]
+}
+  </script>
+</head>
+<body data-page="world-will">
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand-mark" href="/index.html">
+      <span class="brand-seal"><img src="/assets/xiu-ci-logo.png" alt="修茈科技 Logo" /></span>
+      <span class="brand-name"><strong>XCAGI</strong><span>企业业务自动化平台</span></span>
+    </a>
+    <nav class="nav" aria-label="站点导航">
+      <div class="nav-menu">
+        <a data-nav="product" href="/index.html#product">产品</a>
+        <a data-nav="solutions" href="/solutions.html">解决方案</a>
+        <a data-nav="cases" href="/cases.html">客户案例</a>
+        <a data-nav="pricing" href="/index.html#pricing">价格</a>
+        <a data-nav="download" href="/download">下载</a>
+        <a data-nav="capabilities" href="/capabilities/">验证中心</a>
+        <a data-nav="contact" href="/contact.html">联系我们</a>
+        <details class="nav-secondary">
+          <summary>技术与透明度</summary>
+          <div class="nav-secondary-panel">
+            <a href="/developer.html">开发者中心</a><a href="/world-will">世界意志</a>
+            <a href="/download/breakpoints">断点清单</a><a href="/download/goals">工作目标</a>
+          </div>
+        </details>
+      </div>
+    </nav>
+    <button class="mobile-menu-toggle" id="mobile-menu-toggle" type="button" aria-controls="mobile-menu" aria-label="打开菜单" aria-expanded="false"><span></span><span></span><span></span></button>
+  </div>
+</header>
+<div class="mobile-menu-overlay" id="mobile-menu-overlay"></div>
+<nav class="mobile-menu" id="mobile-menu" aria-hidden="true" inert>
+  <a href="/index.html#product" class="mobile-menu-link">产品</a>
+  <a href="/solutions.html" class="mobile-menu-link">解决方案</a>
+  <a href="/cases.html" class="mobile-menu-link">客户案例</a>
+  <a href="/index.html#pricing" class="mobile-menu-link">价格</a>
+  <a href="/download" class="mobile-menu-link">下载</a>
+  <a href="/capabilities/" class="mobile-menu-link">验证中心</a>
+  <a href="/contact.html" class="mobile-menu-link">联系我们</a>
+  <details class="mobile-secondary"><summary>技术与透明度</summary>
+    <a href="/developer.html" class="mobile-menu-link">开发者中心</a><a href="/world-will" class="mobile-menu-link">世界意志</a>
+    <a href="/download/breakpoints" class="mobile-menu-link">断点清单</a><a href="/download/goals" class="mobile-menu-link">工作目标</a>
+  </details>
+</nav>
+
+<main>
+      <section class="ww-hero">
+        <div class="container">
+          <p class="eyebrow"><i aria-hidden="true"></i> World Will · Company Hall</p>
+          <h1>世界意志 · AI 公司大厅</h1>
+          <p>
+            六线约 55 名 AI 员工的公开公司大厅。编制来自 duty_roster；工作中 / 告警 / 编制待命由行动条目与执行度量真实推导，不做虚构「全员在线」。
+          </p>
+          <p class="ww-meta" id="ww-meta">加载中…</p>
+          <div class="ww-actions">
+            <a class="btn btn-primary" href="#ai-driver">当前 AI 驾驶员</a>
+            <a class="btn btn-secondary" href="/download/goals">查看工作目标</a>
+            <a class="btn btn-secondary" href="/visualization">可视化展示 →</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="ww-section">
+        <div class="container">
+          <div class="ww-sum" id="ww-sum" aria-live="polite"></div>
+          <div class="hall-depts" id="hall-depts" aria-label="六线部门全景"></div>
+          <div id="hall-dept-detail" hidden></div>
+          <div class="hall-layout">
+            <section class="ww-panel" aria-labelledby="hall-feed-title">
+              <div class="ww-panel-head">
+                <h2 id="hall-feed-title">公司动态 <small>完整日期 · 北京时间 · 新到旧</small></h2>
+                <a href="#ai-driver">查看驾驶员 →</a>
+              </div>
+              <div class="ww-feed" id="hall-feed" aria-live="polite"></div>
+              <div id="hall-feed-detail" class="hall-feed-detail" hidden></div>
+            </section>
+            <section class="ww-panel" aria-labelledby="hall-report-title">
+              <div class="ww-panel-head">
+                <h2 id="hall-report-title">今日战报</h2>
+                <a href="/download/goals">查看目标 →</a>
+              </div>
+              <div id="hall-report" style="padding: 16px 18px"></div>
+            </section>
+          </div>
+          <div class="hall-layout" style="margin-top: 18px">
+            <section class="ww-panel" id="ai-driver" aria-labelledby="hall-driver-title">
+              <div class="ww-panel-head">
+                <h2 id="hall-driver-title">当前 AI 驾驶员</h2>
+                <span class="ww-badge">LIVE ROUTE</span>
+              </div>
+              <div id="hall-ai-driver" aria-live="polite"></div>
+            </section>
+            <section class="ww-panel" aria-labelledby="hall-goals-title">
+              <div class="ww-panel-head">
+                <h2 id="hall-goals-title">工作目标</h2>
+                <a href="/download/goals">查看全部 →</a>
+              </div>
+              <div id="hall-goals" aria-live="polite"></div>
+            </section>
+          </div>
+          <p class="ww-note">
+            数据接口：<code>/api/public/company-hall</code>（编制+状态+当前 AI 驾驶路由）与
+            <code>/download-action-board.json</code>（目标/行动轨迹）。大厅每 60 秒读取最新脱敏运行状态。
+            编制待命 = 编制表已注册、当日无公开活跃任务，含按需触发岗位；空列表不造假填充。
+          </p>
+        </div>
+      </section>
+    </main>
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div class="footer-left">
+      <a class="brand-mark" href="/index.html"><span class="brand-name"><strong>XCAGI</strong><span>企业业务自动化平台</span></span></a>
+      <p class="footer-copy">© 成都修茈科技有限公司 · <span id="year"></span></p>
+      <p class="footer-meta">产品咨询：<a href="mailto:970882904@qq.com">970882904@qq.com</a></p>
+      <p class="footer-meta footer-legal"><a href="https://beian.miit.gov.cn/" rel="noopener noreferrer" target="_blank">蜀ICP备2026014056号-3A</a></p>
+    </div>
+    <nav class="footer-links" aria-label="页脚导航">
+      <a href="/index.html#product">产品</a><a href="/solutions.html">解决方案</a><a href="/cases.html">客户案例</a>
+      <a href="/index.html#pricing">价格</a><a href="/download">下载</a><a href="/capabilities/">验证中心</a><a href="/contact.html">联系我们</a>
+      <details class="footer-secondary"><summary>技术与透明度</summary><a href="/developer.html">开发者中心</a><a href="/world-will">世界意志</a><a href="/download/breakpoints">断点清单</a><a href="/download/goals">工作目标</a></details>
+    </nav>
+  </div>
+</footer>
+
+<button id="back-to-top" class="back-to-top" aria-label="回到顶部"></button>
+<script src="./main.js?v=20260925a"></script>
+
+
+<script src="./world-will.js?v=20260925a" defer></script>
+
+
+<div id="xc-corp-butler-root"></div>
+<link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261103a" data-xc-corp-butler-css="1" />
+<script type="module" src="/corp-butler/corp-butler.js?v=20261103a" data-xc-corp-butler-js="1"></script>
+
+</body>
+</html>
