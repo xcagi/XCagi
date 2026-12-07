@@ -237,20 +237,21 @@ def register(router, *, logger, get_database_path) -> None:
         conn = _connect_for_write(get_database_path())
         try:
             _check_employee_duplicate(conn, fields, owner, employee_id)
-            cur = conn.execute(
+            previous = conn.execute(
+                EMPLOYEE_SELECT + " AND owner_user_id = ?", (employee_id, owner)
+            ).fetchone()
+            if previous is None:
+                return _error("人员不存在", 404)
+            if tuple(previous[key] for key in EMPLOYEE_FIELDS) == fields:
+                return {"success": True, "data": dict(previous)}
+            conn.execute(
                 "UPDATE attendance_employees SET employee_name = ?, department = ?, main_department = ?, "
                 "attendance_group = ?, employee_no = ?, position = ?, user_id = ? "
                 "WHERE id = ? AND owner_user_id = ?",
                 (*fields, employee_id, owner),
             )
-            if cur.rowcount == 0:
-                conn.rollback()
-                return _error("人员不存在", 404)
+            row = conn.execute(EMPLOYEE_SELECT, (employee_id,)).fetchone()
             conn.commit()
-            row = conn.execute(
-                EMPLOYEE_SELECT,
-                (employee_id,),
-            ).fetchone()
             return {"success": True, "data": dict(row) if row else None}
         except sqlite3.IntegrityError:
             conn.rollback()
@@ -386,18 +387,21 @@ def register(router, *, logger, get_database_path) -> None:
         try:
             _check_department_duplicate(conn, department, owner, department_id)
             previous = conn.execute(
-                "SELECT department FROM attendance_departments WHERE id = ? AND owner_user_id = ?",
+                "SELECT department, main_department, attendance_group FROM attendance_departments "
+                "WHERE id = ? AND owner_user_id = ?",
                 (department_id, owner),
             ).fetchone()
             if previous is None:
                 conn.rollback()
                 return _error("部门不存在", 404)
             old_department = str(previous["department"] or "")
-            conn.execute(
-                "UPDATE attendance_departments SET department = ?, main_department = ?, attendance_group = ? "
-                "WHERE id = ? AND owner_user_id = ?",
-                (department, main_department, attendance_group, department_id, owner),
-            )
+            fields = (department, main_department, attendance_group)
+            if tuple(previous) != fields:
+                conn.execute(
+                    "UPDATE attendance_departments SET department = ?, main_department = ?, attendance_group = ? "
+                    "WHERE id = ? AND owner_user_id = ?",
+                    (*fields, department_id, owner),
+                )
             if old_department != department:
                 conn.execute(
                     "UPDATE attendance_employees SET department = ?, "
@@ -405,13 +409,13 @@ def register(router, *, logger, get_database_path) -> None:
                     "WHERE department = ? AND owner_user_id = ?",
                     (department, old_department, main_department, old_department, owner),
                 )
-            conn.commit()
             row = conn.execute(
                 "SELECT d.id, d.department, d.main_department, d.attendance_group, "
                 "(SELECT COUNT(*) FROM attendance_employees e WHERE e.department = d.department AND e.owner_user_id = d.owner_user_id) AS employee_count "
                 "FROM attendance_departments d WHERE d.id = ?",
                 (department_id,),
             ).fetchone()
+            conn.commit()
             return {"success": True, "data": dict(row) if row else None}
         except sqlite3.IntegrityError:
             conn.rollback()

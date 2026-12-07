@@ -171,6 +171,35 @@ def test_personnel_and_department_management_crud(tmp_path: Path) -> None:
     )
 
 
+def test_replayed_roster_edits_do_not_fire_database_updates(tmp_path):
+    path = tmp_path / "attendance.db"
+    _seed_db(path)
+    base = "/api/mod/attendance-industry"
+    with _client(path) as client:
+        client.get(f"{base}/employees").raise_for_status()
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE edit_log (table_name TEXT)")
+            for table in ("employees", "departments"):
+                db.execute(
+                    f"CREATE TRIGGER audit_{table} AFTER UPDATE ON attendance_{table} "
+                    f"BEGIN INSERT INTO edit_log VALUES ('{table}'); END"
+                )
+        employee = {"employee_name": "李四", "department": "生产部", "position": "质检"}
+        department = {"department": "生产部", "main_department": "运营中心"}
+        for entity, update in (("employees", employee), ("departments", department)):
+            url = f"{base}/{entity}/1"
+            first = client.put(url, json=update)
+            first.raise_for_status()
+            replay = client.put(url, json=update)
+            replay.raise_for_status()
+            assert replay.json() == first.json()
+        with sqlite3.connect(path) as db:
+            assert db.execute("SELECT table_name FROM edit_log ORDER BY rowid").fetchall() == [
+                ("employees",),
+                ("departments",),
+            ]
+
+
 def test_attendance_records_support_search_and_month_filter(tmp_path: Path) -> None:
     db_path = tmp_path / "attendance.db"
     _seed_db(db_path)

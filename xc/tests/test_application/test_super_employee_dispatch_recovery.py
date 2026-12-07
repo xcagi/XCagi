@@ -438,6 +438,50 @@ def test_connect_failure_before_first_send_can_use_webhook(tmp_path, monkeypatch
     assert sum(host == "hook.test" for _, host, _ in requests) == 1
 
 
+def test_unknown_mode_never_dispatches_and_original_request_can_resume(tmp_path, monkeypatch):
+    create, requests = _service(tmp_path, monkeypatch, _ack)
+    context = {"request_id": "dispatch-config", "mode": "code"}
+    monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhok")
+    for _ in range(2):
+        result = create()._invoke_native(user_id=7, message="检查登录流程", context=context)
+        receipt = result["dispatch"]
+        assert receipt["status"] == "blocked"
+        assert receipt["accepted"] is receipt["safe_to_fallback"] is False
+        assert receipt["reason"] == "invalid_dispatch_mode"
+        assert "派工模式" in result["assistant_message"]["body"]
+        assert requests == []
+
+    monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhook")
+    for _ in range(2):
+        result = create()._invoke_native(user_id=7, message="检查登录流程", context=context)
+        assert result["dispatch"]["accepted"] is True
+        assert result["dispatch"]["request_id"] == "dispatch-config"
+    assert requests == [("POST", "hook.test", "/execute")]
+
+
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (302, {"accepted": True}),
+        (200, {"ok": True, "accepted": False}),
+        (200, {"accepted": True, "success": False}),
+    ],
+)
+def test_ambiguous_webhook_ack_stays_unknown_on_replay(tmp_path, monkeypatch, status, body):
+    create, requests = _service(
+        tmp_path, monkeypatch, _ack, webhook_handler=lambda _: httpx.Response(status, json=body)
+    )
+    monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhook")
+    for _ in range(2):
+        result = create()._invoke_native(
+            user_id=7, message="检查登录流程", context={"request_id": "hook-receipt", "mode": "code"}
+        )
+        assert result["dispatch"]["status"] == "dispatch_unknown"
+        assert result["dispatch"]["reconciliation_required"] is True
+        assert result["dispatch"]["safe_to_fallback"] is False
+    assert requests == [("POST", "hook.test", "/execute")]
+
+
 def test_successful_remote_request_replays_without_creating_a_task(tmp_path, monkeypatch):
     def submit(request):
         return _ack(request)
