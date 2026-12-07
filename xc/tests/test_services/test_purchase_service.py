@@ -237,7 +237,7 @@ class TestGetPurchaseOrders:
         mock_order.supplier.name = "供应商A"
         mock_order.items = []
         mock_db = MagicMock()
-        mock_db.query.return_value.join.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
+        mock_db.query.return_value.join.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
             mock_order
         ]
         mock_db.query.return_value.join.return_value.count.return_value = 1
@@ -249,7 +249,7 @@ class TestGetPurchaseOrders:
 
     def test_filters_by_supplier_id(self, svc):
         mock_db = MagicMock()
-        mock_db.query.return_value.join.return_value.filter.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
+        mock_db.query.return_value.join.return_value.filter.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
         mock_db.query.return_value.join.return_value.filter.return_value.count.return_value = 0
         with patch("app.domain.shared_services.purchase_service.get_db", _mock_get_db(mock_db)):
             result = svc.get_purchase_orders(supplier_id=1)
@@ -257,7 +257,7 @@ class TestGetPurchaseOrders:
 
     def test_filters_by_status(self, svc):
         mock_db = MagicMock()
-        mock_db.query.return_value.join.return_value.filter.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
+        mock_db.query.return_value.join.return_value.filter.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
         mock_db.query.return_value.join.return_value.filter.return_value.count.return_value = 0
         with patch("app.domain.shared_services.purchase_service.get_db", _mock_get_db(mock_db)):
             result = svc.get_purchase_orders(status="draft")
@@ -265,7 +265,7 @@ class TestGetPurchaseOrders:
 
     def test_filters_by_date_range(self, svc):
         mock_db = MagicMock()
-        mock_db.query.return_value.join.return_value.filter.return_value.filter.return_value.filter.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
+        mock_db.query.return_value.join.return_value.filter.return_value.filter.return_value.filter.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
         mock_db.query.return_value.join.return_value.filter.return_value.filter.return_value.filter.return_value.count.return_value = 0
         with patch("app.domain.shared_services.purchase_service.get_db", _mock_get_db(mock_db)):
             result = svc.get_purchase_orders(
@@ -801,7 +801,7 @@ class TestGetPurchaseInbounds:
         mock_inbound.warehouse.name = "仓库1"
         mock_inbound.items = []
         mock_db = MagicMock()
-        mock_db.query.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
+        mock_db.query.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
             mock_inbound
         ]
         mock_db.query.return_value.count.return_value = 1
@@ -812,7 +812,7 @@ class TestGetPurchaseInbounds:
 
     def test_filters_by_supplier_and_order(self, svc):
         mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.filter.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
+        mock_db.query.return_value.filter.return_value.filter.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
         mock_db.query.return_value.filter.return_value.filter.return_value.count.return_value = 0
         with patch("app.domain.shared_services.purchase_service.get_db", _mock_get_db(mock_db)):
             result = svc.get_purchase_inbounds(supplier_id=1, order_id=2)
@@ -820,7 +820,7 @@ class TestGetPurchaseInbounds:
 
     def test_filters_by_date_range(self, svc):
         mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.filter.return_value.filter.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
+        mock_db.query.return_value.filter.return_value.filter.return_value.filter.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
         mock_db.query.return_value.filter.return_value.filter.return_value.filter.return_value.count.return_value = 0
         with patch("app.domain.shared_services.purchase_service.get_db", _mock_get_db(mock_db)):
             result = svc.get_purchase_inbounds(

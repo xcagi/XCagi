@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 
 from app.db.models import (
     Product,
@@ -37,6 +38,8 @@ from app.domain.shared_services.purchase_receipts import (
     _existing_auto_inbound,
     _line_amount,
     _line_values,
+)
+from app.domain.shared_services.purchase_receipts import (
     purchase_execution_number as purchase_execution_number,
 )
 from app.domain.shared_services.purchase_service_supplier_mixin import (
@@ -88,7 +91,8 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
 
             total = query.count()
             orders = (
-                query.order_by(PurchaseOrder.created_at.desc())
+                query.options(contains_eager(PurchaseOrder.supplier), selectinload(PurchaseOrder.items))
+                .order_by(PurchaseOrder.created_at.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()
@@ -884,7 +888,12 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
 
             total = query.count()
             inbounds = (
-                query.order_by(PurchaseInbound.created_at.desc())
+                query.options(
+                    joinedload(PurchaseInbound.supplier),
+                    joinedload(PurchaseInbound.warehouse),
+                    selectinload(PurchaseInbound.items),
+                )
+                .order_by(PurchaseInbound.created_at.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()
