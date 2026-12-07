@@ -463,13 +463,13 @@ def recall_replanning_experiences(
             decision["before_state"]["counts"],
             projection["required_actions"],
         ]
-        if type(projection["root_outcome"]["success"]) is bool:
-            basis = "root_outcome"
-        elif projection["training_eligible"] is True:
+        if projection["training_eligible"] is True:
             # SQL readback independently revalidated the local result. Compare
             # it only with decisions having the same predeclared obligations.
             basis = "local_outcome"
             structure.append(sorted(decision["local_contract"]["obligation_sha256"].values()))
+        elif type(projection["root_outcome"]["success"]) is bool:
+            basis = "root_outcome"
         else:
             continue
         groups.setdefault((basis, digest(structure)), []).append(row)

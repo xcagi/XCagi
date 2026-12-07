@@ -64,6 +64,7 @@ def _validate_checks(checks: Any, *, required: bool = False, tabs: set[str] | No
             "text",
             "value",
             "visible",
+            "checked",
             "url",
         }:
             raise ValueError("invalid_browser_verification")
@@ -80,6 +81,9 @@ def _validate_checks(checks: Any, *, required: bool = False, tabs: set[str] | No
         if check["kind"] == "visible":
             if check.get("expected", "true") not in {"true", "false"}:
                 raise ValueError("visibility_expectation_requires_boolean_text")
+        elif check["kind"] == "checked":
+            if check.get("expected") not in {"true", "false"}:
+                raise ValueError("checked_expectation_requires_boolean_text")
         elif not isinstance(check.get("expected"), str):
             raise ValueError("verification_expectation_requires_text")
 
@@ -234,6 +238,11 @@ async def execute_browser_plan(
                     )
                     await getattr(expect(locator), visibility)(timeout=timeout)
                     actual = await locator.is_visible(timeout=timeout)
+                elif kind == "checked":
+                    await expect(locator).to_be_checked(
+                        checked=check["expected"] == "true", timeout=timeout
+                    )
+                    actual = await locator.is_checked(timeout=_timeout(deadline_monotonic))
                 else:
                     await getattr(expect(locator), f"to_have_{kind}")(
                         check["expected"],

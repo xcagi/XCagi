@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import threading
 from types import SimpleNamespace
@@ -110,6 +111,56 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "_browser", lambda: adapter)
     monkeypatch.setattr(service, "_desktop", lambda: adapter)
     return service, adapter, params, context, run, repo
+
+
+def _legacy_fingerprint(value):
+    raw = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")
+    )
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, True, -0.0, "中文🧪", ["9", "7"], {"b": 2, "a": [1, "值"]}],
+)
+def test_fingerprint_preserves_legacy_digest(value):
+    assert module._fingerprint(value) == _legacy_fingerprint(value)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), {1, 2}, b"bytes"])
+def test_fingerprint_preserves_legacy_rejection(value):
+    with pytest.raises((TypeError, ValueError)) as legacy:
+        _legacy_fingerprint(value)
+    with pytest.raises(type(legacy.value)) as current:
+        module._fingerprint(value)
+    assert str(current.value) == str(legacy.value)
+
+
+def test_legacy_fingerprint_receipt_replays_after_upgrade(setup, monkeypatch):
+    service, adapter, params, context, *_ = setup
+    current_fingerprint = module._fingerprint
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_fingerprint", _legacy_fingerprint)
+        assert service.invoke("computer_execute", params, context)["verified"] is True
+    owner = _legacy_fingerprint(["9", "7"])
+    path = service.root / owner / f"effect-{_legacy_fingerprint(params['request_id'])}.json"
+    original = path.read_bytes()
+    assert json.loads(original)["fingerprint"] == _legacy_fingerprint(params)
+    assert module._fingerprint is current_fingerprint
+
+    restarted = ComputerUseService(service.root)
+    monkeypatch.setattr(restarted, "_browser", lambda: adapter)
+    assert restarted._owner(context) == owner
+    query = {"request_id": params["request_id"]}
+    assert restarted.invoke("computer_result", query, context)["verified"] is True
+    assert restarted.invoke("computer_execute", params, context)["replayed"] is True
+    changed = {**params, "steps": [{"action": "click", "target": {"selector": "#submit"}}]}
+    assert restarted.invoke("computer_execute", changed, context)["error_code"] == (
+        "computer_request_conflict"
+    )
+    assert len(adapter.calls) == 1
+    assert path.read_bytes() == original
 
 
 def test_replays_only_original_receipt_without_repeating_input(setup):

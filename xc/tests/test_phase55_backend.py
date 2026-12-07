@@ -4,6 +4,7 @@ security_headers, user_memory_service (mocked I/O)."""
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 import sqlite3
 import time
 from datetime import datetime
@@ -91,6 +92,16 @@ def _mock_get_db(mock_db: MagicMock) -> MagicMock:
     return cm
 
 
+@contextmanager
+def _mock_finance_write_db(mock_db):
+    try:
+        yield mock_db
+        mock_db.commit()
+    except Exception:
+        mock_db.rollback()
+        raise
+
+
 def _query_chain(
     *,
     scalar: float | Decimal | None = None,
@@ -175,7 +186,7 @@ def test_finance_list_transactions_filters(mock_get_db: MagicMock) -> None:
 @patch("app.application.finance_app_service.get_db")
 def test_finance_update_transaction_success(mock_get_db: MagicMock) -> None:
     mock_db = MagicMock()
-    mock_get_db.return_value = _mock_get_db(mock_db)
+    mock_get_db.return_value = _mock_finance_write_db(mock_db)
     txn = FinancialTransaction(
         id=5, status="draft", transaction_type="receipt", amount=Decimal("1")
     )
@@ -204,7 +215,7 @@ def test_finance_delete_transaction_success(mock_get_db: MagicMock) -> None:
 @patch("app.application.finance_app_service.get_db")
 def test_finance_create_transaction_rollback(mock_get_db: MagicMock) -> None:
     mock_db = MagicMock()
-    mock_get_db.return_value = _mock_get_db(mock_db)
+    mock_get_db.return_value = _mock_finance_write_db(mock_db)
     mock_db.commit.side_effect = OperationalError(
         None, None, sqlite3.OperationalError("database is locked")
     )

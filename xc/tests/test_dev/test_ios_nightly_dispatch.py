@@ -14,23 +14,28 @@ SOURCE = "c" * 40
 STORE = {"marketing_version": "2.1.0", "build_number": "010"}
 
 
+def _derived(product):
+    major, minor, patch, revision = (int(part) for part in product.split("."))
+    return f"{major}.{minor}.{patch}", str(major * 1_000_000 + minor * 10_000 + patch * 100 + revision)
+
+
 @pytest.mark.parametrize(
-    ("mapping", "approved"),
+    ("mapping", "expected"),
     [
-        (json.dumps({PRODUCT: STORE}), True),
-        (json.dumps({"2.1.0.2": STORE}), False),
-        ("", False),
-        ("invalid", False),
-        (json.dumps({PRODUCT: STORE}) * 2, False),
-        (json.dumps({PRODUCT: {"marketing_version": "2.1.0"}}), False),
-        (json.dumps({PRODUCT: {**STORE, "build_number": 10}}), False),
-        (json.dumps({PRODUCT: {**STORE, "build_number": "10\n-f"}}), False),
-        (json.dumps({PRODUCT: {**STORE, "marketing_version": PRODUCT}}), False),
+        (json.dumps({PRODUCT: STORE}), ("2.1.0", "10")),
+        (json.dumps({"0.9.0.1": STORE}), "derive"),
+        ("", "derive"),
+        ("invalid", None),
+        (json.dumps({PRODUCT: STORE}) * 2, None),
+        (json.dumps({PRODUCT: {"marketing_version": "2.1.0"}}), None),
+        (json.dumps({PRODUCT: {**STORE, "build_number": 10}}), None),
+        (json.dumps({PRODUCT: {**STORE, "build_number": "10\n-f"}}), None),
+        (json.dumps({PRODUCT: {**STORE, "marketing_version": PRODUCT}}), None),
     ],
 )
 @pytest.mark.parametrize("product", [PRODUCT, "1.0.0.9", "1.0.1.0"])
 @pytest.mark.parametrize("windows_mode", ["", "unsigned", "signed"])
-def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mapping, approved, product, windows_mode):
+def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mapping, expected, product, windows_mode):
     mapping = mapping.replace(PRODUCT, product)
     workflow = yaml.safe_load(NIGHTLY.read_text())
     steps = workflow["jobs"]["release"]["steps"]
@@ -76,12 +81,13 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "ios_signing_mode=xcode-managed",
     ]
     assert argv[-2:] == ["-f", f"windows_signing_mode={windows_mode or 'unsigned'}"]
-    if approved:
-        assert argv[13:-2] == ["-f", "ios_marketing_version=2.1.0", "-f", "ios_build_number=10"]
-        assert "BLOCKED" not in summary.read_text()
-    else:
+    if expected is None:
         assert argv[13:-2] == []
         assert "iOS BLOCKED" in summary.read_text()
+    else:
+        marketing, build = _derived(product) if expected == "derive" else expected
+        assert argv[13:-2] == ["-f", f"ios_marketing_version={marketing}", "-f", f"ios_build_number={build}"]
+        assert "BLOCKED" not in summary.read_text()
 
 
 @pytest.mark.parametrize(("mode", "allowed"), [("", True), ("unsigned", True), ("signed", True),
@@ -120,6 +126,15 @@ def test_allocations_are_numeric_across_marketing_and_product_rollovers(previous
         else:
             with pytest.raises(ValueError):
                 approved_tuple("1.0.1.0", SOURCE, raw, manual=manual)
+
+
+def test_missing_allocation_derives_a_unique_increasing_build():
+    from scripts.release.ios_candidate_versions import approved_tuple
+
+    assert approved_tuple("1.0.1.0", SOURCE, "") == ("1.0.1", "1000100")
+    assert approved_tuple("1.0.1.1", SOURCE, "") == ("1.0.1", "1000101")
+    assert approved_tuple("1.0.2.0", SOURCE, "") == ("1.0.2", "1000200")
+    assert approved_tuple("1.1.0.0", SOURCE, "") == ("1.1.0", "1010000")
 
 
 def test_allocations_reject_conflicting_source_and_manual_numbers():

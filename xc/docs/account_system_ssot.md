@@ -185,7 +185,7 @@ AI 等级定义以产品宪章 P014、P042、§2 为唯一规范；下表是面�
 `request.state.industry_id ← User.industry_id`（admin → 管理端，兜底 通用），再派生 Persona 身份。
 - 实现：[app/middleware/industry_context.py](../app/middleware/industry_context.py)、[app/application/ai_chat/compat/entry.py](../app/application/ai_chat/compat/entry.py)。
 
-后端基础行业当前为通用、饰品包装、涂料、批发、电商、餐饮、物流。管理端为 admin 专用行业，考勤为跨行业系统 Mod，二者不属于新企业行业选择；历史考勤账号保留兼容。新增专属行业能力需绑定对应 Mod、字段词表、导航标签、示例数据与权限策略。
+企业行业选择由 `config/industry_presets.json` 中的 `company_industry_catalog` 统一提供：9 类、63 个预设（含通用）；桌面、管理端与后端移动 API 共用。通用、饰品包装、涂料、批发、电商、餐饮、物流仍是已有初始化配置，不代表已完成专属行业 Mod。管理端为 admin 专用身份，考勤为跨行业系统 Mod，二者不属于新企业行业选择；历史考勤账号保留兼容。新增专属行业能力需绑定对应 Mod、字段词表、导航标签、示例数据与权限策略。
 
 Persona 不作为用户可随意填写的字段持久化，统一运行时派生：
 
@@ -245,9 +245,9 @@ Persona 不作为用户可随意填写的字段持久化，统一运行时派生
 | 预置方向 | 批发、电商、餐饮、物流 | draft/pilot | 已有 UI 词表与基础 Mod 组合，正式开放前必须补行业包、测试数据和闭环验证 |
 | 平台行业 | 管理端 | admin-only | 平台运维专用，不进入企业注册行业选择 |
 
-企业端和管理端共用 `onboardingIndustryCatalog.ts` 的 63 个企业行业方向。旧前端开放行业缓存及考勤可选项已清退。`industry_presets.json` 是运行时 UI 词表，不再作为账号行业选择器的来源。移动端安装模块不再隐式修改账号行业，必须通过显式行业绑定入口。
+企业端、管理端及移动端共用 `industry_presets.json` 的 `company_industry_catalog`（63 项、9 类），桌面 `onboardingIndustryCatalog.ts` 直接导入该字段，后端同源返回选择目录。`preset_ids` 及 `presets` 仍为独立运行时 UI 词表；`industry_baseline.json` 为初始化配置及种子包映射，不能限制企业行业身份。移动端安装模块不再隐式修改账号行业，必须通过显式行业绑定入口。
 
-当前后端配置 7 个基础行业：通用、饰品包装、涂料、批发、电商、餐饮、物流。桌面首次设置另有行业词表及自由填写入口；行业描述不代表已具备专属行业包。考勤仅作为系统 Mod 和历史绑定兼容，不是新用户可选行业。
+所有 63 个预设行业均可选择，不因购买权益减少；未有专属配置的行业使用通用业务工作区，不伪造包 ID、不自动增加授权。已有自定义行业身份和历史绑定可恢复；考勤仅作为系统 Mod 和历史绑定兼容，不是新用户可选行业。
 
 行业包必须包含：
 

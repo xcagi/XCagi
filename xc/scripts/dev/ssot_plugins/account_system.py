@@ -318,6 +318,25 @@ def _check_industries(errors: list[str]) -> None:
     baseline = _load_json(INDUSTRY_BASELINE, errors)
     _load_json(INDUSTRY_ALIASES, errors)
 
+    company = presets.get("company_industry_catalog") or {}
+    options = company.get("options") or []
+    categories = company.get("categories") or []
+    ids = [item.get("id") for item in options if isinstance(item, dict)]
+    category_ids = [item.get("id") for item in categories if isinstance(item, dict)]
+    if len(ids) != 63 or len(set(ids)) != 63 or len(ids) != len(options):
+        errors.append("企业行业目录必须包含 63 个唯一预设选项")
+    if len(category_ids) != 9 or len(set(category_ids)) != 9:
+        errors.append("企业行业目录必须包含 9 个唯一行业分类")
+    if {"管理端", "考勤", "attendance-industry"}.intersection(ids):
+        errors.append("系统 Mod 和平台账号身份不得出现在企业行业目录")
+    if any(
+        not isinstance(item, dict) or item.get("categoryId") not in category_ids
+        for item in options
+    ):
+        errors.append("企业行业选项必须属于权威分类")
+    if not set(REGISTERABLE_INDUSTRIES).issubset(ids):
+        errors.append("现有初始化行业必须包含在统一企业行业目录中")
+
     preset_ids = tuple(presets.get("preset_ids") or ())
     if preset_ids != EXPECTED_PRESET_IDS:
         errors.append(f"industry_presets.preset_ids={preset_ids!r}，应为 {EXPECTED_PRESET_IDS!r}")
