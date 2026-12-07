@@ -39,6 +39,24 @@ async function inspectProduction() {
       console.log('Visible version records:', await versions.count())
       await expect(p.locator('#release-history')).toContainText('v1.0.0.8')
     }),
+    '下载页实时清单': () => publicPage(web, '/download', async p => {
+      const version = p.locator('#version')
+      await expect(version).toContainText('发布清单版本', { timeout: 28_000 })
+      const links = await p.locator('#download-list a[download]').evaluateAll(nodes => nodes.map(a => ({ href: a.href, name: a.download })))
+      console.log('Download manifest:', await version.innerText(), 'desktop links:', links.length)
+      const statuses = await Promise.all(links.map(async a => {
+        const url = new URL(a.href)
+        if (url.origin !== origin) return [a.name, 'external download domain']
+        try { const res = await web.request.head(a.href, { timeout: 12_000 }); return [a.name, res.status()] }
+        catch { return [a.name, 'HEAD unavailable'] }
+      }))
+      console.log('Public installer HEAD responses:', JSON.stringify(statuses))
+    }),
+    '最新验证资料': () => publicPage(web, '/verify.html', async p => {
+      const stamp = p.locator('[data-ssot="updated-stamp"]')
+      await expect(stamp).toContainText(/验证资料更新于|已读取公开验证资料/, { timeout: 16_000 })
+      console.log('Verification data:', await stamp.innerText())
+    }),
     '历史校验原件': async () => {
       const res = await plain.request.get(origin + receipt, { timeout: 20_000 })
       if (!res.ok()) throw Error('HTTP ' + res.status())
