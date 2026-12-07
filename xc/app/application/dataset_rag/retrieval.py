@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Protocol
@@ -73,6 +74,7 @@ class RetrieverFactory(Protocol):
     ) -> EvidenceRetriever: ...
 
 
+_SHEET_MARKER = re.compile(r"(?m)^# sheet:([^\n\r]+)")
 _TABLE_MARKER = re.compile(r"(?m)^\[(table|page) \d+\]")
 
 
@@ -136,6 +138,60 @@ def _table_context(texts: list[str], *, max_chars: int = 4000) -> str:
         if used >= max_chars or following is not None:
             break
     return "\n".join(part for part in parts if part).strip()
+
+
+def _attach_document_contexts(
+    rows: list[dict[str, Any]], scoped_chunks: list[RetrievedChunk]
+) -> None:
+    """Project worksheet/table context from this query's current authorized chunks."""
+
+    def key(meta: dict[str, Any]) -> tuple[Any, Any, Any]:
+        return meta.get("tenant_id"), meta.get("document_id"), meta.get("document_version")
+
+    hits: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
+    for row in rows:
+        meta = row.get("metadata") or {}
+        if meta.get("document_id"):
+            hits.setdefault(key(meta), []).append(row)
+    if not hits:
+        return
+
+    documents: dict[tuple[Any, Any, Any], list[RetrievedChunk]] = {
+        identity: [] for identity in hits
+    }
+    for chunk in scoped_chunks:
+        siblings = documents.get(key(chunk.metadata or {}))
+        if siblings is not None:
+            siblings.append(chunk)
+
+    for identity, document_rows in hits.items():
+        siblings = documents[identity]
+        sheets: dict[int, str] = {}
+        for chunk in siblings:
+            for match in _SHEET_MARKER.finditer(chunk.text):
+                # Overlapping chunks can have markers at the same offset. Keep
+                # the first in the authorized snapshot, as in the original scan.
+                sheets.setdefault(chunk.char_start + match.start(), match.group(1).strip())
+        sheet_starts = sorted(sheets)
+        siblings.sort(key=lambda item: item.char_start)
+        first_position: dict[int, int] = {}
+        for index, chunk in enumerate(siblings):
+            first_position.setdefault(chunk.char_start, index)
+
+        for row in document_rows:
+            meta = row["metadata"]
+            start = row["char_start"]
+            markers = _SHEET_MARKER.findall(row.get("text") or "")
+            if markers:
+                meta["sheet_context"] = "片段含工作表边界：" + "、".join(markers)
+            else:
+                previous = bisect_right(sheet_starts, start) - 1
+                if previous >= 0:
+                    meta["sheet_context"] = sheets[sheet_starts[previous]]
+            pos = first_position.get(start, 0)
+            table = _table_context([item.text for item in siblings[max(0, pos - 1) : pos + 3]])
+            if table.startswith("[table"):
+                meta["table_context"] = table
 
 
 def _named_sheet_context(
@@ -408,52 +464,7 @@ class DatasetRetrieval:
             spans = highlight_spans(str(row.get("text") or ""), query_text)
             if spans:
                 row.setdefault("metadata", {})["highlights"] = spans
-        # Excel text embeds sheet boundaries. Recover them for older indexed chunks
-        # so rows from another worksheet cannot inherit a customer's identity.
-        for row in rows:
-            metadata = row.get("metadata") or {}
-            document_id = metadata.get("document_id")
-            previous: tuple[int, str] | None = None
-            if document_id:
-                for candidate in scope_chunks:
-                    candidate_metadata = candidate.metadata or {}
-                    if candidate_metadata.get(
-                        "document_id"
-                    ) != document_id or candidate_metadata.get("document_version") != metadata.get(
-                        "document_version"
-                    ):
-                        continue
-                    for match in re.finditer(r"(?m)^# sheet:([^\n\r]+)", candidate.text):
-                        position = candidate.char_start + match.start()
-                        if position <= row["char_start"] and (
-                            previous is None or position > previous[0]
-                        ):
-                            previous = (position, match.group(1).strip())
-                markers = re.findall(r"(?m)^# sheet:([^\n\r]+)", row.get("text") or "")
-                if markers:
-                    metadata["sheet_context"] = "片段含工作表边界：" + "、".join(markers)
-                elif previous:
-                    metadata["sheet_context"] = previous[1]
-                # PDF 表格：命中块（或其前一块带 [table N] 标记）时补一份完整表格。
-                start = int(row.get("char_start") or 0)
-                ordered = sorted(
-                    (
-                        candidate
-                        for candidate in scope_chunks
-                        if (candidate.metadata or {}).get("document_id") == document_id
-                        and (candidate.metadata or {}).get("document_version")
-                        == metadata.get("document_version")
-                    ),
-                    key=lambda item: item.char_start,
-                )
-                position = next(
-                    (index for index, item in enumerate(ordered) if item.char_start == start), 0
-                )
-                table = _table_context(
-                    [item.text for item in ordered[max(0, position - 1) : position + 3]]
-                )
-                if table.startswith("[table"):
-                    metadata["table_context"] = table
+        _attach_document_contexts(rows, scope_chunks)
         if expand_section:
             for row, chunk in zip(rows, top, strict=True):
                 expanded = section_context(chunk, scope_chunks)
