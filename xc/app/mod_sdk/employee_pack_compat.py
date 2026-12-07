@@ -9,8 +9,6 @@ from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .mod_source_paths import mod_source_dir
-
 OFFICE_PACK_BRIDGE_MOD_ID = "xcagi-office-employee-pack-bridge"
 
 logger = logging.getLogger(__name__)
@@ -19,19 +17,9 @@ FACADE_PREFIX = f"/api/mod/{OFFICE_PACK_BRIDGE_MOD_ID}"
 
 
 def _resolve_mod_dir() -> Path | None:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager
+    from app.mod_sdk.mod_views_compat import _resolve_mod_dir as resolve_view_mod_dir
 
-        mm = get_mod_manager()
-        meta = mm.get_mod(OFFICE_PACK_BRIDGE_MOD_ID)
-        if meta and meta.mod_path and (Path(meta.mod_path) / "manifest.json").is_file():
-            return Path(meta.mod_path)
-        disk = mm.resolve_mod_directory(OFFICE_PACK_BRIDGE_MOD_ID)
-        if disk and (Path(disk) / "manifest.json").is_file():
-            return Path(disk)
-    except RECOVERABLE_ERRORS:
-        pass
-    return mod_source_dir(OFFICE_PACK_BRIDGE_MOD_ID)
+    return resolve_view_mod_dir(OFFICE_PACK_BRIDGE_MOD_ID)
 
 
 def _load_catalog_pack_ids() -> list[str]:
