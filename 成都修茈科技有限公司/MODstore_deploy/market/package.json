@@ -17,7 +17,7 @@
     "test": "npm run test:unit",
     "install:native": "node scripts/install-native-bindings.mjs",
     "postinstall": "node scripts/install-native-bindings.mjs",
-    "test:unit": "node --test compat-resource-glob/index.test.mjs && vitest run --config vitest.config.ts",
+    "test:unit": "node --test compat-resource-glob/index.test.mjs scripts/site-brand.test.mjs && vitest run --config vitest.config.ts",
     "smoke:voice": "node scripts/smoke-voice-endpoint.mjs",
     "smoke:voice:pipeline": "python ../tools/smoke_voice_pipeline.py --asr-only",
     "test:watch": "vitest",

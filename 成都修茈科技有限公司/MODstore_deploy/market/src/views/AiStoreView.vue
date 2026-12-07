@@ -2,7 +2,7 @@
   <div class="store-page">
     <header class="store-top">
       <div class="store-top__brand">
-        <p class="store-eyebrow">XC AGI · AI 市场</p>
+        <p class="store-eyebrow"><a class="store-home-link" href="/index.html">修茈科技官网</a> / XCAGI · AI 市场</p>
         <h1 class="store-title">选购 AI 员工与数字素材</h1>
       </div>
       <form class="store-search" @submit.prevent="applyFilters">
