@@ -232,7 +232,7 @@
 .detail-hero__meta {
   margin: 6px 0 0;
   font-size: 0.82rem;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--wb-text-muted);
   line-height: 1.45;
 }
 

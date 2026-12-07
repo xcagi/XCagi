@@ -1,7 +1,7 @@
 """统一员工目录（智能对话 / 员工工作台 / 信息形象共用同一口径）。
 
 缺省口径：本机已安装 employee_pack 中 ``runtime_ok`` 且不属于宿主管理岗
-（``EMPLOYEE_TOOLS``）的员工。平台管理员可显式纳入管理岗。任何界面需要“可用员工”时都应读这里，
+（现役编制及宿主专用工具）的员工。平台管理员可显式纳入管理岗。任何界面需要“可用员工”时都应读这里，
 避免对话、工作台、通讯录各自筛选导致名单不一致。
 
 展示类调用方可传 ``include_prompt_only=True``，把只有系统提示词、没有本地
@@ -139,6 +139,7 @@ def build_employee_directory(
     ``include_admin`` 只由验证过平台管理员的请求适配层开启；默认仍排除宿主管理岗。
     ``include_management`` 供随后执行账号授权检查的统一能力目录使用。
     """
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
     from app.mod_sdk.employee_specialized_tools_employee_map import EMPLOYEE_TOOLS
     from app.mod_sdk.employee_ssot import load_enterprise_employees, normalize_enterprise_layer_id
     from app.mod_sdk.employee_tool_registry import build_employee_tools_status
@@ -154,11 +155,7 @@ def build_employee_directory(
         for row in list_installed_pack_records()
         if isinstance(row, dict) and row.get("pack_id")
     }
-    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
-
-    management = (
-        all_planned_duty_employee_ids() if include_admin or include_management else frozenset()
-    )
+    management = all_planned_duty_employee_ids()
     skills = _management_skills(records) if management and include_admin else {}
     area_labels = _roster_area_labels()
     enterprise_roster = load_enterprise_employees()
@@ -168,7 +165,8 @@ def build_employee_directory(
         if not pack_id:
             continue
         if not (include_admin or include_management) and any(
-            EMPLOYEE_TOOLS.get(candidate) for candidate in candidate_pack_ids(pack_id)
+            candidate in management or EMPLOYEE_TOOLS.get(candidate)
+            for candidate in candidate_pack_ids(pack_id)
         ):
             continue
         manifest = records.get(pack_id, {}).get("manifest")

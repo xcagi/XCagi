@@ -4206,6 +4206,29 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
 }
 .page-solutions .consultation-fallback { padding: 24px; text-align: center; color: #526176; background: #fff; border: 1px solid #dce4ee; border-radius: 14px; }
 .page-solutions #xc-career-advisor:has(.career-advisor-chat) > .consultation-fallback { display: none; }
+
+/* The host page also paints the portrait when the deployed widget still emits a text initial. */
+.page-solutions #xc-career-advisor :is(.career-advisor-avatar, .career-advisor-message-avatar):not(:has(img)),
+.page-solutions:has(#xc-career-advisor .career-advisor-chat) .perm-card > .perm-icon {
+  position: relative;
+}
+.page-solutions:has(#xc-career-advisor .career-advisor-chat) .perm-card > .perm-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-inline: auto;
+  border-radius: 12px;
+}
+.page-solutions #xc-career-advisor :is(.career-advisor-avatar, .career-advisor-message-avatar):not(:has(img))::after,
+.page-solutions:has(#xc-career-advisor .career-advisor-chat) .perm-card > .perm-icon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: url("/corp-butler/ai-butler-male-avatar-v1.jpg") center / cover no-repeat;
+  pointer-events: none;
+}
 .page-solutions .contact-intake-section, .page-solutions .contact-channels-section { padding: 0 0 12px; background: transparent; }
 .page-solutions .contact-deep-intake { width: calc(100% - 2 * var(--container-gutter, 24px)); max-width: 1156px; }
 .page-solutions .consultation-callback { max-width: 660px; margin-inline: auto; padding: clamp(20px, 4vw, 34px); border-radius: 15px; }

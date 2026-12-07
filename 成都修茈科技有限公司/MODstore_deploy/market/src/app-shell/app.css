@@ -949,7 +949,40 @@ html[data-workbench-theme='light'] .nav-self-credit-overlay {
 }
 
 /* 官网品牌仅作用于公开认证入口，工作台与管理端沿用各自的主题。 */
-html[data-workbench-theme='light'] .auth-page { background: var(--site-page-background); color: var(--site-text); font-family: var(--site-font); min-height: 100%; padding-block: clamp(24px, 5vw, 64px); }
+/* The four public authentication routes share one card and keyboard treatment. */
+.auth-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 100%;
+  padding: clamp(24px, 5vw, 64px) var(--layout-pad-x, 16px);
+  color: var(--wb-text-primary);
+}
+.auth-page .auth-card {
+  width: min(400px, 100%);
+  padding: clamp(20px, 5vw, 32px);
+  border: 1px solid var(--wb-border-default);
+  border-radius: var(--wb-card-radius, 12px);
+  background: var(--wb-surface-elevated);
+  box-shadow: var(--wb-card-shadow);
+}
+.auth-page h2 { margin-bottom: 24px; text-align: center; font-size: 1.35rem; }
+.auth-page .form-group { margin-bottom: 16px; }
+.auth-page .form-group label { display: block; margin-bottom: 6px; color: var(--wb-text-muted); font-size: .875rem; }
+.auth-page .input { width: 100%; padding: 10px 12px; color: var(--wb-text-primary); background: var(--wb-surface-sunken); }
+.auth-page .btn-block { width: 100%; min-height: 44px; }
+.auth-page .btn-primary-solid { background: var(--site-blue); color: var(--site-white); }
+.auth-page .btn-primary-solid:hover:not(:disabled) { background: #084fc4; opacity: 1; }
+.auth-page .auth-footer { margin-top: 20px; text-align: center; font-size: .875rem; color: var(--wb-text-muted); }
+.auth-page .link { color: var(--wb-accent-primary); }
+.auth-page .link:hover { text-decoration: underline; }
+.auth-page :is(input, button, a):focus-visible {
+  outline: 2px solid var(--wb-accent-primary);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+html[data-workbench-theme='light'] .auth-page { background: var(--site-page-background); color: var(--site-text); font-family: var(--site-font); }
 html[data-workbench-theme='light'] .auth-page .auth-card { background: var(--site-panel); border: 1px solid var(--site-line); border-radius: var(--site-radius-lg); box-shadow: var(--site-shadow); }
 html[data-workbench-theme='light'] .auth-page .auth-card h2 { color: var(--site-text); }
 html[data-workbench-theme='light'] .auth-page .form-group label, html[data-workbench-theme='light'] .auth-page .auth-footer, html[data-workbench-theme='light'] .auth-page .auth-intro, html[data-workbench-theme='light'] .auth-page .field-hint { color: var(--site-text-soft); }
