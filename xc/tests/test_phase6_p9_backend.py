@@ -938,6 +938,10 @@ async def test_handle_shipment_created_happy_path(
             "items": [{"product_id": "P1", "quantity": 2}],
             "contact_person": "张三",
             "contact_phone": "13800000000",
+            "external_order_number": "SO-42",
+            "order_date": "2026-12-07",
+            "source_fingerprint": "a" * 64,
+            "source_kind": "shipment_ledger",
         }
     )
     expected = {"success": True, "shipment_id": "S1"}
@@ -951,6 +955,11 @@ async def test_handle_shipment_created_happy_path(
         items_data=[{"product_id": "P1", "quantity": 2}],
         contact_person="张三",
         contact_phone="13800000000",
+        external_order_number="SO-42",
+        order_date="2026-12-07",
+        source_fingerprint="a" * 64,
+        source_kind="shipment_ledger",
+        creation_event=event,
     )
     mock_reply.assert_called_once_with(event, expected)
 
@@ -974,7 +983,15 @@ async def test_handle_shipment_created_empty_payload(
     assert out == expected
     # 空字段应被规范化为空字符串/空列表
     mock_core.create_shipment.assert_called_once_with(
-        unit_name="", items_data=[], contact_person="", contact_phone=""
+        unit_name="",
+        items_data=[],
+        contact_person="",
+        contact_phone="",
+        external_order_number="",
+        order_date="",
+        source_fingerprint="",
+        source_kind="",
+        creation_event=event,
     )
 
 
