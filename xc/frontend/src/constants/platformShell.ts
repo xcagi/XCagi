@@ -113,6 +113,8 @@ export interface IndustryBaselinePlan {
   missing_required_mod_ids: string[]
   missing_optional_mod_ids: string[]
   missing_industry_mod_ids: string[]
+  /** Neutral industry profile only; recommendations are not initialization requirements. */
+  missing_initialization_profile_mod_ids?: string[]
   account_custom_mod_ids?: string[]
   missing_account_custom_mod_ids?: string[]
   deferred_account_custom_mod_ids?: string[]
