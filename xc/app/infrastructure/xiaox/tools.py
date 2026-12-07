@@ -230,6 +230,13 @@ class XiaoxToolBridge:
         from app.application.agent_orchestrator.subtask_contracts import check_subtask_execution
         from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
+        if "management_dispatch_sha256" in binding.run.metadata and (
+            (spec.tool_id, spec.action) != ("employee", "execute")
+            or canonical_digest(params) != binding.run.metadata["management_dispatch_sha256"]
+        ):
+            raise XiaoxBindingError(
+                "management_dispatch_changed", "员工、技能或业务输入已偏离原派工"
+            )
         try:
             check_subtask_execution(
                 binding.run, self.store.repository.get, action=f"{spec.tool_id}.{spec.action}"
@@ -296,6 +303,10 @@ class XiaoxToolBridge:
         if allowlist is not None and f"{spec.tool_id}.{spec.action}" not in allowlist:
             return False
         check_params = params or {}
+        if (spec.tool_id, spec.action) == ("employee", "execute") and params is not None:
+            employees = spec.input_schema.get("properties", {}).get("employee_id", {}).get("enum")
+            if employees is not None and params.get("employee_id") not in employees:
+                return False
         if (spec.tool_id, spec.action) == ("business_db", "read"):
             # The catalog already projected the authorized entity enum. Discovery
             # and describe have no entity parameter; do not recheck a fictitious
@@ -707,7 +718,9 @@ class XiaoxToolBridge:
                 raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):
-            from app.application.super_employee.engineering_action import engineering_approval_preview
+            from app.application.super_employee.engineering_action import (
+                engineering_approval_preview,
+            )
 
             approval_preview = engineering_approval_preview(params)
         if (spec.tool_id, spec.action) == ("employee", "execute"):
@@ -767,7 +780,10 @@ class XiaoxToolBridge:
                     }
                 review[WORKBOOK_WRITE_REVIEW] = reviewed
                 isolated_artifact = True
-                if changes and str(context.get("chat_approval_mode") or "").strip() in {"auto", "full"}:
+                if changes and str(context.get("chat_approval_mode") or "").strip() in {
+                    "auto",
+                    "full",
+                }:
                     return {
                         "success": False,
                         "verified": False,

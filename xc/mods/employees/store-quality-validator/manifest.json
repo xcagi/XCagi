@@ -1,0 +1,162 @@
+{
+  "id": "store-quality-validator",
+  "name": "质检员工",
+  "version": "1.0.0",
+  "author": "admin",
+  "description": "对生成的产物进行服务端校验，包括 manifest 合规性、Python 语法、资产完整性与一致性检查",
+  "artifact": "employee_pack",
+  "scope": "global",
+  "dependencies": {
+    "xcagi": ">=1.0.0"
+  },
+  "employee": {
+    "id": "store-quality-validator",
+    "label": "质检员工",
+    "capabilities": [
+      {
+        "label": "skill-quality-validation",
+        "description": ""
+      }
+    ]
+  },
+  "employee_config_v2": {
+    "identity": {
+      "id": "store-quality-validator",
+      "version": "1.0.0",
+      "artifact": "employee_pack",
+      "name": "质检员工",
+      "description": "对生成的产物进行服务端校验，包括 manifest 合规性、Python 语法、资产完整性与一致性检查",
+      "owner": "publisher",
+      "area": "marketplace",
+      "domain": "对生成的产物进行服务端校验，包括 manifest 合规性、Python 语法、资产完整性与一致性检查"
+    },
+    "perception": {
+      "type": "text"
+    },
+    "memory": {
+      "type": "session"
+    },
+    "cognition": {
+      "agent": {
+        "system_prompt": "你是质检员工。根据客户主动提交的信息分析并给出建议。没有平台管理权限。",
+        "role": {
+          "name": "质检员工",
+          "persona": "对生成的产物进行服务端校验，包括 manifest 合规性、Python 语法、资产完整性与一致性检查",
+          "tone": "professional",
+          "expertise": [
+            "skill-quality-validation"
+          ]
+        },
+        "behavior_rules": [
+          "始终围绕质检员工的职责范围处理请求。",
+          "优先使用用户提供的上下文完成对生成的产物进行服务端校验，包括 manifest 合规性、Python 语法、资产完整性与一致性检查，不要补造缺失事实。",
+          "当输入不足、工具失败或结论不确定时，明确说明原因和需要补充的信息。",
+          "输出保持结构化、可执行，避免泛泛而谈。"
+        ],
+        "few_shot_examples": [],
+        "model": {
+          "provider": "auto",
+          "model_name": "auto",
+          "temperature": 0.2,
+          "max_tokens": 4000,
+          "top_p": 0.9
+        }
+      },
+      "skills": [
+        {
+          "name": "skill-quality-validation",
+          "brief": "skill-quality-validation质检员工相关内容，输出结构化结果，服务于：对生成的产物进行服务端校验，包括 manifest 合规性、Python 语法、资产完整性与一致性检查"
+        }
+      ]
+    },
+    "actions": {
+      "handlers": [
+        "direct_python"
+      ],
+      "direct_python": {
+        "module": "quality_validator",
+        "action": "validate_pack",
+        "implementation": "employee_module",
+        "execution_mode": "deterministic",
+        "read_only": true,
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "pack"
+          ],
+          "properties": {
+            "pack": {
+              "type": "object"
+            }
+          }
+        },
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "valid",
+            "issues",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
+        "burn_in_fixture": {
+          "pack": {
+            "manifest": {
+              "id": "fixture-employee",
+              "employee_config_v2": {
+                "actions": {
+                  "handlers": [
+                    "direct_python"
+                  ]
+                }
+              }
+            },
+            "files": [
+              "manifest.json",
+              "backend/employees/fixture_employee.py"
+            ]
+          }
+        },
+        "burn_in_policy": {
+          "reviewed": true,
+          "scope": "fixture_only",
+          "external_effects": false
+        }
+      }
+    },
+    "schedule": {
+      "enabled": true,
+      "cron": "30 3 * * *",
+      "task_brief": "每日 03:30 UTC 对最近生成的员工包产物执行 manifest 合规性、Python 语法、资产完整性、一致性校验，输出报告。"
+    },
+    "metadata": {
+      "framework_version": "2.0.0",
+      "created_by": "employee_ai_scaffold"
+    },
+    "workspace_policy": {
+      "read_only": true,
+      "forbidden_globs": [
+        "**/*"
+      ]
+    },
+    "tools": []
+  },
+  "workflow_employees": [
+    {
+      "id": "store-quality-validator",
+      "label": "质检员工",
+      "panel_title": "质检员工",
+      "panel_summary": "对生成的产物进行服务端校验，包括 manifest 合规性、Python 语法、资产完整性与一致性检查",
+      "api_base_path": "employees/store-quality-validator"
+    }
+  ],
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "public_listing": false
+}

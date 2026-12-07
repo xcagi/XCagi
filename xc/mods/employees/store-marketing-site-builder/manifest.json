@@ -1,0 +1,154 @@
+{
+  "id": "store-marketing-site-builder",
+  "name": "营销站点构建员",
+  "version": "1.1.0",
+  "author": "admin",
+  "description": "维护 marketing-site/ Nunjucks 模板与构建脚本（build.mjs、package.json）；与根静态站 site-content-editor 分工：本岗只管独立营销站子项目，不碰 MODstore 与市场 Vue 源码。",
+  "artifact": "employee_pack",
+  "scope": "global",
+  "dependencies": {
+    "xcagi": ">=1.0.0"
+  },
+  "employee": {
+    "id": "store-marketing-site-builder",
+    "label": "营销站点构建员",
+    "capabilities": [
+      {
+        "label": "skill-marketing-site-build",
+        "description": ""
+      }
+    ]
+  },
+  "employee_config_v2": {
+    "identity": {
+      "id": "store-marketing-site-builder",
+      "version": "1.1.0",
+      "artifact": "employee_pack",
+      "name": "营销站点构建员",
+      "description": "维护 marketing-site/ Nunjucks 模板与构建脚本（build.mjs、package.json）；与根静态站 site-content-editor 分工：本岗只管独立营销站子项目，不碰 MODstore 与市场 Vue 源码。",
+      "owner": "publisher",
+      "area": "marketplace",
+      "domain": "维护 marketing-site/ Nunjucks 模板与构建脚本（build.mjs、package.json）；与根静态站 site-content-editor 分工：本岗只管独立营销站子项目，不碰 MODstore 与市场 Vue 源码。"
+    },
+    "perception": {
+      "type": "text"
+    },
+    "memory": {
+      "type": "session"
+    },
+    "cognition": {
+      "agent": {
+        "system_prompt": "你是营销站点构建员。根据客户主动提交的信息分析并给出建议。没有平台管理权限。",
+        "role": {
+          "name": "营销站点构建员",
+          "persona": "维护 marketing-site/ Nunjucks 模板与构建脚本（build.mjs、package.json）；与根静态站 site-content-editor 分工：本岗只管独立营销站子项目，不碰 MODstore 与市场 Vue 源码。",
+          "tone": "professional",
+          "expertise": [
+            "skill-marketing-site-build"
+          ]
+        },
+        "behavior_rules": [
+          "始终围绕营销站点构建员的职责范围处理请求。",
+          "优先使用 input 中提供的 manifest_signals / role_context / yuangon 节选作答；缺口用「待确认」标注，不要补造缺失事实。",
+          "当输入不足、工具失败或结论不确定时，明确说明原因和需要补充的信息。",
+          "输出保持结构化、可执行，避免泛泛而谈。"
+        ],
+        "few_shot_examples": [],
+        "model": {
+          "provider": "auto",
+          "model_name": "auto",
+          "temperature": 0.2,
+          "max_tokens": 4000,
+          "top_p": 0.9
+        }
+      },
+      "skills": [
+        {
+          "name": "skill-marketing-site-build",
+          "brief": "skill-marketing-site-build营销站点构建员相关内容，输出结构化结果，服务于：维护 marketing-site/ Nunjucks 模板与构建脚本（build.mjs、package.json）；与根静态站 site-content-e"
+        }
+      ]
+    },
+    "actions": {
+      "handlers": [
+        "direct_python"
+      ],
+      "direct_python": {
+        "module": "marketing_site_builder",
+        "action": "audit_build_receipt",
+        "implementation": "employee_module",
+        "execution_mode": "deterministic",
+        "read_only": true,
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "build_receipt"
+          ],
+          "properties": {
+            "build_receipt": {
+              "type": "object"
+            }
+          }
+        },
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "pages",
+            "issues",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
+        "burn_in_fixture": {
+          "build_receipt": {
+            "build_status": "passed",
+            "pages": [
+              "index.html",
+              "world-will.html"
+            ],
+            "assets_missing": [],
+            "responsive_checks": [
+              {
+                "viewport": "desktop",
+                "status": "passed"
+              },
+              {
+                "viewport": "mobile",
+                "status": "passed"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "metadata": {
+      "framework_version": "2.0.0",
+      "created_by": "employee_ai_scaffold"
+    },
+    "workspace_policy": {
+      "read_only": true,
+      "forbidden_globs": [
+        "**/*"
+      ]
+    },
+    "tools": []
+  },
+  "workflow_employees": [
+    {
+      "id": "store-marketing-site-builder",
+      "label": "营销站点构建员",
+      "panel_title": "营销站点构建员",
+      "panel_summary": "维护 marketing-site/ Nunjucks 模板与构建脚本（build.mjs、package.json）；与根静态站 site-content-editor 分工：本岗只管独立营销站子项目，不碰 MODstore 与市场 Vue 源码。",
+      "api_base_path": "employees/store-marketing-site-builder"
+    }
+  ],
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "public_listing": false
+}

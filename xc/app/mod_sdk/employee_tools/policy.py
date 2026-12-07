@@ -27,27 +27,38 @@ async def _check_write_gate(
         from app.infrastructure.mods.employee_registry import EmployeeRegistry
         from app.infrastructure.mods.mod_manager import get_mod_manager
 
-        mgr = get_mod_manager()
-        manifest: Payload | None = None
-        roots: list[str] = []
-        try:
-            roots = list(mgr.all_mods_roots() or [])
-        except RECOVERABLE_ERRORS:
-            roots = []
-        if not roots:
-            primary = getattr(mgr, "mods_root", None)
-            if primary:
-                roots = [primary]
-        for mods_root in roots:
-            if not mods_root:
-                continue
-            registry = EmployeeRegistry(mods_root)
-            for pack in registry.list_packs():
-                if str(pack.get("id") or "") == employee_id:
-                    manifest = pack
+        if skill := ctx.get("_management_skill_id"):
+            from app.application.employee_runtime.loader import load_employee_pack_from_disk
+            from app.application.employee_runtime.management_skills import load_management_skill
+
+            if skill != employee_id:
+                return {"ok": False, "reason": "写操作与小X核准的管理技能不一致"}
+            employee_id = str(ctx.get("employee_id") or "")
+            manifest, _ = load_management_skill(
+                employee_id, load_employee_pack_from_disk(employee_id), skill, ctx
+            )
+        else:
+            mgr = get_mod_manager()
+            manifest: Payload | None = None
+            roots: list[str] = []
+            try:
+                roots = list(mgr.all_mods_roots() or [])
+            except RECOVERABLE_ERRORS:
+                roots = []
+            if not roots:
+                primary = getattr(mgr, "mods_root", None)
+                if primary:
+                    roots = [primary]
+            for mods_root in roots:
+                if not mods_root:
+                    continue
+                registry = EmployeeRegistry(mods_root)
+                for pack in registry.list_packs():
+                    if str(pack.get("id") or "") == employee_id:
+                        manifest = pack
+                        break
+                if manifest:
                     break
-            if manifest:
-                break
         if not manifest:
             return {"ok": False, "reason": f"未找到员工 {employee_id} 的 manifest，无法校验 scope"}
         config = manifest.get("employee_config_v2") or {}

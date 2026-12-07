@@ -110,7 +110,10 @@ def development_runtime(trusted_actor, monkeypatch, tmp_path, request, isolated_
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
     parent = AgentRun(
-        str(actor.user_id), "修复原工程的总计函数并通过原有两项测试", status="running"
+        str(actor.user_id),
+        "修复原工程的总计函数并通过原有两项测试",
+        status="running",
+        intent="xiaox.runtime",
     )
     parent.metadata["runtime_context"] = {
         **actor.context,
@@ -150,11 +153,12 @@ def development_runtime(trusted_actor, monkeypatch, tmp_path, request, isolated_
 
     def operation(tool):
         return {
-            "employee_id": "vibe-coding-maintainer"
-            if tool == "read_file"
-            else "fhd-core-maintainer",
+            "employee_id": "top-architect",
             "task": "读取原源码" if tool == "read_file" else "执行批准的开发操作",
             "input": {
+                "management_skill_id": "vibe-coding-maintainer"
+                if tool == "read_file"
+                else "fhd-core-maintainer",
                 "handler": "specialized",
                 "tool": tool,
                 "params": {"args": [_TEST], "timeout": 30}
@@ -813,3 +817,33 @@ def test_development_test_target_can_also_be_a_verified_write(development_runtim
         observed["git_diff_sha256"]
         == hashlib.sha256(development_diff(root, [_TEST, _SOURCE]).encode()).hexdigest()
     )
+
+
+def test_management_read_only_skill_requires_its_current_xiaox_call(development_runtime):
+    from app.application.employee_runtime.agent import EmployeeAgent
+    from app.mod_sdk.duty_roster import load_duty_roster_document
+
+    state = development_runtime
+    skill = "intent-analyst"
+    owner = load_duty_roster_document()["management_skill_owners"][skill]
+    payload = {
+        "management_skill_id": skill,
+        "request_spec": {
+            "goal": "核对职责",
+            "non_goals": ["不发版"],
+            "constraints": ["依据历史记录"],
+            "risks": ["漏项"],
+            "acceptance": ["责任人明确"],
+        },
+    }
+    task = "核对需求范围"
+    direct = EmployeeAgent(owner).run(task, payload, runtime_context=state.actor.context)
+    assert direct["error_code"] == "management_dispatch_required"
+    receipt = state.invoke(
+        "original-intent-analysis", {"employee_id": owner, "task": task, "input": payload}
+    )
+    assert receipt["pending_approval"] is True, receipt
+    child = state.approve(receipt)
+    assert child.steps[0].status == "completed", (child.steps[0].error, child.steps[0].output)
+    result = child.steps[0].output
+    assert "intent is testable and bounded" in str(result)

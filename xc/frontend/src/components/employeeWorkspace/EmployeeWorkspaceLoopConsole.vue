@@ -38,6 +38,11 @@ const filter = ref('all')
 const compose = ref(false)
 const employees = ref<DirectoryEmployee[]>([])
 const employeeId = ref('')
+const managementSkill = ref('')
+const managementSkills = computed(() => isAdminConsoleSpa()
+  ? employees.value.find(row => row.pack_id === employeeId.value)?.management_skills ?? []
+  : [])
+watch(employeeId, () => { managementSkill.value = '' })
 const employeeError = ref('')
 const taskText = ref('')
 const submitting = ref(false)
@@ -139,7 +144,9 @@ function openCompose() {
 async function submit() {
   if (!canSubmit.value) return
   const version = scopeVersion
-  const params = { employee_id: employeeId.value, task: taskText.value.trim() }
+  if (managementSkill.value && !managementSkills.value.some(skill => skill.id === managementSkill.value)) return
+  const params = { employee_id: employeeId.value, task: taskText.value.trim(),
+    ...(managementSkill.value ? { input: { management_skill_id: managementSkill.value } } : {}) }
   const fingerprint = JSON.stringify(params)
   if (pendingSubmission.value && pendingSubmission.value.fingerprint !== fingerprint) {
     submitError.value = '上次提交结果尚未确认，请先刷新任务列表；请勿更换内容后重复提交。'
@@ -398,6 +405,12 @@ onActivated(() => void refresh())
             ></el-select
           ></label
         >
+        <label v-if="managementSkills.length">执行技能
+          <el-select v-model="managementSkill" clearable placeholder="员工本职工作" aria-label="执行技能"
+            :disabled="submitting || !!pendingSubmission">
+            <el-option v-for="skill in managementSkills" :key="skill.id" :value="skill.id" :label="skill.label" />
+          </el-select>
+        </label>
         <label
           >任务<el-input
             v-model="taskText"

@@ -75,9 +75,7 @@
         "name": "测试质量运行员"
       },
       "depends_on": [
-        "modstore-backend-api",
-        "vibe-coding-maintainer",
-        "market-frontend-dev",
+        "top-architect",
         "deploy-release-officer"
       ]
     },
@@ -93,12 +91,27 @@
         "read_only": true,
         "input_schema": {
           "type": "object",
-          "required": ["qa_run"],
-          "properties": {"qa_run": {"type": "object"}}
+          "required": [
+            "qa_run"
+          ],
+          "properties": {
+            "qa_run": {
+              "type": "object"
+            }
+          }
         },
         "output_schema": {
           "type": "object",
-          "required": ["ok", "status", "summary", "release_allowed", "blockers", "evidence", "read_only", "side_effects"]
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "release_allowed",
+            "blockers",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
         },
         "burn_in_fixture": {
           "qa_run": {
@@ -138,9 +151,7 @@
     "init": "mod_init"
   },
   "depends_on": [
-    "modstore-backend-api",
-    "vibe-coding-maintainer",
-    "market-frontend-dev",
+    "top-architect",
     "deploy-release-officer"
   ],
   "triggers": {
@@ -154,5 +165,11 @@
     ],
     "max_patch_budget_tokens": 4000,
     "max_patch_steps": 5
-  }
+  },
+  "management_skill_dependencies": [
+    "modstore-backend-api",
+    "vibe-coding-maintainer",
+    "market-frontend-dev",
+    "deploy-release-officer"
+  ]
 }

@@ -77,6 +77,62 @@ def _require_success(result: Any) -> dict[str, Any]:
     return result
 
 
+def _management_cron_handoff(employee_id: str, contract: dict[str, Any]) -> dict[str, Any] | None:
+    from datetime import datetime, timedelta
+
+    from apscheduler.triggers.cron import CronTrigger
+    from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
+    from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+
+    try:
+        require_store_execution_id(employee_id)
+    except ManagementDispatchRequired as exc:
+        detail = dict(exc.detail)
+    else:
+        return None
+    owner = detail["employee_id"]
+    skill = str(contract.get("management_skill_id") or detail.get("management_skill_id") or "")
+    if skill and MANAGEMENT_SKILL_OWNERS.get(skill) != owner:
+        raise ValueError("管理技能与正式员工不匹配")
+    if skill:
+        detail["management_skill_id"] = skill
+    trigger_data = contract.get("trigger") or {}
+    expression = str(trigger_data.get("cron") or "").strip()
+    if not expression:
+        from modstore_server.duty_workforce_contracts import workforce_assignments
+
+        expression = next((
+            str((row.get("trigger") or {}).get("cron") or "")
+            for row in workforce_assignments()
+            if row.get("employee_id") == owner and str(row.get("management_skill_id") or "") == skill
+        ), "")
+    if not expression:
+        raise ValueError("管理岗位缺少已登记的定时合同")
+    from zoneinfo import ZoneInfo
+
+    from modstore_server.duty_workforce_contracts import load_workforce_contracts
+
+    trigger = CronTrigger.from_crontab(expression, timezone=ZoneInfo(str(load_workforce_contracts()["timezone"])))
+    now = datetime.now(trigger.timezone)
+    # Find the latest scheduled occurrence, including a delayed scheduler wakeup.
+    lookback = timedelta(minutes=1)
+    while True:
+        candidate = trigger.get_next_fire_time(None, now - lookback)
+        if candidate is not None and candidate <= now:
+            break
+        if lookback >= timedelta(days=366 * 8):
+            raise ValueError("定时合同没有已到期的时段")
+        lookback *= 2
+    while (following := trigger.get_next_fire_time(candidate, now)) and following <= now:
+        candidate = following
+    return {
+        **detail, "ok": False, "status": "awaiting_host",
+        "task_id": f"cron-{owner}-{skill or 'duty'}-{int(candidate.timestamp())}",
+        "scheduled_for": candidate.isoformat(),
+        "requires_approval": contract.get("risk_level") not in {"low", "medium"},
+    }
+
+
 def execute_employee_cron_duty(
     *,
     employee_id: str,
@@ -87,29 +143,23 @@ def execute_employee_cron_duty(
 ) -> dict[str, Any]:
     """Execute reviewed low/medium duty and write a success/failure runtime receipt."""
 
-    employee_executor = importlib.import_module("modstore_server.employee_executor")
-    from modstore_server.scheduler_runtime import track_job_run
+    import json
+
+    from modstore_server.scheduler_runtime import DeferredJobRun, track_job_run
     from modstore_server.services.llm import resolve_platform_bench_llm
 
+    handoff = _management_cron_handoff(employee_id, work_contract)
+    if handoff is not None:
+        job_id = f"employee_cron:{handoff['employee_id']}"
+        if skill := handoff.get("management_skill_id"):
+            job_id += f":{skill}"
+        with track_job_run(job_id):
+            raise DeferredJobRun(json.dumps(handoff, ensure_ascii=False))
+        return handoff
+    employee_executor = importlib.import_module("modstore_server.employee_executor")
     risk_level = str(work_contract.get("risk_level") or "medium").strip().lower()
     bench_provider, bench_model = resolve_platform_bench_llm()
     with track_job_run(f"employee_cron:{employee_id}"):
-        if employee_id == "retention-officer":
-            from modstore_server.file_retention_janitor import run_retention_janitor
-
-            retention = run_retention_janitor(
-                dry_run=True,
-                notification_dry_run=True,
-            )
-            return _require_success(
-                {
-                    **retention,
-                    "handler": "file_retention_janitor",
-                    "summary": str(retention.get("report_md") or "")[:4000],
-                    "read_only": True,
-                    "side_effects": ["retention_audit_receipt"],
-                }
-            )
         input_data = {
             "trigger": "schedule",
             "schedule_source": schedule_source,

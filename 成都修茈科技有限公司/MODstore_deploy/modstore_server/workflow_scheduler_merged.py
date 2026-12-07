@@ -450,6 +450,8 @@ def _register_employee_cron_jobs() -> None:
     skipped = 0
     represented_ids: set[str] = set()
     for emp_id, manifest, contract in candidates:
+        skill = contract.get("management_skill_id")
+        assignment = f"{emp_id}.{skill}" if skill else emp_id
         sched = _facade()._extract_employee_schedule(manifest) or contract_schedule(contract)
         if not sched:
             skipped += 1
@@ -461,13 +463,14 @@ def _register_employee_cron_jobs() -> None:
         if not enabled:
             skipped += 1
             continue
-        if defer_employee_cron_if_approval_required(emp_id, contract):
-            represented_ids.add(emp_id)
+        if defer_employee_cron_if_approval_required(assignment, contract):
+            represented_ids.add(assignment)
             continue
         trigger = None
         try:
             if cron_expr:
-                trigger = _facade().CronTrigger.from_crontab(cron_expr)
+                tz = contract.get("timezone") if sched.get("source") == "duty_work_contract" else None
+                trigger = _facade().CronTrigger.from_crontab(cron_expr, timezone=tz)
             elif isinstance(interval_seconds, (int, float)) and interval_seconds >= 60:
                 trigger = _facade().IntervalTrigger(seconds=int(interval_seconds))
         except RECOVERABLE_ERRORS as exc:
@@ -478,6 +481,8 @@ def _register_employee_cron_jobs() -> None:
             skipped += 1
             continue
         job_id = _facade()._employee_cron_job_id(emp_id)
+        if skill:
+            job_id = f"{job_id}.{skill}"
         eid_local = emp_id
         brief_local = task_brief
         contract_local = dict(contract)
@@ -507,8 +512,8 @@ def _register_employee_cron_jobs() -> None:
         try:
             _facade()._scheduler.add_job(_runner, trigger, id=job_id, replace_existing=True)
             registered += 1
-            represented_ids.add(emp_id)
-            record_employee_cron_registration(emp_id, status="success")
+            represented_ids.add(assignment)
+            record_employee_cron_registration(assignment, status="success")
             _facade().logger.info(
                 "employee cron registered: %s -> %s",
                 emp_id,
@@ -516,7 +521,7 @@ def _register_employee_cron_jobs() -> None:
             )
         except RECOVERABLE_ERRORS as exc:
             record_employee_cron_registration(
-                emp_id, status="failed", error=f"registration failed: {exc!r}"
+                assignment, status="failed", error=f"registration failed: {exc!r}"
             )
             _facade().logger.exception("employee cron add_job failed: %s", emp_id)
             skipped += 1
@@ -542,11 +547,16 @@ def list_employee_cron_jobs() -> list:
         jid = job.id or ""
         if not jid.startswith(_facade()._EMPLOYEE_CRON_JOB_PREFIX):
             continue
-        contract = work_contracts.get(jid[len(_facade()._EMPLOYEE_CRON_JOB_PREFIX) :]) or {}
+        assignment = jid[len(_facade()._EMPLOYEE_CRON_JOB_PREFIX) :]
+        owner, _, skill = assignment.partition(".")
+        contract = work_contracts.get(owner) or {}
+        if skill:
+            contract = contract.get("skills", {}).get(skill, {})
         out.append(
             {
                 "job_id": jid,
-                "employee_id": jid[len(_facade()._EMPLOYEE_CRON_JOB_PREFIX) :],
+                "employee_id": owner,
+                **({"management_skill_id": skill} if skill else {}),
                 "next_run_time": job.next_run_time.isoformat() if job.next_run_time else None,
                 "trigger": str(job.trigger),
                 "contract_mode": str(contract.get("mode") or ""),

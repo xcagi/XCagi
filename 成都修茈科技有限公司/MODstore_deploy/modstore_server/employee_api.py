@@ -88,7 +88,11 @@ from modstore_server.employee_runtime import (
 from modstore_server.infrastructure.db import get_db
 from modstore_server.models import CatalogItem, User
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
-from modstore_server.services.employee import get_default_employee_client
+from modstore_server.services.employee import (
+    ManagementDispatchRequired,
+    get_default_employee_client,
+    require_store_execution_id,
+)
 
 router = APIRouter(prefix="/api/employees", tags=["employees"])
 
@@ -291,6 +295,15 @@ async def get_employee_manifest_endpoint(
         raise HTTPException(500, "获取员工包 manifest 失败") from None
 
 
+def _require_store_execution(employee_id: str, user: User) -> None:
+    try:
+        require_store_execution_id(employee_id)
+    except ManagementDispatchRequired as exc:
+        if not user.is_admin:
+            raise HTTPException(403, "上岗与退役岗位仅管理端可见") from exc
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
 @router.post("/{employee_id}/execute", summary="执行员工任务")
 async def execute_employee_task_endpoint(
     employee_id: str,
@@ -300,6 +313,7 @@ async def execute_employee_task_endpoint(
     user: User = Depends(_get_current_user),
 ):
     """执行员工任务"""
+    _require_store_execution(employee_id, user)
     if not _user_may_execute_employee_pack(db, user.id, employee_id):
         raise HTTPException(403, "您无权执行该员工，请先购买或订阅套餐")
 
@@ -312,6 +326,8 @@ async def execute_employee_task_endpoint(
             input_data=input_data or {},
             user_id=user.id,
         )
+    except ManagementDispatchRequired as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
     except RECOVERABLE_ERRORS as e:
         _reraise_employee_pack_not_found(e)
         failure = str(e)
@@ -398,6 +414,7 @@ async def execute_employee_task_file_endpoint(
     将文件保存到受控临时目录后注入 ``input_data.file_path`` / ``workspace_root``，
     再调用与 ``POST .../execute`` 相同的运行时。请求结束后删除临时目录。
     """
+    _require_store_execution(employee_id, user)
     if not _user_may_execute_employee_pack(db, user.id, employee_id):
         raise HTTPException(403, "您无权执行该员工，请先购买或订阅套餐")
 
@@ -473,6 +490,8 @@ async def execute_employee_task_file_endpoint(
                 result["llm_context_text"] = llm_text
             if downloads:
                 result["output_downloads"] = downloads
+    except ManagementDispatchRequired as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
     except RECOVERABLE_ERRORS as e:
         _reraise_employee_pack_not_found(e)
         failure = str(e)

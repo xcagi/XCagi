@@ -12,7 +12,7 @@ import { providerRowHasUsableKey } from '@host/domain/llm/providerCredential'
 import type { LlmProviderStatus } from '@host/domain/llm/types'
 import { normalizeDutyRosterLoopStatus } from '@host/composables/useDutyRosterLoopStatus'
 import api from '@/api/xcmaxMarketProxy'
-import { ALL_PLANNED_IDS, CRAFT_PIPELINE_ORDER, craftEmployeeDependsOn } from './dutyRosterConstants'
+import { ALL_PLANNED_IDS } from './dutyRosterConstants'
 
 type DutyRowLike = {
   llm?: { provider?: unknown; model?: unknown; needs_llm?: unknown; activated?: unknown; key_source?: unknown }
@@ -169,19 +169,6 @@ function seedVirtualEmployees() {
     },
   }
 
-  for (const cid of CRAFT_PIPELINE_ORDER) {
-    const prev = craftEmployeeDependsOn(cid)
-    if (!employees.value.some((e) => e.id === cid)) {
-      employees.value.push({
-        id: cid,
-        name: YUANGON_PKG_ROLE_LABELS[cid] || cid,
-        source: 'virtual',
-        industry: '制作车间',
-      })
-    }
-    healthMap.value = { ...healthMap.value, [cid]: { total: 0, success: 0, rate: 0, lastExecution: null } }
-    if (prev) depsMap.value = { ...depsMap.value, [cid]: [prev] }
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

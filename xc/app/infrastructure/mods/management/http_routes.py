@@ -16,6 +16,7 @@ from ..artifact_constants import ARTIFACT_EMPLOYEE_PACK, normalize_artifact
 from ..install_receipts import _LOCK
 from ..manifest import ModMetadata
 from ..registry import ModRegistry
+from .paths import is_package_directory_name
 from .ports import ImportBackend, MountRuntime, ParseManifest, RegisterModRoutes, RegisterRoutes
 
 
@@ -87,7 +88,9 @@ class ModHttpRoutes:
     ) -> bool:
         """为单个 employee_pack 挂载 FastAPI 路由（安装后热加载）。"""
         pid = (pack_id or "").strip()
-        if not pid or self._ports.disabled():
+        from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+        if not is_package_directory_name(pid) or is_retired_duty_employee_id(pid) or self._ports.disabled():
             return False
         if mod_manager is None:
             mod_manager = self._ports.manager()

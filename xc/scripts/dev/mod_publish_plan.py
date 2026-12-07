@@ -225,7 +225,7 @@ def public_source_filter(root: Path) -> Callable[[str, dict[str, Any]], bool]:
     def eligible(source: str, manifest: dict[str, Any]) -> bool:
         return (
             source.startswith("xc/mods/")
-            and str(manifest.get("id") or "") not in duty_ids
+            and str(manifest.get("id") or "").strip().lower() not in duty_ids
             and str(manifest.get("artifact") or "mod").strip().lower() in {"mod", "employee_pack"}
             and public_manifest_allowed(manifest)
         )

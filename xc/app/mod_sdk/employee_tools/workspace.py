@@ -195,7 +195,12 @@ async def _development_file(
         rel = original["path"]
         target = root / rel
         pack = load_employee_pack_from_disk(employee)
-        gate = build_employee_gate(employee, pack["manifest"], {}, str(root))
+        manifest = pack["manifest"]
+        if skill := ctx.get("_management_skill_id"):
+            from app.application.employee_runtime.management_skills import load_management_skill
+
+            manifest, _ = load_management_skill(employee, pack, skill, bound)
+        gate = build_employee_gate(employee, manifest, {}, str(root))
         if gate is not None and gate(action, params).get("ok") is not True:
             raise PermissionError(
                 "development path is outside the original employee workspace scope"

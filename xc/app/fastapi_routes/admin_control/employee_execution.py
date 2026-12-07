@@ -32,15 +32,28 @@ def _request_key(body: dict[str, Any], request: Request) -> str:
     return next(iter(keys), "")
 
 
-def _trusted_context(request: Request, user_id: int, tenant_id: int) -> dict[str, Any]:
+def _trusted_context(request: Request, user_id: int, tenant_id: int | None) -> dict[str, Any]:
     from app.fastapi_routes.domains.agent.route_support import request_runtime_context
 
     context = request_runtime_context(request)
-    if str(context.get("user_id")) != str(user_id) or str(context.get("tenant_id")) != str(
-        tenant_id
+    if str(context.get("user_id")) != str(user_id) or str(context.get("tenant_id") or "") != str(
+        tenant_id or ""
     ):
         raise HTTPException(status_code=403, detail="员工请求的授权主体不一致")
+    context.setdefault("tenant_id", "")
     return context
+
+
+def _platform_employee(principal: EmployeePrincipal, employee_id: str) -> bool:
+    from app.application.admin_control.duty_dispatch import management_dispatch_target
+
+    return (
+        principal.user.tenant_id is None
+        and principal.user.role == "admin"
+        and principal.user.tier == "admin"
+        and str(principal.metadata.get("account_kind") or "") == "admin"
+        and management_dispatch_target(employee_id)
+    )
 
 
 class EmployeeExecution:
@@ -110,7 +123,7 @@ class EmployeeExecution:
         except (TypeError, ValueError):
             user_id = 0
         tenant_id = trusted_tenant(meta)
-        if tenant_id is None:
+        if tenant_id is None and not _platform_employee(principal, pid):
             return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
         from app.infrastructure.workspace import workspace_root
 
@@ -147,7 +160,7 @@ class EmployeeExecution:
             task=task,
             payload=payload,
             user_id=user_id,
-            tenant_id=tenant_id,
+            tenant_id=tenant_id or 0,
             session_id=sid,
             workspace_root=server_workspace,
             idempotency_key=request_key,
@@ -183,9 +196,9 @@ class EmployeeExecution:
         if isinstance(principal, JSONResponse):
             return principal
         tenant_id = trusted_tenant(principal.metadata)
-        if tenant_id is None:
-            return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
         pid = str(employee_id or "").strip()
+        if tenant_id is None and not (idempotency_key and _platform_employee(principal, pid)):
+            return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
         if not pid:
             return JSONResponse({"success": False, "message": "employee_id 必填"}, status_code=400)
         if idempotency_key:

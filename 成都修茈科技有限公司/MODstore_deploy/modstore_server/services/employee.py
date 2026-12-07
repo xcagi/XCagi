@@ -15,6 +15,48 @@ from threading import Lock
 from typing import Any, Dict, Iterable, List, Optional, Tuple, cast
 
 
+class ManagementDispatchRequired(PermissionError):
+    """The standalone store has no management-host actor session."""
+
+    def __init__(self, employee_id: str, owner_id: str, *, retired: bool) -> None:
+        reason = (
+            f"原岗位已退役，请通过管理端小X调用 {owner_id} 的技能 {employee_id}"
+            if retired
+            else f"请通过管理端小X向 {owner_id} 派工"
+        )
+        super().__init__(reason)
+        self.status_code = 410 if retired else 409
+        self.detail = {
+            "code": "management_dispatch_required",
+            "message": reason,
+            "management_endpoint": "/api/agent/tasks",
+            "employee_id": owner_id,
+        }
+        if retired:
+            self.detail["management_skill_id"] = employee_id
+
+
+def is_migrated_store_product(employee_id: str) -> bool:
+    from modstore_server.duty_roster import is_retired_duty_employee_id, normalize_employee_pack_id
+
+    pid = normalize_employee_pack_id(employee_id).replace("_", "-")
+    return pid.startswith("store-") and is_retired_duty_employee_id(pid.removeprefix("store-"))
+
+
+def require_store_execution_id(employee_id: str) -> None:
+    from modstore_server.duty_roster import (
+        MANAGEMENT_SKILL_OWNERS,
+        is_planned_duty_employee_id,
+        normalize_employee_pack_id,
+    )
+
+    pid = normalize_employee_pack_id(employee_id).replace("_", "-")
+    if pid in MANAGEMENT_SKILL_OWNERS:
+        raise ManagementDispatchRequired(pid, MANAGEMENT_SKILL_OWNERS[pid], retired=True)
+    if is_planned_duty_employee_id(pid):
+        raise ManagementDispatchRequired(pid, pid, retired=False)
+
+
 def accessible_employee_pack_ids(
     session: Any, user_id: int, pack_ids: Iterable[str], *, execute: bool = False
 ) -> set[str]:

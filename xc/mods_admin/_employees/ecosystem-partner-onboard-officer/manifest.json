@@ -93,7 +93,7 @@
         "name": "生态伙伴接入员"
       },
       "depends_on": [
-        "modstore-backend-api"
+        "top-architect"
       ]
     },
     "actions": {
@@ -108,14 +108,27 @@
         "read_only": true,
         "input_schema": {
           "type": "object",
-          "required": ["partner_profile"],
+          "required": [
+            "partner_profile"
+          ],
           "properties": {
-            "partner_profile": {"type": "object"}
+            "partner_profile": {
+              "type": "object"
+            }
           }
         },
         "output_schema": {
           "type": "object",
-          "required": ["ok", "status", "summary", "issues", "ready_for_onboarding", "evidence", "read_only", "side_effects"]
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "issues",
+            "ready_for_onboarding",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
         },
         "burn_in_fixture": {
           "partner_profile": {
@@ -124,7 +137,10 @@
             "tenant_id": "tenant-partner-burn-in",
             "tenant_isolated": true,
             "sso_mode": "oidc",
-            "permissions": ["catalog.read", "delivery.receipt.write"],
+            "permissions": [
+              "catalog.read",
+              "delivery.receipt.write"
+            ],
             "first_goal": "完成联合 catalog 只读核对"
           }
         }
@@ -160,9 +176,12 @@
     "init": "mod_init"
   },
   "depends_on": [
-    "modstore-backend-api"
+    "top-architect"
   ],
   "triggers": {
     "on_error": true
-  }
+  },
+  "management_skill_dependencies": [
+    "modstore-backend-api"
+  ]
 }

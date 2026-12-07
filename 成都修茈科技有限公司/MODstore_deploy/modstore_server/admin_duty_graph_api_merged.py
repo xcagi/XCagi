@@ -667,6 +667,12 @@ def execute_duty_graph_programmatic(
         return {"ok": False, "error": "target_employee_id 不能为空"}
     if not task_s:
         return {"ok": False, "error": "task 不能为空"}
+    from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+
+    try:
+        require_store_execution_id(target)
+    except ManagementDispatchRequired as exc:
+        return {"ok": False, "error": str(exc), **exc.detail}
     max_concurrency = max(1, min(max_concurrency, 4))
     raw_input = input_data or {}
     if not isinstance(raw_input, dict):
@@ -715,6 +721,11 @@ def execute_duty_graph_programmatic(
                             queue.append(dep)
                     else:
                         missing_dep_map.setdefault(cur, []).append(dep)
+        try:
+            for employee_id in selected:
+                require_store_execution_id(employee_id)
+        except ManagementDispatchRequired as exc:
+            return {"ok": False, "error": str(exc), **exc.detail}
         order, cycle_nodes = _facade()._topo_sort(selected, deps_map)
         if cycle_nodes:
             _facade().logger.warning(
@@ -1003,6 +1014,8 @@ def create_duty_graph_run(
         bench_llm_override=None,
     )
     if not out.get("ok") and not out.get("id"):
+        if out.get("code") == "management_dispatch_required":
+            raise _facade().HTTPException(410 if out.get("management_skill_id") else 409, out)
         msg = _facade()._as_str(out.get("error")) or "duty graph failed"
         code = 404 if "不存在" in msg else 400
         raise _facade().HTTPException(code, msg)

@@ -219,7 +219,7 @@ def test_public_source_plan_covers_entire_push_without_authorizing_publication(r
     before = git(repository, "rev-parse", "HEAD")
     roster = repository / "xc/config/duty_roster.json"
     roster.parent.mkdir(parents=True, exist_ok=True)
-    roster.write_text(json.dumps({"areas": [{"ids": ["duty-one"]}]}))
+    roster.write_text(json.dumps({"areas": [{"ids": ["duty-one"]}], "retired_employee_ids": ["retired-one"]}))
 
     def add(source, **fields):
         write_mod(repository, source)
@@ -228,6 +228,7 @@ def test_public_source_plan_covers_entire_push_without_authorizing_publication(r
         content.update(public_listing=True, **fields)
         manifest.write_text(json.dumps(content))
 
+    add("xc/mods/employees/Retired-One", artifact="employee_pack")
     add("xc/mods/tools/public-mod")
     add("xc/mods/_employees/duty-one", artifact="employee_pack")
     add("xc/mods/tools/customer-one", customer_id="test-customer")
@@ -247,7 +248,7 @@ def test_public_source_plan_covers_entire_push_without_authorizing_publication(r
     assert {row["id"] for row in result["include"]} == {"public-mod", "public-employee"}
     assert json.loads(run.stdout)["include"] == result["include"]
     output.unlink()
-    for forbidden in ("duty-one", "customer-one", "internal-one", "mirror-one", "private-one", "no-explicit-consent"):
+    for forbidden in ("Retired-One", "duty-one", "customer-one", "internal-one", "mirror-one", "private-one", "no-explicit-consent"):
         result = subprocess.run(args + ["--mod-id", forbidden, "--plan-only"], cwd=repository, capture_output=True, text=True)
         assert result.returncode != 0
         assert "no eligible public canonical release" in result.stderr

@@ -313,6 +313,10 @@ def _dispatch_incident(event_id: int) -> None:
                 row = session.get(IncidentClaim, int(event_id), populate_existing=True)
                 if row is None:
                     raise IncidentClaimLost("claim row unavailable")
+                if row.dispatch_state == "awaiting_host":
+                    # Explicit local subscribers were already dispatched in the original attempt.
+                    return
+                handoffs = []
                 reconcile = str(row.dispatch_state) in {
                     "dispatching",
                     "unknown",
@@ -328,6 +332,20 @@ def _dispatch_incident(event_id: int) -> None:
                             row.dispatch_state, row.last_error = "completed", blocked
                             session.commit()
                             return
+                    if event is not None:
+                        from modstore_server.incident_dispatch import management_event_handoffs
+                        from modstore_server.incident_team_execution import _write_payload
+
+                        handoffs = management_event_handoffs(
+                            session, event_id, str(event.event_type), str(event.source)
+                        )
+                        payload = _incident_payload(event)
+                        # The sender cannot declare a successful handoff, a host run, or a new owner.
+                        if handoffs or "_management_handoffs" in payload:
+                            payload.pop("_management_handoffs", None)
+                            if handoffs:
+                                payload["_management_handoffs"] = handoffs
+                            _write_payload(session, event, payload)
                 if str(row.dispatch_state) in {"dispatching", "unknown"}:
                     row.dispatch_state = "unknown"
                     row.last_error = (
@@ -362,7 +380,11 @@ def _dispatch_incident(event_id: int) -> None:
                 row = session.get(IncidentClaim, int(event_id), populate_existing=True)
                 if row is None:
                     raise IncidentClaimLost("claim row unavailable")
-                row.dispatch_state, row.last_error = "completed", ""
+                if handoffs:
+                    row.dispatch_state = "awaiting_host"
+                    row.last_error = "management_dispatch_required"
+                else:
+                    row.dispatch_state, row.last_error = "completed", ""
                 session.commit()
     except IncidentClaimLost:
         logger.info("incident_bus: no live claim event_id=%s; dispatch stopped", event_id)

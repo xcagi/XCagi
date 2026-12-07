@@ -64,6 +64,17 @@ class FlowStep:
     timeout_seconds: int = 3600
     cross_line_trigger: _facade().Optional[str] = None
     executor: _facade().StepExecutor = "fhd"
+    management_skill_ids: list[str] = _facade().field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
+
+        previous = self.employee_ids
+        self.management_skill_ids = list(dict.fromkeys([
+            *self.management_skill_ids, *(eid for eid in previous if eid in MANAGEMENT_SKILL_OWNERS)
+        ]))
+        self.employee_ids = list(dict.fromkeys(MANAGEMENT_SKILL_OWNERS.get(eid, eid) for eid in previous))
+
 
 
 "Implementation extracted from the public facade module."

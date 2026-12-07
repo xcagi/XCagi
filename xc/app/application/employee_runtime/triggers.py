@@ -63,13 +63,11 @@ def _eligible_binding(record: dict[str, Any]) -> TriggerBinding | None:
     manifest = record.get("manifest") or {}
     employee = str(record.get("pack_id") or manifest.get("id") or "").strip()
     binding = TriggerBinding.from_manifest(employee, manifest)
-    if not employee or not binding.active:
+    if not employee or not binding.active or not employee_pack_allowed_in_runtime(employee, manifest):
         return None
     if not automatic_employee_runtime_enabled():
         # Never enable control-plane employees or schedules in the enterprise plane.
-        if binding.required_autonomy_level is None or not employee_pack_allowed_in_runtime(
-            employee, manifest
-        ):
+        if binding.required_autonomy_level is None:
             return None
         pack_dir = record.get("pack_dir")
         if not pack_dir or not verify_direct_python_pack_trust(pack_dir)[0]:

@@ -75,8 +75,7 @@
         "name": "员工信息访谈员"
       },
       "depends_on": [
-        "doc-knowledge-curator",
-        "employee-pack-curator"
+        "doc-knowledge-curator"
       ]
     },
     "actions": {
@@ -96,9 +95,16 @@
             "role_context"
           ],
           "properties": {
-            "target_employee_id": {"type": "string", "minLength": 1},
-            "role_context": {"type": "object"},
-            "responses": {"type": "object"}
+            "target_employee_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "role_context": {
+              "type": "object"
+            },
+            "responses": {
+              "type": "object"
+            }
           }
         },
         "output_schema": {
@@ -118,10 +124,16 @@
           "target_employee_id": "burn-in-role",
           "role_context": {
             "mission": "只读核对岗位输入输出契约",
-            "capabilities": ["structured-intake"],
-            "dependencies": ["employee-pack-curator"],
+            "capabilities": [
+              "structured-intake"
+            ],
+            "dependencies": [
+              "employee-pack-curator"
+            ],
             "risk_level": "low",
-            "handlers": ["direct_python"]
+            "handlers": [
+              "direct_python"
+            ]
           }
         }
       }
@@ -165,12 +177,15 @@
     "init": "mod_init"
   },
   "depends_on": [
-    "doc-knowledge-curator",
-    "employee-pack-curator"
+    "doc-knowledge-curator"
   ],
   "triggers": {
     "on_error": false,
     "on_quality_fail": false,
     "on_coverage_miss": false
-  }
+  },
+  "management_skill_dependencies": [
+    "doc-knowledge-curator",
+    "employee-pack-curator"
+  ]
 }

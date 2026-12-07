@@ -8,6 +8,7 @@ from functools import partial
 import pytest
 
 import modstore_server.models as models
+from modstore_server import incident_bus
 from modstore_server.incident_bus import (
     _incident_employee_input,
     publish,
@@ -228,7 +229,7 @@ def test_successful_task_event_without_subscription_is_record_only(admin_user, m
     assert calls == []
 
 
-def test_change_request_submission_only_dispatches_explicit_auditor(
+def test_change_request_submission_preserves_auditor_skill_for_xiaox(
     admin_user, monkeypatch, generic_calls
 ):
     sf = models.get_session_factory()
@@ -265,7 +266,13 @@ def test_change_request_submission_only_dispatches_explicit_auditor(
     )
 
     assert generic_calls == {"orchestrator": 0, "team": 0, "market": 0}
-    assert employee_calls == ["change-request-auditor"]
+    assert employee_calls == []
+    with sf() as session:
+        event = session.query(models.IncidentEvent).filter_by(event_type="ops.change_request.submitted").one()
+        handoffs = json.loads(event.payload_json)["_management_handoffs"]
+        assert any(item.get("management_skill_id") == "change-request-auditor" and item["employee_id"] == "test-qa-runner" for item in handoffs)
+        assert session.get(models.IncidentClaim, event.id).dispatch_state == "awaiting_host"
+        assert event.dispatched_count == 0
 
 
 @pytest.mark.parametrize(
@@ -300,7 +307,7 @@ def test_binding_only_workflow_signal_skips_generic_incident_fanout(
     assert employee_calls == []
 
 
-def test_reviewed_duty_binding_runs_after_generic_incident_team_claim(admin_user, monkeypatch):
+def test_reviewed_duties_await_xiaox_while_separate_subscriber_runs_once(admin_user, monkeypatch):
     sf = models.get_session_factory()
     with sf() as session:
         session.add(
@@ -324,6 +331,7 @@ def test_reviewed_duty_binding_runs_after_generic_incident_team_claim(admin_user
                 is_active=True,
             )
         )
+        session.add(models.EmployeeTriggerBinding(employee_id="fixture-subscriber", event_type="on_error", is_active=True))
         session.commit()
 
     employee_calls = []
@@ -344,6 +352,7 @@ def test_reviewed_duty_binding_runs_after_generic_incident_team_claim(admin_user
     monkeypatch.setattr(
         "modstore_server.incident_bus._catalog_employee_ids",
         lambda _session: {
+            "fixture-subscriber",
             "dbops-engineer",
             "log-monitor-incident",
             "modstore-backend-api",
@@ -361,9 +370,17 @@ def test_reviewed_duty_binding_runs_after_generic_incident_team_claim(admin_user
         {"summary": "nginx upstream unavailable", "type": "upstream_error"},
         source="nginx_error_log",
     )
-    assert [call[0] for call in employee_calls] == ["log-monitor-incident"]
-    assert employee_calls[0][2]["events"][0]["message"] == "nginx upstream unavailable"
-    assert employee_calls[0][3]["user_id"] == 0
+    assert [call[0] for call in employee_calls] == ["fixture-subscriber"]
+    with sf() as session:
+        event = session.query(models.IncidentEvent).filter_by(event_type="on_error").one()
+        event_id = event.id
+        items = json.loads(event.payload_json)["_management_handoffs"]
+        assert any(i.get("management_skill_id") == "log-monitor-incident" for i in items)
+        assert all(i["status"] == "awaiting_host" and "run_id" not in i for i in items)
+        assert len({i["task_id"] for i in items}) == len(items)
+        assert event.dispatched_count == 1
+    incident_bus._dispatch_incident(event_id)
+    assert [call[0] for call in employee_calls] == ["fixture-subscriber"]
 
 
 def test_sync_employee_trigger_bindings_from_yuangon(fresh_db):
@@ -443,6 +460,6 @@ def test_sync_duty_contract_event_bindings_excludes_high_risk(fresh_db):
     with sf() as s:
         rows = s.query(models.EmployeeTriggerBinding).all()
         bindings = {(row.employee_id, row.event_type) for row in rows}
-    assert ("fhd-core-maintainer", "on_error") in bindings
-    assert ("employee-planner", "employee.task.done:intent-analyst") in bindings
+    assert ("top-architect", "on_error") in bindings
+    assert ("intake-dispatcher", "employee.task.done:intent-analyst") in bindings
     assert ("deploy-release-officer", "ci.passed") not in bindings

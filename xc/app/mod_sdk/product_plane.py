@@ -66,7 +66,7 @@ def employee_pack_allowed_in_runtime(
     employee_id: str, manifest: dict[str, Any] | None = None
 ) -> bool:
     """Customer desktop never exposes control-plane employee packs."""
-    return not is_enterprise_client_plane() or not is_control_plane_employee(employee_id, manifest)
+    return employee_execution_block_reason(employee_id, manifest) is None
 
 
 def automatic_employee_runtime_enabled() -> bool:
@@ -77,6 +77,12 @@ def automatic_employee_runtime_enabled() -> bool:
 def employee_execution_block_reason(
     employee_id: str, manifest: dict[str, Any] | None = None
 ) -> str | None:
+    from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+    if is_retired_duty_employee_id(employee_id) or (
+        isinstance(manifest, dict) and is_retired_duty_employee_id(manifest.get("id"))
+    ):
+        return "员工岗位已退役。"
     if is_enterprise_client_plane() and is_control_plane_employee(employee_id, manifest):
         return "企业桌面端不执行管理控制面员工。"
     return None
