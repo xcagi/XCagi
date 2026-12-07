@@ -338,15 +338,22 @@ def _check_industries(errors: list[str]) -> None:
         errors.append("现有初始化行业必须包含在统一企业行业目录中")
 
     preset_ids = tuple(presets.get("preset_ids") or ())
-    if preset_ids != EXPECTED_PRESET_IDS:
-        errors.append(f"industry_presets.preset_ids={preset_ids!r}，应为 {EXPECTED_PRESET_IDS!r}")
+    # UI vocabulary may grow independently of the legacy bundled industry seeds.
+    # Identity options, vocabulary entries and installable packages are separate.
+    if (
+        any(not isinstance(i, str) or not i for i in preset_ids)
+        or len(preset_ids) != len(set(preset_ids))
+        or not set(EXPECTED_PRESET_IDS).issubset(preset_ids)
+        or not set(preset_ids).issubset(set(ids) | {"管理端"})
+    ):
+        errors.append("industry_presets.preset_ids 必须唯一，包含兼容词表且来自权威行业目录")
 
     preset_map = presets.get("presets") or {}
     if not isinstance(preset_map, dict):
         errors.append("industry_presets.presets 必须是 object")
         preset_map = {}
     # Historical runtime vocabulary is readable, never an active selection ID.
-    for industry_id in (*EXPECTED_PRESET_IDS, *(baseline.get("legacy_only_industry_ids") or [])):
+    for industry_id in (*preset_ids, *(baseline.get("legacy_only_industry_ids") or [])):
         item = preset_map.get(industry_id)
         if not isinstance(item, dict):
             errors.append(f"industry_presets.presets 缺少 {industry_id}")
