@@ -116,6 +116,7 @@
           />
         </template>
       </PanelComposer>
+      <p v-if="reception" class="panel-reception-privacy">小 C 根据公开页面与您主动发送的内容提供咨询。请勿发送密码、验证码或客户隐私。<a href="/privacy.html" target="_blank" rel="noopener">隐私政策</a></p>
     </footer>
   </div>
 </template>
@@ -315,3 +316,7 @@ function onHeaderPointerUp() {
 </script>
 
 <style scoped src="./floating-agent-panel/floatingAgentPanel.css"></style>
+<style scoped>
+.panel-reception-privacy { margin: 4px 0 0; font-size: 11px; line-height: 1.4; color: #526176; }
+.panel-reception-privacy a { color: inherit; text-decoration: underline; }
+</style>
