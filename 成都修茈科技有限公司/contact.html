@@ -12,7 +12,8 @@
     (function () {
       var query = new URLSearchParams(location.search);
       var signedIntake = query.has('cs_uid') && query.has('cs_t');
-      var anchor = location.hash || (signedIntake ? '#full-inquiry' : '#quick-inquiry');
+      var anchor = location.hash || (signedIntake ? '#full-inquiry' : '#online-consultation');
+      if (anchor === '#quick-inquiry') anchor = '#online-consultation';
       location.replace('/solutions.html' + location.search + anchor);
     })();
   </script>
@@ -20,7 +21,7 @@
 <body>
   <main>
     <h1>联系我们已合并至解决方案</h1>
-    <p>请前往 <a href="/solutions.html#quick-inquiry">小X职业顾问与企业需求提交</a>。</p>
+    <p>请前往 <a href="/solutions.html#online-consultation">在线咨询</a>。</p>
     <noscript><p>如持有客服专属需求链接，请启用 JavaScript，以保留原核验参数。</p></noscript>
   </main>
 </body>
