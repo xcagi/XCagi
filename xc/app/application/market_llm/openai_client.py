@@ -4,12 +4,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, Dict, List
 
-from app.application.market_llm import streaming
-from app.application.market_llm.protocols import OpenAIPorts
-from app.application.market_llm.responses import _to_openai_object
+from . import streaming
+from .protocols import OpenAIPorts
+from .responses import _to_openai_object
 
 if TYPE_CHECKING:
-    from .modstore_adapter import ModstorePlatformAdapter
+    from app.domain.shared_services.conversation.modstore_adapter import ModstorePlatformAdapter
 
 
 class _ModstoreOpenAICompletions:
