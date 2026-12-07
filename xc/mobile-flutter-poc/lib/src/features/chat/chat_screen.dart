@@ -369,10 +369,10 @@ class _ChatScreenState extends _ChatStateActions
       final taskId = (runtime['task_id'] ?? runId).toString();
       if (taskId.isEmpty || taskId.length > 160) throw StateError('原任务编号无效');
       final task = (await read('api/mobile/v1/workspace/agent/tasks/'+Uri.encodeComponent(taskId)))['data'];
-      final runs = task is Map ? task['runs'] : null;
+      // Never route an older reply to controls for a newer attempt.
       if (task is! Map || task['task_id'] != taskId ||
           (task['conversation_id'] != null && task['conversation_id'] != '' && task['conversation_id'] != room) ||
-          !(task['active_run_id'] == runId || (runs is List && runs.any((r) => r is Map && r['run_id'] == runId)))) {
+          task['active_run_id'] != runId) {
         throw StateError('原任务和执行记录不一致');
       }
       if (!mounted || !_chatScopeCurrent) return;

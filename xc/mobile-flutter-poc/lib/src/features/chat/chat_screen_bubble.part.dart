@@ -351,7 +351,7 @@ class MessageBubble extends StatelessWidget {
                 if (onOpenOriginalTask != null)
                   TextButton.icon(onPressed: onOpenOriginalTask,
                       icon: const Icon(Icons.assignment_outlined, size: 18),
-                      label: const Text('原任务与成果')),
+                      label: const Text('核对关联任务')),
                 if (feedback != null) feedback!,
                 if ([ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(message.status) ||
                     showTimestamp)
