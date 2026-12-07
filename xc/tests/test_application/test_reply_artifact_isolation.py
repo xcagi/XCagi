@@ -4,9 +4,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.application.agent_orchestrator.artifact_ingestion import _build_ingest_request
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
-from app.application.agent_orchestrator.run_models import AgentArtifact, AgentRun
+from app.application.agent_orchestrator.run_models import (
+    AgentArtifact,
+    AgentRun,
+    agent_run_from_dict,
+)
 from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import (
@@ -75,16 +78,33 @@ def test_reply_artifacts_never_write_even_with_spoofed_target(
     service.ingest_document.assert_not_called()
 
 
-def test_artifact_targets_do_not_override_server_bound_scope():
-    run = AgentRun(user_id="owner", message="synthetic")
-    run.metadata["runtime_context"] = {"tenant_id": "bound-tenant", "dataset_id": "bound-dataset"}
-    artifact = AgentArtifact(
-        artifact_type="ocr_text",
-        metadata={"text": "synthetic", "tenant_id": "other", "dataset_id": "other"},
+def test_historical_artifact_recovery_keeps_receipts_without_replaying_deferred_writes(monkeypatch):
+    from app.application.agent_orchestrator.trace_artifacts import _append_artifacts_to_final_output
+
+    service = Mock()
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: service
     )
-    request = _build_ingest_request(run, artifact)
-    assert request["tenant_id"] == "bound-tenant"
-    assert request["dataset_id"] == "bound-dataset"
+    run = AgentRun(user_id="owner", message="historical run", status="completed")
+    receipt = {"dataset_id": "original", "document_id": "existing", "success": True}
+    run.metadata.update(dataset_ingests=[receipt], dataset_ingest_count=1)
+    run.artifacts = [
+        AgentArtifact(artifact_type="document_file", metadata={"dataset_ingest": receipt}),
+        AgentArtifact(
+            artifact_type="ocr_text", metadata={"dataset_ingest_pending_step_ids": ["step"]}
+        ),
+    ]
+    restored = agent_run_from_dict(run.to_dict())
+    AgentOrchestrator(repository=InMemoryAgentRunRepository())._ingest_confirmed_plan_artifacts(
+        restored
+    )
+    _append_artifacts_to_final_output(restored)
+
+    assert restored.artifacts[0].metadata == {"dataset_ingest": receipt}
+    assert restored.artifacts[1].metadata == {"skip_dataset_ingest": True}
+    assert restored.final_output["dataset_ingests"] == [receipt]
+    assert restored.final_output["dataset_ingest_count"] == 1
+    service.ingest_document.assert_not_called()
 
 
 @pytest.mark.parametrize("entry", ["trace_service", "chat_trace", "tool_artifact"])

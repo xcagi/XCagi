@@ -106,7 +106,7 @@ def test_all_dataclass_event_type_defaults_exist_in_ssot():
 
 
 def test_all_orchestrator_run_add_event_strings_exist_in_ssot():
-    """扫 orchestrator.py + chat_trace.py + artifact_ingestion.py 的 add_event /
+    """扫 orchestrator.py + chat_trace.py + artifact_attachment.py 的 add_event /
     event_type=billing_event= 字符串,assert 全部在 ALL_EVENT_TYPES。
     """
     result = _run_check()

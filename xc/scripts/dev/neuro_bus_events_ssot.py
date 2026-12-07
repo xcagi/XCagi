@@ -15,7 +15,7 @@
 交叉校验(check 时同时执行):
   1. 派生产物字节级一致(同 service_topology 范式)
   2. 所有 dataclass event_type 默认值在 ALL_EVENT_TYPES
-  3. 所有 orchestrator/chat_trace/task_context/artifact_ingestion 的 add_event 字符串在 ALL_EVENT_TYPES
+  3. 所有 orchestrator/chat_trace/task_context/artifact_attachment 的 add_event 字符串在 ALL_EVENT_TYPES
   4. OpenAPI AgentRunEvent schema 存在且 enum 匹配 agent_run 流
   5. 前端 useAgentRunEvents.ts 字符串字面量在 agent_run 流(只警告,不阻断 — 前端可能扩展)
 """
@@ -47,7 +47,7 @@ ORCHESTRATOR_FILES = [
     ROOT / "app" / "application" / "agent_orchestrator" / "orchestrator.py",
     ROOT / "app" / "application" / "agent_orchestrator" / "chat_trace.py",
     ROOT / "app" / "application" / "agent_orchestrator" / "task_context.py",
-    ROOT / "app" / "application" / "agent_orchestrator" / "artifact_ingestion.py",
+    ROOT / "app" / "application" / "agent_orchestrator" / "artifact_attachment.py",
 ]
 APP_BRIDGE_FILES = [
     ROOT / "app" / "middleware" / "neuro_http_trace.py",
@@ -332,7 +332,7 @@ def scan_dataclass_defaults() -> set[str]:
 
 
 def scan_orchestrator_strings() -> set[str]:
-    """扫 orchestrator.py + chat_trace.py + artifact_ingestion.py 的所有 dot.notation 字符串字面量。
+    """扫 orchestrator.py + chat_trace.py + artifact_attachment.py 的所有 dot.notation 字符串字面量。
 
     策略:提取所有匹配 [a-z]+.[a-z_]+ 的字符串字面量,然后用 denylist 过滤源标识符。
     多行三元表达式(event_type = "a" if cond else "b")会被 RE_DOT_STRING_IN_LINE 捕获。
@@ -513,7 +513,7 @@ def cmd_check() -> int:
             + ", ".join(sorted(missing))
         )
 
-    # 3) orchestrator/chat_trace/artifact_ingestion 的 add_event 字符串在 ALL_EVENT_TYPES
+    # 3) orchestrator/chat_trace/artifact_attachment 的 add_event 字符串在 ALL_EVENT_TYPES
     orch_types = scan_orchestrator_strings()
     missing = orch_types - all_types
     if missing:

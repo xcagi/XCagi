@@ -134,12 +134,9 @@ def test_apply_plan_empty_nodes_sets_blocked():
     run = _make_run()
     plan = _make_plan(nodes=[])
 
-    with (
-        patch(
-            "app.application.agent_orchestrator.orchestrator.get_tool_action_spec",
-            return_value=None,
-        ),
-        patch("app.application.agent_orchestrator.orchestrator.ingest_artifact_to_dataset"),
+    with patch(
+        "app.application.agent_orchestrator.orchestrator.get_tool_action_spec",
+        return_value=None,
     ):
         orch._apply_plan(run, plan)
 
@@ -661,8 +658,7 @@ def test_attach_artifacts_from_payload_dict_artifact():
         "artifacts": {"artifact_type": "image", "name": "photo.png", "uri": "s3://bucket/photo"}
     }
 
-    with patch("app.application.agent_orchestrator.orchestrator.ingest_artifact_to_dataset"):
-        orch._attach_artifacts_from_payload(run, payload, source="test")
+    orch._attach_artifacts_from_payload(run, payload, source="test")
 
     assert len(run.artifacts) == 1
     assert run.artifacts[0].artifact_type == "image"
@@ -685,8 +681,7 @@ def test_attach_artifacts_from_payload_empty_artifact_type_skipped():
         ]
     }
 
-    with patch("app.application.agent_orchestrator.orchestrator.ingest_artifact_to_dataset"):
-        orch._attach_artifacts_from_payload(run, payload, source="test")
+    orch._attach_artifacts_from_payload(run, payload, source="test")
 
     assert len(run.artifacts) == 1
     assert run.artifacts[0].artifact_type == "document"
