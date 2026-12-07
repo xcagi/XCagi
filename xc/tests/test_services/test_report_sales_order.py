@@ -16,7 +16,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -561,3 +561,65 @@ def test_sales_report_period_includes_the_last_fractional_second(report_env):
         db.flush()
         result = ReportService().query_report("sales", {"period": "this_month"})
         assert result["summary"]["total_amount"] == 100
+
+
+@pytest.mark.parametrize("order_count", [2, 501])
+def test_sales_report_does_not_preload_joined_items(report_env, order_count):
+    """Count real ORM reads across the select-in batch boundary."""
+    with tenant_scope(1), report_env["test_db"]() as db:
+        for index in range(order_count):
+            _add_order(
+                db,
+                order_no=f"PERF-{index}",
+                customer_name="客户A",
+                customer_id=1,
+                total_amount="21.00",
+                created_at=datetime(2026, 1, 10, 9, 30),
+                items=[
+                    {"product_id": 1, "product_name": "产品A", "quantity": 1,
+                     "price": 10, "amount": 10},
+                    {"product_id": 2, "product_name": "产品B", "quantity": 2,
+                     "price": 5, "amount": 10},
+                ],
+            )
+        engine = db.get_bind()
+        db.commit()
+
+    selects = []
+
+    def record_select(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and (
+            "sales_order_items" in statement.lower()
+        ):
+            selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record_select)
+    try:
+        # A fresh Session for every report prevents the identity map from masking
+        # relationship loading. The original fixture's tenant hooks still apply.
+        with tenant_scope(1), patch.object(
+            report_service, "get_db", report_env["session_factory"]
+        ):
+            for group_by in ("product", "customer", "date"):
+                selects.clear()
+                result = ReportService().get_sales_report(group_by=group_by)
+                assert result["success"] is True
+                assert len(selects) == 1, selects
+                assert result["summary"]["total_amount"] == 21 * order_count
+                if group_by == "product":
+                    assert result["data"] == [
+                        {"product_name": "产品A", "quantity": float(order_count),
+                         "amount": float(10 * order_count)},
+                        {"product_name": "产品B", "quantity": float(2 * order_count),
+                         "amount": float(10 * order_count)},
+                    ]
+                    assert result["summary"]["total_quantity"] == 3 * order_count
+                else:
+                    field = "customer_name" if group_by == "customer" else "date"
+                    key = "客户A" if group_by == "customer" else "2026-01-10"
+                    assert result["data"] == [
+                        {field: key, "order_count": order_count,
+                         "amount": float(20 * order_count)},
+                    ]
+    finally:
+        event.remove(engine, "before_cursor_execute", record_select)
