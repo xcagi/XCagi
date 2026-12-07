@@ -12,13 +12,15 @@ const props = defineProps<{
   content: string
   /** 是否在生成中（生成中末尾会附加光标） */
   streaming?: boolean
+  /** 官网匿名咨询：只展示文字排版，不自动加载远程图片或渲染主动图形。 */
+  publicText?: boolean
 }>()
 
 const hostRef = ref<HTMLDivElement | null>(null)
 
 const rendered = computed(() => {
   const text = props.content || ''
-  const html = renderMarkdown(text)
+  const html = renderMarkdown(text, { publicText: props.publicText })
   if (props.streaming && text.trim()) {
     return `${html}<span class="msg-body__cursor" aria-hidden="true">▍</span>`
   }
