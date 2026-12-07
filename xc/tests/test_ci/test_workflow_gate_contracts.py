@@ -772,3 +772,33 @@ def test_finalized_mac_candidate_archive_uses_exact_source_files(tmp_path, arch,
     assert (output / "SHA256SUMS").read_text().splitlines() == checksums
     assert (output / "source-commit.txt").read_text() == "a" * 40 + "\n"
     assert (output / "build-info.txt").read_text() == "version=1.0.0.8\nrun_id=789\nrun_attempt=1\n"
+
+
+def test_management_native_workflow_runs_ops_panel_regression():
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/xiaox-engineering-macos.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    required = {
+        "xc/admin-console/src/components/admin/XCmaxAdminOpsTab.vue",
+        "xc/admin-console/src/views/XCmaxAdminView.vue",
+        "xc/frontend/src/components/XCmaxAdminOpsTab.admin-console.test.ts",
+    }
+    for event in ("pull_request", "push"):
+        assert required <= set(workflow["on"][event]["paths"])
+    assert workflow["on"]["push"]["branches"] == ["main"]
+    job = workflow["jobs"]["native-worktree"]
+    assert job["runs-on"] == "macos-latest"
+    assert "if" not in job and "continue-on-error" not in job
+    step = next(
+        step for step in job["steps"]
+        if step.get("name") == "Exercise the management sidebar and duty roster components"
+    )
+    assert "if" not in step and "continue-on-error" not in step
+    assert step["working-directory"] == "xc/frontend"
+    targets = shlex.split(step["run"])
+    assert targets[:3] == ["npm", "test", "--"]
+    assert targets.count("src/components/XCmaxAdminOpsTab.admin-console.test.ts") == 1
+    assert "src/components/Duty*.admin-console.test.ts" in targets
+    assert "src/components/Sidebar.test.ts" in targets
+    assert "src/domain/yuangonDutyRoster.test.ts" in targets

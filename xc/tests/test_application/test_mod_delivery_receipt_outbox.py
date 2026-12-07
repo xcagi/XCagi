@@ -412,6 +412,63 @@ async def test_corrupt_row_does_not_stop_other_durable_receipts(pending, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_ticket", [None, [], {}, True, False, 0, -1, 1.5, "bad", "0", "-1"])
+@pytest.mark.parametrize("valid_ticket", [9, "9"])
+async def test_invalid_ticket_id_isolated_without_resending_valid_receipt(
+    pending, monkeypatch, invalid_ticket, valid_ticket
+):
+    request, root = pending
+    directory = next(root.glob("mod-delivery-receipts/*"))
+    valid_path = next(directory.glob("*.json"))
+    valid_row = json.loads(valid_path.read_text())
+    valid_row["ticket_id"] = valid_ticket
+    outbox._save(valid_path, valid_row)
+
+    corrupt_path = directory / ("!corrupt-" + valid_path.name)
+    corrupt_row = copy.deepcopy(valid_row)
+    corrupt_row["ticket_id"] = invalid_ticket
+    outbox._save(corrupt_path, corrupt_row)
+    original = corrupt_path.read_bytes()
+    assert corrupt_path.name < valid_path.name
+
+    sent = []
+
+    async def post(token, path, *, method, payload):
+        assert method == "POST"
+        assert path == "/api/customer-service/custom-deliveries/9/installed"
+        sent.append(payload["stage"])
+        return {
+            "record": {
+                "receipt_id": payload["receipt_id"],
+                "stage": payload["stage"],
+                "verified": payload["stage"] == "running",
+            }
+        }
+
+    async def runtime(request, row):
+        return dict(row["payload"], stage="running", receipt_id="stable-runtime-id")
+
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.custom_delivery_remote_json", post
+    )
+    monkeypatch.setattr(outbox, "_runtime_payload", runtime)
+    assert await outbox.retry_delivery_receipts(request, "token") == {
+        "installed_reported": 1,
+        "runtime_reported": 1,
+        "pending": 1,
+    }
+    assert corrupt_path.read_bytes() == original
+    assert json.loads(valid_path.read_text())["runtime_reported"] is True
+    assert await outbox.retry_delivery_receipts(request, "token") == {
+        "installed_reported": 0,
+        "runtime_reported": 0,
+        "pending": 1,
+    }
+    assert sent == ["installed", "running"]
+    assert corrupt_path.read_bytes() == original
+
+
+@pytest.mark.asyncio
 async def test_saved_grant_without_installation_never_claims_installed(pending, monkeypatch):
     request, _ = pending
     monkeypatch.setattr(

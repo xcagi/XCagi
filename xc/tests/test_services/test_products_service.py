@@ -255,17 +255,51 @@ class TestBatchAddProducts:
         result = svc.batch_add_products([])
         assert result["success"] is False
 
-    def test_batch_with_optimizer(self, service, mock_repo):
+    @pytest.mark.parametrize("size", [10, 11, 100, 500])
+    def test_batch_with_optimizer_uses_authoritative_write(self, service, mock_repo, size):
         mock_optimizer = MagicMock()
-        mock_result = MagicMock()
-        mock_result.success_count = 5
-        mock_result.failed_count = 0
-        mock_result.errors = []
-        mock_optimizer.batch_execute.return_value = mock_result
         service._query_optimizer = mock_optimizer
-        mock_repo.create_from_dict = MagicMock()
-        result = service.batch_add_products([{"name": f"P{i}"} for i in range(15)])
+        data = [{"name": f"P{i}"} for i in range(size)]
+        mock_repo.batch_create.return_value = {
+            "success": True, "success_count": size, "failed_count": 0,
+        }
+        service._invalidate_product_cache = MagicMock()
+
+        result = service.batch_add_products(data)
+
+        mock_repo.batch_create.assert_called_once_with(data)
+        mock_repo.create.assert_not_called()
+        mock_optimizer.batch_execute.assert_not_called()
+        service._invalidate_product_cache.assert_called_once()
         assert result["success"] is True
+        assert result["success_count"] == size
+        if size > 10:
+            assert result["data"]["success_count"] == size
+            assert result["data"]["failed_count"] == 0
+
+    def test_batch_with_optimizer_preserves_failed_receipt(self, service, mock_repo):
+        service._query_optimizer = MagicMock()
+        mock_repo.batch_create.return_value = {
+            "success": False, "success_count": 10, "failed_count": 1,
+            "failed_products": [{"index": 4, "reason": "产品名称不能为空"}],
+        }
+        result = service.batch_add_products([{"name": "P"}] * 11)
+        assert result["success"] is False
+        assert result["data"]["failed_count"] == 1
+        assert result["data"]["errors"] == ["项目 5 处理失败: 产品名称不能为空"]
+        assert result["failed_products"] == [{"index": 4, "reason": "产品名称不能为空"}]
+
+    def test_batch_with_optimizer_does_not_invent_counts(self, service, mock_repo):
+        service._query_optimizer = MagicMock()
+        receipt = {
+            "success": False,
+            "message": "unknown",
+            "execution_state": "unknown",
+            "reconciliation_required": True,
+            "retryable": False,
+        }
+        mock_repo.batch_create.return_value = receipt
+        assert service.batch_add_products([{"name": "P"}] * 11) == receipt
 
     def test_batch_without_optimizer(self, service, mock_repo):
         mock_repo.batch_create.return_value = {"success": True}

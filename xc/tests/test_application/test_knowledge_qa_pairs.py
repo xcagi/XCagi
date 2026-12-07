@@ -173,3 +173,80 @@ def test_export_import_carries_pairs(tmp_path) -> None:
 
     assert restored["success"] is True and restored["qa_pair_count"] == 2
     assert other.qa_pairs("kb-restored", tenant_id="t1", access_context=_ctx())["total"] == 2
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [{"question": "missing answer"}],
+        [{"unexpected": "value"}],
+        [{"question": "valid", "answer": "valid"}, {"question": "invalid"}],
+        "question\nonly one column",
+        "question,answer\n",
+        "question,answer\nvalid,answer\ninvalid",
+        '[{"question": "missing answer"}]',
+        "",
+    ],
+)
+@pytest.mark.parametrize("replace", [True, False])
+def test_invalid_faq_write_preserves_both_tenants(tmp_path, payload, replace) -> None:
+    service = _service(tmp_path)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS[:1], access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    result = service.set_qa_pairs(
+        "kb-faq", payload, replace=replace, access_context=_ctx()
+    )
+    assert result["success"] is False
+    assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 2
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 1
+
+
+@pytest.mark.parametrize("payload", [[], "[]"])
+def test_explicit_empty_faq_write_clears_only_current_tenant(tmp_path, payload) -> None:
+    service = _service(tmp_path)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    result = service.set_qa_pairs("kb-faq", payload, access_context=_ctx())
+    assert result["success"] is True and result["total"] == 0
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 0
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
+
+def test_faq_capacity_rejects_uncommitted_rows_and_preserves_other_tenants(tmp_path) -> None:
+    from app.application.dataset_rag.qa_pairs import MAX_QA_PAIRS
+
+    service = _service(tmp_path)
+    rows = [{"question": f"Q{i}", "answer": f"A{i}"} for i in range(MAX_QA_PAIRS)]
+    assert service.set_qa_pairs("kb-faq", rows[:-1], access_context=_ctx())["success"]
+    final_row = [rows[-1]]
+    appended = service.set_qa_pairs(
+        "kb-faq", final_row, replace=False, access_context=_ctx("t2")
+    )
+    assert appended["success"] is True and appended["total"] == 1
+    duplicate = service.set_qa_pairs(
+        "kb-faq", final_row, replace=False, access_context=_ctx("t2")
+    )
+    assert duplicate["success"] is True and duplicate["total"] == 1
+    before = (tmp_path / "datasets.json").read_bytes()
+    extra = [{"question": "overflow", "answer": "not stored"}]
+    for payload, context, replace in (
+        (extra, _ctx(), False),
+        (extra, _ctx("t2"), False),
+        (rows + extra, _ctx(), True),
+        (rows, _ctx(), True),
+    ):
+        rejected = service.set_qa_pairs(
+            "kb-faq", payload, replace=replace, access_context=context
+        )
+        assert rejected["success"] is False
+        assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == MAX_QA_PAIRS - 1
+    other_pairs = reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["pairs"]
+    assert other_pairs[0]["question"] == rows[-1]["question"]
+    replaced = reopened.set_qa_pairs("kb-faq", extra, access_context=_ctx())
+    assert replaced["success"] is True and replaced["total"] == 1
+    assert _service(tmp_path).qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 1
