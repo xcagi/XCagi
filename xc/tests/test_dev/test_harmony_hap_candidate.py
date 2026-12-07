@@ -296,9 +296,14 @@ def test_all_packages_uploads_exact_harmony_evidence():
         "xc/dist/XCAGI-harmony-signed.hap.sha256",
     ]
     assert config["if-no-files-found"] == "error"
-    private = [s for s in steps if s.get("with", {}).get("path") == "xc/dist/XCAGI-harmony-signed.hap"]
-    assert len(private) == 1
-    assert private[0]["if"] == "github.event.repository.private == true && hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''"
+    originals = [s for s in steps if s.get("with", {}).get("path") == "xc/dist/XCAGI-harmony-signed.hap"]
+    assert len(originals) == 1
+    original = originals[0]
+    assert steps.index(original) > upload
+    assert original["if"] == "hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''"
+    assert original["with"]["name"] == "xcagi-harmony-signed-hap"
+    assert original["with"]["if-no-files-found"] == "error"
+    assert all(not step.get("continue-on-error") for step in (steps[sign], steps[verify], steps[upload], original))
     assert "scripts/release/verify_harmony_candidate.sh" in steps[sign]["run"]
 
 
