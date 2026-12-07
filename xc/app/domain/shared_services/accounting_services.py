@@ -27,8 +27,8 @@ from app.domain.shared_services.accounting_values import (
 from app.domain.shared_services.accounting_values import (
     to_float as _to_float,
 )
+from app.domain.context.current_request import owned_tenant_id
 from app.domain.value_objects.date_range import reporting_date_bounds
-from app.infrastructure.tenant_scope import owned_tenant_id
 
 logger = logging.getLogger(__name__)
 
