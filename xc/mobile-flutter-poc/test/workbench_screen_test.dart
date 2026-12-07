@@ -16,6 +16,7 @@ import 'package:xcagi_flutter_poc/src/features/tasks/task_list_screen.dart';
 import 'package:xcagi_flutter_poc/src/features/webview/desktop_tool_webview_screen.dart';
 import 'package:xcagi_flutter_poc/src/features/workspace/employee_workspace_screen.dart';
 import 'package:xcagi_flutter_poc/src/models/conversation.dart';
+import 'package:xcagi_flutter_poc/src/theme/app_theme.dart';
 
 import 'employee_workspace_fixture.dart' as workspace;
 
@@ -36,6 +37,7 @@ Future<void> _show(
   _Repository repository, {
   bool reduceMotion = false,
   double textScale = 1,
+  ThemeData? theme,
   Size size = const Size(430, 1400),
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -47,6 +49,7 @@ Future<void> _show(
     repository.client.dispose();
   });
   await tester.pumpWidget(MaterialApp(
+      theme: theme,
       builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(
                 disableAnimations: reduceMotion,
@@ -58,6 +61,34 @@ Future<void> _show(
 }
 
 void main() {
+  for (final brightness in Brightness.values) {
+    testWidgets('workbench actions share the app icon palette in $brightness',
+        (tester) async {
+      final repository = _Repository()
+        ..menu = [
+          _nav('desktop-job', '电脑任务', 'computer', desktop: true),
+          _nav('print', '打印管理', 'business'),
+        ];
+      await _show(tester, repository,
+          theme: brightness == Brightness.light
+              ? AppTheme.light()
+              : AppTheme.dark());
+      for (final title in [
+        'AI交流圈', '任务', '审批', '打印管理', '拍照与文件',
+        '扫码绑定电脑', '电脑任务',
+      ]) {
+        final icon = find.byKey(ValueKey('we_cell_icon_$title'));
+        final box = find.byKey(ValueKey('we_cell_icon_box_$title'));
+        expect(icon, findsOneWidget);
+        final colors = AppTheme.colors(tester.element(icon));
+        expect(tester.widget<Icon>(icon).color, colors.brand);
+        final decoration = tester.widget<Container>(box).decoration;
+        expect((decoration as BoxDecoration).color, colors.brandContainer);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
       'pending menu retains useful task and data entries without fake device status',
       (tester) async {
