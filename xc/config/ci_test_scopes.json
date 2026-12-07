@@ -1104,7 +1104,6 @@
         "xc/scripts/dev/mod_publish_plan.py",
         "xc/scripts/dev/verify_employee_contract.py",
         "xc/tests/test_top_architect_blueprints.py",
-        "xc/.github/workflows/mod-auto-publish.yml",
         ".github/workflows/fhd-mod-auto-publish.yml",
         "xc/app/mod_sdk/employee_ssot_contacts.py",
         "xc/app/fastapi_routes/system_routes.py",
