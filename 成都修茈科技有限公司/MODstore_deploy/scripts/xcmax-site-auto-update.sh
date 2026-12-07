@@ -218,7 +218,7 @@ sync_corp_butler_assets() {
     force_rebuild=true
   elif [[ "${REPO_CHANGED:-false}" == true ]] && \
     paths_changed \
-      "^${MODSTORE_PREFIX}/market/(src/corp-butler/|src/components/floating-agent/|public/(brand-xc-logo|ai-butler-(female|male)-avatar-v1))"; then
+      "^(${MODSTORE_PREFIX}/market/(src/|public/|scripts/|package(-lock)?\\.json$|vite\\.corp-butler\\.config\\.ts$)|xc/frontend/src/(views/mod-store/|constants/|domain/llm/|utils/|assets/avatars/employees/|styles/)|${MODSTORE_PREFIX}/scripts/xcmax-site-auto-update\\.sh$)"; then
     force_rebuild=true
   fi
 

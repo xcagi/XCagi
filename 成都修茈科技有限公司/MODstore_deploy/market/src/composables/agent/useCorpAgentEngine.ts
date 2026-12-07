@@ -6,7 +6,7 @@ import { getCorpPageKnowledge, resolveCorpPageId } from '../../content/siteKnowl
 import { api } from '../../api'
 import { ApiError } from '../../infrastructure/http/client'
 import { getOrCreateCorpVisitorId } from '../../corp-butler/corpVisitorId'
-import { isPublicAssistantDraft } from '../../corp-butler/corpReceptionSession'
+import { isPublicAssistantDraft, MAX_PUBLIC_MESSAGES, MAX_PUBLIC_QUESTION_LENGTH, MAX_PUBLIC_REPLY_LENGTH, MAX_PUBLIC_TEXT_LENGTH } from '../../corp-butler/corpReceptionSession'
 import { intakeFormPlacementHint } from '../../corp-butler/corpViewport'
 import { buildUserMultimodalContent } from '../../utils/visionMultimodal'
 import type { AgentHandleInputFn } from './agentEngineInjection'
@@ -49,7 +49,7 @@ export function useCorpAgentEngine() {
       pageTitle: document.title,
       pageSummary: getCorpPageKnowledge(pageId).title,
       userMessage: displayText,
-      history: agentStore.messages.slice(-30),
+      history: agentStore.messages,
     }
     try {
       // Only an explicit interaction with the legacy intake form can execute a form skill.
@@ -58,17 +58,19 @@ export function useCorpAgentEngine() {
       const reply = result?.assistantReply || await tryCorpLlmChat(
         text || '请根据我附带的图片说明一下', pageId, context.pageSummary, context.history, imageDataUrl,
       )
-      if (!reply) throw new Error('empty reply')
       if (generation !== agentStore.conversationGeneration) return
       agentStore.updateMessage(pending.id, { content: reply, isLoading: false })
       agentStore.setMode('idle')
     } catch (error) {
       if (generation !== agentStore.conversationGeneration) return
       const status = error instanceof ApiError ? error.status : undefined
-      const content = status === 429 ? '咨询过于频繁，请稍后重试。'
+      const payload = error instanceof ApiError ? error.detail as { detail?: unknown } | null : null
+      const incomplete = payload?.detail === INCOMPLETE_REPLY || (error instanceof Error && error.message === INCOMPLETE_REPLY)
+      const content = incomplete ? INCOMPLETE_REPLY
+        : status === 429 ? '咨询过于频繁，请稍后重试。'
         : status === 408 || status === 504 ? '本轮咨询超时，问题已保留，请重试。'
         : status === 413 || status === 422 ? '本轮问题或会话内容过长、格式不符合要求，请精简后重试。'
-        : status === 503 ? '本轮未取得完整答复，问题已保留，请重试。'
+        : status === 503 ? '官网咨询助手暂不可用，请稍后重试。'
         : pageId === 'solutions'
           ? '咨询暂不可用，请稍后重试，或在本页提交需求。'
           : '这次咨询暂时没有收到答复，请稍后重试。您也可以查看[官网价格](/pricing.html)、[产品介绍](/services.html)，或[联系顾问](/solutions.html)。'
@@ -121,31 +123,50 @@ export function useCorpAgentEngine() {
   return { handleInput, runIntakeTask }
 }
 
+const INCOMPLETE_REPLY = '本轮未收到完整答复，请重试。'
+
+function recentCorpTurns(history: AgentMessage[], currentSize: number) {
+  const turns: Array<{ question: AgentMessage; reply: AgentMessage; size: number }> = []
+  // The last two messages are the current question and its loading indicator.
+  for (let i = 1; i < history.length - 2; i++) {
+    const question = history[i - 1]
+    const reply = history[i]
+    if (question.role !== 'user' || reply.role !== 'assistant' || reply.isLoading || reply.isError ||
+        reply.publicHistoryUnverified || isPublicAssistantDraft(reply.content) ||
+        !question.content.trim() || !reply.content.trim()) continue
+    const userSize = Array.from(question.content).length
+    const replySize = Array.from(reply.content).length
+    if (userSize <= MAX_PUBLIC_QUESTION_LENGTH && replySize <= MAX_PUBLIC_REPLY_LENGTH) {
+      turns.push({ question, reply, size: userSize + replySize })
+    }
+  }
+  const first = turns.shift()
+  if (!first) return []
+  // Reserve the original completed need and the current question. Fill the space
+  // between them with recent complete turns without clipping any message.
+  let remaining = MAX_PUBLIC_TEXT_LENGTH - currentSize - first.size
+  const selected: AgentMessage[] = []
+  for (const turn of turns.reverse()) {
+    if (selected.length + 5 > MAX_PUBLIC_MESSAGES) break
+    if (turn.size > remaining) continue
+    selected.unshift(turn.question, turn.reply)
+    remaining -= turn.size
+  }
+  return [first.question, first.reply, ...selected].map(({ role, content }) => ({ role, content }))
+}
+
 async function tryCorpLlmChat(
   userText: string,
   pageId: string,
   pageContext: string,
   history: AgentMessage[],
   imageDataUrl?: string | null,
-): Promise<string | null> {
-  const recent = history.filter((m) =>
-    (m.role === 'user' || (m.role === 'assistant' && !isPublicAssistantDraft(m.content))) && !m.isLoading && !m.isError,
-  )
-  // handleInput 已将本轮用户消息写入 store，最终请求末尾会再加入其多模态正文。
-  if (recent[recent.length - 1]?.role === 'user') recent.pop()
-  // Keep the original need and most recent turns within the public API budget.
-  // Never slice a message mid-sentence to make it fit.
-  const first = recent.find(m => m.role === 'user' && m.content.length <= 16000)
-  let budget = 48000 - (first?.content.length ?? 0)
-  const selected: AgentMessage[] = []
-  for (const m of [...recent].reverse()) {
-    if (m === first || selected.length >= 18 || m.content.length > (m.role === 'assistant' ? 24000 : 16000)) continue
-    if (m.content.length > budget) continue
-    selected.unshift(m)
-    budget -= m.content.length
+): Promise<string> {
+  const userSize = Array.from(userText).length
+  if (userSize > MAX_PUBLIC_QUESTION_LENGTH || (imageDataUrl?.length || 0) > 7 * 1024 * 1024) {
+    throw new ApiError('咨询内容或附件过长', 413)
   }
-  if (first) selected.unshift(first)
-  const historyMsgs = selected.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+  const historyMsgs = recentCorpTurns(history, userSize)
 
   const visitorId = getOrCreateCorpVisitorId()
   const userContent = buildUserMultimodalContent(userText, imageDataUrl ? [imageDataUrl] : [])
@@ -158,5 +179,6 @@ async function tryCorpLlmChat(
   })) as { content?: string; message?: string; success?: boolean }
 
   const text = (res?.content || res?.message || '').trim()
-  return res?.success === false || isPublicAssistantDraft(text) ? null : text || null
+  if (res?.success === false || !text || isPublicAssistantDraft(text)) throw new Error(INCOMPLETE_REPLY)
+  return text
 }
