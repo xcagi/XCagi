@@ -13,8 +13,10 @@ type Conversation = {
   greeted: boolean
 }
 
-const MAX_MESSAGES = 30
-const MAX_PUBLIC_MESSAGE_LENGTH = 24000
+export const MAX_PUBLIC_MESSAGES = 30
+export const MAX_PUBLIC_QUESTION_LENGTH = 16000
+export const MAX_PUBLIC_REPLY_LENGTH = 24000
+export const MAX_PUBLIC_TEXT_LENGTH = 64000
 export const MAX_ADVISOR_DRAFT = 2000
 
 // Legacy browser caches may contain pre-fix assistant drafts. Do not restore
@@ -33,18 +35,27 @@ function getOwner(): string {
   return (account ? 'account:' : 'guest:') + marker
 }
 
-function publicMessages(value: unknown): AgentMessage[] {
+function publicMessages(value: unknown, legacyAdvisor = false): AgentMessage[] {
   if (!Array.isArray(value)) return []
   // Restrict persistence to messages produced by the public chat engine. Page
   // narration, workbench tools and structured action metadata never cross pages.
-  return value.filter((m): m is AgentMessage => Boolean(
+  const messages = value.filter((m): m is AgentMessage => Boolean(
     m && typeof m.id === 'string' && m.id.startsWith('corp-msg-')
     && (m.role === 'user' || m.role === 'assistant') && !m.isLoading && !m.isError
     && typeof m.content === 'string' && m.content.trim() && Number.isFinite(m.timestamp)
-    && m.content.length <= MAX_PUBLIC_MESSAGE_LENGTH
+    && Array.from(m.content).length <= (m.role === 'user' ? MAX_PUBLIC_QUESTION_LENGTH : MAX_PUBLIC_REPLY_LENGTH)
     && (m.role !== 'assistant' || (!isPublicAssistantDraft(m.content) && ((m.content.match(/^\s*```/gm)?.length ?? 0) % 2 === 0)))
-  )).slice(-MAX_MESSAGES).map(({ id, role, content, timestamp }) =>
-    ({ id: id.slice(0, 100), role, content, timestamp }))
+  )).map(({ id, role, content, timestamp, publicHistoryUnverified }) => ({
+    id: id.slice(0, 100), role, content, timestamp,
+    ...(role === 'assistant' && (legacyAdvisor || publicHistoryUnverified === true) ? { publicHistoryUnverified: true } : {}),
+  }))
+  if (messages.length <= MAX_PUBLIC_MESSAGES) return messages
+  const first = messages.findIndex((m, i) => m.role === 'user' &&
+    messages[i + 1]?.role === 'assistant' && !messages[i + 1].publicHistoryUnverified)
+  const tail = messages.length - MAX_PUBLIC_MESSAGES + 2
+  return first >= 0 && first + 1 < tail
+    ? [...messages.slice(first, first + 2), ...messages.slice(tail)]
+    : messages.slice(-MAX_PUBLIC_MESSAGES)
 }
 
 function read(): Conversation {
@@ -57,7 +68,7 @@ function read(): Conversation {
         return {
           owner,
           reception: publicMessages(record.reception),
-          advisor: publicMessages(record.advisor),
+          advisor: publicMessages(record.advisor, record.format !== 2),
           greeted: record.greeted === true,
           handoff: typeof record.handoff === 'string' ? record.handoff.slice(0, MAX_ADVISOR_DRAFT) : '',
         }
@@ -70,7 +81,7 @@ function read(): Conversation {
 
 function write(conversation: Conversation) {
   if (conversation.greeted || conversation.reception.length || conversation.advisor.length || conversation.handoff) {
-    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify(conversation))
+    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify({ ...conversation, format: 2 }))
   } else {
     sessionStorage.removeItem(RECEPTION_SESSION_KEY)
   }

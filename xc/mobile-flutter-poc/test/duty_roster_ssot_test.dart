@@ -2,13 +2,31 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xcagi_flutter_poc/src/data/demo_data.dart';
 import 'package:xcagi_flutter_poc/src/data/duty_roster_ssot.dart';
 import 'package:xcagi_flutter_poc/src/models/conversation.dart';
 
 void main() {
+  test('historical conversation fixtures stay outside production lib', () {
+    for (final name in [
+      'demo_data.dart',
+      'ai_group_snapshot.dart',
+      'ai_group_snapshot_depts1.part.dart',
+      'ai_group_snapshot_depts2.part.dart',
+    ]) {
+      expect(File('lib/src/data/$name').existsSync(), isFalse, reason: name);
+      expect(File('test/fixtures/$name').existsSync(), isTrue, reason: name);
+    }
+    for (final file
+        in Directory('lib').listSync(recursive: true).whereType<File>()) {
+      if (!file.path.endsWith('.dart')) continue;
+      final source = file.readAsStringSync();
+      expect(source, isNot(contains('demoConversations')), reason: file.path);
+      expect(source, isNot(contains('liveAiGroupSnapshot')), reason: file.path);
+    }
+  });
+
   test('admin duty roster fallback keeps Flutter employee count', () {
-    final employeeItems = demoConversations
+    final employeeItems = adminDutyRosterConversationItems()
         .where((item) => item.type == ConversationType.aiTask)
         .toList(growable: false);
 

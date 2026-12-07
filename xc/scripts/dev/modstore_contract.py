@@ -24,7 +24,7 @@ def contract_root() -> Path:
 # receipt reads and the public company hall. The modman tree is independent.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    "modstore_server": "9667273f3861fd674e816186d7d773711669883b",
+    "modstore_server": "6d15d75cbf41f27c7a8b16a3072308b41900f017",
     "modman": "661aba25303d1a1b964ddb7931fd2cf0ce8632de",
 }
 

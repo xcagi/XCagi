@@ -1,0 +1,29 @@
+name: Public advisor live acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/public-advisor]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: 成都修茈科技有限公司/MODstore_deploy/market
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+      - name: Exercise the deployed consultation page in Chrome
+        run: node scripts/check-public-advisor.mjs

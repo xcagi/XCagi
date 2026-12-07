@@ -218,7 +218,7 @@ sync_corp_butler_assets() {
     force_rebuild=true
   elif [[ "${REPO_CHANGED:-false}" == true ]] && \
     paths_changed \
-      "^${MODSTORE_PREFIX}/market/(src/corp-butler/|src/components/floating-agent/|public/(brand-xc-logo|ai-butler-(female|male)-avatar-v1))"; then
+      "^(${MODSTORE_PREFIX}/market/(src/|public/|scripts/|package(-lock)?\\.json$|vite\\.corp-butler\\.config\\.ts$)|xc/frontend/src/(views/mod-store/|constants/|domain/llm/|utils/|assets/avatars/employees/|styles/)|${MODSTORE_PREFIX}/scripts/xcmax-site-auto-update\\.sh$)"; then
     force_rebuild=true
   fi
 
@@ -533,11 +533,15 @@ publish_backend_source_to_live() {
 
 pip_sync() {
   local venv="${MODSTORE_ROOT}/.venv"
-  if [[ ! -x "${venv}/bin/pip" ]]; then
+  local py="${venv}/bin/python"
+  if [[ ! -x "$py" ]]; then
     python3 -m venv "$venv" || return 1
   fi
-  "${venv}/bin/pip" install -q -U pip >>"$LOG" 2>&1 || return 1
-  "${venv}/bin/pip" install -q -e "${MODSTORE_ROOT}[web,knowledge]" >>"$LOG" 2>&1 || return 1
+  # A release venv can keep console-script shebangs pointing at the temporary
+  # build directory it was created in; those paths are gone after activation.
+  # Drive pip through the interpreter so the stale wrappers are not used.
+  "$py" -m pip install -q -U pip >>"$LOG" 2>&1 || return 1
+  "$py" -m pip install -q -e "${MODSTORE_ROOT}[web,knowledge]" >>"$LOG" 2>&1 || return 1
   log "Python 依赖已同步"
 }
 

@@ -372,3 +372,98 @@ def test_credit_note_validation_failure_releases_original_claim(db_session, monk
 
     assert invoicing_service.credit_note(order_id)["success"] is True
     assert invoicing_service.credit_note(order_id)["success"] is False
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"amount": 999},
+        {"partner_id": 999999},
+        {"partner_name": "不同客户"},
+        {"description": "不同凭证说明"},
+    ],
+)
+def test_invoice_replay_rejects_conflicting_request(db_session, changed):
+    svc.seed_default_chart_of_accounts()
+    order = _make_order(db_session)
+    order_id = order.id
+    first = invoicing_service.invoice(order_id, description="原始凭证")
+    assert first["success"] is True
+    db_session.commit()
+
+    conflict = invoicing_service.invoice(order_id, **changed)
+    assert conflict["success"] is False
+    assert conflict["error_code"] == "invoice_reconciliation_required"
+    assert len(_sale_entries(db_session, order_id)) == 1
+
+    same = invoicing_service.invoice(order_id, description="原始凭证")
+    assert same["success"] is True
+    assert same["duplicate"] is True
+    assert same["entry_id"] == first["data"]["id"]
+
+
+def test_invoice_replay_rejects_duplicate_original_postings(db_session):
+    svc.seed_default_chart_of_accounts()
+    order = _make_order(db_session)
+    order_id = order.id
+    assert invoicing_service.invoice(order_id)["success"] is True
+    # Simulate a historical concurrent duplicate in the authoritative ledger.
+    duplicate = svc.create_sale_invoice_entry(
+        order_id,
+        partner_id=order.customer_id,
+        partner_name=order.customer_name,
+        amount=order.total_amount,
+        db=db_session,
+    )
+    assert duplicate["success"] is True
+    db_session.commit()
+
+    result = invoicing_service.invoice(order_id)
+    assert result["success"] is False
+    assert result["error_code"] == "invoice_reconciliation_required"
+    assert len(_sale_entries(db_session, order_id)) == 2
+
+
+def test_concurrent_invoice_replays_one_committed_posting(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'invoice-replay.db'}",
+        connect_args={"timeout": 10, "check_same_thread": False},
+    )
+    try:
+        Base.metadata.create_all(engine)
+        make_session = sessionmaker(bind=engine, autoflush=False)
+        with make_session() as db, tenant_scope(1):
+            @contextmanager
+            def seed_db():
+                yield db
+
+            with monkeypatch.context() as patch:
+                patch.setattr(svc, "get_db", seed_db)
+                svc.seed_default_chart_of_accounts()
+            order_id = _make_order(db).id
+            db.commit()
+
+        start = Barrier(2, timeout=10)
+
+        def post():
+            with make_session() as db, tenant_scope(1):
+                start.wait()
+                result = invoicing_service.invoice(order_id, db=db)
+                db.commit()
+                return result
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(post) for _ in range(2)]
+            results = [future.result(timeout=20) for future in futures]
+
+        assert all(result["success"] for result in results), results
+        assert sum(bool(result.get("duplicate")) for result in results) == 1
+        with make_session() as db, tenant_scope(1):
+            assert len(_sale_entries(db, order_id)) == 1
+            assert db.get(SalesOrder, order_id).invoice_status == "invoiced"
+    finally:
+        engine.dispose()

@@ -21,6 +21,7 @@ from app.application.agent_runtime.task_complexity import (
     initialize_complexity,
     observation_identity,
     observe_complexity,
+    recognition_active,
     recognition_instructions,
 )
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode, plan_to_dict
@@ -479,6 +480,41 @@ def test_explicit_disable_is_frozen_and_emergency_disable_does_not_erase_history
     monkeypatch.setenv("FHD_TASK_COMPLEXITY_ENABLED", "off")
     assert active.bridge.invoke(active.grant.mcp_token, "assess_task", {})["status"] == "disabled"
     assert active.store.get(active.run.run_id).run.metadata[KEY] == original
+
+
+@pytest.mark.parametrize(
+    "value,enabled",
+    [
+        (None, True),
+        ("", True),
+        ("unknown", True),
+        ("1", True),
+        ("0", False),
+        (" FALSE ", False),
+        ("no", False),
+        ("OFF", False),
+    ],
+)
+def test_complexity_switch_keeps_frozen_and_live_semantics(
+    setup_factory, monkeypatch, value, enabled
+):
+    if value is None:
+        monkeypatch.delenv("FHD_TASK_COMPLEXITY_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("FHD_TASK_COMPLEXITY_ENABLED", value)
+    setup = setup_factory(create_binding=False)
+    run = setup.repository.get(setup.run.run_id)
+    before = copy.deepcopy(run.metadata)
+    assert before[CONFIG_KEY]["enabled"] is enabled
+    assert (KEY in before) is enabled
+    assert recognition_active(run) is enabled
+
+    monkeypatch.setenv("FHD_TASK_COMPLEXITY_ENABLED", "off")
+    assert recognition_active(run) is False
+    monkeypatch.setenv("FHD_TASK_COMPLEXITY_ENABLED", "1")
+    initialize_complexity(run)
+    assert recognition_active(run) is enabled
+    assert run.metadata == before
 
 
 def test_sql_reopen_reuses_goal_thread_calls_budget_and_assessment(setup_factory):

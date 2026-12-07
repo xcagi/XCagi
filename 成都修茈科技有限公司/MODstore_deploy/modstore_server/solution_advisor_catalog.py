@@ -8,6 +8,11 @@ from typing import Any
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from modstore_server.account_license_plans import (
+    public_personal_experience_summary,
+    public_site_demo_summary,
+    public_software_price_summary,
+)
 from modstore_server.catalog_publication_policy import is_private_package
 from modstore_server.catalog_store import (
     load_store,
@@ -20,9 +25,9 @@ from modstore_server.market_catalog_api import _market_catalog_visibility_filter
 from modstore_server.models import CatalogItem
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
-_PRICE_QUESTION = re.compile(r"多少[钱元]|价格|报价|收费|费用|定价|售价|免费|单价|price|pricing", re.I)
+_PRICE_QUESTION = re.compile(r"多少[钱元]|价格|报价|收费|费用|定价|售价|免费|单价|标价|price|pricing", re.I)
 _FILLER = re.compile(
-    r"请问|请帮我|帮我|这个|那个|这款|那款|它的|它们|分别|是什么|多少钱|价格|报价|收费|费用|定价|售价|免费|单价|推荐|适合|企业|公司|想要|我想|需要|有没有|可以|员工|模块|方案|工具|小X|price|pricing", re.I
+    r"请问|请帮我|帮我|这个|那个|这款|那款|它的|它们|分别|是什么|多少钱|价格|报价|收费|费用|定价|售价|免费|单价|标价|推荐|适合|企业|公司|想要|我想|需要|有没有|可以|员工|模块|方案|工具|小X|price|pricing", re.I
 )
 _TERMS = re.compile(r"[a-z0-9][a-z0-9._-]{1,127}|[\u3400-\u9fff]{2,}", re.I)
 
@@ -46,7 +51,7 @@ class CatalogLookupUnavailable(RuntimeError):
 
 
 def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[dict[str, str]]:
-    if db is None or not conversation:
+    if not conversation:
         return []
     question = conversation[-1]
     terms = _terms(question)
@@ -55,6 +60,8 @@ def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[d
         terms = _terms(question)
     if not terms:
         return []
+    if db is None:
+        raise CatalogLookupUnavailable("公开市场目录暂不可用")
     try:
         query = db.query(CatalogItem).filter(
             *_market_catalog_visibility_filters(),
@@ -69,6 +76,9 @@ def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[d
         )
         candidates = query.order_by(CatalogItem.rank_score.desc(), CatalogItem.id).limit(48).all()
 
+        if not candidates:
+            return []
+
         def relevance(item):
             title, pid = item.name.lower(), item.pkg_id.lower()
             return (
@@ -78,7 +88,7 @@ def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[d
 
         packages = {
             (row.get("id"), row.get("version")): row
-            for row in load_store().get("packages", []) if isinstance(row, dict)
+            for row in load_store(strict=True)["packages"] if isinstance(row, dict)
         }
         result = []
         for item in sorted(candidates, key=relevance, reverse=True)[:12]:
@@ -116,3 +126,160 @@ def catalog_quote(items: list[dict[str, Any]]) -> str:
         lines.append(f"{item['name']}（{item['pkg_id']}，v{item['version']}）：¥{item['price_cny']}，{item['url']}")
     lines.append("企业项目实施范围、服务费用和最终报价须由生态伙伴评估，并由双方确认。")
     return "\n".join(lines)
+
+
+# Standard software is sold separately from employee/Mod listings. Price-only
+# follow-ups inherit their subject from the preceding customer question.
+_SOFTWARE_SUBJECT = re.compile(
+    r"买断|定制|本地部署|私有化部署|软件|宿主|标准功能|两档(?:价格|权益)|两种套餐|"
+    r"XCAGI(?![^，。？?]{0,8}(?:员工|Mod|插件|模块))|(?:¥|￥)?\s*(?:999|3[,，]?000)\s*(?:起|档|买断|定制)|AI\s*(?:用量|费用|怎么收费)",
+    re.I,
+)
+_PRICE_FOLLOWUP = re.compile(r"(?:那|它|这个|这款|请问|请问一下)?(?:怎么收费|多少钱|价格呢|费用呢|有哪些权益|包含什么)[？?呢啊。！!\s]*", re.I)
+_SERVICE_CONTEXT = re.compile(r"试跑|试用|体验|演示|售后|保障|退款")
+# Remove vendor claims only. Currency, prices and SKU/field names also occur in
+# customer examples and reconciliation tables, where they are operational data.
+_PLAN_CLAIM = re.compile(
+    r"买断|定制(?:费用|收费|起价|起步|报价|价格|权益)|(?:套餐|两档|两种方案).{0,18}(?:价|权益|确认|核实)|"
+    r"(?:软件|标准版|AI).{0,8}(?:权益|永久|按量|另计|续费|余额|价格|收费)|"
+    r"(?:权益|官网(?:价格|定价)|软件(?:目录|条款)).{0,30}(?:确认|核实|收录)|"
+    r"(?:员工|Mod|插件|模块).{0,12}(?:标价|售价|报价).{0,10}(?:[¥￥]|\d+\s*元)|/pricing\.html",
+    re.I,
+)
+_PRICE_HEADING = re.compile(r"^\s*#{1,6}\s*(?:\d+[.、]\s*)?(?:官网)?(?:价格|报价|收费|定价|软件权益|购买权益)(?:边界|说明|与权益|及权益)?\s*$")
+_PRICE_ONLY = re.compile(r"^\s*[-*| ]*(?:[¥￥]\s*[\d,，.]+|[\d,，.]+\s*元)(?:\s*(?:起|每月|一次性|待确认))?\s*[。| ]*$")
+_DENIAL_ONLY = re.compile(r"^\W*(?:以上|上述|这些|目前|官方|暂时|尚)?(?:未确认|未核实|待确认|待核实|无法确认|无法核实)[。！ ]*$")
+_SERVICE_CLAIM = re.compile(
+    r"(?:点这|点此|点击|就能开通|现在(?:就)?可以|已经?(?:开通|开放|上线|安排)|随时(?:可|能)|立即(?:开通|体验|访问)|"
+    r"这里(?:是|有)|(?:直接|免费)(?:进入|开通|访问|使用)).{0,28}(?:试跑|演示|试用环境|试用账号|录像)|"
+    r"(?:试跑环境|演示环境|演示入口|演示链接|无剪辑(?:演示|录像)|试用账号).{0,24}(?:可直接|已(?:开通|上线|开放)|"
+    r"随时可用|免费开放|立即访问|https?://|]\()|"
+    r"(?:人工支持|售后|退款|响应).{0,22}(?:保证|承诺|无条件|[0-9一二两三四五六七八九十]+\s*(?:分钟|小时|个?工作日|天内))|"
+    r"(?:https?://|]\(/)\S*(?:sandbox|playground|/demo|/trial)(?:\b|[/#?])",
+    re.I,
+)
+_HEADING = re.compile(r"^\s*#{1,6}\s+")
+
+
+def asks_software_terms(recent: list[str]) -> bool:
+    if not recent:
+        return False
+    question = recent[-1].strip()
+    if _SOFTWARE_SUBJECT.search(question):
+        return bool(wants_catalog_price(question) or re.search(
+            r"买断|多少钱|收费|权益|套餐|起价|总价|包含什么|包含哪些|999|3[,，]?000", question
+        ))
+    return bool(len(recent) > 1 and _PRICE_FOLLOWUP.fullmatch(question)
+                and _SOFTWARE_SUBJECT.search(recent[-2]))
+
+
+# Only explicit public entry-point requests bypass model reasoning. Questions
+# about real execution, uncut evidence, support or a business workflow do not.
+_PUBLIC_ENTRY_REQUEST = re.compile(
+    r"(?:请问|官网|首页|xcagi|产品|个人版|个人|软件|[¥￥]?0元?|免费体验|免费版|免费|"
+    r"播放演示|演示视频|演示|视频|在哪里|在哪|怎么|如何|能否|能不能|可以|是否|有没有|有|"
+    r"看|观看|播放|打开|进入|注册|申请|使用|体验|和|与|及|以及|的|吗|呢|入口|链接|"
+    r"是什么|需要|填表|先|直接|就|是|要|给我|提供)+",
+    re.I,
+)
+
+
+def direct_software_answer(question: str) -> str:
+    """Handle the site's pricing controls and short, explicit plan questions offline."""
+    question = re.sub(r"[\s？?。！!、，,]+", "", question).casefold()
+    if len(question) <= 80 and _PUBLIC_ENTRY_REQUEST.fullmatch(question):
+        public_entries = []
+        if re.search(r"免费体验|免费版|个人免费|[¥￥]0|0元", question):
+            public_entries.append(public_personal_experience_summary())
+        if re.search(r"演示|视频", question):
+            public_entries.append(public_site_demo_summary())
+        if public_entries:
+            return "\n\n".join(public_entries)
+    if question == "了解本地部署和收费":
+        return (
+            "XCAGI 桌面端部署在客户自己的电脑上。先按系统选择[桌面端安装包](/download)，"
+            "企业网络、数据源对接与现场实施范围按项目确认。\n\n" + public_software_price_summary()
+        )
+    if re.fullmatch(
+        r"(?:请问)?(?:咨询产品价格|xcagi(?:标准软件|软件买断)?(?:多少钱|怎么收费|的?价格(?:是多少)?))",
+        question,
+    ):
+        return public_software_price_summary()
+    if len(question) < 100 and re.search(r"买断|定制|软件|标准版|xcagi", question) and not re.sub(
+        r"(?:[¥￥\d]+|xcagi|人民币|元起?|起步价|起|标准版|标准|软件|定制|买断|永久|业务|价格|"
+        r"具体|各自|分别|两档|套餐|权益|服务|的|跟|与|和|或|以及|请问|有|哪些|什么|包含|包括|"
+        r"多少|钱|收费|怎么|是|区别|差别|不同)", "", question,
+    ):
+        return public_software_price_summary()
+    return ""
+
+
+def needs_consultation(recent: list[str]) -> bool:
+    return bool(recent and (
+        asks_software_terms(recent) or _SOFTWARE_SUBJECT.search(recent[-1]) or _SERVICE_CONTEXT.search(recent[-1])
+    ))
+
+
+def market_price_clause(question: str) -> str:
+    for clause in re.split(r"[？?。；;，]", question):
+        if re.search(r"(?<![a-z0-9_])mod(?![a-z0-9_])|mod(?:包|插件)|AI\s*员工|数字员工|员工包|插件|模块", clause, re.I) and wants_catalog_price(clause):
+            return clause
+    return ""
+
+
+def public_business_advice(model_text: str, question: str) -> str:
+    """Keep operational instructions and examples independently of vendor claims."""
+    check_services = bool(_SERVICE_CONTEXT.search(question))
+    advice = []
+    price_section = False
+    pending_headings: list[tuple[int, str]] = []
+    for line in model_text.splitlines():
+        if _HEADING.match(line):
+            level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+            while pending_headings and pending_headings[-1][0] >= level:
+                pending_headings.pop()
+            price_section = bool(_PRICE_HEADING.match(line))
+            if not price_section and not _PLAN_CLAIM.search(line):
+                pending_headings.append((level, line))
+            continue
+        kept = []
+        for sentence in re.split(r"(?<=[。！？；;])", line):
+            if _PLAN_CLAIM.search(sentence):
+                continue
+            if price_section and (_PRICE_ONLY.fullmatch(sentence) or _DENIAL_ONLY.fullmatch(sentence)):
+                continue
+            if check_services and _SERVICE_CLAIM.search(sentence):
+                continue
+            kept.append(sentence)
+        filtered = "".join(kept)
+        if filtered.strip() and pending_headings:
+            advice.extend(heading for _, heading in pending_headings)
+            pending_headings.clear()
+        if filtered.strip() or not line.strip():
+            advice.append(filtered)
+    return "\n".join(advice).strip()
+
+
+def public_commercial_answer(advice: str, question: str) -> str:
+    sections = ["## 当前官方收费与服务边界\n\n" + public_software_price_summary()]
+    if re.search(r"试跑|演示", question):
+        sections.append("自助试跑环境与无剪辑演示的可用性待确认。可先用脱敏样例列出输入、预期输出与验收条件，再确认能否安排演示。")
+    if re.search(r"售后|保障|退款", question):
+        sections.append("人工支持范围、响应时限和退款条件须按具体订单或书面服务约定确认。")
+    if advice:
+        sections.append(advice)
+    return "\n\n".join(sections)
+
+
+def public_terms_fallback(question: str) -> dict[str, Any]:
+    """Serve verified facts without incorporating any failed model output."""
+    advice = ""
+    if re.search(r"试跑|演示", question):
+        advice = (
+            "### 可手算的订单对账示例（虚构数据）\n\n"
+            "在订单表填入订单 DEMO-017、应收 120 元，在回款表填入同一订单号、实收 95 元。"
+            "按订单号关联两张表，用应收减去实收。预期输出为 DEMO-017 少收 25 元（120 − 95 = 25）。"
+            "把实收改为 120 元重算，预期差额为 0 元。"
+        )
+    text = "个性化业务分析本轮暂时不可用。\n\n" + public_commercial_answer(advice, question)
+    return {"success": True, "content": text, "message": text, "answer_source": "official_terms_fallback"}

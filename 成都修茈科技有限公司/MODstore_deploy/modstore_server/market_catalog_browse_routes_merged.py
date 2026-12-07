@@ -18,6 +18,7 @@ def _facade():
 @_facade().router.get("/market/facets")
 def api_market_facets():
     from modstore_server.catalog_store import market_item_available
+    from modstore_server.host_foundation_pack import is_infrastructure_pkg
 
     sf = _facade().get_session_factory()
     with sf() as session:
@@ -25,16 +26,16 @@ def api_market_facets():
         rows = [
             row
             for row in session.query(_facade().CatalogItem).filter(*pub_filters).all()
-            if market_item_available(row)
+            if market_item_available(row) and not is_infrastructure_pkg(row.pkg_id)
         ]
         industries = sorted({r.industry for r in rows if r.industry})
         artifacts = sorted({r.artifact for r in rows if r.artifact})
         security_levels = sorted({r.security_level for r in rows if r.security_level})
         material_categories = sorted(
             {
-                _facade()._normalize_material_category(r.material_category, r.artifact)
+                _facade()._normalize_material_category(r.material_category, r.artifact, r.pkg_id)
                 for r in rows
-                if _facade()._normalize_material_category(r.material_category, r.artifact)
+                if _facade()._normalize_material_category(r.material_category, r.artifact, r.pkg_id)
             }
         )
         license_scopes = sorted(
@@ -92,19 +93,6 @@ def api_market_catalog(
             )
         if artifact:
             query = query.filter(_facade().CatalogItem.artifact == artifact)
-        if material_category:
-            mapped_artifacts = {
-                "ai_employee": ["employee_pack"],
-                "workflow_template": ["workflow_template"],
-                "page_style": ["surface"],
-                "mod_asset": ["mod", "bundle"],
-            }.get(material_category, [])
-            cond = _facade().CatalogItem.material_category == material_category
-            if mapped_artifacts:
-                cond = cond | (
-                    _facade().CatalogItem.material_category == ""
-                ) & _facade().CatalogItem.artifact.in_(mapped_artifacts)
-            query = query.filter(cond)
         if industry:
             query = query.filter(_facade().CatalogItem.industry == industry)
         if license_scope:
@@ -140,7 +128,23 @@ def api_market_catalog(
             _facade().CatalogItem.rank_score.desc(),
             _facade().CatalogItem.created_at.desc(),
         ).all()
-        available_rows = [row for row in available_rows if market_item_available(row)]
+        from modstore_server.host_foundation_pack import is_infrastructure_pkg
+
+        available_rows = [
+            row for row in available_rows
+            if market_item_available(row) and not is_infrastructure_pkg(row.pkg_id)
+        ]
+        if material_category:
+            category = {"employee": "ai_employee", "module": "mod_asset"}.get(
+                material_category, material_category
+            )
+            available_rows = [
+                row for row in available_rows
+                if category in _facade().MATERIAL_CATEGORY_LABELS
+                and _facade()._normalize_material_category(
+                    row.material_category, row.artifact, row.pkg_id
+                ) == category
+            ]
         total = len(available_rows)
         rows = available_rows[offset : offset + limit]
         purchased_ids = set()
@@ -358,6 +362,10 @@ def api_market_catalog_detail(
                 .first()
                 is not None
             )
+            if purchased:
+                from modstore_server.market_shared import purchase_is_current
+
+                purchased = purchase_is_current(session, user.id, item.id)
             if not _facade()._market_item_visible_to_user(item, user, purchased=purchased):
                 raise _facade().HTTPException(404, "商品不存在")
             favorited = (

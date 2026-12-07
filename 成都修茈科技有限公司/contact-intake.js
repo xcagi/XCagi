@@ -136,6 +136,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     privacyAgreed: false,
   }
 
+  const maxAdvisorNoteCharacters = 24000
   let lastAdvisorSummary = null
   let stepIndex = 0
   const csIntake = { active: false, uid: null, token: '' }
@@ -191,7 +192,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   function applyAdvisorSummary(summary) {
     const text = typeof summary === 'string' ? summary.trim() : ''
     const note = form.elements.extraNote
-    if (!text || text.length > 2000 || csIntake.active || isSubmitted() || !note) return false
+    if (!text || csIntake.active || isSubmitted() || !note || Array.from(text).length > maxAdvisorNoteCharacters) return false
     if (note.value && note.value !== lastAdvisorSummary) return false
     state.extraNote = text
     note.value = text
@@ -380,6 +381,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       setError('integrationNote', '请简单写一下要对接什么系统')
       ok = false
     } else setError('integrationNote', '')
+    if (Array.from(state.extraNote).length > maxAdvisorNoteCharacters) {
+      setError('extraNote', `补充说明最多接收 ${maxAdvisorNoteCharacters} 字，请精简后继续。`)
+      ok = false
+    } else setError('extraNote', '')
     return ok
   }
 
@@ -1470,6 +1475,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         privacy_agreed: true,
         privacy_version: '2026-06-20',
         privacy_url: '/privacy.html',
+      }
+      if (Array.from(payload.message).length > 32000) {
+        if (apiError) apiError.textContent = '问卷全文超过 32000 字，请缩短流程或补充说明后重试。'
+        return
       }
       if (tracking.campaign) payload.campaign = tracking.campaign
       if (tracking.medium) payload.medium = tracking.medium

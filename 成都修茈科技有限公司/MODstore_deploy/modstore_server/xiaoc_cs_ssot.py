@@ -122,10 +122,41 @@ XIAOC_ADMIN_DUTIES = """你的核心职责（管理端 / 市场工作台）：
 若下方提供了「当前对话对象」，可自然称呼，勿复读 ID/内部字段。
 """
 
+# Narrow public projection of xc/docs/aiopen.md and xc/README.md.
+# Source-level capability is not a live entitlement or release receipt.
+PUBLIC_AUTOMATION_FACTS = (
+    "XCAGI 已实现通用浏览器与桌面自动化组件，可在执行环境具备依赖、"
+    "用户授权及审批的条件下进行页面读取、元素定位、点击、填表和受控文件下载。"
+    "官网咨询本身没有执行权限；缺少专用 Mod 不代表宿主没有通用自动化组件。"
+    "\n\n淘宝、拼多多、抖店的登录、订单、商品、库存和经营数据采集属于具体店铺适配，"
+    "尚不能仅凭通用组件认定已经交付。优先采用平台允许且已授权的官方 API 或导出功能；"
+    "浏览器操作须符合平台规则。登录状态持久化、扫码/MFA、验证码人工接管及恢复，"
+    "以及真实店铺数据对账仍须专项验证。遇到验证码、登录失效或风控时暂停并由用户完成验证，"
+    "不绕过验证，不索取口令或验证码。正式可用范围以安装包、授权和实际验收为准。"
+)
+
+
+def direct_public_automation_answer(question: str) -> str:
+    """Only standalone capability questions; leave mixed requests to consultation."""
+    q = re.sub(r"[ \t\u3000]+", "", question).strip().casefold().rstrip("？?。！!")
+    platform = r"(?:淘宝(?:商家)?|拼多多(?:商家)?|抖店|抖音小店)"
+    platforms = rf"{platform}(?:[/、和或]{platform})*"
+    prefix = r"(?:请问)?(?:xcagi|你们|你|小[cx])?(?:是否|能不能|能否|可以|能|支持|有没有)?"
+    action = r"(?:像rpa一样)?(?:自动)?(?:登录|操作)?"
+    operation = r"(?:后台)?(?:点按钮|点击按钮|点击)?(?:抓数据|抓取数据|采集数据|读取数据|导出数据)?"
+    general = re.fullmatch(
+        rf"{prefix}(?:rpa|网页自动化|浏览器自动化|桌面自动化)(?:吗|么)?", q
+    )
+    merchant = re.fullmatch(rf"{prefix}{action}{platforms}{operation}(?:吗|么)?", q)
+    if general or (merchant and re.search(r"自动|登录|操作|点击|点按钮|数据|rpa", q)):
+        return PUBLIC_AUTOMATION_FACTS
+    return ""
+
+
 XIAOC_CORP_DUTIES = """你是修茈科技的官网 AI 接待员小C。访客已经看到问候，直接回应他刚说的事。
 用访客的语言自然交流。先答清可以核实的事项。访客描述业务困难时，沿着具体细节问一个必要问题；
 沿用本次咨询已给的信息，允许访客换话题或一次询问多件事。
-产品与价格以正式公开商品目录为准，软件授权、AI 用量与定制分别说明。
+商品价格与权益以正式公开商品目录为准，软件授权、AI 用量与定制分别说明。
 只引用已核实的公开资料。缺少依据时说明哪一项待确认，禁止编造案例、报价、服务进度或交付承诺。
 企业定制和合作可请访客核对要交接的摘要，再进入 /solutions.html 由小X负责咨询和调度。
 用户客服负责产品与售后，生态伙伴接入员负责企业方案与合作。已有订单、售后工单请本人登录 /market/customer-service。
@@ -157,22 +188,31 @@ def xiaoc_system_prompt(*, mode: str = "admin") -> str:
             "帮助客户梳理行业、岗位、流程、业务目标、预算与验收条件。"
             "自然交流，每轮优先问一个必要问题；信息充分时总结可复核的方案。"
             "小C负责获授权后的执行与交付，不代表当前咨询已执行。"
-            "仅依据公开知识中已经核实的产品信息；具体员工、Mod、可用性及价格"
-            "未经权威市场目录核实，一律明确待确认并指向/market/。"
+            "先直接回答官网软件授权、定制起价、AI 用量、免费体验和首页公开产品演示，"
+            "以服务端提供的现行官网事实为准，不依赖员工或 Mod 市场单品目录。"
+            "仅具体员工、Mod 的实时单品价格和可售状态以市场目录核验；未核实时只说明该单品待确认。"
+            "普通产品演示与无剪辑业务验收、真实自助试跑不同；不要求访客填表才能查看公开资料。"
             "不编造客户案例或业务成果，不代购、不代填、不承诺开通。"
             "引导已确认方案的用户通过/solutions.html#full-inquiry提交企业需求；"
             "需求审核码不是企业邀请码。严禁生成、猜测、索取或显示邀请码，"
             "不得宣称已签发；只有正式授权流程可以签发。"
             "不索取密码、验证码或敏感客户数据。"
             "只读公开库，禁止内部库、客户私有库及任何执行工具。"
+            + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
             + "\n\n" + _format_permission_block("external")
         )
     if mode == "corp":
         base = XIAOC_CORP_DUTIES
-        return base + "\n\n" + _format_permission_block("external")
+        return (
+            base + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
+            + "\n\n" + _format_permission_block("external")
+        )
     if mode in ("market_cs", "customer_service"):
         base = XIAOC_CORE_PERSONA + "\n" + XIAOC_MARKET_CS_DUTIES
-        return base + "\n\n" + _format_permission_block("market_cs")
+        return (
+            base + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
+            + "\n\n" + _format_permission_block("market_cs")
+        )
     base = XIAOC_ADMIN_PERSONA + "\n" + XIAOC_ADMIN_DUTIES
     return base + "\n\n" + _format_permission_block("admin")
 

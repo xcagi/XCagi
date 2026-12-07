@@ -173,7 +173,7 @@ def api_public_contact_submit(
         email=email[:256],
         phone=(body.phone or "").strip()[:64],
         company=(body.company or "").strip()[:256],
-        message=(body.message or "").strip()[:8000],
+        message=(body.message or "").strip(),
         source=source,
         meta_json=_facade().json.dumps(meta, ensure_ascii=False),
     )
