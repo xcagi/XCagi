@@ -35,15 +35,16 @@
     })
   }
   var stopWatching = function () {}
-  function watch(onSnapshot) {
+  function watch(onSnapshot, reader) {
+    reader = reader || readSnapshot
     stopWatching()
     var stopped = false
     var inFlight = false
     function refresh() {
       if (stopped || inFlight) return
       inFlight = true
-      return readSnapshot().then(function (snapshot) {
-        if (!stopped) onSnapshot(snapshot)
+      return reader().then(function (snapshot) {
+        if (!stopped) return onSnapshot(snapshot)
       }).finally(function () { inFlight = false })
     }
     function visibleRefresh() {
