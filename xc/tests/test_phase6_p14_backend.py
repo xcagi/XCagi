@@ -34,6 +34,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -833,14 +835,13 @@ class TestMobileAuthRefresh:
         assert body["success"] is False
 
     def test_valid_refresh_token_returns_new_tokens(
-        self, mobile_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, mobile_client: TestClient, monkeypatch: pytest.MonkeyPatch, trusted_actor
     ) -> None:
         monkeypatch.setenv("SECRET_KEY", _TEST_JWT_SECRET)
-        monkeypatch.setattr("app.security.mobile_jwt._mobile_session_is_live", lambda sid: True)
         from app.security.mobile_jwt import issue_mobile_tokens
 
         tokens = issue_mobile_tokens(
-            user_id=1, session_id="sid1", account_kind="enterprise", username="alice"
+            user_id=1, session_id=trusted_actor(user_id=1).session_id, account_kind="enterprise", username="alice"
         )
         r = mobile_client.post(
             "/api/mobile/v1/auth/refresh",
@@ -854,14 +855,13 @@ class TestMobileAuthRefresh:
         assert body["data"]["expires_in"] == 24 * 3600
 
     def test_reused_refresh_token_returns_401(
-        self, mobile_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, mobile_client: TestClient, monkeypatch: pytest.MonkeyPatch, trusted_actor
     ) -> None:
         monkeypatch.setenv("SECRET_KEY", _TEST_JWT_SECRET)
-        monkeypatch.setattr("app.security.mobile_jwt._mobile_session_is_live", lambda sid: True)
         from app.security.mobile_jwt import issue_mobile_tokens
 
         tokens = issue_mobile_tokens(
-            user_id=2, session_id="sid2", account_kind="enterprise", username="bob"
+            user_id=2, session_id=trusted_actor(user_id=2).session_id, account_kind="enterprise", username="bob"
         )
         # First use succeeds
         r1 = mobile_client.post(
