@@ -145,3 +145,27 @@ it('desktop and website mount the same market presentation rather than maintaini
   expect(web).not.toContain('AiStoreResults')
   expect(web).not.toContain('ai-store.css')
 })
+
+it('both market adapters use the desktop default employee category and one toolbar', () => {
+  const desktop = readFileSync(join(process.cwd(), 'src/views/ModStore.vue'), 'utf8')
+  const web = readFileSync(join(site, 'MODstore_deploy/market/src/views/AiStoreView.vue'), 'utf8')
+  const webCatalog = readFileSync(join(site, 'MODstore_deploy/market/src/views/ai-store/useAiStoreCatalog.ts'), 'utf8')
+  expect(desktop).toContain('MARKET_DEFAULT_EMPLOYEE_TAB')
+  expect(webCatalog).toContain('return MARKET_DEFAULT_EMPLOYEE_TAB')
+  expect(webCatalog).toContain("hint === 'all' || attachModId.value")
+  expect(web).toMatch(/class="store-toolbar">\s*<AiStoreFilters/)
+})
+
+it('market deployment rebuilds from current Git sources including shared desktop changes', () => {
+  const updater = readFileSync(join(site, 'MODstore_deploy/scripts/xcmax-site-auto-update.sh'), 'utf8')
+  const index = readFileSync(join(site, 'MODstore_deploy/market/index.html'), 'utf8')
+  const title = index.match(/<title>[^<]+<\/title>/)?.[0]
+  expect(title).toBeTruthy()
+  expect(updater).toContain(title)
+  expect(updater).toContain('local market_source="${XCMAX_ROOT}/${MODSTORE_PREFIX}/market"')
+  expect(updater).toContain('xc/frontend/src/(views/mod-store/|constants/')
+  const build = updater.slice(updater.indexOf('build_market() {'), updater.indexOf('paths_changed_since() {'))
+  expect(build.indexOf('npm run build')).toBeLessThan(build.indexOf('cp -a "$built/assets/."'))
+  expect(build.indexOf('cp -a "$built/assets/."')).toBeLessThan(build.indexOf('publish_public_file "$built/index.html"'))
+  expect(updater).toContain('market build/publish 失败，保留旧 SHA 并等待重试')
+})

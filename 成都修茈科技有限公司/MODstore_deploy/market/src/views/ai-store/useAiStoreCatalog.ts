@@ -1,6 +1,7 @@
 // 拆分自 AiStoreView.vue：目录加载、导航与筛选逻辑（逻辑逐字迁移，行为不变）。
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { classifyMarketItem, type MarketType } from '../../../../../../xc/frontend/src/constants/marketCatalogClassification'
+import { MARKET_DEFAULT_EMPLOYEE_TAB } from '../../../../../../xc/frontend/src/constants/modStoreNavigation'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../api'
 import { ApiError } from '../../infrastructure/http/client'
@@ -29,7 +30,7 @@ export function useAiStoreCatalog() {
   const activeTheme = ref<'host_foundation' | 'office' | 'office_aux' | 'workflow' | ''>('')
   const storeNav = ref<StoreNavId>('all')
   const marketType = ref<MarketType>('employee')
-  let lastEmployeeNav: StoreNavId = 'all'
+  let lastEmployeeNav: StoreNavId = MARKET_DEFAULT_EMPLOYEE_TAB
   let loadGeneration = 0
   const showAdvancedFilters = ref(false)
   const bundleDownloading = ref(false)
@@ -343,7 +344,8 @@ export function useAiStoreCatalog() {
     if (hint === 'workflow' || hint === WORKFLOW_EMPLOYEE_COLLECTION) return 'workflow'
     if (hint === 'host_foundation' || hint === HOST_FOUNDATION_COLLECTION) return 'host_foundation'
     if (hint === 'ai_employee') return 'ai_employee'
-    return 'all'
+    if (hint === 'all' || attachModId.value) return 'all'
+    return MARKET_DEFAULT_EMPLOYEE_TAB
   }
 
   watch(() => [route.query.type, route.query.nav, route.query.tab, route.query.collection], () => {
@@ -353,7 +355,7 @@ export function useAiStoreCatalog() {
   onMounted(async () => {
     const nav = navFromRoute()
     if (nav !== 'all') setStoreNav(nav, false)
-    else void loadItems()
+    void loadItems()
     await loadFacets()
     void refreshOfficeAuxNavBadge()
   })

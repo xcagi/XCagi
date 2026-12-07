@@ -38,9 +38,9 @@ defineEmits<{
 <template>
   <section class="web-market-filters" aria-label="筛选与员工包下载">
     <div class="web-market-filter-actions">
-      <button v-if="storeNav === 'office'" type="button" class="btn btn-primary btn-sm" :disabled="bundleDownloading" @click="$emit('download-office-bundle')">{{ bundleDownloading ? '打包中…' : '一键下载办公员工包' }}</button>
-      <button v-if="storeNav === 'host_foundation'" type="button" class="btn btn-primary btn-sm" :disabled="bundleDownloading" @click="$emit('download-host-foundation-pack')">{{ bundleDownloading ? '下载中…' : '下载宿主基础员工包' }}</button>
-      <button v-if="storeNav === 'workflow'" type="button" class="btn btn-primary btn-sm" :disabled="bundleDownloading" @click="$emit('download-workflow-bundle')">{{ bundleDownloading ? '打包中…' : '一键下载工作流员工包' }}</button>
+      <button v-if="storeNav === 'office'" type="button" class="btn btn-primary btn-sm store-toolbar__cta" :disabled="bundleDownloading" @click="$emit('download-office-bundle')">{{ bundleDownloading ? '打包中…' : '一键下载办公员工包' }}</button>
+      <button v-if="storeNav === 'host_foundation'" type="button" class="btn btn-primary btn-sm store-toolbar__cta" :disabled="bundleDownloading" @click="$emit('download-host-foundation-pack')">{{ bundleDownloading ? '下载中…' : '下载宿主基础员工包' }}</button>
+      <button v-if="storeNav === 'workflow'" type="button" class="btn btn-primary btn-sm store-toolbar__cta" :disabled="bundleDownloading" @click="$emit('download-workflow-bundle')">{{ bundleDownloading ? '打包中…' : '一键下载工作流员工包' }}</button>
     <button
       type="button"
       class="store-adv-toggle"
@@ -138,8 +138,8 @@ defineEmits<{
   </section>
 </template>
 <style scoped>
-.web-market-filters { max-width: var(--layout-max); width: 100%; margin: 0 auto; padding: 0 var(--layout-pad-x) 8px; }
-.web-market-filter-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.web-market-filters { display: contents; }
+.web-market-filter-actions { display: contents; }
 .store-adv-toggle { display: inline-flex; align-items: center; gap: 8px; border: 1px solid #e2e8f0; border-radius: 999px; padding: 7px 12px; background: white; color: #475569; cursor: pointer; }
 .store-adv-toggle__count { color: #0f766e; }
 .store-adv-toggle__chev.open { transform: rotate(90deg); }
