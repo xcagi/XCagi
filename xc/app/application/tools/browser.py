@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from app.application.tools.surface_authority import require_surface_authority
-from app.domain.browser_contract import BrowserExecute, BrowserObserve
+from app.domain.browser_contract import parse_browser_plan
 from app.domain.browser_policy import canonical_origin
 from app.domain.browser_receipt import download_display_name, mark_delivery_incomplete
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -78,9 +78,12 @@ def _persist_artifacts(
     owner_id: int,
     tenant_id: str,
     binding: dict | None = None,
+    *,
+    direct_attachment: bool = False,
 ) -> None:
     from app.application.agent_orchestrator.artifact_files import (
         RUN_FILE_MIME_TYPES,
+        read_verified_run_file,
         store_run_file,
     )
 
@@ -108,7 +111,16 @@ def _persist_artifacts(
         error_code = "browser_artifact_invalid"
         try:
             download = item.get("download")
-            if download is not None:
+            if direct_attachment:
+                if not isinstance(download, dict) or download.get("source") != "direct_attachment":
+                    raise ValueError("expected a direct navigation attachment")
+                evidence["download"] = {
+                    "source": "direct_attachment",
+                    "display_name": download_display_name(
+                        download.get("display_name"), evidence["name"]
+                    ),
+                }
+            elif download is not None:
                 steps = result.get("steps", [])
                 index = download.get("step_index") if isinstance(download, dict) else None
                 if (
@@ -148,6 +160,8 @@ def _persist_artifacts(
                 raise ValueError("unsupported run file format")
             error_code = "browser_artifact_storage_failed"
             artifact = store(content, item["name"])
+            if direct_attachment and read_verified_run_file(run_id, artifact) != content:
+                raise ValueError("stored attachment readback mismatch")
             if download is not None:
                 # One content-addressed artifact can belong to several download actions.
                 if not any(a["artifact_id"] == artifact["artifact_id"] for a in persisted):
@@ -164,10 +178,14 @@ def _persist_artifacts(
                 persisted.append(artifact)
         except RECOVERABLE_ERRORS:
             unsaved.append({**evidence, "error_code": error_code})
+    if direct_attachment and result.get("success") and len(result.get("downloads", [])) != 1:
+        mark_delivery_incomplete(result, "browser_attachment_unconfirmed")
     result["artifacts"] = persisted
     if unsaved:
         result["unsaved_artifacts"] = unsaved
         mark_delivery_incomplete(result, "browser_artifact_persistence_failed")
+    if direct_attachment and not result.get("success"):
+        result["verified"] = False
     # An attachment failure must not discard evidence of completed browser effects.
     receipt = {k: v for k, v in result.items() if k not in {"artifacts", "snapshot"}}
     from app.domain.browser_receipt import evidence_hash
@@ -184,13 +202,15 @@ def _persist_artifacts(
         )
     except RECOVERABLE_ERRORS:
         mark_delivery_incomplete(result, "browser_receipt_persistence_failed")
+        if direct_attachment:
+            result["verified"] = False
 
 
 def execute_browser(action: str, params: dict, context: dict) -> dict:
     if action not in {"observe", "execute"}:
         return {"success": False, "error_code": "browser_action_unknown"}
     try:
-        request = (BrowserObserve if action == "observe" else BrowserExecute).model_validate(params)
+        request = parse_browser_plan(action, params)
         actor, run = require_surface_authority(
             "browser", action, params, context, approval_required=action == "execute"
         )
@@ -235,6 +255,8 @@ def execute_browser(action: str, params: dict, context: dict) -> dict:
                 execution_surface_binding,
             )
 
+            if plan.get("direct_attachment") and result["success"]:
+                recheck_authority()
             _persist_artifacts(
                 result,
                 root,
@@ -242,6 +264,7 @@ def execute_browser(action: str, params: dict, context: dict) -> dict:
                 int(actor.id),
                 str(context["tenant_id"]),
                 execution_surface_binding(run, params, context),
+                direct_attachment=plan.get("direct_attachment") is True,
             )
         return {**result, "run_id": run.run_id, "untrusted_page_content": True}
     except RECOVERABLE_ERRORS:
