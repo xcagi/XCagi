@@ -279,3 +279,59 @@ def test_historical_unlinked_chunk_requires_tenant_and_preserves_its_acl(tmp_pat
         "success"
     ]
     assert (tmp_path / "datasets.json").read_bytes() == original
+
+
+def test_clear_dataset_reports_remaining_restored_chunks(tmp_path) -> None:
+    service = _service(tmp_path)
+    archive = {
+        "documents": [],
+        "chunks": [
+            {
+                "text": "legacy manual",
+                "metadata": {
+                    "tenant_id": "t1",
+                    "source": "manual.txt",
+                    "acl": {"allow_actors": ["alice"]},
+                },
+            }
+        ],
+    }
+    assert service.import_dataset("copy", archive, access_context=_ctx())["success"]
+    normal = service.ingest_document(
+        dataset_id="copy",
+        tenant_id="t1",
+        source="normal.md",
+        text="ordinary document",
+        chunk_strategy="fixed",
+        access_context=_ctx(),
+    )
+    assert normal["success"]
+    cleared = service.clear_dataset("copy", access_context=_ctx())
+    assert cleared["success"] is False
+    assert cleared["error_code"] == "dataset_clear_incomplete"
+    assert cleared["deleted_documents"] == 1
+    assert cleared["deleted_chunks"] == normal["chunk_count"]
+    assert cleared["remaining_documents"] == 0
+    assert cleared["remaining_chunks"] == 1
+    fresh = _service(tmp_path)
+    saved = fresh.export_dataset("copy", access_context=_ctx())
+    assert saved["document_count"] == 0
+    assert saved["chunk_count"] == 1
+    assert saved["chunks"][0]["text"] == "legacy manual"
+    # A repeat must not report the still-present chunk as cleared.
+    again = fresh.clear_dataset("copy", access_context=_ctx())
+    assert again["success"] is False
+    assert again["deleted_documents"] == again["deleted_chunks"] == 0
+    assert again["remaining_chunks"] == 1
+    # An unrelated tenant's scoped empty dataset stays empty.
+    assert fresh.clear_dataset("copy", access_context=_ctx("t2"))["success"] is True
+    assert fresh.export_dataset("copy", access_context=_ctx())["chunk_count"] == 1
+
+
+def test_clear_empty_dataset_still_requires_write_permission(tmp_path) -> None:
+    service = _service(tmp_path)
+    result = service.clear_dataset(
+        "empty", access_context=_ctx(permissions=frozenset({"dataset.read"}))
+    )
+    assert result["success"] is False
+    assert result["error_code"] == "dataset_permission_denied"
