@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>XCAGI 产品下载</title>
+    <title>XCAGI 下载中心</title>
     <meta name="description" content="查看 XCAGI Windows、macOS、Android 与 Web 平台状态、正式版本、安装包信息、校验说明和安装支持入口。" />
     <meta property="og:site_name" content="XCAGI" />
     <meta property="og:title" content="XCAGI 产品下载" />
@@ -474,7 +474,8 @@
           padding: 22px 0;
         }
       }
-    </style>
+     .xcagi-grid{min-height:0;padding:56px 0;grid-template-columns:minmax(0,1fr) minmax(0,.95fr);gap:42px}.hero-copy h1{font-size:clamp(36px,5vw,58px)}.download-box{max-width:none}.download-quick{display:flex;gap:16px;flex-wrap:wrap;margin-top:16px;font-size:13px;color:var(--blue)}.download-platform-status{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;font-size:12px;margin:12px 0;color:var(--muted)}.download-platform-status>strong{grid-column:1/-1}.download-item[aria-disabled=true]{opacity:1;color:var(--muted);background:#f5f7fa;pointer-events:auto}.download-item[aria-disabled=true]:hover{transform:none;border-color:var(--line)}.download-item__copy span{font-size:11px;line-height:1.5}.download-install{padding:32px 0;line-height:1.7}.download-install h2{font-size:26px}.download-install h3{font-size:16px;margin:0 0 6px}.install-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:24px}.install-grid article{background:white;border:1px solid var(--line);border-radius:14px;padding:20px}.install-grid p{margin:0;color:var(--muted)}.download-install details{padding:10px 0;border-bottom:1px solid var(--line)}.download-install code{overflow-wrap:anywhere}.download-install a{color:var(--blue)}@media(max-width:960px){.xcagi-grid{grid-template-columns:1fr}}@media(max-width:640px){.install-grid,.download-platform-status{grid-template-columns:1fr}.header-nav{flex-wrap:wrap}.download-item{gap:8px;padding:10px}.xcagi-grid{padding:36px 0}.hero-copy h1{font-size:42px}}
+</style>
     <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -541,11 +542,11 @@
           <div class="xcagi-grid">
             <div class="hero-copy">
               <div class="product-lockup">
-                <img src="/corp-butler/brand-xc-logo.jpg" alt="XCAGI" />
+                <img src="/assets/xiu-ci-logo.png" alt="XCAGI" />
                 <span class="product-lockup__copy"><strong>XCAGI</strong><span>数字企业操作系统</span></span>
               </div>
-              <h1 id="xcagi-title">下载 XCAGI</h1>
-              <p class="hero-lead">把智能对话、AI 员工协作和行业 Mod 装进同一个桌面。对话下达目标，交付可查看、可复核的业务结果。</p>
+              <h1 id="xcagi-title">XCAGI 下载中心</h1>
+              <p class="hero-lead">选择设备对应的安装包，查看当前版本、构建校验和发布状态。每个平台独立核验，不以历史版本代替当前下载。</p><div class="download-quick"><a href="/download/releases">版本历史与更新日志 →</a><a href="/contact.html">安装与企业部署支持 →</a></div>
 
               <div class="download-box" aria-label="XCAGI 安装包">
                 <div class="download-box__head">
@@ -553,25 +554,25 @@
                     <strong>选择适合你的版本</strong>
                     <p class="version" id="version" aria-live="polite">正在获取最新版本…</p>
                   </div>
-                  <div class="tabs" role="tablist" aria-label="选择 XCAGI 平台">
+                  <div class="tabs" role="group" aria-label="选择 XCAGI 平台">
                     <button
                       class="tab is-active"
                       id="desktop-tab"
                       type="button"
-                      role="tab"
+                      aria-pressed="true"
                       aria-controls="download-list"
-                      aria-selected="true"
+                      
                     >
                       桌面端
                     </button>
-                    <button class="tab" id="android-tab" type="button" role="tab" aria-controls="download-list" aria-selected="false">
-                      Android 实验版
+                    <button class="tab" id="android-tab" type="button" aria-pressed="false" aria-controls="download-list" >
+                      移动端
                     </button>
                   </div>
                 </div>
                 <p class="pending" id="pending" hidden>部分平台尚未开放，请以各平台下载按钮为准。</p>
-                <div id="platforms" class="download-platform-status"><strong>产品平台等级（来源：能力目录 / xc/VERSION.md）</strong><span>Windows：<b data-platform-status="Windows 桌面">待核验</b></span><span>macOS：<b data-platform-status="macOS 桌面">待核验</b></span><span>Android：<b data-platform-status="Android">实验骨架·非签约级</b></span><span>Web：<b data-platform-status="Web / 后端">待核验</b></span></div>
-                <div class="download-list" id="download-list" aria-live="polite" aria-label="XCAGI 可下载版本"></div>
+                <div id="platforms" class="download-platform-status"><strong>产品平台等级（来源：能力目录 / xc/VERSION.md）</strong><span>Windows：<b data-platform-status="Windows 桌面">待核验</b></span><span>macOS：<b data-platform-status="macOS 桌面">待核验</b></span><span>Android：<b data-platform-status="Android">实验骨架·非签约级</b></span><span>iOS / 鸿蒙：<b>公开安装包待核实</b></span><span>Web：<b data-platform-status="Web / 后端">待核验</b></span></div>
+                <div class="download-list" id="download-list" aria-live="polite" aria-label="XCAGI 可下载版本"></div><noscript><p>请启用 JavaScript 获取正式发布指针和制品校验信息。本页不提供未经核验的静态下载链接。</p></noscript>
                 <p class="download-note" id="download-note">
                   支持状态和当前开放安装包分开展示；Android 为实验版。安装后可按需安装行业 Mod。
                 </p>
@@ -587,7 +588,7 @@
             </div>
           </div>
 
-          <section class="download-install" aria-labelledby="download-install-title"><h2 id="download-install-title">安装说明</h2><ol><li>查看当前版本与平台状态，选择对应安装包。</li><li>下载后按系统提示完成安装；签名和公证状态以当前安装包信息为准。</li><li>安装前核对页面显示的 SHA-256；未签名 Windows 临时包仅供管理员核对来源后使用。</li></ol></section>
+          <section class="download-install" aria-labelledby="download-install-title"><h2 id="download-install-title">选择设备与安全安装</h2><div class="install-grid"><article><h3>Windows</h3><p>选择 x64 安装包，其他架构与最低系统版本以正式制品说明为准。未签名临时包仅供获得授权的管理员使用。</p></article><article><h3>macOS</h3><p>在苹果菜单「关于本机」确认芯片类型，再选择 Apple Silicon 或 Intel。系统要求、公证及签名以对应制品为准。</p></article><article><h3>移动端</h3><p>Android 实验版与正式桌面发行独立核验；iOS、鸿蒙尚无此页面可核实的安装制品时不提供下载。</p></article><article><h3>网页与管理入口</h3><p>网页市场不等于企业桌面安装包。访问 <a href="/market/">AI 市场</a> 或联系部署支持获取适用入口。</p></article></div><h3>下载后如何核对文件？</h3><p>对照安装包文件名、SHA-256 与发布清单；签名状态未知不代表已签名。</p><details><summary>Windows 校验方法</summary><p>在 PowerShell 中运行 <code>Get-FileHash -Algorithm SHA256 "安装包路径"</code>。</p></details><details><summary>macOS 校验方法</summary><p>在终端中运行 <code>shasum -a 256 "安装包路径"</code>。</p></details><p><a href="/download/releases">查看完整版本历史</a> · <a href="/contact.html">联系安装支持</a></p></section>
           <div class="proof-row" aria-label="XCAGI 产品特性">
             <div class="proof-item"><b>行业 Mod</b>按需安装</div>
             <div class="proof-item"><b>过程留痕</b>结果可复核</div>
@@ -629,7 +630,8 @@
 
         function detectPlatform() {
           var ua = navigator.userAgent || ''
-          if (/Android/i.test(ua)) return 'android'
+          if (/Android|iPhone|iPad|iPod|HarmonyOS/i.test(ua)) return 'android'
+          if (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) return 'android'
           if (/Macintosh|Mac OS X/i.test(ua)) return 'mac'
           if (/Windows/i.test(ua)) return 'win'
           return 'win'
@@ -682,7 +684,7 @@
         var androidTab = document.getElementById('android-tab')
 
         function rows() {
-          if (state.tab === 'android') return [{ platform: 'android', name: 'Android 企业版（实验版）' }]
+          if (state.tab === 'android') return [{ platform: 'android', name: 'Android 企业版（实验版）' }, { name: 'iOS / iPadOS', unavailable: true }, { name: 'HarmonyOS 鸿蒙', unavailable: true }]
           var hotfix = activeWindowsHotfix()
           var desktopRows = [
             {
@@ -710,29 +712,31 @@
           var version = state.tab === 'android' ? current.androidVersion : current.version
           versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 实验版本 ' : '下载指针版本 ') : (state.loaded ? '版本信息暂不可用' : '版本信息加载中…'))
           if (version) versionEl.append(textElement('b', '', version))
-          pendingEl.hidden = rows().every(function (row) { return Boolean(downloadUrl(row.platform, row.arch)) })
+          pendingEl.hidden = rows().every(function (row) { return !row.unavailable && Boolean(downloadUrl(row.platform, row.arch)) })
           noteEl.classList.toggle('is-warning', Boolean(hotfix) && hotfix.signature_status === 'unsigned' && state.tab === 'desktop')
           noteEl.textContent = state.tab === 'android'
-            ? 'Android 为实验版（非签约级）；仅在制品清单校验通过后开放下载。'
+            ? 'Android 为实验版（非签约级）；仅在制品清单校验通过后开放下载。iOS 和鸿蒙暂无此页面可核实的下载制品。'
             : '各平台分别核对清单中的版本、构建身份、文件大小及 SHA-256；未开放不代表历史版本未发布。' +
               (hotfix ? 'Windows ' + (hotfix.release && hotfix.release.test_only ? '测试版' : '临时交付包') + ' Authenticode 状态：' + hotfix.signature_status + '；不进入稳定自动更新。' + (hotfix.release && hotfix.release.test_only ? ' 已知问题与范围：' + hotfix.release.notes.join('；') : '') : '')
           listEl.replaceChildren()
           rows().forEach(function (row, index) {
             var rowHotfix = row.platform === 'win' ? activeWindowsHotfix() : null
-            var href = downloadUrl(row.platform, row.arch)
+            var href = row.unavailable ? '' : downloadUrl(row.platform, row.arch)
             var available = Boolean(href)
-            var link = document.createElement('a')
-            link.className = 'download-item' + (index === 0 ? ' is-primary' : '')
+            var link = document.createElement(available ? 'a' : 'div')
+            link.className = 'download-item' + (index === 0 && available ? ' is-primary' : '')
             if (available) {
               link.href = href
               link.setAttribute('download', fileName(row.platform, row.arch))
             }
             link.setAttribute('rel', 'noopener')
             if (!available) link.setAttribute('aria-disabled', 'true')
-            var meta = metaText(row.platform, row.arch)
+            var meta = row.unavailable ? '暂无可核实的公开安装包' : metaText(row.platform, row.arch)
             var copy = textElement('span', 'download-item__copy', '')
             copy.append(textElement('strong', '', row.name))
+            if (available) copy.append(textElement('span', '', fileName(row.platform, row.arch)))
             if (meta) copy.append(textElement('span', '', meta))
+            if (available && !rowHotfix) copy.append(textElement('span', '', '签名 / 公证状态以制品证据为准'))
             link.append(copy, textElement('span', 'download-item__action', rowHotfix ? '下载临时包' : available ? '下载' : '待开放'))
             if (!available)
               link.addEventListener('click', function (event) {
@@ -747,8 +751,8 @@
           var desktop = tab === 'desktop'
           desktopTab.classList.toggle('is-active', desktop)
           androidTab.classList.toggle('is-active', !desktop)
-          desktopTab.setAttribute('aria-selected', desktop ? 'true' : 'false')
-          androidTab.setAttribute('aria-selected', desktop ? 'false' : 'true')
+          desktopTab.setAttribute('aria-pressed', desktop ? 'true' : 'false')
+          androidTab.setAttribute('aria-pressed', desktop ? 'false' : 'true')
           render()
         }
 
