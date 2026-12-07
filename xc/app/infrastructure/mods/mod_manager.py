@@ -30,7 +30,7 @@ from .management import backend, paths
 from .management.activation import ActivationPorts, ModActivation
 from .management.activation import mod_allowed_for_api_load as _mod_allowed_for_api_load
 from .management.discovery import DiscoveryPorts, ModDiscovery
-from .management.http_routes import HttpPorts, ModHttpRoutes
+from .management.http_routes import EmployeeRouteResult, HttpPorts, ModHttpRoutes
 from .management.lifecycle import LifecyclePorts, ModLifecycle
 from .management.packages import ModPackages, PackagePorts
 from .management.ports import MountRuntime, Payload
@@ -340,7 +340,6 @@ def _http_routes() -> ModHttpRoutes:
             import_backend=import_mod_backend_py,
             resolve_metadata=_resolve_mod_metadata_for_http,
             register_mod=_register_single_mod_http_routes,
-            register_employee=register_employee_pack_routes,
             load_employees=load_employee_pack_routes,
             mount_primary=mount_on_disk_primary_client_mods,
             registered_employees=_employee_pack_routes_registered,
@@ -375,11 +374,15 @@ def _activation() -> ModActivation:
 def register_employee_pack_routes(
     app: FastAPI, mod_manager: MountRuntime | None, pack_id: str, *, force: bool = False
 ) -> bool:
-    return _http_routes().register_employee(app, mod_manager, pack_id, force=force)
+    return (
+        _http_routes().register_employee(app, mod_manager, pack_id, force=force).status == "ready"
+    )
 
 
-def load_employee_pack_routes(app: FastAPI, mod_manager: MountRuntime | None = None) -> None:
-    _http_routes().load_employees(app, mod_manager)
+def load_employee_pack_routes(
+    app: FastAPI, mod_manager: MountRuntime | None = None, *, pack_id: str | None = None
+) -> list[EmployeeRouteResult]:
+    return _http_routes().load_employees(app, mod_manager, pack_id=pack_id)
 
 
 def _resolve_mod_metadata_for_http(mod_manager: MountRuntime, mod_id: str) -> ModMetadata | None:

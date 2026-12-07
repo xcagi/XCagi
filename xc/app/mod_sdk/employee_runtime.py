@@ -3,50 +3,59 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from typing import Any
+
+from fastapi import FastAPI
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
 
-def refresh_employee_pack_runtime(pack_id: str | None = None) -> dict[str, Any]:
+def refresh_employee_pack_runtime(
+    pack_id: str | None = None, *, app: FastAPI | None = None
+) -> dict[str, Any]:
     """安装/卸载员工包后刷新路由与工具 registry 缓存。"""
     from app.application.tools.workflow import invalidate_workflow_tool_registry
     from app.mod_sdk.employee_tool_registry import build_employee_tools_status
 
-    invalidate_workflow_tool_registry()
-    registered: list[str] = []
+    errors: list[str] = []
+    routes = []
     try:
         from app.fastapi_app import get_fastapi_app
-        from app.infrastructure.mods.mod_manager import (
-            get_mod_manager,
-            load_employee_pack_routes,
-            register_employee_pack_routes,
-        )
+        from app.infrastructure.mods.mod_manager import get_mod_manager, load_employee_pack_routes
 
-        app = get_fastapi_app()
-        mm = get_mod_manager()
-        pid = (pack_id or "").strip()
-        if pid:
-            if register_employee_pack_routes(app, mm, pid):
-                registered.append(pid)
-        else:
-            load_employee_pack_routes(app, mm)
-            registered = ["*"]
+        routes = load_employee_pack_routes(
+            app or get_fastapi_app(), get_mod_manager(), pack_id=pack_id
+        )
     except RECOVERABLE_ERRORS:
-        logger.warning("refresh_employee_pack_runtime failed pack=%s", pack_id, exc_info=True)
+        errors.append("routes")
+        logger.warning("employee route refresh failed pack=%s", pack_id, exc_info=True)
 
     trigger_status: dict[str, Any] = {}
     try:
         from app.application.employee_runtime.triggers import refresh_employee_triggers
 
         trigger_status = refresh_employee_triggers(pack_id)
+        if trigger_status.get("error"):
+            errors.append("triggers")
     except RECOVERABLE_ERRORS:
-        logger.debug("refresh_employee_triggers skipped pack=%s", pack_id, exc_info=True)
+        errors.append("triggers")
+        logger.warning("employee trigger refresh failed pack=%s", pack_id, exc_info=True)
 
-    status = build_employee_tools_status()
-    status["routes_reloaded"] = registered
+    status: dict[str, Any] = {}
+    try:
+        invalidate_workflow_tool_registry()
+        status = build_employee_tools_status()
+    except RECOVERABLE_ERRORS:
+        errors.append("tools")
+        logger.warning("employee tool refresh failed pack=%s", pack_id, exc_info=True)
+
+    status["refreshed"] = not errors and all(row.status != "failed" for row in routes)
+    status["routes_reloaded"] = [row.pack_id for row in routes if row.status == "ready"]
+    status["route_results"] = [asdict(row) for row in routes]
+    status["refresh_errors"] = errors
     status["triggers"] = trigger_status
     tool_count = int(status.get("registered_tool_count") or 0)
     logger.info(

@@ -81,10 +81,17 @@ export async function autoOnboardInstalledMarketItem(item: MarketInstallCatalogI
 
   const isEmployeePack = isEmployeePackArtifact(item)
   let plannerRefreshed = false
-  if (isEmployeePack) {
+  const pkgId = String(item.pkg_id || item.id || '').trim()
+  if (isEmployeePack && pkgId) {
     try {
-      await reloadEmployeePacks()
-      plannerRefreshed = true
+      const receipt = await reloadEmployeePacks(pkgId)
+      const results = receipt?.data?.route_results
+      plannerRefreshed = receipt?.success === true && Array.isArray(results) && results.some(
+        (row) => row?.pack_id === pkgId && (
+          (row.status === 'ready' && Array.isArray(row.paths) && row.paths.length > 0) ||
+          (row.status === 'skipped' && row.reason === 'no_backend')
+        ),
+      )
     } catch (e) {
       console.warn('[workflowEmployeeOnboard] reloadEmployeePacks failed:', e)
     }
@@ -98,7 +105,6 @@ export async function autoOnboardInstalledMarketItem(item: MarketInstallCatalogI
   const mod = resolveInstalledMod(modsStore.modsForWorkflowUi, item)
   const idSet = new Set<string>([...collectDeskEmployeeIdsFromCatalogItem(item), ...collectEmployeeIdsFromMod(mod)])
   // 市场目录行不一定带 employee/workflow_employees 字段；以统一员工目录反查兜底。
-  const pkgId = String(item.pkg_id || item.id || '').trim()
   if (!idSet.size && pkgId) {
     for (const entry of wfStore.registryEntries) {
       if (String(entry.carrierModId || '') === pkgId || entry.id === pkgId) idSet.add(entry.id)

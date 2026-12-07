@@ -1344,6 +1344,22 @@ describe('ModStore.coverage – runOneClickInstallAndOnboard', () => {
     wrapper.unmount()
   })
 
+  it('办公包已安装时刷新失败可在同一入口重试', async () => {
+    const { wrapper } = await mountModStore({ tab: 'office' })
+    await waitForAsync()
+    const vm: any = wrapper.vm
+    vm.allMods = []
+    mockReloadEmployeePacks.mockResolvedValueOnce({ success: false, message: '部分刷新失败' })
+    mockMarkProductFlowCompleted.mockClear()
+    await vm.runOneClickInstallAndOnboard()
+    expect(mockAppAlert).toHaveBeenCalledWith('部分刷新失败')
+    expect(mockMarkProductFlowCompleted).not.toHaveBeenCalled()
+    mockReloadEmployeePacks.mockResolvedValueOnce({ success: true })
+    await vm.runOneClickInstallAndOnboard()
+    expect(mockMarkProductFlowCompleted).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('tab=office 且部分安装失败时 alert 错误详情', async () => {
     mockFetchDeliverableStatus.mockResolvedValue({ deliverable: true, missing_mod_ids: [] })
     mockIsOfficeEmployeePkg.mockImplementation((id: string) => String(id || '').startsWith('office-emp-'))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import sys
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,6 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 from tests.fixtures.mod_store_routes import load_store_routes, store_client
+from tests.test_infrastructure.test_mod_bundle_lifecycle import bundle_library as bundle_library
 
 store_routes = load_store_routes(market_session=True)
 
@@ -461,20 +463,26 @@ class TestInstallFromCatalog:
         assert exc_info.value.status_code == 400
         assert "version" in exc_info.value.detail
 
-    def test_employee_pack_artifact_installs_via_registry(self):
-        """Branch: peek_artifact == ARTIFACT_EMPLOYEE_PACK → install via employee_registry."""
-        with (
-            patch.object(store_routes, "catalog_download_to", AsyncMock()),
-            patch(
-                "app.infrastructure.mods.artifact_package.peek_artifact",
-                return_value="employee_pack",
-            ),
-            patch("app.infrastructure.mods.employee_registry.get_employee_registry") as mock_reg,
-        ):
-            mock_reg.return_value.install_from_package.return_value = (True, "emp installed")
-            result = run_sync(store_routes._install_from_catalog("my-mod", "1.0", activate=True))
+    def test_employee_pack_artifact_installs_via_registry(self, bundle_library, tmp_path, monkeypatch):
+        from app.infrastructure.mods.employee_registry import get_employee_registry
+        from app.mod_sdk import tenant_employee_packs
+
+        root, _, archive, _ = bundle_library
+        package = archive("my-mod", version="1.0", artifact="employee_pack", employee={"id": "worker"})
+        record = tmp_path / "tenant_employee_packs.json"
+        monkeypatch.setenv("XCAGI_REQUIRE_SIGNED_MODS", "1")
+        monkeypatch.setattr(tenant_employee_packs, "_record_path", lambda: record)
+        monkeypatch.setattr(store_routes, "_employee_registry", lambda: get_employee_registry(str(root)))
+
+        async def download(_url, destination, **kwargs):
+            destination.write_bytes(package.read_bytes())
+
+        monkeypatch.setattr(store_routes, "catalog_download_to", download)
+        result = run_sync(store_routes._install_from_catalog("my-mod", "1.0", activate=True))
         assert result.success is True
-        assert result.message == "emp installed"
+        receipt = root / "_employees" / "my-mod" / ".xcagi-install-receipt.json"
+        assert json.loads(receipt.read_bytes())["signature_verified"] is True
+        assert tenant_employee_packs.tenant_owned_pack_ids() == {"my-mod"}
 
     def test_mod_artifact_installs_via_mod_manager_with_metadata(self):
         """Branch: mod artifact → install via mod_manager with dataclass metadata."""

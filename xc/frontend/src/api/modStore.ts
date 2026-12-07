@@ -528,8 +528,8 @@ export async function reloadEmployeePacks(packId?: string): Promise<{ success: b
     throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
   }
   return {
-    success: Boolean(data.success),
-    message: String(data.message || '已刷新'),
+    success: data.success === true,
+    message: String(data.message || (data.success === true ? '已刷新' : '刷新员工工具注册表失败')),
     data: data.data,
   }
 }
@@ -563,7 +563,8 @@ export async function installOfficeEmployeePack(options?: {
   }
 
   try {
-    await reloadEmployeePacks()
+    const receipt = await reloadEmployeePacks()
+    if (!receipt.success) errors.push(receipt.message)
   } catch (err) {
     errors.push(err instanceof Error ? err.message : '刷新员工工具注册表失败')
   }
