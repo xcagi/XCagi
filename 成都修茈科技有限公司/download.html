@@ -207,8 +207,8 @@
           <h1 id="xcagi-title">把小C，请进你的桌面。</h1>
           <p class="hero-lead">本地工作，行业 Mod 按需安装。</p>
           <a class="btn-primary" id="hero-download" href="#platforms">选择下载版本</a>
-          <p class="version" id="version" aria-live="polite">正在获取最新版本…</p>
-          <div class="hero-links"><a href="#platforms">全部平台 ↓</a><a href="/download/releases">更新日志</a></div>
+          <p class="version" id="version" aria-live="polite">选择设备以查看已核验的安装包。</p>
+          <div class="hero-links"><a href="#platforms">全部平台 ↓</a><a href="/download/releases">最近产品更新 <!-- BEGIN RELEASE SUMMARY -->v1.0.0.9 · 2026-12-07<!-- END RELEASE SUMMARY --></a></div>
         </div>
         <section class="hero-visual" id="showcase" aria-label="XCAGI 产品界面">
           <div class="app-window">
@@ -226,13 +226,19 @@
         <div class="container">
           <div class="download-box__head">
             <h2 id="platform-title">全部平台</h2>
-            <div class="tabs" role="group" aria-label="选择 XCAGI 平台">
+            <div class="tabs" hidden role="group" aria-label="选择 XCAGI 平台">
               <button class="tab is-active" id="desktop-tab" type="button" aria-pressed="true" aria-controls="download-list">桌面端</button>
               <button class="tab" id="android-tab" type="button" aria-pressed="false" aria-controls="download-list">移动端</button>
             </div>
           </div>
-          <div class="download-list" id="download-list" aria-live="polite" aria-label="XCAGI 可下载版本"></div>
-          <noscript><p>请启用 JavaScript 查看可下载版本。</p></noscript>
+          <div class="download-list" id="download-list" aria-live="polite" aria-label="XCAGI 可下载版本">
+            <p><strong>Windows</strong> · 64 位电脑</p>
+            <p><strong>macOS</strong> · 请在「关于本机」确认 Apple Silicon 或 Intel 芯片。</p>
+            <p><strong>移动端</strong> · Android 实验版、iOS 与 HarmonyOS 按各平台发布状态提供。</p>
+          </div>
+          <p class="download-note" id="previous-download" hidden></p>
+          <p class="download-note"><a href="/download-release.json">查看官方发布清单</a> · <a href="/contact.html">获取安装帮助</a></p>
+          <noscript><p>可查看上方发布清单。启用 JavaScript 后，可直接选择已核验的安装包。</p></noscript>
           <div class="web-row"><strong>Web</strong><span>AI 市场</span><a class="btn-outline" href="/market/">打开 →</a></div>
           <p class="pending" id="pending" hidden>部分安装包暂未开放。</p>
           <p class="download-note" id="download-note" hidden></p>
@@ -283,7 +289,6 @@
         var releases = window.XCReleaseData
         if (!releases) {
           document.getElementById('version').textContent = '版本服务暂不可用，请刷新页面重试。'
-          document.getElementById('pending').hidden = false
           return
         }
         var state = { pointer: null, manifest: null, windowsHotfix: null, loaded: false,
@@ -327,13 +332,18 @@
           var status = releaseView().platform(platform, arch || state.macArch)
           var artifact = status.artifact
           return artifact ? 'v' + status.version + ' · ' + Math.max(1, Math.round(artifact.size / 1048576)) + ' MB' +
-            (status.temporary ? ' · ' + (status.temporary.signature_status === 'unsigned' ? '未签名' : '已签名') : (platform === 'ios' || platform === 'harmony' ? ' · ' + status.channel : '')) : (state.loaded ? '暂未开放' : '核验中')
+            (status.temporary ? ' · ' + (status.temporary.signature_status === 'unsigned' ? '未签名' : '已签名') : (platform === 'ios' || platform === 'harmony' ? ' · ' + status.channel : '')) : (!state.loaded ? '核验后提供下载' : (!state.pointer || (state.pointer.release_ready && !state.manifest) ? '暂时无法核验' : '暂无已核验安装包'))
         }
         function applyReleaseSnapshot(snapshot) {
           state.pointer = snapshot.pointer
           state.manifest = snapshot.manifest
           state.windowsHotfix = snapshot.windowsHotfix
           state.loaded = true
+          if (typeof releases.downloadSummary === 'function') {
+            var previous = document.getElementById('previous-download')
+            previous.textContent = releases.downloadSummary(snapshot).previous
+            previous.hidden = !previous.textContent
+          }
           render()
         }
 
@@ -394,9 +404,9 @@
           var current = releaseView()
           var hotfix = current.interim()
           var version = state.tab === 'android' ? current.androidVersion : current.version
-          versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 实验版本 ' : '下载版本 ') : (state.loaded ? '版本信息暂不可用' : '版本信息加载中…'))
+          versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 实验版本 ' : '下载版本 ') : (state.loaded ? '版本信息暂不可用，可查看官方发布清单。' : '选择设备以查看已核验的安装包。'))
           if (version) versionEl.append(textElement('b', '', version))
-          pendingEl.hidden = rows().every(function (row) { return !row.unavailable && Boolean(downloadUrl(row.platform, row.arch)) })
+          pendingEl.hidden = !state.loaded || !state.pointer || rows().every(function (row) { return !row.unavailable && Boolean(downloadUrl(row.platform, row.arch)) })
           noteEl.classList.toggle('is-warning', Boolean(hotfix) && hotfix.signature_status === 'unsigned' && state.tab === 'desktop')
           noteEl.hidden = state.tab === 'desktop' && !hotfix
           noteEl.textContent = state.tab === 'android'
@@ -419,7 +429,7 @@
             var copy = textElement('span', 'download-item__copy', '')
             copy.append(textElement('strong', '', row.name))
             if (meta) copy.append(textElement('span', '', meta))
-            link.append(copy, textElement('span', 'download-item__action', rowHotfix && available ? '下载临时包' : available ? '下载' : '待开放'))
+            link.append(copy, textElement('span', 'download-item__action', rowHotfix && available ? '下载临时包' : available ? '下载' : '未提供下载'))
             if (!available)
               link.addEventListener('click', function (event) {
                 event.preventDefault()
@@ -448,6 +458,7 @@
         state.preferredPlatform = detectPlatform()
         state.macArch = detectMacArch()
         if (state.preferredPlatform === 'android') state.tab = 'android'
+        desktopTab.parentElement.hidden = false
         setTab(state.tab)
         if (typeof releases.watch === 'function') releases.watch(applyReleaseSnapshot)
         else {

@@ -75,6 +75,92 @@
       return true
     })
   }
+  var groups = {
+    '新增':'新增能力', '优化':'体验提升', '架构':'核心架构', '修复':'可靠性提升',
+    '安全':'安全与权限', '移除':'精简优化', '交付':'多端体验', '历史':'产品进展'
+  }
+  // Keep the shared release projection untouched. This page only displays
+  // product-facing excerpts and never determines availability or promotion.
+  var internal = /(?:候选构建|未签名|未验收|待核[对验实]|待对账|待全端|待完成|签名|公证|签约级|制品|校验值|校验信息|SHA[\s_-]?\d*|git_sha|build.info|versionName|versionCode|AppScope|VERSION\.md|manifest|download.release|release_ready|CI(?:\b|门禁)|pytest|Flake8|Bandit|Safety|mypy|OpenAPI|GitHub|PR\s*#|Issue\s*#|#\d+|https?:\/\/|(?:^|[\s：:])\/[a-z][\w/-]*|[a-f0-9]{40,64}|[<>]|主干合入|构建入口|构建号|构建记录|构建候选|工具链版本|原包|回执|验收证据|交付记录|相关客户|太阳鸟|sunbird|CHANGELOG|部署到生产|仅供管理员|手动下载|覆盖安装|验收待|待签名|暂未推送|仍停留在|继续使用已验收|构建过程|构建记录)/i
+  function publicTitle(release, notes) {
+    if (release.publication_state === 'candidate' || release.publication_state === 'accepted') {
+      if (!notes.size) return '版本记录'
+      var title = typeof release.title === 'string' ? release.title : ''
+      // A platform-specific historical title identifies the work, not release readiness.
+      if (/^HarmonyOS ARM64/.test(title)) return notes.has('架构') ? '鸿蒙端架构统一' : '鸿蒙端适配进展'
+      return '产品能力升级'
+    }
+    var title = typeof release.title === 'string' ? release.title.trim() : ''
+    title = title.replace(/验证版本$/, '验证').replace(/与 CI /, '与系统').replace(/认证、异步、锁与系统全面硬化/, '认证、异步与并发可靠性')
+    return title && !internal.test(title) ? title : '功能与体验更新'
+  }
+  function stateLabel(release) {
+    if (release.kind === 'milestone') return '历史里程碑'
+    if (release.publication_state === 'published') return '正式发布'
+    if (release.publication_state === 'candidate' || release.publication_state === 'accepted') return ''
+    return '历史演进'
+  }
+  function productNotes(release) {
+    var result = new Map()
+    var candidate = release.kind !== 'milestone' && ['candidate','accepted'].includes(release.publication_state)
+    if (release.publication_state === 'withdrawn') return result
+    ;(Array.isArray(release.notes) ? release.notes : []).forEach(function (raw) {
+      if (typeof raw !== 'string') return
+      var match = /^(新增|优化|修复|安全|架构|移除|交付)：(.+)$/.exec(raw.trim())
+      // New daily candidates require explicitly authored product categories.
+      // Old milestones predate that contract, so keep only clean legacy excerpts.
+      if (!match && candidate) return
+      var note = match ? match[2] : raw.trim()
+      var category = match ? match[1] : (/架构|分层|总线|统一登录|单轨|数据库迁移|分布式锁|队列机制|同一业务代码|接口开始拆分/.test(note) ? '架构' : '历史')
+      var parts = note.split(/[；;。]+/).map(function (part) {
+        return part.trim().replace(/^主线 CHANGELOG 记载本版发布[：:]/, '')
+          .replace(/业务回执/g, '业务结果确认')
+          .replace(/相关客户已授权客户/g, '受影响的授权客户')
+          .replace(/相关客户账号/g, '相关行业账号')
+          .replace(/bundle 替换/g, '安装包替换')
+          .replace(/OTA/g, '在线更新')
+          .replace(/FastAPI Depends 统一登录/g, '统一登录')
+          .replace(/与 ProductionLineOrchestrator/g, '与生产线调度')
+          .replace(/伙伴生态 B1–B5 正式落编/g, '伙伴生态纳入统一管理')
+      }).filter(function (part) {
+        return part && !internal.test(part) && !/^(?:本条|此条|以上为|不代表|不据此|对外正式版本|当前未|历史来源)/.test(part)
+      })
+      if (!parts.length) return
+      var copy = parts.join('；') + '。'
+      if (!result.has(category)) result.set(category, [])
+      var list = result.get(category)
+      if (!list.includes(copy)) list.push(copy)
+    })
+    return result
+  }
+  function escapeText(value) {
+    return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  }
+  function productHistory(rows) {
+    var records = history(rows).filter(function (release) {
+      return /^\d+(?:\.(?:\d+|x)){1,3}$/i.test(release.version) && release.publication_state !== 'withdrawn'
+    })
+    var latest = ''
+    var cards = records.map(function (release, index) {
+      var date = /^\d{4}-\d{2}-\d{2}$/.test(release.date || '') ? release.date : ''
+      var version = 'v' + release.version
+      if (!latest && date) latest = version + ' · ' + date
+      var notes = productNotes(release)
+      var state = stateLabel(release)
+      var sections = Object.keys(groups).filter(function (key) { return notes.has(key) }).map(function (key) {
+        var items = notes.get(key).map(function (note) { return '<li>' + escapeText(note) + '</li>' })
+        return '<section class="note-group"><h4>' + groups[key] + '</h4><ul class="note-list">' + items.join('') + '</ul></section>'
+      })
+      return '<li' + (index === 0 ? ' class="featured"' : '') + '><div class="history-meta">' +
+        (date ? '<time datetime="' + date + '">' + date + '</time>' : '') +
+        '<span class="version-number">' + version + '</span>' +
+        (state ? '<span class="version-state">' + state + '</span>' : '') +
+        '</div><article class="release-card"><h3>' + escapeText(publicTitle(release, notes)) + '</h3>' +
+        (sections.length ? '<div class="note-groups">' + sections.join('') + '</div>' :
+          '<p class="version-state">暂无已整理的产品功能说明。</p>') + '</article></li>'
+    })
+    return { cards: cards.join('\n'), latest: latest }
+  }
   function manifestUrl(pointer) {
     if (!pointer || !versionPattern.test(pointer.download_version || '')) return ''
     var base = pointer.release_root || pointer.cos_base_url || origin + '/xcagi-v' + pointer.download_version
@@ -132,6 +218,31 @@
     }
     return { version: version, androidVersion: androidVersion, filename: filename, entry: entry, interim: interim, platform: platform }
   }
-  root.XCReleaseData = { fetchJson: fetchJson, history: history, manifestUrl: manifestUrl, view: view,
-    readSnapshot: readSnapshot, watch: watch, stopWatching: function () { stopWatching() } }
+  function downloadSummary(snapshot) {
+    var current = view(snapshot.pointer, snapshot.manifest, snapshot.windowsHotfix)
+    var platforms = [['win', 'x64', 'Windows'], ['mac', 'arm64', 'macOS Apple Silicon'], ['mac', 'x64', 'macOS Intel'],
+      ['android', '', 'Android 实验版'], ['ios', '', 'iOS'], ['harmony', '', 'HarmonyOS']]
+    var available = platforms.map(function (row) {
+      var result = current.platform(row[0], row[1])
+      return result.artifact ? row[2] + ' v' + result.version + (result.temporary ? '（临时包）' : '') : ''
+    }).filter(Boolean).join(' / ')
+    // Persist display text only. Each download still requires this request's validated artifact.
+    var key = 'xcagi.public-download-summary.v1'
+    var previous = ''
+    try {
+      if (available) root.localStorage.setItem(key, new Date().toISOString() + '|' + available)
+      else if (snapshot.pointer && (snapshot.pointer.release_ready === false || snapshot.manifest)) {
+        root.localStorage.removeItem(key)
+      } else {
+        var saved = root.localStorage.getItem(key) || ''
+        var parts = saved.split('|')
+        if (parts.length === 2 && parts[1].length <= 300 && /^\d{4}-\d{2}-\d{2}T/.test(parts[0]) && Number.isFinite(Date.parse(parts[0]))) {
+          previous = '上次核验（' + new Date(parts[0]).toLocaleString('zh-CN') + '）：' + parts[1]
+        }
+      }
+    } catch { /* Storage may be disabled in private browsing. */ }
+    return { available: available, previous: previous }
+  }
+  root.XCReleaseData = { fetchJson: fetchJson, history: history, productHistory: productHistory, manifestUrl: manifestUrl, view: view,
+    readSnapshot: readSnapshot, downloadSummary: downloadSummary, watch: watch, stopWatching: function () { stopWatching() } }
 })(typeof window === 'undefined' ? globalThis : window)

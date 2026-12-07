@@ -33,7 +33,7 @@
 
 | 消费端 | 实际生成 / 发布路径与当前缺口 |
 |---|---|
-| 官网历史 / 下载 | `product_lines_status.py::generated_views` 复用 `scripts/release/public_release_notes.py` 生成公开脱敏历史；HTML 读 `/data/release-history.json`。下载仍核对既有指针与原包 manifest/hotfix，不以历史决定可用性。`generate-download-manifest.py::load_release_history` 已读取同目录。 |
+| 官网历史 / 下载 | `product_lines_status.py::generated_views` 复用 `scripts/release/public_release_notes.py` 生成公开脱敏历史；同一展示函数生成版本演进完整 HTML 及首页、下载页的最近产品更新摘要。页面首次访问即可读，联网从 `/data/release-history.json` 刷新；请求失败保留上次历史，明确撤回的记录从列表移除。下载仍核对既有指针与原包 manifest/hotfix，不以历史决定可用性。`generate-download-manifest.py::load_release_history` 已读取同目录。 |
 | 发布说明 | 官网 notes 同源；`generate-update-metadata.mjs` 从冻结构建 SHA 读取公开投影；历史构建缺投影时明确显示暂无已核对说明。每日 `docs/changelog/YYYY-MM-DD.md` 的 `## 对外候选说明` 仅接受 `- 新增：…` 等分类短句（新增/优化/修复/安全/架构/移除/交付），禁止复制内部证据、工单、客户数据；候选不等于发布。 |
 | 客户端更新 | 桌面 `SKU_UPDATE_URL` 交给 electron-updater。自定义 provider 验证同一份频道清单的 Ed25519 签名，上游按清单选择、校验和安装制品。Windows 未签名候选走临时手动下载。Android 官网 APK 由系统下载安装。iOS 通过已发布的 App Store 版本更新。HarmonyOS 通过华为应用市场的已发布版本更新。 |
 | GitHub Release | 桌面构建读取官网同源的发布说明并建立 draft。正式晋级核对完整 Git SHA、版本、构建运行号、Mac 与 Windows 验签回执、安装器 SHA-256、官网与 stable 清单及生产部署前后读回。 |

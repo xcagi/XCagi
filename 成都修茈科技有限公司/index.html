@@ -272,7 +272,8 @@
       <details class="home-platform-details">
         <summary>版本与平台</summary>
         <div class="home-platform-info">
-          <p id="home-release-status" aria-live="polite">正在核对官方下载版本…</p>
+          <p><a href="/download/releases">最近产品更新 <!-- BEGIN RELEASE SUMMARY -->v1.0.0.9 · 2026-12-07<!-- END RELEASE SUMMARY --></a></p>
+          <p id="home-release-status" aria-live="polite">可在下载中心查看各平台安装包和适用设备。</p>
           <ul class="home-platforms" aria-label="正式平台状态">
             <li>Windows <span data-platform-status="Windows 桌面">签约级</span></li>
             <li>macOS <span data-platform-status="macOS 桌面">签约级</span></li>
@@ -397,13 +398,10 @@
     return
   }
   releases.watch(function (snapshot) {
-    var current = releases.view(snapshot.pointer, snapshot.manifest, snapshot.windowsHotfix)
-    var platforms = [['win', 'x64', 'Windows'], ['mac', 'arm64', 'macOS Apple Silicon'], ['mac', 'x64', 'macOS Intel'], ['android', '', 'Android 实验版']]
-    var available = platforms.map(function (row) {
-      var result = current.platform(row[0], row[1])
-      return result.artifact ? row[2] + ' v' + result.version + (result.temporary ? '（临时包）' : '') : ''
-    }).filter(Boolean)
-    status.textContent = available.length ? '当前开放下载：' + available.join(' / ') : '当前未核实可下载的安装包'
+    if (typeof releases.downloadSummary !== 'function') return
+    var summary = releases.downloadSummary(snapshot)
+    status.textContent = summary.available ? '当前开放下载：' + summary.available :
+      (summary.previous ? '当前下载状态暂时无法核验。' + summary.previous : '当前未核实可下载的安装包。')
   })
 })()
 </script>

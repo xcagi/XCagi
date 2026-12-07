@@ -96,7 +96,7 @@ it('keeps historical milestones without inventing formal publication', async () 
   expect(history().textContent).not.toContain('回执')
 })
 
-it('refreshes the one product history source and clears unavailable data without stale claims', async () => {
+it('refreshes the one product history source and keeps the visible history on transport failure', async () => {
   const files: Record<string, unknown> = { [historyPath]: { release_history: [row] } }
   const fetchMock = await open(files)
   const first = history().firstChild
@@ -111,7 +111,12 @@ it('refreshes the one product history source and clears unavailable data without
   delete files[historyPath]
   window.dispatchEvent(new Event('online'))
   await tick()
+  expect(history().querySelectorAll('article')).toHaveLength(2)
+  expect(document.getElementById('history-summary')?.textContent).toContain('暂时无法刷新')
+  files[historyPath] = { release_history: [] }
+  window.dispatchEvent(new Event('online'))
+  await tick()
   expect(history().querySelectorAll('article')).toHaveLength(0)
-  expect(document.getElementById('history-summary')?.textContent).toContain('暂不可用')
+  expect(document.getElementById('history-summary')?.textContent).toContain('暂无产品更新')
   expect(fetchMock.mock.calls.every(([url]) => url === historyPath)).toBe(true)
 })

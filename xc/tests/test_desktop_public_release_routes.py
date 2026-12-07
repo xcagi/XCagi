@@ -96,11 +96,13 @@ def test_release_page_focuses_on_product_history_and_delegates_downloads() -> No
     assert '<script src="/release-data.js"></script>' in page
     assert "innerHTML" not in page
     assert "fetchJson('/data/release-history.json')" in page
-    assert "releases.history(projection.release_history)" in page
+    formatter = (site_contract_root() / "release-data.js").read_text()
+    assert "releases.productHistory(projection.release_history)" in page
     assert "releases.watch(render, readHistoryPage)" in page
-    assert "productNotes(release)" in page
+    assert "productNotes(release)" in formatter
     assert "研发进展 · 尚未正式发布" not in page
-    assert "if (state) meta.append(" in page
+    assert "<!-- BEGIN RELEASE CARDS -->" in page
+    assert '<article class="release-card">' in page
     assert "history[0]" not in page and "fallbackHistory" not in page
     assert "href=\"/download\"" in page
     for internal_display in ("current-platforms", "history-filter", "fetchJson('/download-release.json')",
