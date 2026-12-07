@@ -274,7 +274,7 @@ def seed_default_chart_of_accounts() -> dict[str, Any]:
 def journal_entry_reverse(entry_id: int, *, description: str | None = None) -> dict[str, Any]:
     """按指定凭证生成反向冲销分录。
 
-    - 原凭证不存在 → 失败；已冲销（reversed_of_id 或 reversed_at 非空）→ 失败。
+    - 原凭证不存在、未过账或已冲销（reversed_of_id 或 reversed_at 非空）→ 失败。
     - 新凭证借贷方向全部反转（借↔贷），金额不变，天然借贷平衡。
     - 原凭证标记 reversed_at=now 表示已冲销，新凭证 reversed_of_id=原凭证 id。
     """
@@ -282,6 +282,8 @@ def journal_entry_reverse(entry_id: int, *, description: str | None = None) -> d
         entry = db.query(JournalEntry).filter(JournalEntry.id == int(entry_id)).first()
         if entry is None:
             return {"success": False, "message": f"原凭证不存在: id={entry_id}"}
+        if entry.status != "posted":
+            return {"success": False, "message": "仅已过账凭证可以冲销"}
         if entry.reversed_of_id is not None or entry.reversed_at is not None:
             return {
                 "success": False,
@@ -294,6 +296,7 @@ def journal_entry_reverse(entry_id: int, *, description: str | None = None) -> d
             db.query(JournalEntry)
             .filter(
                 JournalEntry.id == entry.id,
+                JournalEntry.status == "posted",
                 JournalEntry.reversed_of_id.is_(None),
                 JournalEntry.reversed_at.is_(None),
             )
@@ -301,7 +304,7 @@ def journal_entry_reverse(entry_id: int, *, description: str | None = None) -> d
         )
         if claimed != 1:
             db.rollback()
-            return {"success": False, "message": "原凭证已被其他请求冲销，请核对原回执"}
+            return {"success": False, "message": "原凭证状态已变化或已被其他请求冲销，请核对原回执"}
         db.refresh(entry)
         new_entry = JournalEntry(
             entry_no=_generate_entry_no(),
