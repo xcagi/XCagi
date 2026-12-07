@@ -158,7 +158,11 @@ def api_public_contact_submit(
         from modstore_server.cs_intake_link import verify_cs_intake_token as _verify_cs
     except ModuleNotFoundError:
         _verify_cs = None
-    if body.cs_uid and body.cs_t and _verify_cs and _verify_cs(int(body.cs_uid), body.cs_t):
+    solution_origin = source == "solutions"
+    # Public company/contact fields cannot identify a customer or authorize a CRM notification.
+    # Historical, explicitly signed customer links continue to use the original signed identity.
+    if (body.cs_uid and body.cs_t and _verify_cs
+            and _verify_cs(int(body.cs_uid), body.cs_t, require_configured=solution_origin)):
         market_user_id = int(body.cs_uid)
         if source == "solutions":
             meta["solution_origin"] = True
@@ -209,7 +213,7 @@ def api_public_contact_submit(
             status_code=503, detail="提交服务暂不可用，请稍后重试"
         ) from exc
     audit_code = _facade()._format_contact_audit_code(new_id)
-    if not market_user_id:
+    if not market_user_id and not solution_origin:
         resolved = _facade()._resolve_market_user_id_by_email(email)
         if resolved:
             market_user_id = resolved
