@@ -6,6 +6,7 @@ import logging
 from typing import Any, TypeVar, cast
 
 from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from app.application.agent_orchestrator.trace_payloads import (
     agent_node_output as agent_node_payload,
@@ -58,7 +59,7 @@ def user_id_from_excel_skill_request(request: Request, body: dict[str, Any]) -> 
     return user_id_from_tool_request(request, body)
 
 
-def run_excel_skill_agent(
+def excel_skill_response(
     *,
     request: Request,
     body: dict[str, Any],
@@ -66,12 +67,10 @@ def run_excel_skill_agent(
     tool_id: str,
     action: str,
     params: dict[str, Any],
-    intent: str,
-    message: str,
-) -> dict[str, Any]:
+) -> JSONResponse:
     from app.fastapi_routes.tools_execute import run_tools_execute_agent
 
-    payload, _ = run_tools_execute_agent(
+    payload, status_code = run_tools_execute_agent(
         request=request,
         body={
             "tool_id": tool_id,
@@ -81,12 +80,12 @@ def run_excel_skill_agent(
         },
         route_path=route_path,
     )
-    return payload
+    return JSONResponse(payload, status_code=status_code)
 
 
 __all__ = [
     "agent_node_payload",
-    "run_excel_skill_agent",
+    "excel_skill_response",
     "trace_excel_route",
     "user_id_from_excel_skill_request",
 ]

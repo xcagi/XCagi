@@ -26,7 +26,6 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from app.bootstrap import get_shipment_application_service_core
 from app.fastapi_routes.domains.shipment import shipment_agent_runtime as _shipment_agent_runtime
-from app.fastapi_routes.tools_execute import _capability_http_receipt
 from app.infrastructure.auth.business_scope_gate import require_scoped_business_permission
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.security.safe_download_path import (
@@ -119,13 +118,13 @@ def shipment_generate_batch(request: Request, payload: dict[str, Any] = Body(def
     shipments = payload.get("shipments") or []
     if not shipments:
         raise HTTPException(status_code=400, detail="shipments 不能为空")
-    result = _run_shipment_orders_agent(
+    receipt, status = _run_shipment_orders_agent(
         request=request,
         action="generate_batch",
         params={"shipments": shipments},
         route_path="/api/shipment/generate-batch",
     )
-    return JSONResponse(*_capability_http_receipt(jsonable_encoder(result)))
+    return JSONResponse(jsonable_encoder(receipt), status_code=status)
 
 
 @router.post("/api/shipment/generate")
@@ -137,7 +136,7 @@ def shipment_generate(request: Request, payload: dict[str, Any] = Body(default_f
     if not products:
         raise HTTPException(status_code=400, detail="产品列表不能为空")
     try:
-        result = _run_shipment_orders_agent(
+        receipt, status = _run_shipment_orders_agent(
             request=request,
             action="generate",
             params={
@@ -151,7 +150,7 @@ def shipment_generate(request: Request, payload: dict[str, Any] = Body(default_f
             },
             route_path="/api/shipment/generate",
         )
-        return JSONResponse(*_capability_http_receipt(result))
+        return JSONResponse(receipt, status_code=status)
     except RECOVERABLE_ERRORS:
         logger.exception("shipment generate failed")
         return JSONResponse(
@@ -179,7 +178,7 @@ def shipment_print(request: Request, payload: dict[str, Any] = Body(default_fact
                 int(order_id)
             except RECOVERABLE_ERRORS:
                 raise HTTPException(status_code=400, detail="order_id 无效")
-        result = _run_shipment_orders_agent(
+        receipt, status = _run_shipment_orders_agent(
             request=request,
             action="print",
             params={
@@ -188,7 +187,7 @@ def shipment_print(request: Request, payload: dict[str, Any] = Body(default_fact
             },
             route_path="/api/shipment/print",
         )
-        return JSONResponse(*_capability_http_receipt(result))
+        return JSONResponse(receipt, status_code=status)
     except HTTPException:
         raise
     except RECOVERABLE_ERRORS:
@@ -226,13 +225,13 @@ def shipment_orders_clear_shipment(
     purchase_unit = str(payload.get("purchase_unit") or "").strip()
     if not purchase_unit:
         raise HTTPException(status_code=400, detail="缺少购买单位参数")
-    result = _run_shipment_orders_agent(
+    receipt, status = _run_shipment_orders_agent(
         request=request,
         action="clear_shipment",
         params={"purchase_unit": purchase_unit},
         route_path="/api/shipment/orders/clear-shipment",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(receipt, status_code=status)
 
 
 @router.get("/api/shipment/orders")
@@ -281,35 +280,35 @@ def shipment_orders_set_sequence(
     request: Request, payload: dict[str, Any] = Body(default_factory=dict)
 ):
     sequence = int(payload.get("sequence", 1))
-    result = _run_shipment_orders_agent(
+    receipt, status = _run_shipment_orders_agent(
         request=request,
         action="set_sequence",
         params={"sequence": sequence},
         route_path="/api/shipment/orders/set-sequence",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(receipt, status_code=status)
 
 
 @router.post("/api/shipment/orders/reset-sequence")
 def shipment_orders_reset_sequence(request: Request):
-    result = _run_shipment_orders_agent(
+    receipt, status = _run_shipment_orders_agent(
         request=request,
         action="reset_sequence",
         params={},
         route_path="/api/shipment/orders/reset-sequence",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(receipt, status_code=status)
 
 
 @router.delete("/api/shipment/orders/clear-all")
 def shipment_orders_clear_all(request: Request):
-    result = _run_shipment_orders_agent(
+    receipt, status = _run_shipment_orders_agent(
         request=request,
         action="clear_all",
         params={},
         route_path="/api/shipment/orders/clear-all",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(receipt, status_code=status)
 
 
 @router.get("/api/shipment/orders/{order_number}")
@@ -389,7 +388,7 @@ def shipment_records_create(request: Request, payload: dict[str, Any] = Body(...
     products = payload.get("products") or []
     if not isinstance(products, list):
         products = []
-    result = _run_shipment_records_agent(
+    receipt, status = _run_shipment_records_agent(
         request=request,
         action="create",
         params={
@@ -399,7 +398,7 @@ def shipment_records_create(request: Request, payload: dict[str, Any] = Body(...
         },
         route_path="/api/shipment/shipment-records/record",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(receipt, status_code=status)
 
 
 @router.patch("/api/shipment/shipment-records/record")
@@ -407,13 +406,13 @@ def shipment_records_patch(request: Request, payload: dict[str, Any] = Body(...)
     record_id = payload.get("id")
     if not record_id:
         raise HTTPException(status_code=400, detail="缺少记录 ID")
-    result = _run_shipment_records_agent(
+    receipt, status = _run_shipment_records_agent(
         request=request,
         action="update",
         params={**payload, "id": int(record_id)},
         route_path="/api/shipment/shipment-records/record",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(receipt, status_code=status)
 
 
 @router.delete("/api/shipment/shipment-records/record")
@@ -421,13 +420,13 @@ def shipment_records_delete(request: Request, payload: dict[str, Any] = Body(...
     record_id = payload.get("id")
     if not record_id:
         raise HTTPException(status_code=400, detail="缺少记录 ID")
-    result = _run_shipment_records_agent(
+    receipt, status = _run_shipment_records_agent(
         request=request,
         action="delete",
         params={"id": int(record_id)},
         route_path="/api/shipment/shipment-records/record",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(receipt, status_code=status)
 
 
 @router.get("/api/shipment/shipment-records/export")

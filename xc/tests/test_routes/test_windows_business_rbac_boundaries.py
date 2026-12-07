@@ -326,7 +326,7 @@ def test_mod_shipment_print_resolves_files_only_inside_the_session_tenant(
 
     def fake_agent(**kwargs):
         calls.append((current_tenant_id(), kwargs["params"]["file_path"]))
-        return {"success": True}
+        return {"success": True}, 200
 
     monkeypatch.setattr(shipment_orders, "_run_shipment_orders_agent", fake_agent)
     mod = import_mod_backend_py(

@@ -333,7 +333,7 @@ def test_personal_plan_http_boundaries_preserve_paid_session(
     monkeypatch.setattr(
         shipment_orders,
         "_run_shipment_records_agent",
-        lambda **kw: writes.append(kw) or {"success": True},
+        lambda **kw: writes.append(kw) or ({"success": True}, 200),
     )
     application = FastAPI()
     application.add_middleware(ModContextMiddleware)
