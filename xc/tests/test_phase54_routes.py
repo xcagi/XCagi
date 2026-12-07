@@ -1139,17 +1139,24 @@ def test_report_export_defaults(report_client: TestClient, mock_report_svc: Magi
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "disposition"),
+    [
+        ("probe", 'attachment; filename="probe.xlsx"'),
+        ("工单", "attachment; filename*=UTF-8''%E5%B7%A5%E5%8D%95.xlsx"),
+    ],
+)
 def test_report_export_returns_xlsx_download(
-    report_client: TestClient, mock_report_svc: MagicMock
+    report_client: TestClient, mock_report_svc: MagicMock, name: str, disposition: str
 ) -> None:
     mock_report_svc.export_to_excel.return_value = {
         "success": True,
         "data": b"xlsx-bytes",
-        "filename": "probe.xlsx",
+        "filename": f"{name}.xlsx",
         "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }
 
-    r = report_client.post("/api/report/export", json={"filename": "probe"})
+    r = report_client.post("/api/report/export", json={"filename": name})
 
     assert r.status_code == 200
     assert r.content == b"xlsx-bytes"
@@ -1157,7 +1164,7 @@ def test_report_export_returns_xlsx_download(
         r.headers["content-type"]
         == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
-    assert r.headers["content-disposition"] == 'attachment; filename="probe.xlsx"'
+    assert r.headers["content-disposition"] == disposition
 
 
 # ---------------------------------------------------------------------------

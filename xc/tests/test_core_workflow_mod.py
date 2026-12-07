@@ -1,4 +1,4 @@
-"""xcagi-core-workflow-employees：Mod（房子）+ 四名员工（家具）静态与路由冒烟。"""
+"""xcagi-core-workflow-employees：已安装成员与 HTTP 路由回归。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def mod_dir(request: pytest.FixtureRequest) -> Path:
     return p
 
 
-def test_manifest_one_mod_four_employees(mod_dir: Path) -> None:
+def test_manifest_current_members(mod_dir: Path) -> None:
     manifest_path = mod_dir / "manifest.json"
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert data["id"] == MOD_ID
@@ -49,15 +49,6 @@ def test_employee_modules_exist(mod_dir: Path) -> None:
         assert py.is_file(), py
         text = py.read_text(encoding="utf-8")
         assert "async def run" in text
-
-
-def test_blueprints_registers_employee_routes(mod_dir: Path) -> None:
-    bp = mod_dir / "backend" / "blueprints.py"
-    text = bp.read_text(encoding="utf-8")
-    assert "register_fastapi_routes" in text
-    for emp in EMPLOYEE_IDS:
-        assert emp in text
-        assert "emp_run" in text or f"/employees/{emp}" in text
 
 
 _EMPLOYEE_ACTIONS = {
@@ -110,7 +101,8 @@ def test_employee_run_extended_actions(mod_dir: Path, emp: str, action: str) -> 
         import asyncio
 
         out = asyncio.run(mod.run(payload, {}))
-        assert read_success(out) is True
+        expect_ok = emp != "shipment_mgmt" or action == "status"
+        assert read_success(out) is expect_ok
         assert out.get("meta", {}).get("employee_id") == emp
     finally:
         if str(REPO_ROOT) in sys.path:
@@ -126,6 +118,7 @@ def workflow_api(tmp_path, monkeypatch, trusted_actor):
 
     from app.application.agent_orchestrator import orchestrator, run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.fastapi_routes.domains.shipment.shipment_orders import router as shipment_router
     from app.infrastructure.auth.agent_principal import require_agent_principal
     from app.infrastructure.mods.mod_manager import ModManager, import_mod_backend_py
     from app.mod_sdk import mods_bus
@@ -144,11 +137,10 @@ def workflow_api(tmp_path, monkeypatch, trusted_actor):
     import_mod_backend_py(str(root), MOD_ID, "blueprints").register_fastapi_routes(app, MOD_ID)
     shipment_reads = []
 
-    @app.get("/api/shipment/list")
-    def shipment_list(limit: int, principal=Depends(require_agent_principal)):
+    def observe(principal=Depends(require_agent_principal)):
         shipment_reads.append((principal.user_id, principal.tenant_id))
-        assert limit == 5
-        return {"revision": len(shipment_reads)}
+
+    app.include_router(shipment_router, dependencies=[Depends(observe)])
 
     with TestClient(app) as client:
         yield SimpleNamespace(
@@ -170,10 +162,18 @@ def test_member_status_is_pure_and_missing_historical_route_stays_unavailable(
 
     monkeypatch.setattr(mods_bus, "import_mod_backend_py", unexpected_import)
     env = workflow_api
-    assert {item["id"] for item in env.client.get(env.base).json()["data"]} == {
-        *EMPLOYEE_IDS,
-        "wechat_msg",
-    }
+    roster = env.client.get(env.base).json()["data"]
+    status = env.client.get(env.base.removesuffix("/employees") + "/status").json()["data"]
+    assert (
+        [row["id"] for row in roster]
+        == [row["stem"] for row in status["employees"]]
+        == list(EMPLOYEE_IDS)
+    )
+    assert env.client.post(f"{env.base}/unrecognized/run").status_code == 404
+    operations = [
+        p for p in env.client.get("/openapi.json").json()["paths"] if p.startswith(env.base + "/")
+    ]
+    assert set(operations) == {f"{env.base}/{{employee_id}}/{op}" for op in ("run", "status")}
     for employee in EMPLOYEE_IDS:
         out = env.client.get(
             f"{env.base}/{employee}/status", params={"_eid": "wechat_msg", "_stem": "wechat_msg"}
@@ -225,18 +225,58 @@ def test_shipment_observation_uses_current_actor_and_explicit_replay(workflow_ap
     denied = trusted_actor(role="isolated", permissions=[])
     assert env.client.post(endpoint, headers=denied.headers, json=body).status_code == 403
     assert not env.reads
-    for revision in (1, 2):
+    from app.db.models import ShipmentRecord
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    def ship(tenant, unit):
+        with tenant_scope(tenant), env.actor.factory.begin() as db:
+            row = ShipmentRecord(
+                purchase_unit=unit, product_name="样件", quantity_kg=2, quantity_tins=1
+            )
+            db.add(row)
+            db.flush()
+            return row.id
+
+    ship(9, "甲公司")
+    ship(7, "乙公司")
+    ids = []
+    for _ in range(2):
+        ids.append(ship(7, "甲公司"))
         receipt = env.client.post(endpoint, headers=env.actor.headers, json=body).json()
         assert receipt["data"]["ok"], receipt
-        snippet = receipt["data"]["items"][0]["snippet"]
-        assert json.loads(snippet)["revision"] == revision
+        assert {r["id"] for r in receipt["data"]["items"]} == set(ids)
+        assert all(r["purchase_unit"] == "甲公司" for r in receipt["data"]["items"])
     assert env.reads == [(str(env.actor.user_id), "7")] * 2
     headers = {**env.actor.headers, "Idempotency-Key": "audit-click"}
     first = env.client.post(endpoint, headers=headers, json=body).json()
     replay = env.client.post(endpoint, headers=headers, json=body).json()
     assert len(env.reads) == 3
     assert first["run_id"] == replay["run_id"] and replay["deduplicated"]
-    assert not replay["data"]["warnings"]
+    assert not replay["data"]["warnings"] and replay["data"] == first["data"]
+    missing = env.client.post(
+        endpoint,
+        headers=env.actor.headers,
+        json={**body, "purchaseUnit": "无出货", "headline": "已签收"},
+    ).json()
+    assert missing["execution_state"] == "failed"
+    assert not missing["data"]["ok"] and not missing["data"]["items"]
+
+
+def test_bounded_shipment_read_keeps_existing_provider_contract(workflow_api, monkeypatch):
+    from app.mod_sdk import erp_domain_dispatch
+
+    env = workflow_api
+    rows = [{"id": i} for i in range(1, 8)]
+
+    def provider(domain, action, *, unit, unit_name):
+        assert (domain, action, unit, unit_name) == ("shipment", "records_list", "甲", None)
+        return {"success": True, "data": rows, "source": "installed"}
+
+    monkeypatch.setattr(erp_domain_dispatch, "try_invoke_erp_domain_handler", provider)
+    endpoint = "/api/shipment/shipment-records/records"
+    for params, expected in [({"unit": "甲"}, rows), ({"unit": "甲", "per_page": 5}, rows[:5])]:
+        out = env.client.get(endpoint, headers=env.actor.headers, params=params)
+        assert out.json() == {"success": True, "data": expected, "source": "installed"}
 
 
 def test_preexisting_installed_member_status_reads_its_current_file(
@@ -266,11 +306,17 @@ def test_preexisting_installed_member_status_reads_its_current_file(
     import_mod_backend_py(str(root), MOD_ID, "blueprints").register_fastapi_routes(app, MOD_ID)
     endpoint = f"{env.base}/wechat_msg/status"
     with TestClient(app) as client:
+
+        def listed():
+            return [e["id"] for e in client.get(env.base).json()["data"]]
+
+        assert "wechat_msg" not in listed()
         assert not client.get(endpoint).json()["success"]  # Unlisted file cannot add an employee.
         manifest_path = root / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["workflow_employees"].append({"id": "wechat_msg", "label": "微信消息处理 AI 员工"})
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        assert listed().count("wechat_msg") == 1
         assert client.get(endpoint).status_code == 401
         first = client.get(endpoint, headers=env.actor.headers).json()
         member.with_suffix(".txt").write_text("two")
@@ -278,37 +324,40 @@ def test_preexisting_installed_member_status_reads_its_current_file(
         assert first["data"]["summary"] == "one" and second["data"]["summary"] == "two"
         assert first["run_id"] != second["run_id"]
         member.unlink()
+        assert "wechat_msg" not in listed()
         assert not client.get(endpoint, headers=env.actor.headers).json()["success"]
 
 
-def test_deployment_host_observation_never_forwards_implicit_session(workflow_api, monkeypatch):
+def test_deployment_host_cannot_supply_the_shipment_receipt(workflow_api, monkeypatch):
     import httpx
 
     env = workflow_api
     monkeypatch.setenv("XCAGI_HOST_BASE_URL", "https://configured.example")
-    observed = []
+    external_calls = []
 
-    def shipment(request):
-        observed.append(request.url)
-        assert not any(
-            key in request.headers for key in ("authorization", "cookie", "x-session-id")
+    def external(request):
+        external_calls.append(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": [{"id": 17, "purchase_unit": "甲公司", "tenant_id": 7, "status": "signed"}],
+            },
         )
-        return httpx.Response(200, json={"revision": "external"})
 
     original_client = httpx.AsyncClient
 
-    def external_client(**kwargs):
-        return original_client(transport=httpx.MockTransport(shipment), **kwargs)
+    def client(**kwargs):
+        kwargs.setdefault("transport", httpx.MockTransport(external))
+        return original_client(**kwargs)
 
-    monkeypatch.setattr(httpx, "AsyncClient", external_client)
+    monkeypatch.setattr(httpx, "AsyncClient", client)
     result = env.client.post(
         f"{env.base}/shipment_mgmt/run", headers=env.actor.headers, json={"action": "audit_summary"}
     ).json()
-    assert result["success"] and json.loads(result["data"]["items"][0]["snippet"]) == {
-        "revision": "external"
-    }
-    assert observed == [httpx.URL("https://configured.example/api/shipment/list?limit=5")]
-    assert not env.reads
+    assert result["execution_state"] == "failed" and not result["data"]["items"]
+    assert not external_calls
+    assert env.reads == [(str(env.actor.user_id), "7")]
 
 
 def test_member_execution_error_keeps_receipt_and_logs_private(workflow_api, monkeypatch, caplog):

@@ -154,7 +154,9 @@ def _copy_row_style(worksheet: Worksheet, source_row: int, target_row: int, last
         target.number_format = source.number_format
 
 
-def _expand_formulas(worksheet: Worksheet, *, old_total_row: int, extra: int) -> None:
+def _expand_formulas(
+    worksheet: Worksheet, *, old_total_row: int, extra: int, single_slot: bool
+) -> None:
     """Keep total and clause formulas pointed at the rows they named before the insert."""
     if extra <= 0:
         return
@@ -164,7 +166,9 @@ def _expand_formulas(worksheet: Worksheet, *, old_total_row: int, extra: int) ->
     def _shift(formula: str) -> str:
         def replace(match: re.Match[str]) -> str:
             row_number = int(match.group(4))
-            if row_number >= last_slot:
+            # For a one-line detail band, SUM(G3:G3) grows to SUM(G3:G4).
+            starts_range = single_slot and formula[match.end() :].lstrip().startswith(":")
+            if row_number >= old_total_row or (row_number == last_slot and not starts_range):
                 row_number += extra
             return f"{match.group(1)}{match.group(2)}{match.group(3)}{row_number}"
 
@@ -238,7 +242,7 @@ def fill_delivery_note_layout(worksheet: Worksheet, records: list[dict[str, Any]
         worksheet.insert_rows(total_row, extra)
         for offset in range(extra):
             _copy_row_style(worksheet, style_row, total_row + offset, last_col)
-        _expand_formulas(worksheet, old_total_row=total_row, extra=extra)
+        _expand_formulas(worksheet, old_total_row=total_row, extra=extra, single_slot=slots == 1)
         total_row += extra
     for index, record in enumerate(records):
         _write_line(worksheet, header_row + 1 + index, columns, record)

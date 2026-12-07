@@ -1,84 +1,83 @@
-"""出货管理 AI 员工（家具）。"""
+"""打印后从宿主按购买单位回读出货记录。"""
 
 from __future__ import annotations
 
-import logging
+import json
 from pathlib import Path
-from typing import Any, Dict, Optional
 
 from app.mod_sdk.errors import RECOVERABLE_ERRORS
-
-logger = logging.getLogger(__name__)
-
-
-def _ok(
-    summary: str = "", *, items=None, warnings=None, meta: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
-    return {
-        "ok": True,
-        "summary": summary[:4000],
-        "items": list(items or []),
-        "warnings": list(warnings or []),
-        "error": "",
-        "meta": dict(meta or {}),
-    }
-
-
-def _err(msg: str, *, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    return {
-        "ok": False,
-        "summary": msg[:400],
-        "items": [],
-        "warnings": [],
-        "error": msg[:1000],
-        "meta": dict(meta or {}),
-    }
-
-
-def _action(payload: Dict[str, Any]) -> str:
-    return str((payload or {}).get("action") or "status").strip() or "status"
-
-
-async def _host_get(ctx: Dict[str, Any], path: str) -> Dict[str, Any]:
-    http_get = ctx.get("http_get")
-    if not callable(http_get):
-        return {"ok": False, "error": "http_get unavailable"}
-    base = str(ctx.get("host_base_url") or "http://127.0.0.1:5000").rstrip("/")
-    url = f"{base}{path if path.startswith('/') else '/' + path}"
-    try:
-        out = await http_get(url, timeout=30)
-        return out if isinstance(out, dict) else {"ok": False, "error": "invalid response"}
-    except RECOVERABLE_ERRORS as exc:
-        return {"ok": False, "error": str(exc)[:500]}
-
 
 EMPLOYEE_ID = "shipment_mgmt"
 
 
-async def run(payload: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
-    act = _action(payload)
-    if act == "status":
+async def _audit_items(ctx: dict, unit: str) -> list[dict] | None:
+    read = ctx.get("http_get")
+    if not callable(read):
+        return None
+    base = str(ctx.get("host_base_url") or "http://127.0.0.1:5000").rstrip("/")
+    response = await read(
+        base + "/api/shipment/shipment-records/records",
+        params={"unit": unit, "per_page": 5},
+        timeout=30,
+    )
+    if (
+        not isinstance(response, dict)
+        or response.get("ok") is not True
+        or response.get("status") != 200
+    ):
+        return None
+    body = json.loads(response.get("text") or "null")
+    if (
+        not isinstance(body, dict)
+        or body.get("success") is not True
+        or body.get("ok", True) is not True
+        or not isinstance(body.get("data"), list)
+    ):
+        return None
+    items = []
+    for row in body["data"][:5]:
+        if (
+            not isinstance(row, dict)
+            or type(row.get("id")) is not int
+            or row["id"] <= 0
+            or not isinstance(row.get("purchase_unit"), str)
+            or (unit and row["purchase_unit"].strip() != unit)
+            or "tenant_id" not in row
+            or row["tenant_id"] != (ctx.get("tenant_id") or None)
+        ):
+            return None
+        items.append({key: row.get(key) for key in ("id", "purchase_unit", "status")})
+    if items:
+        # Keep the legacy preview field limited to the verified business columns.
+        items[0]["snippet"] = json.dumps({"success": True, "data": items}, ensure_ascii=False)[:500]
+    return items
+
+
+async def run(payload: dict, ctx: dict) -> dict:
+    action = str(payload.get("action") or "status").strip() or "status"
+    if action == "status":
         from app.mod_sdk.mods_bus import workflow_employee_entry
 
         return workflow_employee_entry(Path(__file__).resolve().parents[2], EMPLOYEE_ID)["status"]
-    if act == "audit_summary":
-        unit = str((payload or {}).get("purchaseUnit") or "").strip()
-        headline = str((payload or {}).get("headline") or "").strip()
-        resp = await _host_get(ctx, "/api/shipment/list?limit=5")
-        if not resp.get("ok"):
-            return _ok(
-                (headline or "审计占位：宿主出货列表暂不可用（仍可由前端工作流完成审计展示）。"),
-                warnings=[str(resp.get("error") or "unavailable")[:200]],
-                meta={"employee_id": EMPLOYEE_ID, "action": act, "purchase_unit": unit[:120]},
-            )
-        text = str(resp.get("text") or "")[:500]
-        summary = headline or "已请求宿主出货记录摘要（薄封装）。"
-        return _ok(
-            summary,
-            items=[{"snippet": text, "purchase_unit": unit}] if text or unit else [],
-            meta={"employee_id": EMPLOYEE_ID, "action": act},
-        )
-    return _err(
-        f"不支持的 action: {act}",
-        meta={"employee_id": EMPLOYEE_ID, "supported": ["status", "audit_summary"]},
-    )
+    meta = {"employee_id": EMPLOYEE_ID, "action": action}
+    items = []
+    if action == "audit_summary":
+        try:
+            items = await _audit_items(ctx, str(payload.get("purchaseUnit") or "").strip())
+        except RECOVERABLE_ERRORS:
+            items = None
+        if items is None:
+            error = "无法核对当前账号的出货回执"
+        else:
+            error = "" if items else "当前查询未返回可核对的出货记录"
+    else:
+        meta["supported"] = ["status", "audit_summary"]
+        error = f"不支持的 action: {action}"[:400]
+    return {
+        "ok": not error,
+        "summary": error or f"购买单位出货记录查询返回 {len(items)} 条，单笔打印与签收状态待核对",
+        "items": items or [],
+        "warnings": [],
+        "error": error,
+        "meta": meta,
+    }

@@ -234,6 +234,7 @@ def register_tenant_shipment_routes(router) -> None:
 
     @router.get("/orders/export")
     def mod_order_export(
+        request: Request,
         unit: str | None = None,
         purchase_unit: str | None = None,
         template_id: str | None = None,
@@ -243,7 +244,7 @@ def register_tenant_shipment_routes(router) -> None:
         if user.tenant_id is None:
             raise HTTPException(status_code=403, detail="企业归属缺失")
         with tenant_scope(user.tenant_id):
-            return shipment_orders.api_orders_export(unit, purchase_unit, template_id, status)
+            return shipment_orders.api_orders_export(request, unit, purchase_unit, template_id, status)
 
     @router.delete("/orders/clear-all")
     def mod_order_clear_all(request: Request, user=Depends(require_permission("shipment.edit"))):

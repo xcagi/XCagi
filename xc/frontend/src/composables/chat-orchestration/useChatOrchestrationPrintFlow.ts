@@ -9,7 +9,6 @@ import type { usePrintService } from '../usePrintService'
 import type { useShipmentTask } from '../useShipmentTask'
 import { isStartPrintMessage } from '@/utils/textParser'
 import { fetchShipmentRecordsForUnit, summarizeShipmentRecordsForAudit } from '@/utils/shipmentMgmtPostPrint'
-import { isCoreWorkflowModInstalled } from '@/constants/coreWorkflowMod'
 import { dispatchCoreWorkflowModRun } from '@/workflow/coreWorkflowDispatcher'
 import type { ChatLocalScope, ChatOrchestrationAddAndSaveMessage } from './chatOrchestrationShared'
 
@@ -76,7 +75,7 @@ export function useChatOrchestrationPrintFlow(deps: ChatOrchestrationPrintFlowDe
     const rows = await fetchShipmentRecordsForUnit(unit)
     if (!scope.isCurrent()) return
     const summary = summarizeShipmentRecordsForAudit(rows, unit, ctx.orderId)
-    dispatchCoreWorkflowModRun(isCoreWorkflowModInstalled(modsStore.modsForUi), 'shipment_mgmt', {
+    dispatchCoreWorkflowModRun(modsStore.modsForUi, 'shipment_mgmt', {
       action: 'audit_summary',
       purchaseUnit: unit,
       orderId: ctx.orderId,

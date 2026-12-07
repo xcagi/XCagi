@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+import * as transport from '@/utils/apiBase'
+import type { ModWithWorkflowEmployees } from '@/utils/modWorkflowEmployees'
 import { useChatOrchestrationPrintFlow } from './useChatOrchestrationPrintFlow'
 import { useOnboardingFirstOrderRun } from '../useOnboardingFirstOrderRun'
 import type { ChatLocalScope } from './chatOrchestrationShared'
@@ -7,7 +9,6 @@ import type { ChatLocalScope } from './chatOrchestrationShared'
 const { audit, dispatch, createRun, bindRun } = vi.hoisted(() => ({ audit: vi.fn(), dispatch: vi.fn(), createRun: vi.fn(), bindRun: vi.fn(() => true) }))
 vi.mock('@/utils/shipmentMgmtPostPrint', () => ({ fetchShipmentRecordsForUnit: audit, summarizeShipmentRecordsForAudit: () => ({ headline: 'audit', detailLines: ['audit'] }) }))
 vi.mock('@/workflow/coreWorkflowDispatcher', () => ({ dispatchCoreWorkflowModRun: dispatch }))
-vi.mock('@/constants/coreWorkflowMod', () => ({ isCoreWorkflowModInstalled: () => false }))
 vi.mock('@/api/agentRuns', () => ({ default: { createRun } }))
 vi.mock('@/constants/productFlow', () => ({ bindPendingFirstAiTaskRun: bindRun, isFirstAiTaskPending: () => true }))
 
@@ -20,11 +21,11 @@ function ownership() {
   const scope: ChatLocalScope = { sessionId: 'original', isCurrent: () => current && owner, isOwnerCurrent: () => owner }
   return { scope, leave: () => { current = false }, changeOwner: () => { owner = false } }
 }
-function printFixture(scope: ChatLocalScope) {
+function printFixture(scope: ChatLocalScope, modsForUi: ModWithWorkflowEmployees[] = []) {
   const deps = {
     captureLocalScope: () => scope,
     saveMessage: vi.fn().mockResolvedValue(undefined), addAndSaveMessage: vi.fn().mockResolvedValue(undefined),
-    modsStore: { modsForUi: [] }, taskList: ref([]), createTaskId: () => 'original-print', upsertTask: vi.fn(),
+    modsStore: { modsForUi }, taskList: ref([]), createTaskId: () => 'original-print', upsertTask: vi.fn(),
     getLastAiMessageRef: vi.fn(() => 'original-message'), emitAssistantPush: vi.fn(), readWorkflowEmployeeEnabledMap: () => ({ shipment_mgmt: true }), upsertWorkflowEmployeeTask: vi.fn(),
     lastShipmentExecution: ref({ filePath: 'synthetic.xlsx', labelPaths: [], purchaseUnit: 'synthetic', orderId: 1 }),
     executePrintTask: vi.fn(), buildPrintSummaryMessage: () => '打印已提交，不能撤销已提交的打印',
@@ -60,6 +61,23 @@ describe('local physical-action receipts retain original ownership', () => {
     deps.getLastAiMessageRef.mockReturnValue('unrelated-later-message')
     saved.resolve(); await printing
     expect(deps.upsertTask).toHaveBeenLastCalledWith(expect.objectContaining({ messageRef: 'receipt' }))
+  })
+
+  it('delivers the post-print audit through the employee declared by the installed module', async () => {
+    vi.clearAllMocks()
+    const id = 'xcagi-core-workflow-employees'
+    const { api, deps } = printFixture(ownership().scope, [{ id, workflow_employees: [{ id: 'shipment_mgmt', label: '出货管理' }] }])
+    const dispatcher = await vi.importActual<typeof import('@/workflow/coreWorkflowDispatcher')>('@/workflow/coreWorkflowDispatcher')
+    dispatch.mockImplementationOnce(dispatcher.dispatchCoreWorkflowModRun)
+    const http = vi.spyOn(transport, 'apiFetch').mockResolvedValueOnce(Response.json({ success: true }))
+    deps.executePrintTask.mockResolvedValueOnce({ success: true })
+    audit.mockResolvedValueOnce([])
+    await api.handleStartPrintCommand('开始打印')
+    expect(http).toHaveBeenCalledOnce()
+    expect(http).toHaveBeenCalledWith(`/api/mod/${id}/employees/shipment_mgmt/run`, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ action: 'audit_summary', purchaseUnit: 'synthetic', orderId: 1, headline: 'audit' }),
+    }))
+    http.mockRestore()
   })
 
   it('stops delayed post-print audit before dispatch or UI writes after a session change', async () => {

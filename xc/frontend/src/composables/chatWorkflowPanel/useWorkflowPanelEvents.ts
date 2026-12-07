@@ -9,7 +9,6 @@ import {
   dispatchCoreWorkflowModRun,
   runLabelPrintSideEffect,
 } from '@/workflow/coreWorkflowDispatcher'
-import { isCoreWorkflowModInstalled } from '@/constants/coreWorkflowMod'
 import { workflowAiEmployeesStorageKey } from '@/stores/workflowAiEmployees'
 import type { useModsStore } from '@/stores/mods'
 import type { useWorkflowAiEmployeesStore } from '@/stores/workflowAiEmployees'
@@ -89,7 +88,7 @@ export function useWorkflowPanelEvents(deps: WorkflowPanelEventsDeps) {
     const wf = taskList.value.find((t) => t.id === 'workflow_emp_wechat_msg')
     if (wf) {
       const line = `${name}：${msg.replace(/\s+/g, ' ').slice(0, 120)}`
-      dispatchCoreWorkflowModRun(isCoreWorkflowModInstalled(modsStore.modsForUi), 'wechat_msg', {
+      dispatchCoreWorkflowModRun(modsStore.modsForUi, 'wechat_msg', {
         action: 'enqueue_ack',
         contact: name,
         line,
@@ -137,8 +136,7 @@ export function useWorkflowPanelEvents(deps: WorkflowPanelEventsDeps) {
     const enabled = readWorkflowEmployeeEnabledMap()
     if (!enabled.label_print) return
     if (!taskList.value.some((t) => t.id === 'workflow_emp_label_print')) return
-    const modInstalled = isCoreWorkflowModInstalled(modsStore.modsForUi)
-    dispatchCoreWorkflowModRun(modInstalled, 'label_print', { action: 'signal_ack', ...d })
+    dispatchCoreWorkflowModRun(modsStore.modsForUi, 'label_print', { action: 'signal_ack', line: d.line })
     upsertWorkflowEmployeeTask('label_print', buildLabelPrintHostUpdate(d))
     await runLabelPrintSideEffect(d)
   }
@@ -149,9 +147,8 @@ export function useWorkflowPanelEvents(deps: WorkflowPanelEventsDeps) {
     const enabled = readWorkflowEmployeeEnabledMap()
     if (!enabled.receipt_confirm) return
     if (!taskList.value.some((t) => t.id === 'workflow_emp_receipt_confirm')) return
-    const modInstalled = isCoreWorkflowModInstalled(modsStore.modsForUi)
     const host = buildReceiptFeedbackHostUpdate(d)
-    dispatchCoreWorkflowModRun(modInstalled, 'receipt_confirm', {
+    dispatchCoreWorkflowModRun(modsStore.modsForUi, 'receipt_confirm', {
       action: 'feedback_ack',
       line: host.lastReceiptFeedback.line,
       detail: host.lastReceiptFeedback.detail,
