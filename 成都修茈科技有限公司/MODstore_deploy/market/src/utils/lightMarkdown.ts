@@ -24,9 +24,11 @@ function escapeHtml(s: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function safeUrl(raw: string): string {
+function safeUrl(raw: string, publicText = false): string {
   const s = String(raw || '').trim()
-  if (!s) return ''
+  if (!s || /[\u0000-\u001f\u007f]/.test(s)) return ''
+  // Anonymous visitors must never navigate to executable or custom URL schemes.
+  if (publicText && !/^(?:https?:\/\/|\/(?![\/\\])|#)/i.test(s)) return ''
   if (/^javascript:/i.test(s)) return ''
   if (/^sandbox:/i.test(s)) return ''
   if (/^data:/i.test(s) && !/^data:image\//i.test(s)) return ''
@@ -43,6 +45,8 @@ interface _Placeholder {
 class PlaceholderTable {
   private items: Map<string, string> = new Map()
   private counter = 0
+
+  constructor(readonly publicText = false) {}
 
   push(html: string): string {
     const id = `${VOID_PLACEHOLDER_PREFIX}${this.counter}${VOID_PLACEHOLDER_SUFFIX}`
@@ -85,21 +89,24 @@ function inlineFormat(raw: string, ph: PlaceholderTable): string {
   s = escapeHtml(s)
 
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_m, alt, url, title) => {
+    // Public consultation text must not automatically fetch model-supplied images.
+    if (ph.publicText) return alt
     const u = safeUrl(url)
     if (!u) return alt
-    const t = title ? ` title="${title}"` : ''
-    return `<img src="${u}" alt="${alt}"${t} class="md-img" />`
+    const t = title && !/[\u0000-\u001f\u007f]/.test(title) ? ` title="${title}"` : ''
+    const safeAlt = alt.replace(/[\u0000-\u001f\u007f]/g, ' ')
+    return `<img src="${u}" alt="${safeAlt}"${t} class="md-img" />`
   })
 
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_m, label, url, title) => {
-    const u = safeUrl(url)
+    const u = safeUrl(url, ph.publicText)
     if (!u) return label
-    const t = title ? ` title="${title}"` : ''
+    const t = title && !/[\u0000-\u001f\u007f]/.test(title) ? ` title="${title}"` : ''
     return `<a href="${u}"${t} target="_blank" rel="noopener noreferrer" class="md-link">${label}</a>`
   })
 
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>()]+)(?=[)\s]|$)/g, (_m, lead, url) => {
-    const u = safeUrl(url)
+    const u = safeUrl(url, ph.publicText)
     if (!u) return _m
     return `${lead}<a href="${u}" target="_blank" rel="noopener noreferrer" class="md-link">${u}</a>`
   })
@@ -156,8 +163,8 @@ function isTableHeaderSep(line: string): boolean {
 }
 
 /** 主入口：把 markdown 字符串渲染为安全 HTML 字符串。*/
-export function renderMarkdown(src: string): string {
-  const ph = new PlaceholderTable()
+export function renderMarkdown(src: string, options: { publicText?: boolean } = {}): string {
+  const ph = new PlaceholderTable(options.publicText)
   // NUL is reserved for renderer-owned tokens; input must never impersonate one.
   const text = String(src ?? '').replaceAll('\u0000', '\uFFFD').replace(/\r\n?/g, '\n')
 
@@ -166,7 +173,7 @@ export function renderMarkdown(src: string): string {
     const langSafe = String(lang || '')
       .toLowerCase()
       .slice(0, 24)
-    if (langSafe === 'mermaid') {
+    if (langSafe === 'mermaid' && !ph.publicText) {
       return `${lead}${ph.push(`<div class="md-mermaid" data-source="${escapeHtml(code)}"></div>`)}`
     }
     const codeHtml = escapeHtml(code)
