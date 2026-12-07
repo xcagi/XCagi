@@ -34,50 +34,50 @@ def test_inventory_pages_keep_scoped_names_and_constant_reads(
         db.execute(
             Product.__table__.insert(),
             [
-                dict(
-                    id=n,
-                    tenant_id=7 if n != foreign else 8,
-                    name=f"item {n}",
-                    model_number=f"M-{n}",
-                )
+                {
+                    "id": n,
+                    "tenant_id": 7 if n != foreign else 8,
+                    "name": f"item {n}",
+                    "model_number": f"M-{n}",
+                }
                 for n in [*own_ids, foreign]
             ],
         )
         db.execute(
             Warehouse.__table__.insert(),
             [
-                dict(id=n, tenant_id=tid, code=f"W{n}", name=f"warehouse {n}")
+                {"id": n, "tenant_id": tid, "code": f"W{n}", "name": f"warehouse {n}"}
                 for n, tid in ((1, 7), (2, 7), (foreign, 8))
             ],
         )
         db.execute(
             StorageLocation.__table__.insert(),
             [
-                dict(
-                    id=n,
-                    tenant_id=7 if n != foreign else 8,
-                    code=f"L{n}",
-                    name=f"bin {n}",
-                    warehouse_id=foreign if n == foreign else 1 + n % 2,
-                )
+                {
+                    "id": n,
+                    "tenant_id": 7 if n != foreign else 8,
+                    "code": f"L{n}",
+                    "name": f"bin {n}",
+                    "warehouse_id": foreign if n == foreign else 1 + n % 2,
+                }
                 for n in [*own_ids, foreign]
             ],
         )
         db.execute(
             InventoryLedger.__table__.insert(),
             [
-                dict(
-                    id=n,
-                    tenant_id=8 if n == foreign else 7,
-                    product_id=foreign if n in (1001, foreign) else (1 if n == 2 else n),
-                    warehouse_id=foreign if n in (1000, foreign) else 1 + n % 2,
-                    location_id=foreign
+                {
+                    "id": n,
+                    "tenant_id": 8 if n == foreign else 7,
+                    "product_id": foreign if n in (1001, foreign) else (1 if n == 2 else n),
+                    "warehouse_id": foreign if n in (1000, foreign) else 1 + n % 2,
+                    "location_id": foreign
                     if n in (1000, foreign)
                     else (n if n <= 1000 and n % 3 else None),
-                    batch_no=f"batch-{n}",
-                    quantity=n,
-                    created_at=stamp,
-                )
+                    "batch_no": f"batch-{n}",
+                    "quantity": n,
+                    "created_at": stamp,
+                }
                 for n in [*own_ids, 1001, foreign]
             ],
         )
