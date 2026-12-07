@@ -32,6 +32,12 @@ def _request_target(url: str) -> tuple[str, str, bool]:
     )
 
 
+def same_navigation_target(left: str, right: str) -> bool:
+    return canonical_origin(left) == canonical_origin(right) and _request_target(
+        left
+    ) == _request_target(right)
+
+
 class UnconfirmedRedirect(ValueError):
     """The browser did not return the document intercepted for this hop."""
 

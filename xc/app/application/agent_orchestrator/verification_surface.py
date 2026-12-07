@@ -43,7 +43,7 @@ def supports_surface_verification(tool_id: str, action: str) -> bool:
 def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
     """Only the host's registered action semantics choose the evidence scope."""
     from app.application.agent_orchestrator.task_background import task_execution_context
-    from app.domain.browser_contract import BrowserExecute, BrowserObserve
+    from app.domain.browser_contract import parse_browser_plan
 
     acceptance: dict[str, Any] = {
         "request_id": task_execution_context(run, step)["idempotency_key"],
@@ -114,8 +114,12 @@ def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
                     scope="application_process", target=target, current_state_verified=True
                 )
         elif step.tool_id == "browser":
-            model = BrowserExecute if step.action == "execute" else BrowserObserve
-            plan = model.model_validate(step.params).model_dump(exclude_none=True)
+            plan = parse_browser_plan(step.action, step.params).model_dump(exclude_none=True)
+            if plan.get("direct_attachment"):
+                from app.domain.browser_policy import receipt_url
+
+                acceptance.update(scope="direct_attachment", source_url=receipt_url(plan["url"]))
+                return acceptance
             acceptance.update(
                 scope="recorded_dom_assertions"
                 if step.action == "execute"
@@ -363,7 +367,27 @@ def _browser(run: Any, step: Any, call: Any, output: dict, context: dict, contra
         or receipt.get("downloads", []) != output.get("downloads", [])
     ):
         return _report("failed", "result_surface_binding_mismatch", "surface_receipt")
-    if step.action == "execute":
+    if step.action == "execute" and acceptance.get("scope") == "direct_attachment":
+        downloads = receipt.get("downloads") or []
+        files = receipt["artifacts"]
+        if (
+            not isinstance(downloads, list)
+            or len(downloads) != 1
+            or not isinstance(downloads[0], dict)
+            or len(files) != 1
+            or receipt.get("url") != acceptance["source_url"]
+        ):
+            return _report("failed", "result_surface_binding_mismatch", "surface_receipt")
+        download, saved = downloads[0], files[0]
+        metadata = saved["metadata"]
+        if (
+            download.get("source") != "direct_attachment"
+            or download.get("artifact_id") != saved["artifact_id"]
+            or download.get("sha256") != metadata["sha256"]
+            or download.get("size_bytes") != metadata["size_bytes"]
+        ):
+            return _report("failed", "result_surface_binding_mismatch", "surface_receipt")
+    elif step.action == "execute":
         expected_steps, actual_steps = acceptance["steps"], receipt.get("steps")
         if (
             not acceptance["assertions"]

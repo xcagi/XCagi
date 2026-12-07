@@ -82,6 +82,30 @@ def test_approved_agent_spawns_real_browser_and_reuses_durable_receipt(
             "verify": [verification],
         }
     )
+    result = _execute_and_verify(surface, sessions, run, step, context)
+    expected = {
+        "name": "Approved agent",
+        "plan": "pro",
+        "accepted": True,
+        "filename": "evidence.txt",
+    }
+    assert state["submissions"] == [expected]  # A second process must not submit again.
+    assert all(item["status"] == "completed" for item in result["steps"])
+    artifacts = {item["name"]: item for item in result["artifacts"]}
+    assert len(artifacts) == 2 and "browser-receipt.json" in artifacts
+    for item in artifacts.values():
+        content = artifact_files.read_verified_run_file(run.run_id, item)
+        assert item["metadata"]["sha256"] == hashlib.sha256(content).hexdigest()
+        assert item["metadata"]["owner_user_id"] == "71"
+        assert item["metadata"]["tenant_id"] == "7"
+        document = json.loads(content)
+        if item["name"] == "browser-receipt.json":
+            assert document["run_id"] == run.run_id and document["verified"] is True
+        else:
+            assert document == expected
+
+
+def _execute_and_verify(surface, sessions, run, step, context):
     call = ToolCall(
         step_id=step.step_id,
         node_id=step.node_id,
@@ -114,23 +138,35 @@ def test_approved_agent_spawns_real_browser_and_reuses_durable_receipt(
     assert result["run_id"] == replay["run_id"] == run.run_id
     assert result["artifacts"] == replay["artifacts"]
     assert surface.calls == []  # The parent's mocked runtime never supplied the receipt.
-    expected = {
-        "name": "Approved agent",
-        "plan": "pro",
-        "accepted": True,
-        "filename": "evidence.txt",
-    }
-    assert state["submissions"] == [expected]  # A second process must not submit again.
-    assert all(item["status"] == "completed" for item in result["steps"])
-    artifacts = {item["name"]: item for item in result["artifacts"]}
-    assert len(artifacts) == 2 and "browser-receipt.json" in artifacts
-    for item in artifacts.values():
-        content = artifact_files.read_verified_run_file(run.run_id, item)
-        assert item["metadata"]["sha256"] == hashlib.sha256(content).hexdigest()
-        assert item["metadata"]["owner_user_id"] == "71"
-        assert item["metadata"]["tenant_id"] == "7"
-        document = json.loads(content)
-        if item["name"] == "browser-receipt.json":
-            assert document["run_id"] == run.run_id and document["verified"] is True
-        else:
-            assert document == expected
+    return result
+
+
+def test_direct_attachment_is_bound_to_approved_run_and_read_back(
+    surface, sessions, website, browser_executable, monkeypatch
+):
+    origin, state = website
+    monkeypatch.setenv("XCAGI_BROWSER_ALLOWED_ORIGINS", json.dumps({"7": [origin]}))
+    if browser_executable:
+        monkeypatch.setenv("XCAGI_BROWSER_EXECUTABLE", browser_executable)
+    path = "/named-a?synthetic_signature=must-not-appear"
+    run, step, context = surface.task(params={"url": origin + path, "direct_attachment": True})
+    result = _execute_and_verify(surface, sessions, run, step, context)
+    assert state["requests"].count(path) == 1
+    attachment, receipt = result["artifacts"]
+    content = artifact_files.read_verified_run_file(run.run_id, attachment)
+    assert content == b"same report"
+    assert attachment["metadata"]["call_id"] == run.tool_calls[-1].call_id
+    assert attachment["metadata"]["step_id"] == step.step_id
+    assert attachment["metadata"]["tenant_id"] == "7"
+    saved = artifact_files.read_verified_run_file(run.run_id, receipt)
+    assert b"must-not-appear" not in saved
+    assert result["downloads"] == [
+        {
+            "source": "direct_attachment",
+            "display_name": "report-a.txt",
+            "artifact_id": attachment["artifact_id"],
+            "size_bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+    ]
+    assert json.loads(saved)["downloads"] == result["downloads"]

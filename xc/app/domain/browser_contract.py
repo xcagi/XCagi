@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.domain.browser_policy import canonical_origin, locator_strategy
 
@@ -119,8 +119,22 @@ class BrowserExecute(BrowserObserve):
     verify: list[BrowserCheck] = Field(min_length=1, max_length=20)
 
 
+class BrowserAttachment(BrowserInput):
+    url: str = Field(min_length=1, max_length=4096)
+    direct_attachment: Literal[True]
+
+
 BrowserStep.model_rebuild()
+_execute_plan = TypeAdapter(BrowserExecute | BrowserAttachment)
+
+
+def parse_browser_plan(action: str, params: dict):
+    if action == "execute":
+        return _execute_plan.validate_python(params)
+    return BrowserObserve.model_validate(params)
+
+
 BROWSER_INPUT_SCHEMAS = {
     ("browser", "observe"): BrowserObserve.model_json_schema(),
-    ("browser", "execute"): BrowserExecute.model_json_schema(),
+    ("browser", "execute"): _execute_plan.json_schema(),
 }

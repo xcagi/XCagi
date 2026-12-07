@@ -149,8 +149,10 @@ def website():
                     '<p id="ready">ready</p><a href="/named-a" download>Report A</a>'
                     '<a href="/named-b" download>Report B</a>'
                 )
-            if self.path in {"/named-a", "/named-b"}:
-                name = "report-a.txt" if self.path == "/named-a" else "report-b.txt"
+            if self.path.partition("?")[0] in {"/named-a", "/named-b"}:
+                name = (
+                    "report-a.txt" if self.path.partition("?")[0] == "/named-a" else "report-b.txt"
+                )
                 return self.send(
                     b"same report",
                     content_type="text/plain",
