@@ -22,9 +22,31 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.goal_verification_task import _finish as _finish
 from tests.fixtures.goal_verification_task import _review as _review
 from tests.fixtures.goal_verification_task import review_task as review_task
+from tests.fixtures.xiaox_goal_review import cite_review_sources, goal
+from tests.fixtures.xiaox_goal_review import review as goal_review
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review, fixture_task_complexity
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
+
+
+def _review_customer_and_purpose(prompt, requirements):
+    create, purpose = requirements
+    verified_write = [
+        row["evidence_id"]
+        for row in prompt["evidence"]
+        if row["receipt"].get("verified") is True
+    ]
+    assert len(verified_write) == 1
+    explained = "该客户用于记录业务往来" in prompt["response"]
+    write_goal = goal(**create, evidence_ids=verified_write)
+    reply_goal = goal(
+        **purpose,
+        status="satisfied" if explained else "unmet",
+        evidence_ids=["response"] if explained else [],
+    )
+    if not explained:
+        reply_goal["reason"] = "The original business purpose still needs explaining."
+    return cite_review_sources(goal_review(write_goal, reply_goal), prompt["source_batch"])
 
 
 @pytest.fixture
@@ -156,6 +178,8 @@ def pending_business_review(dynamic_chat_runtime, local_tools, monkeypatch, requ
             import httpx
 
             raise httpx.ReadTimeout("injected response loss after request admission")
+        if fault.endswith("_after_needs_work"):
+            return _review_customer_and_purpose(prompt, state.inventory_requirements)
         value = fixture_goal_review(prompt, kind="reply" if reply_only else "write")
         for goal in value["goals"]:
             matches = [
@@ -165,12 +189,6 @@ def pending_business_review(dynamic_chat_runtime, local_tools, monkeypatch, requ
             ]
             if len(matches) == 1:
                 goal["source_span_ids"] = matches
-        if fault.endswith("_after_needs_work"):
-            value["goals"][1].update(
-                status="unmet",
-                evidence_ids=[],
-                reason="The original business purpose still needs explaining.",
-            )
         # Metering completes in the real gateway, but the local verifier sees
         # its own deadline elapse before accepting the response. No wall sleep.
         if not after_commit or fault.endswith(("_after_pending", "_after_blocked")):
@@ -820,7 +838,7 @@ def test_committed_gap_report_recovers_to_original_compensation_without_repeatin
         "app.application.agent_orchestrator.tool_executor.AgentToolExecutor.execute", no_more_writes
     )
     state.script = lambda _binding, _text: "该客户用于记录业务往来；原客户已创建并核验。"
-    state.review = lambda prompt: fixture_goal_review(prompt, kind="write")
+    state.review = lambda prompt: _review_customer_and_purpose(prompt, state.inventory_requirements)
     monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
     assert stale_run_reconciler.reconcile_stale_running_runs() == 0
     saved = state.drain(state.parent_id)
