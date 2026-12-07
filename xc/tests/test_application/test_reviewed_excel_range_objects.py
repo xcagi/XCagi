@@ -297,7 +297,7 @@ def test_empty_filter_tail_exception_rejects_any_meaningful_dependency(mutation)
 
 
 def test_filter_tail_proof_rejects_real_drawing_object():
-    from tests.test_application.test_reviewed_excel_drawing import synthetic_workbook_with_shape
+    from tests.fixtures.elt_template.drawing import synthetic_workbook_with_shape
 
     body = synthetic_workbook_with_shape()
 
