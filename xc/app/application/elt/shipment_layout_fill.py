@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, cast
 
 from openpyxl.cell.cell import MergedCell
-from openpyxl.utils import get_column_letter
+from openpyxl.formula.tokenizer import Token, Tokenizer, TokenizerError
+from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.workbook.workbook import Workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -35,7 +36,7 @@ from app.utils.path_io.path_utils import get_app_data_dir
 logger = logging.getLogger(__name__)
 
 _STABLE_TIMESTAMP = datetime(1980, 1, 1)
-_FORMULA_REF = re.compile(r"(\$?)([A-Z]{1,3})(\$?)(\d+)")
+_FORMULA_REF = re.compile(r"(\$?)([A-Z]{1,3})(\$?)([1-9]\d*)", re.IGNORECASE)
 _TOTAL_KEYS = {"合计", "总计", "小计", "汇总"}
 _FIELD_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("model_number", ("产品型号", "型号")),
@@ -157,29 +158,66 @@ def _copy_row_style(worksheet: Worksheet, source_row: int, target_row: int, last
 def _expand_formulas(
     worksheet: Worksheet, *, old_total_row: int, extra: int, single_slot: bool
 ) -> None:
-    """Keep total and clause formulas pointed at the rows they named before the insert."""
+    """Expand local detail ranges without rewriting unrelated formula tokens."""
     if extra <= 0:
         return
     last_slot = old_total_row - 1
     new_total = old_total_row + extra
 
-    def _shift(formula: str) -> str:
-        def replace(match: re.Match[str]) -> str:
-            row_number = int(match.group(4))
-            # For a one-line detail band, SUM(G3:G3) grows to SUM(G3:G4).
-            starts_range = single_slot and formula[match.end() :].lstrip().startswith(":")
-            if row_number >= old_total_row or (row_number == last_slot and not starts_range):
+    def shift_reference(value: str) -> str:
+        prefix, separator, address = value.rpartition("!")
+        if separator:
+            sheet = prefix.strip("'").replace("''", "'")
+            if "[" in sheet or "]" in sheet:
+                return value  # An external workbook did not receive our inserted rows.
+            if ":" in sheet:
+                raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式包含三维公式引用")
+            if sheet.casefold() != worksheet.title.casefold():
+                return value
+        parts = address.split(":")
+        if len(parts) > 2:
+            raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式包含复杂公式引用")
+        if len(parts) == 2 and all(re.fullmatch(r"\$?[1-9]\d*", part) for part in parts):
+            raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式包含整行公式引用")
+        matches = []
+        for part in parts:
+            match = _FORMULA_REF.fullmatch(part)
+            if match is None or column_index_from_string(match.group(2)) > 16384 or int(match.group(4)) > 1048576:
+                return value  # Named ranges and entire-column references are not A1 cells.
+            matches.append(match)
+        rows = [int(match.group(4)) for match in matches]
+        # A detail range's high endpoint grows, including reversed ranges.
+        expand_index = None
+        if len(rows) == 2 and max(rows) == last_slot:
+            expand_index = 1 if rows[1] >= rows[0] else 0
+        shifted = []
+        for index, match in enumerate(matches):
+            row_number = rows[index]
+            if row_number >= old_total_row or index == expand_index:
                 row_number += extra
-            return f"{match.group(1)}{match.group(2)}{match.group(3)}{row_number}"
+            if row_number > 1048576:
+                raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式公式引用超出工作表范围")
+            shifted.append(f"{match.group(1)}{match.group(2)}{match.group(3)}{row_number}")
+        return (prefix + separator if separator else "") + ":".join(shifted)
 
-        return _FORMULA_REF.sub(replace, formula)
+    def shift(formula: str) -> str:
+        try:
+            tokens = Tokenizer(formula).items
+        except TokenizerError as exc:
+            raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式公式无法安全解析") from exc
+        return "=" + "".join(
+            shift_reference(token.value)
+            if token.type == Token.OPERAND and token.subtype == Token.RANGE
+            else token.value
+            for token in tokens
+        )
 
     for row in worksheet.iter_rows(min_row=new_total, max_row=worksheet.max_row or new_total):
         for cell in row:
             if isinstance(cell, MergedCell):
                 continue
             if isinstance(cell.value, str) and cell.value.startswith("="):
-                cell.value = _shift(cell.value)
+                cell.value = shift(cell.value)
 
 
 def _write_line(
