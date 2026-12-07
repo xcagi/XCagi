@@ -104,6 +104,19 @@ jobs:
           path: artifacts/android
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-ios-ipa
+          path: artifacts/ios
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-harmony-signed-hap
+          path: artifacts/harmony
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+          continue-on-error: true
       - name: Stage installers and generate manifests
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -118,6 +131,15 @@ jobs:
           apk=$(find artifacts/android -type f -name '*.apk' | head -n 1)
           test -n "$apk"
           cp "$apk" "$stage/XCAGI-Enterprise-Android-${VERSION}.apk"
+          ipa=$(find artifacts/ios -type f -name '*.ipa' | head -n 1)
+          test -n "$ipa"
+          cp "$ipa" "$stage/XCAGI-Enterprise-iOS-${VERSION}.ipa"
+          hap=$(find artifacts/harmony -type f -name '*signed.hap' | head -n 1)
+          if [ -n "$hap" ]; then
+            cp "$hap" "$stage/XCAGI-Enterprise-HarmonyOS-${VERSION}.hap"
+          else
+            echo "::warning::No signed HarmonyOS package in this build run; the download center keeps the last published HAP."
+          fi
           python3 xc/scripts/package/generate-download-manifest.py \
             --version "$VERSION" \
             --release-dir stage \
@@ -184,6 +206,7 @@ jobs:
             "XCAGI-Enterprise-Setup-${VERSION}-x64.exe" \
             "XCAGI-Enterprise-${VERSION}-mac-arm64.dmg" \
             "XCAGI-Enterprise-${VERSION}-mac-x64.dmg" \
-            "XCAGI-Enterprise-Android-${VERSION}.apk"; do
+            "XCAGI-Enterprise-Android-${VERSION}.apk" \
+            "XCAGI-Enterprise-iOS-${VERSION}.ipa"; do
             curl -fsSI --retry 3 --retry-delay 3 "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/${name}" >/dev/null
           done

@@ -88,6 +88,8 @@
     var base = origin + '/xcagi-v' + version
     function filename(platform, arch) {
       if (platform === 'android') return 'XCAGI-Enterprise-Android-' + androidVersion + '.apk'
+      if (platform === 'ios') return 'XCAGI-Enterprise-iOS-' + version + '.ipa'
+      if (platform === 'harmony') return 'XCAGI-Enterprise-HarmonyOS-' + version + '.hap'
       if (platform === 'mac') return 'XCAGI-Enterprise-' + version + '-mac-' + arch + '.dmg'
       return 'XCAGI-Enterprise-Setup-' + version + '-x64.exe'
     }
@@ -125,7 +127,7 @@
       var temporary = platform === 'win' ? interim() : null
       var artifact = temporary ? temporary.artifact : entry(platform, arch)
       return { artifact: artifact, version: temporary ? temporary.version : platform === 'android' ? androidVersion : version,
-        channel: platform === 'android' ? '实验版·非签约级' : temporary ? (temporary.release && temporary.release.test_only ? '测试版·手动下载·不进入自动更新' : '临时手动下载·不进入自动更新') : '手动下载·自动更新状态未核实',
+        channel: platform === 'android' ? '实验版·非签约级' : platform === 'ios' ? 'App Store 通道' : platform === 'harmony' ? '鸿蒙签名包' : temporary ? (temporary.release && temporary.release.test_only ? '测试版·手动下载·不进入自动更新' : '临时手动下载·不进入自动更新') : '手动下载·自动更新状态未核实',
         status: artifact ? '可下载' : '未开放（制品清单缺失、未就绪或身份不一致）', temporary: temporary }
     }
     return { version: version, androidVersion: androidVersion, filename: filename, entry: entry, interim: interim, platform: platform }
