@@ -96,13 +96,11 @@ const { balance } = storeToRefs(walletStore)
 
     <div class="wb-sidebar-bottom">
       <SidebarCustomerLinks
-
         :route-name="String(route.name || '')"
         @navigate="wbSidebar.closeMobile()"
       />
       <div class="wb-sidebar-divider"></div>
       <SidebarUserMenu
-
         :username="username || ''"
         :balance="balance"
         :level-profile="levelProfile"
