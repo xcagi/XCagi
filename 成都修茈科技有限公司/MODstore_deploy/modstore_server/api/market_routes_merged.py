@@ -1534,7 +1534,7 @@ def api_admin_sync_xc_catalog_packages(
             session, admin_user_id=user.id
         )
         session.commit()
-    return {"ok": True, **out}
+    return {"ok": not out["errors"], **out}
 
 
 @_facade().router.post("/admin/upload/initiate", summary="初始化分块上传")
