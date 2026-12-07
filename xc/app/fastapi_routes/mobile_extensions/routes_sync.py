@@ -237,9 +237,11 @@ class SyncRoutes:
             from app.domain.shared_services.xcmax_sync_service import mobile_im_events
 
             try:
-                items, _ = mobile_im_events(ports.sync_database(), *scope, since=None)
+                items, total = mobile_im_events(ports.sync_database(), *scope, since=None)
             except RECOVERABLE_ERRORS:
                 return unavailable()
-            return format_mobile_response(data={"items": items})
+            return format_mobile_response(
+                data={"items": items, "total": total, "truncated": total > len(items)}
+            )
 
         self.mobile_sync_conflicts = mobile_sync_conflicts

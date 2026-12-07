@@ -42,6 +42,7 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 _DEFAULT_URLOPEN = urllib.request.urlopen
+_MOBILE_CONFLICT_PREVIEW_LIMIT = 50
 
 
 class _FixedPeerRedirect(urllib.request.HTTPRedirectHandler):
@@ -376,7 +377,7 @@ def _confirmed_im_fact(session, row: dict[str, Any]) -> bool:
 def mobile_im_events(
     db, user_id: int, tenant_id: int | None, *, since: int | None, count_only: bool = False
 ) -> tuple[list[dict[str, Any]], int]:
-    """Expose only host-confirmed IM facts to the current account's active memberships."""
+    """Return visible IM changes and their cursor, or a conflict preview and its full count."""
     from sqlalchemy import select
 
     from app.db.models.im import ImConversationMember
@@ -404,15 +405,14 @@ def mobile_im_events(
                 continue
             if not _confirmed_im_fact(session, row):
                 continue
-            if count_only:
+            if since is None or count_only:
                 cursor += 1
-            elif since is None:
+                if count_only or len(result) >= _MOBILE_CONFLICT_PREVIEW_LIMIT:
+                    continue
                 result.append(
                     {k: row[k] for k in ("id", "entity_type", "entity_id", "received_at")}
                     | {"conflict_note": "等待管理端核对业务回执"}
                 )
-                if len(result) == 50:
-                    break
             else:
                 data = json.loads(row["payload_json"])
                 fields = (
