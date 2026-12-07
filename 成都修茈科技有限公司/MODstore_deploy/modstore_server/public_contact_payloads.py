@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import re
 
-from pydantic import BaseModel, Field
+from pydantic import UUID4, BaseModel, Field
 
 from modstore_server.models import LandingContactSubmission
 
@@ -15,6 +15,7 @@ CONTACT_PRIVACY_VERSION = "2026-06-20"
 
 
 class PublicContactDTO(BaseModel):
+    request_id: UUID4 | None = None
     name: str = Field(..., min_length=1, max_length=128)
     email: str = Field(..., min_length=4, max_length=256)
     phone: str = Field("", max_length=64)

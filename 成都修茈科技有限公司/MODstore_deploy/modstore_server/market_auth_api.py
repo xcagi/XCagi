@@ -98,7 +98,10 @@ from modstore_server.user_avatar_service import (
     save_user_avatar,
 )
 
+from modstore_server.solution_reception import router as solution_reception_router
+
 router = APIRouter(tags=["auth"])
+router.include_router(solution_reception_router)
 logger = logging.getLogger(__name__)
 
 

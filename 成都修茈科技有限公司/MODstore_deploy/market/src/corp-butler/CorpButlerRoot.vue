@@ -171,6 +171,12 @@ async function chooseAdvisorPrompt(prompt: string) {
   advisorInput.value?.focus()
 }
 
+function prepareCallback() {
+  const field = document.querySelector<HTMLTextAreaElement>('#quick-contact-form textarea[name="message"]')
+  const lastQuestion = [...advisorMessages.value].reverse().find(message => message.role === 'user')
+  if (field && !field.value && lastQuestion?.content) field.value = lastQuestion.content
+}
+
 function retryAdvisorDraft() {
   const previous = [...advisorMessages.value].reverse().find(m => m.role === 'user')
   if (previous) void chooseAdvisorPrompt(previous.content)
@@ -417,6 +423,7 @@ function tryAutoOpenMobileContactButler() {
 }
 
 onMounted(() => {
+  if (isAdvisorPage) document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
   window.addEventListener('resize', onViewportResize)
   window.addEventListener('xc-corp-intake-assist', onIntakeAssist)
   const mq = window.matchMedia('(max-width: 960px)')
@@ -429,6 +436,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  document.getElementById('consultation-tab-human')?.removeEventListener('click', prepareCallback)
   window.removeEventListener('resize', onViewportResize)
   window.removeEventListener('xc-corp-intake-assist', onIntakeAssist)
   window.matchMedia('(max-width: 960px)').removeEventListener('change', onMobileMqChange)

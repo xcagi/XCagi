@@ -8,6 +8,8 @@
       <el-button size="small" :loading="loading" @click="load(offset)">刷新</el-button>
     </header>
 
+    <SolutionReception />
+
     <form class="csx-toolbar" role="search" @submit.prevent="load(0, true)">
       <el-input
         v-model="search"
@@ -138,6 +140,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElEmpty, ElInput, ElOption, ElPagination, ElSelect, ElTable, ElTableColumn, ElTag } from 'element-plus'
 import 'element-plus/dist/index.css'
 import { xcmaxAdminApi } from '@/api/xcmaxAdmin'
+import SolutionReception from './SolutionReception.vue'
 import { formatBeijingTime, ticketDomainLabel, ticketSourceLabel, ticketStatusBadge, ticketTypeLabel, type Row } from '../utils/customerServiceTicketFormat'
 
 const PAGE_SIZE = 50

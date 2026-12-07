@@ -52,6 +52,9 @@ async def finalize_enterprise_login(
         return _existing_guarded_login(
             result, session_id, market_result, account_kind, username, invitation_code
         )
+    from app.application.enterprise_solution_handoff import SOLUTION_INVITATION
+
+    solution_code = SOLUTION_INVITATION.fullmatch(invitation_code) is not None
     flow = _login_flow_module()
     market_token = ""
     local_demo_market = False
@@ -67,6 +70,10 @@ async def finalize_enterprise_login(
         )
 
         local_demo_market = bool(market_token and is_local_demo_market_token(market_token))
+        if solution_code and (
+            sku != "enterprise" or account_kind != "enterprise" or not flow._is_desktop_runtime()
+        ):
+            raise TenantIdentityError("请在桌面端使用已获授权的市场企业账号核销方案邀请码。")
         if market_result and market_result.get("success") and market_token:
             save_session_market_token(str(session_id), market_token, market_refresh or None)
             result["market_access_token"] = market_token
@@ -92,7 +99,11 @@ async def finalize_enterprise_login(
                 )
 
                 verified_username = flow.resolve_market_username(market_result) or username
-                if not invitation_code and market_token and not local_demo_market:
+                if (
+                    (not invitation_code or solution_code)
+                    and market_token
+                    and not local_demo_market
+                ):
                     bind_verified_market_identity(
                         user_id=int(user_id),
                         market_user_id=market_user_id,
@@ -100,7 +111,7 @@ async def finalize_enterprise_login(
                         market_is_enterprise=market_is_enterprise,
                         market_is_admin=market_is_admin,
                     )
-                if invitation_code:
+                if invitation_code and not solution_code:
                     if (
                         not market_token
                         or local_demo_market
@@ -341,6 +352,33 @@ async def finalize_enterprise_login(
     )
     if denied is not None:
         return cast(dict[str, Any], denied)
+    if solution_code:
+        from app.application.enterprise_solution_handoff import enterprise_solution_plans
+
+        try:
+            if (
+                (result.get("market_account") or {}).get("success") is not True
+                or not result.get("account_license_plan_id")
+                or result.get("personal_plan")
+                or (result.get("user") or {}).get("id") is None
+            ):
+                raise TenantIdentityError("企业账号同步尚未完成，请重新登录后核销。")
+            plans = await enterprise_solution_plans(
+                result["user"]["id"], str(session_id), invitation=invitation_code
+            )
+            result["enterprise_solution_work_order"] = plans[0]["work_order_no"]
+        except _DELIVERY_ERRORS as exc:
+            flow.delete_session_quiet(str(session_id))
+            message = (
+                str(exc)
+                if isinstance(exc, TenantIdentityError)
+                else "暂时无法核验小C工作区，请重试。"
+            )
+            return {
+                "success": False,
+                "message": message,
+                "error": {"code": "SOLUTION_HANDOFF_FAILED", "message": message},
+            }
     if background_tasks is not None and membership_sync is not None:
         background_tasks.add_task(membership_sync)
     if (

@@ -40,6 +40,25 @@ def run(payload: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     """Audit a supplied partner profile; never provisions tenants or SSO."""
 
     data = dict(payload or {})
+    if data.get("action") == "assess_solution_scope":
+        review = data.get("review") or {}
+        source = data.get("solution_source") or {}
+        if (
+            not isinstance(review, dict)
+            or not isinstance(source, dict)
+            or not source.get("requirements_sha256")
+            or not data.get("customer_service_run_id")
+            or not data.get("requirements")
+            or not all(isinstance(review.get(k), str) and review[k].strip()
+                       for k in ("scope", "acceptance", "dependencies"))
+        ):
+            return _failure("缺少原需求、客服回执或交付评估材料", "incomplete_solution_brief")
+        assessment = "\n".join(("交付范围：" + review["scope"], "验收标准：" + review["acceptance"],
+                                "资源与依赖：" + review["dependencies"]))
+        return {"ok": True, "status": "assessed", "assessment": assessment,
+                "customer_service_run_id": data["customer_service_run_id"],
+                "requirements_sha256": source["requirements_sha256"],
+                "read_only": True, "side_effects": []}
     if str(data.get("action") or "audit_partner_readiness") != "audit_partner_readiness":
         return _failure("unsupported action", "unsupported_action")
     sensitive = _sensitive_paths(data)

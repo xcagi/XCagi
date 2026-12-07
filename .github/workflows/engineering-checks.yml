@@ -227,6 +227,15 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify solution reception, enterprise invitation and desktop handoff
+        env:
+          MODSTORE_PYTEST_USE_SQLITE: "1"
+        run: |
+          set -euo pipefail
+          uv run --no-sync python -m pytest -q -o addopts= \
+            tests/test_application/test_admin_duty_dispatch.py::test_solution_reception_reads_scoped_original_employee_calls \
+            tests/test_routes/test_enterprise_solution_handoff.py \
+            tests/integration/test_enterprise_solution_chain.py
       - name: Verify pinned Xiaox Event Pump pressure and cancellation
         run: |
           set -euo pipefail
@@ -782,6 +791,16 @@ jobs:
         working-directory: xc/frontend
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
+      - name: Check solution forms and private customer offer
+        working-directory: 成都修茈科技有限公司/MODstore_deploy/market
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          npm ci --no-audit --no-fund
+          node --check ../../contact-intake.js
+          node --check ../../quick-contact.js
+          npx --no-install vitest run src/components/EnterpriseSolutionOffers.test.ts src/coverage.contact-intake-bridge.test.ts
+          npm run build:corp-butler
       - name: Verify product entries and enterprise chat permissions
         run: npm run test:product-entries
         working-directory: xc/frontend

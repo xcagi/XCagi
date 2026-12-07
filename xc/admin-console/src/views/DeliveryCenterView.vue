@@ -27,6 +27,7 @@
     <div class="admin-pane" tabindex="0" aria-label="交付内容">
     <KeepAlive><MacControlPanel v-if="activeTab === 'devices'" /></KeepAlive>
     <div v-show="activeTab !== 'devices'">
+    <EnterpriseSolutionReview v-if="activeTab === 'enterprise'" />
     <EnterpriseCustomerRoster id="delivery-enterprise-roster" v-show="activeTab === 'enterprise'"
       v-if="!errorMessage && (!loading || enterpriseUsers.length)"
       :users="enterpriseUsers"
@@ -75,6 +76,7 @@
 import MacControlPanel from '../components/admin/MacControlPanel.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import EnterpriseSolutionReview from '../components/admin/EnterpriseSolutionReview.vue'
 import EnterpriseCustomerRoster from '../components/admin/EnterpriseCustomerRoster.vue'
 import EnterpriseDeliveryRoster from '../components/admin/EnterpriseDeliveryRoster.vue'
 import {

@@ -316,3 +316,45 @@ def test_platform_event_revalidates_original_subscription_before_xiaox_dispatch(
         child.metadata["_xiaox_input_data"]["employee_call"]["input"]["management_skill_id"]
         == "seo-sitemap-curator"
     )
+
+
+def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_runtime, monkeypatch):
+    from app.application.admin_control.solution_reception import dispatch_or_read, selected_task
+    from app.application.agent_orchestrator.approval_grant import issue_approval_grant
+    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+
+    state = dynamic_chat_runtime
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    context = _platform_account(state)
+    original = {"landing_contact_id": 8, "work_order_id": "WO-123456abcdef",
+                "requirements_sha256": "a" * 64, "requirements": "试点库存核对"}
+    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+    prior = None
+    for stage in ("service", "partner"):
+        params = selected_task({**original, "status": stage, "customer_service_run_id": prior,
+                                "review": {"scope": "核对库存", "acceptance": "十条相符", "dependencies": "业务数据"}})
+        state.receipts.clear()
+        state.actions = [{"tool_id": "employee", "action": "execute", "call_id": stage, "params": params}]
+        queued = dispatch_or_read(params, context)
+        parent_id = queued["parent_run_id"]
+        assert parent_id, queued
+        replay = dispatch_or_read(params, context)
+        assert replay["parent_run_id"] == parent_id and "child_run_id" not in replay
+        state.drain(parent_id)
+        assert state.receipts, state.repository.get(parent_id).final_output
+        pending = state.receipts[0]
+        assert pending.get("pending_approval"), pending
+        child = state.repository.get(pending["run_id"])
+        grant = issue_approval_grant(child, principal_id=context["user_id"])["grant"]
+        approve_and_enqueue(state.repository, state.queue, run_id=child.run_id, token=grant,
+                            principal_id=context["user_id"], runtime_context=context,
+                            authenticated_actor_binding=context["_actor_authorization"])
+        observed = state.drain(child.run_id)
+        assert observed.tool_calls[0].metadata["verification"]["accepted"], observed.tool_calls[0].metadata
+        read = dispatch_or_read(params, context)
+        assert read["status"] == "employee_read" and read["child_run_id"] == child.run_id, read
+        assert dispatch_or_read(params, context) == read
+        if stage == "service":
+            prior = child.run_id
+        else:
+            assert "十条相符" in read["assessment"]

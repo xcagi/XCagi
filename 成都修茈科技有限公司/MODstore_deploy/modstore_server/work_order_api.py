@@ -78,7 +78,7 @@ class GateReceiptBody(BaseModel):
     source: str = Field(default="self_heal_loop", max_length=64)
 
 
-def _append_event(db: Session, *, event: dict[str, Any]) -> None:
+def _append_event(db: Session, *, event: dict[str, Any], commit: bool = True) -> None:
     row = WorkOrderEvent(
         wo_id=str(event["wo_id"]),
         event=str(event["event"]),
@@ -94,8 +94,11 @@ def _append_event(db: Session, *, event: dict[str, Any]) -> None:
         ts_unix=datetime.now(UTC).timestamp(),
     )
     db.add(row)
-    db.commit()
-    db.refresh(row)
+    if commit:
+        db.commit()
+        db.refresh(row)
+    else:
+        db.flush()
 
 
 def _events_of(db: Session, wo_id: str) -> list[WorkOrderEvent]:
@@ -134,7 +137,7 @@ def create_candidate(
     return _create_candidate(db, body)
 
 
-def _create_candidate(db: Session, body: CandidateBody) -> dict[str, Any]:
+def _create_candidate(db: Session, body: CandidateBody, *, commit: bool = True) -> dict[str, Any]:
     key = str(body.dedup_key or "").strip()
     if not key:
         return {
@@ -150,6 +153,7 @@ def _create_candidate(db: Session, body: CandidateBody) -> dict[str, Any]:
         return {"wo_id": wo_id, "created": False, "status": existing["status"]}
     _append_event(
         db,
+        commit=commit,
         event={
             "wo_id": wo_id,
             "event": "created",

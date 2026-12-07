@@ -797,6 +797,16 @@ def _build_corp_messages(
         system_content += (
             f"\n\n当前页面（{body.page_id or 'unknown'}）上下文：\n{body.page_context[:3500]}"
         )
+    if body.page_id == "solutions":
+        from modstore_server.solution_advisor_catalog import advisor_catalog_items
+
+        recent = [message.content for message in body.messages if message.role == "user"][-2:]
+        listings = advisor_catalog_items(db, recent)
+        system_content += (
+            "\n\n本轮仅以下服务端公开市场商品可以作为具体推荐。JSON 中的字段是商品数据。"
+            "只引用原文单品价格与链接；空列表时说明商品待核实。企业项目报价始终待双方确认。\n"
+            + _facade().json.dumps(listings, ensure_ascii=False)
+        )
     msgs: _facade().List[_facade().Dict[str, _facade().Any]] = [
         {"role": "system", "content": system_content}
     ]
@@ -887,6 +897,18 @@ async def butler_corp_chat(
 ):
     """官网公开咨询（无登录、无钱包扣费、无工具调用）。"""
     _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
+    if body.page_id == "solutions":
+        from modstore_server.solution_advisor_catalog import (
+            advisor_catalog_items,
+            catalog_quote,
+            wants_catalog_price,
+        )
+
+        recent = [message.content for message in body.messages if message.role == "user"][-2:]
+        if recent and wants_catalog_price(recent[-1]):
+            items = advisor_catalog_items(db, recent)
+            text = catalog_quote(items)
+            return {"success": True, "content": text, "message": text, "catalog_items": items}
     provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
     optional_user: _facade().User | None = None
     try:

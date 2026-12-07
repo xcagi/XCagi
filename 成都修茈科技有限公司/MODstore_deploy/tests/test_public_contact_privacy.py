@@ -86,3 +86,59 @@ def test_public_contact_records_privacy_metadata(tmp_path, monkeypatch):
     assert sent_payloads[0]["privacy_agreed"] is True
     assert sent_payloads[0]["privacy_version"] == "2026-06-20"
     assert sent_payloads[0]["privacy_url"] == "/privacy.html"
+
+
+def test_solution_reception_requires_both_scoped_receipts_and_idempotent_original(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    import pytest
+    from fastapi import HTTPException
+    from modstore_server.models import get_session_factory
+    from modstore_server.solution_reception import CUSTOMER, PARTNER, verified_solution_reception
+
+    client, ma = _contact_client(tmp_path, monkeypatch)
+    notifications = []
+    monkeypatch.setattr(ma, "_notify_cs_intake_webhook", notifications.append)
+    monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "isolated-internal-bridge")
+    data = _contact_payload(privacy_agreed=True, source="solutions", request_id=str(uuid4()))
+    first = client.post("/api/public/contact", json=data)
+    assert first.status_code == 200, first.text
+    source = first.json()
+    assert client.post("/api/public/contact", json=data).json() == source
+    assert len(notifications) == 1
+    assert client.post("/api/public/contact", json={**data, "message": "不同需求"}).status_code == 409
+    uid = source["id"]
+    url = f"/api/internal/solution-receptions/{uid}/progress"
+    headers = {"X-Internal-Api-Key": "isolated-internal-bridge"}
+    actor = "a" * 64
+
+    def submit(**fields):
+        return client.post(url, headers=headers, json={"actor": actor, **fields})
+
+    review = {"scope": "核对库存", "acceptance": "指定十条库存相符", "dependencies": "客户提交试点数据"}
+    assert client.post(url, json={"actor": actor}).status_code == 403
+    opened = submit().json()
+    assert opened["status"] == "service" and opened["work_order_id"] == source["work_order_id"]
+    assert submit(actor="b" * 64).status_code == 409
+    assert submit(review=review).status_code == 409
+    receipt = {"employee_id": CUSTOMER, "parent_run_id": "parent-cs", "child_run_id": "child-cs",
+               "requirements_sha256": opened["requirements_sha256"]}
+    assert submit(**{**receipt, "requirements_sha256": "c" * 64}).status_code == 409
+    assert submit(**receipt).json()["status"] == "awaiting_review"
+    assert submit(**receipt).json()["status"] == "awaiting_review"
+    with get_session_factory()() as db:
+        with pytest.raises(HTTPException):
+            verified_solution_reception(db, uid)
+    assert submit(review=review).json()["status"] == "partner"
+    assert submit(review={**review, "scope": "different"}).status_code == 409
+    second = {**receipt, "employee_id": PARTNER, "parent_run_id": "parent-partner",
+              "child_run_id": "child-partner", "assessment": "已核对指定十条库存的试点范围"}
+    assessed = submit(**second)
+    assert assessed.status_code == 200, assessed.text
+    assert assessed.json()["status"] == "assessed"
+    with get_session_factory()() as db:
+        original = verified_solution_reception(db, uid)
+    assert original["customer_service_run_id"] == "child-cs"
+    assert original["partner_run_id"] == "child-partner"
+    assert original["work_order_id"] == source["work_order_id"]
+    assert original["assessment"] == second["assessment"]
