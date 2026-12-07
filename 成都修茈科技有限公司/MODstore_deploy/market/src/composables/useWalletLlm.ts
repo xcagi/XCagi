@@ -18,7 +18,7 @@ import {
   providerTileMinPriceHint,
 } from './useLlmPricingDisplay'
 import { providerHasImageCapability, providerHasVideoCapability } from '../llmMedia'
-import { categoryLabel as sharedCategoryLabel, modelOptionLabel as sharedModelOptionLabel, modelsForCategory as sharedModelsForCategory } from './llmCatalogModelHelpers'
+import { categoryLabel as sharedCategoryLabel, modelOptionLabel as sharedModelOptionLabel, modelsForCategory as sharedModelsForCategory, resolveCatalogPreference } from './llmCatalogModelHelpers'
 import {
   errorMessage,
   LLM_CATEGORY_ORDER,
@@ -252,18 +252,12 @@ export function useWalletLlm() {
 
   function syncSelectionFromServerPrefs() {
     if (!catalog.value) return
-    const pref = catalog.value.preferences || {}
-    const providers = catalogProviderBlocks.value
-    let prov = pref.provider || 'openai'
-    if (!providers.some((p) => p.provider === prov)) {
-      prov = providers[0]?.provider || 'openai'
-    }
-    selectedProvider.value = prov
-    const block = providers.find((p) => p.provider === prov)
-    const models = block?.models || []
-    let mod = pref.model || ''
-    if (!mod || !models.includes(mod)) mod = models[0] || ''
-    selectedModel.value = mod
+    const choice = resolveCatalogPreference({
+      providers: catalogProviderBlocks.value,
+      preferences: catalog.value.preferences,
+    })
+    selectedProvider.value = choice.provider
+    selectedModel.value = choice.model
   }
 
   function validateSelectionAfterRefresh() {

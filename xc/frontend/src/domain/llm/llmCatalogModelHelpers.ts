@@ -35,10 +35,10 @@ export function modelOptionLabel(row: LlmModelRow): string {
   return tags.length ? `${id}（${tags.join('·')}）` : id
 }
 
-export function modelsForCategory<T extends LlmModelRow>(
-  block: (Omit<LlmProviderBlock, 'models_detailed'> & { models_detailed?: T[] }) | null | undefined,
+export function modelsForCategory<T extends { category?: string }>(
+  block: { models?: string[]; models_detailed?: T[] } | null | undefined,
   cat: string,
-): (T | LlmModelRow)[] {
+): (T | { id: string; category: 'llm' })[] {
   if (!block) return []
   const detailed = block.models_detailed
   if (detailed && detailed.length) {
@@ -48,4 +48,20 @@ export function modelsForCategory<T extends LlmModelRow>(
     return block.models.map((id) => ({ id, category: 'llm' }))
   }
   return []
+}
+
+/** Shared UI preference reconciliation only. Server-side admission remains authoritative. */
+export function resolveCatalogPreference(catalog: {
+  providers?: Array<{ provider?: string; models?: string[] }>
+  preferences?: { provider?: string; model?: string }
+}): { provider: string; model: string } {
+  const providers = catalog.providers || []
+  const pref = catalog.preferences || {}
+  let provider = pref.provider || 'openai'
+  if (!providers.some((row) => row.provider === provider)) {
+    provider = providers[0]?.provider || 'openai'
+  }
+  const models = providers.find((row) => row.provider === provider)?.models || []
+  const model = pref.model && models.includes(pref.model) ? pref.model : (models[0] || '')
+  return { provider, model }
 }

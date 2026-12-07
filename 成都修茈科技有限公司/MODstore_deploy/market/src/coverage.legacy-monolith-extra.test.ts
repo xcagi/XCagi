@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   requestBlob: vi.fn(),
   requestJson: vi.fn(),
   requestStreamBlob: vi.fn(),
+  requestStreamResponse: vi.fn(),
   setAuthTokens: vi.fn(),
 }))
 
@@ -17,6 +18,7 @@ vi.mock('./infrastructure/http/client', () => ({
   requestBlob: mocks.requestBlob,
   requestJson: mocks.requestJson,
   requestStreamBlob: mocks.requestStreamBlob,
+  requestStreamResponse: mocks.requestStreamResponse,
 }))
 
 vi.mock('./infrastructure/storage/tokenStore', () => ({
@@ -131,6 +133,9 @@ describe('legacyMonolith focused branch coverage', () => {
     await expect(legacyApi.llmChat('deepseek', 'deepseek-chat', [{ role: 'user', content: 'hi' }])).resolves.toMatchObject({
       content: 'ok',
     })
+    const [, request] = mocks.requestJson.mock.calls.at(-1) || []
+    expect(JSON.parse(request.body)).not.toHaveProperty('allow_failover')
+    expect(JSON.parse(request.body)).toHaveProperty('client_request_id')
 
     const jsonError = new TextEncoder().encode(JSON.stringify({ detail: 'ppt rejected' })).buffer
     const pptBytes = new TextEncoder().encode('pptx').buffer

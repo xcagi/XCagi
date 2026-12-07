@@ -13,6 +13,9 @@
 !xc/frontend/src/domain/llm/llmCatalogModelHelpers.ts
 !xc/frontend/src/domain/llm/llmPricingDisplay.ts
 !xc/frontend/src/domain/llm/llmMedia.ts
+!xc/frontend/src/domain/llm/llmModels.ts
+!xc/frontend/src/domain/llm/llmProviderHealth.ts
+!xc/frontend/src/domain/llm/defaultEmployeeLlm.ts
 !成都修茈科技有限公司/
 !成都修茈科技有限公司/MODstore_deploy/
 !成都修茈科技有限公司/MODstore_deploy/market/
