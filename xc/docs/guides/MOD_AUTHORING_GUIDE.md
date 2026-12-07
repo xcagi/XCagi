@@ -33,7 +33,11 @@
 
 ## 1. 是什么 / 不是什么
 
-**Mod 是** —— XCAGI 运行时可插拔的**业务能力单元**，一个 Mod 一个文件夹，内部带自己的 `manifest.json` + 后端路由 + 前端路由/菜单 + 数据/配置 + 可选的 hook 订阅与跨 Mod 通信通道。发现机制是纯 **opendir**：解压到 `mods/<mod_id>/` 即可，无需修改主程代码。
+**Mod 是** —— 按[产品宪章 P008/P064/I029](../../../README.md) 定义的可插拔业务系统/组合交付载体，一个 Mod 一个文件夹，内部带自己的 `manifest.json` + 后端路由 + 前端路由/菜单 + 数据/配置 + 可选的 hook 订阅与跨 Mod 通信通道。发现机制沿用现有目录扫描、Manifest、安装安全门禁与 ModManager。
+
+- **业务模块**是可独立描述和验收的一项业务功能（库存管理、排班、标签打印等），不是 Mod 目录或单一 API。一个模块可由多个动作、页面、工作流完成；多个 Mod 引用同一个模块时须使用同一业务服务、实体和授权契约。
+- **系统 Mod**组织跨行业业务模块，例如 ERP、考勤；**行业 Mod**组织特定行业的业务模块及专属配置，复用已有通用模块，只增加行业差异。宿主基础设施不属于可选系统 Mod；已装 Mod 不决定企业所属行业。
+- 现阶段仍使用原 `artifact`、`dependencies`、既有能力注册（`ToolActionSpecV2` / `capability_catalog.py`）及 ModManager 交付，不新建 module installer、运行时或权限表。已存在的模块业务服务优先复用，不为追求颗粒度机械拆包；单模块商品须有真实可交付功能，组合商品须可追溯包含功能和权益。市场一级分类仅模块、员工；旧 bundle/employee_pack/mod ID 保持兼容。
 
 **Mod 不是** ——
 
@@ -47,7 +51,7 @@
 
 | 术语 | 定义 | 物理位置 |
 |---|---|---|
-| **Mod**（`artifact: "mod"`，默认） | 可装可卸的业务扩展单元；带路由、菜单、生命周期钩子。 | `mods/<mod_id>/` |
+| **Mod**（`artifact: "mod"`，默认） | 可装可卸的业务系统/模块组合交付载体；带路由、菜单、生命周期钩子，不等于一个业务模块。 | `mods/<mod_id>/` |
 | **Employee Pack**（`artifact: "employee_pack"`） | 全局 AI 员工包，只声明 **一个** `workflow_employee`，不带路由也不带前端菜单。 | `mods/_employees/<pack_id>/` |
 | **Bundle**（`artifact: "bundle"`） | 元包：打包多个 Mod / Employee Pack 的组合安装，本体不含业务代码。 | `mods/<bundle_id>/` 仅含 manifest |
 | **Workflow Employee**（工作流员工） | 声明式 AI 员工；前端工作流面板按清单生成控制卡，Mod 后端提供轮询 / 启停接口。 | 在 manifest 的 `workflow_employees[]` 声明 |
