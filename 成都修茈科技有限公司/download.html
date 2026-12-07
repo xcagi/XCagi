@@ -276,7 +276,7 @@
         if (!releases) {
           document.getElementById('version').textContent = '版本服务暂不可用，请刷新页面重试。'
           document.getElementById('pending').hidden = false
-          document.getElementById('artifact-details').textContent = '发布信息暂不可用'
+          document.getElementById('artifact-details').querySelector('td').textContent = '发布信息暂不可用'
           return
         }
         var state = { pointer: null, manifest: null, windowsHotfix: null, loaded: false,
@@ -399,7 +399,7 @@
           } else if (state.preferredPlatform === 'android') {
             hero.textContent = '查看移动端版本'
           } else if (/Windows/i.test(navigator.userAgent || '') && win.artifact && !win.temporary) {
-            hero.textContent = '下载 Windows 版'
+            hero.textContent = '下载 Windows x64 版'
             hero.href = win.artifact.url
             hero.setAttribute('download', win.artifact.filename)
           } else {
@@ -414,7 +414,7 @@
           var current = releaseView()
           var hotfix = current.interim()
           var version = state.tab === 'android' ? current.androidVersion : current.version
-          versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 实验版本 ' : '发布版本 ') : (state.loaded ? '版本信息暂不可用' : '版本信息加载中…'))
+          versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 实验版本 ' : '下载版本 ') : (state.loaded ? '版本信息暂不可用' : '版本信息加载中…'))
           if (version) versionEl.append(textElement('b', '', version))
           pendingEl.hidden = rows().every(function (row) { return !row.unavailable && Boolean(downloadUrl(row.platform, row.arch)) })
           noteEl.classList.toggle('is-warning', Boolean(hotfix) && hotfix.signature_status === 'unsigned' && state.tab === 'desktop')
