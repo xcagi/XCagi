@@ -31,6 +31,8 @@
         <article v-for="msg in agentStore.messages" :key="msg.id" :class="['career-advisor-message', 'career-advisor-message--' + msg.role]">
           <strong>{{ msg.role === 'user' ? '你' : '小X' }}</strong>
           <p>{{ msg.isLoading ? '正在思考…' : msg.content }}</p>
+          <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && msg.content"
+            type="button" class="btn" @click="reviewAdvisorPlan(msg.content)">用这条回复整理需求</button>
         </article>
       </div>
       <div v-else class="career-advisor-quick">
@@ -42,16 +44,21 @@
         <button class="btn btn-primary" type="submit" :disabled="agentStore.isLoading || !advisorDraft.trim()">发送</button>
       </form>
       <p class="career-advisor-note">请勿提交密码、验证码或客户隐私。推荐以正式市场目录为准。</p>
-      <div v-if="agentStore.messages.some(m => m.role === 'assistant' && !m.isLoading)" class="career-advisor-handoff">
-        <a class="btn" href="/contact.html">提交企业方案需求</a>
-        <small>企业邀请码须经正式企业身份及授权核验；当前页面不会直接签发。</small>
-      </div>
+      <form v-if="reviewingPlan" class="career-advisor-form" @submit.prevent="transferAdvisorPlan">
+        <label for="advisor-plan-summary" class="career-advisor-label">要带入企业需求表的方案摘要</label>
+        <textarea id="advisor-plan-summary" ref="planInput" v-model="planSummary" maxlength="2000" rows="5"></textarea>
+        <button type="submit" class="btn btn-primary"
+          :disabled="!planSummary.trim() || planSummary.trim().length > 2000">确认并填写需求表</button>
+        <small class="career-advisor-label">{{ planSummary.trim().length }} / 2000 字</small>
+        <p v-if="handoffError" role="alert" class="career-advisor-label">{{ handoffError }}</p>
+      </form>
+      <a v-if="agentStore.messages.length" class="btn" href="/contact.html">直接填写需求表</a>
     </section>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
@@ -82,6 +89,32 @@ const introSpeaking = ref(false)
 const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
 const advisorDraft = ref('')
 const advisorPrompts = ['我是企业老板', '我是电商卖家', '我想降低经营成本', '我想招聘AI员工']
+const reviewingPlan = ref(false)
+const planSummary = ref('')
+const planInput = ref<HTMLTextAreaElement | null>(null)
+const handoffError = ref('')
+
+async function reviewAdvisorPlan(content: string) {
+  planSummary.value = content
+  reviewingPlan.value = true
+  handoffError.value = ''
+  await nextTick()
+  planInput.value?.focus()
+}
+
+function transferAdvisorPlan() {
+  const summary = planSummary.value.trim()
+  if (!summary || summary.length > 2000) return
+  try {
+    const id = window.crypto.randomUUID()
+    const record = { id, summary, createdAt: Date.now() }
+    window.sessionStorage.setItem('xc-advisor-intake-v1', JSON.stringify(record))
+    window.location.assign('/contact.html?source=solutions#advisor-' + id)
+  } catch {
+    handoffError.value = '浏览器无法带入草稿。可复制摘要，再选择直接填写需求表。'
+  }
+}
+
 async function submitAdvisor() {
   const message = advisorDraft.value.trim()
   if (!message || agentStore.isLoading) return
@@ -305,9 +338,8 @@ onBeforeUnmount(() => {
 .career-advisor-message { padding: 14px 18px; border: 1px solid #deddd9; border-radius: 16px; max-width: 90%; overflow-wrap: anywhere; }
 .career-advisor-message--user { align-self: flex-end; }
 .career-advisor-message p { white-space: pre-wrap; margin: 6px 0 0; }
-.career-advisor-note, .career-advisor-handoff small { font-size: 0.8rem; opacity: .75; }
+.career-advisor-note { font-size: 0.8rem; opacity: .75; }
 .career-advisor-note { margin-top: 12px; }
-.career-advisor-handoff { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
 @media (max-width: 600px) { .career-advisor-form { grid-template-columns: 1fr; } .career-advisor-form button { justify-self: end; } }
 .panel-pop-enter-active {
   transition: all 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);

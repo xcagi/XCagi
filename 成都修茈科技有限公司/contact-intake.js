@@ -103,6 +103,43 @@ document.addEventListener('DOMContentLoaded', async () => {
     syncFieldsFromState()
   }
 
+  function applyAdvisorPlan() {
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('source') !== 'solutions' || !/^#advisor-[0-9a-f-]{36}$/i.test(url.hash)) return
+    const notice = document.getElementById('advisor-intake-notice')
+    const id = url.hash.slice('#advisor-'.length)
+    let message = '未能恢复方案摘要。您仍可手动填写需求表。'
+    try {
+      const key = 'xc-advisor-intake-v1'
+      const raw = window.sessionStorage.getItem(key)
+      const record = raw && JSON.parse(raw)
+      if (record && record.id === id) {
+        window.sessionStorage.removeItem(key)
+        const age = Date.now() - record.createdAt
+        const text = typeof record.summary === 'string' ? record.summary.trim() : ''
+        if (Number.isFinite(record.createdAt) && age >= 0 && age <= 10 * 60 * 1000 &&
+            text && text.length <= 2000 && !csIntake.active && form.elements.extraNote && !form.elements.extraNote.value) {
+          state.extraNote = text
+          form.elements.extraNote.value = text
+          message = '已带入您确认的方案摘要。可在「计划」中修改，提交前可再次核对。'
+        }
+      }
+    } catch {
+      // The existing contact form remains available when tab storage is unavailable.
+    }
+    const questionnaire = form.closest('details')
+    if (questionnaire) {
+      questionnaire.open = true
+      questionnaire.scrollIntoView({ block: 'start' })
+    }
+    if (notice) {
+      notice.textContent = message
+      notice.hidden = false
+    }
+    url.hash = ''
+    window.history.replaceState(window.history.state, '', url)
+  }
+
   function selectedRadio(name) {
     const el = form.querySelector(`input[name="${name}"]:checked`)
     return el ? String(el.value || '').trim() : ''
@@ -332,6 +369,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       ['桌面系统', state.desktopOs === 'mac' ? 'macOS' : state.desktopOs === 'win' ? 'Windows' : '—'],
       ['手机端安装包', state.needMobile ? '需要 Android APK' : '暂不需要'],
       ['系统对接', integration],
+      ['补充说明', state.extraNote || '—'],
       ['隐私同意', state.privacyAgreed ? '已同意' : '未同意'],
     ]
     reviewBody.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(v)}</dd>`).join('')
@@ -1465,6 +1503,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   applyCsIntakeFromUrl()
+  applyAdvisorPlan()
   initAiAssistEntry()
   updateUi()
   form.dataset.intakeReady = 'true'
