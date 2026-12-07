@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -285,3 +287,145 @@ def test_prepared_real_patch_blocks_a_concurrent_undo(tmp_path, monkeypatch):
     )
     assert result["ok"] and target.read_bytes() == b"new\n"
     assert result["prior_snapshot_usage"]["snapshot_count"] == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("mixed", [False, True])
+def test_explicit_git_mode_patch_is_rejected_before_snapshot(tmp_path, mixed):
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"old\n")
+    target.chmod(0o644)
+    ctx = {"workspace_root": str(tmp_path)}
+    patch = "diff --git a/notes.txt b/notes.txt\nold mode 100644\nnew mode 100755\n"
+    if mixed:
+        patch += "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    checked = subprocess.run(
+        ["git", "apply", "--check"], input=patch, cwd=tmp_path, capture_output=True, text=True
+    )
+    assert checked.returncode == 0, checked.stderr
+
+    async def forbidden_run(*args, **kwargs):
+        raise AssertionError("unsupported patch must not invoke Git")
+
+    result = run(
+        patch_file(
+            WorkspacePorts(root=tmp_path, run=forbidden_run),
+            {"confirm": True, "path": target.name, "patch": patch},
+            ctx,
+        )
+    )
+    assert not result["ok"]
+    assert target.read_bytes() == b"old\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    assert not preview.snapshot_root(target, ctx).exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("delete", [False, True])
+def test_git_patch_undo_restores_original_permissions(tmp_path, delete):
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"old\n")
+    target.chmod(0o640)
+    ctx = {"workspace_root": str(tmp_path)}
+
+    async def git_run(args, *, cwd, timeout):
+        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    patch = (
+        "--- a/notes.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+        if delete
+        else "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    )
+    written = run(
+        patch_file(
+            WorkspacePorts(root=tmp_path, run=git_run),
+            {"confirm": True, "path": target.name, "patch": patch},
+            ctx,
+        )
+    )
+    assert written["ok"]
+    snapshot_id = written["snapshot_id"]
+    meta = preview.read_snapshot(snapshot_id, target=target, context=ctx)
+    assert meta["before_mode"] == 0o640
+    assert meta["after_mode"] == (None if delete else stat.S_IMODE(target.stat().st_mode))
+    undo = {"confirm": True, "path": target.name, "undo_snapshot_id": snapshot_id}
+    if not delete:
+        observed = meta["after_mode"]
+        external = 0o600 if observed != 0o600 else 0o640
+        target.chmod(external)
+        assert not run(write_file(None, undo, ctx))["ok"]
+        assert target.read_bytes() == b"new\n"
+        assert stat.S_IMODE(target.stat().st_mode) == external
+        target.chmod(observed)
+    restored = run(write_file(None, undo, ctx))
+    assert restored["ok"] and restored["permission_status"] == "verified"
+    assert target.read_bytes() == b"old\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_write_undo_rejects_changed_mode_or_reports_legacy_unknown(tmp_path, legacy):
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"old\n")
+    target.chmod(0o640)
+    ctx = {"workspace_root": str(tmp_path)}
+    written = run(
+        write_file(None, {"confirm": True, "path": target.name, "content": "new\n"}, ctx)
+    )
+    assert written["ok"]
+    snapshot_id = written["snapshot_id"]
+    if legacy:
+        path = preview.snapshot_root(target, ctx) / (snapshot_id + ".json")
+        meta = json.loads(path.read_bytes())
+        del meta["before_mode"]
+        del meta["after_mode"]
+        path.write_text(json.dumps(meta), encoding="utf-8")
+    target.chmod(0o600)
+    restored = run(
+        write_file(None, {"confirm": True, "path": target.name, "undo_snapshot_id": snapshot_id}, ctx)
+    )
+    assert restored["ok"] is legacy
+    if legacy:
+        assert restored["permission_status"] == "unknown"
+        assert "无法核验" in restored["summary"]
+    assert target.read_bytes() == (b"old\n" if legacy else b"new\n")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+def test_legacy_deleted_snapshot_cannot_guess_original_mode(tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"old\n")
+    target.chmod(0o600)
+    ctx = {"workspace_root": str(tmp_path)}
+    meta = preview.save_snapshot(target.name, b"old\n", None, target=target, context=ctx)
+    target.unlink()
+    path = preview.snapshot_root(target, ctx) / (meta["snapshot_id"] + ".json")
+    old = json.loads(path.read_bytes())
+    del old["before_mode"]
+    del old["after_mode"]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    restored = preview.restore_snapshot(meta["snapshot_id"], target, context=ctx)
+    assert not restored["ok"] and not target.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+def test_snapshot_rejects_invalid_permission_evidence(tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"old\n")
+    target.chmod(0o640)
+    ctx = {"workspace_root": str(tmp_path)}
+    written = run(
+        write_file(None, {"confirm": True, "path": target.name, "content": "new\n"}, ctx)
+    )
+    assert written["ok"]
+    snapshot_id = written["snapshot_id"]
+    path = preview.snapshot_root(target, ctx) / (snapshot_id + ".json")
+    meta = json.loads(path.read_bytes())
+    meta["before_mode"] = 0o4755
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    assert not preview.restore_snapshot(snapshot_id, target, context=ctx)["ok"]
+    assert target.read_bytes() == b"new\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
