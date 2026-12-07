@@ -102,9 +102,10 @@ def _seed_content_hash(path: Path) -> str:
 
 
 def resolve_pack_dir(pack_id: str) -> Path | None:
+    from app.infrastructure.mods.management.paths import is_package_directory_name
     from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 
-    if is_retired_duty_employee_id(pack_id):
+    if not is_package_directory_name(str(pack_id or "").strip()) or is_retired_duty_employee_id(pack_id):
         return None
     candidates = [cid for cid in candidate_pack_ids(pack_id) if not is_retired_duty_employee_id(cid)]
     roots = _employee_roots()

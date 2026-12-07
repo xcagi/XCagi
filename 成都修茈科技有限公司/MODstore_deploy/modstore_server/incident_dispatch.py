@@ -25,34 +25,46 @@ def _ticket_dispatch_blocked(payload: dict[str, Any], event_type: str) -> bool:
         )
 
 
-def _has_reviewed_duty_binding(event_id: int) -> bool:
-    """Return whether this event has an active, unattended reviewed duty."""
+def management_event_handoffs(db, event_id: int, event_type: str, source: str) -> list[dict]:
+    """Keep distinct owner skills and explicitly bound legacy work on the original incident."""
+    from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS, is_planned_duty_employee_id
+    from modstore_server.duty_workforce_contracts import workforce_event_bindings
 
-    from modstore_server.duty_workforce_contracts import matching_duty_event_contract
+    def matches(key: str) -> bool:
+        base, source_filter = facade._parse_binding_event_key(key)
+        return event_type == base and (not source_filter or source == source_filter)
 
-    sf = facade.get_session_factory()
-    with sf() as session:
-        event = session.get(facade.IncidentEvent, event_id)
-        if event is None:
-            return False
-        bindings = (
-            session.query(facade.EmployeeTriggerBinding)
-            .filter(facade.EmployeeTriggerBinding.is_active.is_(True))
-            .all()
-        )
-        for binding in bindings:
-            base, source_filter = facade._parse_binding_event_key(str(binding.event_type or ""))
-            if base != str(event.event_type or ""):
-                continue
-            if source_filter and source_filter != str(event.source or ""):
-                continue
-            if matching_duty_event_contract(
-                str(binding.employee_id or ""),
-                str(event.event_type or ""),
-                str(event.source or ""),
-            ):
-                return True
-    return False
+    duties = {}
+    for item in workforce_event_bindings():
+        if matches(item["event_type"]):
+            key = (item["employee_id"], str(item.get("management_skill_id") or ""))
+            duties[key] = item.get("risk_level") not in {"low", "medium"}
+
+    # A deployment may have explicit subscriptions outside the reviewed schedule.
+    # Preserve these for a host approval without granting unattended scope.
+    rows = db.query(facade.EmployeeTriggerBinding).filter(
+        facade.EmployeeTriggerBinding.is_active.is_(True),
+        facade.EmployeeTriggerBinding.event_type.in_({event_type, f"{event_type}:{source}"}),
+    )
+    reviewed_owners = {owner for owner, _ in duties}
+    for row in rows:
+        employee = str(row.employee_id or "").strip().lower().replace("_", "-")
+        if employee in MANAGEMENT_SKILL_OWNERS:
+            duties.setdefault((MANAGEMENT_SKILL_OWNERS[employee], employee), True)
+        elif employee not in reviewed_owners and is_planned_duty_employee_id(employee):
+            duties.setdefault((employee, ""), True)
+
+    return [
+        {
+            "task_id": f"incident-{event_id}-{owner}" + (f"-{skill}" if skill else ""),
+            "employee_id": owner,
+            **({"management_skill_id": skill} if skill else {}),
+            "status": "awaiting_host",
+            "requires_approval": requires_approval,
+            "management_endpoint": "/api/agent/tasks",
+        }
+        for (owner, skill), requires_approval in sorted(duties.items())
+    ]
 
 
 def _dispatch_intake_routing_plan(
@@ -152,9 +164,13 @@ def _dispatch_incident_body(event_id: int) -> None:
         )
         return
 
-    binding_only = event_type_pre in _BINDING_ONLY_EVENT_TYPES
-    reviewed_duty_binding = _has_reviewed_duty_binding(event_id)
-    reviewed_bindings_only = False
+    with get_session_factory()() as db:
+        saved_event = db.get(IncidentEvent, event_id)
+        managed = saved_event is not None and bool(
+            management_event_handoffs(db, event_id, event_type_pre, str(saved_event.source or ""))
+        )
+    # Management duties await Xiaox. Other explicitly subscribed products still run.
+    binding_only = managed or event_type_pre in _BINDING_ONLY_EVENT_TYPES
     team_claimed = False
 
     if not binding_only and (
@@ -214,9 +230,8 @@ def _dispatch_incident_body(event_id: int) -> None:
                 }:
                     return
                 # 客服订阅只能跟进原团队；终止或缺少持久计划的事件不再分派。
-                if event_type_pre == "ops.intake.customer_ticket" or reviewed_duty_binding:
+                if event_type_pre == "ops.intake.customer_ticket":
                     binding_only = True
-                    reviewed_bindings_only = reviewed_duty_binding
                 else:
                     return
             else:
@@ -261,10 +276,7 @@ def _dispatch_incident_body(event_id: int) -> None:
                         else None
                     ),
                 )
-                if reviewed_duty_binding:
-                    reviewed_bindings_only = True
-                else:
-                    return
+                return
             logger.info(
                 "incident_bus: market did not claim event_id=%s; fallback binding dispatch",
                 event_id,
@@ -308,17 +320,6 @@ def _dispatch_incident_body(event_id: int) -> None:
                 continue
             if filt and filt != str(ev.source or ""):
                 continue
-            if reviewed_bindings_only:
-                from modstore_server.duty_workforce_contracts import (
-                    matching_duty_event_contract,
-                )
-
-                if not matching_duty_event_contract(
-                    eid_sub,
-                    str(ev.event_type or ""),
-                    str(ev.source or ""),
-                ):
-                    continue
             binding_list.append((int(b.priority or 5), eid_sub))
         binding_ids = [eid for _, eid in sorted(binding_list)]
         catalog_ids = _catalog_employee_ids(session)
@@ -339,7 +340,13 @@ def _dispatch_incident_body(event_id: int) -> None:
         )
         return
     already_ran: set[str] = set(team_members)
+    from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+
     for eid_emp in binding_ids:
+        try:
+            require_store_execution_id(eid_emp)
+        except ManagementDispatchRequired:
+            continue
         if _ticket_dispatch_blocked(payload, event_type):
             break
         if not eid_emp or eid_emp not in catalog_ids:

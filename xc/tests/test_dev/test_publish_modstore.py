@@ -252,3 +252,28 @@ def test_public_package_without_signature_never_uploads(tmp_path):
             opener=lambda *a, **k: calls.append(a),
         )
     assert calls == []
+
+
+
+@pytest.mark.parametrize("artifact", ["employee_pack", "mod"])
+def test_retired_identity_cannot_upload_under_another_artifact(tmp_path, artifact):
+    roster = tmp_path / "duty.json"
+    roster.write_text(json.dumps({"retired_employee_ids": ["former-role"]}))
+    package = tmp_path / "former.xcmod"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("manifest.json", json.dumps({
+            "id": "Former-Role", "version": "1.2.0", "artifact": artifact, "public_listing": True,
+        }))
+    requests = []
+    with pytest.raises(publisher.PublishError, match="retired duty employee"):
+        publisher.publish_package(
+            package,
+            base_url="https://store.example",
+            token="test",
+            source_repository="owner/repo",
+            source_sha="a" * 40,
+            workflow_run_id="1",
+            duty_roster=roster,
+            opener=lambda *args, **kwargs: requests.append(args),
+        )
+    assert requests == []

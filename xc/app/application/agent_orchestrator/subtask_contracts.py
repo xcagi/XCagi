@@ -83,10 +83,12 @@ def _scope(run: Any) -> tuple[str, str, str]:
     return str(run.user_id), tenant_id_of_run(run), mod_id_of_run(run)
 
 
-def platform_engineering_child(run: Any, parent: Any) -> bool:
+def platform_management_child(run: Any, parent: Any) -> bool:
     from app.application.super_employee.engineering_action import matches_reserved_engineering_child
 
-    return matches_reserved_engineering_child(run, parent)
+    from app.application.admin_control.duty_dispatch import reserved_employee_child
+
+    return matches_reserved_engineering_child(run, parent) or reserved_employee_child(run, parent)
 
 
 def _parent(run: Any, read_run: Callable[[str], Any]) -> Any:
@@ -97,7 +99,7 @@ def _parent(run: Any, read_run: Callable[[str], Any]) -> Any:
         or parent.run_id == run.run_id
         or _scope(parent) != _scope(run)
         or not run.user_id
-        or (not tenant_id_of_run(run) and not platform_engineering_child(run, parent))
+        or (not tenant_id_of_run(run) and not platform_management_child(run, parent))
     ):
         raise SubtaskContractError("subtask_parent_unavailable", "子任务缺少同一授权范围的原父任务")
     return parent

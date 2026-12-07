@@ -86,3 +86,24 @@ def test_register_employee_pack_routes_skips_duplicate(employee_mods_root, monke
     assert register_employee_pack_routes(app, get_mod_manager(), pack_id) is True
     assert register_employee_pack_routes(app, get_mod_manager(), pack_id) is True
     assert app.mock_calls  # route registrar invoked at least once
+
+
+def test_market_source_and_stale_duty_pack_do_not_start_employee_routes(employee_mods_root, monkeypatch):
+    from app.application.employee_runtime import loader
+    from app.infrastructure.mods.mod_manager import get_mod_manager, register_employee_pack_routes
+    from app.mod_sdk import duty_roster
+
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    monkeypatch.setattr(duty_roster, "retired_duty_employee_ids", lambda: frozenset({"former-role"}))
+    market_source = employee_mods_root / "employees" / "store-former-role"
+    market_source.parent.mkdir()
+    _minimal_pack(employee_mods_root, "store-former-role").rename(market_source)
+    _minimal_pack(employee_mods_root, "former-role")
+
+    app = MagicMock()
+    manager = get_mod_manager()
+    assert loader.resolve_pack_dir("store-former-role") is None
+    assert loader.resolve_pack_dir("former-role") is None
+    assert not register_employee_pack_routes(app, manager, "store-former-role")
+    assert not register_employee_pack_routes(app, manager, "former-role")
+    assert app.mock_calls == []

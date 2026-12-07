@@ -115,7 +115,9 @@ class EmployeeAgent:
             )
 
             orch = EmployeeOrchestrator()
-            deps = orch.depends_on(self.employee_id, manifest, config)
+            skill = (runtime_context or {}).get("_management_skill_id")
+            node = "skill:" + skill if isinstance(skill, str) else self.employee_id
+            deps = orch.depends_on(node, manifest, config)
             if not deps:
                 return None
             record_orchestration(self.employee_id)
@@ -249,8 +251,26 @@ class EmployeeAgent:
         payload = dict(input_data or {})
         payload.pop("workspace_root", None)
         trusted_context = dict(runtime_context or {})
+        trusted_context.pop("_management_skill_id", None)
         if user_id:
             trusted_context.setdefault("user_id", user_id)
+        from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+        from app.mod_sdk.product_plane import is_enterprise_client_plane
+
+        if employee_id in all_planned_duty_employee_ids() and not is_enterprise_client_plane():
+            from app.application.employee_runtime.management_skills import verify_management_call
+
+            try:
+                if pack_entry:
+                    raise ValueError("管理端员工由小X选择合同执行入口")
+                verify_management_call(employee_id, task, payload, trusted_context)
+            except (ValueError, TypeError, OSError) as exc:
+                return {
+                    "success": False,
+                    "error_code": "management_dispatch_required",
+                    "error": str(exc),
+                }
+
         if session_id:
             trusted_context.setdefault("session_id", session_id)
         for key in (
@@ -306,6 +326,12 @@ class EmployeeAgent:
             trusted_context = scoped_hierarchy_data(trusted_context, context_keys) or {}
             payload = scoped_hierarchy_data(payload, context_keys) or {}
             pack = load_employee_pack_from_disk(employee_id)
+            from app.application.employee_runtime.tool_scope import store_employee_denial
+
+            if denial := store_employee_denial(
+                [str(pack.get("pack_id") or employee_id)], payload, trusted_context
+            ):
+                return denial
             if scoped_workbook and not is_trusted_workbook_pack(employee_id, pack):
                 return {
                     "success": False,
@@ -329,6 +355,31 @@ class EmployeeAgent:
                     "executed_at": datetime.now(UTC).isoformat(),
                 }
             pack_root = Path(str(pack.get("pack_dir") or resolve_pack_dir(employee_id) or ""))
+            skill_id = payload.pop("management_skill_id", None)
+            owner_root = pack_root
+            if skill_id is not None:
+                from app.application.employee_runtime.management_skills import load_management_skill
+
+                try:
+                    if pack_entry or scoped_workbook or "assignments" in payload:
+                        raise ValueError("管理技能不可改选其他执行入口")
+                    manifest, pack_root = load_management_skill(
+                        employee_id, pack, skill_id, trusted_context
+                    )
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    return {
+                        "success": False,
+                        "error_code": "management_skill_denied",
+                        "error": str(exc),
+                    }
+                trusted_context["_management_skill_id"] = skill_id
+                # The caller may supply business fields, never select an extra
+                # specialized handler from the owning employee's wider catalog.
+                if payload.get("handler") == "specialized":
+                    from app.mod_sdk.employee_specialized_tools import get_employee_tools
+
+                    if payload.get("tool") not in ["list_tools", *get_employee_tools(skill_id)]:
+                        return {"success": False, "error_code": "management_skill_tool_denied"}
             config = parse_employee_config_v2(manifest)
             declared_config = deepcopy(config)
             actions_cfg = _ex._normalize_actions_cfg(config)
@@ -378,7 +429,6 @@ class EmployeeAgent:
                 continuity_requested,
                 maybe_continue_employee_task,
             )
-
             from app.domain.employee.trigger_binding import event_repair_limits
 
             patch_tokens, patch_steps, _escalate = event_repair_limits(trusted_context)
@@ -396,7 +446,9 @@ class EmployeeAgent:
                     or EmployeeOrchestrator().depends_on(employee_id, manifest, config)
                 ):
                     return self._cognition_failed_result(
-                        pack, task, handler_list,
+                        pack,
+                        task,
+                        handler_list,
                         {
                             "error_code": "employee_patch_budget_runtime_unsupported",
                             "error": "当前修复执行器不能证明专项预算，需人工核对",
@@ -593,6 +645,7 @@ class EmployeeAgent:
                 and handler_list == ["direct_python"]
                 and (
                     bool(pack_entry)
+                    or bool(skill_id)
                     or bool(file_path_fast)
                     or is_deterministic_office_worker(employee_id, handler_list)
                 )
@@ -668,6 +721,7 @@ class EmployeeAgent:
                     workspace_root,
                     agent_tools=agent_tools,
                     **({"pack_request": True} if pack_entry else {}),
+                    **({"skill_owner_root": owner_root, "skill_id": skill_id} if skill_id else {}),
                     agent_gate=agent_gate,
                     runtime_context=trusted_context,
                     on_event=on_event,
@@ -723,6 +777,7 @@ class EmployeeAgent:
                 "result": result,
                 "executed_at": datetime.now(UTC).isoformat(),
                 "source": "employee_runtime.local",
+                **({"management_skill_id": skill_id} if skill_id else {}),
                 "memory_used": mem_ctx.has_content,
                 "collaboration_upstream": (
                     upstream if upstream and not upstream.get("skipped") else None
@@ -788,6 +843,10 @@ def restore_xiaox_employee_gate(
     manifest = pack.get("manifest") or {}
     if employee_execution_block_reason(employee_id, manifest):
         raise ValueError("原员工当前不可执行")
+    if skill_id := original_runtime_context.get("_management_skill_id"):
+        from app.application.employee_runtime.management_skills import load_management_skill
+
+        manifest, _ = load_management_skill(employee_id, pack, skill_id, original_runtime_context)
     config = parse_employee_config_v2(manifest)
     employee = EmployeeAgent(employee_id)
     # A reply-only run froze an empty capability set. Restoring the pack's full

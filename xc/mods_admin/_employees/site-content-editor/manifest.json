@@ -74,26 +74,62 @@
         "workflow_id": 0,
         "name": "静态站内容编辑员"
       },
-      "depends_on": [
-        "seo-sitemap-curator"
-      ]
+      "depends_on": []
     },
     "actions": {
-      "handlers": ["direct_python"],
+      "handlers": [
+        "direct_python"
+      ],
       "direct_python": {
         "module": "site_content_editor",
         "action": "audit_content_change",
         "implementation": "employee_module",
         "execution_mode": "deterministic",
         "read_only": true,
-        "input_schema": {"type": "object", "required": ["content_change"], "properties": {"content_change": {"type": "object"}}},
-        "output_schema": {"type": "object", "required": ["ok", "status", "summary", "files", "issues", "evidence", "read_only", "side_effects"]},
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "content_change"
+          ],
+          "properties": {
+            "content_change": {
+              "type": "object"
+            }
+          }
+        },
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "files",
+            "issues",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
         "burn_in_fixture": {
           "content_change": {
-            "files": ["成都修茈科技有限公司/templates/world-will.html", "成都修茈科技有限公司/download-founder-autonomy.json"],
-            "links": [{"url": "/world-will", "status": 200}],
-            "locales": ["zh-CN"],
-            "validations": ["HTML parse", "JSON parse", "no internal identifiers"]
+            "files": [
+              "成都修茈科技有限公司/templates/world-will.html",
+              "成都修茈科技有限公司/download-founder-autonomy.json"
+            ],
+            "links": [
+              {
+                "url": "/world-will",
+                "status": 200
+              }
+            ],
+            "locales": [
+              "zh-CN"
+            ],
+            "validations": [
+              "HTML parse",
+              "JSON parse",
+              "no internal identifiers"
+            ]
           }
         }
       }
@@ -161,12 +197,13 @@
     "entry": "blueprints",
     "init": "mod_init"
   },
-  "depends_on": [
-    "seo-sitemap-curator"
-  ],
+  "depends_on": [],
   "triggers": {
     "on_error": true,
     "on_quality_fail": true,
     "on_coverage_miss": false
-  }
+  },
+  "management_skill_dependencies": [
+    "seo-sitemap-curator"
+  ]
 }

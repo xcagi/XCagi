@@ -590,6 +590,61 @@ def get_agent_task_runtime(
         return internal_error_response("get agent task runtime")
 
 
+def _management_task_response(
+    params: dict, context: dict, principal: AgentPrincipal, task_id: str
+) -> JSONResponse | None:
+    from app.application.admin_control.duty_dispatch import (
+        dispatch_management_employee,
+        management_dispatch_target,
+    )
+    from app.application.employee_runtime.loader import candidate_pack_ids
+    from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+    raw_id = next(
+        (params[k] for k in ("employee_id", "pack_id", "tool_name", "id") if params.get(k)), ""
+    )
+    ids = candidate_pack_ids(str(raw_id))
+    if any(is_retired_duty_employee_id(item) for item in ids):
+        return JSONResponse({"success": False, "error_code": "employee_retired"}, status_code=410)
+    target = next((item for item in ids if management_dispatch_target(item)), None)
+    if target is None or (
+        target == "user-customer-service-officer"
+        and context.get("source") != "admin_employee_workspace"
+        and (principal.tenant_id or not principal.is_admin or principal.mod_authorization)
+    ):
+        return None
+    service = AgentOrchestrator()
+    previous = service.get_task(
+        user_id=principal.user_id, tenant_id=principal.tenant_id, task_id=task_id
+    )
+    if previous is not None:
+        original = service.get_run(previous.root_run_id or previous.active_run_id)
+        if original is None:
+            raise UnifiedTaskConflictError("原任务回执无法核实")
+        if not original.metadata.get("management_dispatch_sha256"):
+            # Re-open pre-migration tasks through their original scoped fingerprint.
+            return None
+    if target != params.get("employee_id"):
+        raise UnifiedTaskError("管理端派工须使用正式员工 employee_id")
+    receipt = dispatch_management_employee(params, {**context, "turn_id": task_id}, task_id=task_id)
+    run_id = str(receipt.get("run_id") or "")
+    if receipt.get("error_code") or not run_id:
+        return JSONResponse(
+            {
+                "success": False,
+                "error_code": receipt.get("error_code"),
+                "message": receipt.get("error") or receipt.get("message") or "小X未受理派工",
+            },
+            status_code=403 if receipt.get("execution_state") == "blocked" else 409,
+        )
+    run = service.get_run(run_id)
+    if run is None or not run_owned_by(run, principal):
+        raise UnifiedTaskConflictError("缺少原派工回执")
+    response = run_response(run, principal=principal)
+    response["deduplicated"] = receipt.get("deduplicated") is True
+    return JSONResponse(response, status_code=202 if run.status == "queued" else 200)
+
+
 @router.post("/api/agent/tasks", response_model=None)
 def create_agent_task(
     body: dict[str, Any] = Body(default_factory=dict),
@@ -638,6 +693,10 @@ def create_agent_task(
             )
         message = str(data.get("message") or data.get("title") or "")
         with run_operation_lock(f"task:{principal.user_id}:{task_id}"):
+            if (data.get("tool_id"), data.get("action")) == ("employee", "execute"):
+                managed = _management_task_response(params, runtime_context, principal, task_id)
+                if managed is not None:
+                    return managed
             result = create_unified_task(
                 orchestrator=AgentOrchestrator(),
                 user_id=principal.user_id,
@@ -803,8 +862,11 @@ def mark_agent_task_read(
         current = task.result_read_version()
         if observed and current == observed and task.attention_state == "result_unread":
             task.attention_state = ""
-            task.metadata = {**dict(task.metadata or {}), "read_at": utc_now_iso(),
-                             "observed_read_version": observed}
+            task.metadata = {
+                **dict(task.metadata or {}),
+                "read_at": utc_now_iso(),
+                "observed_read_version": observed,
+            }
             orchestrator.save_task(task)
         receipt = _read_task_envelope(
             get_agent_run_repository(), task_id, principal, include_runs=False
@@ -812,11 +874,19 @@ def mark_agent_task_read(
         if isinstance(receipt, JSONResponse):
             return receipt
         latest = receipt["data"]
-        if (not observed or latest["result_read_version"] != observed or
-                latest["attention_state"] == "result_unread"):
+        if (
+            not observed
+            or latest["result_read_version"] != observed
+            or latest["attention_state"] == "result_unread"
+        ):
             return JSONResponse(
-                {**receipt, "success": False, "code": "task_result_changed",
-                 "message": "请重新查看当前版本的任务成果后确认已读。"}, status_code=409
+                {
+                    **receipt,
+                    "success": False,
+                    "code": "task_result_changed",
+                    "message": "请重新查看当前版本的任务成果后确认已读。",
+                },
+                status_code=409,
             )
         return receipt
     except RECOVERABLE_ERRORS:

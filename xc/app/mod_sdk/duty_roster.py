@@ -99,7 +99,9 @@ def load_duty_employee_records() -> list[dict[str, Any]]:
             raw = json.loads(path.read_text(encoding="utf-8"))
             packages = raw.get("packages") if isinstance(raw, dict) else []
             if isinstance(packages, list):
-                return [p for p in packages if isinstance(p, dict)]
+                retired = retired_duty_employee_ids()
+                return [p for p in packages if isinstance(p, dict)
+                        and str(p.get("id") or p.get("pkg_id") or "").lower() not in retired]
         except (OSError, json.JSONDecodeError):
             continue
     return []

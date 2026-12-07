@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 UrlOpen = Callable[..., Any]
+DEFAULT_DUTY_ROSTER = Path(__file__).resolve().parents[2] / "config/duty_roster.json"
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _RUN_ID_RE = re.compile(r"^[1-9][0-9]*$")
 
@@ -123,13 +124,18 @@ def _duty_employee_ids(path: Path) -> set[str]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise PublishError(f"cannot read duty roster: {exc}") from exc
-    found: set[str] = set()
+    if not isinstance(payload, dict):
+        raise PublishError("duty roster must contain an object")
+    retired = payload.get("retired_employee_ids", [])
+    if not isinstance(retired, list) or not all(isinstance(item, str) for item in retired):
+        raise PublishError("invalid retired_employee_ids in duty roster")
+    found = {item.strip().lower() for item in retired if item.strip()}
 
     def visit(value: Any) -> None:
         if isinstance(value, dict):
             for key, child in value.items():
                 if key == "ids" and isinstance(child, list):
-                    found.update(str(item).strip() for item in child if str(item).strip())
+                    found.update(str(item).strip().lower() for item in child if str(item).strip())
                 else:
                     visit(child)
         elif isinstance(value, list):
@@ -207,6 +213,7 @@ def publish_package(
     source_sha: str,
     workflow_run_id: str,
     opener: UrlOpen = urllib.request.urlopen,
+    duty_roster: Path = DEFAULT_DUTY_ROSTER,
 ) -> dict[str, Any]:
     if not package.is_file():
         raise PublishError(f"package not found: {package}")
@@ -227,6 +234,8 @@ def publish_package(
     raw = package.read_bytes()
     digest = _sha256(raw)
     manifest = _read_manifest(package)
+    if str(manifest.get("id") or "").strip().lower() in _duty_employee_ids(duty_roster):
+        raise PublishError("internal or retired duty employee ID cannot be publicly published")
     metadata = _metadata(
         manifest,
         package_sha256=digest,
@@ -326,18 +335,15 @@ def main() -> int:
     parser.add_argument(
         "--duty-roster",
         type=Path,
-        help="Skip public publication for internal duty employee ids in this roster",
+        default=DEFAULT_DUTY_ROSTER,
+        help="Skip public publication for active or retired duty employee IDs in this roster",
     )
     args = parser.parse_args()
     try:
         manifest = _read_manifest(args.package)
         pkg_id = str(manifest.get("id") or "").strip()
         artifact = str(manifest.get("artifact") or "mod").strip().lower()
-        internal_only = bool(
-            args.duty_roster
-            and artifact == "employee_pack"
-            and pkg_id in _duty_employee_ids(args.duty_roster)
-        )
+        internal_only = pkg_id.lower() in _duty_employee_ids(args.duty_roster)
         if internal_only:
             receipt = {
                 "ok": True,
@@ -359,6 +365,7 @@ def main() -> int:
                 source_repository=args.source_repository,
                 source_sha=args.source_sha,
                 workflow_run_id=args.workflow_run_id,
+                duty_roster=args.duty_roster,
             )
     except PublishError as exc:
         print(f"MODstore publication failed: {exc}", file=sys.stderr)

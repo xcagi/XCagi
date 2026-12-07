@@ -50,6 +50,9 @@ class EmployeeReporter:
         with_research: bool,
         user_question: Optional[str] = None,
     ) -> Dict[str, Any]:
+        from modstore_server.services.employee import require_store_execution_id
+
+        require_store_execution_id(pkg_id)
         started_at = datetime.now(timezone.utc).isoformat()
         warns: List[str] = []
         research_pack = ""

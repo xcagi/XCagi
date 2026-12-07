@@ -58,24 +58,38 @@ def load_workforce_contracts(path: Optional[Path] = None) -> Dict[str, Any]:
         if employee_id in seen:
             raise RuntimeError(f"duplicate duty work contract: {employee_id}")
         seen.add(employee_id)
-        trigger = raw.get("trigger") if isinstance(raw.get("trigger"), dict) else {}
-        if not str(trigger.get("cron") or "").strip() and not trigger.get("events"):
-            raise RuntimeError(f"duty work contract has no trigger: {employee_id}")
-        acceptance = list(dict.fromkeys([*defaults, *(raw.get("acceptance") or [])]))
-        normalized.append(
-            {
-                **raw,
+        def normalize(role: Dict[str, Any], skill: str = "") -> Dict[str, Any]:
+            trigger = role.get("trigger") if isinstance(role.get("trigger"), dict) else {}
+            if not str(trigger.get("cron") or "").strip() and not trigger.get("events"):
+                raise RuntimeError(f"duty work contract has no trigger: {skill or employee_id}")
+            return {
+                **role,
                 "employee_id": employee_id,
+                "timezone": payload.get("timezone", "Asia/Shanghai"),
                 "trigger": trigger,
-                "acceptance": acceptance,
+                "acceptance": list(dict.fromkeys([*defaults, *(role.get("acceptance") or [])])),
+                **({"management_skill_id": skill} if skill else {}),
             }
-        )
+
+        skills = {}
+        for skill, definition in (raw.get("skills") or {}).items():
+            if not skill or skill in seen or not isinstance(definition, dict):
+                raise RuntimeError(f"invalid or duplicate duty skill: {skill}")
+            seen.add(skill)
+            skills[skill] = normalize(definition, skill)
+        normalized.append({**normalize(raw), "skills": skills})
     return {**payload, "path": str(target), "contracts": normalized}
 
 
 def workforce_contract_map(path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
     payload = load_workforce_contracts(path)
     return {str(row["employee_id"]): row for row in payload["contracts"]}
+
+
+def workforce_assignments(path: Optional[Path] = None) -> Iterable[Dict[str, Any]]:
+    for owner in workforce_contract_map(path).values():
+        yield owner
+        yield from owner["skills"].values()
 
 
 def _duty_manifest_roots() -> Iterable[Path]:
@@ -168,7 +182,8 @@ def workforce_event_bindings(path: Optional[Path] = None) -> list[Dict[str, Any]
     """Return event-driven assignments, including optional ``event:source`` filters."""
 
     out: list[Dict[str, Any]] = []
-    for employee_id, contract in workforce_contract_map(path).items():
+    for contract in workforce_assignments(path):
+        employee_id = contract["employee_id"]
         trigger = contract.get("trigger") if isinstance(contract.get("trigger"), dict) else {}
         for raw in trigger.get("events") or []:
             event_type = str(raw or "").strip()
@@ -178,6 +193,7 @@ def workforce_event_bindings(path: Optional[Path] = None) -> list[Dict[str, Any]
                 {
                     "employee_id": employee_id,
                     "event_type": event_type,
+                    **({"management_skill_id": contract["management_skill_id"]} if contract.get("management_skill_id") else {}),
                     "mission": str(contract.get("mission") or ""),
                     "mode": str(contract.get("mode") or "event"),
                     "risk_level": str(contract.get("risk_level") or "medium"),
@@ -193,6 +209,7 @@ def matching_duty_event_contract(
     source: str = "",
     *,
     path: Optional[Path] = None,
+    management_skill_id: str = "",
 ) -> Dict[str, Any]:
     """Return a safe reviewed contract for one concrete event dispatch.
 
@@ -203,6 +220,8 @@ def matching_duty_event_contract(
     """
 
     contract = workforce_contract_map(path).get(str(employee_id or "").strip()) or {}
+    if management_skill_id:
+        contract = contract.get("skills", {}).get(management_skill_id, {})
     if str(contract.get("risk_level") or "").strip().lower() not in {"low", "medium"}:
         return {}
     trigger = contract.get("trigger") if isinstance(contract.get("trigger"), dict) else {}
@@ -336,10 +355,17 @@ def _enrich_operational_event_duty_input(
             payload["update_context"] = dict(context)
 
 
-def _reviewed_direct_event_input_ready(employee_id: str, payload: Dict[str, Any]) -> bool:
+def _reviewed_direct_event_input_ready(employee_id: str, payload: Dict[str, Any], management_skill_id: str = "") -> bool:
     """Fail closed when a deterministic handler's declared real input is absent."""
 
-    manifest = load_reviewed_duty_manifest(employee_id)
+    if management_skill_id:
+        root = resolve_reviewed_duty_employee_root(employee_id)
+        path = root / "management_skills" / management_skill_id / "contract.json"
+        if not path.is_file() or path.resolve() != path:
+            return False
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        manifest = load_reviewed_duty_manifest(employee_id)
     config = manifest.get("employee_config_v2")
     config = config if isinstance(config, dict) else {}
     actions = config.get("actions") if isinstance(config.get("actions"), dict) else {}
@@ -363,10 +389,11 @@ def duty_event_execution_input(
     event_type: str,
     source: str,
     incident: Optional[Dict[str, Any]] = None,
+    management_skill_id: str = "",
 ) -> Dict[str, Any]:
     """Build fail-closed executor input for a reviewed low/medium event duty."""
 
-    contract = matching_duty_event_contract(employee_id, event_type, source)
+    contract = matching_duty_event_contract(employee_id, event_type, source, management_skill_id=management_skill_id)
     if not contract:
         return {}
     project_root = str(
@@ -400,15 +427,17 @@ def duty_event_execution_input(
         "customer-service-api",
         "customer-service-sim",
     }:
-        _enrich_customer_ticket_duty_input(employee_id, payload, incident_body)
+        _enrich_customer_ticket_duty_input(management_skill_id or employee_id, payload, incident_body)
     _enrich_operational_event_duty_input(
-        employee_id,
+        management_skill_id or employee_id,
         str(event_type or "").strip(),
         str(source or "").strip(),
         incident_body,
         payload,
     )
-    payload["_duty_input_ready"] = _reviewed_direct_event_input_ready(employee_id, payload)
+    if management_skill_id:
+        payload["management_skill_id"] = management_skill_id
+    payload["_duty_input_ready"] = _reviewed_direct_event_input_ready(employee_id, payload, management_skill_id)
     return payload
 
 

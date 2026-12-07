@@ -27,6 +27,7 @@ from modstore_server.employee_config_v2_adapter import (
 )
 from modstore_server.models import CatalogItem, Entitlement, User, UserMod, UserPlan
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.services.employee import is_migrated_store_product
 
 EXECUTOR_ACTION_HANDLERS = frozenset(
     {
@@ -236,7 +237,7 @@ def load_employee_pack(session, pack_id: str) -> Dict[str, Any]:
                 with zipfile.ZipFile(path, "r") as zf:
                     names = {n.replace("\\", "/") for n in zf.namelist()}
                     preferred = f"{pack_id}/manifest.json"
-                    inner = preferred if preferred in names else ""
+                    inner = "manifest.json" if "manifest.json" in names else preferred if preferred in names else ""
                     if not inner:
                         candidates = sorted(n for n in names if n.endswith("/manifest.json"))
                         inner = candidates[0] if candidates else ""
@@ -285,8 +286,14 @@ def accessible_employee_pack_ids(
     user = session.query(User).filter(User.id == user_id).first()
     if not user or user.deleted_at is not None:
         return set()
+    admin_access = ids if user.is_admin else set()
     if user.is_admin:
-        return ids
+        if not execute:
+            return ids
+        admin_access = {pid for pid in ids if not is_migrated_store_product(pid)}
+        ids = ids - admin_access
+        if not ids:
+            return admin_access
     ids = {pid for pid in ids if not is_planned_duty_employee_pack(pid, "employee_pack")}
     library_mod_ids = library_mod_ids or {}
     # Library content is authorized by its actual directory, never a manifest's
@@ -343,7 +350,7 @@ def accessible_employee_pack_ids(
             .all()
         }
         allowed.update(pid for pid in uncatalogued if library_mod_ids.get(pid, pid) in owned_mods)
-    return allowed
+    return allowed | admin_access
 
 
 def user_may_access_employee_pack(
@@ -412,6 +419,8 @@ def load_employee_pack_resolved(
                 break
     if pack is not None:
         library_mod_id = pack.pop("_library_mod_id", None)
+        if execute and not user_id and is_migrated_store_product(str(pack["pack_id"])):
+            raise PermissionError("执行此商品需要当前账号的有效授权")
         if user_id is not None and not user_may_access_employee_pack(
             session, user_id, str(pack["pack_id"]), execute=execute, library_mod_id=library_mod_id
         ):

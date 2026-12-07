@@ -15,6 +15,7 @@ export type DirectoryEmployee = {
   /** 仅提示词、无本地 Python 运行时的对话型员工 */
   prompt_only: boolean
   runtime_kind: 'direct_python' | 'prompt_only'
+  management_skills?: { id: string; label: string }[]
   handlers: string[]
 }
 

@@ -94,6 +94,16 @@ def validate_retired_employees(doc: dict[str, Any], manifests: dict) -> None:
     active.update(doc.get("enterprise_employees", {}))
     for row in doc.get("enterprise_employees", {}).values():
         active.add(row.get("mod_id"))
+    owners = doc.get("management_skill_owners", {})
+    professions = doc.get("management_professions", {})
+    if owners:
+        if any(len(ids) != 1 for ids in professions.values()):
+            raise ValueError("each management profession must have one formal employee")
+        formal = {ids[0] for ids in professions.values()}
+        if len(formal) != len(professions) or formal.difference(manifests):
+            raise ValueError("formal management employees must be distinct installed-source packages")
+        if set(owners).difference(retired) or set(owners.values()).difference(formal):
+            raise ValueError("delegated skills must have a retired identity and a formal owner")
     overlap = active.intersection(retired)
     if overlap:
         raise ValueError(
@@ -284,6 +294,7 @@ def generate_frontend_yuangon_duty_roster_ts(
         for x in block.get("ids") or []:
             planned_ids.add(x)
 
+    skill_owners = json.dumps(doc.get("management_skill_owners", {}), indent=2)
     areas_ts = gen_ts_areas(doc)
     role_ts = gen_ts_role_labels(manifests, planned_ids)
     desc_ts = gen_ts_descriptions(manifests, planned_ids)
@@ -299,6 +310,8 @@ def generate_frontend_yuangon_duty_roster_ts(
  */
 
 {areas_ts}
+
+export const MANAGEMENT_SKILL_OWNERS: Readonly<Record<string, string>> = {skill_owners}
 
 /** 编制内全部员工包 ID（从 YUANGON_AREAS 聚合，用于工作台过滤与删除保护）。 */
 export const ALL_PLANNED_YUANGON_PKG_IDS: ReadonlySet<string> = new Set(
@@ -506,6 +519,7 @@ def generate_modstore_duty_roster_py(content: str, doc: dict[str, Any]) -> str:
         ("YUANGON_AREAS", doc["areas"]),
         ("SIX_LINE_DEPARTMENTS", doc["departments"]),
         ("RETIRED_DUTY_EMPLOYEE_IDS", doc.get("retired_employee_ids", [])),
+        ("MANAGEMENT_SKILL_OWNERS", doc.get("management_skill_owners", {})),
     )
     if len(blocks) != len(expected):
         raise ValueError("MODstore duty roster must have all generated blocks")
@@ -527,6 +541,8 @@ def generate_modstore_duty_roster_py(content: str, doc: dict[str, Any]) -> str:
             continue
         literal = pprint.pformat(value, width=88, sort_dicts=False)
         annotation = "List[str]" if name == "RETIRED_DUTY_EMPLOYEE_IDS" else "Dict[str, Dict[str, object]]"
+        if name == "MANAGEMENT_SKILL_OWNERS":
+            annotation = "Dict[str, str]"
         block = (
             "# CI SSOT BEGIN\n"
             f"{name}: {annotation} = {literal}\n"

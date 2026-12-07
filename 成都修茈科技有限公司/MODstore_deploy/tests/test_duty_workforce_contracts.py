@@ -13,6 +13,7 @@ from modstore_server.duty_workforce_contracts import (
     load_workforce_contracts,
     matching_duty_event_contract,
     resolve_reviewed_duty_employee_root,
+    workforce_assignments,
     workforce_contract_map,
     workforce_event_bindings,
 )
@@ -56,10 +57,13 @@ def test_work_contracts_cover_the_roster_exactly() -> None:
 
     assert payload["schema_version"] == "xcagi.duty_employee_work_contracts/v1"
     assert set(contracts) == roster_ids
-    assert len(contracts) == 55
+    assert len(contracts) == 12
+    assignments = list(workforce_assignments())
+    assert len(assignments) == 55
+    assert {r["management_skill_id"]: r["employee_id"] for r in assignments if r.get("management_skill_id")} == roster["management_skill_owners"]
     shared = payload["defaults"]["acceptance"][0]
-    assert all(shared in row["acceptance"] for row in contracts.values())
-    assert sum(bool(row["trigger"].get("cron")) for row in contracts.values()) == 22
+    assert all(shared in row["acceptance"] for row in assignments)
+    assert sum(bool(row["trigger"].get("cron")) for row in assignments) == 22
     assert len(workforce_event_bindings()) == 52
 
 
@@ -82,10 +86,12 @@ def test_contract_schedule_is_safe_and_requires_real_receipt() -> None:
 
 
 def test_reviewed_duty_manifest_loader_does_not_use_stale_catalog_shell() -> None:
-    manifest = load_reviewed_duty_manifest("seo-sitemap-curator")
-
-    assert manifest["id"] == "seo-sitemap-curator"
-    assert manifest["employee_config_v2"]["actions"]["handlers"] == ["agent"]
+    with pytest.raises(RuntimeError, match="not in reviewed duty contracts"):
+        load_reviewed_duty_manifest("seo-sitemap-curator")
+    root = resolve_reviewed_duty_employee_root("site-content-editor")
+    skill = json.loads((root / "management_skills/seo-sitemap-curator/contract.json").read_text())
+    assert skill["id"] == "site-content-editor"
+    assert skill["employee_config_v2"]["actions"]["handlers"] == ["agent"]
 
 
 def test_reviewed_duty_employee_root_keeps_manifest_and_module_together() -> None:
@@ -112,26 +118,21 @@ def _contract_payload(employee_id: str, *, trigger: str, event_type: str = "") -
     }
 
 
-def test_trusted_schedule_uses_reviewed_agent_not_stale_catalog_shell() -> None:
-    for employee_id in ("flask-entry-keeper", "workbench-ux-stylist"):
-        contract, manifest = _trusted_system_duty_contract_execution(
-            employee_id,
-            _contract_payload(employee_id, trigger="schedule"),
-            user_id=0,
-        )
-
-        assert contract["risk_level"] == "medium"
-        assert manifest["employee_config_v2"]["actions"]["handlers"] == ["agent"]
+def test_retired_schedule_cannot_revive_reviewed_agent() -> None:
+    for skill in ("flask-entry-keeper", "workbench-ux-stylist"):
+        payload = _contract_payload("top-architect", trigger="schedule")
+        payload["management_skill_id"] = skill
+        assert _trusted_system_duty_contract_execution(skill, payload, user_id=0) == ({}, {})
 
 
 def test_trusted_event_requires_declared_event_and_rejects_forged_contract() -> None:
-    employee_id = "fhd-core-maintainer"
-    payload = _contract_payload(employee_id, trigger="event", event_type="on_error")
+    employee_id = "site-content-editor"
+    payload = _contract_payload(employee_id, trigger="event", event_type="doc_change")
 
     contract, manifest = _trusted_system_duty_contract_execution(employee_id, payload, user_id=0)
 
     assert contract["mode"] == "event"
-    assert manifest["employee_config_v2"]["actions"]["handlers"] == ["agent"]
+    assert manifest["id"] == employee_id
 
     forged = {
         **payload,
@@ -155,20 +156,21 @@ def test_trusted_event_requires_declared_event_and_rejects_forged_contract() -> 
 def test_source_filtered_event_contract_builds_safe_system_input(monkeypatch) -> None:
     monkeypatch.setenv("XCMAX_MONOREPO_ROOT", "/opt/xcmax/current")
     contract = matching_duty_event_contract(
-        "employee-planner",
+        "intake-dispatcher",
         "employee.task.done",
-        "intent-analyst",
+        "intent-analyst", management_skill_id="employee-planner",
     )
     assert contract["risk_level"] == "low"
     assert not matching_duty_event_contract(
-        "employee-planner",
+        "intake-dispatcher",
         "employee.task.done",
-        "wrong-source",
+        "wrong-source", management_skill_id="employee-planner",
     )
     assert not matching_duty_event_contract("deploy-release-officer", "ci.passed", "github")
 
     payload = duty_event_execution_input(
-        "employee-planner",
+        "intake-dispatcher",
+        management_skill_id="employee-planner",
         event_type="employee.task.done",
         source="intent-analyst",
         incident={"summary": "analysis done"},
@@ -183,8 +185,8 @@ def test_source_filtered_event_contract_builds_safe_system_input(monkeypatch) ->
         payload,
         user_id=0,
     )
-    assert reviewed["risk_level"] == "low"
-    assert manifest["id"] == "employee-planner"
+    assert payload["management_skill_id"] == "employee-planner"
+    assert (reviewed, manifest) == ({}, {})
 
 
 def test_operational_events_supply_real_deterministic_handler_inputs(
@@ -212,7 +214,8 @@ def test_operational_events_supply_real_deterministic_handler_inputs(
     ]
 
     error = duty_event_execution_input(
-        "log-monitor-incident",
+        "daily-orchestrator",
+        management_skill_id="log-monitor-incident",
         event_type="on_error",
         source="nginx_error_log",
         incident={"summary": "upstream connection refused", "type": "upstream_error"},
@@ -235,7 +238,8 @@ def test_operational_events_supply_real_deterministic_handler_inputs(
         "target_tier": "production",
     }
     push = duty_event_execution_input(
-        "push-update-context-officer",
+        "deploy-release-officer",
+        management_skill_id="push-update-context-officer",
         event_type="git.push",
         source="git_local_head",
         incident={"summary": "deployed", "update_context": update_context},
@@ -303,8 +307,8 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
 
     employee_jobs = [job for job in jobs if str(job.get("id") or "").startswith("emp_cron_")]
     high_risk_cron_ids = {
-        employee_id
-        for employee_id, contract in workforce_contract_map().items()
+        ".".join(filter(None, (contract["employee_id"], contract.get("management_skill_id"))))
+        for contract in workforce_assignments()
         if contract.get("trigger", {}).get("cron")
         and contract.get("risk_level") not in {"", "low", "medium"}
     }
@@ -312,10 +316,10 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
     # as deferred, but must never be queued for unattended execution.
     assert len(employee_jobs) == 22 - len(high_risk_cron_ids)
     assert {job["id"] for job in employee_jobs} >= {
-        "emp_cron_seo-sitemap-curator",
+        "emp_cron_site-content-editor.seo-sitemap-curator",
         "emp_cron_payment-billing-reconciler",
         "emp_cron_employee-interview-assistant",
-        "emp_cron_llm-ops-engineer",
+        "emp_cron_daily-orchestrator.llm-ops-engineer",
         "emp_cron_top-architect",
     }
     assert {f"emp_cron_{employee_id}" for employee_id in high_risk_cron_ids}.isdisjoint(
@@ -339,80 +343,30 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
         if row["job_id"].removeprefix("employee_cron_registered:") not in high_risk_cron_ids
     )
     assert {row["job_id"] for row in registration_rows} >= {
-        "employee_cron_registered:seo-sitemap-curator",
+        "employee_cron_registered:site-content-editor.seo-sitemap-curator",
         "employee_cron_registered:payment-billing-reconciler",
     }
 
-    captured = {}
-
-    def fake_execute(employee_id, task, input_data, user_id=0, *, bench_llm_override=None):
-        captured.update(
-            employee_id=employee_id,
-            task=task,
-            input_data=input_data,
-            user_id=user_id,
-            bench_llm_override=bench_llm_override,
-        )
-        return {"ok": True}
-
-    monkeypatch.setattr(
-        "modstore_server.employee_executor.execute_employee_task",
-        fake_execute,
-    )
-    monkeypatch.setattr(
-        "modstore_server.services.llm.resolve_platform_bench_llm",
-        lambda: ("minimax", "MiniMax-M2.7"),
-    )
-    monkeypatch.setattr(
-        "modstore_server.employee_duty_input_resolver.resolve_employee_duty_input",
-        lambda _employee_id: None,
-    )
-    tracked_job_ids = []
+    from modstore_server.scheduler_runtime import DeferredJobRun
 
     @contextmanager
-    def fake_track_job_run(job_id):
-        tracked_job_ids.append(job_id)
+    def track(job_id):
+        assert job_id == "employee_cron:payment-billing-reconciler"
         yield
 
-    monkeypatch.setattr(
-        "modstore_server.scheduler_runtime.track_job_run",
-        fake_track_job_run,
-    )
-    payment_job = next(
-        job for job in employee_jobs if job["id"] == "emp_cron_payment-billing-reconciler"
-    )
-    payment_job["fn"]()
-    assert tracked_job_ids == ["employee_cron:payment-billing-reconciler"]
-    assert captured["employee_id"] == "payment-billing-reconciler"
-    assert captured["input_data"]["allow_medium_risk"] is True
-    assert captured["input_data"]["allow_high_risk_real_run"] is False
-    assert captured["input_data"]["non_blocking_human_questions"] is True
-    assert captured["bench_llm_override"] == ("minimax", "MiniMax-M2.7")
-
-    tracked_outcomes = []
-
-    @contextmanager
-    def fake_track_failed_job(job_id):
-        try:
-            yield
-        except RuntimeError:
-            tracked_outcomes.append((job_id, "failed"))
-            raise
-        else:
-            tracked_outcomes.append((job_id, "success"))
-
-    monkeypatch.setattr(
-        "modstore_server.scheduler_runtime.track_job_run",
-        fake_track_failed_job,
-    )
+    monkeypatch.setattr("modstore_server.scheduler_runtime.track_job_run", track)
     monkeypatch.setattr(
         "modstore_server.employee_executor.execute_employee_task",
-        lambda *_args, **_kwargs: {"ok": False, "status": "handler_failed"},
+        lambda *a, **kw: pytest.fail("independent storefront executed a management duty"),
     )
-
-    payment_job["fn"]()
-
-    assert tracked_outcomes == [("employee_cron:payment-billing-reconciler", "failed")]
+    payment = next(job for job in employee_jobs if job["id"] == "emp_cron_payment-billing-reconciler")
+    assert str(payment["trigger"].timezone) == "Asia/Shanghai"
+    with pytest.raises(DeferredJobRun) as deferred_payment:
+        payment["fn"]()
+    receipt = json.loads(str(deferred_payment.value))
+    assert receipt["status"] == "awaiting_host"
+    assert receipt["employee_id"] == "payment-billing-reconciler"
+    assert receipt["task_id"] and "run_id" not in receipt
 
 
 def test_monorepo_resolves_every_reviewed_duty_and_its_dispatch_map(monkeypatch):
@@ -474,12 +428,12 @@ def test_explicit_pack_mount_is_authoritative_after_removal(tmp_path, monkeypatc
     monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(root))
     monkeypatch.delenv("MODSTORE_DUTY_WORK_CONTRACTS_PATH", raising=False)
     monkeypatch.setenv("MODSTORE_DUTY_EMPLOYEE_MANIFEST_ROOT", str(tmp_path))
-    pack = tmp_path / "self-checker"
+    pack = tmp_path / "test-qa-runner"
     pack.mkdir()
     manifest = pack / "manifest.json"
-    manifest.write_text('{"id":"self-checker","employee_config_v2":{}}', encoding="utf-8")
-    assert resolve_reviewed_duty_employee_root("self-checker") == pack
+    manifest.write_text('{"id":"test-qa-runner","employee_config_v2":{}}', encoding="utf-8")
+    assert resolve_reviewed_duty_employee_root("test-qa-runner") == pack
 
     manifest.unlink()
     with pytest.raises(RuntimeError, match="reviewed duty manifest unavailable"):
-        resolve_reviewed_duty_employee_root("self-checker")
+        resolve_reviewed_duty_employee_root("test-qa-runner")

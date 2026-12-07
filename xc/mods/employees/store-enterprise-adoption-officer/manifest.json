@@ -1,0 +1,174 @@
+{
+  "id": "store-enterprise-adoption-officer",
+  "name": "企业使用跟踪员",
+  "version": "1.2.0",
+  "author": "admin",
+  "description": "跟踪 O6 企业使用阶段：租户激活、功能采纳、用量遥测与回访触发；与 user-customer-service-officer 分工（本岗偏数据与里程碑，客服偏交互）。",
+  "artifact": "employee_pack",
+  "scope": "global",
+  "dependencies": {
+    "xcagi": ">=1.0.0"
+  },
+  "employee": {
+    "id": "store-enterprise-adoption-officer",
+    "label": "企业使用跟踪员",
+    "capabilities": [
+      {
+        "label": "task.analyze",
+        "description": ""
+      },
+      {
+        "label": "llm.markdown",
+        "description": ""
+      },
+      {
+        "label": "workflow.assist",
+        "description": ""
+      }
+    ]
+  },
+  "employee_config_v2": {
+    "identity": {
+      "id": "store-enterprise-adoption-officer",
+      "version": "1.2.0",
+      "artifact": "employee_pack",
+      "name": "企业使用跟踪员",
+      "description": "跟踪 O6 企业使用阶段：租户激活、功能采纳、用量遥测与回访触发；与 user-customer-service-officer 分工（本岗偏数据与里程碑，客服偏交互）。",
+      "owner": "publisher",
+      "area": "marketplace",
+      "domain": "跟踪 O6 企业使用阶段：租户激活、功能采纳、用量遥测与回访触发；与 user-customer-service-officer 分工（本岗偏数据与里程碑，客服偏交互）。"
+    },
+    "perception": {
+      "type": "text"
+    },
+    "memory": {
+      "type": "session"
+    },
+    "cognition": {
+      "agent": {
+        "system_prompt": "你是企业使用跟踪员。根据客户主动提交的信息分析并给出建议。没有平台管理权限。",
+        "role": {
+          "name": "企业使用跟踪员",
+          "persona": "跟踪 O6 企业使用阶段：租户激活、功能采纳、用量遥测与回访触发；与 user-customer-service-officer 分工（本岗偏数据与里程碑，客服偏交互）。",
+          "tone": "professional",
+          "expertise": [
+            "task.analyze",
+            "llm.markdown",
+            "workflow.assist"
+          ]
+        },
+        "behavior_rules": [
+          "始终围绕企业使用跟踪员的职责范围处理请求。",
+          "优先使用 input 中提供的 manifest_signals / role_context / yuangon 节选作答；缺口用「待确认」标注，不要补造缺失事实。",
+          "当输入不足、工具失败或结论不确定时，明确说明原因和需要补充的信息。",
+          "输出保持结构化、可执行，避免泛泛而谈。"
+        ],
+        "few_shot_examples": [],
+        "model": {
+          "provider": "auto",
+          "model_name": "auto",
+          "temperature": 0.2,
+          "max_tokens": 4000,
+          "top_p": 0.9
+        }
+      },
+      "skills": [
+        {
+          "name": "task.analyze",
+          "brief": "分析用户任务意图，拆解为可执行步骤，输出结构化任务清单与依赖关系"
+        },
+        {
+          "name": "llm.markdown",
+          "brief": "调用大语言模型生成结构化 Markdown 文档，包含用途、输入、输出、示例与异常处理章节"
+        },
+        {
+          "name": "workflow.assist",
+          "brief": "辅助工作流编排，根据用户需求推荐节点组合与执行顺序，输出可执行的流程方案"
+        }
+      ]
+    },
+    "actions": {
+      "handlers": [
+        "direct_python"
+      ],
+      "direct_python": {
+        "module": "enterprise_adoption_officer",
+        "action": "summarize_adoption",
+        "implementation": "employee_module",
+        "execution_mode": "deterministic",
+        "read_only": true,
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "tenants"
+          ],
+          "properties": {
+            "tenants": {
+              "type": "array"
+            }
+          }
+        },
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "funnel",
+            "blockers",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
+        "burn_in_fixture": {
+          "tenants": [
+            {
+              "tenant_id": "tenant-demo",
+              "activated": true,
+              "active_days_30": 12,
+              "adopted_features": [
+                "goals",
+                "loops"
+              ],
+              "blocked_reasons": [],
+              "value_milestones": [
+                "first-delivery"
+              ]
+            }
+          ]
+        },
+        "burn_in_policy": {
+          "reviewed": true,
+          "scope": "fixture_only",
+          "external_effects": false
+        }
+      }
+    },
+    "metadata": {
+      "framework_version": "2.0.0",
+      "created_by": "employee_ai_scaffold"
+    },
+    "workspace_policy": {
+      "read_only": true,
+      "forbidden_globs": [
+        "**/*"
+      ]
+    },
+    "tools": []
+  },
+  "workflow_employees": [
+    {
+      "id": "store-enterprise-adoption-officer",
+      "label": "企业使用跟踪员",
+      "panel_title": "企业使用跟踪员",
+      "panel_summary": "跟踪 O6 企业使用阶段：租户激活、功能采纳、用量遥测与回访触发；与 user-customer-service-officer 分工（本岗偏数据与里程碑，客服偏交互）。",
+      "api_base_path": "employees/store-enterprise-adoption-officer"
+    }
+  ],
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "public_listing": false
+}

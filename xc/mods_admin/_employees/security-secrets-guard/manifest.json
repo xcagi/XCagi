@@ -85,12 +85,46 @@
         "implementation": "employee_module",
         "execution_mode": "deterministic",
         "read_only": true,
-        "input_schema": {"type": "object", "required": ["finding_summary"], "properties": {"finding_summary": {"type": "object"}}},
-        "output_schema": {"type": "object", "required": ["ok", "status", "summary", "issues", "evidence", "read_only", "side_effects"]},
-        "burn_in_fixture": {
-          "finding_summary": {"redacted": true, "prohibited_hits": 0, "high_severity_count": 0, "rule_ids": ["no-sensitive-values"]}
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "finding_summary"
+          ],
+          "properties": {
+            "finding_summary": {
+              "type": "object"
+            }
+          }
         },
-        "burn_in_policy": {"reviewed": true, "scope": "fixture_only", "external_effects": false, "allow_high_risk_fixture": true, "allow_prohibited_semantics_fixture": true}
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "issues",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
+        },
+        "burn_in_fixture": {
+          "finding_summary": {
+            "redacted": true,
+            "prohibited_hits": 0,
+            "high_severity_count": 0,
+            "rule_ids": [
+              "no-sensitive-values"
+            ]
+          }
+        },
+        "burn_in_policy": {
+          "reviewed": true,
+          "scope": "fixture_only",
+          "external_effects": false,
+          "allow_high_risk_fixture": true,
+          "allow_prohibited_semantics_fixture": true
+        }
       }
     },
     "metadata": {
@@ -141,5 +175,6 @@
     "on_error": true,
     "on_quality_fail": true,
     "on_coverage_miss": true
-  }
+  },
+  "management_skill_dependencies": []
 }

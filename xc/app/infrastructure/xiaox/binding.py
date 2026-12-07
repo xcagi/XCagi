@@ -113,6 +113,8 @@ def _tool_observation(name: str, result: dict[str, Any]) -> dict[str, Any]:
 def _identity(run: AgentRun) -> str:
     context = run.metadata.get("runtime_context") or {}
     identity = {"owner": run.user_id, **{k: context.get(k) for k in _IDENTITY_FIELDS}}
+    if "management_dispatch_sha256" in run.metadata:
+        identity["management_dispatch_sha256"] = run.metadata["management_dispatch_sha256"]
     if "_credential_authorization" in context:
         identity["_credential_authorization"] = context["_credential_authorization"]
     if "_employee_event_binding" in context:

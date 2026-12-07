@@ -5,360 +5,621 @@
     {
       "prefix": "成都修茈科技有限公司/MODstore_deploy/market/",
       "department": "prod_web",
-      "primary": ["market-frontend-dev"],
-      "step": "P1b"
+      "primary": [
+        "top-architect"
+      ],
+      "step": "P1b",
+      "primary_skills": [
+        "market-frontend-dev"
+      ]
     },
     {
       "prefix": "成都修茈科技有限公司/MODstore_deploy/workbench/",
       "department": "prod_web",
-      "primary": ["workbench-ux-stylist", "daily-orchestrator"],
-      "step": "P1c"
+      "primary": [
+        "intake-dispatcher",
+        "daily-orchestrator"
+      ],
+      "step": "P1c",
+      "primary_skills": [
+        "workbench-ux-stylist"
+      ]
     },
     {
       "prefix": "成都修茈科技有限公司/MODstore_deploy/modstore_server/",
       "department": "prod_web",
-      "primary": ["modstore-backend-api", "employee-pack-curator"],
-      "step": "P1d"
+      "primary": [
+        "top-architect",
+        "employee-interview-assistant"
+      ],
+      "step": "P1d",
+      "primary_skills": [
+        "modstore-backend-api",
+        "employee-pack-curator"
+      ]
     },
     {
       "prefix": "成都修茈科技有限公司/MODstore_deploy/java_payment_service/",
       "department": "prod_web",
-      "primary": ["java-payment-bridge-officer"],
-      "step": "P1d"
+      "primary": [
+        "top-architect"
+      ],
+      "step": "P1d",
+      "primary_skills": [
+        "java-payment-bridge-officer"
+      ]
     },
     {
       "prefix": "成都修茈科技有限公司/MODstore_deploy/",
       "department": "prod_web",
-      "primary": ["deploy-release-officer", "nginx-config-engineer"],
-      "step": "P1f"
+      "primary": [
+        "deploy-release-officer",
+        "daily-orchestrator"
+      ],
+      "step": "P1f",
+      "primary_skills": [
+        "nginx-config-engineer"
+      ]
     },
     {
       "prefix": "成都修茈科技有限公司/marketing-site/",
       "department": "prod_web",
-      "primary": ["marketing-site-builder", "site-content-editor"],
-      "step": "P1a"
+      "primary": [
+        "site-content-editor"
+      ],
+      "step": "P1a",
+      "primary_skills": [
+        "marketing-site-builder"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/auth/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "auth"
+      "domain": "auth",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/conversation/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "conversation"
+      "domain": "conversation",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/customer/",
       "department": "ops_acquisition",
-      "primary": ["user-customer-service-officer"],
+      "primary": [
+        "user-customer-service-officer"
+      ],
       "step": "O2",
       "domain": "customer"
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/excel/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "excel"
+      "domain": "excel",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/inventory/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "inventory"
+      "domain": "inventory",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/misc/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "misc"
+      "domain": "misc",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/product/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "product"
+      "domain": "product",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/shipment/",
       "department": "ops_acquisition",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "O9",
-      "domain": "shipment"
+      "domain": "shipment",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/static/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "static"
+      "domain": "static",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/system/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer", "daily-orchestrator"],
+      "primary": [
+        "top-architect",
+        "daily-orchestrator"
+      ],
       "step": "P7",
-      "domain": "system"
+      "domain": "system",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/template/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "template"
+      "domain": "template",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/wechat/",
       "department": "ops_acquisition",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "O7",
-      "domain": "wechat"
+      "domain": "wechat",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/fastapi_routes/domains/workflow/",
       "department": "prod_mod",
-      "primary": ["workflow-automator", "fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "domain": "workflow"
+      "domain": "workflow",
+      "primary_skills": [
+        "workflow-automator",
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/app/infrastructure/persistence/compat_db/",
       "department": "prod_software",
-      "primary": ["dbops-engineer"],
+      "primary": [
+        "daily-orchestrator"
+      ],
       "step": "P9",
-      "domain": "db"
+      "domain": "db",
+      "primary_skills": [
+        "dbops-engineer"
+      ]
     },
     {
       "prefix": "成都修茈科技有限公司/yuangon/partner-ecosystem/",
       "department": "ops_partner",
-      "primary": ["ecosystem-partner-onboard-officer"],
+      "primary": [
+        "ecosystem-partner-onboard-officer"
+      ],
       "step": "B1"
     },
     {
       "prefix": "成都修茈科技有限公司/yuangon/",
       "department": "prod_mod",
-      "primary": ["employee-pack-curator"],
-      "step": "P2"
+      "primary": [
+        "employee-interview-assistant"
+      ],
+      "step": "P2",
+      "primary_skills": [
+        "employee-pack-curator"
+      ]
     },
     {
       "prefix": "成都修茈科技有限公司/vibe-coding/",
       "department": "prod_web",
-      "primary": ["vibe-coding-maintainer"],
-      "step": "P1c"
+      "primary": [
+        "top-architect"
+      ],
+      "step": "P1c",
+      "primary_skills": [
+        "vibe-coding-maintainer"
+      ]
     },
     {
       "prefix": "成都修茈科技有限公司/docs/",
       "department": "prod_web",
-      "primary": ["doc-knowledge-curator"],
+      "primary": [
+        "doc-knowledge-curator"
+      ],
       "step": "P1e"
     },
     {
       "prefix": "成都修茈科技有限公司/",
       "department": "prod_web",
-      "primary": ["flask-entry-keeper", "site-content-editor", "seo-sitemap-curator"],
+      "primary": [
+        "daily-orchestrator",
+        "site-content-editor"
+      ],
       "step": "P1a",
-      "fallback": true
+      "fallback": true,
+      "primary_skills": [
+        "flask-entry-keeper",
+        "seo-sitemap-curator"
+      ]
     },
     {
       "prefix": "xc/app/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
-      "step": "P2"
+      "primary": [
+        "top-architect"
+      ],
+      "step": "P2",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/frontend/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
-      "step": "P2"
+      "primary": [
+        "top-architect"
+      ],
+      "step": "P2",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/tests/",
       "department": "prod_software",
-      "primary": ["test-qa-runner", "fhd-core-maintainer"],
-      "step": "P3"
+      "primary": [
+        "test-qa-runner",
+        "top-architect"
+      ],
+      "step": "P3",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/docs/",
       "department": "prod_software",
-      "primary": ["doc-knowledge-curator"],
+      "primary": [
+        "doc-knowledge-curator"
+      ],
       "step": "P1e"
     },
     {
       "prefix": "xc/ops/deploy/",
       "department": "prod_software",
-      "primary": ["deploy-release-officer"],
+      "primary": [
+        "deploy-release-officer"
+      ],
       "step": "P4"
     },
     {
       "prefix": "xc/data/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
-      "step": "P2"
+      "primary": [
+        "top-architect"
+      ],
+      "step": "P2",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/config/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer", "daily-orchestrator"],
-      "step": "P10"
+      "primary": [
+        "top-architect",
+        "daily-orchestrator"
+      ],
+      "step": "P10",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "xc/MODstore/",
       "department": "prod_mod",
-      "primary": ["mods-and-eskill-curator"],
-      "step": "P3"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "P3",
+      "primary_skills": [
+        "mods-and-eskill-curator"
+      ]
     },
     {
       "prefix": "xc/alembic/",
       "department": "prod_software",
-      "primary": ["dbops-engineer"],
-      "step": "P9"
+      "primary": [
+        "daily-orchestrator"
+      ],
+      "step": "P9",
+      "primary_skills": [
+        "dbops-engineer"
+      ]
     },
     {
       "prefix": "xc/mobile-flutter-poc/ios/",
       "department": "prod_software",
-      "primary": ["mobile-ios-release-officer"],
-      "step": "P5"
+      "primary": [
+        "deploy-release-officer"
+      ],
+      "step": "P5",
+      "primary_skills": [
+        "mobile-ios-release-officer"
+      ]
     },
     {
       "prefix": "xc/mobile-flutter-poc/",
       "department": "prod_software",
-      "primary": ["mobile-android-release-officer", "mobile-ios-release-officer"],
-      "step": "P4"
+      "primary": [
+        "deploy-release-officer"
+      ],
+      "step": "P4",
+      "primary_skills": [
+        "mobile-android-release-officer",
+        "mobile-ios-release-officer"
+      ]
     },
     {
       "prefix": "xc/desktop/",
       "department": "prod_software",
-      "primary": ["pack-registrar"],
-      "step": "P4"
+      "primary": [
+        "deploy-release-officer"
+      ],
+      "step": "P4",
+      "primary_skills": [
+        "pack-registrar"
+      ]
     },
     {
       "prefix": "xc/_archived_removed_mods/",
       "department": "shared_retention",
-      "primary": ["legacy-archive-curator"],
-      "step": "R3"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R3",
+      "primary_skills": [
+        "legacy-archive-curator"
+      ]
     },
     {
       "prefix": "xc/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
+      "primary": [
+        "top-architect"
+      ],
       "step": "P2",
-      "fallback": true
+      "fallback": true,
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "_archive/",
       "department": "shared_retention",
-      "primary": ["legacy-archive-curator", "retention-officer"],
-      "step": "R3"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R3",
+      "primary_skills": [
+        "legacy-archive-curator",
+        "retention-officer"
+      ]
     },
     {
       "prefix": "v7-reference/",
       "department": "shared_retention",
-      "primary": ["legacy-archive-curator"],
-      "step": "R3"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R3",
+      "primary_skills": [
+        "legacy-archive-curator"
+      ]
     },
     {
       "prefix": "release-apk/",
       "department": "shared_retention",
-      "primary": ["mobile-android-release-officer"],
-      "step": "P5"
+      "primary": [
+        "deploy-release-officer"
+      ],
+      "step": "P5",
+      "primary_skills": [
+        "mobile-android-release-officer"
+      ]
     },
     {
       "prefix": "xc/docs/_archive/FHD-个人/",
       "department": "shared_retention",
-      "primary": ["retention-officer"],
+      "primary": [
+        "doc-knowledge-curator"
+      ],
       "step": "R1",
-      "archived": true
+      "archived": true,
+      "primary_skills": [
+        "retention-officer"
+      ]
     },
     {
       "prefix": "_personal_sync_bak/",
       "department": "shared_retention",
-      "primary": ["retention-officer"],
-      "step": "R1"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R1",
+      "primary_skills": [
+        "retention-officer"
+      ]
     },
     {
       "prefix": "xcagi-offline/",
       "department": "shared_retention",
-      "primary": ["legacy-archive-curator"],
-      "step": "R3"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R3",
+      "primary_skills": [
+        "legacy-archive-curator"
+      ]
     },
     {
       "prefix": "xcagi-enterprise/",
       "department": "shared_retention",
-      "primary": ["legacy-archive-curator"],
-      "step": "R3"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R3",
+      "primary_skills": [
+        "legacy-archive-curator"
+      ]
     },
     {
       "prefix": "xcagi-personal/",
       "department": "shared_retention",
-      "primary": ["legacy-archive-curator"],
-      "step": "R3"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R3",
+      "primary_skills": [
+        "legacy-archive-curator"
+      ]
     },
     {
       "prefix": "specs/",
       "department": "shared_retention",
-      "primary": ["doc-knowledge-curator", "legacy-archive-curator"],
-      "step": "R3"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R3",
+      "primary_skills": [
+        "legacy-archive-curator"
+      ]
     },
     {
       "prefix": ".github/",
       "department": "shared_retention",
-      "primary": ["security-secrets-guard"],
+      "primary": [
+        "security-secrets-guard"
+      ],
       "step": "R2"
     },
     {
       "prefix": ".cursor/",
       "department": "shared_retention",
-      "primary": ["daily-orchestrator"],
+      "primary": [
+        "daily-orchestrator"
+      ],
       "step": "R4"
     },
     {
       "prefix": ".trae/",
       "department": "shared_retention",
-      "primary": ["daily-orchestrator"],
+      "primary": [
+        "daily-orchestrator"
+      ],
       "step": "R4"
     },
     {
       "prefix": "scripts/",
       "department": "meta",
-      "primary": ["daily-orchestrator"],
+      "primary": [
+        "daily-orchestrator"
+      ],
       "step": "meta"
     },
     {
       "prefix": "wbview/",
       "department": "meta",
-      "primary": ["daily-orchestrator"],
+      "primary": [
+        "daily-orchestrator"
+      ],
       "step": "meta"
     },
     {
       "prefix": "_scp_tmp/",
       "department": "meta",
-      "primary": ["retention-officer"],
-      "step": "R1"
+      "primary": [
+        "doc-knowledge-curator"
+      ],
+      "step": "R1",
+      "primary_skills": [
+        "retention-officer"
+      ]
     },
     {
       "prefix": "XCAGI/",
       "department": "prod_software",
-      "primary": ["fhd-core-maintainer"],
-      "step": "P2"
+      "primary": [
+        "top-architect"
+      ],
+      "step": "P2",
+      "primary_skills": [
+        "fhd-core-maintainer"
+      ]
     },
     {
       "prefix": "测试/",
       "department": "prod_software",
-      "primary": ["test-qa-runner"],
+      "primary": [
+        "test-qa-runner"
+      ],
       "step": "P3"
     }
   ],
   "root_meta_files": {
     "department": "meta",
-    "primary": ["daily-orchestrator"],
+    "primary": [
+      "daily-orchestrator"
+    ],
     "step": "meta",
     "files": [
       "XCAGI-Full-Pipeline.html",
@@ -376,15 +637,22 @@
       "xcmax-yuangon-duty-gaps.json"
     ]
   },
-  "zone_roots": ["xc", "成都修茈科技有限公司"],
-  "zone_depth3_roots": ["xc/app/fastapi_routes/domains"],
+  "zone_roots": [
+    "xc",
+    "成都修茈科技有限公司"
+  ],
+  "zone_depth3_roots": [
+    "xc/app/fastapi_routes/domains"
+  ],
   "workflow_mods": [
     {
       "mod_id": "xcagi-workflow-employee-label-print",
       "employee_id": "label_print",
       "name": "标签打印",
       "department": "ops_acquisition",
-      "steps": ["O9"],
+      "steps": [
+        "O9"
+      ],
       "domain": "FHD 单据/标签打印域"
     },
     {
@@ -392,7 +660,10 @@
       "employee_id": "shipment_mgmt",
       "name": "出货管理",
       "department": "ops_acquisition",
-      "steps": ["O5", "O9"],
+      "steps": [
+        "O5",
+        "O9"
+      ],
       "domain": "FHD 出货/物流域"
     },
     {
@@ -400,7 +671,9 @@
       "employee_id": "receipt_confirm",
       "name": "签收确认",
       "department": "ops_acquisition",
-      "steps": ["O8"],
+      "steps": [
+        "O8"
+      ],
       "domain": "交付签收 · 与 delivery-receipt-officer 协作"
     },
     {
@@ -408,7 +681,10 @@
       "employee_id": "wechat_msg",
       "name": "微信消息",
       "department": "ops_acquisition",
-      "steps": ["O2", "O7"],
+      "steps": [
+        "O2",
+        "O7"
+      ],
       "domain": "CRM/客服微信触达"
     },
     {
@@ -416,7 +692,10 @@
       "employee_id": "wechat_phone",
       "name": "微信电话",
       "department": "ops_acquisition",
-      "steps": ["O2", "O7"],
+      "steps": [
+        "O2",
+        "O7"
+      ],
       "domain": "CRM/客服微信语音"
     },
     {
@@ -424,7 +703,10 @@
       "employee_id": "real_phone",
       "name": "真实电话",
       "department": "ops_acquisition",
-      "steps": ["O2", "O7"],
+      "steps": [
+        "O2",
+        "O7"
+      ],
       "domain": "CRM/客服电话触达"
     }
   ],

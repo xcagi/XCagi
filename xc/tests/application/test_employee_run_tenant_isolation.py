@@ -52,14 +52,15 @@ def test_run_ownership_covers_reads_completion_and_missing_tenant(ledger):
             ledger.finish_employee_run_log(first, tenant_id=tenant, status="success")
 
 
-def test_http_run_history_is_scoped_even_for_admin(ledger, monkeypatch):
+@pytest.mark.parametrize("employee_id", ["same", "self-checker"])
+def test_http_run_history_is_scoped_even_for_admin(ledger, monkeypatch, employee_id):
     from app.application import session_account_meta
     from app.fastapi_routes.domains.misc import helpers
     from app.fastapi_routes.xcmax_admin import local_employee_runs
     from app.infrastructure.auth import dependencies
 
     for tenant in (1, 2):
-        run = ledger.create_employee_run_log(employee_id="same", tenant_id=tenant)
+        run = ledger.create_employee_run_log(employee_id=employee_id, tenant_id=tenant)
         ledger.finish_employee_run_log(
             run, tenant_id=tenant, status="failed", error=f"private-{tenant}"
         )
@@ -81,12 +82,12 @@ def test_http_run_history_is_scoped_even_for_admin(ledger, monkeypatch):
     with TestClient(app) as client:
         for tenant in (1, 2):
             response = client.get(
-                "/runs/same", headers={"x-session": str(tenant)}, params={"tenant_id": 3 - tenant}
+                f"/runs/{employee_id}", headers={"x-session": str(tenant)}, params={"tenant_id": 3 - tenant}
             )
             assert response.status_code == 200
             assert [r["error"] for r in response.json()["data"]] == [f"private-{tenant}"]
-        assert client.get("/runs/same").status_code == 401
-        assert client.get("/runs/same", headers={"x-session": "0"}).status_code == 403
+        assert client.get(f"/runs/{employee_id}").status_code == 401
+        assert client.get(f"/runs/{employee_id}", headers={"x-session": "0"}).status_code == 403
 
 
 @pytest.mark.parametrize(

@@ -4,11 +4,12 @@ import logging
 import time
 from typing import Any, Callable, Coroutine, Dict, Optional
 
+from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
-CRAFT_STEP_EMPLOYEE_MAP: Dict[str, str] = {
+CRAFT_STEP_SKILLS: Dict[str, str] = {
     "spec": "intent-analyst",
     "employee_plan": "employee-planner",
     "generate": "artifact-generator",
@@ -24,28 +25,18 @@ CRAFT_STEP_EMPLOYEE_MAP: Dict[str, str] = {
     "six_dim_gate": "hex-quality-assessor",
 }
 
-EMPLOYEE_TO_CRAFT_STEP: Dict[str, str] = {v: k for k, v in CRAFT_STEP_EMPLOYEE_MAP.items()}
-
-CRAFT_PIPELINE_ORDER: list[str] = [
-    "intent-analyst",
-    "employee-planner",
-    "artifact-generator",
-    "quality-validator",
-    "miniapp-builder",
-    "script-binder",
-    "workflow-automator",
-    "pack-registrar",
-    "sandbox-tester",
-    "code-validator",
-    "self-checker",
-    "host-checker",
-    "hex-quality-assessor",
-]
+# Step identity distinguishes multiple skills of the same formal employee.
+CRAFT_STEP_EMPLOYEE_MAP = {
+    step: MANAGEMENT_SKILL_OWNERS[skill] for step, skill in CRAFT_STEP_SKILLS.items()
+}
+CRAFT_PIPELINE_ORDER = list(CRAFT_STEP_EMPLOYEE_MAP.values())
 
 _step_registry: Dict[str, Callable[..., Coroutine[Any, Any, Any]]] = {}
 
 
-def register_craft_step(step_id: str, fn: Callable[..., Coroutine[Any, Any, Any]]) -> None:
+def register_craft_step(
+    step_id: str, fn: Callable[..., Coroutine[Any, Any, Any]]
+) -> None:
     _step_registry[step_id] = fn
 
 
@@ -54,11 +45,14 @@ def craft_step_to_employee_id(step_id: str) -> Optional[str]:
 
 
 def employee_id_to_craft_step(employee_id: str) -> Optional[str]:
-    return EMPLOYEE_TO_CRAFT_STEP.get(employee_id)
+    steps = [
+        step for step, owner in CRAFT_STEP_EMPLOYEE_MAP.items() if owner == employee_id
+    ]
+    return steps[0] if len(steps) == 1 else None
 
 
 def is_craft_employee(employee_id: str) -> bool:
-    return employee_id in EMPLOYEE_TO_CRAFT_STEP
+    return employee_id in CRAFT_PIPELINE_ORDER
 
 
 def craft_pipeline_order() -> list[str]:
@@ -66,10 +60,11 @@ def craft_pipeline_order() -> list[str]:
 
 
 def craft_employee_depends_on(employee_id: str) -> Optional[str]:
-    idx = CRAFT_PIPELINE_ORDER.index(employee_id) if employee_id in CRAFT_PIPELINE_ORDER else -1
-    if idx > 0:
-        return CRAFT_PIPELINE_ORDER[idx - 1]
-    return None
+    step = employee_id_to_craft_step(employee_id)
+    if step is None:
+        return None
+    index = list(CRAFT_STEP_SKILLS).index(step)
+    return CRAFT_PIPELINE_ORDER[index - 1] if index else None
 
 
 async def dispatch_craft_step(

@@ -8,6 +8,7 @@ import {
 import {
   ALL_PLANNED_YUANGON_PKG_IDS,
   YUANGON_PKG_ROLE_LABELS,
+  MANAGEMENT_SKILL_OWNERS,
   YUANGON_AREAS,
 } from '@host/domain/yuangonDutyRoster'
 import type { EmpRow, GraphViewMode, ViewMode, HealthLv, LlmActLv, RunNodeStatus } from './dutyRosterTypes'
@@ -74,12 +75,7 @@ export const CRAFT_PIPELINE_ORDER = [
   'self-checker',
   'host-checker',
   'hex-quality-assessor',
-]
-
-export function craftEmployeeDependsOn(employeeId: string): string | undefined {
-  const idx = CRAFT_PIPELINE_ORDER.indexOf(employeeId)
-  return idx > 0 ? CRAFT_PIPELINE_ORDER[idx - 1] : undefined
-}
+].map((skill) => MANAGEMENT_SKILL_OWNERS[skill] ?? skill)
 
 // Area colours (for node borders / group backgrounds)
 export const AREA_COLORS: Record<string, string> = {

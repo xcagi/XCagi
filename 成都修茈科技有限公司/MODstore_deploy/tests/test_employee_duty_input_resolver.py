@@ -479,7 +479,7 @@ def test_cron_execution_injects_resolved_input_and_returns_receipt(
 
     receipt = {
         "schema": "xcagi.employee_duty_input_receipt/v1",
-        "employee_id": "payment-billing-reconciler",
+        "employee_id": "fixture-accounting",
         "status": "data",
         "row_count": 1,
     }
@@ -511,58 +511,40 @@ def test_cron_execution_injects_resolved_input_and_returns_receipt(
     monkeypatch.setattr("modstore_server.employee_executor.execute_employee_task", fake_execute)
 
     result = execute_employee_cron_duty(
-        employee_id="payment-billing-reconciler",
+        employee_id="fixture-accounting",
         task_brief="reconcile",
         work_contract={"risk_level": "low", "acceptance": ["receipt"]},
         schedule_source="duty_work_contract",
         project_root="",
     )
 
-    assert tracked == ["employee_cron:payment-billing-reconciler"]
+    assert tracked == ["employee_cron:fixture-accounting"]
     assert captured["input_data"]["ledger"]["orders"] == []
     assert captured["input_data"]["_duty_input_receipt"] == receipt
     assert result["status"] == "no_data"
     assert result["duty_input_receipt"] == receipt
 
 
-def test_retention_cron_uses_bounded_dry_run_instead_of_unapproved_shell(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tracked = []
-    calls = []
-
-    @contextmanager
-    def fake_track(job_id):
-        tracked.append(job_id)
-        yield
-
-    monkeypatch.setattr("modstore_server.scheduler_runtime.track_job_run", fake_track)
-    monkeypatch.setattr(
-        "modstore_server.services.llm.resolve_platform_bench_llm", lambda: ("p", "m")
-    )
-
-    def fake_retention(**kwargs):
-        calls.append(kwargs)
-        return {"ok": True, "status": "success", "report_md": "dry-run receipt"}
-
+def test_retention_cron_defers_without_executing_and_keeps_its_stable_occurrence(monkeypatch):
+    recorded = []
+    monkeypatch.setattr("modstore_server.scheduler_runtime.record_job_run", lambda **kw: recorded.append(kw))
     monkeypatch.setattr(
         "modstore_server.file_retention_janitor.run_retention_janitor",
-        fake_retention,
+        lambda **_kw: pytest.fail("retired role cannot execute"),
     )
     monkeypatch.setattr(
         "modstore_server.employee_executor.execute_employee_task",
-        lambda *_args, **_kwargs: pytest.fail("generic employee executor must not run"),
+        lambda *_args, **_kw: pytest.fail("management duty cannot execute locally"),
     )
-
-    result = execute_employee_cron_duty(
-        employee_id="retention-officer",
-        task_brief="audit retention",
-        work_contract={"risk_level": "medium"},
-        schedule_source="duty_work_contract",
-        project_root="",
+    args = dict(task_brief="audit retention", schedule_source="duty_work_contract", project_root="")
+    first = execute_employee_cron_duty(employee_id="retention-officer", work_contract={"risk_level": "medium"}, **args)
+    second = execute_employee_cron_duty(
+        employee_id="doc-knowledge-curator",
+        work_contract={"risk_level": "medium", "management_skill_id": "retention-officer"},
+        **args,
     )
-
-    assert tracked == ["employee_cron:retention-officer"]
-    assert calls == [{"dry_run": True, "notification_dry_run": True}]
-    assert result["handler"] == "file_retention_janitor"
-    assert result["read_only"] is True
+    assert first["task_id"] == second["task_id"]
+    assert first["status"] == second["status"] == "awaiting_host"
+    assert all(item["status"] == "deferred" for item in recorded)
+    assert [item["job_id"] for item in recorded] == ["employee_cron:doc-knowledge-curator:retention-officer"] * 2
+    assert "run_id" not in first

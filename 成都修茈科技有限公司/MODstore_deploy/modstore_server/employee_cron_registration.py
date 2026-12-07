@@ -27,10 +27,12 @@ def build_employee_cron_candidates(
 
     from modstore_server.duty_workforce_contracts import load_reviewed_duty_manifest
 
+    from modstore_server.duty_roster import is_retired_duty_employee_id
+
     profile_ids = {
         str(profile.get("id") or "").strip()
         for profile in (profiles or [])
-        if str(profile.get("id") or "").strip()
+        if str(profile.get("id") or "").strip() and not is_retired_duty_employee_id(profile["id"])
     }
     candidates: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
     for employee_id in sorted(profile_ids | set(work_contracts)):
@@ -50,6 +52,9 @@ def build_employee_cron_candidates(
             except RECOVERABLE_ERRORS:
                 logger.warning("reviewed duty manifest unavailable")
         candidates.append((employee_id, manifest, contract))
+        for skill in (contract.get("skills") or {}).values():
+            if skill.get("trigger", {}).get("cron"):
+                candidates.append((employee_id, {}, skill))
     return candidates
 
 

@@ -13,7 +13,7 @@ vi.mock('@/api/agentRuns', () => ({ default: api }))
 vi.mock('@/api/employeeDirectory', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api/employeeDirectory')>(),
   fetchEmployeeDirectory: vi.fn(async () => [
-    { pack_id: 'auditor', label: '巡检员', department: '运营管理部', runtime_ok: true },
+    { pack_id: 'auditor', label: '巡检员', department: '运营管理部', runtime_ok: true, management_skills: [{ id: 'doc-check', label: '文档检查' }] },
     { pack_id: 'planned', label: '对话员工', prompt_only: true, runtime_ok: false },
   ]),
 }))
@@ -122,6 +122,20 @@ describe('employee task workspace', () => {
     expect(wrapper.text()).toContain('再次提交将核对同一任务')
     await clickButton('员工图谱')
     expect(wrapper.vm.$route.name).toBe(graphRoute)
+  })
+  it('submits the selected skill under its formal owner in the admin workspace', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    await setup()
+    await composeTask('检查已发布文档')
+    const selection = wrapper.findAllComponents(ElSelect).find(c => c.props('ariaLabel') === '执行技能')!
+    selection.vm.$emit('update:modelValue', 'doc-check')
+    await flushPromises()
+    api.createTask.mockResolvedValueOnce({ success: true, data: { run_id: 'original' } })
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(api.createTask.mock.calls[0][0].params).toEqual({
+      employee_id: 'auditor', task: '检查已发布文档', input: { management_skill_id: 'doc-check' },
+    })
   })
   it('does not dispatch a prompt-only employee without an executable runtime', async () => {
     await setup()

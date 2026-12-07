@@ -240,6 +240,7 @@ def _action_direct_python_module(
     workspace_root: str | None,
     *,
     pack_request: bool = False,
+    skill_id: str | None = None,
 ) -> dict[str, Any]:
     direct_cfg = (
         actions_cfg.get("direct_python")
@@ -281,9 +282,10 @@ def _action_direct_python_module(
     if is_generate and not has_file and str(payload.get("user_request") or "").strip():
         return _action_vendor_convert(pack_root, employee_id, payload, workspace_root)
     ctx = _build_enriched_ctx(
-        employee_id,
+        skill_id or employee_id,
         str(workspace_root or os.getcwd()) if pack_request else payload["workspace_root"],
     )
+    ctx["employee_id"] = employee_id
     # 拦截 specialized handler：直接走专属工具调度，不调用员工 run()
     if not pack_request and str(payload.get("handler") or "").strip() == "specialized":
         spec_out = _run_maybe_async(handle_specialized, employee_id, payload, ctx)
@@ -389,6 +391,8 @@ def _actions_fhd(
     workspace_root: str | None,
     *,
     pack_request: bool = False,
+    skill_owner_root: Path | None = None,
+    skill_id: str | None = None,
     agent_tools: list[dict[str, Any]] | None = None,
     agent_gate: Any = None,
     runtime_context: dict[str, Any] | None = None,
@@ -423,18 +427,23 @@ def _actions_fhd(
         and str(raw_input.get("handler") or "").strip() == "specialized"
     ):
         ws = str(workspace_root or os.getcwd())
-        spec_ctx = _build_enriched_ctx(employee_id, ws)
+        tool_owner = skill_id or employee_id
+        spec_ctx = _build_enriched_ctx(tool_owner, ws)
         from app.application.agent_orchestrator.verification_development import (
             specialized_development_context,
         )
 
         try:
             bound = specialized_development_context(
-                employee_id, raw_input, dict(runtime_context or {})
+                employee_id,
+                {**raw_input, **({"management_skill_id": skill_id} if skill_id else {})},
+                dict(runtime_context or {}),
             )
             spec_ctx.update(bound)
             spec_ctx["employee_id"] = employee_id
-            spec_out = _run_maybe_async(handle_specialized, employee_id, raw_input, spec_ctx)
+            spec_out = _run_maybe_async(handle_specialized, tool_owner, raw_input, spec_ctx)
+            if skill_id and isinstance(spec_out, dict):
+                spec_out.update(employee_id=employee_id, management_skill_id=skill_id)
         except PermissionError as exc:
             spec_out = {
                 "ok": False,
@@ -489,7 +498,7 @@ def _actions_fhd(
                 )
             else:
                 trust_error = direct_python_pack_trust_error(
-                    pack_root, verifier=verify_direct_python_pack_trust
+                    skill_owner_root or pack_root, verifier=verify_direct_python_pack_trust
                 )
                 outputs.append(
                     trust_error
@@ -500,7 +509,8 @@ def _actions_fhd(
                         reasoning,
                         task,
                         workspace_root,
-                        **({"pack_request": True} if pack_request else {}),
+                        **({"pack_request": True} if pack_request or skill_id else {}),
+                        **({"skill_id": skill_id} if skill_id else {}),
                     )
                 )
         elif handler == "llm_md":

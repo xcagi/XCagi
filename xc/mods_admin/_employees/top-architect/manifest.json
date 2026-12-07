@@ -96,25 +96,52 @@
         "read_only": true,
         "input_schema": {
           "type": "object",
-          "required": ["architecture"],
-          "properties": {"architecture": {"type": "object"}}
+          "required": [
+            "architecture"
+          ],
+          "properties": {
+            "architecture": {
+              "type": "object"
+            }
+          }
         },
         "output_schema": {
           "type": "object",
-          "required": ["ok", "status", "summary", "violations", "priorities", "evidence", "read_only", "side_effects"]
+          "required": [
+            "ok",
+            "status",
+            "summary",
+            "violations",
+            "priorities",
+            "evidence",
+            "read_only",
+            "side_effects"
+          ]
         },
         "burn_in_fixture": {
           "architecture": {
             "modules": [
-              {"name": "orders-domain", "layer": "domain"},
-              {"name": "orders-api", "layer": "interface"}
+              {
+                "name": "orders-domain",
+                "layer": "domain"
+              },
+              {
+                "name": "orders-api",
+                "layer": "interface"
+              }
             ],
             "dependencies": [
-              {"source": "orders-api", "target": "orders-domain"}
+              {
+                "source": "orders-api",
+                "target": "orders-domain"
+              }
             ],
             "allowed_dependencies": {
               "domain": [],
-              "interface": ["application", "domain"]
+              "interface": [
+                "application",
+                "domain"
+              ]
             }
           }
         },
@@ -177,5 +204,9 @@
     "on_error": true,
     "on_quality_fail": true,
     "on_coverage_miss": true
-  }
+  },
+  "management_skill_dependencies": [
+    "doc-knowledge-curator",
+    "test-qa-runner"
+  ]
 }

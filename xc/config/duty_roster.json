@@ -1,85 +1,86 @@
 {
-  "schema_version": 3,
-  "retired_employee_ids": [],
+  "schema_version": 4,
+  "retired_employee_ids": [
+    "artifact-generator",
+    "change-request-auditor",
+    "code-validator",
+    "dbops-engineer",
+    "delivery-receipt-officer",
+    "ecosystem-delivery-reporter",
+    "ecosystem-investor-portal-officer",
+    "ecosystem-joint-catalog-officer",
+    "ecosystem-revenue-share-reconciler",
+    "employee-pack-curator",
+    "employee-pack-quality-interviewer",
+    "employee-planner",
+    "enterprise-adoption-officer",
+    "fhd-core-maintainer",
+    "flask-entry-keeper",
+    "github-pr-gatekeeper",
+    "hex-quality-assessor",
+    "host-checker",
+    "intent-analyst",
+    "java-payment-bridge-officer",
+    "legacy-archive-curator",
+    "llm-ops-engineer",
+    "log-monitor-incident",
+    "market-frontend-dev",
+    "marketing-site-builder",
+    "miniapp-builder",
+    "mobile-android-release-officer",
+    "mobile-ios-release-officer",
+    "mods-and-eskill-curator",
+    "modstore-backend-api",
+    "nginx-config-engineer",
+    "pack-registrar",
+    "push-update-context-officer",
+    "quality-validator",
+    "retention-officer",
+    "sandbox-tester",
+    "script-binder",
+    "self-checker",
+    "seo-sitemap-curator",
+    "task-router-officer",
+    "vibe-coding-maintainer",
+    "workbench-ux-stylist",
+    "workflow-automator"
+  ],
   "management_professions": {
     "产品与需求": [
-      "intake-dispatcher",
-      "intent-analyst",
-      "employee-planner",
-      "workbench-ux-stylist"
+      "intake-dispatcher"
     ],
     "研发": [
-      "top-architect",
-      "fhd-core-maintainer",
-      "vibe-coding-maintainer",
-      "market-frontend-dev",
-      "modstore-backend-api",
-      "java-payment-bridge-officer",
-      "artifact-generator",
-      "miniapp-builder",
-      "script-binder",
-      "workflow-automator",
-      "self-checker"
+      "top-architect"
     ],
     "独立测试与验收": [
-      "test-qa-runner",
-      "sandbox-tester",
-      "code-validator",
-      "quality-validator",
-      "hex-quality-assessor",
-      "change-request-auditor",
-      "github-pr-gatekeeper"
+      "test-qa-runner"
     ],
     "发布与交付": [
-      "pack-registrar",
-      "deploy-release-officer",
-      "mobile-android-release-officer",
-      "mobile-ios-release-officer",
-      "push-update-context-officer",
-      "delivery-receipt-officer"
+      "deploy-release-officer"
     ],
     "客户服务": [
-      "user-customer-service-officer",
-      "enterprise-adoption-officer"
+      "user-customer-service-officer"
     ],
     "市场营销": [
-      "site-content-editor",
-      "seo-sitemap-curator",
-      "marketing-site-builder"
+      "site-content-editor"
     ],
     "商务合作": [
-      "ecosystem-partner-onboard-officer",
-      "ecosystem-joint-catalog-officer",
-      "ecosystem-delivery-reporter",
-      "ecosystem-investor-portal-officer"
+      "ecosystem-partner-onboard-officer"
     ],
     "财务对账": [
-      "payment-billing-reconciler",
-      "ecosystem-revenue-share-reconciler"
+      "payment-billing-reconciler"
     ],
     "运维与调度": [
-      "daily-orchestrator",
-      "task-router-officer",
-      "dbops-engineer",
-      "flask-entry-keeper",
-      "nginx-config-engineer",
-      "llm-ops-engineer",
-      "log-monitor-incident",
-      "host-checker"
+      "daily-orchestrator"
     ],
     "信息安全": [
       "security-secrets-guard"
     ],
     "知识与档案": [
-      "doc-knowledge-curator",
-      "legacy-archive-curator",
-      "retention-officer",
-      "mods-and-eskill-curator"
+      "doc-knowledge-curator"
     ],
     "人力与员工管理": [
-      "employee-interview-assistant",
-      "employee-pack-quality-interviewer",
-      "employee-pack-curator"
+      "employee-interview-assistant"
     ]
   },
   "departments": {
@@ -90,9 +91,7 @@
         "public-acquisition": {
           "label": "公域获客 O1",
           "ids": [
-            "site-content-editor",
-            "seo-sitemap-curator",
-            "marketing-site-builder"
+            "site-content-editor"
           ]
         },
         "crm-pipeline": {
@@ -100,7 +99,7 @@
           "ids": [
             "user-customer-service-officer",
             "intake-dispatcher",
-            "modstore-backend-api"
+            "top-architect"
           ]
         },
         "billing": {
@@ -113,10 +112,8 @@
           "label": "交付反馈签收 O5/O7-O8",
           "ids": [
             "deploy-release-officer",
-            "change-request-auditor",
             "test-qa-runner",
-            "enterprise-adoption-officer",
-            "delivery-receipt-officer"
+            "user-customer-service-officer"
           ]
         }
       }
@@ -134,25 +131,25 @@
         "joint-catalog": {
           "label": "联合 catalog B2",
           "ids": [
-            "ecosystem-joint-catalog-officer"
+            "ecosystem-partner-onboard-officer"
           ]
         },
         "delivery-bridge": {
           "label": "生态交付 B3",
           "ids": [
-            "ecosystem-delivery-reporter"
+            "ecosystem-partner-onboard-officer"
           ]
         },
         "investor-portal": {
           "label": "投资方视图 B4",
           "ids": [
-            "ecosystem-investor-portal-officer"
+            "ecosystem-partner-onboard-officer"
           ]
         },
         "revenue-share": {
           "label": "分润对账 B5",
           "ids": [
-            "ecosystem-revenue-share-reconciler"
+            "payment-billing-reconciler"
           ]
         }
       }
@@ -165,45 +162,41 @@
           "label": "营销静态 P1a",
           "ids": [
             "site-content-editor",
-            "seo-sitemap-curator",
-            "marketing-site-builder",
-            "flask-entry-keeper"
+            "daily-orchestrator"
           ]
         },
         "market-spa": {
           "label": "市场 SPA P1b",
           "ids": [
-            "market-frontend-dev"
+            "top-architect"
           ]
         },
         "workbench": {
           "label": "工作台 P1c",
           "ids": [
-            "workbench-ux-stylist",
+            "intake-dispatcher",
             "daily-orchestrator",
-            "task-router-officer",
-            "vibe-coding-maintainer"
+            "top-architect"
           ]
         },
         "modstore-api": {
           "label": "MODstore 后端 P1d",
           "ids": [
-            "modstore-backend-api",
-            "employee-pack-curator",
-            "java-payment-bridge-officer"
+            "top-architect",
+            "employee-interview-assistant"
           ]
         },
         "docs-seo": {
           "label": "文档 SEO P1e",
           "ids": [
             "doc-knowledge-curator",
-            "seo-sitemap-curator"
+            "site-content-editor"
           ]
         },
         "nginx-deploy": {
           "label": "nginx 部署 P1f",
           "ids": [
-            "nginx-config-engineer",
+            "daily-orchestrator",
             "deploy-release-officer"
           ]
         }
@@ -216,43 +209,31 @@
         "craft-pipeline": {
           "label": "Craft 13 步 P2",
           "ids": [
-            "intent-analyst",
-            "employee-planner",
-            "artifact-generator",
-            "quality-validator",
-            "miniapp-builder",
-            "script-binder",
-            "workflow-automator",
-            "pack-registrar",
-            "sandbox-tester",
-            "code-validator",
-            "self-checker",
-            "host-checker",
-            "hex-quality-assessor"
+            "intake-dispatcher",
+            "top-architect",
+            "test-qa-runner",
+            "deploy-release-officer",
+            "daily-orchestrator"
           ]
         },
         "sandbox-catalog": {
           "label": "沙盒 catalog P3",
           "ids": [
-            "sandbox-tester",
-            "code-validator",
-            "self-checker",
-            "mods-and-eskill-curator",
-            "test-qa-runner"
+            "test-qa-runner",
+            "top-architect",
+            "doc-knowledge-curator"
           ]
         },
         "mod-ota": {
           "label": "Mod OTA P6",
           "ids": [
-            "push-update-context-officer",
-            "pack-registrar"
+            "deploy-release-officer"
           ]
         },
         "roster-quality": {
           "label": "编制质检",
           "ids": [
-            "employee-interview-assistant",
-            "employee-pack-quality-interviewer"
+            "employee-interview-assistant"
           ]
         }
       }
@@ -264,37 +245,28 @@
         "core-coding": {
           "label": "核心编码 P2",
           "ids": [
-            "top-architect",
-            "fhd-core-maintainer",
-            "vibe-coding-maintainer"
+            "top-architect"
           ]
         },
         "testing": {
           "label": "自动测试 P3",
           "ids": [
             "test-qa-runner",
-            "sandbox-tester",
-            "code-validator",
-            "self-checker"
+            "top-architect"
           ]
         },
         "build-release": {
           "label": "构建发布 P4-P5",
           "ids": [
-            "pack-registrar",
             "deploy-release-officer",
-            "change-request-auditor",
-            "github-pr-gatekeeper",
-            "mobile-android-release-officer",
-            "mobile-ios-release-officer"
+            "test-qa-runner"
           ]
         },
         "ota-monitor": {
           "label": "OTA 监控 P6-P7",
           "ids": [
-            "push-update-context-officer",
-            "log-monitor-incident",
-            "host-checker"
+            "deploy-release-officer",
+            "daily-orchestrator"
           ]
         },
         "orchestration": {
@@ -302,10 +274,7 @@
           "ids": [
             "daily-orchestrator",
             "intake-dispatcher",
-            "task-router-officer",
-            "github-pr-gatekeeper",
-            "dbops-engineer",
-            "llm-ops-engineer"
+            "test-qa-runner"
           ]
         }
       }
@@ -317,7 +286,7 @@
         "ttl-janitor": {
           "label": "TTL 清理 R1",
           "ids": [
-            "retention-officer"
+            "doc-knowledge-curator"
           ]
         },
         "commit-guards": {
@@ -329,14 +298,12 @@
         "legacy-archive": {
           "label": "legacy 归档 R3",
           "ids": [
-            "retention-officer",
-            "legacy-archive-curator"
+            "doc-knowledge-curator"
           ]
         },
         "alert-cve": {
           "label": "告警 CVE R4",
           "ids": [
-            "log-monitor-incident",
             "daily-orchestrator",
             "security-secrets-guard"
           ]
@@ -349,58 +316,43 @@
       "label": "对外网站与 SEO",
       "ids": [
         "site-content-editor",
-        "seo-sitemap-curator",
-        "flask-entry-keeper",
-        "marketing-site-builder"
+        "daily-orchestrator"
       ]
     },
     "server-and-ops": {
       "label": "服务器与运维",
       "ids": [
-        "nginx-config-engineer",
-        "push-update-context-officer",
+        "daily-orchestrator",
         "deploy-release-officer",
         "security-secrets-guard",
-        "log-monitor-incident",
-        "retention-officer",
-        "dbops-engineer",
-        "llm-ops-engineer",
-        "legacy-archive-curator"
+        "doc-knowledge-curator"
       ]
     },
     "modstore-backend": {
       "label": "MODstore 后端",
       "ids": [
-        "modstore-backend-api",
-        "employee-pack-curator",
-        "payment-billing-reconciler",
-        "java-payment-bridge-officer"
+        "top-architect",
+        "employee-interview-assistant",
+        "payment-billing-reconciler"
       ]
     },
     "modstore-frontend": {
       "label": "MODstore 前端",
       "ids": [
-        "market-frontend-dev",
-        "workbench-ux-stylist"
+        "top-architect",
+        "intake-dispatcher"
       ]
     },
     "platform-core": {
       "label": "平台核心",
       "ids": [
         "top-architect",
-        "fhd-core-maintainer",
-        "vibe-coding-maintainer",
-        "mods-and-eskill-curator",
-        "change-request-auditor",
-        "github-pr-gatekeeper",
+        "doc-knowledge-curator",
+        "test-qa-runner",
         "daily-orchestrator",
         "intake-dispatcher",
-        "task-router-officer",
         "user-customer-service-officer",
-        "enterprise-adoption-officer",
-        "delivery-receipt-officer",
-        "mobile-android-release-officer",
-        "mobile-ios-release-officer"
+        "deploy-release-officer"
       ]
     },
     "quality-and-docs": {
@@ -408,36 +360,24 @@
       "ids": [
         "test-qa-runner",
         "doc-knowledge-curator",
-        "employee-interview-assistant",
-        "employee-pack-quality-interviewer"
+        "employee-interview-assistant"
       ]
     },
     "craft-workshop": {
       "label": "制作车间",
       "ids": [
-        "intent-analyst",
-        "employee-planner",
-        "artifact-generator",
-        "quality-validator",
-        "miniapp-builder",
-        "script-binder",
-        "workflow-automator",
-        "pack-registrar",
-        "sandbox-tester",
-        "code-validator",
-        "self-checker",
-        "host-checker",
-        "hex-quality-assessor"
+        "intake-dispatcher",
+        "top-architect",
+        "test-qa-runner",
+        "deploy-release-officer",
+        "daily-orchestrator"
       ]
     },
     "partner-ecosystem": {
       "label": "生态伙伴 O-B",
       "ids": [
         "ecosystem-partner-onboard-officer",
-        "ecosystem-joint-catalog-officer",
-        "ecosystem-delivery-reporter",
-        "ecosystem-investor-portal-officer",
-        "ecosystem-revenue-share-reconciler"
+        "payment-billing-reconciler"
       ]
     }
   },
@@ -549,5 +489,50 @@
       "source": "custom",
       "mod_id": "xcagi-office-employee-pack-bridge"
     }
+  },
+  "management_skill_owners": {
+    "artifact-generator": "top-architect",
+    "change-request-auditor": "test-qa-runner",
+    "code-validator": "test-qa-runner",
+    "dbops-engineer": "daily-orchestrator",
+    "delivery-receipt-officer": "deploy-release-officer",
+    "ecosystem-delivery-reporter": "ecosystem-partner-onboard-officer",
+    "ecosystem-investor-portal-officer": "ecosystem-partner-onboard-officer",
+    "ecosystem-joint-catalog-officer": "ecosystem-partner-onboard-officer",
+    "ecosystem-revenue-share-reconciler": "payment-billing-reconciler",
+    "employee-pack-curator": "employee-interview-assistant",
+    "employee-pack-quality-interviewer": "employee-interview-assistant",
+    "employee-planner": "intake-dispatcher",
+    "enterprise-adoption-officer": "user-customer-service-officer",
+    "fhd-core-maintainer": "top-architect",
+    "flask-entry-keeper": "daily-orchestrator",
+    "github-pr-gatekeeper": "test-qa-runner",
+    "hex-quality-assessor": "test-qa-runner",
+    "host-checker": "daily-orchestrator",
+    "intent-analyst": "intake-dispatcher",
+    "java-payment-bridge-officer": "top-architect",
+    "legacy-archive-curator": "doc-knowledge-curator",
+    "llm-ops-engineer": "daily-orchestrator",
+    "log-monitor-incident": "daily-orchestrator",
+    "market-frontend-dev": "top-architect",
+    "marketing-site-builder": "site-content-editor",
+    "miniapp-builder": "top-architect",
+    "mobile-android-release-officer": "deploy-release-officer",
+    "mobile-ios-release-officer": "deploy-release-officer",
+    "mods-and-eskill-curator": "doc-knowledge-curator",
+    "modstore-backend-api": "top-architect",
+    "nginx-config-engineer": "daily-orchestrator",
+    "pack-registrar": "deploy-release-officer",
+    "push-update-context-officer": "deploy-release-officer",
+    "quality-validator": "test-qa-runner",
+    "retention-officer": "doc-knowledge-curator",
+    "sandbox-tester": "test-qa-runner",
+    "script-binder": "top-architect",
+    "self-checker": "top-architect",
+    "seo-sitemap-curator": "site-content-editor",
+    "task-router-officer": "daily-orchestrator",
+    "vibe-coding-maintainer": "top-architect",
+    "workbench-ux-stylist": "intake-dispatcher",
+    "workflow-automator": "top-architect"
   }
 }

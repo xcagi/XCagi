@@ -96,7 +96,7 @@ def test_retiring_employee_updates_store_projections(tmp_path, monkeypatch):
 
     generator = runpy.run_path(str(FHD / "scripts" / "dev" / "sync_duty_roster.py"))
     doc = _doc()
-    retired = "seo-sitemap-curator"
+    retired = "security-secrets-guard"
     for block in doc["areas"].values():
         block["ids"] = [eid for eid in block["ids"] if eid != retired]
     for department in doc["departments"].values():
@@ -238,8 +238,8 @@ def test_digest_dispatch_derives_from_roster_ssot(monkeypatch):
     dispatch = build_employee_dispatch_map()  # 不传参 → SSOT 派生
     planned = set(all_planned_duty_employee_ids())
     assert not (planned - set(dispatch)), "编制员工未被产线派生覆盖"
-    assert dispatch.get("mobile-android-release-officer") == {"P-App"}
-    assert dispatch.get("mobile-ios-release-officer") == {"P-App"}
+    assert "P-App" in dispatch["deploy-release-officer"]
+    assert set(dispatch) == planned
 
 
 def test_retired_roster_requires_removal_from_active_sources_and_projects_history():

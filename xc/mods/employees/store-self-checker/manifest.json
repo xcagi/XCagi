@@ -1,0 +1,109 @@
+{
+  "id": "store-self-checker",
+  "name": "自检员工",
+  "version": "1.1.0",
+  "author": "admin",
+  "description": "执行员工包独立可执行自检，验证 .xcemp 包在隔离环境下可正常加载与运行",
+  "artifact": "employee_pack",
+  "scope": "global",
+  "dependencies": {
+    "xcagi": ">=1.0.0"
+  },
+  "employee": {
+    "id": "store-self-checker",
+    "label": "自检员工",
+    "capabilities": [
+      {
+        "label": "skill-self-check",
+        "description": ""
+      }
+    ]
+  },
+  "employee_config_v2": {
+    "identity": {
+      "id": "store-self-checker",
+      "version": "1.1.0",
+      "artifact": "employee_pack",
+      "name": "自检员工",
+      "description": "执行员工包独立可执行自检，验证 .xcemp 包在隔离环境下可正常加载与运行",
+      "owner": "publisher",
+      "area": "marketplace",
+      "domain": "执行员工包独立可执行自检，验证 .xcemp 包在隔离环境下可正常加载与运行"
+    },
+    "perception": {
+      "type": "text"
+    },
+    "memory": {
+      "type": "session"
+    },
+    "cognition": {
+      "agent": {
+        "system_prompt": "你是自检员工。根据客户主动提交的信息分析并给出建议。没有平台管理权限。",
+        "role": {
+          "name": "自检员工",
+          "persona": "执行员工包独立可执行自检，验证 .xcemp 包在隔离环境下可正常加载与运行",
+          "tone": "professional",
+          "expertise": [
+            "skill-self-check"
+          ]
+        },
+        "behavior_rules": [
+          "始终围绕自检员工的职责范围处理请求。",
+          "优先使用用户提供的上下文完成执行员工包独立可执行自检，验证 .xcemp 包在隔离环境下可正常加载与运行，不要补造缺失事实。",
+          "当输入不足、工具失败或结论不确定时，明确说明原因和需要补充的信息。",
+          "输出保持结构化、可执行，避免泛泛而谈。"
+        ],
+        "few_shot_examples": [],
+        "model": {
+          "provider": "auto",
+          "model_name": "auto",
+          "temperature": 0.2,
+          "max_tokens": 4000,
+          "top_p": 0.9
+        }
+      },
+      "skills": [
+        {
+          "name": "skill-self-check",
+          "brief": "skill-self-check自检员工相关内容，输出结构化结果，服务于：执行员工包独立可执行自检，验证 .xcemp 包在隔离环境下可正常加载与运行"
+        }
+      ]
+    },
+    "actions": {
+      "handlers": [
+        "agent"
+      ],
+      "agent": {
+        "tools": [],
+        "workspace": {
+          "read_only": true
+        }
+      }
+    },
+    "metadata": {
+      "framework_version": "2.0.0",
+      "created_by": "employee_ai_scaffold"
+    },
+    "workspace_policy": {
+      "read_only": true,
+      "forbidden_globs": [
+        "**/*"
+      ]
+    },
+    "tools": []
+  },
+  "workflow_employees": [
+    {
+      "id": "store-self-checker",
+      "label": "自检员工",
+      "panel_title": "自检员工",
+      "panel_summary": "执行员工包独立可执行自检，验证 .xcemp 包在隔离环境下可正常加载与运行",
+      "api_base_path": "employees/store-self-checker"
+    }
+  ],
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "public_listing": false
+}
