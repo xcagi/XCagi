@@ -141,13 +141,13 @@ def test_home_trajectory_uses_only_live_github_updates_and_refreshes():
     script = (company_root / "world-will-ticker.js").read_text(encoding="utf-8")
     page = (company_root / "index.html").read_text(encoding="utf-8")
     assert "/api/public/action-board?source=github" in script
-    assert "data.trajectory_source !== 'github_recent_updates'" in script
+    assert "data.trajectory_source!=='github_recent_updates'" in script
     assert "download-action-board.json" not in script
-    assert "GitHub 工作轨迹暂不可用" in script
-    assert "最近已验证数据" in script
+    assert "产品进展暂未同步" in script
+    assert "最近已核验的研发记录" in script
     assert "window.setTimeout(refresh, delay)" in script
     assert "existing.outerHTML = html" in script
-    assert "world-will-ticker.js?v=20261207github" in page
+    assert "world-will-ticker.js?v=20261208customer" in page
 
 
 def test_recent_trajectory_uses_real_update_times_and_explicit_merge_evidence():
@@ -361,7 +361,10 @@ def test_world_will_goal_panel_and_count_share_github_issue_projection():
     script = (company_root / "world-will.js").read_text(encoding="utf-8")
     board = (company_root / "download-action-board.js").read_text(encoding="utf-8")
     page = (company_root / "world-will.html").read_text(encoding="utf-8")
-    assert "world-will.js?v=20261207goals" in page
+    assert "world-will.js?v=20261208customer" in page
+    assert '<details class="customer-technical-details" id="technical-records">' in page
+    assert 'id="hall-customer-progress"' in page
+    assert 'id="hall-customer-team"' in page
     assert "/api/public/action-board?source=github" in script
     assert "/api/public/action-board?source=github" in board
     assert "data.source !== 'github_issues'" in script

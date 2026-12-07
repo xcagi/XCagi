@@ -17,7 +17,9 @@ it('all official pages are exact static projections of the one canonical navigat
   const page = parse(sharedHeader)
   const navLinks = (selector: string) => Array.from(page.querySelectorAll<HTMLAnchorElement>(selector)).map((link) => [link.dataset.nav, link.getAttribute('href'), link.textContent?.trim()])
   expect(navLinks('#main-nav [data-nav]')).toEqual(navLinks('#mobile-menu [data-nav]'))
-  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','evolution','market','verify','developer','world-will','download-breakpoints','download-goals'])
+  expect(page.querySelector('#main-nav [data-nav="download-breakpoints"]')).toBeNull()
+  expect(page.querySelector('#mobile-menu [data-nav="download-goals"]')).toBeNull()
+  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','evolution','market','verify','developer','world-will'])
 })
 
 it('the consolidated solutions entry preserves legacy contact destinations and forms', () => {
@@ -203,4 +205,17 @@ it('market deployment rebuilds from current Git sources including shared desktop
   expect(build.indexOf('npm run build')).toBeLessThan(build.indexOf('cp -a "$built/assets/."'))
   expect(build.indexOf('cp -a "$built/assets/."')).toBeLessThan(build.indexOf('publish_public_file "$built/index.html"'))
   expect(updater).toContain('market build/publish 失败，保留旧 SHA 并等待重试')
+})
+
+it('customer-first navigation retains original technical records through the developer center', () => {
+  const developer = parse(readFileSync(join(site, 'developer.html'), 'utf8'))
+  expect(developer.querySelector('main a[href="/download/breakpoints"]')).not.toBeNull()
+  expect(developer.querySelector('main a[href="/download/goals"]')).not.toBeNull()
+  const hall = parse(readFileSync(join(site, 'world-will.html'), 'utf8'))
+  const details = hall.querySelector('details#technical-records')!
+  expect(details.hasAttribute('open')).toBe(false)
+  expect(details.querySelector('#hall-goals')).not.toBeNull()
+  expect(details.querySelector('#hall-ai-driver')).not.toBeNull()
+  expect(hall.querySelector('#hall-customer-progress')?.closest('details')).toBeNull()
+  expect(hall.querySelector('#hall-customer-team')?.closest('details')).toBeNull()
 })
