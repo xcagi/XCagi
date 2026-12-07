@@ -17,6 +17,11 @@ try {
   }
   await page.goto(origin + '/solutions.html', { waitUntil: 'domcontentloaded' })
   await page.locator('#career-advisor-input').waitFor({ timeout: 30000 })
+  const health = await page.request.get(origin + '/api/health', { timeout: 10000 }).catch(() => null)
+  if (health?.ok()) {
+    const identity = await health.json().catch(() => ({}))
+    console.log('Public runtime identity', JSON.stringify({ git_sha: identity.git_sha, release_id: identity.release_id }))
+  }
   const actualAsset = await page.locator('script[data-xc-corp-butler-js]').getAttribute('src')
   console.log('Widget entry', actualAsset)
   check(new URL(actualAsset, origin).href === new URL(expectedAsset, origin).href, 'widget asset version')
@@ -35,7 +40,9 @@ try {
     await reply.locator('.career-advisor-typing').waitFor({ state: 'hidden' })
     return { text, reply }
   }
-  const { text: quick } = await ask(() => page.getByRole('button', { name: /了解本地部署和收费/ }).click())
+  await page.getByRole('button', { name: /了解本地部署和收费/ }).click()
+  assert.equal(await page.locator('#career-advisor-input').inputValue(), '了解本地部署和收费')
+  const { text: quick } = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
   check(/3[,，]?000/.test(quick) && /999/.test(quick) && /部署|本地/.test(quick), 'deployment and both purchase prices via the actual quick button')
   const question = '我们用两张 Excel 对订单，请以 Markdown 三级标题和项目列表分三节回答：1. 确认输入与规则，给出避免“同一字段不同表叫法不一致”的例子；2. 说明官网 999 元起定制和 3000 元买断分别包含什么，以及 AI 用量；3. 给出一条用虚构订单试跑的演示步骤。'
   await page.locator('#career-advisor-input').fill(question)
