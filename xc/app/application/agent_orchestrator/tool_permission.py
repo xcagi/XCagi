@@ -702,21 +702,35 @@ def _idempotency_path(*, create_parent: bool = True) -> Path | None:
     return path
 
 
+def _has_effect_kind(conn: sqlite3.Connection) -> bool:
+    return any(row[1] == "effect_kind" for row in conn.execute("pragma table_info(tool_idempotency)"))
+
+
 def _idempotency_conn() -> sqlite3.Connection | None:
     path = _idempotency_path()
     if path is None:
         return None
     conn = sqlite3.connect(path, timeout=5, check_same_thread=False)
-    conn.execute(
-        "create table if not exists tool_idempotency("
-        "scope_key text primary key, fingerprint text, owner text, "
-        "inflight integer, output_json text)"
-    )
-    conn.execute(
-        "create table if not exists tool_idempotency_bindings("
-        "server_scope_key text primary key, scope_key text not null)"
-    )
-    return conn
+    try:
+        conn.execute(
+            "create table if not exists tool_idempotency("
+            "scope_key text primary key, fingerprint text, owner text, "
+            "inflight integer, output_json text, effect_kind text)"
+        )
+        conn.execute(
+            "create table if not exists tool_idempotency_bindings("
+            "server_scope_key text primary key, scope_key text not null)"
+        )
+        if not _has_effect_kind(conn):
+            # Serialize upgrades across processes; historical effects stay unknown.
+            with conn:
+                conn.execute("begin immediate")
+                if not _has_effect_kind(conn):
+                    conn.execute("alter table tool_idempotency add column effect_kind text")
+        return conn
+    except sqlite3.Error:
+        conn.close()
+        raise
 
 
 def _stored_claim(row: tuple[Any, ...]) -> dict[str, Any]:
@@ -756,9 +770,10 @@ def _try_claim(
                     (server_key, key),
                 )
             inserted = conn.execute(
-                "insert into tool_idempotency(scope_key, fingerprint, owner, inflight, output_json) "
-                "values (?, ?, ?, 1, '') on conflict(scope_key) do nothing",
-                (key, record["fingerprint"], record["owner"]),
+                "insert into tool_idempotency("
+                "scope_key, fingerprint, owner, inflight, output_json, effect_kind) "
+                "values (?, ?, ?, 1, '', ?) on conflict(scope_key) do nothing",
+                (key, record["fingerprint"], record["owner"], record["effect_kind"]),
             ).rowcount
             if inserted == 1:
                 return key, None
@@ -884,14 +899,17 @@ def reconcile_turn_effect(*, tenant_id: str, idempotency_key: str) -> dict[str, 
                 and str(server).endswith(suffix)
                 and str(scope).startswith(prefix)
             }
+            # Reconciliation must not migrate or modify an old ledger.
+            effect_column = "effect_kind" if _has_effect_kind(conn) else "null"
             rows = conn.execute(
-                "select scope_key, fingerprint, owner, inflight, output_json from tool_idempotency"
+                "select scope_key, fingerprint, owner, inflight, output_json, "
+                f"{effect_column} from tool_idempotency"
             )
             for scope_key, *rest in rows:
                 if scope_key in bound_scopes or (
                     str(scope_key).endswith(suffix) and str(scope_key).startswith(prefix)
                 ):
-                    matched.append(_stored_claim(tuple(rest)))
+                    matched.append({**_stored_claim(tuple(rest[:4])), "effect_kind": rest[4]})
         else:
             bound_scopes = {
                 scope
@@ -910,16 +928,28 @@ def reconcile_turn_effect(*, tenant_id: str, idempotency_key: str) -> dict[str, 
             conn.close()
     if not matched:
         return empty
-    in_flight = sum(1 for record in matched if record.get("inflight"))
+    # A frozen host read contract cannot contribute a business write, even
+    # while the read is running. Missing historical classification is unknown.
+    candidates = [
+        record
+        for record in matched
+        if not (
+            record.get("effect_kind") == "read"
+            and str(record.get("fingerprint") or "").startswith("scope-v2:")
+        )
+    ]
+    in_flight = sum(1 for record in candidates if record.get("inflight"))
     committed = 0
     unknown = 0
     failed = 0
-    for record in matched:
+    for record in candidates:
         output = record.get("output")
         if record.get("inflight"):
             continue
-        if not isinstance(output, dict) or not str(record.get("fingerprint") or "").startswith(
-            "scope-v2:"
+        if (
+            record.get("effect_kind") != "write"
+            or not isinstance(output, dict)
+            or not str(record.get("fingerprint") or "").startswith("scope-v2:")
         ):
             unknown += 1
             continue
@@ -1093,12 +1123,22 @@ def _complete_dead_claim(key: str, owner: str, output: dict[str, Any]) -> bool:
     return changed == 1
 
 
-def _replace_dead_claim(key: str, owner: str, fingerprint: str, new_owner: str) -> bool:
+def _replace_dead_claim(
+    key: str, owner: str, fingerprint: str, new_owner: str, effect_kind: str
+) -> bool:
     conn = _idempotency_conn()
     if conn is None:
         return False
     try:
         conn.execute("begin immediate")
+        old_kind = conn.execute(
+            "select effect_kind from tool_idempotency "
+            "where scope_key = ? and owner = ? and inflight = 1",
+            (key, owner),
+        ).fetchone()
+        # Reclaiming an original key is not proof of the old attempt's effect.
+        if old_kind is None or old_kind[0] != effect_kind:
+            effect_kind = "unknown"
         deleted = conn.execute(
             "delete from tool_idempotency where scope_key = ? and owner = ? and inflight = 1",
             (key, owner),
@@ -1107,9 +1147,10 @@ def _replace_dead_claim(key: str, owner: str, fingerprint: str, new_owner: str) 
             conn.rollback()
             return False
         inserted = conn.execute(
-            "insert into tool_idempotency(scope_key, fingerprint, owner, inflight, output_json) "
-            "values (?, ?, ?, 1, '')",
-            (key, fingerprint, new_owner),
+            "insert into tool_idempotency("
+            "scope_key, fingerprint, owner, inflight, output_json, effect_kind) "
+            "values (?, ?, ?, 1, '', ?)",
+            (key, fingerprint, new_owner, effect_kind),
         ).rowcount
         if inserted != 1:
             conn.rollback()
@@ -1181,7 +1222,12 @@ def recover_idempotent_claims() -> dict[str, int]:
 
 
 def begin_idempotent_replay(
-    context: dict[str, Any], tool_id: str, action: str, params: dict[str, Any]
+    context: dict[str, Any],
+    tool_id: str,
+    action: str,
+    params: dict[str, Any],
+    *,
+    validated_read_only: bool | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     from app.application.agent_orchestrator.business_write_guard import (
         owns_elt_step,
@@ -1193,6 +1239,15 @@ def begin_idempotent_replay(
 
     spec = get_tool_action_spec(tool_id, action)
     safe_read = spec is not None and spec.read_only and spec.idempotent and spec.risk == "low"
+    # The executor passes its already validated host verdict before internal
+    # dispatch parameters can change schema evaluation. Direct server callers
+    # still resolve the registered contract. Neither params nor output can
+    # supply this internal argument.
+    effect_kind = "unknown"
+    if validated_read_only is not None:
+        effect_kind = "read" if validated_read_only else "write"
+    elif spec is not None:
+        effect_kind = "read" if spec.is_read_only_call(params) else "write"
     elt = (tool_id, action) == ("elt_import", "execute") and owns_elt_step(context)
     claim_kind = "elt" if elt else "read"
     with _IDEMPOTENCY_LOCK:
@@ -1206,7 +1261,13 @@ def begin_idempotent_replay(
             ):
                 raise WorkerLeaseLost("tool claim does not belong to the current task")
             return _begin_idempotent_replay(
-                context, tool_id, action, params, lease_claim=claim, claim_kind=claim_kind
+                context,
+                tool_id,
+                action,
+                params,
+                lease_claim=claim,
+                claim_kind=claim_kind,
+                effect_kind=effect_kind,
             )
 
 
@@ -1240,6 +1301,7 @@ def _begin_idempotent_replay(
     *,
     lease_claim: tuple[str, str, int] | None,
     claim_kind: str,
+    effect_kind: str,
 ) -> tuple[str, dict[str, Any] | None]:
     """Return a stored result or atomically claim a new key. Unknown effects cannot replay."""
     key, server_key = _idempotency_scope_keys(context, tool_id, action, params)
@@ -1264,7 +1326,13 @@ def _begin_idempotent_replay(
         else ""
     )
     owner = f"{os.getpid()}:{receipt_marker}{uuid.uuid4().hex}"
-    record = {"fingerprint": fingerprint, "inflight": True, "output": None, "owner": owner}
+    record = {
+        "fingerprint": fingerprint,
+        "inflight": True,
+        "output": None,
+        "owner": owner,
+        "effect_kind": effect_kind,
+    }
     key, current = _try_claim(key, record, server_key=server_key)
     if current is None:
         _IDEMPOTENCY[key] = record
@@ -1302,7 +1370,7 @@ def _begin_idempotent_replay(
         current.get("inflight")
         and lease_claim is not None
         and _expired_lease_claim(str(current.get("owner") or ""), lease_claim, claim_kind)
-        and _replace_dead_claim(key, str(current["owner"]), fingerprint, owner)
+        and _replace_dead_claim(key, str(current["owner"]), fingerprint, owner, effect_kind)
     ):
         # The caller still holds the current queue generation's SQL lock.
         # The previous owner cannot complete its receipt after this CAS.
@@ -1336,7 +1404,7 @@ def _begin_idempotent_replay(
                 return key, restored
         elif effect == "absent":
             new_owner = f"{os.getpid()}:{receipt_marker}{uuid.uuid4().hex}"
-            if _replace_dead_claim(key, owner, fingerprint, new_owner):
+            if _replace_dead_claim(key, owner, fingerprint, new_owner, effect_kind):
                 record["owner"] = new_owner
                 _IDEMPOTENCY[key] = record
                 _LIVE_OWNERS.add(new_owner)
