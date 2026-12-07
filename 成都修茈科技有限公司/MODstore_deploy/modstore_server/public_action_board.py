@@ -358,7 +358,64 @@ _github_issue_expires = 0.0
 _github_issue_retry_at = 0.0
 
 
-def _github_issue_projection(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _github_recent_trajectory(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Project recent public GitHub updates, not inferred AI execution events."""
+    by_number: Dict[int, Dict[str, Any]] = {}
+    for row in rows:
+        number = row.get("number")
+        state = row.get("state")
+        title = row.get("title")
+        if type(number) is not int or number <= 0 or state not in {"open", "closed"}:
+            continue
+        if not isinstance(title, str) or not title.strip():
+            continue
+        raw_time = row.get("updated_at")
+        if not isinstance(raw_time, str):
+            continue
+        try:
+            updated = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+            if updated.tzinfo is None:
+                continue
+            updated = updated.astimezone(UTC)
+        except ValueError:
+            continue
+        is_pr = "pull_request" in row
+        pr = row.get("pull_request")
+        merged_at = pr.get("merged_at") if isinstance(pr, dict) else None
+        # A closed PR without explicit merge evidence is only closed.
+        status_label = "开放" if state == "open" else "已关闭"
+        status = state
+        if is_pr and state == "closed" and isinstance(merged_at, str) and merged_at:
+            try:
+                merge_time = datetime.fromisoformat(merged_at.replace("Z", "+00:00"))
+                if merge_time.tzinfo is not None:
+                    status_label = "已合并"
+                    status = "merged"
+            except ValueError:
+                pass
+        kind = "PR" if is_pr else "Issue"
+        title = _clip_title(title, 120)
+        entry = {
+            "number": number,
+            "kind": kind,
+            "status": status,
+            "status_label": status_label,
+            "title": title,
+            "text": f"{kind} #{number} · {status_label} · {title}",
+            "updated_at": updated.isoformat(),
+            "ts": updated.strftime("%m-%d %H:%M UTC"),
+            "href": f"https://github.com/xcagi/XCagi/{'pull' if is_pr else 'issues'}/{number}",
+            "source": "github_recent_updates",
+        }
+        previous = by_number.get(number)
+        if previous is None or entry["updated_at"] > previous["updated_at"]:
+            by_number[number] = entry
+    return sorted(by_number.values(), key=lambda item: item["updated_at"], reverse=True)[:24]
+
+
+def _github_issue_projection(
+    rows: List[Dict[str, Any]], *, recent_rows: Optional[List[Dict[str, Any]]] = None
+) -> Dict[str, Any]:
     patches: List[Dict[str, Any]] = []
     goals: List[Dict[str, Any]] = []
     seen: set[int] = set()
@@ -417,6 +474,8 @@ def _github_issue_projection(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "readonly": True,
         "breakpoints": board("断点清单", "patch", patches),
         "goals": board("工作目标", "update", goals),
+        "trajectory_source": "github_recent_updates",
+        "trajectory": _github_recent_trajectory(recent_rows or []),
     }
 
 
@@ -438,6 +497,21 @@ async def _fetch_public_github_issues(client: httpx.AsyncClient) -> List[Dict[st
         if len(batch) < 100:
             return rows
     raise ValueError("GitHub issue pagination limit exceeded")
+
+
+async def _fetch_public_github_recent_updates(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
+    # The first page is the latest 100 updates, including both issues and PRs.
+    # This is a bounded activity window, not a total or an execution audit.
+    response = await client.get(
+        _GITHUB_ISSUES_URL,
+        params={"state": "all", "sort": "updated", "direction": "desc",
+                "per_page": 100, "page": 1},
+    )
+    response.raise_for_status()
+    rows = response.json()
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("invalid GitHub recent updates response")
+    return rows
 
 
 def _github_issue_transient(exc: Exception) -> bool:
@@ -486,7 +560,8 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
                              "X-GitHub-Api-Version": "2022-11-28"},
                 ) as client:
                     rows = await _fetch_public_github_issues(client)
-                data = _github_issue_projection(rows)
+                    recent_rows = await _fetch_public_github_recent_updates(client)
+                data = _github_issue_projection(rows, recent_rows=recent_rows)
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
             now = time.monotonic()
             if _github_issue_transient(exc):
