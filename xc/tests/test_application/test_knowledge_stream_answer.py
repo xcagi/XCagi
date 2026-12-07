@@ -76,6 +76,7 @@ async def test_stream_answer_emits_deltas_and_done(tmp_path) -> None:
     assert events[0]["data"]["chunk_count"] >= 1
     assert events[1]["data"]["text"] == "退款"
     assert events[3]["data"]["answer"]
+    assert service.query_gaps("kb", access_context=_ctx())["total"] == 0
 
 
 @pytest.mark.asyncio
@@ -94,6 +95,68 @@ async def test_stream_answer_refuses_out_of_domain(tmp_path) -> None:
     assert [event["event"] for event in events] == ["meta", "delta", "done"]
     assert events[2]["data"]["no_answer"] is True
     assert events[2]["data"]["citations"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("success", "chunks", "expected_count"),
+    [(True, [{"text": "weak evidence"}], 1), (True, [], 1), (False, [], 0)],
+)
+async def test_stream_refusal_records_gap_once(
+    tmp_path, monkeypatch, success, chunks, expected_count
+) -> None:
+    service = _service(tmp_path)
+    monkeypatch.setattr(
+        service._retrieval,
+        "query",
+        lambda **kwargs: {
+            "success": success,
+            "chunks": chunks,
+            "answer_grounded": False,
+            "tenant_id": "t1",
+            "query": kwargs["query"],
+        },
+    )
+    events = await _events(service, "原始问题")
+    assert events[-1]["data"]["no_answer"] is True
+    reopened = _service(tmp_path)
+    gaps = reopened.query_gaps("kb", access_context=_ctx())
+    assert gaps["total"] == expected_count
+    if expected_count:
+        assert [(row["query"], row["count"]) for row in gaps["gaps"]] == [("原始问题", 1)]
+
+
+@pytest.mark.asyncio
+async def test_stream_low_relevance_gap_survives_disconnect_and_rewrite(tmp_path, monkeypatch) -> None:
+    service = _service(tmp_path)
+    from app.infrastructure.llm import query_rewrite
+
+    monkeypatch.setattr(query_rewrite, "rewrite_query", lambda *_: "改写后的问题")
+    monkeypatch.setattr(
+        service._retrieval,
+        "query",
+        lambda **kwargs: {
+            "success": True,
+            "chunks": [{"text": "weak evidence"}],
+            "answer_grounded": False,
+            "tenant_id": "t1",
+            "query": kwargs["query"],
+        },
+    )
+    history = [{"role": "user", "content": "上一条"}]
+    stream = service.stream_answer(
+        dataset_id="kb", query="原始问题", access_context=_ctx(), history=history
+    )
+    assert (await anext(stream))["data"]["query"] == "改写后的问题"
+    await stream.aclose()
+    await _events(service, "原始问题", history=history)
+    reopened = _service(tmp_path)
+    gaps = reopened.query_gaps("kb", access_context=_ctx())
+    assert [(row["query"], row["count"]) for row in gaps["gaps"]] == [("原始问题", 2)]
+    other = DatasetAccessContext(
+        actor_id="bob", tenant_id="t2", permissions=frozenset({"dataset.read"}), is_admin=False
+    )
+    assert reopened.query_gaps("kb", access_context=other)["total"] == 0
 
 
 @pytest.mark.asyncio
