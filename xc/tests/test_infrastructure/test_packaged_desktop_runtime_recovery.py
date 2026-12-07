@@ -121,6 +121,51 @@ def test_repair_unknown_stamped_revision_snapshots_and_restamps(tmp_path) -> Non
     assert len(backups) == 1
 
 
+@pytest.mark.parametrize(
+    "concurrent_stamps",
+    [("current",), ("legacy", "current"), ("legacy", "legacy"), ()],
+    ids=["replaced", "additional", "duplicate", "removed"],
+)
+def test_repair_preserves_stamp_set_changed_after_backup(tmp_path, monkeypatch, concurrent_stamps):
+    import sqlite3
+
+    from app.desktop_runtime import migrate
+
+    root = tmp_path / "xcagi-root"
+    db = root / "data" / "xcagi.db"
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE alembic_version (version_num TEXT NOT NULL)")
+        conn.execute("INSERT INTO alembic_version VALUES ('legacy')")
+        conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO orders VALUES (42)")
+
+    backup = migrate.backup_database
+
+    def backup_then_commit(*args, **kwargs):
+        snapshot = backup(*args, **kwargs)
+        assert snapshot is not None
+        with sqlite3.connect(db) as other:
+            other.execute("DELETE FROM alembic_version")
+            other.executemany(
+                "INSERT INTO alembic_version VALUES (?)", [(stamp,) for stamp in concurrent_stamps]
+            )
+        return snapshot
+
+    monkeypatch.setattr(migrate, "_known_alembic_revisions", lambda: {"2026_08_20_base", "current"})
+    monkeypatch.setattr(migrate, "backup_database", backup_then_commit)
+    with pytest.raises(RuntimeError, match="revision changed"):
+        migrate.repair_unknown_stamped_revision(root)
+
+    with sqlite3.connect(db) as conn:
+        live = conn.execute("SELECT version_num FROM alembic_version").fetchall()
+        assert tuple(row[0] for row in live) == concurrent_stamps
+        assert conn.execute("SELECT id FROM orders").fetchall() == [(42,)]
+    (snapshot,) = (root / "backups").glob("xcagi-pre-revfix-*.db")
+    with sqlite3.connect(snapshot) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [("legacy",)]
+
+
 def test_repair_skips_when_stamp_is_in_chain(tmp_path) -> None:
     import sqlite3
 
