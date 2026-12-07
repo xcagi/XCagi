@@ -12,6 +12,7 @@ from app.application.dataset_rag_app_service import (
 )
 from app.application.persy_memory_app_service import PersyMemoryApplicationService
 from app.domain.shared_services.user_memory_service import UserMemoryService, UserMemoryStore
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.fastapi_routes.knowledge_v1 import router as knowledge_router
 from app.middleware.csrf import CSRFMiddleware
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -95,12 +96,18 @@ def test_persy_memory_routes_cover_review_query_graph_and_delete(tmp_path, trust
             "/api/knowledge/v1/datasets/persy-knowledge/memories/query",
             json={"query": "北辰科技负责人", "top_k": 3},
         )
+        graph_before_query = client.get(
+            "/api/knowledge/v1/datasets/persy-knowledge/graph?limit=80",
+        )
         unified_query = client.post(
             "/api/knowledge/v1/datasets/persy-knowledge/query",
             json={"query": "北辰科技负责人和续约要求", "top_k": 3},
         )
         graph = client.get(
             "/api/knowledge/v1/datasets/persy-knowledge/graph?limit=80",
+        )
+        pending_after_query = client.get(
+            "/api/knowledge/v1/datasets/persy-knowledge/memories?status=pending",
         )
         deleted = client.delete(
             f"/api/knowledge/v1/datasets/persy-knowledge/memories/{memory_id}?reason=obsolete",
@@ -121,9 +128,31 @@ def test_persy_memory_routes_cover_review_query_graph_and_delete(tmp_path, trust
     )
     assert any(chunk["metadata"].get("document_id") for chunk in unified_query.json()["chunks"])
     assert "已确认的长期记忆" in unified_query.json()["answer"]
-    assert graph.status_code == 200
-    assert graph.json()["stats"]["memory_count"] == 1
-    assert any(node["id"] == f"memory:{memory_id}" for node in graph.json()["nodes"])
+    # The explicit confirmed memory is the only visible record before the
+    # governed tool run. Its terminal hook may not silently promote a new record.
+    assert graph_before_query.status_code == 200
+    assert graph_before_query.json()["stats"]["memory_count"] == 1
+    assert graph_before_query.json()["stats"]["active_memory_count"] == 1
+    assert graph.status_code == pending_after_query.status_code == 200
+    pending_rows = pending_after_query.json()["memories"]
+    assert len(pending_rows) == 1
+    observation = pending_rows[0]
+    assert observation["status"] == "pending"
+    assert observation["source"] == "workflow_observation"
+    assert observation["memory_type"] == "episodic"
+    run_id = unified_query.json().get("run_id") or unified_query.json().get("agent_run_id")
+    assert run_id
+    assert any(
+        evidence.get("source") == "run_ledger"
+        and evidence.get("run_sha256") == canonical_digest(run_id)
+        for evidence in observation["evidence"]
+    )
+    stats = graph.json()["stats"]
+    assert stats["memory_count"] == 2
+    assert stats["active_memory_count"] == stats["pending_memory_count"] == 1
+    assert {
+        node["id"] for node in graph.json()["nodes"] if node["type"] == "memory"
+    } == {f"memory:{memory_id}", f"memory:{observation['memory_id']}"}
     assert deleted.status_code == 200
     assert deleted.json()["memory"]["status"] == "deleted"
 
@@ -226,3 +255,57 @@ def test_admin_header_defaults_to_its_tenant_for_query(tmp_path, trusted_actor) 
     assert {row["metadata"]["tenant_id"] for row in query.json()["chunks"]} == {"2"}
     assert {row["metadata"]["tenant_id"] for row in scoped_query.json()["chunks"]} == {"2"}
     assert {row["metadata"]["tenant_id"] for row in other_query.json()["chunks"]} == {"3"}
+
+def test_persy_recall_preserves_document_chunks_and_namespaces() -> None:
+    from types import SimpleNamespace
+
+    from app.fastapi_routes.knowledge.memory import MemoryReview
+
+    def chunk(index: int, *, version: int = 1, tenant: str = "2") -> dict:
+        return {
+            "text": f"chunk {index}", "source": "policy.md", "score": 0.8,
+            "chunk_index": index, "char_start": index * 10, "char_end": index * 10 + 7,
+            "metadata": {
+                "document_id": "shared-id", "document_version": version, "tenant_id": tenant,
+            },
+        }
+
+    original = [chunk(0), chunk(1), chunk(0, version=2), chunk(0, tenant="3")]
+    memory = {
+        "text": "memory", "score": 0.9,
+        "metadata": {"memory_id": "shared-id", "tenant_id": "2"},
+    }
+    reply = {"success": True, "chunks": []}
+    actor = object()
+    calls = []
+
+    def recall(**kwargs):
+        calls.append(kwargs)
+        return reply
+
+    review = MemoryReview(
+        service=lambda: SimpleNamespace(query=recall),
+        access=lambda request: actor,
+        dataset_error=lambda dataset: None,
+        response=lambda *args, **kwargs: None,
+        dataset_id="persy-knowledge",
+    )
+    payload = {
+        "success": True,
+        "chunks": [*original, dict(original[0])],
+        "citations": [{"index": i + 1, "text": row["text"]} for i, row in enumerate(original)],
+    }
+    params = {"dataset_id": "persy-knowledge", "query": "policy", "top_k": 5}
+    result = review.merge_recall(payload, request=None, params=params)
+    assert result["chunks"] == original
+    assert result["citations"] == payload["citations"]
+    assert calls[-1]["access_context"] is actor
+    reply["chunks"] = [memory, dict(memory)]
+    result = review.merge_recall(payload, request=None, params=params)
+    assert result["chunks"] == [memory, *original]
+    assert len(payload["chunks"]) == 5
+    reply.update(success=False, error_code="dataset_permission_denied")
+    result = review.merge_recall(payload, request=None, params=params)
+    assert result["chunks"] == payload["chunks"]
+    assert result["persy_memory"]["error_code"] == "dataset_permission_denied"
+    assert len(result["chunks"]) <= params["top_k"] * 2
