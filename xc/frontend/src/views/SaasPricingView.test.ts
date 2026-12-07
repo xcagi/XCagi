@@ -53,8 +53,10 @@ describe('SaasPricingView simple commerce', () => {
     expect(wrapper.get('a[href="/enterprise-customer-service"]').text()).toBe('咨询定制')
     expect(wrapper.get('a[href="/settings?section=model-payment"]').text()).toContain('AI 费用')
     expect(wrapper.text()).toContain('个人基础功能，不含企业业务模块')
-    expect(wrapper.get('.saas-test-entry').attributes('open')).toBeUndefined()
-    expect(wrapper.get('.saas-test-entry').text()).toContain('¥99 / 30 天')
+    const trialCard = wrapper.get('.saas-plan-card--trial')
+    expect(trialCard.isVisible()).toBe(true)
+    expect(trialCard.get('.saas-price').text()).toMatch(/¥99\s*\/ 30 天/)
+    expect(trialCard.get('button').text()).toBe('购买体验')
   })
 
   it('hands the selected software to market before checkout so the market creates the only order', async () => {
@@ -69,8 +71,8 @@ describe('SaasPricingView simple commerce', () => {
 
   it('keeps the existing trial as a secondary checkout', async () => {
     const { wrapper } = await open({ plan: 'saas-trial-30' })
-    expect(wrapper.get('.saas-test-entry').attributes('open')).toBeDefined()
-    await wrapper.get('.saas-test-entry button').trigger('click')
+    expect(wrapper.get('.saas-plan-card--trial').isVisible()).toBe(true)
+    await wrapper.get('.saas-plan-card--trial button').trigger('click')
     await flushPromises()
     expect(mocks.handoff).toHaveBeenCalledExactlyOnceWith('/plans?plan=saas-trial-30&source=fhd', 'plans')
     expect(mocks.checkout).not.toHaveBeenCalled()
@@ -100,7 +102,7 @@ describe('SaasPricingView simple commerce', () => {
     const { wrapper } = await open()
     expect(wrapper.get('h1').text()).toBe('XCAGI 软件已开通')
     expect(wrapper.get('.saas-plan-card--recommended button').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('.saas-test-entry button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.saas-plan-card--trial button').attributes('disabled')).toBeDefined()
     await wrapper.get('.saas-plan-card--recommended button').trigger('click')
     expect(mocks.handoff).not.toHaveBeenCalled()
     expect(mocks.checkout).not.toHaveBeenCalled()
