@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "mod_id": "telecom-infrastructure-industry",
+  "industry_id": "通信",
+  "batch_number": 39,
+  "name": "通信与数字基础设施",
+  "entities": [
+    {
+      "id": "network_resources",
+      "label": "网络资源",
+      "fields": [
+        {
+          "key": "resource_code",
+          "label": "资源编号",
+          "type": "text"
+        },
+        {
+          "key": "location",
+          "label": "资源位置",
+          "type": "text"
+        },
+        {
+          "key": "kind",
+          "label": "资源类别",
+          "type": "enum",
+          "choices": [
+            "fiber",
+            "port",
+            "rack",
+            "link"
+          ]
+        },
+        {
+          "key": "capacity",
+          "label": "容量",
+          "type": "decimal",
+          "min": "0",
+          "exclusive_min": "0"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "available",
+        "retired"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "devices",
+      "label": "设备",
+      "fields": [
+        {
+          "key": "resource_id",
+          "label": "网络资源",
+          "type": "reference",
+          "target": "network_resources"
+        },
+        {
+          "key": "serial_no",
+          "label": "设备序列号",
+          "type": "text"
+        },
+        {
+          "key": "model",
+          "label": "设备型号",
+          "type": "text"
+        },
+        {
+          "key": "inspection_ref",
+          "label": "设备验收记录",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "registered",
+        "installed",
+        "operational"
+      ],
+      "guards": {
+        "operational": [
+          {
+            "reference": "resource_id",
+            "states": [
+              "available"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "tickets",
+      "label": "工单",
+      "fields": [
+        {
+          "key": "device_id",
+          "label": "设备",
+          "type": "reference",
+          "target": "devices"
+        },
+        {
+          "key": "fault",
+          "label": "故障现象",
+          "type": "text"
+        },
+        {
+          "key": "severity",
+          "label": "故障等级",
+          "type": "enum",
+          "choices": [
+            "critical",
+            "high",
+            "normal"
+          ]
+        },
+        {
+          "key": "resolution_ref",
+          "label": "处置记录",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "open",
+        "assigned",
+        "resolved"
+      ],
+      "guards": {
+        "resolved": [
+          {
+            "reference": "device_id",
+            "states": [
+              "operational"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "maintenance",
+      "label": "运维",
+      "fields": [
+        {
+          "key": "ticket_id",
+          "label": "工单",
+          "type": "reference",
+          "target": "tickets"
+        },
+        {
+          "key": "scheduled_on",
+          "label": "计划日期",
+          "type": "date"
+        },
+        {
+          "key": "inspection_ref",
+          "label": "检查记录",
+          "type": "text"
+        },
+        {
+          "key": "verification_ref",
+          "label": "复测证据",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "scheduled",
+        "performed",
+        "verified"
+      ],
+      "guards": {
+        "verified": [
+          {
+            "reference": "ticket_id",
+            "states": [
+              "resolved"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    }
+  ],
+  "delivery_status": "domain_candidate",
+  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled"
+}

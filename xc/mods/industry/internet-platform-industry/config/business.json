@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "mod_id": "internet-platform-industry",
+  "industry_id": "互联网",
+  "batch_number": 38,
+  "name": "互联网与平台服务",
+  "entities": [
+    {
+      "id": "platform_users",
+      "label": "平台用户",
+      "fields": [
+        {
+          "key": "account_ref",
+          "label": "平台账号编号",
+          "type": "text"
+        },
+        {
+          "key": "consent_ref",
+          "label": "用户授权记录",
+          "type": "text"
+        },
+        {
+          "key": "account_type",
+          "label": "账号类型",
+          "type": "enum",
+          "choices": [
+            "consumer",
+            "merchant",
+            "creator"
+          ]
+        }
+      ],
+      "statuses": [
+        "registered",
+        "verified",
+        "restricted"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "contents",
+      "label": "内容",
+      "fields": [
+        {
+          "key": "author_id",
+          "label": "作者",
+          "type": "reference",
+          "target": "platform_users"
+        },
+        {
+          "key": "title",
+          "label": "内容标题",
+          "type": "text"
+        },
+        {
+          "key": "content_ref",
+          "label": "内容存储编号",
+          "type": "text"
+        },
+        {
+          "key": "review_ref",
+          "label": "审核证据",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "draft",
+        "reviewed",
+        "published"
+      ],
+      "guards": {
+        "reviewed": [
+          {
+            "reference": "author_id",
+            "states": [
+              "verified"
+            ]
+          }
+        ],
+        "published": [
+          {
+            "reference": "author_id",
+            "states": [
+              "verified"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "transactions",
+      "label": "平台交易",
+      "fields": [
+        {
+          "key": "buyer_id",
+          "label": "买方",
+          "type": "reference",
+          "target": "platform_users"
+        },
+        {
+          "key": "erp_order_ref",
+          "label": "ERP订单编号",
+          "type": "text"
+        },
+        {
+          "key": "reconciliation_ref",
+          "label": "对账凭证",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "recorded",
+        "matched",
+        "reviewed"
+      ],
+      "guards": {
+        "matched": [
+          {
+            "reference": "buyer_id",
+            "states": [
+              "verified"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "operations",
+      "label": "平台运营",
+      "fields": [
+        {
+          "key": "campaign",
+          "label": "运营活动",
+          "type": "text"
+        },
+        {
+          "key": "period_start",
+          "label": "周期开始",
+          "type": "date"
+        },
+        {
+          "key": "period_end",
+          "label": "周期结束",
+          "type": "date"
+        },
+        {
+          "key": "visits",
+          "label": "访问量",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "conversions",
+          "label": "转化量",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "report_ref",
+          "label": "运营报告编号",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "running",
+        "reviewed"
+      ],
+      "guards": {},
+      "metrics": {
+        "conversion_rate": {
+          "op": "ratio",
+          "args": [
+            "conversions",
+            "visits"
+          ]
+        }
+      },
+      "constraints": [
+        {
+          "lte": [
+            "period_start",
+            "period_end"
+          ]
+        },
+        {
+          "lte": [
+            "conversions",
+            "visits"
+          ]
+        }
+      ]
+    }
+  ],
+  "delivery_status": "domain_candidate",
+  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled"
+}

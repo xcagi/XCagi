@@ -1,0 +1,234 @@
+{
+  "schema_version": 1,
+  "mod_id": "culture-media-industry",
+  "industry_id": "文化传媒",
+  "batch_number": 40,
+  "name": "文化传媒与内容",
+  "entities": [
+    {
+      "id": "contents",
+      "label": "内容",
+      "fields": [
+        {
+          "key": "title",
+          "label": "作品名称",
+          "type": "text"
+        },
+        {
+          "key": "format",
+          "label": "作品类型",
+          "type": "enum",
+          "choices": [
+            "text",
+            "audio",
+            "video",
+            "image"
+          ]
+        },
+        {
+          "key": "source_ref",
+          "label": "原始素材编号",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "created",
+        "reviewed"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "rights",
+      "label": "版权",
+      "fields": [
+        {
+          "key": "content_id",
+          "label": "作品",
+          "type": "reference",
+          "target": "contents"
+        },
+        {
+          "key": "licensor_ref",
+          "label": "授权方编号",
+          "type": "text"
+        },
+        {
+          "key": "valid_from",
+          "label": "授权开始",
+          "type": "date"
+        },
+        {
+          "key": "valid_to",
+          "label": "授权截止",
+          "type": "date"
+        },
+        {
+          "key": "license_ref",
+          "label": "授权凭证",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "draft",
+        "verified",
+        "revoked"
+      ],
+      "guards": {},
+      "metrics": {},
+      "constraints": [
+        {
+          "lte": [
+            "valid_from",
+            "valid_to"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "productions",
+      "label": "制作",
+      "fields": [
+        {
+          "key": "content_id",
+          "label": "作品",
+          "type": "reference",
+          "target": "contents"
+        },
+        {
+          "key": "version",
+          "label": "制作版本",
+          "type": "text"
+        },
+        {
+          "key": "master_ref",
+          "label": "母版摘要",
+          "type": "text"
+        },
+        {
+          "key": "review_ref",
+          "label": "成片审核记录",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "produced",
+        "approved"
+      ],
+      "guards": {
+        "approved": [
+          {
+            "reference": "content_id",
+            "states": [
+              "reviewed"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "distribution",
+      "label": "发行",
+      "fields": [
+        {
+          "key": "production_id",
+          "label": "制作版本",
+          "type": "reference",
+          "target": "productions"
+        },
+        {
+          "key": "right_id",
+          "label": "版权",
+          "type": "reference",
+          "target": "rights"
+        },
+        {
+          "key": "channel",
+          "label": "发行渠道",
+          "type": "text"
+        },
+        {
+          "key": "release_on",
+          "label": "发行日期",
+          "type": "date"
+        },
+        {
+          "key": "delivery_ref",
+          "label": "发行凭证",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "ready",
+        "released"
+      ],
+      "guards": {
+        "ready": [
+          {
+            "reference": "production_id",
+            "states": [
+              "approved"
+            ]
+          },
+          {
+            "reference": "right_id",
+            "states": [
+              "verified"
+            ]
+          },
+          {
+            "same_reference": [
+              "production_id",
+              "right_id",
+              "content_id"
+            ]
+          },
+          {
+            "date_in_reference": [
+              "release_on",
+              "right_id",
+              "valid_from",
+              "valid_to"
+            ]
+          }
+        ],
+        "released": [
+          {
+            "reference": "production_id",
+            "states": [
+              "approved"
+            ]
+          },
+          {
+            "reference": "right_id",
+            "states": [
+              "verified"
+            ]
+          },
+          {
+            "same_reference": [
+              "production_id",
+              "right_id",
+              "content_id"
+            ]
+          },
+          {
+            "date_in_reference": [
+              "release_on",
+              "right_id",
+              "valid_from",
+              "valid_to"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    }
+  ],
+  "delivery_status": "domain_candidate",
+  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled"
+}
