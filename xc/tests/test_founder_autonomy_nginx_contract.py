@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tests.public_site_contract import market_contract_root, site_contract_root
+from tests.public_site_contract import market_site_script, site_contract_root
 
 
 def test_founder_cockpit_nginx_snippet_preserves_auth_boundary() -> None:
@@ -54,11 +54,7 @@ def test_www_admin_console_serves_compressed_immutable_assets() -> None:
 
 
 def test_immutable_release_preserves_public_founder_projection() -> None:
-    release_script = (
-        market_contract_root()
-        / "scripts"
-        / "xcmax-immutable-release.sh"
-    ).read_text(encoding="utf-8")
+    release_script = market_site_script("xcmax-immutable-release.sh").read_text(encoding="utf-8")
 
     assert "XCMAX_PUBLIC_SITE_STATE_DIR:-/var/lib/xcmax-public" in release_script
     assert 'install -d -m 755 "$PUBLIC_SITE_STATE_DIR"' in release_script

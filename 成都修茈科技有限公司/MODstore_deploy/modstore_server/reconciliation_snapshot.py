@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from modstore_server.models import AuthorEarning, Transaction
-from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.reconciliation_payments import payment_totals
 
 
 def compute_period_snapshot(
@@ -18,58 +18,8 @@ def compute_period_snapshot(
     """Aggregate payment, wallet, earning and host data without writes."""
     from modstore_server import reconciliation as facade
 
-    all_orders, _ = facade._po.list_orders(status="paid", limit=100_000)
-    paid_in_range = []
-    refunded_in_range = []
-    for order in all_orders:
-        raw_ts = order.get("paid_at") or order.get("created_at") or ""
-        try:
-            ts = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).replace(tzinfo=None)
-        except RECOVERABLE_ERRORS:
-            continue
-        if period_start <= ts < period_end:
-            paid_in_range.append(order)
-        if order.get("refunded"):
-            refund_ts_raw = order.get("refunded_at") or order.get("updated_at") or ""
-            try:
-                refund_ts = datetime.fromisoformat(
-                    str(refund_ts_raw).replace("Z", "+00:00")
-                ).replace(tzinfo=None)
-            except RECOVERABLE_ERRORS:
-                refund_ts = ts
-            if period_start <= refund_ts < period_end:
-                refunded_in_range.append(order)
-
-    trade_numbers = {
-        str(order.get("out_trade_no") or "") for order in paid_in_range if order.get("out_trade_no")
-    }
-    modstore_orders = len(paid_in_range)
-    modstore_gmv = sum(float(order.get("total_amount") or 0) for order in paid_in_range)
-
-    fhd_host = facade._fetch_fhd_host_snapshot(period_start, period_end)
-    fhd_extra_orders = 0
-    fhd_extra_gmv = 0.0
-    if fhd_host.get("included"):
-        fhd_extra_orders = int(fhd_host.get("total_orders") or 0)
-        fhd_extra_gmv = float(fhd_host.get("total_gmv") or 0)
-        for sample in fhd_host.get("orders_sample") or []:
-            if not isinstance(sample, dict):
-                continue
-            trade_number = str(sample.get("out_trade_no") or "")
-            if trade_number and trade_number in trade_numbers:
-                fhd_extra_orders = max(0, fhd_extra_orders - 1)
-                try:
-                    fhd_extra_gmv = max(
-                        0.0,
-                        fhd_extra_gmv - float(sample.get("amount_yuan") or 0),
-                    )
-                except (TypeError, ValueError):
-                    pass
-
-    total_orders = modstore_orders + fhd_extra_orders
-    total_gmv = modstore_gmv + fhd_extra_gmv
-    refunds_count = len(refunded_in_range)
-    refunds_amount = sum(float(order.get("total_amount") or 0) for order in refunded_in_range)
+    host = facade._fetch_fhd_host_snapshot(period_start, period_end)
+    payments = payment_totals(session, period_start, period_end, host)
     wallet_txns = (
         session.query(Transaction)
         .filter(
@@ -98,19 +48,11 @@ def compute_period_snapshot(
         float(earning.gross or 0) - float(earning.net or 0) for earning in earnings
     )
     return {
-        "total_orders": total_orders,
-        "total_gmv": round(total_gmv, 2),
+        **payments,
         "platform_revenue": round(platform_revenue, 2),
         "author_payable": round(author_payable, 2),
-        "refunds_count": refunds_count,
-        "refunds_amount": round(refunds_amount, 2),
         "wallet_top_ups": round(wallet_top_ups, 2),
-        "alipay_income": round(total_gmv, 2),
-        "modstore_payment_orders": {
-            "total_orders": modstore_orders,
-            "total_gmv": round(modstore_gmv, 2),
-        },
-        "fhd_host_orders": fhd_host,
+        "alipay_income": payments["total_gmv"],
     }
 
 

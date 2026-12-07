@@ -102,9 +102,14 @@ def _seed_content_hash(path: Path) -> str:
 
 
 def resolve_pack_dir(pack_id: str) -> Path | None:
+    from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+    if is_retired_duty_employee_id(pack_id):
+        return None
+    candidates = [cid for cid in candidate_pack_ids(pack_id) if not is_retired_duty_employee_id(cid)]
     roots = _employee_roots()
     for root in roots:
-        for cid in candidate_pack_ids(pack_id):
+        for cid in candidates:
             pdir = root / cid
             if (pdir / "manifest.json").is_file():
                 receipt = pdir / ".xcagi-install-receipt.json"
@@ -149,9 +154,13 @@ def load_employee_pack_from_disk(pack_id: str) -> dict[str, Any]:
     pdir = resolve_pack_dir(pack_id)
     if pdir is None:
         raise ValueError(f"员工包未安装：{pack_id}")
+    from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
     manifest = json.loads((pdir / "manifest.json").read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError(f"manifest 无效：{pack_id}")
+    if is_retired_duty_employee_id(manifest.get("id")):
+        raise ValueError("员工岗位已退役")
     normalize_manifest_legacy_deepseek_to_auto(manifest)
     resolved_id = str(manifest.get("id") or pdir.name).strip() or pdir.name
     return {

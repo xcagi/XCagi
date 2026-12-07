@@ -1,19 +1,16 @@
 name: Publish Release
 
-# 把 Build All Packages 的候选产物发布到官网下载中心，打通“构建 → 发布 → 下载页”闭环：
-# - /var/www/xcagi-v<version>/enterprise/* + manifest.json + download-release.json
-# - /var/www/update/releases/stable/download-release.json（官网 /download-release.json 的稳定指针）
-# - 公开站点根目录的 download-release.json（兼容旧发布路径）
-# 依赖仓库 secret SERVER_SSH_KEY（或 FHD_PUSH_SSH_KEY）与可选变量 FHD_PUSH_HOST。
-
+# Build All Packages already retains immutable per-platform candidate artifacts.
+# Only an explicitly requested, accepted catalog delivery may update the website.
 on:
-  workflow_run:
-    workflows: ["Build All Packages"]
-    types: [completed]
   workflow_dispatch:
     inputs:
       run_id:
         description: "Build All Packages 的 run id"
+        required: true
+        type: string
+      run_attempt:
+        description: "已验收原构建的 attempt"
         required: true
         type: string
 
@@ -27,121 +24,170 @@ concurrency:
 
 jobs:
   publish:
-    if: >-
-      github.repository == 'xcagi/XCagi' && (
-        (github.event_name == 'workflow_run' &&
-         github.event.workflow_run.conclusion == 'success' &&
-         github.event.workflow_run.head_branch == 'main') ||
-        github.event_name == 'workflow_dispatch'
-      )
+    if: github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      RUN_ID: ${{ inputs.run_id }}
+      RUN_ATTEMPT: ${{ inputs.run_attempt }}
       HOST: ${{ vars.FHD_PUSH_HOST || '119.27.178.147' }}
-      SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY || secrets.FHD_PUSH_SSH_KEY }}
       SITE_ROOT: ${{ vars.XCMAX_PUBLIC_SITE_LIVE_ROOTS }}
     steps:
       - name: Resolve build identity
         id: identity
+        env:
+          PROTECTED: ${{ github.ref_protected }}
         run: |
           set -euo pipefail
+          test "$PROTECTED" = true || { echo "::error::Official release requires protected main"; exit 1; }
           [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
-          echo "$run" | jq -e '.conclusion == "success"' >/dev/null
-          echo "$run" | jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo' >/dev/null
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
-            echo "$run" | jq -e '.head_branch == "main"' >/dev/null
-          fi
-          sha=$(echo "$run" | jq -r .head_sha)
+          [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}")
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg id "$RUN_ID" --arg attempt "$RUN_ATTEMPT" '
+            .status == "completed" and .conclusion == "success" and
+            .head_repository.full_name == $repo and .head_branch == "main" and
+            .path == ".github/workflows/build-all-packages.yml" and .event == "workflow_dispatch" and
+            (.id | tostring) == $id and (.run_attempt | tostring) == $attempt
+          ' <<< "$run" >/dev/null
+          sha=$(jq -er .head_sha <<< "$run")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "built=$(jq -er .updated_at <<< "$run")" >> "$GITHUB_OUTPUT"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+            | jq -s 'map(.artifacts) | add' > "$RUNNER_TEMP/build-artifacts.json"
+          while read -r key name; do
+            id=$(jq -er --arg name "$name" --argjson run "$run" '
+              [.[] | select(.name == $name and .expired == false and .size_in_bytes > 0 and
+                .workflow_run.id == $run.id and .workflow_run.head_sha == $run.head_sha and
+                .created_at >= $run.run_started_at and .created_at <= $run.updated_at)] | select(length == 1) | .[0].id
+            ' "$RUNNER_TEMP/build-artifacts.json")
+            [[ "$id" =~ ^[1-9][0-9]*$ ]]
+            echo "$key=$id" >> "$GITHUB_OUTPUT"
+          done <<PACKAGES
+          windows xcagi-desktop-windows
+          mac_arm64 xcagi-desktop-macos-arm64
+          mac_x64 xcagi-desktop-macos-x64
+          android xcagi-android-apk
+          ios xcagi-ios-ipa
+          harmony xcagi-harmony-signed-hap
+          arm_receipt xcagi-desktop-macos-arm64-receipt
+          intel_receipt xcagi-desktop-macos-x64-receipt
+          ios_receipt xcagi-ios-signing-receipt-$sha
+          harmony_receipt xcagi-harmony-hap
+          PACKAGES
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Require the build commit on main
         env:
           RELEASE_SHA: ${{ steps.identity.outputs.sha }}
-        run: git merge-base --is-ancestor "$RELEASE_SHA" origin/main
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$RELEASE_SHA" "$GITHUB_SHA"
+          git show "$RELEASE_SHA:xc/VERSION.md" > "$RUNNER_TEMP/source-VERSION.md"
       - name: Resolve product version
         id: version
         run: |
           set -euo pipefail
-          version=$(cd xc && . scripts/deploy/lib/version.sh && product_version)
-          python3 - "$version" <<'PY'
-          import json, sys
-          version = sys.argv[1]
-          data = json.load(open("xc/config/download_release.json", encoding="utf-8"))
-          assert data["version_lock"] == version, data["version_lock"]
-          assert data["download_version"] == version, data["download_version"]
-          assert data["release_history"][0]["version"] == version
+          version=$(PYTHONPATH=xc/scripts/dev python3 - "$RUNNER_TEMP/source-VERSION.md" <<'PY'
+          import sys
+          from pathlib import Path
+          from verify_version_anchors import canonical_version, derive_toolchain_version
+          version = canonical_version(Path(sys.argv[1]))
+          derive_toolchain_version(version)
+          if version != canonical_version():
+              raise SystemExit("Source build and authorized catalog have different versions")
+          print(version)
           PY
+          )
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: xcagi-desktop-windows
+          artifact-ids: ${{ steps.identity.outputs.windows }}
+          merge-multiple: true
           path: artifacts/windows
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
-          name: xcagi-desktop-macos-arm64
+          artifact-ids: ${{ steps.identity.outputs.mac_arm64 }}
+          merge-multiple: true
           path: artifacts/macos-arm64
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
-          name: xcagi-desktop-macos-x64
+          artifact-ids: ${{ steps.identity.outputs.mac_x64 }}
+          merge-multiple: true
           path: artifacts/macos-x64
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
-          name: xcagi-android-apk
+          artifact-ids: ${{ steps.identity.outputs.android }}
+          merge-multiple: true
           path: artifacts/android
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
-          name: xcagi-ios-ipa
+          artifact-ids: ${{ steps.identity.outputs.ios }}
+          merge-multiple: true
           path: artifacts/ios
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
-          name: xcagi-harmony-signed-hap
+          artifact-ids: ${{ steps.identity.outputs.harmony }}
+          merge-multiple: true
           path: artifacts/harmony
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
-          continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.identity.outputs.arm_receipt }}
+          merge-multiple: true
+          path: artifacts/receipts/macos-arm64
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.identity.outputs.intel_receipt }}
+          merge-multiple: true
+          path: artifacts/receipts/macos-x64
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.identity.outputs.ios_receipt }}
+          merge-multiple: true
+          path: artifacts/receipts/ios
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.identity.outputs.harmony_receipt }}
+          merge-multiple: true
+          path: artifacts/receipts/harmony
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
       - name: Stage installers and generate manifests
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          BUILT_AT: ${{ steps.identity.outputs.built }}
           RELEASE_SHA: ${{ steps.identity.outputs.sha }}
         run: |
           set -euo pipefail
           stage="stage/xcagi-v${VERSION}/enterprise"
           mkdir -p "$stage"
-          find artifacts/windows -type f -name 'XCAGI-Enterprise-Setup-*-x64.exe' -exec cp {} "$stage/" \;
-          find artifacts/macos-arm64 -type f -name '*-mac-arm64.dmg' -exec cp {} "$stage/" \;
-          find artifacts/macos-x64 -type f -name '*-mac-x64.dmg' -exec cp {} "$stage/" \;
-          apk=$(find artifacts/android -type f -name '*.apk' | head -n 1)
-          test -n "$apk"
-          cp "$apk" "$stage/XCAGI-Enterprise-Android-${VERSION}.apk"
-          ipa=$(find artifacts/ios -type f -name '*.ipa' | head -n 1)
-          test -n "$ipa"
-          cp "$ipa" "$stage/XCAGI-Enterprise-iOS-${VERSION}.ipa"
-          hap=$(find artifacts/harmony -type f -name '*signed.hap' | head -n 1)
-          if [ -n "$hap" ]; then
-            cp "$hap" "$stage/XCAGI-Enterprise-HarmonyOS-${VERSION}.hap"
-          else
-            echo "::warning::No signed HarmonyOS package in this build run; the download center keeps the last published HAP."
-          fi
+          python3 xc/scripts/package/stage_approved_downloads.py \
+            --catalog xc/config/download_release.json --artifacts artifacts --stage "$stage" \
+            --version "$VERSION" --sha "$RELEASE_SHA" --run "$RUN_ID" --attempt "$RUN_ATTEMPT"
           python3 xc/scripts/package/generate-download-manifest.py \
-            --version "$VERSION" \
+            --version "$VERSION" --official-download-only --generated-at "$BUILT_AT" \
             --release-dir stage \
             --release-subdir "xcagi-v${VERSION}" \
             --git-sha "$RELEASE_SHA" \
@@ -155,6 +201,7 @@ jobs:
           ls -lh "$stage"
       - name: Publish to the server
         env:
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY || secrets.FHD_PUSH_SSH_KEY }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
@@ -167,46 +214,109 @@ jobs:
             -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
           official="/var/www/xcagi-v${VERSION}"
           stable="/var/www/update/releases/stable"
-          ssh "${SSH_OPTS[@]}" "root@${HOST}" "mkdir -p '$official/enterprise' '$stable'"
-          rsync -av --delay-updates --timeout=300 -e "ssh ${SSH_OPTS[*]}" \
-            "stage/xcagi-v${VERSION}/enterprise/" "root@${HOST}:$official/enterprise/"
-          publish_json() {
-            local source="$1" target="$2"
-            local remote_tmp="${target}.tmp.${GITHUB_RUN_ID}"
-            scp "${SSH_OPTS[@]}" "$source" "root@${HOST}:$remote_tmp"
-            ssh "${SSH_OPTS[@]}" "root@${HOST}" "chmod 0644 '$remote_tmp' && mv -f '$remote_tmp' '$target'"
+          incoming="/var/www/.xcagi-promotion/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          remote="root@${HOST}"
+          current_catalog() {
+            test "$(gh api "repos/${GITHUB_REPOSITORY}/contents/xc/config/download_release.json?ref=main" --jq .sha)" = \
+              "$(git hash-object xc/config/download_release.json)"
           }
-          publish_json "stage/xcagi-v${VERSION}/manifest.json" "$official/manifest.json"
-          publish_json "stage/download-release.json" "$official/download-release.json"
-          publish_json "stage/download-release.json" "$stable/download-release.json"
-          roots="${SITE_ROOT:-/opt/xcmax/current/成都修茈科技有限公司}"
-          IFS=',' read -ra targets <<< "$roots"
-          for root in "${targets[@]}"; do
-            root="$(echo "$root" | xargs)"
-            [ -z "$root" ] && continue
-            for target in \
-              "$root/download-release.json" \
-              "$root/MODstore_deploy/market/public/download-release.json" \
-              "$root/MODstore_deploy/market/dist/download-release.json"; do
-              if ssh "${SSH_OPTS[@]}" "root@${HOST}" "test -d '$(dirname "$target")'"; then
-                publish_json "stage/download-release.json" "$target"
+          current_catalog
+          ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p -m 0700 '$incoming'"
+          (cd "stage/xcagi-v${VERSION}/enterprise" && sha256sum -- * > "$GITHUB_WORKSPACE/stage/SHA256SUMS")
+          rsync -a --timeout=300 -e "ssh ${SSH_OPTS[*]}" \
+            "stage/xcagi-v${VERSION}/enterprise/" "$remote:$incoming/enterprise/"
+          scp "${SSH_OPTS[@]}" stage/SHA256SUMS xc/scripts/package/public_release_pointer.py \
+            "stage/xcagi-v${VERSION}/manifest.json" stage/download-release.json "$remote:$incoming/"
+          snapshots_ready=0
+          rollback() {
+            local code=$? restored=1
+            trap - EXIT
+            if ((code)); then
+              if ((snapshots_ready)); then
+                for i in "${!targets[@]}"; do
+                  guard "$i" --restore || { restored=0; echo "::error::Check pointer ${targets[i]}"; }
+                done
+              fi
+              if ((restored)); then
+                ssh "${SSH_OPTS[@]}" "$remote" bash -s -- "$official" "$incoming" <<'UNDO'
+          set -euo pipefail
+          official=$1; incoming=$2
+          if [[ -f "$incoming/links" ]]; then
+            while read -r package; do
+              destination="$official/enterprise/$package"
+              if [[ "$incoming/enterprise/$package" -ef "$destination" ]]; then rm -- "$destination"; fi
+            done < "$incoming/links"
+          fi
+          UNDO
+              fi
+            fi
+            exit "$code"
+          }
+          trap rollback EXIT
+          trap 'exit 143' TERM
+          trap 'exit 130' INT
+          ssh "${SSH_OPTS[@]}" "$remote" bash -s -- "$official" "$incoming" <<'REMOTE'
+          set -euo pipefail
+          official=$1; incoming=$2
+          cd "$incoming/enterprise"
+          sha256sum --check ../SHA256SUMS
+          mkdir -p "$official/enterprise"
+          for package in *; do
+            dest="$official/enterprise/$package"
+            if [[ -e "$dest" || -L "$dest" ]]; then
+              test -f "$dest" && test ! -L "$dest" && cmp -- "$package" "$dest" || exit 1
+            fi
+          done
+          for package in *; do
+            dest="$official/enterprise/$package"
+            if [[ ! -e "$dest" ]]; then
+              printf '%s\n' "$package" >> "$incoming/links"
+            fi
+            if ! ln -- "$package" "$dest" 2>/dev/null; then
+              test -f "$dest" && test ! -L "$dest" && cmp -- "$package" "$dest" || exit 1
+            fi
+          done
+          REMOTE
+          while read -r digest name; do
+            curl -fsSL --max-time 900 "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name" \
+              | sha256sum | cut -d' ' -f1 | grep -Fx "$digest"
+          done < stage/SHA256SUMS
+
+          # Snapshot each consumer's current pointer before changing any of them.
+          printf '%s\n' "$official/manifest.json" "$official/download-release.json" \
+            "$stable/download-release.json" > stage/targets
+          export XCMAX_PUBLIC_SITE_LIVE_ROOTS="${SITE_ROOT:-/opt/xcmax/current/成都修茈科技有限公司}"
+          python3 xc/scripts/release/public_site_pointer_targets.py > stage/site-targets
+          while IFS= read -r target; do
+            root=${target%/download-release.json}
+            for directory in "$root" "$root/MODstore_deploy/market/public" "$root/MODstore_deploy/market/dist"; do
+              if ssh "${SSH_OPTS[@]}" "$remote" "test -d '$directory'"; then
+                printf '%s/download-release.json\n' "$directory" >> stage/targets
+              else
+                probe=$?
+                if [[ "$directory" == "$root" || "$probe" != 1 ]]; then
+                  echo "::error::Cannot verify configured website directory: $directory"
+                  exit "$probe"
+                fi
               fi
             done
+          done < stage/site-targets
+          mapfile -t targets < <(awk '!seen[$0]++' stage/targets)
+          guard() {
+            local index=$1; shift
+            ssh "${SSH_OPTS[@]}" "$remote" \
+              "python3 '$incoming/public_release_pointer.py' --pointer-target '${targets[index]}' --archive-dir '$incoming/pointer-$index' --publication-lock /run/lock/xcmax-publication.lock $*"
+          }
+          ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p '$stable'"
+          for i in "${!targets[@]}"; do guard "$i" --snapshot; done
+          snapshots_ready=1
+          current_catalog
+          for i in "${!targets[@]}"; do
+            guard "$i" "--promote-source '$incoming/${targets[i]##*/}'"
           done
-      - name: Verify public download page data
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          curl -fsS --retry 5 --retry-delay 3 "https://xiu-ci.com/download-release.json" \
-            | jq -e --arg v "$VERSION" '.download_version == $v and .release_ready == true'
-          curl -fsS --retry 5 --retry-delay 3 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json" \
-            | jq -e '.release_ready == true'
-          for name in \
-            "XCAGI-Enterprise-Setup-${VERSION}-x64.exe" \
-            "XCAGI-Enterprise-${VERSION}-mac-arm64.dmg" \
-            "XCAGI-Enterprise-${VERSION}-mac-x64.dmg" \
-            "XCAGI-Enterprise-Android-${VERSION}.apk" \
-            "XCAGI-Enterprise-iOS-${VERSION}.ipa"; do
-            curl -fsSI --retry 3 --retry-delay 3 "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/${name}" >/dev/null
-          done
+          curl -fsSL --retry 3 "https://xiu-ci.com/download-release.json?run=$GITHUB_RUN_ID" | cmp - stage/download-release.json
+          curl -fsSL --retry 3 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json?run=$GITHUB_RUN_ID" \
+            | cmp - "stage/xcagi-v${VERSION}/manifest.json"
+          trap - EXIT
+          ssh "${SSH_OPTS[@]}" "$remote" "rm -f -- '$incoming'/enterprise/*" || \
+            echo "::warning::Published and verified; temporary package cleanup needs attention"

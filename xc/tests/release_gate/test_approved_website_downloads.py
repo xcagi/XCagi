@@ -1,0 +1,220 @@
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+XC = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(XC / "scripts/package"))
+from stage_approved_downloads import packages, stage_approved
+
+
+@pytest.fixture
+def promotion(tmp_path):
+    catalog = json.loads((XC / "config/download_release.json").read_text())
+    version = catalog["release_history"][0]["version"]
+    artifacts, stage = tmp_path / "artifacts", tmp_path / "stage"
+    stage.mkdir()
+    rows = []
+    for platform, arch, directory, name, public_name in packages(version):
+        source = artifacts / directory / name
+        source.parent.mkdir(parents=True)
+        source.write_bytes(public_name.encode())
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        receipt = artifacts / "receipts" / directory
+        receipt.mkdir(parents=True)
+        if platform == "windows":
+            (source.parent / "windows-signing-receipt.json").write_text(
+                json.dumps(
+                    dict(
+                        version=version,
+                        git_sha="a" * 40,
+                        build_run_id="44",
+                        build_run_attempt="2",
+                        filename=name,
+                        sha256=digest,
+                        size=source.stat().st_size,
+                        signature_status="signed",
+                        authenticode_status="Valid",
+                        signer_thumbprint="A" * 40,
+                        timestamp_thumbprint="B" * 40,
+                    )
+                )
+            )
+        if platform == "android":
+            receipt = source.parent
+            (receipt / "signing.json").write_text('{"signing": "release-signed"}')
+        if platform in {"macos", "android"}:
+            (receipt / "build-info.txt").write_text(
+                f"version={version}\nrun_id=44\nrun_attempt=2\n"
+            )
+            (receipt / "source-commit.txt").write_text("a" * 40)
+            (receipt / "SHA256SUMS").write_text(f"{digest}  {name}\n")
+        if platform == "ios":
+            (receipt / "ios-candidate.txt").write_text(
+                f"product_version={version}\nsource_sha={'a' * 40}\nrun_id=44\nrun_attempt=2\ncodesign=verified\nembedded_profile=verified\n"
+            )
+            (receipt / "ios-candidate.sha256").write_text(f"{digest}  {name}\n")
+        if platform == "harmonyos":
+            (receipt / "XCAGI-harmony-signed.hap.sha256").write_text(f"{digest}  {name}\n")
+        rows.append(
+            dict(
+                product="xcagi",
+                sku="enterprise",
+                platform=platform,
+                arch=arch,
+                channel="official-download",
+                source_sha="a" * 40,
+                build_run_id="44",
+                build_run_attempt=2,
+                artifact_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                state="accepted",
+                signature="signed",
+                notarization="accepted",
+                evidence={"acceptance": "native-run", "authorization": "release-approval"},
+            )
+        )
+    catalog["release_history"][0]["deliveries"] = rows
+    return catalog, artifacts, stage, version, "a" * 40, "44", "2"
+
+
+def test_originals_for_every_arch_are_staged(promotion):
+    _, _, stage, version, *_ = promotion
+    stage_approved(*promotion)
+    assert {p.name: p.read_bytes() for p in stage.iterdir()} == {
+        name: name.encode() for *_, name in packages(version)
+    }
+
+
+def test_an_older_build_receipt_does_not_hide_the_approved_original(promotion):
+    catalog, _, stage, *_ = promotion
+    rows = catalog["release_history"][0]["deliveries"]
+    rows.append({**rows[0], "source_sha": "b" * 40, "build_run_id": "43"})
+    stage_approved(*promotion)
+    assert len(list(stage.iterdir())) == 6
+
+
+def test_website_manifest_does_not_issue_ota_package_identities(promotion):
+    catalog, _, stage, version, sha, run, _ = promotion
+    root = stage.parent
+    enterprise = root / version / "enterprise"
+    enterprise.mkdir(parents=True)
+    stage_approved(catalog, promotion[1], enterprise, *promotion[3:])
+    manifest, pointer = root / "manifest.json", root / "download-release.json"
+    subprocess.run(
+        [
+            sys.executable,
+            str(XC / "scripts/package/generate-download-manifest.py"),
+            "--official-download-only",
+            "--generated-at",
+            "2026-12-01T12:00:00Z",
+            "--release-dir",
+            str(root),
+            "--release-subdir",
+            version,
+            "--version",
+            version,
+            "--git-sha",
+            sha,
+            "--build-workflow-run-id",
+            run,
+            "--output",
+            str(manifest),
+            "--download-release-output",
+            str(pointer),
+        ],
+        check=True,
+    )
+    data = json.loads(manifest.read_bytes())
+    assert set(data["channels"]) == {"official_download"}
+    assert data["generated_at"] == "2026-12-01T12:00:00Z"
+    assert "auto_update_base" not in json.loads(pointer.read_bytes())
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("source_sha", "b" * 40),
+        ("build_run_id", "45"),
+        ("build_run_attempt", 1),
+        ("state", "candidate"),
+        ("state", "withdrawn"),
+        ("evidence", {"acceptance": "native-run"}),
+        ("signature", "unsigned"),
+        ("artifact_sha256", "0" * 64),
+        ("arch", "x64"),
+        ("channel", "stable-ota"),
+        ("notarization", "unknown"),
+    ],
+)
+def test_identity_or_approval_mismatch_writes_nothing(promotion, field, value):
+    catalog, _, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"][1][field] = value
+    with pytest.raises(ValueError):
+        stage_approved(*promotion)
+    assert not list(stage.iterdir())
+
+
+@pytest.mark.parametrize(
+    "change", ["missing-platform", "debug-apk", "empty", "tamper", "duplicate"]
+)
+def test_incomplete_or_false_candidate_leaves_stage_empty(promotion, change):
+    catalog, artifacts, stage, version, *_ = promotion
+    if change == "missing-platform":
+        catalog["release_history"][0]["deliveries"].pop()
+    elif change == "debug-apk":
+        (artifacts / "android/signing.json").write_text('{"signing": "debug-signed"}')
+    else:
+        source = next((artifacts / "macos-x64").glob("*.dmg"))
+        if change == "duplicate":
+            other = source.parent / "extra" / source.name
+            other.parent.mkdir()
+            other.write_bytes(source.read_bytes())
+        else:
+            source.write_bytes(b"" if change == "empty" else b"replaced")
+    with pytest.raises(ValueError):
+        stage_approved(*promotion)
+    assert not list(stage.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("path", "field", "replacement"),
+    [
+        ("windows/windows-signing-receipt.json", "authenticode_status", "NotSigned"),
+        ("ios/ios-candidate.txt", "embedded_profile=verified", "embedded_profile=unknown"),
+        ("macos-arm64/build-info.txt", "run_attempt=2", "run_attempt=1"),
+        ("harmony/XCAGI-harmony-signed.hap.sha256", "XCAGI-harmony-signed.hap", "unsigned.hap"),
+    ],
+)
+def test_native_receipts_must_cover_the_exact_installer(promotion, path, field, replacement):
+    _, artifacts, stage, *_ = promotion
+    if path.startswith("windows/"):
+        proof = artifacts / path
+        record = json.loads(proof.read_text())
+        record[field] = replacement
+        proof.write_text(json.dumps(record))
+    else:
+        proof = artifacts / "receipts" / path
+        proof.write_text(proof.read_text().replace(field, replacement))
+    with pytest.raises(ValueError):
+        stage_approved(*promotion)
+    assert not list(stage.iterdir())
+
+
+def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_approval():
+    workflow = yaml.safe_load((XC.parent / ".github/workflows/publish-release.yml").read_text())
+    assert set(workflow[True]) == {"workflow_dispatch"}
+    job = workflow["jobs"]["publish"]
+    assert "refs/heads/main" in job["if"] and "SERVER_SSH_KEY" not in job["env"]
+    steps = job["steps"]
+    downloads = [s["with"] for s in steps if "download-artifact" in s.get("uses", "")]
+    assert len(downloads) == 10 and all("artifact-ids" in item for item in downloads)
+    gate = next(i for i, s in enumerate(steps) if "stage_approved_downloads.py" in s.get("run", ""))
+    access = [i for i, s in enumerate(steps) if "SERVER_SSH_KEY" in s.get("env", {})]
+    assert len(access) == 1 and access[0] > gate
+    for step in steps:
+        if "run" in step:
+            subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)

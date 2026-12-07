@@ -6,6 +6,16 @@
 !xc/frontend/src/constants/marketCatalogClassification.ts
 !xc/frontend/src/constants/modStoreNavigation.ts
 !xc/frontend/src/constants/officeEmployeePack.ts
+!xc/frontend/src/domain/
+!xc/frontend/src/domain/llm/
+!xc/frontend/src/domain/llm/providerCredential.ts
+!xc/frontend/src/domain/llm/types.ts
+!xc/frontend/src/domain/llm/llmCatalogModelHelpers.ts
+!xc/frontend/src/domain/llm/llmPricingDisplay.ts
+!xc/frontend/src/domain/llm/llmMedia.ts
+!xc/frontend/src/domain/llm/llmModels.ts
+!xc/frontend/src/domain/llm/llmProviderHealth.ts
+!xc/frontend/src/domain/llm/defaultEmployeeLlm.ts
 !成都修茈科技有限公司/
 !成都修茈科技有限公司/MODstore_deploy/
 !成都修茈科技有限公司/MODstore_deploy/market/

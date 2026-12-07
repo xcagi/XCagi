@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+from app.mod_sdk.duty_roster import all_planned_duty_employee_ids, is_retired_duty_employee_id
 
 # 编制内全部岗位 ID（运行时从 xc/config/duty_roster.json 派生，不再硬编码）
 _PLANNED_DUTY_EMPLOYEE_IDS: frozenset[str] = all_planned_duty_employee_ids()
@@ -13,15 +13,11 @@ _PLANNED_DUTY_EMPLOYEE_IDS: frozenset[str] = all_planned_duty_employee_ids()
 
 def is_internal_duty_catalog_id(pkg_id: str) -> bool:
     pid = str(pkg_id or "").strip()
-    return bool(pid) and pid in _PLANNED_DUTY_EMPLOYEE_IDS
+    return bool(pid) and (pid.lower() in _PLANNED_DUTY_EMPLOYEE_IDS or is_retired_duty_employee_id(pid))
 
 
 def is_planned_duty_employee_pack(pkg_id: str, artifact: str | None) -> bool:
-    if is_internal_duty_catalog_id(pkg_id):
-        return True
-    if str(artifact or "").strip().lower() != "employee_pack":
-        return False
-    return is_internal_duty_catalog_id(pkg_id)
+    return str(pkg_id or "").strip().lower() in _PLANNED_DUTY_EMPLOYEE_IDS
 
 
 def is_public_catalog_row(row: dict[str, Any]) -> bool:

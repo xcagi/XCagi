@@ -8,11 +8,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.public_site_contract import contract_workflow
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
 def steps(path, job):
-    return yaml.safe_load((ROOT / path).read_text())["jobs"][job]["steps"]
+    return yaml.safe_load(contract_workflow(ROOT, path).read_text())["jobs"][job]["steps"]
 
 
 def stub(path, body):

@@ -1,5 +1,6 @@
 import { nextTick } from 'vue'
 import { api } from '../../api'
+import { providerRowHasUsableKey } from '../../domain/llm/providerCredential'
 import { ttsConfigFromPersonalSettings } from '../../composables/useStreamingTts'
 import { clearVoiceLatencyMarks } from '../../composables/voiceLatency'
 import type { VoiceTurnMessage } from '../../composables/voiceUserTurnCoalesce'
@@ -361,9 +362,12 @@ function parseChecklistBlock(raw: unknown): { text: string; lines: string[] } | 
 }
 function _providerRowHasUsableKey(row: WorkbenchStateRecord | null | undefined, fernetOk: boolean): boolean {
   if (!row) return false
-  if ((row.provider === 'xiaomi' || row.provider === 'litellm') && row.has_platform_key) return true
-  if (row.has_user_override && fernetOk) return true
-  return false
+  // Preserve workbench's existing platform-key visibility policy; shared rule owns Fernet usability.
+  return providerRowHasUsableKey({
+    provider: String(row.provider || ''),
+    has_platform_key: Boolean((row.provider === 'xiaomi' || row.provider === 'litellm') && row.has_platform_key),
+    has_user_override: Boolean(row.has_user_override),
+  }, fernetOk)
 }
 const RESOLVE_CHAT_CACHE_MS = 5 * 60 * 1000
 function pickVisionModelFromBlock(block: WorkbenchStateRecord | null | undefined): string {

@@ -130,9 +130,9 @@ def freeze_verification_contract(
 
         contract["authority_baseline"] = capture_finance_deletion_baseline(step, context)
     if (step.tool_id, step.action) == ("kellai", "send"):
-        from app.application.kellai_binding_app_service import connection_identity_sha256
+        from app.application.agent_orchestrator.verification_kellai import delivery_verification_contract
 
-        contract["kellai_connection_sha256"] = connection_identity_sha256()
+        contract.update(delivery_verification_contract(run))
     if step.tool_id == "purchase":
         from app.application.agent_orchestrator.verification_transactions import (
             PURCHASE_ACTIONS,

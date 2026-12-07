@@ -212,6 +212,54 @@ def test_mobile_conflicts_require_current_membership_and_original_local_receipt(
     assert len(db.list_conflicts(10)) == 3
 
 
+def test_mobile_conflict_preview_counts_all_current_originals_in_one_pass(mobile_sync, monkeypatch):
+    client, viewer, db, factory = mobile_sync
+    own, foreign = db.get_changes()
+    conv = own["payload"]["conversation_id"]
+    mismatch = {**own, "payload": {**own["payload"], "body": "different from original"}}
+
+    def add_conflicts(rows):
+        db.enqueue_inbox(rows)
+        for row in db.get_pending_inbox():
+            db.mark_inbox_conflict(row["id"], "internal reason")
+
+    scans = []
+    read_rows = SyncDb.mobile_im_rows
+
+    def track_scan(store, conversations, **kwargs):
+        scans.append((tuple(conversations), kwargs["since"]))
+        yield from read_rows(store, conversations, **kwargs)
+
+    monkeypatch.setattr(SyncDb, "mobile_im_rows", track_scan)
+    add_conflicts([foreign, mismatch])
+    cursor = foreign["id"]
+    expected_ids = []
+    for total in (0, 49, 50, 51, 80):
+        with factory() as session:
+            service = ImApplicationService(session)
+            for number in range(len(expected_ids), total):
+                message = service.send_message(conv, viewer.id, f"conflict {number}")
+                expected_ids.append(str(message["message"]["id"]))
+        rows = db.get_changes(since_cursor=cursor)
+        if rows:
+            cursor = rows[-1]["id"]
+            add_conflicts(rows)
+        scans.clear()
+        response = client.get("/sync/conflicts")
+        assert response.status_code == 200
+        page = response.json()["data"]
+        assert page["total"] == total
+        assert page["truncated"] is (total > 50)
+        assert [item["entity_id"] for item in page["items"]] == expected_ids[::-1][:50]
+        assert len(scans) == 1
+    assert client.get("/sync/status").json()["data"]["conflict_count"] == 80
+    with factory.begin() as session:
+        session.query(ImConversationMember).filter_by(user_id=viewer.id).delete()
+    revoked = client.get("/sync/conflicts").json()["data"]
+    assert revoked == {"items": [], "total": 0, "truncated": False}
+    assert len(db.list_conflicts(100)) == 82
+
+
 def test_sync_store_unavailable_reports_failure_to_each_mobile_operation(mobile_sync):
     client, viewer, db, factory = mobile_sync
     with patch("app.db.xcmax_sync.SyncDb", side_effect=OSError("unavailable")):

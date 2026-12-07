@@ -127,6 +127,20 @@ def _snapshot_created_at(meta: Any, expected_id: str) -> datetime:
     return created
 
 
+def _verified_backup(path: Path, meta: dict[str, Any]) -> bytes:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_SNAPSHOT_BYTES:
+        raise ValueError("invalid snapshot backup")
+    with path.open("rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("snapshot backup changed")
+        data = stream.read(_MAX_SNAPSHOT_BYTES + 1)
+    expected_hash = meta["before_sha256"] if meta["existed"] else _sha256(b"")
+    if len(data) > _MAX_SNAPSHOT_BYTES or _sha256(data) != expected_hash:
+        raise ValueError("snapshot backup does not match metadata")
+    return data
+
+
 def _snapshot_usage(root: Path, limits: dict[str, int], *, now: datetime) -> dict[str, int]:
     """Count only validated pairs. Unknown ownership or corruption blocks admission."""
     count = size = overdue = pending = 0
@@ -145,19 +159,14 @@ def _snapshot_usage(root: Path, limits: dict[str, int], *, now: datetime) -> dic
                 raise ValueError
             path = root / (snapshot_id + ".json")
             backup = root / (snapshot_id + ".bak")
-            if backup.stat().st_size > _MAX_SNAPSHOT_BYTES or path.stat().st_size > 65536:
+            if path.stat().st_size > 65536:
                 raise ValueError
             raw = path.read_bytes()
             meta = json.loads(raw)
             created = _snapshot_created_at(meta, snapshot_id)
-            data = backup.read_bytes()
-            before_hash = _sha256(data) if meta["existed"] else ""
-            if (
-                created > now
-                or meta["before_sha256"] != before_hash
-                or (not meta["existed"] and data)
-            ):
-                raise ValueError
+            data = _verified_backup(backup, meta)
+            if created > now:
+                raise ValueError("invalid snapshot timestamp")
             count += 1
             size += len(raw) + len(data)
             pending += int(meta["pending"])
@@ -267,9 +276,9 @@ def save_snapshot(
     return {**meta, "_retention_usage": usage}
 
 
-def read_snapshot(
+def _snapshot_pair(
     snapshot_id: str, *, target: Path, context: dict[str, Any]
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any], bytes | None] | None:
     if len(snapshot_id) != 32 or any(char not in "0123456789abcdef" for char in snapshot_id):
         return None
     root = snapshot_root(target, context)
@@ -287,23 +296,38 @@ def read_snapshot(
         created = _snapshot_created_at(data, snapshot_id)
     except (OSError, TypeError, ValueError, KeyError):
         return None
+    try:
+        backup = _verified_backup(root / f"{snapshot_id}.bak", data)
+    except (OSError, ValueError):
+        data.update(snapshot_status="blocked", snapshot_reason="unverifiable_snapshot_backup")
+        return data, None
     data["snapshot_status"] = "pending" if data["pending"] else "retained"
     try:
         limits = _scope_limits(root)
     except SnapshotBudgetBlocked:
-        return data
+        return data, backup
     if "max_age_seconds" in limits:
         data["retention_window_elapsed"] = (datetime.now(UTC) - created).total_seconds() > limits[
             "max_age_seconds"
         ]
-    return data
+    return data, backup
+
+
+def read_snapshot(
+    snapshot_id: str, *, target: Path, context: dict[str, Any]
+) -> dict[str, Any] | None:
+    pair = _snapshot_pair(snapshot_id, target=target, context=context)
+    return pair[0] if pair is not None else None
 
 
 def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any]) -> dict[str, Any]:
     """Restore ``target`` to the snapshot; fail closed when the file changed since."""
-    meta = read_snapshot(snapshot_id, target=target, context=context)
-    if meta is None or meta.get("pending"):
+    pair = _snapshot_pair(snapshot_id, target=target, context=context)
+    if pair is None:
         return {"ok": False, "error": "快照不存在或已损坏"}
+    meta, backup = pair
+    if backup is None or meta["pending"]:
+        return {"ok": False, "error": "快照原始内容未就绪或已损坏，已拒绝撤销"}
     try:
         current = target.read_bytes() if target.is_file() else None
         digest = _sha256(current) if current is not None else None
@@ -315,16 +339,7 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
                 return {"ok": False, "error": "文件权限在写入后又被修改，已拒绝撤销"}
         elif meta["existed"] and current is None and os.name == "posix":
             return {"ok": False, "error": "快照缺少被删除文件的原权限，无法安全恢复"}
-        backup_path = snapshot_root(target, context) / f"{snapshot_id}.bak"
-        if (
-            not stat.S_ISREG(backup_path.lstat().st_mode)
-            or backup_path.stat().st_size > _MAX_SNAPSHOT_BYTES
-        ):
-            return {"ok": False, "error": "快照原始内容已损坏，已拒绝撤销"}
-        backup = backup_path.read_bytes()
         if meta["existed"]:
-            if _sha256(backup) != meta["before_sha256"]:
-                return {"ok": False, "error": "快照原始内容已损坏，已拒绝撤销"}
             if current is None and policy == "posix_rwx":
                 # Create privately; make the recorded ordinary bits visible only after writing.
                 fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -340,8 +355,6 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
                 policy == "posix_rwx" and _file_mode(target) != meta["before_mode"]
             ):
                 return {"ok": False, "error": "未能核验恢复后的内容与权限"}
-        elif backup:
-            return {"ok": False, "error": "快照原始内容已损坏，已拒绝撤销"}
         else:
             target.unlink(missing_ok=True)
             if target.exists():

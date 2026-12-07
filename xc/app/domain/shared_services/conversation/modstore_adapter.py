@@ -48,7 +48,7 @@ from app.infrastructure import modstore_transport as _transport
 from app.infrastructure.llm.modstore_chat_failover import is_market_chat_failoverable
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
 
-from .modstore_openai_client import (
+from app.application.market_llm.openai_client import (
     ModstoreOpenAICompatibleClient,
     _ModstoreOpenAIChat as _ModstoreOpenAIChat,
     _ModstoreOpenAICompletions as _ModstoreOpenAICompletions,

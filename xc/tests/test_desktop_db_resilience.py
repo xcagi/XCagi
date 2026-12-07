@@ -686,7 +686,8 @@ def test_newer_schema_refuses_blind_downgrade_and_keeps_rows(tmp_path, monkeypat
     repair = repair_unknown_stamped_revision(tmp_path)
     assert repair is not None
     assert repair["action"] == "newer_than_package"
-    run_alembic_upgrade(tmp_path)
+    with pytest.raises(RuntimeError, match="is newer than this package"):
+        run_alembic_upgrade(tmp_path)
 
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
