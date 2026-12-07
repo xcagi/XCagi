@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
@@ -22,7 +23,9 @@ from modstore_server.customer_service_tools import begin_immediate_write
 from modstore_server.db.enterprise_solutions import EnterpriseSolution
 from modstore_server.db.identity import LandingContactSubmission, User
 from modstore_server.db.work_orders import WorkOrderEvent
+from modstore_server.production_line_business import BusinessScope, MissingEvidence, accepted_prospect_quote
 from modstore_server.public_contact_payloads import format_contact_audit_code
+from modstore_server.work_order_api import _append_event
 from modstore_server.work_order_core import derive_wo_id
 from modstore_server.solution_reception import verified_solution_reception
 
@@ -49,6 +52,7 @@ class Approve(BaseModel):
     enterprise_subject_id: str = Field(min_length=4, max_length=128)
     summary: str = Field(min_length=1, max_length=3000)
     delivery_scope: str = Field(min_length=1, max_length=3000)
+    quote_ticket_id: int | None = Field(default=None, gt=0)
 
 
 class Accept(BaseModel):
@@ -83,7 +87,37 @@ def _state(plan: EnterpriseSolution) -> str:
     return "authorized" if plan.authorized_at else "approved"
 
 
-def _view(plan: EnterpriseSolution) -> dict:
+def _stored_evidence(plan: EnterpriseSolution) -> dict:
+    try:
+        value = json.loads(plan.reception_evidence)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _view(db: Session, plan: EnterpriseSolution, *, for_update=False) -> dict:
+    snapshot = _stored_evidence(plan)
+    review = snapshot.get("review")
+    acceptance = review.get("acceptance") if isinstance(review, dict) else None
+    valid_review = isinstance(acceptance, str) and bool(acceptance.strip())
+    price = {"pricing_status": "pending_quote"}
+    state = _state(plan)
+    recorded = snapshot.get("approved_quote")
+    if not valid_review or "approved_quote" in snapshot:
+        current = None
+        if isinstance(recorded, dict) and type(recorded.get("ticket_id")) is int and recorded["ticket_id"] > 0:
+            scope = BusinessScope(landing_contact_id=plan.landing_contact_id, customer_user_id=plan.market_user_id,
+                                  ticket_id=recorded["ticket_id"])
+            try:
+                current = accepted_prospect_quote(db, scope, for_update=for_update)
+            except MissingEvidence:
+                pass
+        if valid_review and current is not None and current == recorded:
+            price = {"pricing_status": "verified_quote", "pricing_summary": current["summary"]}
+        else:
+            price = {"pricing_status": "quote_changed"}
+            if state != "redeemed":
+                state = "awaiting_quote_review"
     return {
         "landing_contact_id": plan.landing_contact_id,
         "work_order_no": plan.work_order_no,
@@ -91,9 +125,10 @@ def _view(plan: EnterpriseSolution) -> dict:
         "enterprise_subject_id": plan.enterprise_subject_id,
         "summary": plan.summary,
         "delivery_scope": plan.delivery_scope,
-        "pricing_status": "pending_quote",
+        **price,
+        "acceptance_criteria": acceptance if valid_review else "",
         "approval_digest": plan.approval_digest,
-        "status": _state(plan),
+        "status": state,
         "approved_at": _time(plan.approved_at),
         "accepted_at": _time(plan.accepted_at),
         "expires_at": _time(plan.expires_at),
@@ -142,16 +177,16 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
     if before < 0:
         raise HTTPException(422, "无效的分页位置")
     query = (
-        select(LandingContactSubmission, EnterpriseSolution.approved_at)
+        select(LandingContactSubmission, EnterpriseSolution)
         .outerjoin(EnterpriseSolution, EnterpriseSolution.landing_contact_id == LandingContactSubmission.id)
         .where(LandingContactSubmission.source.in_(("solutions", "cs_intake")),
-               EnterpriseSolution.authorized_at.is_(None))
+               EnterpriseSolution.redeemed_at.is_(None))
     )
     if before:
         query = query.where(LandingContactSubmission.id < before)
     rows = db.execute(query.order_by(LandingContactSubmission.id.desc()).limit(51)).all()
     pending = []
-    for lead, approved in rows[:50]:
+    for lead, plan in rows[:50]:
         try:
             meta = json.loads(lead.meta_json or "{}")
         except (TypeError, ValueError):
@@ -161,7 +196,12 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
         if lead.source == "cs_intake" and meta.get("solution_origin") is not True:
             continue
         order = derive_wo_id(f"landing-contact:{lead.id}")
-        pending.append((lead.id, order, approved))
+        plan_stage = ""
+        if plan is not None:
+            plan_stage = _view(db, plan)["status"]
+            if plan_stage not in {"approved", "awaiting_quote_review"}:
+                continue
+        pending.append((lead.id, order, plan_stage))
     events = {}
     if pending:
         for order, event in db.execute(select(WorkOrderEvent.wo_id, WorkOrderEvent.event).where(
@@ -170,13 +210,13 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
         )):
             events.setdefault(order, set()).add(event)
     items = []
-    for sid, order, approved in pending:
+    for sid, order, plan_stage in pending:
         recorded = events.get(order, set())
         stage = "received"
         for event, name in (("host_claim", "assigned"), ("service_read", "service_reviewed"), ("partner_read", "assessed")):
             if event in recorded:
                 stage = name
-        items.append({"audit_code": format_contact_audit_code(sid), "stage": "approved" if approved else stage})
+        items.append({"audit_code": format_contact_audit_code(sid), "stage": plan_stage or stage})
     return {"items": items, "next": rows[49][0].id if len(rows) > 50 else 0}
 
 
@@ -211,7 +251,7 @@ def admin_solution(sid: int, db: MarketDB, admin: Admin):
     plan = db.get(EnterpriseSolution, sid)
     return {
         "ok": True,
-        "plan": _view(plan) if plan else None,
+        "plan": _view(db, plan) if plan else None,
         "reception": reception,
         "target": target,
     }
@@ -246,7 +286,12 @@ def approve(
         or (bound_user_id and bound_user_id != target.id)
     ):
         raise HTTPException(409, "目标市场账号与原需求的已验证联系邮箱或账号绑定不一致")
-    snapshot = json.dumps(receipt, sort_keys=True, ensure_ascii=False)
+    if body.quote_ticket_id is not None:
+        scope = BusinessScope(landing_contact_id=sid, customer_user_id=target.id, ticket_id=body.quote_ticket_id)
+        try:
+            receipt["approved_quote"] = accepted_prospect_quote(db, scope, for_update=True)
+        except MissingEvidence as exc:
+            raise HTTPException(409, "未核实同一客户、同一需求下已确认的原定制工单报价。") from exc
     content = json.dumps(
         [
             receipt,
@@ -254,37 +299,57 @@ def approve(
             body.enterprise_subject_id,
             body.summary,
             body.delivery_scope,
-            "pending_quote",
+            "verified_quote" if body.quote_ticket_id else "pending_quote",
         ],
         sort_keys=True,
         ensure_ascii=False,
     )
     digest = hashlib.sha256(content.encode()).hexdigest()
-    if plan is not None:
-        if plan.approval_digest == digest:
-            return {"ok": True, "plan": _view(plan)}
-        raise HTTPException(409, "该原始需求已有不同的正式方案，请核对")
-    plan = EnterpriseSolution(
-        landing_contact_id=sid,
-        work_order_no=receipt["work_order_id"],
-        market_user_id=target.id,
-        enterprise_subject_id=body.enterprise_subject_id,
-        summary=body.summary,
-        delivery_scope=body.delivery_scope,
-        reception_evidence=snapshot,
-        approval_digest=digest,
-        approved_by=admin.id,
-        approved_at=_now(),
-    )
-    db.add(plan)
+    if plan is None:
+        plan = EnterpriseSolution(landing_contact_id=sid, work_order_no=receipt["work_order_id"],
+                                  market_user_id=target.id, enterprise_subject_id=body.enterprise_subject_id)
+        db.add(plan)
+    else:
+        previous = _view(db, plan, for_update=True)
+        old_snapshot = _stored_evidence(plan)
+        if previous["status"] != "awaiting_quote_review" and old_snapshot.get("terms_sha256", plan.approval_digest) == digest:
+            return {"ok": True, "plan": previous}
+        quote_added = previous["pricing_status"] == "pending_quote" and body.quote_ticket_id is not None
+        if (not (previous["status"] == "awaiting_quote_review" or quote_added)
+                or plan.market_user_id != target.id or plan.enterprise_subject_id != body.enterprise_subject_id
+                or plan.redeemed_at or plan.summary != body.summary or plan.delivery_scope != body.delivery_scope):
+            raise HTTPException(409, "该原始需求已有不同的正式方案，请核对")
+        old_quote = old_snapshot.get("approved_quote")
+        old_quote_hash = old_quote.get("quote_sha256") if isinstance(old_quote, dict) else None
+        # Returning to identical terms in a later revision still needs fresh consent.
+        receipt["terms_sha256"] = digest
+        digest = hashlib.sha256(f"{plan.approval_digest}:{digest}".encode()).hexdigest()
+        _append_event(db, commit=False, event={
+            "wo_id": plan.work_order_no, "event": "quote_revised", "source": "enterprise_solution",
+            "dedup_key": plan.approval_digest,
+            "ref": {"previous_digest": plan.approval_digest, "new_digest": digest,
+                    "approved_by": plan.approved_by, "approved_at": _time(plan.approved_at),
+                    "accepted_at": _time(plan.accepted_at),
+                    "previous_quote_sha256": old_quote_hash if isinstance(old_quote_hash, str) and re.fullmatch(r"[a-f0-9]{64}", old_quote_hash) else None},
+        })
+        plan.authorized_by = plan.authorized_at = plan.revoked_by = plan.revoked_at = None
+        plan.code_hash = plan.expires_at = plan.accepted_at = None
+    plan.summary = body.summary
+    plan.delivery_scope = body.delivery_scope
+    plan.reception_evidence = json.dumps(receipt, sort_keys=True, ensure_ascii=False)
+    plan.approval_digest = digest
+    plan.approved_by = admin.id
+    plan.approved_at = _now()
     db.commit()
-    return {"ok": True, "plan": _view(plan)}
+    return {"ok": True, "plan": _view(db, plan)}
 
 
 @router.post("/admin/{sid}/invite")
 def authorize_invite(sid: int, db: MarketDB, admin: Admin):
     plan = _locked_plan(db, sid)
     _check_target(db, plan.market_user_id, plan.enterprise_subject_id)
+    if _view(db, plan, for_update=True)["status"] == "awaiting_quote_review":
+        raise HTTPException(409, "原报价已变更，请先重新审批方案。")
     if _state(plan) == "redeemed":
         raise HTTPException(409, "方案已经在小C工作区核销")
     if _state(plan) in {"approved", "revoked", "expired"}:
@@ -293,7 +358,7 @@ def authorize_invite(sid: int, db: MarketDB, admin: Admin):
         plan.revoked_at = plan.revoked_by = None
         plan.code_hash = plan.expires_at = plan.accepted_at = None
         db.commit()
-    return {"ok": True, "plan": _view(plan)}
+    return {"ok": True, "plan": _view(db, plan)}
 
 
 @router.post("/admin/{sid}/revoke")
@@ -306,7 +371,7 @@ def revoke_invite(sid: int, db: MarketDB, admin: Admin):
         plan.revoked_at = _now()
         plan.code_hash = None
         db.commit()
-    return {"ok": True, "plan": _view(plan)}
+    return {"ok": True, "plan": _view(db, plan)}
 
 
 def _own_plans(db: Session, user_id: int, *, redeemed: bool, workspace: str | None = None) -> list:
@@ -323,7 +388,7 @@ def _own_plans(db: Session, user_id: int, *, redeemed: bool, workspace: str | No
     if workspace:
         query = query.where(EnterpriseSolution.workspace_life_id == workspace)
     return [
-        _view(plan)
+        _view(db, plan)
         for plan in db.scalars(query.order_by(EnterpriseSolution.approved_at.desc()))
     ]
 
@@ -337,6 +402,8 @@ def offers(db: MarketDB, user: Customer):
 def accept(sid: int, body: Accept, db: MarketDB, user: Customer):
     plan = _locked_plan(db, sid, user.id)
     _check_target(db, user.id, plan.enterprise_subject_id)
+    if _view(db, plan, for_update=True)["status"] == "awaiting_quote_review":
+        raise HTTPException(409, "原报价已变更，等待顾问重新审批后再确认。")
     if not body.accepted or body.approval_digest != plan.approval_digest:
         raise HTTPException(409, "请重新核对并确认当前版本的企业方案")
     state = _state(plan)
@@ -354,7 +421,7 @@ def accept(sid: int, body: Accept, db: MarketDB, user: Customer):
         "ok": True,
         "code": code,
         "expires_at": _time(plan.expires_at),
-        "plan": _view(plan),
+        "plan": _view(db, plan),
     }
 
 
@@ -372,11 +439,13 @@ def redeem(body: Redeem, db: MarketDB, user: Customer):
     if plan is None or _state(plan) != "issued":
         raise HTTPException(409, "邀请码无效、已过期或已使用")
     _check_target(db, user.id, plan.enterprise_subject_id)
+    if _view(db, plan, for_update=True)["status"] == "awaiting_quote_review":
+        raise HTTPException(409, "原报价已变更，请等待重新审批并重新领取邀请码。")
     plan.redeemed_at = _now()
     plan.workspace_life_id = str(body.workspace_life_id)
     plan.code_hash = None
     db.commit()
-    return {"ok": True, "plan": _view(plan)}
+    return {"ok": True, "plan": _view(db, plan)}
 
 
 @router.get("/mine")

@@ -7,8 +7,11 @@
       <strong>{{ plan.work_order_no }}</strong>
       <p>{{ plan.summary }}</p>
       <p>交付范围 · {{ plan.delivery_scope }}</p>
-      <p v-if="plan.pricing_status === 'pending_quote'">报价待确认</p>
-      <button type="button" :disabled="composerBusy" @click="usePlan(plan)">带入小C对话</button>
+      <p v-if="plan.acceptance_criteria">验收条件 · {{ plan.acceptance_criteria }}</p>
+      <p v-if="plan.pricing_status === 'verified_quote' && plan.pricing_summary">原工单已确认报价 · {{ plan.pricing_summary }}</p>
+      <p v-else>报价待确认</p>
+      <button type="button" :disabled="composerBusy" @click="usePlan(plan, false)">梳理实施步骤</button>
+      <button type="button" :disabled="composerBusy" @click="usePlan(plan, true)">准备交给小C执行</button>
     </article>
   </details>
 </template>
@@ -19,7 +22,7 @@ import { apiFetch } from '@/utils/apiBase'
 import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCache'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
-type Plan = { work_order_no: string; summary: string; delivery_scope: string; pricing_status: string }
+type Plan = { work_order_no: string; summary: string; delivery_scope: string; pricing_status: string; acceptance_criteria?: string; pricing_summary?: string }
 const props = defineProps<{ composerBusy: boolean }>()
 const emit = defineEmits<{ use: [text: string] }>()
 const plans = ref<Plan[]>([])
@@ -59,10 +62,13 @@ async function readPlans() {
   }
 }
 
-function usePlan(plan: Plan) {
+function usePlan(plan: Plan, execute: boolean) {
   if (props.composerBusy || !plans.value.includes(plan)) return
-  const pricing = plan.pricing_status === 'pending_quote' ? '\n报价待确认。' : ''
-  emit('use', `请根据企业方案 ${plan.work_order_no} 梳理实施步骤。\n\n${plan.summary}\n交付范围 · ${plan.delivery_scope}${pricing}`)
+  const terms = plan.pricing_status === 'verified_quote' && plan.pricing_summary
+    ? `原工单已确认报价 · ${plan.pricing_summary}。付款以原工单为准。` : '报价待确认。'
+  const acceptance = plan.acceptance_criteria ? `\n验收条件 · ${plan.acceptance_criteria}` : ''
+  const goal = execute ? '请在当前工作区已授权范围内执行企业方案' : '请梳理企业方案的实施步骤'
+  emit('use', `${goal} ${plan.work_order_no}。\n\n${plan.summary}\n交付范围 · ${plan.delivery_scope}${acceptance}\n${terms}\n缺少资料或授权时请先询问。需要验收时请提供可独立核验的结果。`)
 }
 watch([getAuthSessionEpoch, productReadAccountEpoch], clear, { flush: 'sync' })
 onBeforeUnmount(clear)

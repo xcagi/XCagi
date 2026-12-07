@@ -124,7 +124,11 @@ async def enterprise_solution_plans(
             or not plan["pricing_status"].strip()
         ):
             raise TenantIdentityError(_SCOPE_ERROR)
-        records.append(
-            {key: plan[key] for key in ("work_order_no", "summary", "delivery_scope", "pricing_status")}
-        )
+        public = {key: plan[key] for key in ("work_order_no", "summary", "delivery_scope", "pricing_status")}
+        for key in ("acceptance_criteria", "pricing_summary"):
+            if isinstance(plan.get(key), str) and plan[key].strip():
+                public[key] = plan[key]
+        if public["pricing_status"] == "verified_quote" and "pricing_summary" not in public:
+            raise TenantIdentityError(_SCOPE_ERROR)
+        records.append(public)
     return records

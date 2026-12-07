@@ -15,7 +15,7 @@ vi.mock('@/utils/authSessionCache', () => ({
   getAuthSessionEpoch: () => 0,
 }))
 
-const row = { work_order_no: 'WO-demo', summary: '先核对每笔入库单', delivery_scope: '库管复核异常项', pricing_status: 'pending_quote' }
+const row = { work_order_no: 'WO-demo', summary: '先核对每笔入库单', delivery_scope: '库管复核异常项', pricing_status: 'pending_quote', acceptance_criteria: '验收原始单据的三条异常' }
 const ok = () => new Response(JSON.stringify({ plans: [row] }))
 
 beforeEach(() => { vi.resetAllMocks() })
@@ -31,8 +31,13 @@ it('reads on request and lets the owner place an approved plan into an empty com
   expect(panel.text()).toContain('报价待确认')
   expect(panel.text()).toContain(row.summary)
   expect(panel.emitted('use')).toBeUndefined()
-  await panel.get('button').trigger('click')
+  const [prepare, execute] = panel.findAll('article button')
+  await prepare.trigger('click')
+  expect(panel.emitted('use')?.[0][0]).toContain('梳理')
+  await execute.trigger('click')
   expect(panel.emitted('use')?.[0][0]).toContain(row.work_order_no)
+  expect(panel.emitted('use')?.[0][0]).toContain(row.acceptance_criteria)
+  expect(panel.emitted('use')?.[1][0]).toContain('已授权范围内执行')
   await panel.setProps({ composerBusy: true })
   expect(panel.get('button').attributes('disabled')).toBeDefined()
   productReadAccountEpoch.value++

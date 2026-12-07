@@ -7,7 +7,7 @@ const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 const account = reactive({ user: { id: 17 } as { id: number } | null })
 vi.mock('../api/http', () => ({ get, post }))
 vi.mock('../stores/auth', () => ({ useAuthStore: () => account }))
-const offer = { landing_contact_id: 8, work_order_no: 'WO-fixture', summary: '销售核对方案', delivery_scope: '测试范围', approval_digest: 'v1', status: 'authorized' }
+const offer = { landing_contact_id: 8, work_order_no: 'WO-fixture', summary: '销售核对方案', delivery_scope: '测试范围', acceptance_criteria: '同单核对', pricing_status: 'verified_quote', pricing_summary: 'Q-6 · CNY 123.45', approval_digest: 'v1', status: 'authorized' }
 beforeEach(() => { vi.resetAllMocks(); account.user = { id: 17 } })
 
 it('requires confirmation of the displayed version before revealing a private code', async () => {
@@ -16,6 +16,8 @@ it('requires confirmation of the displayed version before revealing a private co
   const view = mount(EnterpriseSolutionOffers)
   await flushPromises()
   expect(view.text()).toContain(offer.summary)
+  expect(view.text()).toContain(offer.pricing_summary)
+  expect(view.text()).toContain(offer.acceptance_criteria)
   expect(post).not.toHaveBeenCalled()
   await view.get('button').trigger('click')
   await flushPromises()

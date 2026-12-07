@@ -20,16 +20,18 @@
       <p v-if="!record.plan && record.reception?.partner_run_id && !record.target?.enterprise_subject_id">
         需要先核验与原需求邮箱对应的市场账号及其企业主体，才可审批。
       </p>
-      <form v-if="!record.plan && record.reception?.partner_run_id && record.target?.enterprise_subject_id" @submit.prevent="mutate('approve')">
+      <form v-if="(!record.plan || record.plan.status === 'awaiting_quote_review' || (record.plan.pricing_status === 'pending_quote' && record.plan.status !== 'redeemed')) && record.reception?.partner_run_id && record.target?.enterprise_subject_id" @submit.prevent="mutate('approve')">
         <p>目标企业 · {{ record.target.enterprise_legal_name }}（{{ record.target.enterprise_subject_id }}，市场账号 #{{ record.target.market_user_id }}）</p>
         <label>供客户确认的方案<textarea v-model.trim="summary" rows="3" required maxlength="3000" /></label>
         <label>本次交付范围<textarea v-model.trim="scope" rows="2" required maxlength="3000" /></label>
-        <button :disabled="busy">批准此企业方案</button>
+        <label>已确认报价的定制工单 ID（待报价可留空）<input v-model="quoteTicket" type="number" min="1" step="1" /></label>
+        <button :disabled="busy">{{ record.plan ? '复核方案报价' : '批准此企业方案' }}</button>
       </form>
       <template v-if="record.plan">
         <p><strong>{{ labels[record.plan.status] || record.plan.status }}</strong> · {{ record.plan.work_order_no }} · {{ record.plan.enterprise_subject_id }}</p>
         <p class="multiline">{{ record.plan.summary }}</p>
         <p class="multiline">交付范围 · {{ record.plan.delivery_scope }}</p>
+        <p>{{ record.plan.pricing_summary || '报价待确认' }}</p>
         <button v-if="['approved', 'revoked', 'expired'].includes(record.plan.status)" :disabled="busy" @click="mutate('invite')">授权目标账号确认并领取邀请码</button>
         <button v-if="['authorized', 'issued'].includes(record.plan.status)" :disabled="busy" @click="mutate('revoke')">撤销本次开通授权</button>
       </template>
@@ -42,7 +44,7 @@ import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '@/api/core'
 
-type Plan = { status: string; work_order_no: string; enterprise_subject_id: string; summary: string; delivery_scope: string }
+type Plan = { status: string; work_order_no: string; enterprise_subject_id: string; summary: string; delivery_scope: string; pricing_status?: string; pricing_summary?: string }
 type Review = {
   ok: boolean
   plan: Plan | null
@@ -52,7 +54,7 @@ type Review = {
     review?: { scope?: string; acceptance?: string; dependencies?: string }
   }
 }
-const labels: Record<string, string> = { approved: '已批准，待授权', authorized: '已授权，待客户确认', issued: '客户已领取，待桌面核销', expired: '邀请码已过期', revoked: '开通授权已撤销', redeemed: '已核销' }
+const labels: Record<string, string> = { awaiting_quote_review: '原报价有变，请重新核对并审批', approved: '已批准，待授权', authorized: '已授权，待客户确认', issued: '客户已领取，待桌面核销', expired: '邀请码已过期', revoked: '开通授权已撤销', redeemed: '已核销' }
 const reference = ref('')
 const record = ref<Review | null>(null)
 const activeId = ref(0)
@@ -60,12 +62,14 @@ const busy = ref(false)
 const error = ref('')
 const summary = ref('')
 const scope = ref('')
+const quoteTicket = ref<number | string>('')
 const base = '/api/xcmax/market-proxy/enterprise-solutions/admin/'
 watch(reference, () => {
   activeId.value = 0
   record.value = null
   error.value = ''
   summary.value = scope.value = ''
+  quoteTicket.value = ''
 }, { flush: 'sync' })
 
 async function lookup() {
@@ -82,7 +86,8 @@ async function lookup() {
     if (!result?.ok) throw new Error('未能读回原工单。')
     record.value = result
     activeId.value = id
-    scope.value = result.reception?.review?.scope || ''
+    scope.value = result.plan?.delivery_scope || result.reception?.review?.scope || ''
+    summary.value = result.plan?.summary || ''
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '读取原工单失败。' }
   finally { busy.value = false }
 }
@@ -103,6 +108,7 @@ async function mutate(action: 'approve' | 'invite' | 'revoke') {
     approved: true, market_user_id: record.value.target?.market_user_id,
     enterprise_subject_id: record.value.target?.enterprise_subject_id,
     summary: summary.value, delivery_scope: scope.value,
+    ...(quoteTicket.value ? { quote_ticket_id: Number(quoteTicket.value) } : {}),
   } : {}
   try {
     const result = await api.post<Review>(base + id + '/' + action, body)
