@@ -25,7 +25,7 @@ def contract_root() -> Path:
 # access is needed to compare a migrated tree in the current checkout.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    "modstore_server": "27891a30d7b03d105d438c1ccb2eb02713926d0d",
+    "modstore_server": "762c113c73c13ba5051d5be25ece45ed6ad577da",
     "modman": "661aba25303d1a1b964ddb7931fd2cf0ce8632de",
 }
 
