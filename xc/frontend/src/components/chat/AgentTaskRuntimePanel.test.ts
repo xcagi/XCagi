@@ -48,6 +48,17 @@ describe('AgentTaskRuntimePanel', () => {
       global: { mocks: { $t: (key: string) => key } },
     })
 
+  it('labels the original input observation without inventing current capacity', async () => {
+    const view = mountTask({ payload: { contextCapacity: {
+      scope: 'last_execution_request', request_id: 'original-request', recent_input: 1500, window_capacity: 32000,
+      recent_input_ratio: 0.046875, auto_compact_at: 28000, observed_at: 1000, current_remaining: null,
+    } } })
+    expect(view.text()).toContain('最近执行请求输入 1500 · 路由窗口 32000 tokens（4.7%）')
+    expect(view.text()).toContain('当前线程剩余未知')
+    expect(view.text()).toContain('original-request')
+    expect(view.text()).not.toContain('30500')
+  })
+
   function verificationTask(status: AgentVerificationStatus = 'inconclusive') {
     const report: AgentVerificationReport = {
       protocol: 'xcagi.result-verification.v1',

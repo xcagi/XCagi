@@ -360,6 +360,11 @@ def test_real_pinned_cli_private_gateway_clarification_resume_and_billing(
         ("queued", "running"),
         ("running", "completed"),
     ]
+    measured = second["context_capacity"]
+    assert measured["window_capacity"] == 32000 and measured["auto_compact_at"] == 28000
+    assert measured["recent_input"] == 128 and measured["status"] == "observed"
+    assert measured["current_remaining"] is None and measured["recent_input_ratio"] is None
+    assert runtime["model_requests"][measured["request_id"]]["purpose"] == "execution"
     assert second["business_completed"] is False and second["output"] == "已收到月份回答"
     assert saved.metadata["xiaox_runtime"]["thread_id"] == thread_id
     assert "waiting_input" not in saved.metadata["xiaox_runtime"]

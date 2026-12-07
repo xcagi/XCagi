@@ -13,6 +13,7 @@ class ApprovalApi extends MobileApiClient {
         ),
       );
   String run = 'run-a', revision = 'original';
+  Map<String, Object?>? contextCapacity;
   int snapshots = 0;
   final submitted = <String>[];
   bool reject = false;
@@ -51,6 +52,7 @@ class ApprovalApi extends MobileApiClient {
     final data = {
       'run_id': run,
       'steps': [step],
+      if (contextCapacity != null) 'context_capacity': contextCapacity,
     };
     if (path.contains('/runs/')) {
       snapshots++;
@@ -96,6 +98,23 @@ Future<void> showApproval(WidgetTester tester, ApprovalApi api) async {
 }
 
 void main() {
+  testWidgets('renders the same read-only last request context as desktop', (tester) async {
+    final api = ApprovalApi()..contextCapacity = {
+      'request_id':'original-request','recent_input':1500,'window_capacity':32000,'recent_input_ratio':0.046875,
+      'auto_compact_at':28000, 'observed_at':1000,'current_remaining':null,
+    };
+    final repository = MobileRepository(client: api);
+    addTearDown(() async { await repository.dispose(); api.dispose(); });
+    await tester.pumpWidget(MaterialApp(home: NativeTaskWorkspaceScreen(taskId:'task-1',repository:repository)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('模型上下文容量'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('最近执行请求输入 1500 · 路由窗口 32000 tokens（4.7%）'), findsOneWidget);
+    expect(find.textContaining('当前线程剩余未知'), findsOneWidget);
+    expect(find.textContaining('original-request'), findsOneWidget);
+    expect(api.submitted, isEmpty);
+  });
+
   testWidgets('confirmation submits only the displayed action-bound grant', (
     tester,
   ) async {
