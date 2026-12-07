@@ -10,6 +10,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const expected = sha256(await readFile('../..' + receipt))
 async function publicPage(context, url, inspect) {
   const page = await context.newPage()
+  if (url === '/market/') page.on('response', response => { const u = new URL(response.url()); if (u.origin === origin && u.pathname.startsWith('/api/market/')) console.log('Guest catalog request:', response.status(), u.pathname + u.search) })
   try {
     const response = await page.goto(origin + url, { waitUntil: 'domcontentloaded', timeout: 20_000 })
     if (!response?.ok()) throw Error('HTTP ' + (response?.status() ?? 'no response'))
@@ -46,8 +47,24 @@ async function inspectProduction() {
     '游客从旧入口浏览商品': () => publicPage(web, '/market/', async p => {
       await expect(p).toHaveURL(u => u.origin === origin && u.pathname === '/market/ai-store', { timeout: 15_000 })
       await expect(p.getByRole('heading', { name: 'AI 市场', exact: true })).toBeVisible()
+      const category = p.getByRole('navigation', { name: '员工分类', exact: true })
+      await expect(category).toBeVisible({ timeout: 12_000 })
+      console.log('Initial section:', (await p.locator('main').first().innerText().catch(() => '')).slice(-950).replace(/\s+/g,' '))
+      for (const query of ['?collection=host_foundation&artifact=employee_pack&material_category=ai_employee', '?artifact=employee_pack&material_category=ai_employee', '']) {
+        try {
+          const response = await web.request.get(origin + '/api/market/catalog' + query, { timeout: 15_000 })
+          const type = response.headers()['content-type'] || ''
+          console.log('Public catalog status:', query || '(unfiltered)', response.status(), type)
+          if (response.ok() && type.includes('json')) {
+            const data = await response.json()
+            console.log('Public catalog count:', data.total ?? null, 'rows:', data.items?.length ?? null)
+          }
+        } catch (e) { console.log('Public catalog request:', e.message.split('\n')[0]) }
+      }
+      await category.getByRole('button', { name: '全部员工' }).click()
       const detail = p.getByRole('article').getByRole('link', { name: '详情' }).first()
-      await expect(detail).toBeVisible()
+      try { await expect(detail).toBeVisible({ timeout: 25_000 }) }
+      catch (error) { console.log('All employees section:', (await p.locator('main').first().innerText().catch(() => '')).slice(-950).replace(/\s+/g,' ')); throw error }
       await detail.click()
       await expect(p).toHaveURL(u => u.origin === origin && /^\/market\/catalog\/[^/]+$/.test(u.pathname))
       await expect(p.getByRole('heading', { level: 1 })).toBeVisible()
@@ -64,8 +81,7 @@ async function inspectProduction() {
   } finally { await plain.close(); await web.close() }
 }
 try {
-  const nextCheck = Math.floor(Date.now() / 600_000) * 600_000 + 690_000
-  for (const time of [0, nextCheck, nextCheck + 180_000]) {
+  for (const time of [0]) {
     await delay(Math.max(0, time - Date.now()))
     if (await inspectProduction()) { process.exitCode = 0; break }
     process.exitCode = 1
