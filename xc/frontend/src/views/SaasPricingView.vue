@@ -121,6 +121,13 @@ async function purchase(planId: string) {
             </div>
             <button class="saas-buy-btn" :disabled="checkoutPlanId !== null || permanentActivated" @click="purchase(standard.id)">{{ permanentActivated ? '已开通永久使用' : checkoutPlanId === standard.id ? '正在前往支付…' : `立即购买 ¥${formatYuan(standard.amount_cents)}` }}</button>
           </article>
+          <article v-if="trial" class="saas-plan-card saas-plan-card--trial">
+            <span class="saas-badge">企业体验</span>
+            <h2>{{ trial.title }}</h2>
+            <p class="saas-price"><strong class="saas-price-num">¥{{ formatYuan(trial.amount_cents) }}</strong><span> / {{ trial.duration_days || 30 }} 天</span></p>
+            <p class="saas-desc">{{ trial.description }}</p>
+            <button class="saas-buy-btn saas-buy-btn--secondary" :disabled="checkoutPlanId !== null || permanentActivated" @click="purchase(trial.id)">{{ permanentActivated ? '已开通永久使用' : checkoutPlanId === trial.id ? '正在前往支付…' : '购买体验' }}</button>
+          </article>
           <article class="saas-plan-card">
             <h2>业务定制</h2>
             <p class="saas-price"><strong class="saas-price-num">{{ customizationFrom === null ? '按需求报价' : `¥${formatYuan(customizationFrom)} 起` }}</strong></p>
@@ -135,11 +142,6 @@ async function purchase(planId: string) {
           </article>
         </div>
         <p><a :href="freeExperienceUrl" target="_blank" rel="noopener noreferrer">免费体验</a> · 个人基础功能，不含企业业务模块。</p>
-        <details v-if="trial" class="saas-test-entry" :open="route.query.plan === trial.id">
-          <summary>需要验证企业功能？查看体验选项</summary>
-          <p>{{ trial.title }}：¥{{ formatYuan(trial.amount_cents) }} / {{ trial.duration_days || 30 }} 天。{{ trial.description }}</p>
-          <button class="saas-buy-btn saas-buy-btn--secondary" :disabled="checkoutPlanId !== null || permanentActivated" @click="purchase(trial.id)">{{ permanentActivated ? '已开通永久使用' : checkoutPlanId === trial.id ? '正在前往支付…' : '购买体验' }}</button>
-        </details>
       </template>
       <button class="saas-back-link" @click="router.replace(redirectPath)">返回应用</button>
     </section>
@@ -162,8 +164,6 @@ async function purchase(planId: string) {
 .saas-buy-btn:disabled { opacity: .6; cursor: wait; }
 .saas-trial-hint { color: #047857; }
 .saas-trial-expired, .saas-error { color: #b91c1c; }
-.saas-test-entry { padding: 16px 0; border-top: 1px solid #e5e7eb; }
-.saas-test-entry summary { cursor: pointer; }
 .saas-back-link { margin-top: 24px; background: none; border: 0; color: #2563eb; cursor: pointer; text-decoration: underline; }
 
 /* Launch benefits are separate from permanent pricing; inherit existing theme colors. */
