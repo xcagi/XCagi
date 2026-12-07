@@ -5,6 +5,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import App from './App.vue'
 import { createModstoreI18n } from './i18n'
 import { ACCESS_TOKEN_KEY } from './infrastructure/storage/tokenStore'
+import marketRouter from './router'
+import { installAuthGuards } from './router/guards'
+import { useAuthStore } from './stores/auth'
 
 vi.mock('./realtimeClient', () => ({
   connectRealtime: vi.fn(),
@@ -25,6 +28,10 @@ vi.mock('./api', () => ({
 
 vi.mock('./components/floating-agent/FloatingAgentRoot.vue', () => ({
   default: { template: '<div class="butler-stub" />' },
+}))
+
+vi.mock('./corp-butler/CorpButlerRoot.vue', () => ({
+  default: { template: '<div class="guest-butler-stub" />' },
 }))
 
 vi.mock('./composables/asr/micPreflight', () => ({
@@ -139,6 +146,57 @@ describe('App shell', () => {
     expect(wrapper.text()).toContain('AI 测试')
     expect(wrapper.text()).toContain('¥10.00')
     expect(wrapper.find('.app-legacy-nav-compat').exists()).toBe(false)
+  })
+
+  it('keeps one appropriate assistant across public market navigation and sign-in', async () => {
+    localStorage.removeItem(ACCESS_TOKEN_KEY)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: marketRouter.options.routes.map(record =>
+        record.component ? { ...record, component: Stub } : record,
+      ),
+    })
+    installAuthGuards(router)
+    await router.push('/about')
+    const wrapper = mount(App, {
+      global: {
+        plugins: [pinia, router, createModstoreI18n('zh-CN')],
+        stubs: { RouterView: true, Teleport: true },
+      },
+    })
+    const assistants = () =>
+      wrapper.findAll('.guest-butler-stub, .butler-stub').map(node => node.attributes('class'))
+
+    for (const path of [
+      '/about', '/ai-store', '/catalog/7', '/templates', '/templates/3',
+      '/plans', '/account-plans?source=official-pricing-page',
+    ]) {
+      await router.push(path)
+      await flushPromises()
+      expect(assistants(), path).toEqual(['guest-butler-stub'])
+    }
+
+    for (const path of ['/login', '/login-email', '/register', '/forgot-password', '/missing-page']) {
+      await router.push(path)
+      await flushPromises()
+      expect(assistants(), path).toEqual([])
+    }
+    await router.push('/wallet')
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(assistants()).toEqual([])
+    await router.push('/about')
+    await flushPromises()
+    expect(assistants()).toEqual(['guest-butler-stub'])
+
+    localStorage.setItem(ACCESS_TOKEN_KEY, 'tok')
+    await useAuthStore(pinia).refreshSession(true)
+    await flushPromises()
+    expect(assistants()).toEqual(['butler-stub'])
+    await router.push('/ai-store')
+    await flushPromises()
+    expect(assistants()).toEqual(['butler-stub'])
   })
 
   it('keeps deliveries customer-only even for a previously unlocked administrator', async () => {
@@ -367,6 +425,7 @@ describe('App shell', () => {
     expect(vm.isAndroidEmbeddedShell).toBe(true)
     expect(vm.wbSidebarWidthCss).toBe('0px')
     expect(vm.shouldShowButler).toBe(false)
+    expect(vm.shouldShowGuestCorpButler).toBe(false)
 
     await router.push('/ai-test/exam')
     await flushPromises()

@@ -1,5 +1,11 @@
 import type { RouteLocationNormalizedLoaded, RouteLocationRaw } from 'vue-router'
 
+const authFormRoutes = new Set(['login', 'login-email', 'register', 'forgot-password'])
+
+export function isAuthFormRoute(route: Pick<RouteLocationNormalizedLoaded, 'name'>): boolean {
+  return authFormRoutes.has(String(route.name))
+}
+
 function firstQueryValue(raw: unknown): unknown {
   return Array.isArray(raw) ? raw[0] : raw
 }
