@@ -76,6 +76,16 @@ assert.equal(Array.from(html.matchAll(marker)).length, 1, 'Missing or duplicate 
 const result = html.replace(marker, () => '<!-- BEGIN VERIFIED HISTORY -->\n' +
   renderHistory(receipt, [clean, upgrade], delivery) + '\n<!-- END VERIFIED HISTORY -->')
 output.set(page, Buffer.from(result))
+const download = join(site, 'download.html')
+const publicPlatforms = [...new Set(delivery.artifacts.map(file => file.platform))].sort().join('、')
+const checkedDate = delivery.verified_at.slice(0, 10)
+const archiveNote = `历史整包校验 · ${checkedDate} · <a href="/verify.html#verified-history">${publicPlatforms} v${delivery.version} 核验记录</a>`
+const downloadHtml = readFileSync(download, 'utf8')
+const noteMarker = /<!-- BEGIN DOWNLOAD EVIDENCE -->[\s\S]*?<!-- END DOWNLOAD EVIDENCE -->/g
+assert.equal(Array.from(downloadHtml.matchAll(noteMarker)).length, 1, 'Missing or duplicate historical download note')
+output.set(download, Buffer.from(downloadHtml.replace(noteMarker, () =>
+  '<!-- BEGIN DOWNLOAD EVIDENCE -->' + archiveNote + '<!-- END DOWNLOAD EVIDENCE -->')))
+
 for (const [path, bytes] of output) {
   if (process.argv.includes('--check')) {
     assert.ok(readFileSync(path).equals(bytes), 'Outdated public evidence: ' + path)

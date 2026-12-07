@@ -29,6 +29,7 @@ it('provides usable download and store destinations before the latest release is
   const main = download.querySelector('main')!
   expect(main.querySelector('a[href="/download-release.json"]')).not.toBeNull()
   expect(main.querySelector('a[href="/market/ai-store"]')).not.toBeNull()
+  expect(main.querySelector('#download-archive a')?.getAttribute('href')).toBe('/verify.html#verified-history')
   expect(main.querySelector('a[download]')).toBeNull()
 })
 
