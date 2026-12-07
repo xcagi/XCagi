@@ -3,12 +3,7 @@ import {
   isTutorialReplayQuery,
   readOnboardingReturnPath,
   PRODUCT_FLOW_STEPS,
-  ONBOARDING_OPEN_INDUSTRY_IDS,
-  setRuntimeOnboardingOpenIndustryIds,
-  readRuntimeOnboardingOpenIndustryIds,
-  isOnboardingIndustryOpen,
   defaultOnboardingIndustryId,
-  industryBaselineHint,
   readProductFlowCompleted,
   markProductFlowCompleted,
   readHostPackAcknowledged,
@@ -35,7 +30,6 @@ describe('productFlow', () => {
   beforeEach(() => {
     localStorage.clear()
     invalidateTenantStorageScopeCache()
-    setRuntimeOnboardingOpenIndustryIds(null)
   })
 
   it('cancels only the current workspace pending first order without completing it', () => {
@@ -96,52 +90,8 @@ describe('productFlow', () => {
     expect(parseFlowStepQuery('ai-demo')).toBe('first-ai-task')
   })
 
-  it('ONBOARDING_OPEN_INDUSTRY_IDS excludes the shared attendance module', () => {
-    expect(ONBOARDING_OPEN_INDUSTRY_IDS).toContain('涂料')
-    expect(ONBOARDING_OPEN_INDUSTRY_IDS).not.toContain('考勤')
-  })
-
-  it('readRuntimeOnboardingOpenIndustryIds returns default when not set', () => {
-    const ids = readRuntimeOnboardingOpenIndustryIds()
-    expect(ids).toEqual([...ONBOARDING_OPEN_INDUSTRY_IDS])
-  })
-
-  it('setRuntimeOnboardingOpenIndustryIds overrides defaults', () => {
-    setRuntimeOnboardingOpenIndustryIds(['custom1', 'custom2'])
-    expect(readRuntimeOnboardingOpenIndustryIds()).toEqual(['custom1', 'custom2'])
-  })
-
-  it('setRuntimeOnboardingOpenIndustryIds resets to default with empty array', () => {
-    setRuntimeOnboardingOpenIndustryIds(['custom'])
-    setRuntimeOnboardingOpenIndustryIds([])
-    expect(readRuntimeOnboardingOpenIndustryIds()).toEqual([...ONBOARDING_OPEN_INDUSTRY_IDS])
-  })
-
-  it('isOnboardingIndustryOpen returns true for open industry', () => {
-    expect(isOnboardingIndustryOpen('涂料')).toBe(true)
-  })
-
-  it('isOnboardingIndustryOpen returns false for closed industry', () => {
-    expect(isOnboardingIndustryOpen('unknown')).toBe(false)
-  })
-
-  it('defaultOnboardingIndustryId returns 涂料', () => {
-    expect(defaultOnboardingIndustryId()).toBe('涂料')
-  })
-
-  it('industryBaselineHint returns hint for known industry', () => {
-    const hint = industryBaselineHint('涂料')
-    expect(hint).toContain('涂料')
-  })
-
-  it('industryBaselineHint returns default hint for unknown', () => {
-    const hint = industryBaselineHint('unknown')
-    expect(hint).toContain('通用')
-  })
-
-  it('industryBaselineHint returns default hint for empty', () => {
-    const hint = industryBaselineHint('')
-    expect(hint).toBeTruthy()
+  it('uses the generic company industry when none has been saved', () => {
+    expect(defaultOnboardingIndustryId()).toBe('通用')
   })
 
   it('readProductFlowCompleted returns false when not set', () => {
