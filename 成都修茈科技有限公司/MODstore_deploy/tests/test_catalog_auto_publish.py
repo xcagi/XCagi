@@ -160,7 +160,10 @@ def test_auto_publish_is_public_verified_and_idempotent(
     assert second.json()["idempotent"] is True
 
     archive = tmp_path / "catalog" / "files" / detail.json()["stored_filename"]
+    original_index = (archive.parent.parent / "packages.json").read_bytes()
     archive.write_bytes(b"corrupted release package")
+    assert upload("auto-token-dedicated").status_code == 409
+    assert archive.read_bytes() == b"corrupted release package"
     assert client.get("/api/market/catalog", params={"q": pkg_id}).json() == {
         "items": [],
         "total": 0,
@@ -172,7 +175,34 @@ def test_auto_publish_is_public_verified_and_idempotent(
     assert client.get(f"/v1/packages/by-id/{pkg_id}/versions").json()["versions"] == []
     assert client.get(f"/v1/packages/{pkg_id}/1.0.0/download").status_code == 404
     archive.unlink()
+    assert upload("auto-token-dedicated").status_code == 409
+    assert not archive.exists()
+    assert (archive.parent.parent / "packages.json").read_bytes() == original_index
     assert client.get("/api/market/catalog", params={"q": pkg_id}).json()["total"] == 0
+
+    # A withdrawal between checking the reviewed upload and updating SQL must win.
+    from modstore_server import catalog_store
+    from modstore_server.api import catalog_public_routes
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    archive.write_bytes(raw)
+    sync = catalog_public_routes._upsert_market_listing
+
+    def withdraw_then_sync(saved, *, public_listing):
+        assert catalog_store.remove_package(pkg_id, "1.0.0", remove_files=False) == 1
+        with get_session_factory()() as db:
+            item = db.query(CatalogItem).filter_by(pkg_id=pkg_id).one()
+            item.is_public = False
+            item.compliance_status = "delisted"
+            db.commit()
+        return sync(saved, public_listing=public_listing)
+
+    monkeypatch.setattr(catalog_public_routes, "_upsert_market_listing", withdraw_then_sync)
+    assert upload("auto-token-dedicated").status_code == 409
+    with get_session_factory()() as db:
+        item = db.query(CatalogItem).filter_by(pkg_id=pkg_id).one()
+        assert not item.is_public and item.compliance_status == "delisted"
+    assert archive.read_bytes() == raw
 
 
 def test_unlisted_upload_and_draft_remain_private_on_every_v1_read(
