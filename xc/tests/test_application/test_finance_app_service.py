@@ -677,10 +677,10 @@ class TestGetMonthlyTrend:
     def test_default_year(self):
         svc = FinanceAppService()
         db = MagicMock()
-        # Each month has 2 scalar calls (revenue + cost), 12 months = 24 calls
         q = MagicMock()
         q.filter.return_value = q
-        q.scalar.return_value = None
+        q.group_by.return_value = q
+        q.all.return_value = []
         db.query.return_value = q
 
         with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
@@ -700,7 +700,8 @@ class TestGetMonthlyTrend:
         db = MagicMock()
         q = MagicMock()
         q.filter.return_value = q
-        q.scalar.return_value = None
+        q.group_by.return_value = q
+        q.all.return_value = []
         db.query.return_value = q
 
         with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
@@ -715,11 +716,11 @@ class TestGetMonthlyTrend:
         db = MagicMock()
         q = MagicMock()
         q.filter.return_value = q
-        # Alternate revenue and cost values for 12 months
-        values = []
-        for i in range(12):
-            values.extend([Decimal(f"{(i + 1) * 100}.00"), Decimal(f"{(i + 1) * 50}.00")])
-        q.scalar.side_effect = values
+        q.group_by.return_value = q
+        q.all.side_effect = [
+            [(i, Decimal(i * 100)) for i in range(1, 13)],
+            [(i, Decimal(i * 50)) for i in range(1, 13)],
+        ]
         db.query.return_value = q
 
         with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
@@ -731,6 +732,8 @@ class TestGetMonthlyTrend:
         assert result["data"][11]["revenue"] == 1200.0
         assert result["data"][11]["cost"] == 600.0
         assert result["data"][11]["profit"] == 600.0
+        assert db.query.call_count == 2
+        assert q.all.call_count == 2
 
 
 @pytest.mark.parametrize("value", ["0.01", "1.23", "9999999999.99", 9999999999.99, 100])
