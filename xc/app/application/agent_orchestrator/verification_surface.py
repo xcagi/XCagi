@@ -360,6 +360,7 @@ def _browser(run: Any, step: Any, call: Any, output: dict, context: dict, contra
         or receipt.get("run_id") != run.run_id
         or receipt.get("artifacts")
         != [item for item in output["artifacts"] if item != receipt_artifact]
+        or receipt.get("downloads", []) != output.get("downloads", [])
     ):
         return _report("failed", "result_surface_binding_mismatch", "surface_receipt")
     if step.action == "execute":

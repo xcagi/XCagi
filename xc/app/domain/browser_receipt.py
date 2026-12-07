@@ -40,6 +40,26 @@ def observed_assertion(check: dict, actual: Any) -> dict:
     }
 
 
+def download_display_name(suggested: object, fallback: str) -> str:
+    """Return a display-only label; never interpret a webpage name as a path."""
+    if not isinstance(suggested, str) or not 1 <= len(suggested) <= 120:
+        return fallback
+    if suggested != suggested.strip() or suggested.startswith(".") or suggested.endswith("."):
+        return fallback
+    if not all(char.isalnum() or char in " ._-()" for char in suggested):
+        return fallback
+    if len(suggested.encode("utf-8")) > 180:
+        return fallback
+    stem = suggested.split(".", 1)[0].rstrip().upper()
+    if stem in {"CON", "PRN", "AUX", "NUL"} or (
+        len(stem) == 4 and stem[:3] in {"COM", "LPT"} and stem[3].isdigit()
+    ):
+        return fallback
+    if suggested.rpartition(".")[2].lower() != fallback.rpartition(".")[2].lower():
+        return fallback
+    return suggested
+
+
 def mark_delivery_incomplete(result: dict, error_code: str) -> None:
     if "execution_outcome" not in result:
         result["execution_outcome"] = result.get("outcome", "unknown")

@@ -141,6 +141,18 @@ def website():
                         "Content-Disposition": 'attachment; filename="../../report.json"',
                     },
                 )
+            if self.path == "/named-downloads":
+                return self.send(
+                    '<p id="ready">ready</p><a href="/named-a" download>Report A</a>'
+                    '<a href="/named-b" download>Report B</a>'
+                )
+            if self.path in {"/named-a", "/named-b"}:
+                name = "report-a.txt" if self.path == "/named-a" else "report-b.txt"
+                return self.send(
+                    b"same report",
+                    content_type="text/plain",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'},
+                )
             if self.path == "/duplicate":
                 return self.send("<button>Submit</button><button>Submit</button>")
             if self.path == "/prefilled":
@@ -318,6 +330,34 @@ def test_form_receipt_upload_and_durable_download(website, browser_executable, t
     assert json.loads(path.read_bytes()) == state["submissions"][0]
     assert hashlib.sha256(path.read_bytes()).hexdigest() == download["sha256"]
     assert any(item["mime_type"] == "image/png" for item in result["artifacts"])
+
+
+def test_download_events_keep_names_without_reusing_physical_paths(
+    website, browser_executable, tmp_path
+):
+    origin, _ = website
+    result = run(
+        {
+            "url": origin + "/named-downloads",
+            "steps": [
+                {"action": "download", "locator": {"role": "link", "name": "Report A"}},
+                {"action": "download", "locator": {"role": "link", "name": "Report B"}},
+            ],
+            "verify": [text_check("#ready", "ready")],
+        },
+        tmp_path,
+        origin,
+        browser_executable,
+    )
+    assert result["success"], result
+    first, second = result["artifacts"]
+    assert first["download"] == {"step_index": 0, "tab": "main", "display_name": "report-a.txt"}
+    assert second["download"] == {"step_index": 1, "tab": "main", "display_name": "report-b.txt"}
+    assert first["path"] != second["path"]
+    assert all(Path(item["path"]).parent == tmp_path for item in (first, second))
+    assert all(item["name"].startswith("download-") for item in (first, second))
+    assert Path(first["path"]).read_bytes() == Path(second["path"]).read_bytes() == b"same report"
+    assert first["sha256"] == second["sha256"]
 
 
 def test_failed_postcondition_is_uncertain_and_never_replays(website, browser_executable, tmp_path):

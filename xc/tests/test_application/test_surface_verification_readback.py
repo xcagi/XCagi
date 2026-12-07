@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import time
 from types import SimpleNamespace
 
@@ -21,7 +23,7 @@ from app.application.agent_orchestrator.verification_surface import execution_su
 from app.application.computer_use import ComputerUseService
 from app.application.tools.browser import _persist_artifacts
 from app.domain.browser_contract import BrowserExecute
-from app.domain.browser_receipt import evidence_hash, observed_assertion
+from app.domain.browser_receipt import download_display_name, evidence_hash, observed_assertion
 from app.infrastructure.mcp.config import McpServerConfig
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
@@ -132,6 +134,95 @@ def native_browser(item, tmp_path, *, actual="Saved #42", binding=True):
         execution_surface_binding(item.run, item.step.params, item.context) if binding else {},
     )
     complete(item, output)
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("11月采购明细.xlsx", "11月采购明细.xlsx"),
+        ("Report (1).XLSX", "Report (1).XLSX"),
+        ("../report.xlsx", None),
+        ("a\\b.xlsx", None),
+        ("CON.xlsx", None),
+        ("COM¹.xlsx", None),
+        ("a\n.xlsx", None),
+        ("a\u202e.xlsx", None),
+        ("a" * 121 + ".xlsx", None),
+        ("a.json", None),
+        ("https://example.test/a.xlsx", None),
+        ("x?.xlsx", None),
+        (" report.xlsx", None),
+        ("报告" * 50 + ".xlsx", None),
+        (None, None),
+        (".hidden.xlsx", None),
+    ],
+)
+def test_download_display_name_is_not_a_storage_path(name, expected):
+    fallback = "download-abcd.xlsx"
+    assert download_display_name(name, fallback) == (expected or fallback)
+
+
+def test_download_events_share_content_but_keep_original_step_binding(owner, tmp_path):
+    item = case(
+        owner,
+        params={
+            "url": "https://example.test/form",
+            "steps": [
+                {"action": "download", "locator": {"text": "A"}},
+                {"action": "download", "locator": {"text": "B"}},
+            ],
+            "verify": [{"kind": "text", "locator": {"selector": "#result"}, "expected": "ok"}],
+        },
+    )
+    plan = BrowserExecute.model_validate(item.step.params).model_dump(exclude_none=True)
+    content = b"same report"
+    digest = hashlib.sha256(content).hexdigest()
+    artifacts = []
+    for index, name in enumerate(("A.txt", "B.txt")):
+        path = tmp_path / f"download-{index}.txt"
+        path.write_bytes(content)
+        artifacts.append(
+            {
+                "name": path.name,
+                "path": str(path),
+                "size": len(content),
+                "sha256": digest,
+                "download": {"step_index": index, "tab": "main", "display_name": name},
+            }
+        )
+    output = {
+        "success": True,
+        "verified": True,
+        "outcome": "succeeded",
+        "run_id": item.run.run_id,
+        "steps": [
+            {"index": i, "action": "download", "status": "completed", "verification": []}
+            for i in range(2)
+        ],
+        "verification": [observed_assertion(plan["verify"][0], "ok")],
+        "artifacts": artifacts,
+    }
+    _persist_artifacts(
+        output,
+        tmp_path,
+        item.run.run_id,
+        int(item.context["user_id"]),
+        str(item.context["tenant_id"]),
+        execution_surface_binding(item.run, item.step.params, item.context),
+    )
+    first, second = output["downloads"]
+    file, receipt = output["artifacts"]
+    assert first["artifact_id"] == second["artifact_id"] == file["artifact_id"]
+    assert [first["step_index"], second["step_index"]] == [0, 1]
+    assert [first["display_name"], second["display_name"]] == ["A.txt", "B.txt"]
+    assert artifact_path(item.run.run_id, file["artifact_id"]).read_bytes() == content
+    saved = json.loads(artifact_path(item.run.run_id, receipt["artifact_id"]).read_bytes())
+    assert saved["downloads"] == output["downloads"]
+    assert saved["binding"]["call_id"] == item.call.call_id
+    complete(item, output)
+    assert verify(item)["status"] == "verified"
+    item.call.output["downloads"][0]["display_name"] = "different.txt"
+    assert verify(item)["status"] != "verified"
 
 
 def test_native_browser_records_and_downloads_are_independently_read(owner, tmp_path, monkeypatch):

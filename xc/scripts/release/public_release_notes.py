@@ -50,7 +50,7 @@ def daily_public_notes(project: Path, day: str) -> list[str]:
         return []
     headings = re.split(r"(?m)^## ", text)
     sections = [section.splitlines()[1:] for section in headings[1:]
-                if section.splitlines()[0].strip() == "对外候选说明"]
+                if section.splitlines() and section.splitlines()[0].strip() == "对外候选说明"]
     if len(sections) != 1:
         return []
     notes = []
