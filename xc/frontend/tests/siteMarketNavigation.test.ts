@@ -110,3 +110,13 @@ it('desktop and website mount the same market presentation rather than maintaini
   expect(web).not.toContain('AiStoreResults')
   expect(web).not.toContain('ai-store.css')
 })
+
+it('both market adapters use the desktop default employee category and one toolbar', () => {
+  const desktop = readFileSync(join(process.cwd(), 'src/views/ModStore.vue'), 'utf8')
+  const web = readFileSync(join(site, 'MODstore_deploy/market/src/views/AiStoreView.vue'), 'utf8')
+  const webCatalog = readFileSync(join(site, 'MODstore_deploy/market/src/views/ai-store/useAiStoreCatalog.ts'), 'utf8')
+  expect(desktop).toContain('MARKET_DEFAULT_EMPLOYEE_TAB')
+  expect(webCatalog).toContain('return MARKET_DEFAULT_EMPLOYEE_TAB')
+  expect(webCatalog).toContain("hint === 'all' || attachModId.value")
+  expect(web).toMatch(/class="store-toolbar">\s*<AiStoreFilters/)
+})
