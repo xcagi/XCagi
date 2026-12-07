@@ -17,7 +17,7 @@ it('all official pages are exact static projections of the one canonical navigat
   const page = parse(sharedHeader)
   const navLinks = (selector: string) => Array.from(page.querySelectorAll<HTMLAnchorElement>(selector)).map((link) => [link.dataset.nav, link.getAttribute('href'), link.textContent?.trim()])
   expect(navLinks('#main-nav [data-nav]')).toEqual(navLinks('#mobile-menu [data-nav]'))
-  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','market','verify','contact','developer','world-will','download-breakpoints','download-goals'])
+  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','evolution','market','verify','contact','developer','world-will','download-breakpoints','download-goals'])
 })
 
 it('native homepage destinations match the shared header and expose a no-script footer fallback', () => {
@@ -54,5 +54,14 @@ it('mobile market stays reachable through repeated open, Escape, overlay and lin
     expect(menu.getAttribute('aria-hidden')).toBe('true')
     expect(menu.hasAttribute('inert')).toBe(true)
     expect(document.body.classList.contains('nav-open')).toBe(false)
+  }
+})
+
+it('version evolution is reachable in desktop, mobile and the homepage footer', () => {
+  const page = parse(html)
+  for (const selector of ['#main-nav', '#mobile-menu', '.footer-links']) {
+    const links = page.querySelectorAll(selector + ' [data-nav="evolution"]')
+    expect(links).toHaveLength(1)
+    expect(links[0].getAttribute('href')).toBe('/download/releases')
   }
 })

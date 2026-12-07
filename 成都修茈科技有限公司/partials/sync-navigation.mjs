@@ -24,8 +24,8 @@ for (const file of readdirSync(site).filter(file => file.endsWith('.html'))) {
   if (left < 0 || right < left || source.indexOf(begin, left + begin.length) !== -1 || source.indexOf(end, right + end.length) !== -1) {
     report(file + ': missing or repeated navigation projection'); continue
   }
-  const key = ({ index: 'product', services: 'product', 'download-releases': 'download' })[page] || page
-  const state = page === 'services' || page === 'download-releases' ? 'location' : 'page'
+  const key = ({ index: 'product', services: 'product', 'download-releases': 'evolution' })[page] || page
+  const state = page === 'services' ? 'location' : 'page'
   const generated = template.replace(/<a\b[^>]*>/g, (tag) => {
     if (!tag.includes('data-nav="' + key + '"')) return tag
     const active = tag.includes('class="') ? tag.replace('class="', 'class="active ') : tag.replace('<a ', '<a class="active" ')
