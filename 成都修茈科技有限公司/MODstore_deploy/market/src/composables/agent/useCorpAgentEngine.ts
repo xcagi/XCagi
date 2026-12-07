@@ -129,34 +129,34 @@ async function tryCorpLlmChat(
   imageDataUrl?: string | null,
 ): Promise<string | null> {
   const recent = history.filter((m) =>
-      (m.role === 'user' || (m.role === 'assistant' && !isPublicAssistantDraft(m.content))) && !m.isLoading && !m.isError,
-    )
-    // handleInput 已将本轮用户消息写入 store，最终请求末尾会再加入其多模态正文。
-    if (recent[recent.length - 1]?.role === 'user') recent.pop()
-    // Keep the original need and most recent turns within the public API budget.
-    // Never slice a message mid-sentence to make it fit.
-    const first = recent.find(m => m.role === 'user' && m.content.length <= 16000)
-    let budget = 48000 - (first?.content.length ?? 0)
-    const selected: AgentMessage[] = []
-    for (const m of [...recent].reverse()) {
-      if (m === first || selected.length >= 18 || m.content.length > 16000) continue
-      if (m.content.length > budget) continue
-      selected.unshift(m)
-      budget -= m.content.length
-    }
-    if (first) selected.unshift(first)
-    const historyMsgs = selected.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+    (m.role === 'user' || (m.role === 'assistant' && !isPublicAssistantDraft(m.content))) && !m.isLoading && !m.isError,
+  )
+  // handleInput 已将本轮用户消息写入 store，最终请求末尾会再加入其多模态正文。
+  if (recent[recent.length - 1]?.role === 'user') recent.pop()
+  // Keep the original need and most recent turns within the public API budget.
+  // Never slice a message mid-sentence to make it fit.
+  const first = recent.find(m => m.role === 'user' && m.content.length <= 16000)
+  let budget = 48000 - (first?.content.length ?? 0)
+  const selected: AgentMessage[] = []
+  for (const m of [...recent].reverse()) {
+    if (m === first || selected.length >= 18 || m.content.length > (m.role === 'assistant' ? 24000 : 16000)) continue
+    if (m.content.length > budget) continue
+    selected.unshift(m)
+    budget -= m.content.length
+  }
+  if (first) selected.unshift(first)
+  const historyMsgs = selected.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
 
-    const visitorId = getOrCreateCorpVisitorId()
-    const userContent = buildUserMultimodalContent(userText, imageDataUrl ? [imageDataUrl] : [])
+  const visitorId = getOrCreateCorpVisitorId()
+  const userContent = buildUserMultimodalContent(userText, imageDataUrl ? [imageDataUrl] : [])
 
-    const res = (await api.agentCorpChat({
-      messages: [...historyMsgs, { role: 'user', content: userContent }],
-      page_id: pageId,
-      page_context: pageContext,
-      visitor_id: visitorId,
-    })) as { content?: string; message?: string; success?: boolean }
+  const res = (await api.agentCorpChat({
+    messages: [...historyMsgs, { role: 'user', content: userContent }],
+    page_id: pageId,
+    page_context: pageContext,
+    visitor_id: visitorId,
+  })) as { content?: string; message?: string; success?: boolean }
 
-    const text = (res?.content || res?.message || '').trim()
-    return res?.success === false || isPublicAssistantDraft(text) ? null : text || null
+  const text = (res?.content || res?.message || '').trim()
+  return res?.success === false || isPublicAssistantDraft(text) ? null : text || null
 }
