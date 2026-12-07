@@ -659,3 +659,24 @@ def test_explicit_control_requeues_yielded_parent_once_after_verified_child(rece
         ("running", "completed"),
     ]
     _assert_execution_counts(state, resumes=1)
+
+
+@pytest.mark.parametrize("run_id", ["", "original-run"])
+@pytest.mark.parametrize("code", ["desktop_host_required", "runtime_identity_conflict", "runtime_policy_blocked"])
+def test_admission_failure_preserves_public_shape_and_fresh_lists(run_id, code):
+    from app.application.agent_runtime.public_result import _failure
+
+    expected = {
+        "handler": "agent", "runtime": "xiaox", "run_id": run_id,
+        "ok": False, "business_completed": False, "verified_operations": False,
+        "retryable": False, "legacy_fallback_allowed": False, "output": "", "rounds": 0,
+        "tool_calls": [], "trajectory": [], "session_messages": [], "run_events": [],
+        "error_code": code, "exit_status": code, "error": "拒绝执行",
+    }
+    result = _failure(code, "拒绝执行", run_id=run_id)
+    assert result == expected
+    assert json.loads(json.dumps(result)) == expected
+    for key in ("tool_calls", "trajectory", "session_messages", "run_events"):
+        result[key].append({"test": True})
+    assert _failure(code, "拒绝执行", run_id=run_id) == expected
+    assert base_runtime_result(run_id)["runtime_completed"] is False

@@ -21,7 +21,7 @@
 
 ## 主要页面
 
-- [首页](https://xiu-ci.com/)：XCAGI 官网首页，产品总览与公开工作轨迹。
+- [首页](https://xiu-ci.com/)：XCAGI 官网首页，产品总览与经归类的产品成长摘要；研发变更不代表正式上线。
 - [关于修茈](https://xiu-ci.com/about.html)：公司介绍、产品结构与统一宿主理念。
 - [解决方案](https://xiu-ci.com/solutions.html)：小X职业顾问、企业需求提交与人工联系的统一入口。
 - [客户案例](https://xiu-ci.com/cases.html)：当前没有通过公开授权和证据核验的客户案例可展示。案例材料只会在授权、脱敏和结果复核完成后发布。
@@ -29,6 +29,7 @@
 - [产品下载](https://xiu-ci.com/download)：各平台支持状态、可用版本与安装包信息。
 - [验证中心](https://xiu-ci.com/verify.html)：实机验证记录与完整技术证据。
 - [能力中心](https://xiu-ci.com/capabilities/)：已验证能力清单、正式支持平台与证据自动生成的技术验证矩阵。
+- [世界意志](https://xiu-ci.com/world-will)：产品成长、改进计划、已知问题与 AI 团队分工；原始技术记录独立追溯。
 - [可视化展示](https://xiu-ci.com/visualization)：AI 业务与软件下载数据可视化。
 - [新闻资讯](https://xiu-ci.com/news.html)：产品动态与企业业务自动化行业观察。
 - [开发者中心](https://xiu-ci.com/developer.html)：第三方开发者门户与开放生态说明。

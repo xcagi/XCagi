@@ -599,6 +599,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
         STATE.goalsLoading = false
         STATE.goalsLoaded = true
         renderBoardLists()
+        if (window.XCAGICustomerValue) window.XCAGICustomerValue.renderHall(STATE.goalBoard, document.getElementById('hall-customer-progress'))
         if (STATE.data) renderReport(STATE.data)
       })
   }
@@ -736,6 +737,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
       if (detail) detail.hidden = true
     }
     STATE.data = data
+    if (window.XCAGICustomerValue) window.XCAGICustomerValue.renderTeam(data, current && data.schema !== 'fallback-action-board' && data.schema !== 'unavailable', document.getElementById('hall-customer-team'))
     var cadence = data.cadence || {}
     var reportTitle = document.getElementById('hall-report-title')
     if (reportTitle) reportTitle.textContent = current && data.schema !== 'fallback-action-board' ? '今日战报' : '今日运行状态待同步'
