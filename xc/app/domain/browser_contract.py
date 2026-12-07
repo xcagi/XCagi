@@ -81,7 +81,9 @@ class BrowserCheck(BrowserInput):
     def meaningful_check(self):
         if self.kind != "url" and self.locator is None:
             raise ValueError("element checks require a locator")
-        if self.kind != "visible" and not self.expected:
+        if self.kind in {"text", "value"} and "expected" not in self.model_fields_set:
+            raise ValueError("this check requires an explicit expected value")
+        if self.kind == "url" and not self.expected:
             raise ValueError("this check requires a nonempty expected value")
         if self.kind == "visible":
             if "expected" not in self.model_fields_set:
