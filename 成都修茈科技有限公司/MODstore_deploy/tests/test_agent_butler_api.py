@@ -950,8 +950,100 @@ def test_public_consultation_retries_truncated_and_discards_trace(client, monkey
     assert response.json() == {
         "success": True, "content": "完整中文答复", "message": "完整中文答复",
     }
-    assert [c.kwargs["max_tokens"] for c in captured.await_args_list] == [1536, 2000]
+    assert [c.kwargs["max_tokens"] for c in captured.await_args_list] == [1536, 8192]
     assert all("We need" not in str(c.kwargs["messages"]) for c in captured.await_args_list)
+
+
+@pytest.mark.parametrize("recovered", [False, True])
+def test_public_consultation_detects_mid_quote_even_on_stop(client, monkeypatch, recovered):
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    partial = {"ok": True, "content": '### 1. 确认输入与规则\n避免出现“同一字段不同表', "finish_reason": "stop"}
+    good = {"ok": True, "content": '避免出现“同一字段不同表”。\n\n### 试跑演示\n请先准备样表。', "finish_reason": "STOP"}
+    dispatch = AsyncMock(side_effect=[partial, good if recovered else partial])
+    monkeypatch.setattr(butler, "chat_dispatch", dispatch)
+    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""), patch(
+        "modstore_server.solution_advisor_catalog.advisor_catalog_items", return_value=[]
+    ):
+        response = client.post("/api/agent/butler/corp-chat", json={
+            "page_id": "solutions", "messages": [{"role": "user", "content": "如何核对两表？"}],
+            "page_context": "仅供定位的页面标题",
+        })
+    assert [call.kwargs["max_tokens"] for call in dispatch.await_args_list] == [3072, 8192]
+    retry = dispatch.await_args.kwargs["messages"]
+    assert all("同一字段不同表" not in m["content"] for m in retry)
+    assert "仅供定位的页面标题" not in retry[0]["content"]
+    assert "仅供定位的页面标题" in retry[-1]["content"] and retry[-1]["role"] == "user"
+    assert response.status_code == (200 if recovered else 503)
+    if recovered:
+        assert response.json()["content"] == good["content"]
+    else:
+        assert "同一字段不同表" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_answer", [False, True])
+async def test_gemini_consultation_keeps_system_and_omits_thoughts(monkeypatch, has_answer):
+    from modstore_server import llm_chat_proxy as proxy
+
+    parts = [{"thought": True, "text": "内部推理"}]
+    if has_answer:
+        parts += [{"text": "给访客的答复。"}]
+    upstream = {"candidates": [{"finishReason": "STOP", "content": {"parts": parts}}]}
+    client = AsyncMock()
+    client.post.return_value = SimpleNamespace(status_code=200, text=json.dumps(upstream))
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=client)
+    context.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda **_: context)
+    messages = [
+        {"role": "system", "content": "服务端商业条款"},
+        {"role": "assistant", "content": "先前答复"},
+        {"role": "user", "content": "现在的提问"},
+    ]
+    response = await proxy.chat_google("fixture", "test", messages, max_tokens=3072)
+    payload = client.post.await_args.kwargs["json"]
+    assert payload["systemInstruction"] == {"parts": [{"text": "服务端商业条款"}]}
+    assert [c["role"] for c in payload["contents"]] == ["model", "user"]
+    assert payload["generationConfig"]["maxOutputTokens"] == 3072
+    assert response["content"] == ("给访客的答复。" if has_answer else "")
+    assert response["finish_reason"] == "STOP"
+
+
+@pytest.mark.parametrize("text, invalid", [
+    ("普通短答", False), ("一组“已闭合引用”。", False),
+    ("~~~\n内容", True), ("~~~~\n~~~\n正文", True), ("~~~\n放一个“\n~~~", False),
+    ("`“` 是一个字符。", False), ("最后一段「未完成", True),
+])
+def test_public_reply_structure_respects_markdown_content(text, invalid):
+    from modstore_server.agent_butler_api_merged import _public_reply_looks_cut_off
+
+    assert _public_reply_looks_cut_off(text) is invalid
+
+
+@pytest.mark.parametrize("messages", [
+    [{"role": "user", "content": "x" * 16_001}],
+    [{"role": "user", "content": "x" * 13_000}] * 5,
+    [{"role": "user", "content": "x"}] * 33,
+    [{"role": "assistant", "content": "上一条答复"}],
+    [{"role": "user", "content": [{"type": "audio", "data": "x"}]}],
+])
+def test_public_consultation_validates_history_before_dispatch(client, messages):
+    assert client.post("/api/agent/butler/corp-chat", json={"messages": messages}).status_code == 422
+
+
+def test_public_consultation_preserves_image_and_context():
+    from modstore_server.agent_butler_api import CorpChatDTO, _build_corp_messages
+
+    parts = [{"type": "text", "text": "请解释图表"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+    body = CorpChatDTO(messages=[{"role": "user", "content": parts}], page_context="页面资料")
+    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
+        msgs = _build_corp_messages(body)
+    assert "页面资料" not in msgs[0]["content"]
+    assert "页面资料" in msgs[-1]["content"][0]["text"]
+    assert msgs[-1]["content"][1:] == parts
 
 
 def test_advisor_compound_commercial_question_preserves_catalog_and_question(client, monkeypatch):

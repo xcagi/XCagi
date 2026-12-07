@@ -6,6 +6,7 @@ import CorpButlerRoot from './CorpButlerRoot.vue'
 import FloatingAgentPanel from '../components/floating-agent/FloatingAgentPanel.vue'
 import { useAgentStore } from '../stores/agent'
 import { CORP_RECEPTION_GREETING } from '../content/siteKnowledge'
+import type { XcContactIntake } from './contactIntakeBridge'
 import { bindCorpReceptionSession } from './corpReceptionSession'
 import { speakCorpIntro } from './corpPageIntro'
 
@@ -51,18 +52,53 @@ describe('public reception', () => {
       const { store, wrapper } = visit()
       store.addMessage({
         id: 'corp-msg-markdown', role: 'assistant',
-        content: '**买断**\n\n- 已购软件永久使用\n- [价格](/pricing.html)\n\n<script>alert(1)</script>',
+        content: '## 企业方案\n\n### 1. 确认输入与规则\n\n避免出现“同一字段不同表”。\n\n### 价格边界\n\n**买断**\n\n- 已购软件永久使用\n- [价格](/pricing.html)\n\n### 试跑演示\n\n<script>alert(1)</script>',
         timestamp: 1,
       })
       await nextTick()
       const body = wrapper.get('.career-advisor-bubble .career-advisor-markdown')
+      expect(body.get('h2').text()).toBe('企业方案')
+      expect(body.findAll('h3').map(h => h.text())).toEqual(['1. 确认输入与规则', '价格边界', '试跑演示'])
       expect(body.get('strong').text()).toBe('买断')
       expect(body.findAll('li')).toHaveLength(2)
       expect(body.get('a').attributes('href')).toBe('/pricing.html')
       expect(body.find('script').exists()).toBe(false)
+      expect(wrapper.get('.career-advisor-suggestion').findAll('h3')).toHaveLength(3)
       expect(wrapper.get('.career-advisor-suggestion').get('strong').text()).toBe('买断')
       wrapper.unmount()
     } finally {
+      history.replaceState({}, '', originalPath)
+      target.remove()
+    }
+  })
+
+  it('retries in place and hands the reviewed full reply to the questionnaire', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.append(target)
+    history.replaceState({}, '', '/solutions.html')
+    const { wrapper, store } = visit()
+    const applyAdvisorSummary = vi.fn(() => true)
+    window.XcContactIntake = { applyDraft: vi.fn(), applyAdvisorSummary } as unknown as XcContactIntake
+    try {
+      store.addMessage({ id: 'corp-msg-question', role: 'user', content: '了解订单', timestamp: 1 })
+      store.addMessage({ id: 'corp-msg-failed', role: 'assistant', content: '请重试', timestamp: 2, isError: true })
+      await nextTick()
+      await wrapper.get('.career-advisor-recovery button').trigger('click')
+      expect(store.messages.map(m => m.content)).toEqual(['了解订单', '您可以先了解考勤整理。'])
+      const fullPlan = '输入字段。'.repeat(1800) + '\n价格边界与试跑演示。'
+      store.updateLastMessage({ content: fullPlan })
+      await nextTick()
+      await wrapper.get('.career-advisor-solution-body button').trigger('click')
+      const draft = wrapper.get<HTMLTextAreaElement>('#advisor-plan-summary')
+      expect(draft.element.value).toBe(fullPlan)
+      expect(applyAdvisorSummary).not.toHaveBeenCalled()
+      await wrapper.get('.career-advisor-plan').trigger('submit')
+      expect(applyAdvisorSummary).toHaveBeenCalledWith(fullPlan)
+    } finally {
+      wrapper.unmount()
+      delete window.XcContactIntake
       history.replaceState({}, '', originalPath)
       target.remove()
     }

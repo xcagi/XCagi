@@ -20,7 +20,7 @@ class PublicContactDTO(BaseModel):
     email: str = Field(..., min_length=4, max_length=256)
     phone: str = Field("", max_length=64)
     company: str = Field("", max_length=256)
-    message: str = Field("", max_length=8000)
+    message: str = Field("", max_length=32000)
     source: str = Field("home", max_length=64)
     campaign: str = Field("", max_length=128)
     medium: str = Field("", max_length=64)

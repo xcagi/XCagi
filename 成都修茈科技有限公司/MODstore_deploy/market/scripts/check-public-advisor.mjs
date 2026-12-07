@@ -17,6 +17,11 @@ try {
   }
   await page.goto(origin + '/solutions.html', { waitUntil: 'domcontentloaded' })
   await page.locator('#career-advisor-input').waitFor({ timeout: 30000 })
+  const health = await page.request.get(origin + '/api/health', { timeout: 10000 }).catch(() => null)
+  if (health?.ok()) {
+    const identity = await health.json().catch(() => ({}))
+    console.log('Public runtime identity', JSON.stringify({ git_sha: identity.git_sha, release_id: identity.release_id }))
+  }
   const actualAsset = await page.locator('script[data-xc-corp-butler-js]').getAttribute('src')
   console.log('Widget entry', actualAsset)
   check(new URL(actualAsset, origin).href === new URL(expectedAsset, origin).href, 'widget asset version')

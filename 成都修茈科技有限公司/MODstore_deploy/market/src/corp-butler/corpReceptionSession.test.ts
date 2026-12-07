@@ -50,6 +50,22 @@ describe('public website conversation continuity', () => {
     expect(open('advisor').messages).toEqual([question, answer])
   })
 
+  it('retains legacy advisor text as unverified across migration and new messages', () => {
+    const store = open('advisor')
+    store.addMessage(msg(1, 'user', '旧版问题'))
+    store.addMessage(msg(2, 'assistant', '避免出现“同一字段不同表'))
+    const record = JSON.parse(sessionStorage.getItem(RECEPTION_SESSION_KEY)!)
+    delete record.format
+    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify(record))
+    const migrated = open('advisor')
+    expect(migrated.messages[1].publicHistoryUnverified).toBe(true)
+    migrated.addMessage(msg(3, 'user', '重新咨询'))
+    migrated.addMessage(msg(4, 'assistant', '确认完整。'))
+    const restored = open('advisor')
+    expect(restored.messages[1].publicHistoryUnverified).toBe(true)
+    expect(restored.messages[3].publicHistoryUnverified).toBeUndefined()
+  })
+
   it('prefills only the reviewed wording one time and never sends an advisor message', () => {
     open('reception').addMessage(msg(1, 'user', '旧的问题'))
     expect(takeCorpAdvisorDraft()).toBe('')

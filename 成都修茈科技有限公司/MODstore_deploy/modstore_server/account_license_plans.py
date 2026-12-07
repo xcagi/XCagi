@@ -184,12 +184,17 @@ def public_software_price_summary() -> str:
     terms = public_commercial_terms()
     parts = []
     if plan:
-        parts.append(f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，已购标准功能永久使用。")
+        parts.append(
+            f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，一次付费，永久使用已购标准功能，"
+            "含客户、商品、订单与出货管理及 AI 入口。"
+        )
     minimum = terms.get("customization_from_cents")
     if isinstance(minimum, int) and minimum >= 0:
-        parts.append(f"业务定制 {minimum / 100:,g} 元起，按确认的范围报价。")
+        parts.append(
+            f"业务定制 {minimum / 100:,g} 元起，确认交付内容、验收方式和总报价后下单。"
+        )
     if terms.get("ai_billing") == "usage":
-        parts.append("AI 使用费按实际用量另计。")
+        parts.append(terms.get("ai_description") or "AI 使用费按实际用量另计。")
     trial = account_license_plan("saas-trial-30")
     if trial and all(
         isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
@@ -200,7 +205,7 @@ def public_software_price_summary() -> str:
             "这是体验商品口径，不代表自助试跑环境或无剪辑演示已经核验。"
         )
     parts.append("查看[官网价格说明](/pricing.html)。")
-    return "".join(parts)
+    return "\n\n".join(parts)
 
 
 __all__ = [
@@ -213,4 +218,5 @@ __all__ = [
     "is_legacy_account_license_plan_id",
     "public_account_license_plans",
     "public_commercial_terms",
+    "public_software_price_summary",
 ]
