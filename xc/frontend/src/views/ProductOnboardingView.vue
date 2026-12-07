@@ -151,7 +151,7 @@ import { fetchProductSku } from '@/utils/productSku'
 import { authApi } from '@/api/auth'
 import { clearDeliverableStatusCache, fetchOnboardingIndustryCatalog } from '@/utils/platformShellApi'
 import { DEFAULT_INDUSTRY_ID } from '@/constants/industryDefaults'
-import { parseFlowStepQuery, saveProductFlowLastStep, setRuntimeOnboardingOpenIndustryIds } from '@/constants/productFlow'
+import { parseFlowStepQuery, saveProductFlowLastStep } from '@/constants/productFlow'
 import { useProductOnboardingState } from './product-onboarding/useProductOnboardingState'
 import { useProductOnboardingNav } from './product-onboarding/useProductOnboardingNav'
 import { useProductOnboardingActions } from './product-onboarding/useProductOnboardingActions'
@@ -291,11 +291,8 @@ onMounted(async () => {
   }
   try {
     onboardingCatalog.value = await fetchOnboardingIndustryCatalog()
-    if (onboardingCatalog.value?.open_industry_ids?.length) {
-      setRuntimeOnboardingOpenIndustryIds(onboardingCatalog.value.open_industry_ids)
-    }
   } catch {
-    /* 离线兜底：仅展示 preset 名称 */
+    /* 离线兜底：使用统一企业行业目录，不推断模块授权 */
   } finally {
     onboardingCatalogLoaded.value = true
   }

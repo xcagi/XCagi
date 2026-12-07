@@ -1,6 +1,7 @@
 import { xcmaxAdminApi } from '@/api/xcmaxAdmin'
 import { appAlert } from '@/utils/appDialog'
 import { apiFetch } from '@/utils/apiBase'
+import { isCompanyIndustryChoice } from '@/constants/onboardingIndustryCatalog'
 import type { AdminUser, AssignableMod, LocalProfile, WalletRow } from './types'
 import type { AdminEntitlementsState } from './useAdminEntitlementsState'
 
@@ -141,8 +142,23 @@ export function useAdminEntitlementsActions(state: AdminEntitlementsState) {
     showNewAccountPassword.value = true
   }
 
+  function accountIndustry(tier: string, industryId: string, existing = ''): string {
+    if (tier === 'admin') return '管理端'
+    if (tier === 'personal') return '通用'
+    const id = (industryId || '通用').trim()
+    if (id === '考勤' && existing === '考勤') return id
+    if (!isCompanyIndustryChoice(id)) throw new Error('请选择企业实际所属行业，考勤属于系统 Mod')
+    return id
+  }
+
+  function accountIndustries(tier: string, industryId: string, previous: string[]): string[] {
+    if (tier !== 'enterprise') return [industryId]
+    return [...new Set([...previous.filter(isCompanyIndustryChoice), industryId])]
+  }
+
   async function applyProfileToUser(user: AdminUser, tier: string, industryId: string) {
-    const entitled = industryId ? [industryId] : ['通用']
+    industryId = accountIndustry(tier, industryId)
+    const entitled = [industryId]
     await xcmaxAdminApi.setUserProfile(user.id, {
       username: user.username,
       tier,
@@ -167,6 +183,7 @@ export function useAdminEntitlementsActions(state: AdminEntitlementsState) {
     }
     creatingAccount.value = true
     try {
+      accountIndustry(newAccount.value.tier, newAccount.value.industry_id)
       const email = newAccount.value.email.trim() || defaultEmailForUsername(username)
       await xcmaxAdminApi.createMarketUser({ username, password, email })
       await loadUsers()
@@ -229,10 +246,15 @@ export function useAdminEntitlementsActions(state: AdminEntitlementsState) {
   async function forcePushSelectedEntitlements() {
     if (!selectedUser.value) return
     const user = selectedUser.value
-    const entitled = [...profileEditing.value.entitled_industries]
-    if (profileEditing.value.industry_id && !entitled.includes(profileEditing.value.industry_id)) {
-      entitled.push(profileEditing.value.industry_id)
+    let industryId: string
+    try {
+      industryId = accountIndustry(profileEditing.value.tier, profileEditing.value.industry_id, user.industry_id)
+      if (industryId === '考勤') throw new Error('历史考勤绑定请先选择实际行业并保存，考勤 Mod 权益不变')
+    } catch (e) {
+      await appAlert(`强制推送失败：${e instanceof Error ? e.message : String(e)}`)
+      return
     }
+    const entitled = accountIndustries(profileEditing.value.tier, industryId, profileEditing.value.entitled_industries)
     const isEnterprise = profileEditing.value.tier === 'enterprise'
     const wallet = walletMap.value.get(user.id) || null
     forcePushingEntitlements.value = true
@@ -245,11 +267,11 @@ export function useAdminEntitlementsActions(state: AdminEntitlementsState) {
           is_admin: Boolean(user.is_admin),
           is_enterprise: Boolean(user.is_enterprise || isEnterprise),
           tier: profileEditing.value.tier,
-          industry_id: profileEditing.value.industry_id,
+          industry_id: industryId,
         },
         profile: {
           tier: profileEditing.value.tier,
-          industry_id: profileEditing.value.industry_id || '通用',
+          industry_id: industryId,
           account_tier: isEnterprise ? profileEditing.value.account_tier || '' : '',
           budget_range: profileEditing.value.budget_range || '',
           entitled_industries: entitled,
@@ -298,7 +320,7 @@ export function useAdminEntitlementsActions(state: AdminEntitlementsState) {
     // 初始化等级/行业编辑态：无本地 profile 时按远端标志推断默认值
     profileEditing.value = {
       tier: u.tier || (u.is_admin ? 'admin' : u.is_enterprise ? 'enterprise' : 'personal'),
-      industry_id: u.industry_id || '通用',
+      industry_id: u.industry_id || (u.is_admin ? '管理端' : '通用'),
       account_tier: u.account_tier || '',
       budget_range: u.budget_range || '',
       entitled_industries: Array.isArray(u.entitled_industries) ? [...u.entitled_industries] : [],
@@ -318,21 +340,20 @@ export function useAdminEntitlementsActions(state: AdminEntitlementsState) {
     profileSaving.value = true
     try {
       // 当前行业必须在已授权集合内（与后端校验一致）：自动并入避免 422
-      const entitled = [...profileEditing.value.entitled_industries]
-      if (profileEditing.value.industry_id && !entitled.includes(profileEditing.value.industry_id)) {
-        entitled.push(profileEditing.value.industry_id)
-      }
+      const industryId = accountIndustry(profileEditing.value.tier, profileEditing.value.industry_id, selectedUser.value.industry_id)
+      const entitled = accountIndustries(profileEditing.value.tier, industryId, profileEditing.value.entitled_industries)
       const isEnterprise = profileEditing.value.tier === 'enterprise'
       await xcmaxAdminApi.setUserProfile(selectedUser.value.id, {
         username: selectedUser.value.username,
         tier: profileEditing.value.tier,
-        industry_id: profileEditing.value.industry_id,
+        industry_id: industryId,
         account_tier: isEnterprise ? profileEditing.value.account_tier || undefined : undefined,
         budget_range: profileEditing.value.budget_range || undefined,
         entitled_industries: entitled,
       })
       selectedUser.value.tier = profileEditing.value.tier
-      selectedUser.value.industry_id = profileEditing.value.industry_id
+      selectedUser.value.industry_id = industryId
+      profileEditing.value.industry_id = industryId
       selectedUser.value.account_tier = isEnterprise ? profileEditing.value.account_tier : ''
       selectedUser.value.budget_range = profileEditing.value.budget_range
       selectedUser.value.entitled_industries = entitled

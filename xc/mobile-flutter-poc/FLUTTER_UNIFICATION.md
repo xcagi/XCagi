@@ -17,7 +17,7 @@
 | Avatar sizes and row spacing | `lib/src/theme/message_avatar_layout.dart` |
 | Message list | `lib/src/features/messages/message_list_screen.dart` |
 | Chat page | `lib/src/features/chat/chat_screen.dart` |
-| AI group list/chat | `lib/src/features/groups/groups_screen.dart` |
+| AI group list/chat | `lib/src/features/groups/ai_group_screens.dart` |
 | Employee catalog/profile | `lib/src/features/contacts/contacts_screen.dart` |
 | API models/endpoints | `lib/src/api/*`, `lib/src/data/mobile_repository.dart` |
 
@@ -32,8 +32,9 @@
 
 ## Stage 2: live data parity
 
-- Prefer `MobileRepository` over `demo_data.dart`; demo data is only a network/auth
-  fallback.
+- Production data is read through `MobileRepository` and its existing account-scoped
+  cache/state contracts. Historical sample conversations and group snapshots live
+  exclusively in `test/fixtures/`; never substitute them for network/auth failures.
 - Use `/api/mobile/v1/admin/home` for admin employee conversations.
 - Keep fixed conversation visibility stable: Xiao C always, super
   employees for enterprise/admin, customer service only for non-admin enterprise.

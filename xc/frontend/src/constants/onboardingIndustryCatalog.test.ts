@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   listOnboardingIndustryOptions,
+  isCompanyIndustryChoice,
   ONBOARDING_INDUSTRY_CATEGORIES,
   ONBOARDING_INDUSTRY_OPTIONS,
 } from './onboardingIndustryCatalog'
@@ -12,6 +13,12 @@ describe('onboardingIndustryCatalog', () => {
     expect(categoryIds.size).toBeGreaterThanOrEqual(9)
     expect(optionIds.length).toBeGreaterThanOrEqual(50)
     expect(new Set(optionIds).size).toBe(optionIds.length)
+    expect(optionIds).toContain('饰品包装')
+    expect(optionIds).not.toContain('考勤')
+    expect(isCompanyIndustryChoice('考勤')).toBe(false)
+    expect(isCompanyIndustryChoice('attendance-industry')).toBe(false)
+    expect(isCompanyIndustryChoice('管理端')).toBe(false)
+    expect(isCompanyIndustryChoice('软件信息')).toBe(true)
     expect(ONBOARDING_INDUSTRY_OPTIONS.every((item) => categoryIds.has(item.categoryId))).toBe(true)
   })
 

@@ -103,7 +103,7 @@ function nodeKindLabel(kind: string): string {
 <template>
   <main class="td">
     <header class="td__crumbs">
-      <button class="td__crumb" type="button" @click="router.push({ name: 'templates' })">← 返回模板市场</button>
+      <button class="td__crumb" type="button" @click="router.push({ name: 'templates' })">← 返回我的工作流模板</button>
     </header>
 
     <div v-if="loading" class="td__placeholder">加载中…</div>
@@ -125,7 +125,7 @@ function nodeKindLabel(kind: string): string {
             ><strong>{{ detail.install_count }}</strong> 次安装</span
           >
           <span :class="{ 'td__metric--paid': detail.price > 0 }">
-            {{ detail.price > 0 ? `¥ ${detail.price.toFixed(2)}` : '免费' }}
+            {{ detail.price > 0 ? '历史已购' : '已保存 / 已领取' }}
           </span>
           <span class="td__spacer" />
           <button class="td__btn td__btn--primary" type="button" :disabled="installing" @click="install">

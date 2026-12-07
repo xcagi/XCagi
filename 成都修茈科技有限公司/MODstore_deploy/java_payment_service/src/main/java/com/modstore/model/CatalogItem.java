@@ -5,6 +5,8 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Locale;
+import java.util.Set;
 
 @Data
 @Entity
@@ -48,6 +50,9 @@ public class CatalogItem {
     @Column(name = "is_public", nullable = false)
     private boolean publicItem = true;
 
+    @Column(name = "compliance_status", length = 32)
+    private String complianceStatus = "approved";
+
     @Column(name = "security_level", length = 32)
     private String securityLevel = "personal";
 
@@ -62,6 +67,17 @@ public class CatalogItem {
 
     @Column(name = "created_at")
     private LocalDateTime createdAt;
+
+    // This is the Python catalog's existing artifact contract, not a separate product table.
+    private static final Set<String> MARKET_PRODUCT_ARTIFACTS = Set.of("mod", "employee_pack", "bundle");
+
+    public static boolean supportsMarketProductArtifact(String value) {
+        return value != null && MARKET_PRODUCT_ARTIFACTS.contains(value.trim().toLowerCase(Locale.ROOT));
+    }
+
+    public boolean supportsNewMarketSale() {
+        return publicItem && "approved".equals(complianceStatus) && supportsMarketProductArtifact(artifact);
+    }
 
     @PrePersist
     protected void onCreate() {
