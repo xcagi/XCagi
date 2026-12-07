@@ -134,3 +134,14 @@ it('keeps build identities out of the customer download page while retaining ver
   expect(document.querySelector('a[href="/download-release.json"]')).not.toBeNull()
   expect(document.querySelector('a[href="/verify.html"]')).not.toBeNull()
 })
+
+
+it('uses mobile platform names without enabling unverified installers', async () => {
+  await open({ '/download-release.json': pointer(false) })
+  document.getElementById('android-tab')?.click()
+  const rows = Array.from(document.querySelectorAll('.download-item'))
+  expect(rows.map(row => row.querySelector('strong')?.textContent)).toEqual(['Android', 'iOS / iPadOS', 'HarmonyOS 鸿蒙'])
+  expect(rows.map(row => row.getAttribute('href'))).toEqual([null, null, null])
+  expect(document.getElementById('download-note')?.textContent).toContain('实际发布状态')
+  expect(document.querySelector('main')?.textContent).not.toContain('实验版')
+})

@@ -759,3 +759,9 @@ def test_fixed_release_guard_rejects_production_advance(tmp_path: Path) -> None:
             text=True,
         )
         assert (result.returncode == 0) == (expected == 0), result.stderr
+
+def test_release_builds_the_public_advisor():
+    script = (ROOT / "scripts/xcmax-immutable-release.sh").read_text(encoding="utf-8")
+    build = script.index("npm run build:corp-butler")
+    verify = script.index('[[ -s "$widget/corp-butler.js" && -s "$widget/corp-butler.css" ]]')
+    assert build < verify < script.index('chmod -R a-w "$BUILD_ROOT"')

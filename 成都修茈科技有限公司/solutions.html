@@ -492,7 +492,7 @@
                   <div class="form-field intake-mobile-field">
                     <label class="intake-checkbox-label">
                       <input type="checkbox" id="needMobile" name="needMobile" />
-                      <span>想了解 Android 实验版（当前非签约级；勾选表示咨询意向，不代表正式交付）</span>
+                      <span>想了解 XCAGI 移动端（Android、iOS、HarmonyOS；具体交付安排以实际发布状态为准）</span>
                     </label>
                   </div>
                   <div class="form-field">
@@ -515,7 +515,8 @@
                   </div>
                   <div class="form-field">
                     <label for="extraNote">补充说明</label>
-                    <textarea id="extraNote" name="extraNote" rows="2" maxlength="2000"></textarea>
+                    <textarea id="extraNote" name="extraNote" rows="2" maxlength="48000" aria-describedby="extraNote-error"></textarea>
+                    <span id="extraNote-error" class="form-error"></span>
                   </div>
                 </div>
 
@@ -606,11 +607,11 @@
 </footer>
 
 <button id="back-to-top" class="back-to-top" aria-label="回到顶部"></button>
-<script src="./main.js?v=20261208consultation1"></script>
+<script src="./main.js?v=20261208advisor2"></script>
 
 
 
-<script src="./contact-intake.js?v=20261207callback"></script>
+<script src="./contact-intake.js?v=20261208advisor2"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
   setTimeout(function () {
@@ -625,8 +626,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
 <div id="xc-corp-butler-root"></div>
-<link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261208consultation1" data-xc-corp-butler-css="1" />
-<script type="module" src="/corp-butler/corp-butler.js?v=20261208consultation1" data-xc-corp-butler-js="1"></script>
+<link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261208advisor2" data-xc-corp-butler-css="1" />
+<script type="module" src="/corp-butler/corp-butler.js?v=20261208advisor2" data-xc-corp-butler-js="1"></script>
 
 </body>
 </html>

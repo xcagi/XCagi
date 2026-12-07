@@ -155,3 +155,31 @@ def test_manual_only_metadata_must_be_boolean(tmp_path):
     write_skill(tmp_path, "bad", 'name: bad\nmanual_only: "false"', "bad")
     write_skill(tmp_path, "good", "name: good\nmanual_only: false", "good")
     assert [skill.name for skill in load_skills([tmp_path])] == ["good"]
+
+
+@pytest.mark.parametrize("manual_only", [True, False])
+@pytest.mark.parametrize("size", [1499, 1500, 1501, 5000])
+def test_explicit_skill_never_silently_truncates_body(tmp_path, monkeypatch, manual_only, size):
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    body = "字" * (size - 1) + "终"
+    write_skill(
+        tmp_path, "named",
+        f"name: named\nmanual_only: {str(manual_only).lower()}\ntriggers: inventory",
+        body,
+    )
+    skills = load_skills([tmp_path])
+    assert len(skills) == 1 and len(skills[0].content) == size
+    if size <= 1500:
+        assert skill_rules("/skill NAMED inventory", skills) == [f"技能「named」：{body}"]
+    else:
+        with pytest.raises(SkillSelectionError, match="不能完整加载"):
+            skill_rules("/skill NAMED inventory", skills)
+    expected = [] if manual_only else [f"技能「named」：{body[:1500]}"]
+    assert skill_rules("inventory", skills) == expected
+
+
+def test_oversized_explicit_skill_does_not_fall_back_to_automatic_match(monkeypatch):
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    skills = [Skill("long", "", (), "字" * 1501), Skill("short", "", ("inventory",), "guidance")]
+    with pytest.raises(SkillSelectionError, match="不能完整加载"):
+        skill_rules("/skill long inventory", skills)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { chromium } from '@playwright/test'
 
-// Exercise two anonymous consultations. The browser never opens or submits the intake form.
+// Exercise anonymous consultations and the published demo control. The browser never opens or submits the intake form.
 const origin = 'https://xiu-ci.com'
 const expectedHtml = await readFile(new URL('../../../solutions.html', import.meta.url), 'utf8')
 const expectedAsset = expectedHtml.match(/src="([^"]*\/corp-butler\/corp-butler\.js[^"]*)"/)?.[1]
@@ -12,7 +12,6 @@ try {
   const page = await browser.newPage()
   const publicChat = request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/corp-chat')
   page.on('request', request => {
-    if (request.method() === 'POST') console.log('POST path', new URL(request.url()).pathname)
     if (publicChat(request)) console.log('Public chat request sent')
   })
   page.on('requestfailed', request => {
@@ -28,13 +27,6 @@ try {
     if (!condition) failures.push(label)
   }
   await page.goto(origin + '/solutions.html', { waitUntil: 'domcontentloaded' })
-  const direct = await page.request.post(origin + '/api/agent/butler/corp-chat', {
-    data: { page_id: 'solutions', messages: [{ role: 'user', content: '了解本地部署和收费' }] },
-    timeout: 30000,
-  }).catch(() => null)
-  const directBody = await direct?.json().catch(() => ({}))
-  const directText = directBody?.content || directBody?.message || ''
-  console.log('Direct anonymous pricing check', JSON.stringify({ status: direct?.status(), both_prices: /3[,，]?000/.test(directText) && /999/.test(directText) }))
   await page.locator('#career-advisor-input').waitFor({ timeout: 30000 })
   const health = await page.request.get(origin + '/api/health', { timeout: 10000 }).catch(() => null)
   if (health?.ok()) {
@@ -65,7 +57,6 @@ try {
     const { text: quick } = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
     check(/3[,，]?000/.test(quick) && /999/.test(quick) && /部署|本地/.test(quick), 'deployment and both purchase prices via the actual quick button')
   } catch (error) {
-    console.log('Composer after first failure', JSON.stringify({ disabled: await page.locator('.career-advisor-form button[type=submit]').isDisabled(), errorBubbles: await page.locator('.career-advisor-message--error').count(), chatRows: await page.locator('.career-advisor-message').count() }))
     check(false, 'quick consultation: ' + error.message)
     await page.reload({ waitUntil: 'domcontentloaded' })
   }
@@ -80,6 +71,39 @@ try {
   check(await reply.locator('h2,h3').count() > 0 && await reply.locator('li').count() > 0, 'real heading and list elements in the chat bubble')
   check(!/^\s*(?:#{2,3}\s+|[-*]\s+)/m.test(await reply.innerText()), 'no visible Markdown delimiters')
   check((text.match(/“/g) || []).length === (text.match(/”/g) || []).length, 'closed Chinese quotation marks')
+  const suggestion = page.locator('.career-advisor-suggestion')
+  await suggestion.getByRole('link', { name: '官网价格说明' }).waitFor()
+  check(await suggestion.locator('h2,h3').count() > 0 && await suggestion.locator('li').count() > 0, 'real heading and list elements in the latest advice')
+  check(await reply.locator('strong').count() > 0 && await suggestion.locator('strong').count() > 0, 'real bold elements in both Markdown surfaces')
+  check(!/^\s*(?:#{2,3}\s+|[-*]\s+)/m.test(await suggestion.innerText()), 'no visible Markdown delimiters in the latest advice')
+
+  await page.locator('#career-advisor-input').fill('官网首页的播放演示和¥0免费体验在哪里？')
+  const entries = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
+  check(/¥0/.test(entries.text) && /不含企业业务模块/.test(entries.text) && /播放演示/.test(entries.text), 'free personal license and homepage video in direct answer')
+  for (const surface of [entries.reply, suggestion]) {
+    const free = surface.getByRole('link', { name: '免费体验个人版' })
+    const demo = surface.getByRole('link', { name: '官网首页' })
+    await free.waitFor()
+    await demo.waitFor()
+    const freeHref = new URL(await free.getAttribute('href'), origin)
+    check(freeHref.pathname === '/market/account-plans' && freeHref.searchParams.get('plan') === 'saas-personal-free', 'free entry points to the actual personal plan')
+    const demoHref = new URL(await demo.getAttribute('href'), origin)
+    check(demoHref.pathname === '/' && demoHref.hash === '#home-workspace-preview', 'demo entry points to the actual homepage control')
+    check(await surface.locator('strong').count() >= 2 && !(await surface.innerText()).includes('**'), 'bold rendered instead of raw delimiters')
+  }
+  // Follow the published demo link, without submitting any intake or purchase.
+  const [homepage] = await Promise.all([
+    page.context().waitForEvent('page'),
+    suggestion.getByRole('link', { name: '官网首页' }).click(),
+  ])
+  await homepage.waitForLoadState('domcontentloaded')
+  const play = homepage.getByRole('button', { name: '播放演示', exact: true })
+  await play.waitFor({ state: 'visible', timeout: 30000 })
+  await play.click()
+  await homepage.locator('#home-hero-promo').waitFor({ state: 'visible' })
+  await homepage.waitForFunction(() => (document.querySelector('#home-hero-promo')?.readyState ?? 0) >= 1, undefined, { timeout: 30000 })
+  await homepage.close()
+  check(true, 'homepage video control opens and media metadata loads')
   assert.deepEqual(failures, [])
 } finally {
   await browser.close()

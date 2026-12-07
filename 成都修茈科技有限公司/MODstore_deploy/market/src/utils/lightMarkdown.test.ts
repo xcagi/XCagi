@@ -108,6 +108,26 @@ describe('lightMarkdown.renderMarkdown', () => {
     expect(html).toContain('下载：合同.docx')
   })
 
+  it('permits only safe URL protocols and does not reparse generated attributes', () => {
+    const content = '[价格](/pricing.html) [外部](https://example.com "**标题**") ' +
+      '[拒绝](custom:open) [拒绝](file:///etc/passwd) [拒绝](//example.com) ' +
+      '![拒绝](data:image/svg+xml;base64,abc) [code](/path`abc`)'
+    const doc = new DOMParser().parseFromString(renderMarkdown(content), 'text/html')
+    expect(Array.from(doc.querySelectorAll('a'), a => a.getAttribute('href'))).toEqual([
+      '/pricing.html', 'https://example.com',
+    ])
+    expect(doc.querySelector('a[title]')?.getAttribute('title')).toBe('**标题**')
+    expect(doc.querySelector('img')).toBeNull()
+  })
+
+  it('restricts link and image destinations to the supported schemes', () => {
+    const html = renderMarkdown('[价格](/pricing.html) [邮箱](mailto:info@example.com) [未知](custom:report) ![图](note:preview) ![内嵌](data:image/png;base64,abc)')
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    expect(Array.from(doc.querySelectorAll('a'), el => el.getAttribute('href'))).toEqual(['/pricing.html', 'mailto:info@example.com'])
+    expect(Array.from(doc.querySelectorAll('img'), el => el.getAttribute('src'))).toEqual(['data:image/png;base64,abc'])
+    expect(doc.body.textContent).toContain('未知')
+  })
+
   it('renders block math placeholder', () => {
     const html = renderMarkdown('$$E = mc^2$$')
     expect(html).toContain('md-math-block')

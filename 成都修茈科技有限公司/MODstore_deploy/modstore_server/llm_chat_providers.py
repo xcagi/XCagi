@@ -347,19 +347,12 @@ async def chat_anthropic_compatible(
 
 def _oai_to_gemini(messages: List[Dict[str, str]]) -> List[Dict[str, Any]]:
     contents: List[Dict[str, Any]] = []
-    system_chunks: List[str] = []
     for m in messages:
         role = (m.get("role") or "user").strip()
-        content = (m.get("content") or "").strip()
         if role == "system":
-            system_chunks.append(content)
             continue
-        g_role = "user" if role == "user" else "model"
-        text = content
-        if system_chunks and g_role == "user" and (not contents):
-            text = "\n\n".join(system_chunks) + "\n\n" + text
-            system_chunks = []
-        contents.append({"role": g_role, "parts": [{"text": text}]})
+        content = (m.get("content") or "").strip()
+        contents.append({"role": "user" if role == "user" else "model", "parts": [{"text": content}]})
     return contents
 
 
@@ -368,6 +361,9 @@ async def chat_google(
 ) -> Dict[str, Any]:
     contents = _facade()._oai_to_gemini(messages)
     payload: Dict[str, Any] = {"contents": contents}
+    instructions = [{"text": m["content"]} for m in messages if m.get("role") == "system" and m.get("content")]
+    if instructions:
+        payload["systemInstruction"] = {"parts": instructions}
     if max_tokens is not None:
         payload["generationConfig"] = {"maxOutputTokens": max_tokens}
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -393,7 +389,12 @@ async def chat_google(
     if not isinstance(content_block, dict):
         content_block = {}
     parts = content_block.get("parts") or []
-    texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict)]
+    # Gemini thought parts are not customer-facing answers, including when
+    # native routing bypasses the OpenAI-compatible normalizer.
+    texts = [
+        str(p.get("text") or "")
+        for p in parts if isinstance(p, dict) and p.get("thought") is not True
+    ]
     usage = data.get("usageMetadata") or data.get("usage") or {}
     if isinstance(usage, dict):
         prompt, total = usage.get("promptTokenCount"), usage.get("totalTokenCount")

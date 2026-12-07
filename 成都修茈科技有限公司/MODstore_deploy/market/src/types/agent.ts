@@ -68,6 +68,8 @@ export interface AgentMessage {
   isLoading?: boolean
   /** 失败或停止接收的提示不能当作模型的历史答复。 */
   isError?: boolean
+  /** 旧版官网记录无法确认是否中途截断，保留可读原文。 */
+  publicHistoryUnverified?: boolean
 }
 
 // ─── 技能 ─────────────────────────────────────────────────────────────

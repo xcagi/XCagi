@@ -88,6 +88,20 @@ def test_public_contact_records_privacy_metadata(tmp_path, monkeypatch):
     assert sent_payloads[0]["privacy_url"] == "/privacy.html"
 
 
+def test_public_contact_keeps_reviewed_advisor_plan_through_receipt(tmp_path, monkeypatch):
+    from modstore_server.models import LandingContactSubmission, get_session_factory
+
+    client, ma = _contact_client(tmp_path, monkeypatch)
+    monkeypatch.setattr(ma, "_notify_cs_intake_webhook", lambda _payload: None)
+    message = "【修茈科技 · 客户需求问卷】\n" + "流程与验收。" * 2400 + "\n价格边界与试跑演示。"
+    data = _contact_payload(source="solutions", message=message, privacy_agreed=True)
+    result = client.post("/api/public/contact", json=data)
+    assert result.status_code == 200, result.text
+    with get_session_factory()() as session:
+        assert session.get(LandingContactSubmission, result.json()["id"]).message == message
+    assert client.post("/api/public/contact", json={**data, "message": "字" * 32001}).status_code == 422
+
+
 def test_solution_reception_requires_both_scoped_receipts_and_idempotent_original(tmp_path, monkeypatch):
     from uuid import uuid4
 

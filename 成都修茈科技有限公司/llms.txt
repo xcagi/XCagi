@@ -27,7 +27,7 @@
 - [客户案例](https://xiu-ci.com/cases.html)：当前没有通过公开授权和证据核验的客户案例可展示。案例材料只会在授权、脱敏和结果复核完成后发布。
 - [价格](https://xiu-ci.com/pricing.html)：XCAGI 企业方案价格与交付范围。
 - [产品下载](https://xiu-ci.com/download)：各平台支持状态、可用版本与安装包信息。
-- [验证中心](https://xiu-ci.com/verify.html)：实机验证记录与完整技术证据。
+- [验证中心](https://xiu-ci.com/verify.html)：带日期与版本的 Windows 安装、升级检查以及 Windows、macOS 安装包下载校验记录。
 - [能力中心](https://xiu-ci.com/capabilities/)：已验证能力清单、正式支持平台与证据自动生成的技术验证矩阵。
 - [世界意志](https://xiu-ci.com/world-will)：产品成长、改进计划、已知问题与 AI 团队分工；原始技术记录独立追溯。
 - [可视化展示](https://xiu-ci.com/visualization)：AI 业务与软件下载数据可视化。
@@ -46,7 +46,7 @@ XCAGI 是成都修茈科技有限公司研发的企业业务自动化桌面平�
 XCAGI 的 AI 员工运行在企业自有宿主内，可读写企业数据、遵循宿主权限边界，并通过行业 Mod 获得具体场景的业务能力，而不仅是通用问答。
 
 **支持哪些平台？**
-Windows、macOS 和 Web 为签约级平台，Android 为实验版（非签约级）。版本与下载状态以[产品下载](https://xiu-ci.com/download)页和[验证中心](https://xiu-ci.com/verify.html)为准。
+XCAGI 产品覆盖 Windows、macOS、Web、Android、iOS 和 HarmonyOS。各平台实际可用功能、版本与交付状态以[产品下载](https://xiu-ci.com/download)页和[验证中心](https://xiu-ci.com/verify.html)为准。
 
 **如何获取安装包和版本信息？**
 访问[产品下载](https://xiu-ci.com/download)，页面提供各平台正式版本、安装包、校验说明与安装支持入口。

@@ -471,8 +471,11 @@ else
       npm ci --no-audit --legacy-peer-deps --ignore-scripts
       node scripts/install-native-bindings.mjs
       VITE_PUBLIC_BASE=/market/ npm run build
+      npm run build:corp-butler
     )
     [[ -f "$DEPLOY_DIR/market/dist/index.html" ]] || fail "market build produced no index.html"
+    widget="$BUILD_ROOT/$SITE_SUBDIR/corp-butler"
+    [[ -s "$widget/corp-butler.js" && -s "$widget/corp-butler.css" ]] || fail "public advisor bundle missing"
   fi
 
   "$RUNTIME_NODE_BIN" "$BUILD_ROOT/scripts/dev/materialize_media_assets.mjs" marketing \

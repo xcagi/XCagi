@@ -115,9 +115,9 @@ def _android_levels() -> tuple[str, str, str]:
     version_md = FHD_ROOT / "VERSION.md"
     try:
         for line in version_md.read_text(encoding="utf-8").splitlines():
-            if "Android" in line and "|" in line and ("签约级" in line or "实验骨架" in line):
-                if "实验骨架" in line:
-                    claimed = "实验骨架"
+            if "Android" in line and "|" in line and ("签约级" in line or "待发布验收" in line):
+                if "待发布验收" in line:
+                    claimed = "待发布验收"
                 elif "签约级" in line:
                     claimed = "签约级"
                 break
@@ -128,8 +128,8 @@ def _android_levels() -> tuple[str, str, str]:
     mobile_md = FHD_ROOT / "docs" / "guides" / "MOBILE_ANDROID.md"
     try:
         text = mobile_md.read_text(encoding="utf-8")
-        if re.search(r"实验骨架", text):
-            actual = "实验骨架·非签约级"
+        if re.search(r"待发布验收", text):
+            actual = "待发布验收"
         elif re.search(r"签约级", text):
             actual = "签约级"
     except OSError:
@@ -138,7 +138,7 @@ def _android_levels() -> tuple[str, str, str]:
     # 声称（去掉星号后）与实测核心词一致 → 🟢，否则 🔴
     claimed_core = claimed.replace("*", "")
     actual_core = (
-        "实验骨架" if "实验骨架" in actual else ("签约级" if "签约级" in actual else actual)
+        "待发布验收" if "待发布验收" in actual else ("签约级" if "签约级" in actual else actual)
     )
     status = ST_GREEN if claimed_core == actual_core else ST_RED
     return claimed, actual, status

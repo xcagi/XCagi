@@ -3,7 +3,7 @@ import hashlib
 import json
 import zipfile
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import create_engine
@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from modstore_server.agent_butler_api import ButlerMessageDTO, CorpChatDTO, butler_corp_chat
 from modstore_server.models import CatalogItem, User
-from modstore_server.solution_advisor_catalog import advisor_catalog_items
+from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable, advisor_catalog_items
 
 
 def test_public_price_uses_current_listing_and_excludes_unavailable_packages(tmp_path, monkeypatch):
@@ -50,6 +50,9 @@ def test_public_price_uses_current_listing_and_excludes_unavailable_packages(tmp
         db.commit()
         assert advisor_catalog_items(db, ["inventory-ok"])[0]["price_cny"] == "0.00"
         assert advisor_catalog_items(db, ["海龟繁育"]) == []
+        (tmp_path / "packages.json").write_text("invalid json", encoding="utf-8")
+        with pytest.raises(CatalogLookupUnavailable):
+            advisor_catalog_items(db, ["库存盘点"])
     engine.dispose()
 
 
@@ -64,3 +67,191 @@ async def test_price_request_on_advisor_surface_uses_public_quote_without_model(
     result = await butler_corp_chat(SimpleNamespace(), body, db=None, authorization=None)
     assert result["catalog_items"] == [] and "待确认" in result["content"]
     credentials.assert_not_called()
+
+
+def test_catalog_failure_is_not_empty_result():
+    broken = Mock()
+    broken.query.side_effect = RuntimeError("storage unavailable")
+    with pytest.raises(CatalogLookupUnavailable):
+        advisor_catalog_items(broken, ["库存盘点"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", ["了解本地部署和收费", "¥999 起定制和 ¥3,000 买断分别包含哪些权益？"])
+async def test_official_terms_are_answered_without_market_or_model(monkeypatch, question):
+    import modstore_server.agent_butler_api as facade
+    import modstore_server.solution_advisor_catalog as catalog
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: pytest.fail("unexpected LLM"))
+    monkeypatch.setattr(catalog, "advisor_catalog_items", lambda *_: pytest.fail("unexpected market query"))
+    body = CorpChatDTO(page_id="solutions", messages=[ButlerMessageDTO(role="user", content=question)])
+    result = await butler_corp_chat(SimpleNamespace(), body, db=None, authorization=None)
+    content = result["content"]
+    assert "3,000 元" in content and "999 元起" in content
+    assert "客户、商品、订单与出货管理及 AI 入口" in content
+    assert "验收方式和总报价" in content
+    assert "不转为 AI 余额" in content and "/pricing.html" in content
+    if "本地部署" in question:
+        assert "客户自己的电脑" in content and "/download" in content
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_id", ["solutions", "home"])
+@pytest.mark.parametrize("question", [
+    "官网首页的播放演示和¥0免费体验在哪里？",
+    "免费体验和产品演示入口",
+])
+async def test_public_demo_and_free_entry_do_not_require_market_or_model(monkeypatch, page_id, question):
+    import modstore_server.agent_butler_api as facade
+    import modstore_server.solution_advisor_catalog as catalog
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: pytest.fail("unexpected LLM"))
+    monkeypatch.setattr(catalog, "advisor_catalog_items", lambda *_: pytest.fail("unexpected market query"))
+    body = CorpChatDTO(page_id=page_id, messages=[ButlerMessageDTO(role="user", content=question)])
+    result = await butler_corp_chat(SimpleNamespace(), body, db=None, authorization=None)
+    content = result["content"]
+    assert "¥0" in content and "不含企业业务模块" in content
+    assert "saas-personal-free" in content and "/#home-workspace-preview" in content
+    assert "播放演示" in content and "不等同于" in content
+    assert "待市场目录核实" not in content and "9800" not in content
+
+
+def test_public_price_summary_and_advisor_prompt_cover_official_entries():
+    from modstore_server.account_license_plans import public_software_price_summary
+    from modstore_server.solution_advisor_catalog import direct_software_answer
+    from modstore_server.xiaoc_cs_ssot import xiaoc_system_prompt
+
+    summary = public_software_price_summary()
+    for item in ("3,000 元", "999 元起", "¥0", "99 元", "播放演示", "saas-personal-free"):
+        assert item in summary
+    prompt = xiaoc_system_prompt(mode="corp_advisor")
+    assert "不依赖员工或 Mod 市场单品目录" in prompt
+    assert "一律明确待确认并指向/market/" not in prompt
+    assert not direct_software_answer("能提供无剪辑演示并用我的订单试跑吗？")
+    assert not direct_software_answer("免费体验能自动处理我的出货单吗？")
+
+
+@pytest.fixture
+def public_client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import modstore_server.agent_butler_api as facade
+
+    app = FastAPI()
+    app.include_router(facade.router)
+    app.dependency_overrides[facade.get_db] = lambda: None
+    with TestClient(app) as client:
+        yield client
+
+
+def test_compound_question_publishes_official_terms_and_preserves_workflow(monkeypatch, public_client):
+    import modstore_server.agent_butler_api as facade
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    monkeypatch.setattr("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", lambda *a, **kw: "")
+    monkeypatch.setattr(facade, "chat_dispatch", AsyncMock(return_value={
+        "ok": True, "finish_reason": "stop", "content": (
+            "### 确认输入与规则\n按订单编号比对两张表。"
+            "¥999 起定制和 ¥3,000 买断的具体权益尚未在权威市场目录中得到确认。\n\n"
+            "### 价格边界\n买断要 8,888 元。\n"
+            "按订单号联查发货与回款，按行输出。\n"
+            "### 试跑演示\n点这个链接就能开通演示环境。\n"
+            "在本地新建以下两条样例记录。\n"
+            "| 订单号 | 订单价格 | 回款 |\n| --- | ---: | ---: |\n"
+            "| DEMO-017 | ¥120 | ¥95 |\n"
+            "按订单号关联，订单金额减去回款金额。\n"
+            "预期结果：DEMO-017 差额为 25 元。\n\n### 核对结果\n请标出差异行。"
+        ),
+    }))
+    question = "订单对账怎么做？¥999 起定制和 ¥3,000 买断的具体权益是什么？能试跑、看无剪辑演示吗？"
+    response = public_client.post("/api/agent/butler/corp-chat", json={
+        "page_id": "solutions", "messages": [{"role": "user", "content": question}],
+    })
+    assert response.status_code == 200
+    result = response.json()
+    content = result["content"]
+    assert result["message"] == content
+    assert "8,888" not in content and "按订单号联查发货与回款，按行输出。" in content
+    assert "### 试跑演示" in content and "| 订单号 | 订单价格 | 回款 |" in content
+    assert "| DEMO-017 | ¥120 | ¥95 |" in content
+    assert "按订单号关联，订单金额减去回款金额。" in content
+    assert "预期结果：DEMO-017 差额为 25 元。" in content
+    assert "按订单编号比对两张表" in content and "请标出差异行" in content
+    assert "尚未在权威市场目录" not in content and "就能开通" not in content
+    assert "999 元起" in content and "3,000 元" in content and "及 AI 入口" in content
+    assert "无剪辑演示的可用性待确认" in content
+
+
+def test_market_quote_outage_remains_distinct_from_an_empty_market(monkeypatch, public_client):
+    import modstore_server.agent_butler_api as facade
+    import modstore_server.solution_advisor_catalog as market
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: pytest.fail("unexpected LLM"))
+    lookup = Mock(side_effect=CatalogLookupUnavailable("offline"))
+    monkeypatch.setattr(market, "advisor_catalog_items", lookup)
+    query = {"page_id": "solutions", "messages": [{"role": "user", "content": "库存Mod标价是 999 元吗？"}]}
+    unavailable = public_client.post("/api/agent/butler/corp-chat", json=query)
+    assert unavailable.status_code == 503 and "市场目录暂不可用" in unavailable.text
+    lookup.side_effect = None
+    lookup.return_value = []
+    empty = public_client.post("/api/agent/butler/corp-chat", json=query)
+    assert empty.status_code == 200 and empty.json()["catalog_items"] == []
+    assert "暂未在当前公开市场目录" in empty.json()["content"]
+
+
+def test_software_followup_and_employee_followup_keep_their_subject():
+    from modstore_server.solution_advisor_catalog import asks_software_terms, market_price_clause
+
+    assert asks_software_terms(["准备本地部署", "怎么收费？"])
+    assert not asks_software_terms(["库存盘点员工", "多少钱？"])
+    assert market_price_clause("软件买断多少钱？库存盘点插件多少钱？") == "库存盘点插件多少钱"
+    assert market_price_clause("标准软件价格？库存Mod标价多少？") == "库存Mod标价多少"
+    assert not asks_software_terms(["库存Mod标价是 999 元吗？"])
+
+
+@pytest.mark.parametrize("failure", ["truncated", "unavailable"])
+def test_official_fallback_discards_failed_generation_and_lists_verifiable_results(
+    monkeypatch, public_client, failure,
+):
+    from fastapi import HTTPException
+    import modstore_server.agent_butler_api as facade
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
+    monkeypatch.setattr("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", lambda *a, **kw: "")
+    credentials = Mock(return_value=("test", "example", "", None))
+    if failure == "unavailable":
+        credentials.side_effect = HTTPException(503, "unavailable")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", credentials)
+    dispatch = AsyncMock(return_value={
+        "ok": True, "finish_reason": "length", "content": "不可发布的半句草稿",
+        "reasoning_trace": "private provider thoughts",
+    })
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    question = "两张表如何对账？¥999 起定制和 ¥3,000 买断的价格边界，能试跑并看无剪辑演示吗？"
+    response = public_client.post("/api/agent/butler/corp-chat", json={
+        "page_id": "solutions", "messages": [{"role": "user", "content": question}],
+    })
+    assert response.status_code == 200
+    body = response.json()
+    assert body["answer_source"] == "official_terms_fallback"
+    assert "个性化业务分析本轮暂时不可用" in body["content"]
+    assert "999 元起" in body["content"] and "3,000 元" in body["content"]
+    assert "虚构数据" in body["content"] and "DEMO-017 少收 25 元" in body["content"]
+    assert "120 − 95 = 25" in body["content"] and "差额为 0 元" in body["content"]
+    assert "不可发布" not in response.text and "private provider" not in response.text
+    assert dispatch.await_count == (2 if failure == "truncated" else 0)
+
+    ordinary = public_client.post("/api/agent/butler/corp-chat", json={
+        "page_id": "solutions", "messages": [{"role": "user", "content": "帮我对两张表查找差额"}],
+    })
+    assert ordinary.status_code == 503 and "999" not in ordinary.text

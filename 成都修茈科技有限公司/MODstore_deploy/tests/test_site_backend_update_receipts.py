@@ -87,6 +87,11 @@ case "$3" in
   *) exit 9 ;;
 esac
 """, True)
+    put(live / ".venv/bin/python", """#!/bin/sh
+test "$1:$2" = "-m:pip" || exit 9
+shift 2
+exec "$(dirname "$0")/pip" "$@"
+""", True)
     state = tmp_path / "state"
     state.mkdir()
     env = {
@@ -175,3 +180,22 @@ def test_updater_change_repairs_previously_advanced_receipt(tmp_path, site):
     assert result.returncode == 0, (result.stderr, (tmp_path / "cron.log").read_text())
     assert (live / "modstore_server/api.py").read_text() == "new-code"
     assert all((state / name).read_text().strip() == target for name in RECEIPTS)
+
+def test_chat_engine_change_rebuilds_the_public_widget(tmp_path, site):
+    _, previous, live, state, run = site
+    source = tmp_path / "origin"
+    for name in RECEIPTS:
+        put(state / name, previous + "\n")
+    market = source / SITE / "MODstore_deploy/market"
+    put(market / "src/composables/agent/useCorpAgentEngine.ts", "updated")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "change the chat engine")
+    put(tmp_path / "bin/npm", """#!/bin/sh
+if [ "$1:$2" = run:build:corp-butler ]; then
+    echo rebuilt > ../../corp-butler/corp-butler.js
+fi
+""", True)
+    result = run()
+    assert result.returncode == 0, (result.stderr, (tmp_path / "cron.log").read_text())
+    assert (live.parent / "corp-butler/corp-butler.js").read_text().strip() == "rebuilt"
+    assert all((state / name).read_text().strip() == git(source, "rev-parse", "HEAD") for name in RECEIPTS)

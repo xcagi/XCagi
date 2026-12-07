@@ -213,7 +213,7 @@
       var temporary = platform === 'win' ? interim() : null
       var artifact = temporary ? temporary.artifact : entry(platform, arch)
       return { artifact: artifact, version: temporary ? temporary.version : platform === 'android' ? androidVersion : version,
-        channel: platform === 'android' ? '实验版·非签约级' : platform === 'ios' ? 'App Store 通道' : platform === 'harmony' ? '鸿蒙签名包' : temporary ? (temporary.release && temporary.release.test_only ? '测试版·手动下载·不进入自动更新' : '临时手动下载·不进入自动更新') : '手动下载·自动更新状态未核实',
+        channel: platform === 'android' ? 'APK 下载' : platform === 'ios' ? 'App Store 通道' : platform === 'harmony' ? '鸿蒙签名包' : temporary ? (temporary.release && temporary.release.test_only ? '测试版·手动下载·不进入自动更新' : '临时手动下载·不进入自动更新') : '手动下载·自动更新状态未核实',
         status: artifact ? '可下载' : '未开放（制品清单缺失、未就绪或身份不一致）', temporary: temporary }
     }
     return { version: version, androidVersion: androidVersion, filename: filename, entry: entry, interim: interim, platform: platform }
@@ -221,15 +221,16 @@
   function downloadSummary(snapshot) {
     var current = view(snapshot.pointer, snapshot.manifest, snapshot.windowsHotfix)
     var platforms = [['win', 'x64', 'Windows'], ['mac', 'arm64', 'macOS Apple Silicon'], ['mac', 'x64', 'macOS Intel'],
-      ['android', '', 'Android 实验版'], ['ios', '', 'iOS'], ['harmony', '', 'HarmonyOS']]
+      ['android', '', 'Android'], ['ios', '', 'iOS'], ['harmony', '', 'HarmonyOS']]
     var available = platforms.map(function (row) {
       var result = current.platform(row[0], row[1])
       return result.artifact ? row[2] + ' v' + result.version + (result.temporary ? '（临时包）' : '') : ''
     }).filter(Boolean).join(' / ')
     // Persist display text only. Each download still requires this request's validated artifact.
-    var key = 'xcagi.public-download-summary.v1'
+    var key = 'xcagi.public-download-summary.v2'
     var previous = ''
     try {
+      root.localStorage.removeItem('xcagi.public-download-summary.v1')
       if (available) root.localStorage.setItem(key, new Date().toISOString() + '|' + available)
       else if (snapshot.pointer && (snapshot.pointer.release_ready === false || snapshot.manifest)) {
         root.localStorage.removeItem(key)

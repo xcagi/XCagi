@@ -386,7 +386,14 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         tenant_id: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Remove every document in one dataset for the caller's tenant."""
+        """Remove visible documents and refuse success while scoped content remains."""
+        denied = _ensure_dataset_permission(
+            _coerce_access_context(access_context),
+            DATASET_WRITE_PERMISSION,
+            dataset_id=_clean_key(dataset_id, default="default"),
+        )
+        if denied is not None:
+            return denied
         access = access_context if isinstance(access_context, DatasetAccessContext) else None
         list_context = access_context
         if access is not None and DATASET_READ_PERMISSION not in access.permissions:
@@ -396,6 +403,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
                 tenant_id=access.tenant_id,
                 permissions=frozenset(set(access.permissions) | {DATASET_READ_PERMISSION}),
                 is_admin=access.is_admin,
+                mod_id=access.mod_id,
             )
         status = self.status(
             dataset_id,
@@ -416,12 +424,33 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
                 return result
             deleted_documents += 1
             deleted_chunks += int(result.get("deleted_chunks") or 0)
-        return {
-            "success": True,
+        remaining = self.status(
+            dataset_id,
+            tenant_id=tenant_id,
+            access_context=list_context,
+            include_documents=False,
+        )
+        receipt = {
             "dataset_id": dataset_id,
             "deleted_documents": deleted_documents,
             "deleted_chunks": deleted_chunks,
         }
+        if not remaining.get("success"):
+            return {**remaining, **receipt}
+        remaining_documents = remaining.get("document_count")
+        remaining_chunks = remaining.get("chunk_count")
+        if remaining_documents != 0 or remaining_chunks != 0:
+            # Legacy standalone chunks have no document deletion authority. Do not
+            # bypass their ownership/ACL or report them as removed.
+            return {
+                **receipt,
+                "success": False,
+                "error_code": "dataset_clear_incomplete",
+                "message": "dataset clear incomplete: visible documents or chunks remain",
+                "remaining_documents": remaining_documents,
+                "remaining_chunks": remaining_chunks,
+            }
+        return {**receipt, "success": True}
 
     def diff_versions(
         self,

@@ -32,6 +32,7 @@ const routeMock = vi.hoisted(() => ({
 
 const authMock = vi.hoisted(() => ({
   isLoggedIn: true,
+  hasToken() { return this.isLoggedIn },
   user: { id: 1, is_admin: true },
 }))
 
