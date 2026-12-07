@@ -156,6 +156,7 @@ class AgentTaskDispatcher:
         self._goal_verification_cursor: dict[str, str] = {}
         self._inventory_review_cursor: dict[str, str] = {}
         self._purchase_notice_cursor: dict[str, str] = {}
+        self._owner_reply_cursor: dict[str, str] = {}
         self._cancel_propagation_cursor: dict[str, str] = {}
         self._feedback_status: dict[str, object] = {}
         self._feedback_started_at = 0.0
@@ -486,6 +487,12 @@ class AgentTaskDispatcher:
                     "app.application.agent_orchestrator.purchase_recovery",
                     "reconcile_purchase_notifications",
                     self._purchase_notice_cursor,
+                ),
+                (
+                    "owner_reply",
+                    "app.application.agent_orchestrator.kellai_reply_observer",
+                    "reconcile_owner_replies",
+                    self._owner_reply_cursor,
                 ),
             )
         with self._active_lock:

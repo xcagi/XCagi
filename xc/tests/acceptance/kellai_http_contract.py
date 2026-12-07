@@ -1,13 +1,17 @@
 """Explicit two-repository contract test. Set KELLAI_BACKEND and KELLAI_PYTHON to run."""
 
+import hashlib
+import hmac
 import json
 import os
 import subprocess
 import threading
 import time
+from datetime import UTC, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -114,6 +118,7 @@ def live_gateway(platform, tmp_path, monkeypatch):
         "KELLAI_PUBLIC_BASE_URL": "https://callback.example.test",
         "KELLAI_DOUYIN_SCOPES": "im.direct_message",
         "KELLAI_DOUYIN_STORAGE_KEY": os.urandom(32).hex(),
+        "TEST_WEBHOOK_SECRET": os.urandom(32).hex(),
         "TEST_PAIRING_TOKEN": "test-token-" + "x" * 40,
     }
     with subprocess.Popen(
@@ -133,7 +138,10 @@ def live_gateway(platform, tmp_path, monkeypatch):
             )
             for key in ("customer_id", "contact_id"):
                 monkeypatch.setitem(PARAMS, key, desc[key])
-            yield
+            yield (
+                f"http://127.0.0.1:{desc['port']}/api/kellai/webhook/chatwoot/{desc['team_id']}",
+                env["TEST_WEBHOOK_SECRET"],
+            )
         finally:
             proc.terminate()
             try:
@@ -301,9 +309,59 @@ def test_life_owner_proves_original_reply_sender_and_can_revoke(
         assert len(platform.writes) == 1
 
 
+def post_signed_callback(gateway, message):
+    url, secret = gateway
+    payload = {
+        **message,
+        "event": "message_created",
+        "account": {"id": 7},
+        "inbox": {"id": 11},
+        "conversation": {"id": 28, "inbox_id": 11},
+        "message_type": "incoming",
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+    raw = json.dumps(payload).encode()
+    timestamp = str(int(time.time()))
+    signature = hmac.new(secret.encode(), timestamp.encode() + b"." + raw, hashlib.sha256)
+    headers = {
+        "Content-Type": "application/json",
+        "X-Chatwoot-Signature": "sha256=" + signature.hexdigest(),
+        "X-Chatwoot-Timestamp": timestamp,
+        "X-Chatwoot-Delivery": f"event-{message['id']}",
+    }
+    with urlopen(Request(url, data=raw, headers=headers), timeout=10) as response:
+        assert response.status == 200
+
+
+def poll_waiting_owner(factory, monkeypatch):
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
+    from app.application.agent_orchestrator.worker_repository import execution_queue_for_runs
+
+    # Each call gets a fresh dispatcher to exercise restart from the original SQL
+    # checkpoint. Run its registered owner observer, leaving unrelated workers idle.
+    runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs, execution_repository=execution_queue_for_runs(runs)
+    )
+    start = threading.Thread.start
+
+    def start_owner_only(thread):
+        if "-recover-" not in thread.name or thread.name.endswith("-recover-owner_reply"):
+            start(thread)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", start_owner_only)
+        dispatcher._recover_outcomes()
+        worker = dispatcher._outcome_workers["owner_reply"]
+        worker.thread.join(timeout=10)
+        assert worker.outcome == "ok", (worker.outcome, worker.error_type)
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["manual", "signed-inbox"])
 @pytest.mark.parametrize("authorized", [["customer.edit", "tool.kellai.send"]], indirect=True)
 def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
-    live_gateway, platform, authorized, monkeypatch, tmp_path
+    live_gateway, platform, authorized, monkeypatch, tmp_path, automatic
 ):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -416,15 +474,40 @@ def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
             "content_attributes": {"in_reply_to": 91},
         }
         platform.replies.append(incoming)
-        wrong_question = client.post(url, json=event)
-        assert wrong_question.status_code == 409, wrong_question.text
-        assert queue.get(work.run_id) is None
-        incoming["content_attributes"]["in_reply_to"] = 92
-        incoming["sender"] = {"id": 43, "type": "contact"}
-        assert client.post(url, json=event).status_code == 400
-        incoming["sender"] = reply["sender"]
-        accepted = client.post(url, json=event)
-        assert accepted.status_code == 202, accepted.text
+        if automatic:
+            poll_waiting_owner(factory, monkeypatch)
+            assert queue.get(work.run_id) is None
+            # The first arrival quotes the right question from a different contact.
+            wrong = {
+                **incoming,
+                "id": 192,
+                "sender": {"id": 43, "type": "contact"},
+                "content_attributes": {"in_reply_to": 92},
+            }
+            platform.replies.append(wrong)
+            post_signed_callback(live_gateway, wrong)
+            poll_waiting_owner(factory, monkeypatch)
+            checkpoint = runs.get(work.run_id).metadata["kellai_owner_reply_cursor"]
+            assert checkpoint["after_id"] > 0 and queue.get(work.run_id) is None
+            # A later arrival has an older provider number. The signed notification
+            # alone cannot resume work while the independent original disagrees.
+            signed = {**incoming, "content_attributes": {"in_reply_to": 92}}
+            post_signed_callback(live_gateway, signed)
+            poll_waiting_owner(factory, monkeypatch)
+            assert queue.get(work.run_id) is None
+            incoming["content_attributes"]["in_reply_to"] = 92
+            post_signed_callback(live_gateway, signed)
+            poll_waiting_owner(factory, monkeypatch)
+        else:
+            wrong_question = client.post(url, json=event)
+            assert wrong_question.status_code == 409, wrong_question.text
+            assert queue.get(work.run_id) is None
+            incoming["content_attributes"]["in_reply_to"] = 92
+            incoming["sender"] = {"id": 43, "type": "contact"}
+            assert client.post(url, json=event).status_code == 400
+            incoming["sender"] = reply["sender"]
+            accepted = client.post(url, json=event)
+            assert accepted.status_code == 202, accepted.text
         result = runs.get(work.run_id)
         assert result.steps[1].params == {"unit_name": "本机测试客户"}
         assert not result.tool_calls and result.metadata["dispatch"]["approved_step_id"] == ""
@@ -433,6 +516,9 @@ def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
             "kellai_owner_question" not in result.metadata
             and queue.get(work.run_id).state == "queued"
         )
-        assert client.post(url, json=event).status_code == 400
+        if automatic:
+            poll_waiting_owner(factory, monkeypatch)
+        else:
+            assert client.post(url, json=event).status_code == 400
         assert len(platform.writes) == 2 and runs.get(work.run_id).to_dict() == result.to_dict()
     engine.dispose()
