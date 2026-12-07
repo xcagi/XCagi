@@ -266,7 +266,9 @@ def rbac_invite_member(
             tenant_id=tenant_id,
             target_username=str(body.get("target_username") or ""),
         )
-        return JSONResponse({"success": True, "data": data}, status_code=201)
+        return JSONResponse(
+            {"success": True, "data": data}, status_code=201, headers={"Cache-Control": "no-store"}
+        )
     except TenantIdentityError as exc:
         message = {
             "请输入有效的市场账号用户名": "请输入有效的市场账号用户名",
@@ -274,3 +276,33 @@ def rbac_invite_member(
             "不能邀请自己": "不能邀请自己",
         }.get(str(exc), "企业邀请无法完成，请核对账号权限")
         return JSONResponse({"success": False, "message": message}, status_code=403)
+
+
+@router.delete("/invitations/{invitation_id}")
+def rbac_revoke_invitation(
+    invitation_id: int, request: Request, _user=Depends(_require_rbac_manager)
+):
+    """Revoke an unredeemed invitation by its non-secret receipt ID."""
+    from app.application.tenant_rbac_app_service import (
+        TenantIdentityError,
+        TenantInvitationFinished,
+        TenantInvitationMissing,
+        revoke_tenant_invitation,
+    )
+
+    tenant_id = _tenant_scope(request, _user)
+    if tenant_id is None:
+        raise HTTPException(status_code=403, detail="平台账号不能从租户入口撤销邀请")
+    try:
+        data = revoke_tenant_invitation(
+            inviter_user_id=int(_user.id), tenant_id=tenant_id, invitation_id=invitation_id
+        )
+    except TenantInvitationMissing:
+        return JSONResponse({"success": False, "message": "未找到本企业的邀请"}, status_code=404)
+    except TenantInvitationFinished:
+        return JSONResponse({"success": False, "message": "邀请已使用或已过期"}, status_code=409)
+    except TenantIdentityError:
+        return JSONResponse(
+            {"success": False, "message": "只有已验证的企业所有者可以撤销邀请"}, status_code=403
+        )
+    return {"success": True, "data": data}

@@ -111,6 +111,7 @@
           <div v-if="invitation" class="rbac-invitation" role="status">
             <span>发送给 {{ invitation.target_username }}（24 小时内有效）</span>
             <code>{{ invitation.code }}</code>
+            <button v-if="invitation.invitation_id" type="button" class="rbac-btn" :disabled="saving" @click="revokeInvitation">撤销邀请码</button>
             <button type="button" class="rbac-btn" @click="copyInvitation">复制邀请码</button>
           </div>
         </section>
@@ -138,7 +139,7 @@ const saving = ref(false)
 const error = ref('')
 const notice = ref('')
 const inviteUsername = ref('')
-const invitation = ref<{ code: string; target_username: string; expires_at: string } | null>(null)
+const invitation = ref<{ invitation_id?: number; code: string; target_username: string; expires_at: string } | null>(null)
 const draft = reactive({ name: '', description: '', permissions: [] as string[] })
 const assignableRoles = computed(() => roles.value.filter((role) => role.key !== 'admin'))
 const selectedUser = computed(() => users.value.find((user) => user.id === selectedUserId.value))
@@ -235,6 +236,22 @@ async function inviteMember() {
     notice.value = '邀请码已生成，仅显示一次。'
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法生成邀请码。'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function revokeInvitation() {
+  if (saving.value || !invitation.value?.invitation_id) return
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await rbacApi.revokeInvitation(invitation.value.invitation_id)
+    invitation.value = null
+    notice.value = '邀请码已撤销。'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '无法撤销邀请码。'
   } finally {
     saving.value = false
   }
