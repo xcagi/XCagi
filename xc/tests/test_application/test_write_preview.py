@@ -381,3 +381,72 @@ def test_removed_file_mode_is_verified_before_reporting_undo(tmp_path, legacy):
     else:
         assert undo["ok"] and undo["restored_scope"] == "content_and_posix_mode"
         assert target.read_bytes() == b"old\n" and target.stat().st_mode & 0o777 == 0o750
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o750, 0o644])
+def test_content_patch_preserves_mode_through_git_and_undo(tmp_path, mode):
+    root = tmp_path / "work"
+    target = root / "nested" / "private.txt"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"old\n")
+    target.chmod(mode)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    path = "nested/private.txt"
+    patch = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+    ctx = {"workspace_root": str(root)}
+
+    async def git_run(args, *, cwd, timeout):
+        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        if "--check" not in args:
+            assert cwd != root and cwd.stat().st_mode & 0o777 == 0o700
+            assert target.read_bytes() == b"old\n" and target.stat().st_mode & 0o777 == mode
+            assert (cwd / path).read_bytes() == b"new\n"
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    ports = WorkspacePorts(root=root, run=git_run)
+    result = run(patch_file(ports, {"confirm": True, "path": path, "patch": patch}, ctx))
+    assert (
+        result["ok"] and target.read_bytes() == b"new\n" and target.stat().st_mode & 0o777 == mode
+    )
+    restored = run(
+        write_file(
+            None, {"confirm": True, "path": path, "undo_snapshot_id": result["snapshot_id"]}, ctx
+        )
+    )
+    assert (
+        restored["ok"] and target.read_bytes() == b"old\n" and target.stat().st_mode & 0o777 == mode
+    )
+    assert not list(target.parent.glob(".xc-patch-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+def test_private_patch_rechecks_external_mode_before_publishing(tmp_path):
+    target = tmp_path / "notes"
+    target.write_bytes(b"old\n")
+    target.chmod(0o640)
+    ctx = {"workspace_root": str(tmp_path)}
+
+    async def git_run(args, *, cwd, timeout):
+        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        if "--check" not in args:
+            target.chmod(0o600)
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    result = run(
+        patch_file(
+            WorkspacePorts(root=tmp_path, run=git_run),
+            {
+                "confirm": True,
+                "path": "notes",
+                "patch": "--- a/notes\n+++ b/notes\n@@ -1 +1 @@\n-old\n+new\n",
+            },
+            ctx,
+        )
+    )
+    assert (
+        not result["ok"]
+        and target.read_bytes() == b"old\n"
+        and target.stat().st_mode & 0o777 == 0o600
+    )
+    assert not list(target.parent.glob(".xc-patch-*"))

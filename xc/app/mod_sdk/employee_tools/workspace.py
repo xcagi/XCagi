@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -309,7 +311,10 @@ async def _patch_locked(
         if not _patch_targets_requested_file(str(check.get("stdout") or ""), root, target):
             return _err("patch 只能修改 params.path 指定的单个文件")
         prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
-        apply = await ports.run(["git", "apply", str(patch_tmp)], cwd=root, timeout=15)
+        if os.name == "posix":
+            apply = await _apply_private_patch(ports, root, target, before, patch_tmp)
+        else:
+            apply = await ports.run(["git", "apply", str(patch_tmp)], cwd=root, timeout=15)
         if not apply.get("ok"):
             return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
         after = target.read_bytes() if target.is_file() else None
@@ -323,6 +328,50 @@ async def _patch_locked(
             except OSError:
                 pass
     return _ok(f"已应用 patch 到 {rel_path}", path=rel_path, **preview)
+
+
+async def _apply_private_patch(
+    ports: WorkspacePorts, root: Path, target: Path, before: bytes, patch_file: Path
+) -> Payload:
+    """Apply in private on the same filesystem and publish only the approved file mode."""
+    original = target.stat()
+    if not stat.S_ISREG(original.st_mode) or stat.S_IMODE(original.st_mode) > 0o777:
+        return {"ok": False, "stderr": "不支持此类文件或特殊权限"}
+    with tempfile.TemporaryDirectory(prefix=".xc-patch-", dir=target.parent) as name:
+        directory = Path(name)
+        staged = directory / target.relative_to(root)
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(before)
+        staged.chmod(stat.S_IMODE(original.st_mode))
+        result = await ports.run(["git", "apply", str(patch_file)], cwd=directory, timeout=15)
+        if not result.get("ok"):
+            return result
+        current = target.lstat()
+        if (original.st_dev, original.st_ino, original.st_ctime_ns) != (
+            current.st_dev,
+            current.st_ino,
+            current.st_ctime_ns,
+        ) or target.read_bytes() != before:
+            return {"ok": False, "stderr": "补丁准备期间原文件已更改"}
+        try:
+            replacement = staged.lstat()
+        except FileNotFoundError:
+            target.unlink()
+            return result
+        if not stat.S_ISREG(replacement.st_mode):
+            return {"ok": False, "stderr": "补丁产物必须是普通文件"}
+        if (replacement.st_uid, replacement.st_gid) != (original.st_uid, original.st_gid):
+            os.chown(staged, original.st_uid, original.st_gid)
+        # A directory default ACL can give a new file named entries absent from the original.
+        if hasattr(os, "listxattr") and "system.posix_acl_access" in os.listxattr(staged):
+            if "system.posix_acl_access" not in os.listxattr(target):
+                os.removexattr(staged, "system.posix_acl_access")
+        shutil.copystat(target, staged, follow_symlinks=False)
+        os.utime(staged, ns=(original.st_atime_ns, replacement.st_mtime_ns))
+        if stat.S_IMODE(staged.stat().st_mode) != stat.S_IMODE(original.st_mode):
+            return {"ok": False, "stderr": "补丁产物权限不匹配"}
+        os.replace(staged, target)
+        return result
 
 
 def _within(root: Path, name: str) -> Path | None:
