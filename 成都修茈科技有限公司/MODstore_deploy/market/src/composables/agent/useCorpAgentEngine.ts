@@ -4,6 +4,7 @@ import type { QuickAction } from '../../content/siteKnowledge'
 import { executeCorpIntakeMatch, matchCorpIntakeIntent, runCorpQuickTask } from './skills/corpIntakeSkill'
 import { getCorpPageKnowledge, resolveCorpPageId } from '../../content/siteKnowledge'
 import { api } from '../../api'
+import { ApiError } from '../../infrastructure/http/client'
 import { getOrCreateCorpVisitorId } from '../../corp-butler/corpVisitorId'
 import { isPublicAssistantDraft } from '../../corp-butler/corpReceptionSession'
 import { intakeFormPlacementHint } from '../../corp-butler/corpViewport'
@@ -48,7 +49,7 @@ export function useCorpAgentEngine() {
       pageTitle: document.title,
       pageSummary: getCorpPageKnowledge(pageId).title,
       userMessage: displayText,
-      history: agentStore.messages.slice(-12),
+      history: agentStore.messages.slice(-30),
     }
     try {
       // Only an explicit interaction with the legacy intake form can execute a form skill.
@@ -61,11 +62,16 @@ export function useCorpAgentEngine() {
       if (generation !== agentStore.conversationGeneration) return
       agentStore.updateMessage(pending.id, { content: reply, isLoading: false })
       agentStore.setMode('idle')
-    } catch {
+    } catch (error) {
       if (generation !== agentStore.conversationGeneration) return
-      const content = pageId === 'solutions'
-        ? '咨询暂不可用，请稍后重试，或在本页提交需求。'
-        : '这次咨询暂时没有收到答复，请稍后重试。您也可以查看[官网价格](/pricing.html)、[产品介绍](/services.html)，或[联系顾问](/solutions.html)。'
+      const status = error instanceof ApiError ? error.status : undefined
+      const content = status === 429 ? '咨询过于频繁，请稍后重试。'
+        : status === 408 || status === 504 ? '本轮咨询超时，问题已保留，请重试。'
+        : status === 413 || status === 422 ? '本轮问题或会话内容过长、格式不符合要求，请精简后重试。'
+        : status === 503 ? '本轮未取得完整答复，问题已保留，请重试。'
+        : pageId === 'solutions'
+          ? '咨询暂不可用，请稍后重试，或在本页提交需求。'
+          : '这次咨询暂时没有收到答复，请稍后重试。您也可以查看[官网价格](/pricing.html)、[产品介绍](/services.html)，或[联系顾问](/solutions.html)。'
       agentStore.updateMessage(pending.id, { content, isLoading: false, isError: true })
       agentStore.setMode('error')
     } finally {
@@ -122,14 +128,24 @@ async function tryCorpLlmChat(
   history: AgentMessage[],
   imageDataUrl?: string | null,
 ): Promise<string | null> {
-  try {
-    const recent = history.filter((m) =>
+  const recent = history.filter((m) =>
       (m.role === 'user' || (m.role === 'assistant' && !isPublicAssistantDraft(m.content))) && !m.isLoading && !m.isError,
     )
     // handleInput 已将本轮用户消息写入 store，最终请求末尾会再加入其多模态正文。
     if (recent[recent.length - 1]?.role === 'user') recent.pop()
-    const historyMsgs = recent.slice(-8)
-      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+    // Keep the original need and most recent turns within the public API budget.
+    // Never slice a message mid-sentence to make it fit.
+    const first = recent.find(m => m.role === 'user' && m.content.length <= 16000)
+    let budget = 48000 - (first?.content.length ?? 0)
+    const selected: AgentMessage[] = []
+    for (const m of [...recent].reverse()) {
+      if (m === first || selected.length >= 18 || m.content.length > 16000) continue
+      if (m.content.length > budget) continue
+      selected.unshift(m)
+      budget -= m.content.length
+    }
+    if (first) selected.unshift(first)
+    const historyMsgs = selected.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
 
     const visitorId = getOrCreateCorpVisitorId()
     const userContent = buildUserMultimodalContent(userText, imageDataUrl ? [imageDataUrl] : [])
@@ -143,7 +159,4 @@ async function tryCorpLlmChat(
 
     const text = (res?.content || res?.message || '').trim()
     return res?.success === false || isPublicAssistantDraft(text) ? null : text || null
-  } catch {
-    return null
-  }
 }
