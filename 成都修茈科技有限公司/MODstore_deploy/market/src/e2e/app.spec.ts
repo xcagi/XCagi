@@ -111,6 +111,26 @@ test('authenticated sidebar navigation stays inside the market router', async ({
   await expect(page.getByRole('menuitem', { name: '会员' })).toHaveAttribute('href', /\/plans$/)
 })
 
+test('mobile drawer overlays the recharge page without reserving desktop width', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 })
+  await stubCommonApis(page)
+  await page.addInitScript(() => localStorage.setItem('modstore_token', 'token-e2e'))
+  await page.goto('/recharge')
+
+  const main = page.locator('main.main-content--with-sidebar')
+  const sidebar = page.locator('#wb-sidebar')
+  await expect(page.getByRole('heading', { name: '钱包充值' })).toBeVisible()
+  await expect(main).toHaveCSS('width', '320px')
+  await expect(sidebar).toBeHidden()
+
+  await page.getByRole('button', { name: '打开菜单' }).click()
+  await expect(sidebar).toBeVisible()
+  await expect(sidebar).toHaveCSS('position', 'fixed')
+  await expect(main).toHaveCSS('width', '320px')
+  await page.getByRole('button', { name: '关闭菜单' }).click()
+  await expect(sidebar).toBeHidden()
+})
+
 test('plan purchase creates a checkout order for authenticated users', async ({ page }) => {
   await stubCommonApis(page)
   await page.addInitScript(() => localStorage.setItem('modstore_token', 'token-e2e'))

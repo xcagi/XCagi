@@ -6,15 +6,15 @@
     <div class="card">
       <h3 class="card-title">提交申请</h3>
       <div class="form-group">
-        <label class="label">订单号</label>
-        <input v-model="orderNo" class="input" placeholder="例如 checkout 页或支付回调中的订单号" />
+        <label class="label" for="refund-order-no">订单号</label>
+        <input id="refund-order-no" v-model="orderNo" class="input" placeholder="例如 checkout 页或支付回调中的订单号" />
       </div>
       <div class="form-group">
         <div class="label-row">
-          <label class="label">原因（5-1000 字）</label>
+          <label class="label" for="refund-reason">原因（5-1000 字）</label>
           <span :class="['counter', { invalid: reasonCount > REFUND_REASON_MAX }]">{{ reasonCount }}/1000</span>
         </div>
-        <textarea v-model="reason" class="input" rows="4" placeholder="请说明退款原因，便于管理员审核" />
+        <textarea id="refund-reason" v-model="reason" class="input" rows="4" placeholder="请说明退款原因，便于管理员审核" />
       </div>
       <button type="button" class="btn btn-primary" :disabled="submitting || !canSubmit" @click="submit">
         {{ submitting ? '提交中…' : '提交申请' }}
@@ -133,7 +133,7 @@ onMounted(() => {
   color: #fff;
 }
 .page-desc {
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--wb-text-muted);
   margin: 0 0 1.25rem;
   font-size: 0.9rem;
 }
@@ -170,7 +170,7 @@ onMounted(() => {
 }
 .counter {
   font-size: 0.75rem;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--wb-text-muted);
 }
 .counter.invalid {
   color: #f8a0a8;
@@ -239,7 +239,7 @@ onMounted(() => {
 }
 .loading,
 .empty {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--wb-text-muted);
 }
 
 @media (max-width: 720px) {
@@ -272,7 +272,7 @@ onMounted(() => {
     padding: 0.35rem 0;
   }
   .tbl td::before {
-    color: rgba(255, 255, 255, 0.45);
+    color: var(--wb-text-muted);
   }
   .tbl td:nth-child(1)::before {
     content: '订单号';
@@ -302,7 +302,7 @@ html[data-workbench-theme='light'] .page-title {
   color: #1d1d1f;
 }
 html[data-workbench-theme='light'] .page-desc {
-  color: #86868b;
+  color: var(--wb-text-muted);
 }
 html[data-workbench-theme='light'] .card {
   background: #ffffff;
@@ -312,10 +312,10 @@ html[data-workbench-theme='light'] .card-title {
   color: #1d1d1f;
 }
 html[data-workbench-theme='light'] .label {
-  color: #86868b;
+  color: var(--wb-text-muted);
 }
 html[data-workbench-theme='light'] .counter {
-  color: #86868b;
+  color: var(--wb-text-muted);
 }
 html[data-workbench-theme='light'] .counter.invalid {
   color: #dc2626;
@@ -335,11 +335,11 @@ html[data-workbench-theme='light'] .status-pill {
   background: rgba(0, 0, 0, 0.03);
 }
 html[data-workbench-theme='light'] .status-pending {
-  color: #b45309;
+  color: #855018;
   border-color: rgba(180, 83, 9, 0.2);
 }
 html[data-workbench-theme='light'] .status-approved {
-  color: #16a34a;
+  color: #17653d;
   border-color: rgba(22, 163, 74, 0.2);
 }
 html[data-workbench-theme='light'] .status-rejected,
@@ -349,7 +349,7 @@ html[data-workbench-theme='light'] .status-failed {
 }
 html[data-workbench-theme='light'] .flash-ok {
   background: rgba(34, 197, 94, 0.08);
-  color: #16a34a;
+  color: #17653d;
 }
 html[data-workbench-theme='light'] .flash-err {
   background: rgba(220, 53, 69, 0.08);
@@ -357,7 +357,7 @@ html[data-workbench-theme='light'] .flash-err {
 }
 html[data-workbench-theme='light'] .loading,
 html[data-workbench-theme='light'] .empty {
-  color: #86868b;
+  color: var(--wb-text-muted);
 }
 html[data-workbench-theme='light'] .btn-primary {
   background: #0071e3;
