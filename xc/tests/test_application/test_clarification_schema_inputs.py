@@ -282,3 +282,27 @@ def test_ambiguous_target_and_other_missing_input_are_resolved_separately(monkey
     run = orchestrator.execute_dispatched_run(run.run_id)
     assert run.status == "waiting_user" and run.tool_calls == []
     assert run.steps[-1].params == {"id": 2, "contact_phone": "13800138000"}
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "number", "enum": [1, 2]},
+        {"type": "string", "enum": []},
+        {"type": "string", "enum": ["yes", "yes"]},
+        {"type": "string", "enum": ["yes", 2]},
+        {"type": "string", "enum": [" "]},
+        {"type": "string", "enum": ["a\nb"]},
+        {"type": "string", "enum": [str(i) for i in range(33)]},
+        {"type": "string", "enum": ["x" * 65]},
+        {"type": "string", "enum": [str(i) + "甲" * 55 for i in range(20)]},
+    ],
+)
+def test_clarification_options_fall_back_to_existing_field(schema):
+    from app.application.workflow.clarification_inputs import clarification_field
+
+    assert clarification_field("key", schema, "字段") == {
+        "key": "key",
+        "type": schema["type"],
+        "label": "字段",
+    }
