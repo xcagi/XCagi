@@ -163,6 +163,10 @@ def skill_rules(message: str, skills: list[Skill] | None = None) -> list[str]:
     matched = match_skills(message, skills)
     if explicit and not matched:
         raise SkillSelectionError("指定宿主技能不可用；请核对技能名称及宿主配置")
+    if explicit and len(matched[0].content) > _MAX_SKILL_CHARS:
+        raise SkillSelectionError(
+            f"指定宿主技能正文超过 {_MAX_SKILL_CHARS} 字符上限，不能完整加载；请缩短后重试"
+        )
     rules: list[str] = []
     remaining = _MAX_RULE_CHARS
     for skill in matched[:_MAX_MATCHED_SKILLS]:
