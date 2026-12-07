@@ -133,7 +133,7 @@ sync_market_public_assets() {
 publish_public_file() {
   local source="$1" destination="$2" temporary
   temporary="$(mktemp "${destination}.XXXXXX")" || return 1
-  if ! install -m 644 "$source" "$temporary" || ! mv -f "$temporary" "$destination"; then
+  if ! install -m 644 "$source" "$temporary" || ! mv -fT "$temporary" "$destination"; then
     rm -f -- "$temporary"
     return 1
   fi
@@ -217,7 +217,7 @@ sync_corp_butler_assets() {
   if [[ "${XCMAX_FORCE_SITE_PUBLISH:-0}" == "1" ]]; then
     force_rebuild=true
   elif [[ "${REPO_CHANGED:-false}" == true ]] && \
-    paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" \
+    paths_changed \
       "^${MODSTORE_PREFIX}/market/(src/corp-butler/|src/components/floating-agent/|public/(brand-xc-logo|ai-butler-(female|male)-avatar-v1))"; then
     force_rebuild=true
   fi
@@ -333,21 +333,8 @@ build_market() {
   log "market dist 构建并发布完成 sha=${NEW_XCMAX_SHA:0:12}"
 }
 
-paths_changed_since() {
-  local repo="$1"
-  local old_sha="$2"
-  local new_sha="$3"
-  local pattern="$4"
-  if [[ -z "$old_sha" || "$old_sha" == "$new_sha" ]]; then
-    return 0
-  fi
-  # The recorded SHA may belong to a previous repository layout; an unknown
-  # commit means there is no comparable diff, so treat it as "no change".
-  # A partial clone would lazily fetch an unknown commit; probe locally only.
-  GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file -e "${old_sha}^{commit}" 2>/dev/null || return 0
-  # Keep non-ASCII paths literal: quoted C-style paths cannot match the
-  # Chinese repository prefixes used by the market and corporate site.
-  git -C "$repo" -c core.quotePath=false diff --name-only "$old_sha" "$new_sha" | grep -qE "$pattern"
+paths_changed() {
+  [[ "$all_paths_changed" == true ]] || grep -qE "$1" <<<"$changed_paths"
 }
 
 sync_site_static() {
@@ -518,8 +505,9 @@ publish_site_static_to_live() {
 publish_backend_source_to_live() {
   local git_deploy="${XCMAX_ROOT}/${MODSTORE_PREFIX}"
   local live_deploy="${MODSTORE_ROOT}"
-  if [[ ! -d "${git_deploy}/modstore_server" ]]; then
-    return 0
+  if [[ ! -d "${git_deploy}/modstore_server" || ! -f "${git_deploy}/pyproject.toml" ]]; then
+    log "ERROR: 后端源码或依赖清单缺失"
+    return 1
   fi
   # 静态发布写入 live root，但后端一直跑 live release 自带的旧代码。
   # 后端源码变化时同步过去，否则前端升级后调用的新接口在 live 上不存在。
@@ -531,12 +519,12 @@ publish_backend_source_to_live() {
     return 1
   fi
   log "同步后端源码到 live release: ${live_deploy}"
-  rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' \
+  rsync -a --checksum --delete --exclude '__pycache__' --exclude '*.pyc' \
     "${git_deploy}/modstore_server/" "${live_deploy}/modstore_server/" || return 1
   local f
   for f in pyproject.toml requirements.txt requirements-web.txt; do
     if [[ -f "${git_deploy}/${f}" ]]; then
-      cp -f "${git_deploy}/${f}" "${live_deploy}/${f}" || return 1
+      publish_public_file "${git_deploy}/${f}" "${live_deploy}/${f}" || return 1
     fi
   done
   log "后端源码已同步"
@@ -545,12 +533,10 @@ publish_backend_source_to_live() {
 pip_sync() {
   local venv="${MODSTORE_ROOT}/.venv"
   if [[ ! -x "${venv}/bin/pip" ]]; then
-    python3 -m venv "$venv"
+    python3 -m venv "$venv" || return 1
   fi
-  # shellcheck disable=SC1091
-  source "${venv}/bin/activate"
-  pip install -q -U pip
-  pip install -q -e "${MODSTORE_ROOT}[web,knowledge]" >>"$LOG" 2>&1
+  "${venv}/bin/pip" install -q -U pip >>"$LOG" 2>&1 || return 1
+  "${venv}/bin/pip" install -q -e "${MODSTORE_ROOT}[web,knowledge]" >>"$LOG" 2>&1 || return 1
   log "Python 依赖已同步"
 }
 
@@ -592,7 +578,7 @@ ensure_scheduler_unit() {
   fi
   local unit="/etc/systemd/system/modstore-scheduler.service"
   local tmpl="${MODSTORE_ROOT}/systemd/modstore-scheduler.service.example"
-  if systemctl is-enabled modstore-scheduler >/dev/null 2>&1 && [[ -f "$unit" ]]; then
+  if systemctl is-enabled modstore-scheduler >/dev/null 2>&1 && systemctl cat modstore-scheduler.service >/dev/null 2>&1; then
     return 0
   fi
   if [[ ! -f "$tmpl" ]]; then
@@ -611,15 +597,25 @@ ensure_scheduler_unit() {
 }
 
 restart_app_services() {
-  ensure_scheduler_unit || log "WARN: scheduler 自愈未完成"
+  ensure_scheduler_unit || {
+    log "WARN: scheduler 自愈未完成"
+    [[ "$backend_changed" == false ]] || return 1
+  }
   local units=(modstore modstore-payment modstore-scheduler fhd-sandbox)
+  local u required
   for u in "${units[@]}"; do
-    if systemctl is-enabled "$u" >/dev/null 2>&1 || systemctl list-unit-files "$u.service" --no-legend 2>/dev/null | grep -q .; then
-      if systemctl restart "$u" >>"$LOG" 2>&1; then
-        log "systemctl restart $u ok"
-      else
-        log "WARN: systemctl restart $u 失败"
-      fi
+    required=false
+    if [[ "$backend_changed" == true && ( "$u" == modstore || "$u" == modstore-scheduler ) ]]; then
+      required=true
+    elif ! systemctl cat "$u.service" >/dev/null 2>&1; then
+      continue
+    fi
+    if systemctl restart "$u" >>"$LOG" 2>&1 &&
+       { [[ "$required" == false ]] || systemctl is-active --quiet "$u"; }; then
+      log "systemctl restart $u ok"
+    else
+      log "WARN: $u 重启或活动状态核验失败"
+      [[ "$required" == false ]] || return 1
     fi
   done
 }
@@ -676,8 +672,18 @@ fi
 
 (
 REPO_CHANGED=false
+all_paths_changed=false
+changed_paths=""
+backend_changed=false
 if [[ -z "$OLD_XCMAX_SHA" || "$OLD_XCMAX_SHA" != "$NEW_XCMAX_SHA" ]]; then
   REPO_CHANGED=true
+  # An empty or shallow-history base needs a full sync. Read a comparable diff
+  # once so a large Git producer cannot be stopped by an early grep match.
+  if [[ -z "$OLD_XCMAX_SHA" ]] || ! GIT_NO_LAZY_FETCH=1 git -C "$XCMAX_ROOT" cat-file -e "${OLD_XCMAX_SHA}^{commit}" 2>/dev/null; then
+    all_paths_changed=true
+  else
+    changed_paths="$(git -C "$XCMAX_ROOT" -c core.quotePath=false diff --name-only "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA")"
+  fi
 fi
 
 if [[ "$REPO_CHANGED" == true && -n "$OLD_XCMAX_SHA" ]]; then
@@ -709,31 +715,25 @@ fi
 
 # Both applications import the desktop's shared market presentation, navigation,
 # catalog classification, avatars and fonts. A desktop-only change must rebuild web.
-if [[ "${XCMAX_FORCE_SITE_PUBLISH:-0}" == "1" ]] || paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" \
+if [[ "${XCMAX_FORCE_SITE_PUBLISH:-0}" == "1" ]] || paths_changed \
   "^(${MODSTORE_PREFIX}/market/|xc/frontend/src/(views/mod-store/|constants/|domain/llm/|utils/|assets/avatars/employees/|styles/)|xc/frontend/public/font-awesome/|${MODSTORE_PREFIX}/scripts/xcmax-site-auto-update\\.sh$)"; then
   build_market || { log "ERROR: market build/publish 失败，保留旧 SHA 并等待重试"; exit 1; }
 else
   sync_market_public_assets
 fi
 
-if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/(modstore_server/|pyproject\\.toml|requirements)"; then
-  publish_backend_source_to_live || log "WARN: 后端源码同步失败"
-  pip_sync || log "WARN: pip sync 失败"
+if paths_changed "^${MODSTORE_PREFIX}/(modstore_server/|pyproject\.toml$|requirements|scripts/xcmax-site-auto-update\.sh$)"; then
+  backend_changed=true
+  publish_backend_source_to_live || { log "ERROR: 后端源码同步失败，保留旧 SHA 并等待重试"; exit 1; }
+  pip_sync || { log "ERROR: 后端依赖同步失败，保留旧 SHA 并等待重试"; exit 1; }
 fi
 
-if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/java_payment_service/"; then
+if paths_changed "^${MODSTORE_PREFIX}/java_payment_service/"; then
   java_payment_build || log "WARN: java build 失败"
 fi
 
-if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/(docker-compose\\.yml|Dockerfile)"; then
+if paths_changed "^${MODSTORE_PREFIX}/(docker-compose\\.yml|Dockerfile)"; then
   docker_stack_up
-fi
-
-# 首次迁移或空 old sha：确保依赖与服务就绪
-if [[ -z "$OLD_XCMAX_SHA" ]]; then
-  publish_backend_source_to_live || log "WARN: 后端源码同步失败"
-  pip_sync || log "WARN: pip sync 失败"
-  # The changed-path branch already built the market on first sync.
 fi
 
 sync_market_public_assets
@@ -770,14 +770,22 @@ sync_nginx_corp_root() {
   fi
 }
 
-if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" \
+if paths_changed \
   '^'"${SITE_SUBDIR}"'/nginx-xiu-ci.*\.conf$'; then
   sync_nginx_corp_root
 fi
 )
 
-echo "$NEW_XCMAX_SHA" >"${STATE_DIR}/xcmax.sha"
-# 兼容旧监控
-echo "$NEW_XCMAX_SHA" >"${STATE_DIR}/modstore.sha"
-echo "$NEW_XCMAX_SHA" >"${STATE_DIR}/site.sha"
+# Update legacy projections first. The retry decision reads xcmax.sha.
+for receipt in modstore site xcmax; do
+  temporary="$(mktemp "${STATE_DIR}/.${receipt}.XXXXXX")"
+  destination="${STATE_DIR}/${receipt}.sha"
+  mode=(=rw)
+  [[ ! -f "$destination" ]] || mode=(--reference="$destination")
+  if ! printf '%s\n' "$NEW_XCMAX_SHA" >"$temporary" ||
+     ! chmod "${mode[@]}" "$temporary" || ! mv -fT "$temporary" "$destination"; then
+    rm -f -- "$temporary"
+    exit 1
+  fi
+done
 log "xcmax-site 自动更新完成 xcmax_sha=${NEW_XCMAX_SHA:0:12}"
