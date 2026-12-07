@@ -81,7 +81,7 @@ class UnitProductsImportService:
                         "failed_products": [],
                     }
 
-            created_unit = self._ensure_unit_exists(unit_name, create_purchase_unit)
+            created_unit = self._create_unit_if_missing(unit_name, create_purchase_unit)
 
             if skip_duplicates:
                 products_rows, skipped_count = self._deduplicate_products(products_rows, unit_name)
@@ -100,32 +100,55 @@ class UnitProductsImportService:
                 }
 
             import_result = self._batch_import_products(products_rows)
-            imported = import_result.get("imported", 0)
+            imported = import_result.get("success_count", import_result.get("imported"))
             failed_products = import_result.get("failed_products", [])
-
-            # P2 NeuroBus: 广播产品导入完成事件
-            try:
-                from app.neuro_bus.application_neuro_bridge import (
-                    neuro_notify_products_imported,
-                )
-
-                neuro_notify_products_imported(
-                    count=imported,
-                    customer_id=unit_name,
-                    source="excel",
-                )
-            except RECOVERABLE_ERRORS:
-                logger.debug("neuro_notify_products_imported skipped", exc_info=True)
-
-            return {
-                "success": True,
-                "message": import_result.get("message") or "导入完成",
+            receipt = {
+                "success": False,
+                "message": import_result.get("message") or "批量写入结果未确认",
                 "unit_name": unit_name,
                 "created_unit": created_unit,
-                "imported": imported,
                 "skipped_duplicates": skipped_count,
                 "failed_products": failed_products,
             }
+            if type(imported) is not int or not 0 <= imported <= len(products_rows):
+                # An uncertain commit cannot supply a count or a completion event.
+                receipt.update(
+                    message="导入结果未确认，请核对原任务和产品记录，勿重复提交。",
+                    execution_state="unknown",
+                    reconciliation_required=True,
+                    retryable=False,
+                )
+                return receipt
+            receipt["imported"] = imported
+            if "failed_count" in import_result:
+                receipt["failed_count"] = import_result["failed_count"]
+            receipt["success"] = (
+                import_result.get("success", True) is True
+                and imported == len(products_rows)
+                and not failed_products
+                and not receipt.get("failed_count")
+            )
+            if not receipt["success"]:
+                # Repeating the entire upload could repeat confirmed rows.
+                receipt["retryable"] = False
+            elif not import_result.get("message"):
+                receipt["message"] = "导入完成"
+
+            if imported:
+                try:
+                    from app.neuro_bus.application_neuro_bridge import (
+                        neuro_notify_products_imported,
+                    )
+
+                    neuro_notify_products_imported(
+                        count=imported,
+                        customer_id=unit_name,
+                        source="excel",
+                    )
+                except RECOVERABLE_ERRORS:
+                    logger.debug("neuro_notify_products_imported skipped", exc_info=True)
+
+            return receipt
 
         except RECOVERABLE_ERRORS as e:
             logger.exception("导入购买单位+产品列表失败：%s", e)
@@ -237,8 +260,8 @@ class UnitProductsImportService:
         except RECOVERABLE_ERRORS:
             return None
 
-    def _ensure_unit_exists(self, unit_name: str, create_purchase_unit: bool) -> bool:
-        """确保购买单位存在"""
+    def _create_unit_if_missing(self, unit_name: str, create_purchase_unit: bool) -> bool:
+        """Return whether this import actually created the purchasing unit."""
         from app.bootstrap import get_customer_app_service
 
         with get_db() as db:
@@ -246,26 +269,17 @@ class UnitProductsImportService:
                 db.query(Customer).filter(Customer.customer_name == unit_name).first()
             )
 
-        if not existing_customer and not create_purchase_unit:
+        if existing_customer or not create_purchase_unit:
             return False
-
-        if not existing_customer:
-            customer_service = get_customer_app_service()
-            customer_result = customer_service.create(
-                {
-                    "customer_name": unit_name,
-                    "contact_person": None,
-                    "contact_phone": None,
-                    "contact_address": None,
-                }
-            )
-            if customer_result.get("success") is True:
-                return True
-            msg = str(customer_result.get("message") or "")
-            if "客户名称已存在" not in msg:
-                return False
-
-        return True
+        customer_result = get_customer_app_service().create(
+            {
+                "customer_name": unit_name,
+                "contact_person": None,
+                "contact_phone": None,
+                "contact_address": None,
+            }
+        )
+        return customer_result.get("success") is True
 
     def _deduplicate_products(self, products_rows: list[dict[str, Any]], unit_name: str) -> tuple:
         """产品去重"""

@@ -345,7 +345,8 @@ def aging_report(party_type: str, party_id: int, as_of_date: date | None = None)
     """应收/应付账龄分析。
 
     - party_type: "receivable"(应收/客户) 或 "payable"(应付/供应商)。
-    - 按该 partner 的分录行聚合未结余额到账期桶；账期 = as_of_date - journal_date。
+    - 仅按既有应收(1122)/应付(2201)科目的已过账分录汇总；账期 = as_of_date - journal_date。
+    - 按凭证日期净额分桶，不是逐发票核销；自定义科目未配置往来分类时不推断。
     - receivable: 借↗应收、贷抵减；payable: 贷↗应付、借抵减。
     """
     if party_type not in ("receivable", "payable"):
@@ -354,12 +355,18 @@ def aging_report(party_type: str, party_id: int, as_of_date: date | None = None)
             "message": "party_type 必须为 receivable(应收) 或 payable(应付)",
         }
     as_of = as_of_date or date.today()
-    bucket_amounts = {name: 0.0 for name, _, _ in _AGING_BUCKETS}
+    account_code = "1122" if party_type == "receivable" else "2201"
+    bucket_amounts = {name: Decimal("0") for name, _, _ in _AGING_BUCKETS}
     with get_db() as db:
         rows = (
             db.query(JournalEntryLine)
             .join(JournalEntry, JournalEntryLine.entry_id == JournalEntry.id)
-            .filter(JournalEntryLine.partner_id == int(party_id))
+            .filter(
+                JournalEntryLine.partner_id == int(party_id),
+                JournalEntry.status == "posted",
+                JournalEntryLine.account_code == account_code,
+                JournalEntry.journal_date <= as_of,
+            )
             .all()
         )
         for line in rows:
@@ -370,17 +377,18 @@ def aging_report(party_type: str, party_id: int, as_of_date: date | None = None)
             if days < 0:
                 continue  # 未来账期忽略
             if party_type == "receivable":
-                amount = _to_float(line.debit) - _to_float(line.credit)
+                amount = _to_decimal(line.debit) - _to_decimal(line.credit)
             else:
-                amount = _to_float(line.credit) - _to_float(line.debit)
+                amount = _to_decimal(line.credit) - _to_decimal(line.debit)
             for name, lo, hi in _AGING_BUCKETS:
                 if lo <= days <= hi:
                     bucket_amounts[name] += amount
                     break
     data = [
-        {"bucket": name, "amount": round(bucket_amounts[name], 2)} for name, _, _ in _AGING_BUCKETS
+        {"bucket": name, "amount": float(round(bucket_amounts[name], 2))}
+        for name, _, _ in _AGING_BUCKETS
     ]
-    total = round(sum(bucket_amounts.values()), 2)
+    total = float(round(sum(bucket_amounts.values()), 2))
     return {
         "success": True,
         "party_type": party_type,

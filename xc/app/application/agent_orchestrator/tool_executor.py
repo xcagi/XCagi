@@ -813,7 +813,11 @@ class AgentToolExecutor:
                     )
                 idem_key, replay = (
                     begin_idempotent_replay(
-                        params["_runtime_context"], validation.tool_id, action, params
+                        params["_runtime_context"],
+                        validation.tool_id,
+                        action,
+                        params,
+                        validated_read_only=call_read_only if validation.spec is not None else None,
                     )
                     if (validation.tool_id, action) != ("conversation_history", "read")
                     and (

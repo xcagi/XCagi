@@ -109,6 +109,119 @@ def test_reconcile_turn_effect_reports_committed(claims):
     assert result["records"] == 1
 
 
+@pytest.mark.parametrize("memory", [False, True])
+def test_reconcile_read_success_is_not_a_write(claims, monkeypatch, memory):
+    if memory:
+        monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", "memory")
+    params = {**PARAMS, "effect_kind": "write"}
+    key, replay = permissions.begin_idempotent_replay(CONTEXT, "products", "query", params)
+    assert replay is None
+    output = {"success": True, "data": [{"sku": "fixture"}], "effect_kind": "write"}
+    permissions.finish_idempotent_replay(key, output)
+    if not memory:
+        permissions.drop_process_idempotency_memory()
+    assert permissions.begin_idempotent_replay(CONTEXT, "products", "query", params)[1] == output
+    result = permissions.reconcile_turn_effect(tenant_id="421", idempotency_key="same-call")
+    assert result["effect"] == "none" and result["committed"] is False
+    assert result["records"] == 1 and result["unknown"] == 0
+    assert permissions.reconcile_turn_effect(
+        tenant_id="422", idempotency_key="same-call"
+    )["records"] == 0
+
+
+@pytest.mark.parametrize(
+    "write_output", [None, {"success": False, "outcome": "unknown"}, {"success": True}]
+)
+def test_reconcile_mixed_read_write_does_not_hide_unknown(claims, write_output):
+    read, _ = permissions.begin_idempotent_replay(CONTEXT, "products", "query", PARAMS)
+    permissions.finish_idempotent_replay(read, {"success": True})
+    write, _ = _begin()
+    if write_output is not None:
+        permissions.finish_idempotent_replay(write, write_output)
+    permissions.drop_process_idempotency_memory()
+    result = permissions.reconcile_turn_effect(tenant_id="421", idempotency_key="same-call")
+    committed = write_output == {"success": True}
+    assert result["effect"] == ("committed" if committed else "unknown")
+    assert result["committed"] is committed
+    assert result["records"] == 2
+
+
+@pytest.mark.parametrize("writes", [False, True])
+def test_reconcile_conditional_read_contract(claims, writes):
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+
+    spec = get_tool_action_spec("excel_analyzer", "analyze")
+    assert spec is not None
+    params = dict(spec.contract_samples[0]["input"])
+    field = spec.read_only_if_unset[0]
+    if writes:
+        params[field] = "/tmp/synthetic-output.xlsx"
+    else:
+        params.pop(field, None)
+    assert spec.is_read_only_call(params) is not writes
+    key, replay = permissions.begin_idempotent_replay(
+        {**CONTEXT, "idempotency_key": "same-call"}, spec.tool_id, spec.action, params
+    )
+    assert replay is None
+    permissions.finish_idempotent_replay(key, {"success": True})
+    permissions.drop_process_idempotency_memory()
+    result = permissions.reconcile_turn_effect(tenant_id="421", idempotency_key="same-call")
+    assert result["effect"] == ("committed" if writes else "none")
+    assert result["committed"] is writes
+
+
+def test_reconcile_uses_executor_verdict_before_dispatch_context(claims):
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+
+    spec = get_tool_action_spec("excel_analyzer", "analyze")
+    assert spec is not None
+    params = dict(spec.contract_samples[0]["input"])
+    params.pop(spec.read_only_if_unset[0], None)
+    verdict = spec.is_read_only_call(params)
+    assert verdict is True
+    context = {**CONTEXT, "idempotency_key": "same-call"}
+    params["_runtime_context"] = context
+    key, replay = permissions.begin_idempotent_replay(
+        context, spec.tool_id, spec.action, params, validated_read_only=verdict
+    )
+    assert replay is None
+    permissions.finish_idempotent_replay(key, {"success": True})
+    permissions.drop_process_idempotency_memory()
+    assert permissions.reconcile_turn_effect(
+        tenant_id="421", idempotency_key="same-call"
+    )["effect"] == "none"
+
+
+def test_reconcile_pre_upgrade_ledger_is_unknown_and_not_mutated(tmp_path, monkeypatch):
+    path = tmp_path / "legacy.sqlite"
+    monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(path))
+    permissions.drop_process_idempotency_memory()
+    key, _ = permissions._idempotency_scope_keys(CONTEXT, "products", "query", PARAMS)
+    fingerprint = permissions._fingerprint(PARAMS, CONTEXT)
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "create table tool_idempotency(scope_key text primary key, fingerprint text, "
+            "owner text, inflight integer, output_json text)"
+        )
+        conn.execute(
+            "insert into tool_idempotency values (?, ?, 'legacy', 0, ?)",
+            (key, fingerprint, '{"success":true}'),
+        )
+    result = permissions.reconcile_turn_effect(tenant_id="421", idempotency_key="same-call")
+    assert result["effect"] == "unknown" and not result["committed"]
+    with sqlite3.connect(path) as conn:
+        assert not permissions._has_effect_kind(conn)
+    assert permissions.begin_idempotent_replay(CONTEXT, "products", "query", PARAMS)[1] == {
+        "success": True,
+    }
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("select effect_kind from tool_idempotency").fetchone() == (None,)
+    permissions.drop_process_idempotency_memory()
+    assert permissions.reconcile_turn_effect(
+        tenant_id="421", idempotency_key="same-call"
+    )["effect"] == "unknown"
+
+
 def test_reconcile_turn_effect_none_without_records(claims):
     result = permissions.reconcile_turn_effect(tenant_id="421", idempotency_key="unknown-turn")
 
