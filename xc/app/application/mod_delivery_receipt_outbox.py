@@ -291,7 +291,14 @@ async def _retry_owner_receipts(request: Request, market_token: str, owner: str)
             row = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(row, dict) or not isinstance(row.get("payload"), dict):
                 raise ValueError("Invalid delivery receipt")
-            ticket_id = int(row["ticket_id"])
+            raw_ticket_id = row["ticket_id"]
+            # JSON booleans and fractional numbers must not become ticket IDs.
+            # Retain compatibility with historical integer strings.
+            if type(raw_ticket_id) not in (int, str):
+                raise ValueError("Invalid delivery ticket ID")
+            ticket_id = int(raw_ticket_id)
+            if ticket_id <= 0:
+                raise ValueError("Invalid delivery ticket ID")
         except (OSError, ValueError, KeyError):
             summary["pending"] += 1
             continue

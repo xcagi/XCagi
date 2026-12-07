@@ -2,8 +2,9 @@
 
 A skill is a folder under ``.agents/skills/<name>/SKILL.md`` with YAML
 front-matter (``name``, ``description``, optional ``triggers``) and Markdown
-instructions. Only skills whose triggers appear in the current message are
-injected into the planner rules, so unrelated guidance cannot leak into a turn.
+instructions. Automatic matching uses triggers; the reserved `/skill <name>`
+command selects one named skill. Optional `manual_only: true` disables automatic
+matching for that skill.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any
 
 import yaml
 
-__all__ = ["Skill", "load_skills", "match_skills", "skill_rules"]
+__all__ = ["Skill", "SkillSelectionError", "load_skills", "match_skills", "skill_rules"]
 
 _SKILL_GLOB = "*/SKILL.md"
 _MAX_SKILL_CHARS = 1500
@@ -32,6 +33,19 @@ class Skill:
     description: str
     triggers: tuple[str, ...]
     content: str
+    manual_only: bool = False
+
+
+class SkillSelectionError(ValueError):
+    """An explicit host skill selection cannot be fulfilled."""
+
+
+def _explicit_skill_name(message: str) -> str | None:
+    # Only the reserved command at the start of the message is explicit.
+    parts = str(message or "").split(maxsplit=2)
+    if not str(message or "").startswith("/skill") or not parts or parts[0] != "/skill":
+        return None
+    return parts[1].casefold() if len(parts) > 1 else ""
 
 
 def _workspace_roots() -> list[Path]:
@@ -92,7 +106,13 @@ def _parse_skill(path: Path) -> Skill | None:
     content = body.strip()
     if not name or not content:
         return None
-    return Skill(name=name, description=description, triggers=triggers, content=content)
+    manual_only = meta.get("manual_only", False)
+    if not isinstance(manual_only, bool):
+        return None
+    return Skill(
+        name=name, description=description, triggers=triggers, content=content,
+        manual_only=manual_only,
+    )
 
 
 def load_skills(roots: list[Path] | None = None) -> list[Skill]:
@@ -117,21 +137,35 @@ def load_skills(roots: list[Path] | None = None) -> list[Skill]:
 
 
 def match_skills(message: str, skills: list[Skill] | None = None) -> list[Skill]:
-    """Return skills whose triggers appear in the message (case-insensitive)."""
+    """Select an explicit name or match ordinary automatic triggers."""
     text = str(message or "").casefold()
     if not text:
         return []
     available = load_skills() if skills is None else skills
-    return [skill for skill in available if any(t in text for t in skill.triggers)]
+    explicit = _explicit_skill_name(message)
+    if explicit is not None:
+        if not 1 <= len(explicit) <= _MAX_NAME_CHARS:
+            return []
+        return [skill for skill in available if skill.name.casefold() == explicit][:1]
+    return [
+        skill for skill in available
+        if not skill.manual_only and any(t in text for t in skill.triggers)
+    ]
 
 
 def skill_rules(message: str, skills: list[Skill] | None = None) -> list[str]:
     """Planner rule lines for matched skills, bounded per skill."""
+    explicit = _explicit_skill_name(message) is not None
     if os.environ.get("XCAGI_AGENT_SKILLS_ENABLED", "1") == "0":
+        if explicit:
+            raise SkillSelectionError("宿主技能已停用")
         return []
+    matched = match_skills(message, skills)
+    if explicit and not matched:
+        raise SkillSelectionError("指定宿主技能不可用；请核对技能名称及宿主配置")
     rules: list[str] = []
     remaining = _MAX_RULE_CHARS
-    for skill in match_skills(message, skills)[:_MAX_MATCHED_SKILLS]:
+    for skill in matched[:_MAX_MATCHED_SKILLS]:
         body = skill.content[:_MAX_SKILL_CHARS]
         rule = f"技能「{skill.name[:_MAX_NAME_CHARS]}」：{body}"[:remaining]
         if not rule:

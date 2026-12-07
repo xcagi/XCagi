@@ -304,23 +304,23 @@ class TestReadSourceProducts:
 
 
 # ---------------------------------------------------------------------------
-# _ensure_unit_exists
+# _create_unit_if_missing
 # ---------------------------------------------------------------------------
 
 
-class TestEnsureUnitExists:
-    """_ensure_unit_exists() — 确保购买单位存在"""
+class TestCreateUnitIfMissing:
+    """_create_unit_if_missing() — 确保购买单位存在"""
 
     @patch("app.application.unit_products_import_app_service.get_db")
-    def test_existing_customer_returns_true(self, mock_get_db):
-        """客户已存在时返回 True"""
+    def test_existing_customer_is_not_new(self, mock_get_db):
+        """已有客户不计为本次新建"""
         mock_db = MagicMock()
         mock_db.query.return_value.filter.return_value.first.return_value = MagicMock()
         mock_get_db.return_value = _mock_db_ctx(mock_db)
 
         service = UnitProductsImportService.__new__(UnitProductsImportService)
-        result = service._ensure_unit_exists("已有单位", True)
-        assert result is True
+        result = service._create_unit_if_missing("已有单位", True)
+        assert result is False
 
     @patch("app.application.unit_products_import_app_service.get_db")
     def test_no_existing_create_disabled(self, mock_get_db):
@@ -330,7 +330,7 @@ class TestEnsureUnitExists:
         mock_get_db.return_value = _mock_db_ctx(mock_db)
 
         service = UnitProductsImportService.__new__(UnitProductsImportService)
-        result = service._ensure_unit_exists("新单位", False)
+        result = service._create_unit_if_missing("新单位", False)
         assert result is False
 
     @patch("app.application.unit_products_import_app_service.get_db")
@@ -348,12 +348,12 @@ class TestEnsureUnitExists:
             "app.bootstrap.get_customer_app_service",
             return_value=mock_customer_service,
         ):
-            result = service._ensure_unit_exists("新单位", True)
+            result = service._create_unit_if_missing("新单位", True)
         assert result is True
 
     @patch("app.application.unit_products_import_app_service.get_db")
     def test_create_customer_name_exists_error(self, mock_get_db):
-        """创建客户时名称已存在仍返回 True"""
+        """并发创建的客户不计为本次新建"""
         mock_db = MagicMock()
         mock_db.query.return_value.filter.return_value.first.return_value = None
         mock_get_db.return_value = _mock_db_ctx(mock_db)
@@ -369,8 +369,8 @@ class TestEnsureUnitExists:
             "app.bootstrap.get_customer_app_service",
             return_value=mock_customer_service,
         ):
-            result = service._ensure_unit_exists("已存在单位", True)
-        assert result is True
+            result = service._create_unit_if_missing("已存在单位", True)
+        assert result is False
 
     @patch("app.application.unit_products_import_app_service.get_db")
     def test_create_customer_other_error(self, mock_get_db):
@@ -390,7 +390,7 @@ class TestEnsureUnitExists:
             "app.bootstrap.get_customer_app_service",
             return_value=mock_customer_service,
         ):
-            result = service._ensure_unit_exists("错误单位", True)
+            result = service._create_unit_if_missing("错误单位", True)
         assert result is False
 
 
@@ -539,14 +539,14 @@ class TestImportUnitProducts:
 
         mock_sqlite_conn.side_effect = _ctx
 
-        # Mock _ensure_unit_exists
+        # Mock _create_unit_if_missing
         mock_db = MagicMock()
         mock_db.query.return_value.filter.return_value.all.return_value = []
         mock_get_db.return_value = _mock_db_ctx(mock_db)
 
         with (
             patch.object(service, "upload_dir", str(tmp_path)),
-            patch.object(service, "_ensure_unit_exists", return_value=True),
+            patch.object(service, "_create_unit_if_missing", return_value=True),
             patch.object(
                 service,
                 "_batch_import_products",
@@ -588,7 +588,7 @@ class TestImportUnitProducts:
 
         with (
             patch.object(service, "upload_dir", str(tmp_path)),
-            patch.object(service, "_ensure_unit_exists", return_value=True),
+            patch.object(service, "_create_unit_if_missing", return_value=True),
         ):
             result = service.import_unit_products("dup.db", "单位", skip_duplicates=True)
 
@@ -642,7 +642,7 @@ class TestImportUnitProducts:
 
         with (
             patch.object(service, "upload_dir", str(tmp_path)),
-            patch.object(service, "_ensure_unit_exists", return_value=True),
+            patch.object(service, "_create_unit_if_missing", return_value=True),
             patch.object(
                 service,
                 "_batch_import_products",
@@ -711,3 +711,52 @@ class TestGetService:
 
             result = get_unit_products_import_app_service()
         assert result is not None
+
+
+@pytest.mark.parametrize(
+    ("receipt", "succeeded", "confirmed"),
+    [
+        ({"success": True, "success_count": 2, "failed_count": 0}, True, 2),
+        ({"success": False, "success_count": 1, "failed_count": 1,
+          "failed_products": [{"index": 1, "reason": "duplicate"}]}, False, 1),
+        ({"success": False, "message": "commit unconfirmed"}, False, None),
+    ],
+)
+def test_registered_import_projects_only_confirmed_writes(
+    service, tmp_path, receipt, succeeded, confirmed
+):
+    from contextlib import closing
+
+    from app.domain.shared_services.tools_workflow_excel_ocr_ops import (
+        _registered_router_unit_products_import,
+    )
+
+    service.upload_dir = str(tmp_path)
+    with closing(sqlite3.connect(tmp_path / "products.db")) as db, db:
+        db.execute("CREATE TABLE products (name TEXT, unit TEXT)")
+        db.executemany("INSERT INTO products VALUES (?,?)", [("first", "A"), ("second", "A")])
+    with (
+        patch("app.application.get_unit_products_import_app_service", return_value=service),
+        patch.object(service, "_create_unit_if_missing", return_value=False),
+        patch.object(service, "_batch_import_products", return_value=receipt) as write,
+        patch("app.neuro_bus.application_neuro_bridge.neuro_notify_products_imported") as notify,
+    ):
+        result = _registered_router_unit_products_import(
+            "execute_import",
+            {"saved_name": "products.db", "unit_name": "A", "skip_duplicates": False},
+            {}, "", "",
+        )
+
+    write.assert_called_once()
+    assert result["success"] is succeeded
+    assert result["created_unit"] is False
+    assert result["failed_products"] == receipt.get("failed_products", [])
+    if confirmed is None:
+        assert "imported" not in result and "created_products" not in result
+        assert result["execution_state"] == "unknown"
+        assert result["reconciliation_required"] is True and result["retryable"] is False
+        notify.assert_not_called()
+    else:
+        assert result["imported"] == result["created_products"] == result["data"]["imported"] == confirmed
+        assert result["created_customers"] == 0
+        notify.assert_called_once_with(count=confirmed, customer_id="A", source="excel")
