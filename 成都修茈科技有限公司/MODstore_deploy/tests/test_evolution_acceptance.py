@@ -18,9 +18,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-_FHD_SCRIPTS_DEV = Path(__file__).resolve().parents[3] / "FHD" / "scripts" / "dev"
-if str(_FHD_SCRIPTS_DEV) not in sys.path:
-    sys.path.insert(0, str(_FHD_SCRIPTS_DEV))
+_XC_SCRIPTS_DEV = Path(__file__).resolve().parents[3] / "xc" / "scripts" / "dev"
+if str(_XC_SCRIPTS_DEV) not in sys.path:
+    sys.path.insert(0, str(_XC_SCRIPTS_DEV))
 
 from retry_with_adjusted_prompt import run_with_retries  # noqa: E402
 
@@ -135,12 +135,13 @@ def evolution_cli(tmp_path):
     def run(script, *args):
         # No real gh or credential-bearing callback environment reaches the child.
         return subprocess.run(
-            [sys.executable, str(_FHD_SCRIPTS_DEV / script), *args],
+            [sys.executable, str(_XC_SCRIPTS_DEV / script), *args],
             capture_output=True,
             text=True,
             timeout=15,
             env={
                 "PATH": str(empty_bin),
+                "MODSTORE_DEPLOY_ROOT": str(Path(__file__).resolve().parents[1]),
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "GITHUB_REPO": "owner/repo",
                 "MODSTORE_EVOLUTION_LEDGER_PATH": os.environ["MODSTORE_EVOLUTION_LEDGER_PATH"],
