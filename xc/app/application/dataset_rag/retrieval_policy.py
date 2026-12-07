@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.application.dataset_rag.models import _clean_key
+from app.domain.dataset_rag.metadata_condition import CONDITION, compile_condition, legacy_metadata_matches
 from app.domain.dataset_rag.vector_similarity import embedding_fingerprint
 from app.infrastructure.rag import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -69,7 +70,12 @@ def _filter_chunks(
             if str((chunk.metadata or {}).get("tenant_id") or "") == tenant_key
         ]
     if metadata_filter:
-        selected = [chunk for chunk in selected if _metadata_matches(chunk, metadata_filter)]
+        condition = compile_condition(metadata_filter)
+        if condition is not None:
+            selected = [chunk for chunk in selected if condition(chunk.metadata or {})]
+            metadata_filter = {key: value for key, value in metadata_filter.items() if key != CONDITION}
+        if metadata_filter:
+            selected = [chunk for chunk in selected if _metadata_matches(chunk, metadata_filter)]
     version_text = str(version or "").strip()
     if not version_text:
         return selected
@@ -108,28 +114,7 @@ def _filter_chunks(
 def _metadata_matches(chunk: RetrievedChunk, metadata_filter: dict[str, Any]) -> bool:
     metadata = dict(chunk.metadata or {})
     metadata.setdefault("source", chunk.source)
-    for key, expected in metadata_filter.items():
-        actual = metadata.get(str(key))
-        if isinstance(expected, list):
-            expected_values = {str(item) for item in expected}
-            if isinstance(actual, (list, tuple, set)):
-                # 标签这类多值元数据：与过滤集合有交集即命中。
-                if not expected_values & {str(item) for item in actual}:
-                    return False
-            elif str(actual) not in expected_values:
-                return False
-        elif isinstance(expected, dict):
-            if not isinstance(actual, dict):
-                return False
-            for nested_key, nested_expected in expected.items():
-                if str(actual.get(str(nested_key))) != str(nested_expected):
-                    return False
-        elif isinstance(actual, (list, tuple, set)):
-            if str(expected) not in {str(item) for item in actual}:
-                return False
-        elif str(actual) != str(expected):
-            return False
-    return True
+    return legacy_metadata_matches(metadata, metadata_filter)
 
 
 def _rerank_chunks(query: str, chunks: list[RetrievedChunk], *, top_k: int) -> list[RetrievedChunk]:
