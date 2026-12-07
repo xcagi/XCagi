@@ -15,6 +15,22 @@ _CATEGORY = re.compile(r"^(新增|优化|修复|安全|架构|移除|交付)：(
 _PRIVATE = re.compile(r"https?://|[<>\x60]|[a-f0-9]{40,64}|#[0-9]+|太阳鸟|sunbird", re.I)
 
 
+_RECEIPT_TERMS = {
+    "source_sha": "源码版本",
+    "build_run_id": "构建记录",
+    "artifact_sha256": "安装包校验值",
+    "deliveries": "交付记录",
+    "provenance": "来源记录",
+    "integrated_main": "主干合入记录",
+}
+_RECEIPT_TERM = re.compile(r"\b(?:" + "|".join(_RECEIPT_TERMS) + r")\b", re.I | re.ASCII)
+
+
+def _public_note(note: str) -> str:
+    return _RECEIPT_TERM.sub(lambda match: _RECEIPT_TERMS[match.group().lower()],
+                             _CUSTOMER.sub("相关客户", note))
+
+
 def public_history(rows: list[dict]) -> list[dict]:
     """Allowlist presentation fields; omit internal receipts and provenance."""
     result = []
@@ -27,7 +43,8 @@ def public_history(rows: list[dict]) -> list[dict]:
             out["publication_state"] = "unknown"
         for key in ("notes", "platforms"):
             if isinstance(row.get(key), list):
-                out[key] = [_CUSTOMER.sub("相关客户", item) for item in row[key]
+                out[key] = [(_public_note(item) if key == "notes" else _CUSTOMER.sub("相关客户", item))
+                            for item in row[key]
                             if isinstance(item, str) and item.strip()]
         result.append(out)
     return result
