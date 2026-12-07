@@ -127,7 +127,7 @@ test('mobile drawer overlays the recharge page without reserving desktop width',
   await expect(sidebar).toBeVisible()
   await expect(sidebar).toHaveCSS('position', 'fixed')
   await expect(main).toHaveCSS('width', '320px')
-  await page.getByRole('button', { name: '关闭菜单' }).click()
+  await page.getByRole('button', { name: '关闭菜单', expanded: true }).click()
   await expect(sidebar).toBeHidden()
 })
 
