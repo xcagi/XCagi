@@ -30,10 +30,13 @@ def _names_from_host_units(payload: dict[str, Any] | None) -> set[str]:
     return names
 
 
-def attendance_unit_names(host_units: dict[str, Any] | None = None) -> list[str]:
-    """Return real department/unit names without requiring a current Mod build."""
-
+def attendance_unit_names(
+    host_units: dict[str, Any] | None = None, *, owner_username: str = ""
+) -> list[str]:
+    """Merge host units with the current account's explicitly owned attendance rows."""
     names = _names_from_host_units(host_units)
+    if not owner_username:
+        return sorted(names, key=str.casefold)
     db_path = resolve_mod_private_sqlite_path("taiyangniao_pro.db")
     if not db_path.is_file():
         return sorted(names, key=str.casefold)
@@ -54,12 +57,14 @@ def attendance_unit_names(host_units: dict[str, Any] | None = None) -> list[str]
                     for row in conn.execute("PRAGMA table_info(" + table + ")").fetchall()
                 }
                 selected = [name for name in ("department", "main_department") if name in columns]
-                if not selected:
+                if not selected or "owner_user_id" not in columns:
                     continue
                 # Both identifiers are selected from the hard-coded allowlists above;
                 # row values never participate in SQL construction.
-                query = "SELECT " + ", ".join(selected) + " FROM " + table
-                for row in conn.execute(query).fetchall():
+                query = (
+                    "SELECT " + ", ".join(selected) + " FROM " + table + " WHERE owner_user_id = ?"
+                )
+                for row in conn.execute(query, (owner_username,)):
                     names.update(
                         str(value or "").strip() for value in row if str(value or "").strip()
                     )
