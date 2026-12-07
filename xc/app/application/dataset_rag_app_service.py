@@ -1941,7 +1941,6 @@ class DatasetRagApplicationService:
                     page=chunk.page,
                 )
             )
-        tracker = CitationTracker(retrieved_chunks=retrieved)
         budget = _resolve_max_context_chars(max_context_chars)
         budgeted: list[RetrievedChunk] = []
         used = 0
@@ -1970,8 +1969,9 @@ class DatasetRagApplicationService:
             )
             used += len(text)
         result["context_chars"] = used
-        result["context_truncated"] = truncated
-        prompt = CitationTracker(retrieved_chunks=budgeted).format_for_prompt()
+        prompt, visible_count = CitationTracker(retrieved_chunks=budgeted).format_for_prompt_with_count()
+        result["context_truncated"] = truncated or visible_count < len(budgeted)
+        tracker = CitationTracker(retrieved_chunks=retrieved[:visible_count])
         return prompt, tracker, retrieved
 
     async def stream_answer(
@@ -2053,6 +2053,7 @@ class DatasetRagApplicationService:
                 pieces.append(str(piece))
                 yield {"event": "delta", "data": {"text": str(piece)}}
         if not pieces:
+            tracker = CitationTracker(retrieved_chunks=retrieved)
             fallback = _deterministic_answer(query_text, retrieved)
             pieces.append(fallback)
             yield {"event": "delta", "data": {"text": fallback}}
@@ -2093,9 +2094,10 @@ class DatasetRagApplicationService:
             from app.infrastructure.llm.knowledge_answer import get_kb_answer_llm_call
 
             llm_call = get_kb_answer_llm_call()
-        raw_answer = (llm_call(str(result.get("query") or ""), prompt) if llm_call else "") or (
-            _deterministic_answer(str(result.get("query") or ""), retrieved)
-        )
+        raw_answer = llm_call(str(result.get("query") or ""), prompt) if llm_call else ""
+        if not raw_answer:
+            tracker = CitationTracker(retrieved_chunks=retrieved)
+            raw_answer = _deterministic_answer(str(result.get("query") or ""), retrieved)
         clean_answer, citations = tracker.attach_citations(raw_answer)
         result["answer"] = clean_answer
         result["raw"] = raw_answer

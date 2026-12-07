@@ -254,3 +254,76 @@ class TestDatasetReadTenantScope:
             is_admin=False,
         )
         assert _dataset_read_tenant_scope(user) == "tenant-a"
+
+
+_OMNISCIENT_QUERY = "/api/knowledge/v1/omniscient/query"
+
+
+@pytest.mark.parametrize(
+    ("query", "overview", "results", "expected"),
+    [
+        ("   ", {}, [], (False, False, False, 0, "empty_query", 0)),
+        (
+            "policy",
+            {"success": False, "error_code": "dataset_permission_denied", "message": "private"},
+            [],
+            (False, False, False, 0, "dataset_permission_denied", 0),
+        ),
+        ("policy", {"success": False}, [], (False, False, False, 0, "dataset_overview_unavailable", 0)),
+        ("policy", {"success": True}, [], (False, False, False, 0, "dataset_overview_unavailable", 0)),
+        ("policy", {"success": True, "datasets": {}}, [], (True, True, False, 0, None, 0)),
+        (
+            "policy",
+            {"success": True, "datasets": {"a": {}, "b": {}}},
+            [{"success": False}, {"success": False}],
+            (False, False, False, 2, "dataset_query_failed", 0),
+        ),
+        (
+            "policy",
+            {"success": True, "datasets": {"a": {}, "b": {}}},
+            [{"success": False}, {"success": True, "chunks": [{"score": 0.5}]}],
+            (True, False, True, 1, "dataset_query_incomplete", 1),
+        ),
+        (
+            "policy",
+            {"success": True, "datasets": {"a": {}}},
+            [{"success": True, "chunks": []}],
+            (True, True, False, 0, None, 0),
+        ),
+        (
+            "policy",
+            {"success": True, "datasets": {"a": {}}},
+            [{"success": True, "chunks": [{"score": 0.5}]}],
+            (True, True, False, 0, None, 1),
+        ),
+    ],
+    ids=[
+        "blank", "denied", "overview-failed", "invalid-overview", "empty",
+        "all-failed", "partial", "no-hit", "hit",
+    ],
+)
+def test_omniscient_query_receipt(knowledge_api, query, overview, results, expected):
+    client, service, _actor = knowledge_api
+    with (
+        patch.object(service, "status", return_value=overview) as status_mock,
+        patch.object(service, "query", side_effect=results) as query_mock,
+    ):
+        response = client.client.post(_OMNISCIENT_QUERY, json={"query": query})
+        assert response.status_code == 200, response.text
+        receipt = response.json()
+        assert (
+            receipt["success"], receipt["complete"], receipt["partial"],
+            receipt["failed_dataset_count"], receipt.get("error_code"), receipt["dataset_hits"],
+        ) == expected
+        assert query_mock.call_count == len(results)
+        if query.strip():
+            status_mock.assert_called_once()
+            scope = status_mock.call_args.kwargs["access_context"]
+            assert scope is not None
+            for call in query_mock.call_args_list:
+                assert call.kwargs["access_context"] is scope
+        else:
+            status_mock.assert_not_called()
+        assert "private" not in str(receipt)
+        if receipt["partial"]:
+            assert receipt["chunks"][0]["dataset_id"] == "b"
