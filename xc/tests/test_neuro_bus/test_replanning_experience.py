@@ -63,6 +63,7 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     )
     counter = 0
     initial_strategy = "direct"
+    product_keyword = "fixture-local-replanning"
     consult_history = False
     expected_event_id = None
     withdrawn_event_id = None
@@ -132,7 +133,7 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
             {
                 "tool_id": "products",
                 "action": "query",
-                "params": {"keyword": "fixture-local-replanning"},
+                "params": {"keyword": product_keyword},
                 "call_id": "local-query",
                 "schema_digest": capability["schema_digest"],
                 "goal_node_id": "inspect",
@@ -140,16 +141,27 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
         )
         assert receipt["verified"] is True, receipt
         state.receipts.append(receipt)
+        products = receipt["tool_calls"][0]["output"]["data"]
+        if products:
+            return "；".join(f"{item['model_number']} 的档案数量为 {item['quantity']}" for item in products)
         return "已读取当前产品查询结果。"
 
     state.script = script
 
     def build(
-        *, holdout: bool = False, recall_event=None, exclude_event=None, defer_feedback=False,
-        task="查询产品库存", strategy="direct", read_history=False,
+        *,
+        holdout: bool = False,
+        recall_event=None,
+        exclude_event=None,
+        defer_feedback=False,
+        task="查询产品库存",
+        strategy="direct",
+        read_history=False,
+        keyword="fixture-local-replanning",
     ):
-        nonlocal counter, expected_event_id, withdrawn_event_id, initial_strategy, consult_history
-        initial_strategy, consult_history = strategy, read_history
+        nonlocal counter, expected_event_id, withdrawn_event_id
+        nonlocal initial_strategy, consult_history, product_keyword
+        initial_strategy, consult_history, product_keyword = strategy, read_history, keyword
         expected_event_id, withdrawn_event_id = recall_event, exclude_event
         # Select request identities before admission. The host still creates and
         # binds every actual root; no stored root or evaluation gate is rewritten.
@@ -245,23 +257,49 @@ def test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected(
 def test_next_runtime_changes_plan_from_verified_memory_and_reverts_after_withdrawal(
     local_replanning_sources,
 ):
+    from app.db.models.product import Product
+
     fixture = local_replanning_sources
-    first = fixture.build(strategy="serial")
-    second = fixture.build(strategy="direct", read_history=True)
+    actor = fixture.runtime.actor
+    with actor.factory.begin() as db:
+        db.add_all(
+            Product(name=sku, model_number=sku, quantity=stock, tenant_id=actor.tenant_id)
+            for sku, stock in (("SKU-A17", 17), ("SKU-B42", 42))
+        )
+    first = fixture.build(task="查询 SKU-A17 的产品档案", keyword="SKU-A17", strategy="serial")
+    next_request = {
+        "task": "查询 SKU-B42 的产品档案",
+        "keyword": "SKU-B42",
+        "strategy": "direct",
+        "read_history": True,
+    }
+    second = fixture.build(**next_request)
+    for row, sku, stock in ((first, "SKU-A17", 17), (second, "SKU-B42", 42)):
+        parent = fixture.repository.get(row["extra"]["run_id"])
+        child_ref, = parent.metadata["xiaox_runtime"]["calls"].values()
+        child = fixture.repository.get(child_ref["child_run_id"])
+        query, = child.tool_calls
+        assert query.params["keyword"] == sku
+        product, = query.output["data"]
+        assert (product["model_number"], product["quantity"]) == (sku, stock)
+        assert parent.final_output["xiaox_result"]["output"] == f"{sku} 的档案数量为 {stock}"
+
     assert first["action"] == second["action"] == "serial"
     first_id, second_id = first["event_id"], second["event_id"]
     assert first["extra"]["root_run_id"] != second["extra"]["root_run_id"]
     run = fixture.repository.get(second["extra"]["run_id"])
     revision, = (event for event in run.events if event.event_type == "runtime.hierarchy.revised")
     assert first_id in revision.data["proposal"]["reason"]
-    local_a, local_b = (row["extra"]["replanning_experience"]["local_outcome"] for row in (first, second))
-    assert local_a["independent"] and local_b["independent"] and local_a["success"] and local_b["success"]
+    local_a, local_b = (
+        row["extra"]["replanning_experience"]["local_outcome"] for row in (first, second)
+    )
+    assert all(local["independent"] and local["success"] for local in (local_a, local_b))
     assert local_a["evidence_sha256"] != local_b["evidence_sha256"]
     for row in (first, second):
         assert service.revoke_learning_evidence(
             identity=row["extra"], event_id=row["event_id"], reason="withdraw prior plan evidence"
         )["ok"]
-    control = fixture.build(strategy="direct", read_history=True)
+    control = fixture.build(**next_request)
     assert control["action"] == "direct" and control["success"] is True
     consumer.consume_learning_feedback(update_threshold=1)
     active = fixture.store.state(first["scope"])
@@ -328,8 +366,13 @@ def test_failed_or_conflicting_local_history_is_context_only(monkeypatch, local_
             "credit_assignment": "independently_verified_local_outcome",
             "interpretation": "observed_local_outcome_not_causal_strategy_advantage",
         }
-        rows.append({"event_id": event_id, "action": "serial", "extra": {"replanning_experience": projection}})
-    monkeypatch.setattr(service, "get_learning_store", lambda: SimpleNamespace(replanning_samples=lambda scope: rows))
+        rows.append({
+            "event_id": event_id,
+            "action": "serial",
+            "extra": {"replanning_experience": projection},
+        })
+    store = SimpleNamespace(replanning_samples=lambda scope: rows)
+    monkeypatch.setattr(service, "get_learning_store", lambda: store)
     monkeypatch.setattr(experience, "verify_replanning_sources", lambda **kwargs: rows)
     advice, = service.recall_replanning_experiences(
         user_id="owner", tenant_id="tenant", mod_id="inventory", allowed_actions={"products.query"}
