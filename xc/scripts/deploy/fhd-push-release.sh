@@ -562,7 +562,7 @@ if [[ "$APPLY_NOW" == "1" ]]; then
           "$GIT_SHA" \
           "$EXPECTED_RUNTIME_IMAGE_DIGEST" \
           "$SHA256" \
-          "$ADMIN_CONSOLE_SHA256"; then
+          "$ADMIN_CONSOLE_SHA256" health; then
         HEALTH_READY=1
         break
       fi
