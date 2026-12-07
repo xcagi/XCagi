@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.domain.browser_policy import locator_strategy
+from app.domain.browser_policy import canonical_origin, locator_strategy
 
 BrowserTab = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")]
 
@@ -33,12 +33,24 @@ class BrowserUpload(BrowserInput):
     artifact_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,160}$")
 
 
+class BrowserConfirm(BrowserInput):
+    origin: str = Field(min_length=1, max_length=2048)
+    message_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    decision: Literal["accept", "dismiss"]
+
+    @model_validator(mode="after")
+    def exact_origin(self):
+        canonical_origin(self.origin, configured=True)
+        return self
+
+
 class BrowserStep(BrowserInput):
     action: Literal["click", "fill", "select", "check", "press", "upload", "download"]
     locator: BrowserLocator
     tab: BrowserTab | None = Field(
         default=None, description="Previously opened tab; defaults to main"
     )
+    confirm: BrowserConfirm | None = None
     open_tab: BrowserTab | None = Field(
         default=None, description="Click opens a new popup under this unique tab name"
     )
@@ -49,6 +61,8 @@ class BrowserStep(BrowserInput):
 
     @model_validator(mode="after")
     def action_arguments(self):
+        if self.confirm and (self.action != "click" or self.frame or self.open_tab):
+            raise ValueError("native confirm must belong to a click on the selected top-level page")
         if self.open_tab is not None and (self.action != "click" or self.open_tab == "main"):
             raise ValueError("only click can open a named non-main tab")
         if self.action in {"fill", "press"} and not isinstance(self.value, str):

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from app.domain.browser_contract import BrowserConfirm
 from app.domain.browser_policy import canonical_origin, css_selector, locator_strategy
 from app.domain.browser_policy import receipt_url as _receipt_url
 from app.domain.browser_receipt import download_display_name
@@ -115,6 +116,10 @@ def _validate(plan: dict[str, Any]) -> None:
             ):
                 raise ValueError("invalid_browser_popup_tab")
             tabs.add(opened)
+        if step.get("confirm") is not None:
+            if step["action"] != "click" or step.get("frame") or step.get("open_tab"):
+                raise ValueError("unexpected_browser_confirm")
+            BrowserConfirm.model_validate(step["confirm"])
         _validate_checks(step.get("verify", []), tabs=tabs)
         if step["action"] == "upload":
             files = step.get("files", [])
@@ -187,6 +192,8 @@ async def execute_browser_plan(
     tabs: dict[str, Page] = {}
     opening_tab: str | None = "main"
     crashed = False
+    active_confirm: tuple[Any, dict, dict] | None = None
+    dialog_blocked = False
     navigation: ExplicitGetNavigation | None = None
 
     def require_allowed(url: str) -> None:
@@ -289,6 +296,53 @@ async def execute_browser_plan(
         blocked.add("websocket_denied")
         await socket.close(code=1008, reason="browser_policy")
 
+    async def handle_dialog(dialog: Any) -> None:
+        nonlocal dialog_blocked
+        active = active_confirm
+        matched = False
+        if active is not None:
+            expected_page, spec, receipt = active
+            if "dialog" not in receipt and not dialog_blocked:
+                try:
+                    matched = (
+                        dialog.type == "confirm"
+                        and dialog.page is expected_page
+                        and len(expected_page.frames) == 1
+                        and not blocked
+                        and not crashed
+                        and _origin(expected_page.url)
+                        == canonical_origin(spec["origin"], configured=True)
+                        and hashlib.sha256(dialog.message.encode()).hexdigest()
+                        == spec["message_sha256"]
+                    )
+                    _timeout(deadline_monotonic)
+                    if matched and before_action is not None:
+                        before_action()
+                        _timeout(deadline_monotonic)
+                    else:
+                        matched = False
+                except (ValueError, OSError, TimeoutError, RuntimeError):
+                    matched = False
+            if "dialog" in receipt:
+                receipt["additional_dialog_blocked"] = True
+            else:
+                receipt["dialog"] = {
+                    "type": dialog.type,
+                    "matched": matched,
+                    "decision": spec["decision"] if matched else "dismiss",
+                }
+        if not matched:
+            dialog_blocked = True
+            blocked.add("browser_dialog_blocked")
+        try:
+            if matched and active is not None and active[1]["decision"] == "accept":
+                await dialog.accept()
+            else:
+                await dialog.dismiss()
+        except PlaywrightError:
+            dialog_blocked = True
+            blocked.add("browser_dialog_blocked")
+
     def watch_page(new_page: Any) -> None:
         nonlocal opening_tab
         if opening_tab is None:
@@ -334,6 +388,7 @@ async def execute_browser_plan(
                     )
                     await context.route("**/*", route_request)
                     await context.route_web_socket("**/*", block_websocket)
+                    context.on("dialog", handle_dialog)
                     context.on("page", watch_page)
                     page = await context.new_page()
                     if tabs.get("main") is not page:
@@ -428,7 +483,23 @@ async def execute_browser_plan(
                                 finally:
                                     opening_tab = None
                             elif action == "click":
-                                await locator.click(timeout=timeout)
+                                spec = step.get("confirm")
+                                if spec:
+                                    if (
+                                        before_action is None
+                                        or len(page.frames) != 1
+                                        or _origin(page.url)
+                                        != canonical_origin(spec["origin"], configured=True)
+                                    ):
+                                        raise BrowserPolicyError("browser_confirm_scope_mismatch")
+                                    active_confirm = (page, spec, receipt)
+                                try:
+                                    await locator.click(timeout=timeout)
+                                finally:
+                                    active_confirm = None
+                                if spec and not receipt.get("dialog", {}).get("matched"):
+                                    dialog_blocked = True
+                                    raise BrowserPolicyError("browser_confirm_not_observed")
                             elif action == "select":
                                 await locator.select_option(step["value"], timeout=timeout)
                             elif action == "check":
@@ -485,7 +556,9 @@ async def execute_browser_plan(
         TimeoutError,
         AssertionError,
     ) as exc:
-        if isinstance(exc, BrowserPolicyError) or blocked:
+        if dialog_blocked:
+            code = "browser_dialog_blocked"
+        elif isinstance(exc, BrowserPolicyError) or blocked:
             code = "browser_policy_denied"
         elif isinstance(exc, (TimeoutError, PlaywrightTimeoutError)):
             code = "browser_timeout"

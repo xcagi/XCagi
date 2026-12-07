@@ -78,6 +78,21 @@ def website():
 
         def do_GET(self):
             state["requests"].append(self.path)
+            if self.path in {"/confirm", "/confirm-twice", "/alert", "/no-confirm"}:
+                prompt = {
+                    "/confirm": "confirm('Record 42?')",
+                    "/confirm-twice": "confirm('Record 42?') && confirm('Record 42?')",
+                    "/alert": "alert('Record 42?')",
+                    "/no-confirm": "false",
+                }[self.path]
+                return self.send(
+                    '<button id="submit">Submit</button><p id="state">ready</p>'
+                    '<script>document.querySelector("#submit").onclick = async () => {'
+                    f'if ({prompt}) {{'
+                    "await fetch('/submit',{method:'POST', body:'{}'});"
+                    "document.querySelector('#state').textContent='saved'; } else {"
+                    "document.querySelector('#state').textContent='dismissed'; } };</script>"
+                )
             if self.path == "/status-redirect":
                 return self.send("", status=302, headers={"Location": "/status-404"})
             if self.path in {"/status-200", "/status-404", "/status-500"}:
@@ -1060,3 +1075,89 @@ def test_top_level_document_http_status(website, browser_executable, tmp_path, p
             assert result["steps"] == [] and result["error_code"] == "browser_execution_failed"
     assert result["success"] is good and result["verified"] is good
     assert final.removeprefix(origin) in state["requests"] and not state["submissions"]
+
+
+@pytest.mark.parametrize(
+    ("fixture_path", "decision", "expected", "revoke", "allowed"),
+    [
+        ("/confirm", "accept", "Record 42?", False, True),
+        ("/confirm", "dismiss", "Record 42?", False, True),
+        ("/confirm", "accept", "Other message", False, False),
+        ("/confirm", "omit", "", False, False),
+        ("/confirm", "accept", "Record 42?", True, False),
+        ("/confirm-twice", "accept", "Record 42?", False, False),
+        ("/alert", "accept", "Record 42?", False, False),
+        ("/no-confirm", "accept", "Record 42?", False, False),
+    ],
+)
+def test_scoped_native_confirm_requires_fresh_authority_and_exact_message(
+    website, browser_executable, tmp_path, fixture_path, decision, expected, revoke, allowed
+):
+    from app.domain.browser_contract import BrowserExecute
+
+    origin, state = website
+    step = {"action": "click", "locator": {"selector": "#submit"}}
+    if decision != "omit":
+        step["confirm"] = {
+            "origin": origin,
+            "decision": decision,
+            "message_sha256": hashlib.sha256(expected.encode()).hexdigest(),
+        }
+    plan = BrowserExecute.model_validate(
+        {
+            "url": origin + fixture_path,
+            "steps": [step],
+            "verify": [text_check("#state", "saved" if decision == "accept" else "dismissed")],
+        }
+    ).model_dump(exclude_none=True)
+    calls = 0
+
+    def recheck():
+        nonlocal calls
+        calls += 1
+        if revoke and calls == 2:
+            raise PermissionError("fixture lease revoked")
+
+    result = asyncio.run(
+        execute_browser_plan(
+            plan,
+            artifact_dir=tmp_path,
+            allowed_origins=frozenset({origin}),
+            executable_path=browser_executable,
+            deadline_monotonic=time.monotonic() + 6,
+            before_action=recheck,
+        )
+    )
+    assert result["success"] is allowed, result
+    assert len(state["submissions"]) == (1 if allowed and decision == "accept" else 0)
+    if allowed:
+        assert result["verified"] and result["steps"][0]["dialog"] == {
+            "type": "confirm",
+            "matched": True,
+            "decision": decision,
+        }
+        assert calls >= 2
+    else:
+        assert result["error_code"] == "browser_dialog_blocked", result
+        assert not result["retryable"] and not result["verified"]
+    assert "Record 42?" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("change", ["origin", "decision", "message"])
+def test_changing_native_confirm_invalidates_original_approval_hash(change):
+    from app.application.agent_orchestrator.approval_grant import _params_hash
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.domain.browser_contract import BrowserExecute
+
+    spec = {"origin": "https://a.test", "decision": "accept", "message_sha256": "a" * 64}
+    step = {"action": "click", "locator": {"selector": "#button"}, "confirm": spec}
+    plan = {"url": "https://a.test", "steps": [step], "verify": [text_check("#state", "ok")]}
+    def params_hash():
+        params = BrowserExecute.model_validate(plan).model_dump(exclude_none=True)
+        return _params_hash(AgentStep(node_id="review", tool_id="browser", action="execute", params=params))
+
+    expected = params_hash()
+    field, value = {"origin": ("origin", "https://b.test"), "decision": ("decision", "dismiss"),
+                    "message": ("message_sha256", "b" * 64)}[change]
+    spec[field] = value
+    assert params_hash() != expected
