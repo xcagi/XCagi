@@ -158,6 +158,41 @@ describe('lightMarkdown.renderMarkdown', () => {
     expect(html).not.toContain('vbscript:')
   })
 
+  it('renders public consultation formatting without remote images or executable content', () => {
+    const reply = [
+      '## 企业方案',
+      '**重点**',
+      '- 第一步',
+      '- 第二步',
+      '| 模块 | 建议 |',
+      '| --- | --- |',
+      '| 财务 | 自动化 |',
+      '[产品](/services.html) [官网](https://xiu-ci.com/)',
+      '[恶意](javascript:alert) [自定义](custom:open) ![外部图](https://example.com/track.png)',
+      '<img src=x onerror=alert(1)>',
+      '\x60\x60\x60mermaid\ngraph TD;A-->B\n\x60\x60\x60',
+    ].join('\n')
+    const doc = new DOMParser().parseFromString(renderMarkdown(reply, { publicText: true }), 'text/html')
+    expect(doc.querySelector('h2')?.textContent).toBe('企业方案')
+    expect(doc.querySelector('strong')?.textContent).toBe('重点')
+    expect(doc.querySelectorAll('li')).toHaveLength(2)
+    expect(doc.querySelector('td')?.textContent).toBe('财务')
+    expect(doc.querySelector('a[href="/services.html"]')).not.toBeNull()
+    expect(doc.querySelector('a[href="https://xiu-ci.com/"]')).not.toBeNull()
+    expect(doc.querySelector('a[href^="javascript:"], a[href^="custom:"], img, script, [onerror], .md-mermaid')).toBeNull()
+    expect(doc.querySelector('.md-code__body')?.textContent).toBe('graph TD;A-->B')
+  })
+
+  it('never expands generated inline placeholders inside public link attributes', () => {
+    const doc = new DOMParser().parseFromString(
+      renderMarkdown('[unsafe](https://example.com/\x60code\x60) [safe](/services.html "\x60text\x60")', { publicText: true }),
+      'text/html',
+    )
+    expect(doc.querySelectorAll('a')).toHaveLength(1)
+    expect(doc.querySelector('a')?.getAttribute('href')).toBe('/services.html')
+    expect(doc.querySelector('a')?.hasAttribute('title')).toBe(false)
+  })
+
   it('renders plain fenced code language and blank paragraphs safely', () => {
     const html = renderMarkdown('```VERY-LONG-LANGUAGE-NAME-THAT-WILL-BE-TRUNCATED\nx\n```\n\n  \n')
     expect(html).toContain('md-code__lang')
