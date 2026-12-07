@@ -7,6 +7,8 @@ RETORT_ALLOW_EXTERNAL_IMPROVEMENT=1 unless they explicitly assert the blocked pa
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -29,3 +31,24 @@ def _allow_external_improvement_gate(request, monkeypatch):
         return
 
     monkeypatch.setenv("RETORT_ALLOW_EXTERNAL_IMPROVEMENT", "1")
+
+
+@pytest.fixture
+def pin_pr_diff(monkeypatch):
+    pins = {}
+
+    def pin(url, raw):
+        diff_url = url.removesuffix(".diff") + ".diff"
+        digest = hashlib.sha256(raw).hexdigest()
+        pins[diff_url] = {"sha256": digest, "bytes": len(raw)}
+        monkeypatch.setenv("RETORT_PR_DIFF_SNAPSHOTS", json.dumps(pins))
+        return {
+            "diff_url": diff_url,
+            "input_sha256": digest,
+            "review_sha256": digest,
+            "byte_range": [0, len(raw)],
+            "state": "complete",
+            "reason": "pinned_diff",
+        }
+
+    return pin

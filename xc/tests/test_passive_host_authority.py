@@ -3,6 +3,8 @@
 from types import SimpleNamespace
 
 import pytest
+
+from tests.fixtures.backend_ci_isolation import isolated_login_host_db as isolated_login_host_db
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -100,7 +102,7 @@ def test_peer_cannot_start_catalog_or_reconcile_durable_work(monkeypatch):
 
 
 @pytest.mark.parametrize("credential", ["passive", "cloud", "cloud_refreshed", "legacy_server"])
-def test_real_chat_http_entries_reject_peer_before_work(monkeypatch, credential):
+def test_real_chat_http_entries_reject_peer_before_work(monkeypatch, credential, isolated_login_host_db):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 

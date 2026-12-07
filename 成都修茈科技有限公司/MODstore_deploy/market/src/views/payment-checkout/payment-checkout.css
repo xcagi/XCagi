@@ -138,7 +138,7 @@
 }
 
 .status-closed {
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--xc-token-market-dark-wb-text-muted);
 }
 
 .pending-redirect-section {
@@ -198,6 +198,8 @@
 
 .qr-wrapper {
   display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
   background: #ffffff;
   padding: 16px;
   border-radius: 12px;
@@ -206,7 +208,8 @@
 .qr-img {
   display: block;
   width: 280px;
-  height: 280px;
+  height: auto;
+  aspect-ratio: 1;
   max-width: 100%;
 }
 
@@ -416,10 +419,6 @@
     max-width: 58vw;
     word-break: break-all;
   }
-  .qr-img {
-    width: min(280px, calc(100vw - 72px));
-    height: min(280px, calc(100vw - 72px));
-  }
   .success-actions,
   .closed-section {
     flex-direction: column;
@@ -440,17 +439,17 @@ html[data-workbench-theme='light'] .checkout-title {
 }
 
 html[data-workbench-theme='light'] .confirm-banner-sub {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .confirm-banner--success {
   border-color: rgba(34, 197, 94, 0.3);
   background: rgba(34, 197, 94, 0.08);
-  color: #16a34a;
+  color: #17653d;
 }
 
 html[data-workbench-theme='light'] .confirm-banner--success .confirm-banner-sub {
-  color: rgba(22, 163, 74, 0.75);
+  color: #17653d;
 }
 
 html[data-workbench-theme='light'] .confirm-banner--sync {
@@ -460,7 +459,7 @@ html[data-workbench-theme='light'] .confirm-banner--sync {
 }
 
 html[data-workbench-theme='light'] .confirm-banner--sync .confirm-banner-sub {
-  color: rgba(79, 70, 229, 0.75);
+  color: #4f46e5;
 }
 
 html[data-workbench-theme='light'] .confirm-banner--hint {
@@ -471,7 +470,7 @@ html[data-workbench-theme='light'] .confirm-banner--hint {
 
 html[data-workbench-theme='light'] .loading,
 html[data-workbench-theme='light'] .not-found {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .transient-warning {
@@ -490,19 +489,19 @@ html[data-workbench-theme='light'] .order-field {
 }
 
 html[data-workbench-theme='light'] .order-field .label {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
-html[data-workbench-theme='light'] .order-field .value {
+html[data-workbench-theme='light'] .order-field .value:not(.status) {
   color: #1d1d1f;
 }
 
 html[data-workbench-theme='light'] .status-pending {
-  color: #d97706;
+  color: #855018;
 }
 
 html[data-workbench-theme='light'] .status-paid {
-  color: #16a34a;
+  color: #17653d;
 }
 
 html[data-workbench-theme='light'] .status-failed {
@@ -510,7 +509,7 @@ html[data-workbench-theme='light'] .status-failed {
 }
 
 html[data-workbench-theme='light'] .status-closed {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .pending-redirect-section {
@@ -523,7 +522,7 @@ html[data-workbench-theme='light'] .pending-redirect-title {
 }
 
 html[data-workbench-theme='light'] .pending-redirect-desc {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .pending-redirect-desc strong {
@@ -531,7 +530,7 @@ html[data-workbench-theme='light'] .pending-redirect-desc strong {
 }
 
 html[data-workbench-theme='light'] .pending-redirect-foot {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .qr-section {
@@ -540,7 +539,7 @@ html[data-workbench-theme='light'] .qr-section {
 }
 
 html[data-workbench-theme='light'] .qr-hint {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .qr-wrapper {
@@ -553,7 +552,7 @@ html[data-workbench-theme='light'] .qr-expired-hint {
 
 html[data-workbench-theme='light'] .qr-expired-hint a,
 html[data-workbench-theme='light'] .qr-expired-hint .link-muted {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .btn-retry {
@@ -567,13 +566,13 @@ html[data-workbench-theme='light'] .btn-retry:hover {
 }
 
 html[data-workbench-theme='light'] .qr-waiting {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .success-icon {
   background: rgba(34, 197, 94, 0.08);
   border-color: rgba(34, 197, 94, 0.25);
-  color: #16a34a;
+  color: #17653d;
 }
 
 html[data-workbench-theme='light'] .success-title {
@@ -581,11 +580,11 @@ html[data-workbench-theme='light'] .success-title {
 }
 
 html[data-workbench-theme='light'] .success-desc {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .refund-hint {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .refund-link {
@@ -602,7 +601,7 @@ html[data-workbench-theme='light'] .closed-section p {
 }
 
 html[data-workbench-theme='light'] .closed-section p {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .error-icon {
@@ -616,7 +615,7 @@ html[data-workbench-theme='light'] .error-title {
 }
 
 html[data-workbench-theme='light'] .error-desc {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .btn-primary {
@@ -630,7 +629,7 @@ html[data-workbench-theme='light'] .btn-primary:hover {
 }
 
 html[data-workbench-theme='light'] .btn-ghost {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .btn-ghost:hover {

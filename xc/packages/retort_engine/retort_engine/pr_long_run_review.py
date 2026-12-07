@@ -5,18 +5,21 @@ import re
 from pathlib import Path
 from typing import Any, cast
 
+from retort_engine.pr_dry_run import complete_pr_coverage
+
 
 def build_pr_long_run_review(
     project: str | Path, *, min_prs: int = 10, output: str | Path = ""
 ) -> dict[str, Any]:
     root = Path(project).expanduser().resolve()
     complex_report = _read_json(root / "docs" / "retort_complex_pr_replay.json")
-    pull_requests = [
-        item
-        for item in complex_report.get("pull_requests") or []
-        if isinstance(item, dict)
+    rows = complex_report.get("pull_requests")
+    pull_requests = (
+        [item for item in rows if isinstance(item, dict)] if isinstance(rows, list) else []
+    )
+    reviewed = [
+        item for item in pull_requests if complete_pr_coverage(str(item.get("pr_url") or ""), item)
     ]
-    reviewed = [item for item in pull_requests if item.get("status") == "reviewed"]
     repos = {_repo_slug(str(item.get("pr_url") or "")) for item in reviewed}
     repos.discard("")
     extensions = {
@@ -28,26 +31,24 @@ def build_pr_long_run_review(
     safety = _publish_safety_matrix(root)
     summary = {
         "target_pr_count": min_prs,
-        "external_pr_count": len(pull_requests),
+        "external_pr_count": len(rows) if isinstance(rows, list) else 0,
         "reviewed_pr_count": len(reviewed),
         "distinct_repo_count": len(repos),
         "distinct_extension_count": len(extensions),
-        "complex_pr_count": int(
-            (complex_report.get("summary") or {}).get("complex_pr_count") or 0
-        ),
-        "total_comment_count": sum(
-            int(item.get("comment_count") or 0) for item in reviewed
-        ),
+        "complex_pr_count": sum(item.get("complex_enough") is True for item in reviewed),
+        "total_comment_count": sum(int(item.get("comment_count") or 0) for item in reviewed),
         "total_file_count": sum(int(item.get("file_count") or 0) for item in reviewed),
         "total_hunk_count": sum(int(item.get("hunk_count") or 0) for item in reviewed),
         "total_reviewed_new_change_count": sum(
             int(item.get("reviewed_new_change_count") or 0) for item in reviewed
         ),
-        "all_reviewed": bool(pull_requests) and len(reviewed) == len(pull_requests),
+        "all_reviewed": bool(reviewed) and len(reviewed) == len(rows),
         "publish_safety_matrix_ready": safety["ready"],
     }
     summary["long_run_ready"] = (
-        summary["reviewed_pr_count"] >= min_prs
+        summary["all_reviewed"]
+        and len({item["coverage"]["diff_url"] for item in reviewed}) == len(reviewed)
+        and summary["reviewed_pr_count"] >= min_prs
         and summary["distinct_repo_count"] >= min(8, min_prs)
         and summary["total_comment_count"] >= min_prs
         and summary["total_reviewed_new_change_count"] >= 100
@@ -100,8 +101,7 @@ def _publish_safety_matrix(root: Path) -> dict[str, Any]:
     )
     checks = {
         "live_write_rolled_back": bool(
-            live_summary.get("live_github_write")
-            and live_summary.get("rollback_verified")
+            live_summary.get("live_github_write") and live_summary.get("rollback_verified")
         ),
         "low_permission_degraded": bool(
             low_summary.get("permission_denied")

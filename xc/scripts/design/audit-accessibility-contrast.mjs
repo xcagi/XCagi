@@ -241,14 +241,14 @@ if (marketSource) {
   // declarations. Keep the existing explicit light override paired with its
   // own background; default rules must remain readable even without a theme attribute.
   const marketOrders = readFileSync(resolve(marketSource, 'views/OrderListView.vue'), 'utf8');
-  function orderStyle(selector) {
+  function styleBlock(selector, source = marketOrders) {
     const marker = '\n' + selector + ' {';
     // Refund has a shared cancel/refund rule followed by its own color override.
-    const start = selector.endsWith('.btn-refund') ? marketOrders.lastIndexOf(marker) : marketOrders.indexOf(marker);
-    if (start < 0) throw Error('Missing order-list selector: ' + selector);
-    const end = marketOrders.indexOf('}', start);
-    if (end < 0) throw Error('Unterminated order-list selector: ' + selector);
-    return marketOrders.slice(start + marker.length, end);
+    const start = source.lastIndexOf(marker);
+    if (start < 0) throw Error('Missing CSS selector: ' + selector);
+    const end = source.indexOf('}', start);
+    if (end < 0) throw Error('Unterminated CSS selector: ' + selector);
+    return source.slice(start + marker.length, end);
   }
   for (const mode of ['dark', 'light']) {
     const prefix = mode === 'light' ? "html[data-workbench-theme='light'] " : '';
@@ -261,18 +261,18 @@ if (marketSource) {
     ]) {
       pair('Market order list ' + mode + ' ' + selector,
         () => {
-          const value = /(?:^|;)\s*color\s*:\s*([^;]+);/.exec(orderStyle(prefix + selector))?.[1]?.trim();
+          const value = /(?:^|;)\s*color\s*:\s*([^;]+);/.exec(styleBlock(prefix + selector))?.[1]?.trim();
           if (!value?.startsWith('var(--xc-token-')) throw Error('Order-list text must use a generated token: ' + selector);
           return resolveColor(value, [], marketGeneratedCss);
         },
-        () => marketDeclaration(orderStyle(prefix + surface), 'background'));
+        () => marketDeclaration(styleBlock(prefix + surface), 'background'));
     }
   }
 
   // The active filter and light status badges have translucent backgrounds.
   // Composite against the component's explicit page/card surface, not white by assumption.
   function orderTokenColor(selector, property, backdrop) {
-    const value = new RegExp('(?:^|;)\\s*' + property + '\\s*:\\s*([^;]+);').exec(orderStyle(selector))?.[1]?.trim();
+    const value = new RegExp('(?:^|;)\\s*' + property + '\\s*:\\s*([^;]+);').exec(styleBlock(selector))?.[1]?.trim();
     if (!value?.startsWith('var(--xc-token-')) throw Error('Order-list style must use a generated token: ' + selector + ' ' + property);
     return resolveColor(value, [], marketGeneratedCss, backdrop);
   }
@@ -286,26 +286,26 @@ if (marketSource) {
     ]) {
       pair('Market order list ' + mode + ' ' + selector,
         () => orderTokenColor(prefix + selector, 'color'),
-        () => marketDeclaration(orderStyle(prefix + surface), 'background'));
+        () => marketDeclaration(styleBlock(prefix + surface), 'background'));
     }
   }
   pair('Market order list light active filter',
     () => orderTokenColor(orderLight + '.filter-btn.active', 'color'),
     () => orderTokenColor(orderLight + '.filter-btn.active', 'background',
-      marketDeclaration(orderStyle(orderLight + '.order-list-page'), 'background')));
+      marketDeclaration(styleBlock(orderLight + '.order-list-page'), 'background')));
   for (const status of ['paid', 'pending']) {
     pair('Market order list light badge ' + status,
       () => orderTokenColor(orderLight + '.order-status.' + status, 'color'),
       () => orderTokenColor(orderLight + '.order-status.' + status, 'background',
-        marketDeclaration(orderStyle(orderLight + '.order-card'), 'background')));
+        marketDeclaration(styleBlock(orderLight + '.order-card'), 'background')));
     pair('Market order list dark badge ' + status,
       () => orderTokenColor('.order-status.' + status, 'color'),
-      () => marketDeclaration(orderStyle('.order-status'), 'background'));
+      () => marketDeclaration(styleBlock('.order-status'), 'background'));
   }
   // Keyboard focus must remain distinguishable on both theme surfaces.
   const orderFocusSelector = '.order-card:focus-visible, .retry-btn:focus-visible';
   const orderLightFocusSelector = orderLight + '.order-card:focus-visible,\n' + orderLight + '.retry-btn:focus-visible';
-  const orderFocusValue = /(?:^|;)\s*outline\s*:\s*[\d.]+px\s+solid\s+([^;]+);/.exec(orderStyle(orderFocusSelector))?.[1]?.trim();
+  const orderFocusValue = /(?:^|;)\s*outline\s*:\s*[\d.]+px\s+solid\s+([^;]+);/.exec(styleBlock(orderFocusSelector))?.[1]?.trim();
   for (const mode of ['dark', 'light']) {
     const prefix = mode === 'light' ? orderLight : '';
     for (const surface of ['.order-list-page', '.order-card']) {
@@ -315,9 +315,23 @@ if (marketSource) {
           if (!orderFocusValue?.startsWith('var(--xc-token-')) throw Error('Order-list focus must use a generated token');
           return resolveColor(orderFocusValue, [], marketGeneratedCss);
         },
-        () => marketDeclaration(orderStyle(prefix + surface), 'background'), 3);
+        () => marketDeclaration(styleBlock(prefix + surface), 'background'), 3);
     }
   }
+  for (const [file, surface, selectors] of [
+    ['views/payment-checkout/payment-checkout.css', '.checkout-page', ['.confirm-banner-sub', '.qr-hint', '.success-desc', '.closed-section p']],
+    ['views/payment-checkout/payment-checkout.css', '.order-info', ['.order-field .label', '.status-pending', '.status-paid', '.status-closed']],
+    ['views/public/payment-plans/paymentPlans.css', '.plans-page', ['.page-desc', '.loading']],
+    ['views/OrderDetailView.vue', '.order-card', ['.order-field .label', '.status-pending', '.status-paid', '.status-closed']],
+  ]) {
+    const css = readFileSync(resolve(marketSource, file), 'utf8');
+    for (const selector of selectors) {
+      pair(file + ' light ' + selector + ' / ' + surface,
+        () => marketDeclaration(styleBlock(orderLight + selector, css), 'color'),
+        () => marketDeclaration(styleBlock(orderLight + surface, css), 'background'));
+    }
+  }
+
   // Order page/card surfaces and inherited primary text use the registered light
   // theme values. Explicitly audit the actual page and ordinary action text.
   for (const mode of ['dark', 'light']) {
@@ -327,7 +341,7 @@ if (marketSource) {
         () => orderTokenColor(prefix + '.order-list-page', 'color'),
         () => mode === 'light'
           ? orderTokenColor(prefix + surface, 'background')
-          : marketDeclaration(orderStyle(prefix + surface), 'background'));
+          : marketDeclaration(styleBlock(prefix + surface), 'background'));
     }
   }
   pair('Market order list light normal filter',

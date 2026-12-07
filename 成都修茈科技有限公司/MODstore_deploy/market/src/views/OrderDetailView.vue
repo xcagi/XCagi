@@ -241,7 +241,7 @@ function goRefund() {
 }
 
 .status-closed {
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--xc-token-market-dark-wb-text-muted);
 }
 
 .actions {
@@ -321,7 +321,7 @@ html[data-workbench-theme='light'] .order-detail-page {
 }
 html[data-workbench-theme='light'] .loading,
 html[data-workbench-theme='light'] .not-found {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 html[data-workbench-theme='light'] .order-card {
   background: #ffffff;
@@ -331,16 +331,16 @@ html[data-workbench-theme='light'] .order-field {
   border-bottom-color: rgba(0, 0, 0, 0.06);
 }
 html[data-workbench-theme='light'] .order-field .label {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 html[data-workbench-theme='light'] .status-pending {
-  color: #c47f17;
+  color: #855018;
 }
 html[data-workbench-theme='light'] .status-paid {
-  color: #248a3d;
+  color: #17653d;
 }
 html[data-workbench-theme='light'] .status-refunding {
-  color: #6366f1;
+  color: #4f46e5;
 }
 html[data-workbench-theme='light'] .status-refunded,
 html[data-workbench-theme='light'] .status-partial_refunded {
@@ -350,7 +350,7 @@ html[data-workbench-theme='light'] .status-failed {
   color: #d32f2f;
 }
 html[data-workbench-theme='light'] .status-closed {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 html[data-workbench-theme='light'] .btn-primary {
   background: #0071e3;
@@ -360,7 +360,7 @@ html[data-workbench-theme='light'] .btn-primary:hover {
   opacity: 0.85;
 }
 html[data-workbench-theme='light'] .btn-ghost {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 html[data-workbench-theme='light'] .btn-ghost:hover {
   color: #1d1d1f;

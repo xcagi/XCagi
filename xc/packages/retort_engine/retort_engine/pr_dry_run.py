@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
+from http.client import HTTPException
 from typing import Any
 from urllib.request import Request, urlopen
 
@@ -33,7 +37,21 @@ def review_pr_url(
     max_bytes: int = 500_000,
 ) -> dict[str, Any]:
     diff_url = pr_diff_url(pr_url)
-    diff_text, fetched_bytes, truncated = _fetch_diff(diff_url, max_bytes=max_bytes)
+    if max_bytes < 1:
+        raise ValueError("max_bytes must be positive")
+    try:
+        raw, truncated = _fetch_diff(diff_url, max_bytes=max_bytes)
+    except (OSError, HTTPException):
+        return {
+            "status": "failed",
+            "pr_url": pr_url,
+            "diff_url": diff_url,
+            "summary": {"truncated": False},
+            "review": {},
+            "coverage": {"state": "unknown", "reason": "fetch_failed", "diff_url": diff_url},
+        }
+    diff_text = raw.decode("utf-8", errors="replace")
+    fetched_bytes = len(raw)
     prepared = prepare_review_input(diff_text, max_bytes=max_bytes)
     review = review_diff(
         prepared["diff_text"],
@@ -56,7 +74,29 @@ def review_pr_url(
         "provider_fallback_order": list(PROVIDER_FALLBACK_ORDER),
         "provider_fallback_terminal": PROVIDER_FALLBACK_ORDER[-1],
     }
+    coverage = {
+        "diff_url": diff_url,
+        "input_sha256": hashlib.sha256(raw).hexdigest(),
+        "review_sha256": hashlib.sha256(prepared["diff_text"].encode("utf-8")).hexdigest(),
+        "byte_range": [0, fetched_bytes],
+    }
+    if summary["truncated"]:
+        state, reason = "partial", "byte_limit"
+    elif coverage["input_sha256"] != coverage["review_sha256"]:
+        state, reason = "partial", "text_decoding"
+    elif (review.get("incremental") or {}).get("skipped_existing_change_count"):
+        state, reason = "partial", "incremental_review"
+    elif re.search(
+        r"^(Binary files .* differ|GIT binary patch|Submodule .* contains)", diff_text, re.M
+    ):
+        state, reason = "partial", "nontext_changes"
+    elif review.get("status") not in {"reviewed", "no_new_changes"}:
+        state, reason = "unknown", "review_incomplete"
+    else:
+        state, reason = _snapshot_state(diff_url, coverage, fetched_bytes)
+    coverage.update(state=state, reason=reason)
     return {
+        "coverage": coverage,
         "status": (
             "reviewed"
             if review.get("status") in {"reviewed", "no_new_changes"}
@@ -98,13 +138,59 @@ def pr_diff_url(pr_url: str) -> str:
     return f"https://github.com/{match.group('owner')}/{match.group('repo')}/pull/{match.group('number')}.diff"
 
 
-def _fetch_diff(url: str, *, max_bytes: int) -> tuple[str, int, bool]:
-    request = Request(
-        url, headers={"User-Agent": "retort-engine", "Accept": "text/plain"}
-    )
+def _snapshot_state(diff_url: str, coverage: dict[str, Any], count: int) -> tuple[str, str]:
+    # Pins come from the acceptance runner, outside the PR and its replay reports.
+    try:
+        pins = json.loads(os.environ.get("RETORT_PR_DIFF_SNAPSHOTS", "{}"))
+    except (ValueError, RecursionError):
+        return "unknown", "snapshot_unavailable"
+    pin = pins.get(diff_url) if isinstance(pins, dict) else None
+    if not isinstance(pin, dict):
+        return "unknown", "snapshot_unavailable"
+    if (
+        not isinstance(pin.get("sha256"), str)
+        or re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]) is None
+        or type(pin.get("bytes")) is not int
+        or pin["bytes"] < 1
+    ):
+        return "unknown", "snapshot_unavailable"
+    byte_range = coverage.get("byte_range")
+    if (
+        pin["sha256"] != coverage.get("input_sha256")
+        or pin["sha256"] != coverage.get("review_sha256")
+        or pin["bytes"] != count
+        or type(count) is not int
+        or not isinstance(byte_range, list)
+        or any(type(offset) is not int for offset in byte_range)
+        or byte_range != [0, count]
+        or coverage.get("diff_url") != diff_url
+    ):
+        return "unknown", "snapshot_mismatch"
+    return "complete", "pinned_diff"
+
+
+def complete_pr_coverage(pr_url: str, item: dict[str, Any]) -> bool:
+    coverage = item.get("coverage")
+    if (
+        item.get("status") != "reviewed"
+        or item.get("truncated") is not False
+        or not isinstance(coverage, dict)
+        or coverage.get("state") != "complete"
+        or coverage.get("reason") != "pinned_diff"
+    ):
+        return False
+    try:
+        diff_url = pr_diff_url(pr_url)
+    except ValueError:
+        return False
+    return _snapshot_state(diff_url, coverage, item.get("fetched_bytes"))[0] == "complete"
+
+
+def _fetch_diff(url: str, *, max_bytes: int) -> tuple[bytes, bool]:
+    request = Request(url, headers={"User-Agent": "retort-engine", "Accept": "text/plain"})
     with urlopen(request, timeout=30) as response:
         data = response.read(max_bytes + 1)
     truncated = len(data) > max_bytes
     if truncated:
         data = data[:max_bytes]
-    return data.decode("utf-8", errors="replace"), len(data), truncated
+    return data, truncated

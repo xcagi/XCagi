@@ -286,7 +286,7 @@ done
 
 PUBLIC_HEALTH="$(curl --noproxy '*' -fsS --max-time 8 --resolve xiu-ci.com:443:127.0.0.1 \
   'https://xiu-ci.com/fhd-staging-api/api/health?lite=true')"
-verify_release_identity_payload "$PUBLIC_HEALTH" "$GIT_SHA" "" "$SHA256" "$ADMIN_SHA256"
+verify_release_identity_payload "$PUBLIC_HEALTH" "$GIT_SHA" "" "$SHA256" "$ADMIN_SHA256" health
 
 # Publish only after both service and nginx identify the verified seed release.
 install -d -m 755 "$STAGING_DIR"

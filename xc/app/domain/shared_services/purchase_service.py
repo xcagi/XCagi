@@ -38,6 +38,8 @@ from app.domain.shared_services.purchase_receipts import (
     _existing_auto_inbound,
     _line_amount,
     _line_values,
+    confirmed_order_receipt,
+    order_created_delivery,
 )
 from app.domain.shared_services.purchase_receipts import (
     purchase_execution_number as purchase_execution_number,
@@ -131,8 +133,9 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
     def create_purchase_order(self, data: dict[str, Any]) -> dict[str, Any]:
         if invalid := items_without_product(data.get("items") or []):
             return invalid
-        with get_db() as db:
-            try:
+        receipt = None
+        try:
+            with get_db() as db:
                 order_no = data.get("order_no") or self._generate_order_no()
                 total_amount = Decimal(0)
 
@@ -178,34 +181,31 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                     db.add(item)
 
                 order.total_amount = Decimal(str(total_amount))
-                db.commit()
+                db.flush()
                 db.refresh(order)
-
-                # Sample Neuro-DDD closed loop: emit order.created after durable commit.
-                try:
-                    from app.neuro_bus.domains.order_domain import get_order_domain
-
-                    get_order_domain().emit_order_created(
-                        order_id=str(order.id),
-                        customer_id=str(order.supplier_id or ""),
-                        items=list(items_data or []),
-                        total_amount=Decimal(str(total_amount or 0)),
-                    )
-                except RECOVERABLE_ERRORS:
-                    logger.debug("emit_order_created skipped", exc_info=True)
-
+                receipt = self._model_to_dict(order)
+            # The standard get_db unit of work commits once on successful exit.
+        except IntegrityError:
+            return {"success": False, "message": "采购订单身份冲突，未重复创建"}
+        except RECOVERABLE_ERRORS as exc:
+            if receipt is None:
+                logger.error("创建采购订单失败: %s", exc)
+                return {"success": False, "message": str(exc)}
+            if not confirmed_order_receipt(self, receipt):
                 return {
-                    "success": True,
-                    "data": self._model_to_dict(order),
-                    "message": "采购订单创建成功",
+                    "success": False,
+                    "reconciliation_required": True,
+                    "reason": "purchase_order_commit_unconfirmed",
+                    "order_no": order_no,
+                    "message": "采购订单提交结果待核对，请按原单号查询",
                 }
-            except IntegrityError:
-                db.rollback()
-                return {"success": False, "message": "采购订单身份冲突，未重复创建"}
-            except RECOVERABLE_ERRORS as e:
-                db.rollback()
-                logger.error("创建采购订单失败: %s", e)
-                return {"success": False, "message": str(e)}
+
+        return {
+            "success": True,
+            "data": receipt,
+            "message": "采购订单创建成功",
+            "event_delivery": order_created_delivery(receipt, items_data, total_amount),
+        }
 
     def update_purchase_order(self, order_id: int, data: dict[str, Any]) -> dict[str, Any]:
         if set(data) - {

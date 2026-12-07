@@ -855,7 +855,7 @@ html[data-workbench-theme='light'] .btn-primary-solid:hover {
 
 html[data-workbench-theme='light'] .btn-success {
   background: rgba(52, 168, 83, 0.1);
-  color: #34a853;
+  color: #17653d;
 }
 
 html[data-workbench-theme='light'] .btn-success:hover {
@@ -883,12 +883,12 @@ html[data-workbench-theme='light'] .input:focus {
 }
 
 html[data-workbench-theme='light'] .input::placeholder {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .flash-ok {
   background: rgba(52, 168, 83, 0.1);
-  color: #34a853;
+  color: #17653d;
 }
 
 html[data-workbench-theme='light'] .flash-err {
@@ -907,11 +907,11 @@ html[data-workbench-theme='light'] .nav-self-credit-dialog__title {
 }
 
 html[data-workbench-theme='light'] .nav-self-credit-dialog__hint {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .nav-self-credit-dialog__label {
-  color: #86868b;
+  color: var(--xc-token-market-light-wb-text-muted);
 }
 
 html[data-workbench-theme='light'] .nav-self-credit-dialog__input {

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 
 from app.infrastructure.llm.trace_store import TraceStore
 
@@ -406,7 +407,7 @@ async def test_lifespan_drains_traces_even_when_application_cleanup_fails(tmp_pa
 
     monkeypatch.setattr(lifecycle, "_application_lifespan", failing_lifecycle)
     with pytest.raises(RuntimeError, match="application cleanup failed"):
-        async with lifecycle.lifespan(object()):
+        async with lifecycle.lifespan(FastAPI()):
             for i in range(35):
                 store.record(_span(str(i)))
     assert trace_store._store is None
@@ -434,5 +435,5 @@ async def test_exporter_shutdown_failure_preserves_original_application_error(mo
     monkeypatch.setattr(lifecycle, "_application_lifespan", failing_application)
     monkeypatch.setattr(trace_store, "reset_trace_store", failing_exporter)
     with pytest.raises(RuntimeError, match="original application cleanup"):
-        async with lifecycle.lifespan(object()):
+        async with lifecycle.lifespan(FastAPI()):
             pass

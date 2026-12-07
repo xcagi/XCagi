@@ -13,9 +13,9 @@ test('public market has all corporate brand tokens', () => {
 
 test('market public brand tokens match the authoritative corporate website', { skip: !existsSync(websitePath) && 'Standalone market build has no corporate website source' }, () => {
   const website = readFileSync(websitePath, 'utf8')
-  const root = website.match(/:root\\s*\\{([^}]+)\\}/)?.[1]
+  const root = website.match(/:root\s*\{([^}]+)\}/)?.[1]
   assert.ok(root)
   for (const name of names) assert.equal(token(tokens, 'site-' + name), token(root, name), name)
-  const font = website.match(/body\\s*\\{[\\s\\S]*?font-family:\\s*([^;]+);/)?.[1].replace(/\\s+/g, ' ').trim()
+  const font = website.match(/body\s*\{[\s\S]*?font-family:\s*([^;]+);/)?.[1].replace(/\s+/g, ' ').trim()
   assert.equal(token(tokens, 'site-font'), font)
 })

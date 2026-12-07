@@ -41,7 +41,66 @@ function showSolutionContactReceipt(element, data) {
   element.classList.add('visible')
 }
 
+function solutionContactCsrfToken() {
+  const parts = `; ${document.cookie}`.split('; csrf_token=')
+  if (parts.length === 2) return parts.pop().split(';').shift() || ''
+  return ''
+}
+
+function initQuickContactForm() {
+  const form = document.getElementById('quick-contact-form')
+  if (!form) return
+  const error = document.getElementById('quick-contact-error')
+  const success = document.getElementById('quick-contact-success')
+  const submit = form.querySelector('button[type="submit"]')
+  const consent = form.querySelector('input[type="checkbox"]')
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (submit.disabled || form.hidden || !form.reportValidity() || !consent.checked) return
+    const values = new FormData(form)
+    submit.disabled = true
+    error.textContent = ''
+    try {
+      if (!solutionContactCsrfToken()) await ensureCsrfCookie()
+      const csrf = solutionContactCsrfToken()
+      if (!csrf) throw new Error('页面会话尚未建立，请稍后重试。')
+      const payload = {
+        name: String(values.get('name') || '').trim(),
+        email: String(values.get('email') || '').trim(),
+        message: String(values.get('message') || '').trim(),
+        source: 'solutions',
+        privacy_agreed: consent.checked,
+        privacy_version: '2026-06-20',
+        privacy_url: '/privacy.html',
+      }
+      const query = new URLSearchParams(location.search)
+      const uid = Number(query.get('cs_uid'))
+      const token = (query.get('cs_t') || '').trim()
+      if (Number.isSafeInteger(uid) && uid > 0 && token) {
+        payload.cs_uid = uid
+        payload.cs_t = token
+      }
+      payload.request_id = await solutionContactRequestId('callback', payload)
+      const response = await fetch('/api/public/contact', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify(payload),
+      })
+      const data = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : '提交失败，请稍后重试。')
+      showSolutionContactReceipt(success, data)
+      form.hidden = true
+    } catch (cause) {
+      error.textContent = cause instanceof Error ? cause.message : '连接中断，请重新提交以核对原需求。'
+    } finally {
+      submit.disabled = false
+    }
+  })
+  submit.disabled = false
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  initQuickContactForm()
   const form = document.getElementById('contact-form')
   if (!form || form.dataset.intakeWizard !== 'true') return
 
@@ -92,12 +151,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   const success = document.getElementById('form-success')
   const reviewBody = document.getElementById('intake-review-body')
   const banner = document.getElementById('cs-intake-banner')
-  function readCookie(name) {
-    const parts = `; ${document.cookie}`.split(`; ${name}=`)
-    if (parts.length === 2) return parts.pop().split(';').shift() || ''
-    return ''
-  }
-
   function decodeBriefParam(raw) {
     const s = (raw || '').trim().replace(/-/g, '+').replace(/_/g, '/')
     const pad = '='.repeat((4 - (s.length % 4)) % 4)
@@ -1055,7 +1108,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function runAiIntakeFill(prompt) {
     setAiFillBusy(true, 'AI 正在分析企业与系统场景…', 0.08)
     await ensureCsrfCookie()
-    const csrf = readCookie('csrf_token')
+    const csrf = solutionContactCsrfToken()
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' }
     if (csrf) headers['X-CSRF-Token'] = csrf
     syncStateFromFields()
@@ -1396,7 +1449,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (btnSubmit) btnSubmit.disabled = true
     try {
-      const csrf = readCookie('csrf_token')
+      const csrf = solutionContactCsrfToken()
       if (!csrf) {
         if (apiError) {
           apiError.textContent = '页面会话已过期，请刷新后重试。'

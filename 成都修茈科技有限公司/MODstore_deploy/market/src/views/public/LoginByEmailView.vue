@@ -181,8 +181,8 @@ async function doLogin() {
 }
 
 .btn-primary-solid {
-  background: var(--wb-text-primary, #1d1d1f);
-  color: #ffffff;
+  background: var(--site-blue);
+  color: var(--site-white);
   border: none;
   padding: 12px;
   border-radius: 8px;

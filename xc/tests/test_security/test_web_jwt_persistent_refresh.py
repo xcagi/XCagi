@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from app.security import web_jwt as w
+from app.security.refresh_tokens import consume_refresh_jti
 
 
 @pytest.fixture
@@ -50,7 +51,7 @@ def _consume_in_process(args):
     engine = create_engine(f"sqlite:///{path}", connect_args={"timeout": 15})
     try:
         with sessionmaker(bind=engine).begin() as db:
-            result = w._consume_refresh_jti(db, jti, expiry, int(time.time()))
+            result = consume_refresh_jti(db, jti, expiry, int(time.time()))
         return result
     finally:
         engine.dispose()
@@ -89,10 +90,10 @@ def test_refresh_binding_and_replay(replay_db):
 def test_rollback_does_not_burn_refresh_identity(replay_db):
     _, scope = replay_db
     with pytest.raises(RuntimeError, match="abort"), scope() as db:
-        assert w._consume_refresh_jti(db, "rolled-back", int(time.time()) + 600, int(time.time()))
+        assert consume_refresh_jti(db, "rolled-back", int(time.time()) + 600, int(time.time()))
         raise RuntimeError("abort")
     with scope() as db:
-        assert w._consume_refresh_jti(db, "rolled-back", int(time.time()) + 600, int(time.time()))
+        assert consume_refresh_jti(db, "rolled-back", int(time.time()) + 600, int(time.time()))
 
 
 def test_missing_jti_is_rejected(replay_db):
@@ -129,7 +130,7 @@ def test_enabled_auth_requires_shared_secret(monkeypatch):
 def test_invalid_claim_cannot_be_consumed(replay_db, jti, expiry):
     _, scope = replay_db
     with scope() as db:
-        assert not w._consume_refresh_jti(db, jti, expiry, 100)
+        assert not consume_refresh_jti(db, jti, expiry, 100)
         assert db.execute(text("SELECT COUNT(*) FROM web_refresh_token_uses")).scalar_one() == 0
 
 
