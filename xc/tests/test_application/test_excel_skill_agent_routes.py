@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -29,6 +30,61 @@ def _write_xlsx(path) -> str:
     ws.append(["ACME Trading", 3])
     wb.save(path)
     return str(path)
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/ai/sqlite/import_unit_products", {"saved_name": "products.xlsx", "unit_name": "A"}),
+        ("/api/skills/analyze/excel", {"file_path": "products.xlsx"}),
+        ("/api/skills/view/excel", {"file_path": "products.xlsx"}),
+        ("/api/skills/generate-label-template", {"image_path": "label.png"}),
+    ],
+)
+def test_excel_routes_preserve_executor_failure_status(path, body, trusted_actor) -> None:
+    actor = trusted_actor(user_id=7, role="admin")
+    receipt = {
+        "success": False,
+        "execution_state": "failed",
+        "error_code": "service_unavailable",
+        "run_id": "excel-run",
+        "http_status_code": 503,
+        "message": "internal provider details",
+    }
+    with patch(
+        "app.application.tools.registered_capabilities.execute_registered_capability",
+        return_value=json.dumps(receipt),
+    ) as execute:
+        response = _client().post(path, json=body, headers=actor.headers)
+
+    execute.assert_called_once()
+    assert response.status_code == 503, response.text
+    public = response.json()
+    assert public["error_code"] == "service_unavailable"
+    assert public["run_id"] == "excel-run"
+    assert public["message"] != receipt["message"]
+    assert "http_status_code" not in public
+
+
+def test_excel_route_preserves_validation_error_before_execution(trusted_actor) -> None:
+    actor = trusted_actor(user_id=7, role="admin")
+    with patch(
+        "app.application.tools.registered_capabilities.execute_registered_capability"
+    ) as run:
+        response = _client().post(
+            "/api/skills/view/excel",
+            json={"file_path": "products.xlsx", "request_id": "body-key"},
+            headers={**actor.headers, "Idempotency-Key": "header-key"},
+        )
+
+    run.assert_not_called()
+    assert response.status_code == 400
+    assert response.json() == {
+        "success": False,
+        "error_code": "invalid_idempotency_key",
+        "message": "请求标识必须一致且不能超过 160 字符",
+        "execution_status": "not_started",
+    }
 
 
 @pytest.mark.parametrize("output_mode", ["missing", "empty", "file"])

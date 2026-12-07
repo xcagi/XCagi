@@ -7,8 +7,6 @@ from typing import Any
 
 from fastapi import Body, Query, Request
 
-from app.fastapi_routes.tools_execute import _capability_http_receipt
-
 
 def _facade() -> Any:
     return sys.modules["app.fastapi_routes.domains.shipment.shipment_orders"]
@@ -42,23 +40,22 @@ def api_orders_create(request: Request, payload: dict[str, Any] = Body(default_f
         "products": products,
         **{key: payload[key] for key in ("contact_person", "contact_phone") if key in payload},
     }
-    result = _facade()._run_shipment_records_agent(
+    receipt, status = _facade()._run_shipment_records_agent(
         request=request,
         action="create",
         params=params,
         route_path="/api/orders",
     )
-    receipt, status = _capability_http_receipt(result)
     return _facade().JSONResponse(receipt, status_code=201 if status == 200 else status)
 
 
 @router.delete("/api/orders")
 @router.delete("/api/orders/", include_in_schema=False)
 def api_orders_delete_root(request: Request):
-    result = _facade()._run_shipment_orders_agent(
+    receipt, status = _facade()._run_shipment_orders_agent(
         request=request, action="clear_all", params={}, route_path="/api/orders"
     )
-    return _facade().JSONResponse(*_capability_http_receipt(result))
+    return _facade().JSONResponse(receipt, status_code=status)
 
 
 @router.get("/api/orders/latest")
@@ -76,21 +73,21 @@ def api_orders_search(q: str = Query(default="")):
 
 @router.post("/api/orders/set-sequence")
 def api_orders_set_sequence(request: Request, payload: dict[str, Any] = Body(default_factory=dict)):
-    result = _facade()._run_shipment_orders_agent(
+    receipt, status = _facade()._run_shipment_orders_agent(
         request=request,
         action="set_sequence",
         params={"sequence": int(payload.get("sequence", 1))},
         route_path="/api/orders/set-sequence",
     )
-    return _facade().JSONResponse(*_capability_http_receipt(result))
+    return _facade().JSONResponse(receipt, status_code=status)
 
 
 @router.post("/api/orders/reset-sequence")
 def api_orders_reset_sequence(request: Request):
-    result = _facade()._run_shipment_orders_agent(
+    receipt, status = _facade()._run_shipment_orders_agent(
         request=request, action="reset_sequence", params={}, route_path="/api/orders/reset-sequence"
     )
-    return _facade().JSONResponse(*_capability_http_receipt(result))
+    return _facade().JSONResponse(receipt, status_code=status)
 
 
 @router.get("/api/orders/purchase-units")
@@ -106,13 +103,13 @@ def api_orders_clear_shipment(
     purchase_unit = str(payload.get("purchase_unit") or "").strip()
     if not purchase_unit:
         raise _facade().HTTPException(status_code=400, detail="缺少购买单位参数")
-    result = _facade()._run_shipment_orders_agent(
+    receipt, status = _facade()._run_shipment_orders_agent(
         request=request,
         action="clear_shipment",
         params={"purchase_unit": purchase_unit},
         route_path="/api/orders/clear-shipment",
     )
-    return _facade().JSONResponse(*_capability_http_receipt(result))
+    return _facade().JSONResponse(receipt, status_code=status)
 
 
 @router.get("/api/orders/export")
@@ -142,10 +139,10 @@ def api_orders_export(
 
 @router.delete("/api/orders/clear-all")
 def api_orders_clear_all(request: Request):
-    result = _facade()._run_shipment_orders_agent(
+    receipt, status = _facade()._run_shipment_orders_agent(
         request=request, action="clear_all", params={}, route_path="/api/orders/clear-all"
     )
-    return _facade().JSONResponse(*_capability_http_receipt(result))
+    return _facade().JSONResponse(receipt, status_code=status)
 
 
 @router.patch("/api/orders/{order_number}")
@@ -176,13 +173,13 @@ def api_orders_update(
         "amount": payload.get("amount"),
         "status": requested_status,
     }
-    result = _facade()._run_shipment_records_agent(
+    receipt, status = _facade()._run_shipment_records_agent(
         request=request,
         action="update",
         params={key: value for (key, value) in update_params.items() if value is not None},
         route_path="/api/orders/{order_number}",
     )
-    return _facade().JSONResponse(*_capability_http_receipt(result))
+    return _facade().JSONResponse(receipt, status_code=status)
 
 
 @router.get("/api/orders/webhooks")
@@ -218,10 +215,10 @@ def shipment_orders_delete(request: Request, order_number: str):
         shipment_id = int(order_number)
     except ValueError:
         raise _facade().HTTPException(status_code=400, detail=f"无效的订单编号格式：{order_number}")
-    result = _facade()._run_shipment_orders_agent(
+    receipt, status = _facade()._run_shipment_orders_agent(
         request=request,
         action="delete",
         params={"id": shipment_id, "order_number": order_number},
         route_path="/api/shipment/orders/{order_number}",
     )
-    return _facade().JSONResponse(*_capability_http_receipt(result))
+    return _facade().JSONResponse(receipt, status_code=status)

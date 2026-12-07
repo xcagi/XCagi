@@ -415,11 +415,7 @@ def test_shipment_generate_forwards_exact_parameters_to_shared_admission(
     shipment_client: TestClient, mock_shipment_svc: MagicMock, monkeypatch
 ) -> None:
     admission = MagicMock(
-        return_value={
-            "success": False,
-            "execution_state": "waiting_approval",
-            "http_status_code": 202,
-        }
+        return_value=({"success": False, "execution_state": "waiting_approval"}, 202)
     )
     monkeypatch.setattr(shipment_routes, "_run_shipment_orders_agent", admission)
     payload = {

@@ -7,9 +7,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.application.agent_orchestrator import InMemoryAgentRunRepository
+from app.fastapi_routes.domains.product import catalog_routes as product_compat_routes
 from app.fastapi_routes.domains.product import routes as product_routes
 from app.fastapi_routes.tools_execute import router as tools_router
-from app.fastapi_routes.domains.product import catalog_routes as product_compat_routes
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
@@ -172,3 +172,61 @@ def test_product_route_spoof_cannot_gain_permissions(monkeypatch, trusted_actor)
         client.headers.pop("X-Session-ID")
         assert client.delete("/api/products/7").status_code == 401
     assert service.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    "method,path,request_data,action",
+    [
+        ("DELETE", "/api/products/7", {}, "delete"),
+        ("PATCH", "/api/products/7", {"json": {"name": "A"}}, "update"),
+        ("PUT", "/api/products/7", {"json": {"name": "A"}}, "update"),
+        ("POST", "/api/products/7", {"json": {"name": "A"}}, "update"),
+        ("POST", "/api/products/batch", {"json": {"products": [{"name": "A"}]}}, "batch_create"),
+        (
+            "POST",
+            "/api/products/import/price-list-template",
+            {"files": {"template_file": ("price.docx", b"PK" + b"0" * 64)}},
+            "import_price_list_template",
+        ),
+    ],
+)
+def test_product_routes_preserve_capability_failure_receipt(
+    monkeypatch, tmp_path, trusted_actor, method, path, request_data, action
+):
+    import json
+
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    actor = trusted_actor(tenant_id=None, role="admin", tier="admin")
+    monkeypatch.setattr(
+        "app.utils.path_io.upload_helpers.get_upload_dir", lambda: tmp_path / "inputs"
+    )
+    execute = MagicMock(
+        return_value=json.dumps(
+            {
+                "success": False,
+                "error_code": "service_unavailable",
+                "run_id": "product-run",
+                "execution_state": "failed",
+                "http_status_code": 503,
+                "message": "private failure detail",
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "app.application.tools.registered_capabilities.execute_registered_capability", execute
+    )
+    app = FastAPI()
+    app.include_router(product_routes.router)
+    app.include_router(tools_router)
+    with tenant_scope(None), TestClient(app, headers=actor.headers) as client:
+        response = client.request(method, path, **request_data)
+        execute.assert_called_once()
+        command = execute.call_args.args[0]
+        assert (command["tool_id"], command["action"]) == ("products", action)
+        canonical = client.post("/api/tools/execute", json=command)
+    assert canonical.status_code == 503
+    assert canonical.json()["run_id"] == "product-run"
+    assert "private failure detail" not in canonical.text
+    assert response.status_code == canonical.status_code
+    assert response.json() == canonical.json()

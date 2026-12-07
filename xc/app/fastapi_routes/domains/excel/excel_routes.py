@@ -10,12 +10,11 @@ from fastapi import APIRouter, Body, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from app.fastapi_routes.domains.excel.agent_helpers import (
-    run_excel_skill_agent as _run_excel_skill_agent,
+    excel_skill_response,
 )
 from app.fastapi_routes.domains.excel.agent_helpers import (
     trace_excel_route as _trace_excel_route,
 )
-from app.fastapi_routes.tools_execute import _capability_http_receipt
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_upload_dir
 
@@ -224,7 +223,7 @@ async def ai_file_analyze(
 @router.post("/api/ai/sqlite/import_unit_products")
 def ai_sqlite_import_unit_products(request: Request, body: dict = Body(default_factory=dict)):
     data = body or {}
-    payload = _run_excel_skill_agent(
+    return excel_skill_response(
         request=request,
         body=data,
         route_path="/api/ai/sqlite/import_unit_products",
@@ -236,10 +235,7 @@ def ai_sqlite_import_unit_products(request: Request, body: dict = Body(default_f
             "create_purchase_unit": bool(data.get("create_purchase_unit", True)),
             "skip_duplicates": bool(data.get("skip_duplicates", True)),
         },
-        intent="import_unit_products_db",
-        message="导入单位产品数据库",
     )
-    return JSONResponse(*_capability_http_receipt(payload))
 
 
 @router.post("/api/skills/analyze/excel")
@@ -250,7 +246,7 @@ def skills_analyze_excel(request: Request, body: dict = Body(default_factory=dic
     file_path = data.get("file_path")
     if not file_path:
         return JSONResponse({"success": False, "message": "缺少参数: file_path"}, status_code=400)
-    payload = _run_excel_skill_agent(
+    return excel_skill_response(
         request=request,
         body=data,
         route_path="/api/skills/analyze/excel",
@@ -260,10 +256,7 @@ def skills_analyze_excel(request: Request, body: dict = Body(default_factory=dic
             "file_path": file_path,
             **{key: data[key] for key in ("sheet_name", "output_json") if key in data},
         },
-        intent="skills_analyze_excel",
-        message=f"Analyze Excel skill file: {file_path}",
     )
-    return JSONResponse(*_capability_http_receipt(payload))
 
 
 @router.post("/api/skills/view/excel")
@@ -275,7 +268,7 @@ def skills_view_excel(request: Request, body: dict = Body(default_factory=dict))
     if not file_path:
         return JSONResponse({"success": False, "message": "缺少参数：file_path"}, status_code=400)
     action = str(data.get("action") or "view").strip().lower() or "view"
-    payload = _run_excel_skill_agent(
+    return excel_skill_response(
         request=request,
         body=data,
         route_path="/api/skills/view/excel",
@@ -285,10 +278,7 @@ def skills_view_excel(request: Request, body: dict = Body(default_factory=dict))
             "file_path": file_path,
             **{key: data[key] for key in ("sheet_name", "max_rows") if key in data},
         },
-        intent=f"skills_view_excel_{action}",
-        message=f"View Excel skill file: {file_path}",
     )
-    return JSONResponse(*_capability_http_receipt(payload))
 
 
 @router.post("/api/skills/generate-label-template")
@@ -299,7 +289,7 @@ def skills_generate_label_template(request: Request, body: dict = Body(default_f
     image_path = data.get("image_path")
     if not image_path:
         return JSONResponse({"success": False, "message": "缺少参数：image_path"}, status_code=400)
-    payload = _run_excel_skill_agent(
+    return excel_skill_response(
         request=request,
         body=data,
         route_path="/api/skills/generate-label-template",
@@ -312,7 +302,4 @@ def skills_generate_label_template(request: Request, body: dict = Body(default_f
             "enable_ocr": data.get("enable_ocr", True),
             "verbose": data.get("verbose", True),
         },
-        intent="skills_generate_label_template",
-        message="Generate label template from image: " + str(image_path),
     )
-    return JSONResponse(*_capability_http_receipt(payload))

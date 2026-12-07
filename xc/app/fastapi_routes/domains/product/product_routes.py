@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.fastapi_routes.tools_execute import _capability_http_receipt
 from app.fastapi_routes.xcagi_compat_product_actions import submit_product_action
 from app.infrastructure.auth.business_scope_gate import require_scoped_business_permission
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -35,13 +33,13 @@ def _svc():
 
 @router.delete("/api/products/{product_id}")
 def products_delete(request: Request, product_id: int):
-    result, _ = submit_product_action(
+    result, status = submit_product_action(
         request=request,
         action="delete",
         params={"id": product_id},
         route_path="/api/products/{product_id}",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(result, status_code=status)
 
 
 @router.post("/api/products/import/price-list-template")
@@ -83,13 +81,13 @@ async def products_import_price_list_template(
     except RECOVERABLE_ERRORS:
         logger.exception("price list template staging failed")
         return JSONResponse({"success": False, "message": "模板输入保存失败"}, status_code=500)
-    result, _ = submit_product_action(
+    result, status = submit_product_action(
         request=request,
         action="import_price_list_template",
         params=params,
         route_path="/api/products/import/price-list-template",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(result, status_code=status)
 
 
 @router.get("/api/products/export.xlsx")
@@ -146,13 +144,13 @@ def products_batch(request: Request, body: dict = Body(default_factory=dict)):
         return JSONResponse(
             {"success": False, "message": "products 必须为非空数组"}, status_code=400
         )
-    result, _ = submit_product_action(
+    result, status = submit_product_action(
         request=request,
         action="batch_create",
         params={"products": products},
         route_path="/api/products/batch",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(result, status_code=status)
 
 
 @router.patch("/api/products/{product_id}", name="products_patch")
@@ -163,10 +161,10 @@ def products_update_post(
     product_id: int,
     body: dict = Body(default_factory=dict),
 ):
-    result, _ = submit_product_action(
+    result, status = submit_product_action(
         request=request,
         action="update",
         params={"id": product_id, **dict(body or {})},
         route_path="/api/products/{product_id}",
     )
-    return JSONResponse(*_capability_http_receipt(result))
+    return JSONResponse(result, status_code=status)
