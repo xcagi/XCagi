@@ -29,7 +29,8 @@ STORE = {"marketing_version": "2.1.0", "build_number": "010"}
     ],
 )
 @pytest.mark.parametrize("product", [PRODUCT, "1.0.0.9", "1.0.1.0"])
-def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mapping, approved, product):
+@pytest.mark.parametrize("windows_mode", ["", "unsigned", "signed"])
+def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mapping, approved, product, windows_mode):
     mapping = mapping.replace(PRODUCT, product)
     workflow = yaml.safe_load(NIGHTLY.read_text())
     steps = workflow["jobs"]["release"]["steps"]
@@ -53,6 +54,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "APPROVED_IOS_VERSIONS": mapping,
         "PRODUCT_VERSION": product,
         "SOURCE_SHA": SOURCE,
+        "WINDOWS_SIGNING_MODE": windows_mode,
     }
     subprocess.run(["bash", "-c", dispatch["run"]], env=env, cwd=ROOT, check=True)
     argv = argv_log.read_text().splitlines()
@@ -73,12 +75,33 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "-f",
         "ios_signing_mode=xcode-managed",
     ]
+    assert argv[-2:] == ["-f", f"windows_signing_mode={windows_mode or 'unsigned'}"]
     if approved:
-        assert argv[13:] == ["-f", "ios_marketing_version=2.1.0", "-f", "ios_build_number=10"]
+        assert argv[13:-2] == ["-f", "ios_marketing_version=2.1.0", "-f", "ios_build_number=10"]
         assert "BLOCKED" not in summary.read_text()
     else:
-        assert argv[13:] == []
+        assert argv[13:-2] == []
         assert "iOS BLOCKED" in summary.read_text()
+
+
+@pytest.mark.parametrize(("mode", "allowed"), [("", True), ("unsigned", True), ("signed", True),
+                                              ("invalid", False), ("signed\n-f malicious", False)])
+def test_nightly_windows_signing_mode_validated_before_candidate_mutation(mode, allowed):
+    workflow = yaml.safe_load(NIGHTLY.read_text())
+    release = workflow["jobs"]["release"]
+    steps = release["steps"]
+    names = [step.get("name") for step in steps]
+    validate = names.index("Validate Windows candidate signing mode")
+    assert validate < names.index("Merge the daily changelog PR")
+    assert validate < names.index("Prepare the release candidate")
+    assert "vars.NIGHTLY_WINDOWS_SIGNING_MODE || 'unsigned'" in release["env"]["WINDOWS_SIGNING_MODE"]
+    assert "inputs.windows_signing_mode" in release["env"]["WINDOWS_SIGNING_MODE"]
+    input_spec = yaml.load(NIGHTLY.read_text(), Loader=yaml.BaseLoader)["on"]["workflow_dispatch"]["inputs"]["windows_signing_mode"]
+    assert input_spec["default"] == "unsigned"
+    assert input_spec["options"] == ["unsigned", "signed"]
+    proc = subprocess.run(["bash", "-c", steps[validate]["run"]], env={**os.environ, "WINDOWS_SIGNING_MODE": mode},
+                          capture_output=True, text=True)
+    assert (proc.returncode == 0) is allowed
 
 
 @pytest.mark.parametrize(("previous", "next_number", "permitted"), [
