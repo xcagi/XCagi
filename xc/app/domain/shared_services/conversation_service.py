@@ -145,7 +145,7 @@ def _message_title(content: str) -> str:
     return f"{plain[:48]}…" if len(plain) > 48 else plain
 
 
-def public_session_metadata(db, session: AIConversationSession):
+def public_session_metadata(db, session: AIConversationSession, *, has_private: bool | None = None):
     """Project legacy mixed sessions without rewriting old data or manual titles."""
     rows = db.query(AIConversation).filter(
         AIConversation.session_id == session.session_id,
@@ -157,7 +157,12 @@ def public_session_metadata(db, session: AIConversationSession):
         session.message_count,
         session.last_message_at,
     )
-    if rows.filter(employee_memory_rows(db)).with_entities(AIConversation.id).first():
+    if has_private is None:
+        has_private = (
+            rows.filter(employee_memory_rows(db)).with_entities(AIConversation.id).first()
+            is not None
+        )
+    if has_private:
         users = rows.filter(AIConversation.role == "user").order_by(AIConversation.id)
         first_user = users.first()
         first_private_user = users.filter(employee_memory_rows(db)).first()
@@ -595,19 +600,22 @@ class ConversationService(NeuroEventPublisherMixin):
         """
         with get_db() as db:
             try:
-                query = ordered_public_sessions(db)
+                query = ordered_public_sessions(db, include_private_presence=True)
 
                 if user_id:
+                    owner = self._normalize_user_id(user_id)
                     query = query.filter(
-                        (AIConversationSession.user_id == user_id)
+                        (AIConversationSession.user_id == owner)
                         | (AIConversationSession.user_id.is_(None))
                     )
 
                 sessions = query.limit(limit).all()
 
                 result = []
-                for session in sessions:
-                    title, summary, count, updated = public_session_metadata(db, session)
+                for session, has_private in sessions:
+                    title, summary, count, updated = public_session_metadata(
+                        db, session, has_private=has_private
+                    )
                     result.append(
                         (
                             session.id,

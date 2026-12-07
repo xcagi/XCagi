@@ -48,7 +48,7 @@ def public_messages(db):
     )
 
 
-def ordered_public_sessions(db):
+def ordered_public_sessions(db, *, include_private_presence: bool = False):
     messages = (
         db.query(AIConversation)
         .filter(
@@ -61,12 +61,24 @@ def ordered_public_sessions(db):
     last = (
         public.with_entities(AIConversation.created_at).order_by(AIConversation.id.desc()).limit(1)
     )
-    return (
-        db.query(AIConversationSession)
-        .filter(
-            AIConversationSession.deleted_at.is_(None),
-            ~AIConversationSession.session_id.startswith(EMPLOYEE_MEMORY_PREFIX),
-            public.exists() | ~messages.exists(),
+    query = db.query(AIConversationSession)
+    if include_private_presence:
+        # Legacy rows may have a NULL owner in both tables. Preserve the
+        # metadata projection's NULL-safe owner match in the same page query.
+        private = (
+            db.query(AIConversation.id)
+            .filter(
+                AIConversation.session_id == AIConversationSession.session_id,
+                AIConversation.user_id.is_not_distinct_from(
+                    cast(AIConversationSession.user_id, String)
+                ),
+                employee_memory_rows(db),
+            )
+            .correlate(AIConversationSession)
         )
-        .order_by(last.scalar_subquery().desc().nulls_last(), AIConversationSession.id.desc())
-    )
+        query = query.add_columns(private.exists().label("has_private"))
+    return query.filter(
+        AIConversationSession.deleted_at.is_(None),
+        ~AIConversationSession.session_id.startswith(EMPLOYEE_MEMORY_PREFIX),
+        public.exists() | ~messages.exists(),
+    ).order_by(last.scalar_subquery().desc().nulls_last(), AIConversationSession.id.desc())
