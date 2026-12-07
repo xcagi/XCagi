@@ -267,6 +267,15 @@ class WorkspaceRoutes:
                     format_mobile_response(None, "缺少 industry_id", success=False, code=400),
                     status_code=400,
                 )
+            from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
+
+            if not is_new_industry_choice_allowed(industry_id, user):
+                return JSONResponse(
+                    format_mobile_response(
+                        None, "考勤是系统模块，请选择企业实际所属行业", success=False, code=422
+                    ),
+                    status_code=422,
+                )
             try:
                 data = ports.select_industry(user, industry_id, industry_mod_id=industry_mod_id)
                 try:
@@ -343,7 +352,9 @@ class WorkspaceRoutes:
                 data = await ports.install_industry_seed(raw)
                 if data.get("success"):
                     selected_industry = str(data.get("industry_id") or "").strip()
-                    if selected_industry:
+                    from app.mod_sdk.industry_baseline import is_legacy_only_industry
+
+                    if selected_industry and not is_legacy_only_industry(selected_industry):
                         ports.set_account_industry(
                             str(getattr(user, "username", "") or ""), selected_industry
                         )
