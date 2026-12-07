@@ -74,6 +74,20 @@ describe('useAgentStore', () => {
     expect(store.showPermissionDialog).toBe(true)
   })
 
+  it('public reception opens without granting or persisting workbench consent', () => {
+    const store = useAgentStore()
+    store.enablePublicReception()
+    store.openPanel()
+    expect(store.isOpen).toBe(true)
+    expect(store.showPermissionDialog).toBe(false)
+    expect(store.consentGiven).toBe(false)
+    expect(localStorageMock.getItem('xc_butler_consent')).toBeNull()
+    const workbench = useAgentStore(createPinia())
+    workbench.openPanel()
+    expect(workbench.isOpen).toBe(false)
+    expect(workbench.showPermissionDialog).toBe(true)
+  })
+
   it('openPanel 同意后打开面板', () => {
     const store = useAgentStore()
     store.consentGiven = true
