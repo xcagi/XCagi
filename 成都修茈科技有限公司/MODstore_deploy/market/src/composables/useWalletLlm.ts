@@ -18,6 +18,7 @@ import {
   providerTileMinPriceHint,
 } from './useLlmPricingDisplay'
 import { providerHasImageCapability, providerHasVideoCapability } from '../llmMedia'
+import { categoryLabel as sharedCategoryLabel, modelOptionLabel as sharedModelOptionLabel } from './llmCatalogModelHelpers'
 import {
   errorMessage,
   LLM_CATEGORY_ORDER,
@@ -61,22 +62,12 @@ export function useWalletLlm() {
   })
 
   function categoryLabel(cat: string): string {
-    return catalog.value?.category_labels?.[cat] || cat
+    return sharedCategoryLabel(catalog.value, cat)
   }
 
   /** @param {{ id: string, category?: string, capability?: Record<string, unknown>, pricing?: Record<string, unknown> }} row */
   function modelOptionLabel(row: WalletLlmModelRow): string {
-    const id = row.id || ''
-    const c = row.capability
-    const tags: string[] = []
-    if (c && typeof c === 'object') {
-      if (c.l3_status === 'approved') tags.push('L3已通过')
-      else if (c.l3_status === 'pending') tags.push('L3审核中')
-      if (c.l1_status === 'ok') tags.push('L1探针通过')
-      else if (c.l1_status === 'pending') tags.push('L1待探针')
-      if (c.platform_billing_ok === false) tags.push('平台计费受限')
-    }
-    const base = tags.length ? `${id}（${tags.join('·')}）` : id
+    const base = sharedModelOptionLabel(row)
     return modelOptionLabelWithPricing(row, base)
   }
 

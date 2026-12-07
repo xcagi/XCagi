@@ -3,6 +3,7 @@ FROM node:24-alpine AS build
 WORKDIR /repo/成都修茈科技有限公司/MODstore_deploy/market
 COPY ["成都修茈科技有限公司/MODstore_deploy/market/", "./"]
 COPY ["xc/frontend/src/constants/marketCatalogClassification.ts", "xc/frontend/src/constants/modStoreNavigation.ts", "xc/frontend/src/constants/officeEmployeePack.ts", "/repo/xc/frontend/src/constants/"]
+COPY ["xc/frontend/src/domain/llm/providerCredential.ts", "xc/frontend/src/domain/llm/types.ts", "xc/frontend/src/domain/llm/llmCatalogModelHelpers.ts", "/repo/xc/frontend/src/domain/llm/"]
 RUN npm install -g npm@11.13.0 && npm ci
 RUN npm run build
 
