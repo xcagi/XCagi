@@ -34,6 +34,7 @@ import '../devtools/branch_detail_screen.dart';
 import '../devtools/diff_viewer_screen.dart';
 import '../devtools/timeline_screen.dart';
 import '../voice/voice_input_sheet.dart';
+import '../tasks/task_list_screen.dart';
 
 // 按职责拆分为 part 文件：state 状态类分层（helpers/messaging/actions）与各 UI 组件组。
 part 'chat_screen_state_helpers.part.dart';
@@ -44,6 +45,12 @@ part 'chat_screen_bubble.part.dart';
 part 'chat_screen_widgets.part.dart';
 part 'chat_screen_composer.part.dart';
 part 'chat_screen_employee_tools.part.dart';
+
+// Both account variants use the same canonical life conversation. Do not
+// infer the identity from a display name or from a developer employee type.
+bool _isCoreAssistantChat(ConversationItem conversation) =>
+    conversation.type == ConversationType.pinnedAssistant &&
+    conversation.id == PinnedIds.assistant;
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
@@ -162,7 +169,51 @@ class _ChatScreenState extends _ChatStateActions
   }
 
   Widget _buildEmptyChat(BuildContext context) {
-    return const SizedBox.shrink();
+    if (!_isCoreAssistantChat(widget.conversation) || _chatInvalidated) {
+      return const SizedBox.shrink();
+    }
+    final colors = AppTheme.colors(context);
+    return Center(
+      key: const ValueKey('core_assistant_empty'),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppAvatar(
+              fallback: chatAvatarFallback(
+                conversationId: widget.conversation.id,
+                hasEmployeeProfile: false,
+              ),
+              imageSource: null,
+              size: MessageAvatarLayout.emptyStateAvatarSize,
+              borderRadius: MessageAvatarLayout.emptyStateAvatarRadius,
+              contentDescription: _resolvedTitle,
+            ),
+            const SizedBox(height: 20),
+            Text(
+              '有什么需要我做的？',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    color: colors.textPrimary,
+                  ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openTaskWorkspace() {
+    final repository = _repository;
+    if (repository == null || !_chatScopeCurrent) return;
+    // Reuse the existing session-scoped task/approval/artifact workspace.
+    // It owns authorization and performs all reads and writes.
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TaskListScreen(repository: repository),
+      ),
+    );
   }
 
   Widget _buildFlyerTextMessage(
@@ -225,6 +276,7 @@ class _ChatScreenState extends _ChatStateActions
     final colors = AppTheme.colors(context);
     final activeGitBranches = _activeGitBranches();
     final activeGitBranch = _currentGitBranch(activeGitBranches);
+    final coreAssistant = _isCoreAssistantChat(widget.conversation);
     return Scaffold(
       backgroundColor: colors.page,
       body: SafeArea(
@@ -237,6 +289,13 @@ class _ChatScreenState extends _ChatStateActions
               showBack: true,
               onBack: () => Navigator.of(context).maybePop(),
               actions: [
+                if (coreAssistant && _repository != null)
+                  IconButton(
+                    onPressed: _chatScopeCurrent ? _openTaskWorkspace : null,
+                    icon: const Icon(Icons.work_outline, size: 22),
+                    tooltip: '任务工作区',
+                    color: colors.textPrimary,
+                  ),
                 IconButton(
                   onPressed: _openCallOptions,
                   icon: const Icon(AppIcons.video, size: 22),
@@ -277,6 +336,7 @@ class _ChatScreenState extends _ChatStateActions
                 child: Text('账号已切换，请返回后重新打开此会话。'),
               ),
             _Composer(
+              coreAssistant: coreAssistant,
               controller: _controller,
               onSend:
                   _chatInvalidated || _uploading || _failedAttachments.isNotEmpty

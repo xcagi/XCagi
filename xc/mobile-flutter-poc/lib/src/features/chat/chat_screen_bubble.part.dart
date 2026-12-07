@@ -143,6 +143,7 @@ class MessageBubble extends StatelessWidget {
     }
 
     final isUser = message.role == ChatRole.user;
+    final openReply = !isUser && _isCoreAssistantChat(conversation);
     final fallback = isUser
         ? AppAvatarFallback.user
         : chatAvatarFallback(
@@ -161,7 +162,11 @@ class MessageBubble extends StatelessWidget {
       borderRadius: MessageAvatarLayout.bubbleAvatarRadius,
       contentDescription: isUser ? '我' : aiContentDescription,
     );
-    final bubbleColor = isUser ? colors.chatUserBubble : colors.surface;
+    final bubbleColor = isUser
+        ? colors.chatUserBubble
+        : openReply
+            ? Colors.transparent
+            : colors.surface;
     final textColor = isUser ? colors.chatUserBubbleText : colors.textPrimary;
     final visibleBody = message.status == ChatDeliveryStatus.sending
         ? '${message.body}\u200B▌'
@@ -219,9 +224,9 @@ class MessageBubble extends StatelessWidget {
                         bottomRight: const Radius.circular(12),
                       ),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: openReply ? 4 : 12,
+                          vertical: openReply ? 8 : 10,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -279,7 +284,7 @@ class MessageBubble extends StatelessWidget {
                                 style: TextStyle(
                                   color: textColor,
                                   fontSize: 15,
-                                  height: 1.4,
+                                  height: openReply ? 1.6 : 1.4,
                                   letterSpacing: 0,
                                 ),
                               )
@@ -289,17 +294,24 @@ class MessageBubble extends StatelessWidget {
                               style: TextStyle(
                                 color: textColor,
                                 fontSize: 15,
-                                height: 1.4,
+                                height: openReply ? 1.6 : 1.4,
                                 letterSpacing: 0,
                               ),
                             ),
                             if (toolCalls.isNotEmpty &&
                                 onShowTimeline != null) ...[
                               const SizedBox(height: 10),
-                              _MiniTimeline(
-                                calls: toolCalls,
-                                onTap: onShowTimeline!,
-                              ),
+                              if (openReply)
+                                TextButton.icon(
+                                  onPressed: onShowTimeline,
+                                  icon: const Icon(Icons.timeline, size: 18),
+                                  label: const Text('查看执行记录'),
+                                )
+                              else
+                                _MiniTimeline(
+                                  calls: toolCalls,
+                                  onTap: onShowTimeline!,
+                                ),
                             ],
                           ],
                         ),
