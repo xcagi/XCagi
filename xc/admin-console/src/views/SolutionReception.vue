@@ -17,7 +17,7 @@
         <p>{{ state.work_order_id }} · {{ state.task_summary }} · 子任务 {{ state.approval_run_id }}</p>
         <button type="button" :disabled="busy" @click="approve">批准并执行此员工任务</button>
       </section>
-      <RouterLink v-if="state?.status === 'assessed'" :to="{ name: 'delivery-center', query: { solution: number } }">审批此方案</RouterLink>
+      <RouterLink v-if="state?.status === 'assessed'" :to="{ name: 'delivery-center', query: { solution: 'XC-' + number.replace(/^XC-/i, '').padStart(6, '0') } }">审批此方案</RouterLink>
       <pre v-if="state?.assessment">{{ state.assessment }}</pre>
     </form>
   </details>
