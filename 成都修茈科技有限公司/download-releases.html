@@ -21,10 +21,14 @@
     .hero-copy { max-width:34em; color:var(--muted); line-height:1.9; font-size:16px; margin:24px 0; }
     .hero-link { display:inline-flex; align-items:center; gap:12px; padding:12px 18px; border:1px solid var(--line); border-radius:8px; color:var(--ink)!important; text-decoration:none; font-size:14px; transition:background .2s,border-color .2s; }
     .hero-link:hover { background:var(--soft); border-color:#aebdcd; }
-    .hero-art { position:relative; min-height:250px; overflow:hidden; isolation:isolate; border:1px solid #e3e9f0; border-radius:22px; background:radial-gradient(ellipse at 70% 22%,#e4effa,transparent 62%),linear-gradient(145deg,#f7f9fc,#fff); }
+    .hero-art { position:relative; min-height:280px; overflow:hidden; isolation:isolate; border:1px solid #e3e9f0; border-radius:22px; background:radial-gradient(ellipse at 70% 22%,#e4effa,transparent 62%),linear-gradient(145deg,#f7f9fc,#fff); }
     .hero-art::before { content:""; position:absolute; inset:0; background-image:linear-gradient(#b5c4d521 1px,transparent 1px),linear-gradient(90deg,#b5c4d521 1px,transparent 1px); background-size:28px 28px; mask-image:linear-gradient(135deg,transparent,#000); }
-    .growth-shape { position:absolute; inset:25px 25px 55px; display:flex; align-items:flex-end; justify-content:center; gap:9px; transform:skewY(-8deg); }
-    .growth-shape i { display:block; width:13%; border:1px solid #9db8d4; border-radius:5px 5px 2px 2px; background:linear-gradient(155deg,#fff9,#85a9ce33); box-shadow:3px -3px 0 #dde8f2; height:var(--height); }
+    .growth-shape { position:absolute; inset:22px 25px 52px; display:grid; align-content:center; gap:8px; }
+    .growth-step { display:flex; align-items:center; gap:12px; min-height:36px; padding:8px 12px; border:1px solid #d4e0ec; border-radius:7px; background:#ffffffb8; font-size:13px; font-weight:550; color:#344c65; }
+    .growth-step span { font:11px/1 system-ui,sans-serif; color:#748ca5; letter-spacing:.08em; }
+    .growth-step:nth-child(2) { margin-left:7%; }
+    .growth-step:nth-child(3) { margin-left:14%; }
+    .growth-step:nth-child(4) { margin-left:21%; background:#edf4fb; border-color:#a9bfd6; }
     .art-caption { position:absolute; bottom:19px; left:24px; right:24px; display:flex; justify-content:space-between; gap:12px; color:#5b7188; font-size:10px; letter-spacing:.15em; }
     .section-head { display:flex; align-items:baseline; justify-content:space-between; gap:16px; flex-wrap:wrap; padding:50px 0 24px; }
     .section-head h2 { margin:0; font-size:clamp(23px,3vw,32px); font-weight:580; letter-spacing:-.035em; }
@@ -52,11 +56,10 @@
     .note-list { list-style:none; margin:0; padding:0; display:grid; gap:7px; }
     .note-list li { position:relative; padding-left:13px; line-height:1.8; font-size:14px; color:#34465a; overflow-wrap:anywhere; }
     .note-list li::before { content:""; position:absolute; left:0; top:.8em; width:4px; height:4px; border-radius:50%; background:#8ba5c1; }
-    .history-empty { color:var(--muted); padding:22px; background:var(--soft); border-radius:10px; }
     .evolution-footer { border-top:1px solid #e3e8ef; padding:22px clamp(20px,5vw,56px); color:#657487; font-size:12px; }
     .evolution-footer .footer-inner { max-width:1008px; margin:auto; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
     .evolution-footer a { color:#1756a0; }
-    @media(max-width:720px) { .hero { grid-template-columns:1fr; gap:26px; padding-top:50px; padding-bottom:36px; } .hero-art { min-height:175px; } .growth-shape { inset:12px 34px 44px; } .history > li { grid-template-columns:1fr; gap:0; padding-left:22px; } .history > li::before { left:4px; } .history > li::after { left:0; top:26px; } .history-meta { padding:13px 0 12px; } .version-number { font-size:20px; } .release-card,.featured .release-card { padding:18px; } .featured .note-groups { grid-template-columns:1fr; } .section-head { padding-top:35px; } }
+    @media(max-width:720px) { .hero { grid-template-columns:1fr; gap:26px; padding-top:50px; padding-bottom:36px; } .hero-art { min-height:245px; } .growth-shape { inset:12px 18px 44px; } .history > li { grid-template-columns:1fr; gap:0; padding-left:22px; } .history > li::before { left:4px; } .history > li::after { left:0; top:26px; } .history-meta { padding:13px 0 12px; } .version-number { font-size:20px; } .release-card,.featured .release-card { padding:18px; } .featured .note-groups { grid-template-columns:1fr; } .section-head { padding-top:35px; } }
     @media(prefers-reduced-motion:reduce) { .hero-link { transition:none; } }
   </style>
   <link rel="stylesheet" href="/partials/navigation.css?v=20261207studio" />
@@ -120,7 +123,7 @@
       <a class="hero-link" href="/download">下载中心 <span aria-hidden="true">↗</span></a>
     </div>
     <div class="hero-art" aria-hidden="true">
-      <div class="growth-shape"><i style="--height:19%"></i><i style="--height:32%"></i><i style="--height:45%"></i><i style="--height:59%"></i><i style="--height:75%"></i><i style="--height:92%"></i></div>
+      <div class="growth-shape"><div class="growth-step"><span>01</span>业务工具</div><div class="growth-step"><span>02</span>智能工作台</div><div class="growth-step"><span>03</span>AI 员工</div><div class="growth-step"><span>04</span>数字企业 · 产品方向</div></div>
       <div class="art-caption"><span>WORK · INTELLIGENCE</span><span>EVOLUTION</span></div>
     </div>
   </section>
@@ -151,7 +154,7 @@
   }
   // Keep the shared release projection untouched. This page only displays
   // product-facing excerpts and never determines availability or promotion.
-  var internal = /(?:候选构建|未签名|未验收|待核[对验实]|待对账|待全端|待完成|签名|公证|签约级|制品|校验值|校验信息|SHA[\s_-]?\d*|git_sha|build.info|versionName|versionCode|AppScope|VERSION\.md|manifest|download.release|release_ready|CI(?:\b|门禁)|pytest|Flake8|Bandit|Safety|mypy|OpenAPI|GitHub|PR\s*#|Issue\s*#|#\d+|https?:\/\/|\/[a-z][\w/-]*|[a-f0-9]{40,64}|[<>]|主干合入|构建入口|构建号|构建记录|构建候选|工具链版本|原包|回执|验收证据|交付记录|相关客户|太阳鸟|sunbird)/i
+  var internal = /(?:候选构建|未签名|未验收|待核[对验实]|待对账|待全端|待完成|签名|公证|签约级|制品|校验值|校验信息|SHA[\s_-]?\d*|git_sha|build.info|versionName|versionCode|AppScope|VERSION\.md|manifest|download.release|release_ready|CI(?:\b|门禁)|pytest|Flake8|Bandit|Safety|mypy|OpenAPI|GitHub|PR\s*#|Issue\s*#|#\d+|https?:\/\/|(?:^|[\s：:])\/[a-z][\w/-]*|[a-f0-9]{40,64}|[<>]|主干合入|构建入口|构建号|构建记录|构建候选|工具链版本|原包|回执|验收证据|交付记录|相关客户|太阳鸟|sunbird|CHANGELOG|部署到生产|仅供管理员|手动下载|覆盖安装|验收待|待签名|暂未推送|仍停留在|继续使用已验收|构建过程|构建记录)/i
   function element(tag, text, className) {
     var el = document.createElement(tag)
     if (className) el.className = className
@@ -161,7 +164,8 @@
   function publicTitle(release) {
     if (release.publication_state === 'candidate' || release.publication_state === 'accepted') return '产品能力升级'
     var title = typeof release.title === 'string' ? release.title.trim() : ''
-    return title && !internal.test(title) ? title.replace(/验证版本$/, '优化').replace(/与 CI /, '与系统') : '功能与体验更新'
+    title = title.replace(/验证版本$/, '验证').replace(/与 CI /, '与系统').replace(/认证、异步、锁与系统全面硬化/, '认证、异步与并发可靠性')
+    return title && !internal.test(title) ? title : '功能与体验更新'
   }
   function stateLabel(release) {
     if (release.kind === 'milestone') return '历史里程碑'
@@ -180,9 +184,17 @@
       // Old milestones predate that contract, so keep only clean legacy excerpts.
       if (!match && candidate) return
       var note = match ? match[2] : raw.trim()
-      var category = match ? match[1] : '历史'
+      var category = match ? match[1] : (/架构|分层|总线|统一登录|单轨|数据库迁移|分布式锁|队列机制|同一业务代码|接口开始拆分/.test(note) ? '架构' : '历史')
       var parts = note.split(/[；;。]+/).map(function (part) {
         return part.trim().replace(/^主线 CHANGELOG 记载本版发布[：:]/, '')
+          .replace(/业务回执/g, '业务结果确认')
+          .replace(/相关客户已授权客户/g, '受影响的授权客户')
+          .replace(/相关客户账号/g, '相关行业账号')
+          .replace(/bundle 替换/g, '安装包替换')
+          .replace(/OTA/g, '在线更新')
+          .replace(/FastAPI Depends 统一登录/g, '统一登录')
+          .replace(/与 ProductionLineOrchestrator/g, '与生产线调度')
+          .replace(/伙伴生态 B1–B5 正式落编/g, '伙伴生态纳入统一管理')
       }).filter(function (part) {
         return part && !internal.test(part) && !/^(?:本条|此条|以上为|不代表|不据此|对外正式版本|当前未|历史来源)/.test(part)
       })
@@ -208,7 +220,13 @@
       return /^[\d]+(?:\.(?:\d+|x)){1,3}$/i.test(release.version)
     }).map(function (release) {
       return { release:release, notes:productNotes(release) }
-    }).filter(function (item) { return item.notes.size > 0 })
+    }).filter(function (item) {
+      if (item.notes.size > 0) return true
+      var row = item.release
+      return !['candidate','accepted','withdrawn'].includes(row.publication_state) &&
+        publicTitle(row) !== '功能与体验更新' &&
+        /桌面|应用内更新|工作台|智能|业务|架构|员工|能力|体验|权限|系统|可靠性/.test(publicTitle(row))
+    })
     if (!history.length) {
       summaryEl.textContent = '暂无产品更新。'
       return
@@ -238,7 +256,7 @@
         group.append(list)
         container.append(group)
       })
-      article.append(container)
+      if (entry.notes.size) article.append(container)
       item.append(meta, article)
       historyEl.append(item)
     })
