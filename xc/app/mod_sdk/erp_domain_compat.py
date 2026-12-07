@@ -139,19 +139,13 @@ def list_erp_domains_registry() -> dict[str, Any]:
     handler_domains = _mod_handler_domains()
     domains = []
     for spec in DOMAIN_SPECS:
-        dom_id = str(spec.get("domain_id") or "")
-        if dom_id in handler_domains:
-            delegate = "mod.domain_handlers"
-        elif via_mod:
-            delegate = "host.fastapi_routes"
-        else:
-            delegate = "host.fastapi_routes"
+        mod_handler = spec["domain_id"] in handler_domains
         domains.append(
             {
                 **spec,
                 "facade_enabled": via_mod,
-                "delegate": delegate,
-                "mod_domain_handler": dom_id in handler_domains,
+                "delegate": "mod.domain_handlers" if mod_handler else "host.fastapi_routes",
+                "mod_domain_handler": mod_handler,
             }
         )
     handlers_on = bool(handler_domains) and via_mod
@@ -207,57 +201,54 @@ def register_tenant_shipment_routes(router) -> None:
     from app.infrastructure.auth.dependencies import require_permission
     from app.infrastructure.tenant_scope import tenant_scope
 
+    def in_tenant(user, handler, *args):
+        if user.tenant_id is None:
+            raise HTTPException(status_code=403, detail="企业归属缺失")
+        with tenant_scope(user.tenant_id):
+            return handler(*args)
+
     @router.post("/orders", status_code=201)
     def mod_order_create(
         request: Request,
         body: dict = Body(default_factory=dict),
         user=Depends(require_permission("shipment.edit")),
     ):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.api_orders_create(request, body)
+        return in_tenant(user, shipment_orders.api_orders_create, request, body)
 
     @router.get("/orders/latest")
     def mod_order_latest(user=Depends(require_permission("shipment.view"))):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.api_orders_latest()
+        return in_tenant(user, shipment_orders.api_orders_latest)
 
     @router.get("/orders/search")
     def mod_order_search(q: str = "", user=Depends(require_permission("shipment.view"))):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.api_orders_search(q)
+        return in_tenant(user, shipment_orders.api_orders_search, q)
 
     @router.get("/orders/export")
     def mod_order_export(
+        request: Request,
         unit: str | None = None,
         purchase_unit: str | None = None,
         template_id: str | None = None,
         status: str | None = None,
         user=Depends(require_permission("shipment.view")),
     ):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.api_orders_export(unit, purchase_unit, template_id, status)
+        return in_tenant(
+            user,
+            shipment_orders.api_orders_export,
+            request,
+            unit,
+            purchase_unit,
+            template_id,
+            status,
+        )
 
     @router.delete("/orders/clear-all")
     def mod_order_clear_all(request: Request, user=Depends(require_permission("shipment.edit"))):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.api_orders_clear_all(request)
+        return in_tenant(user, shipment_orders.api_orders_clear_all, request)
 
     @router.get("/orders/{order_number:int}")
     def mod_order_get(order_number: int, user=Depends(require_permission("shipment.view"))):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.api_orders_get(str(order_number))
+        return in_tenant(user, shipment_orders.api_orders_get, str(order_number))
 
     @router.patch("/orders/{order_number:int}")
     def mod_order_update(
@@ -266,10 +257,7 @@ def register_tenant_shipment_routes(router) -> None:
         body: dict = Body(default_factory=dict),
         user=Depends(require_permission("shipment.edit")),
     ):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.api_orders_update(request, str(order_number), body)
+        return in_tenant(user, shipment_orders.api_orders_update, request, str(order_number), body)
 
     @router.delete("/shipment/shipment-records/record")
     def mod_shipment_record_delete(
@@ -277,10 +265,7 @@ def register_tenant_shipment_routes(router) -> None:
         body: dict = Body(...),
         user=Depends(require_permission("shipment.edit")),
     ):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.shipment_records_delete(request, body)
+        return in_tenant(user, shipment_orders.shipment_records_delete, request, body)
 
     @router.delete("/shipment/orders/{order_number}")
     def mod_shipment_order_delete(
@@ -288,10 +273,7 @@ def register_tenant_shipment_routes(router) -> None:
         request: Request,
         user=Depends(require_permission("shipment.edit")),
     ):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.shipment_orders_delete(request, order_number)
+        return in_tenant(user, shipment_orders.shipment_orders_delete, request, order_number)
 
     @router.post("/shipment/generate")
     def mod_shipment_generate(
@@ -299,10 +281,7 @@ def register_tenant_shipment_routes(router) -> None:
         body: dict = Body(default_factory=dict),
         user=Depends(require_permission("shipment.edit")),
     ):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.shipment_generate(request, body)
+        return in_tenant(user, shipment_orders.shipment_generate, request, body)
 
     @router.post("/shipment/print")
     def mod_shipment_print(
@@ -312,10 +291,7 @@ def register_tenant_shipment_routes(router) -> None:
     ):
         # 文件只在当前租户的 shipment_outputs 下解析；order_id 经租户 ORM 过滤，
         # 其他租户的文件或记录一律视为不存在。
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.shipment_print(request, body)
+        return in_tenant(user, shipment_orders.shipment_print, request, body)
 
     @router.get("/shipment/download/{filename:path}")
     def mod_shipment_download(
@@ -323,7 +299,4 @@ def register_tenant_shipment_routes(router) -> None:
         request: Request,
         user=Depends(require_permission("shipment.view")),
     ):
-        if user.tenant_id is None:
-            raise HTTPException(status_code=403, detail="企业归属缺失")
-        with tenant_scope(user.tenant_id):
-            return shipment_orders.shipment_download(filename, request)
+        return in_tenant(user, shipment_orders.shipment_download, filename, request)

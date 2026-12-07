@@ -1,4 +1,6 @@
-import type { CoreWorkflowEmployeeId } from '@/constants/coreWorkflowMod'
+import { isCoreWorkflowModInstalled, LEGACY_CORE_WORKFLOW_MOD_ID, type CoreWorkflowEmployeeId } from '@/constants/coreWorkflowMod'
+import { getWorkflowEmployeeModIds } from '@/constants/workflowEmployeeMods'
+import type { ModWithWorkflowEmployees } from '@/utils/modWorkflowEmployees'
 import { tryPostCoreWorkflowEmployeeRun } from '@/utils/coreWorkflowEmployeeApi'
 import type { CoreWorkflowAuditLine, CoreWorkflowTimestampLine } from '@/workflow/coreWorkflowTypes'
 
@@ -13,12 +15,15 @@ export type CoreWorkflowModRunAction = 'status' | 'signal_ack' | 'audit_summary'
 
 /** Mod 已安装时向员工 run 端点投递；失败不阻断宿主事件链 */
 export function dispatchCoreWorkflowModRun(
-  modInstalled: boolean,
+  mods: ModWithWorkflowEmployees[],
   employeeId: CoreWorkflowEmployeeId,
   payload: Record<string, unknown>,
-): void {
-  if (!modInstalled) return
-  void tryPostCoreWorkflowEmployeeRun(employeeId, payload)
+) {
+  if (!isCoreWorkflowModInstalled(mods)) return
+  for (const id of [LEGACY_CORE_WORKFLOW_MOD_ID, ...getWorkflowEmployeeModIds()]) {
+    const owner = mods.find(mod => mod.id === id && mod.workflow_employees?.some(e => e.id === employeeId))
+    if (owner) return tryPostCoreWorkflowEmployeeRun(employeeId, payload, [owner])
+  }
 }
 
 export type LabelPrintSignalDetail = {

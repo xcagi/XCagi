@@ -15,12 +15,10 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import datetime
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Query, Response
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["reports"])
 
@@ -110,13 +108,16 @@ def report_export(body: dict = Body(default_factory=dict)):
     payload = result.get("data") if isinstance(result, dict) else None
     if result.get("success") and isinstance(payload, bytes):
         filename = str(result.get("filename") or f"{data.get('filename', 'report')}.xlsx")
-        safe_filename = filename.replace('"', "")
+        encoded = quote(filename, safe="")
+        disposition = (
+            f'filename="{filename}"' if encoded == filename else f"filename*=UTF-8''{encoded}"
+        )
         return Response(
             content=payload,
             media_type=str(
                 result.get("content_type")
                 or "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             ),
-            headers={"Content-Disposition": f'attachment; filename="{safe_filename}"'},
+            headers={"Content-Disposition": f"attachment; {disposition}"},
         )
     return result

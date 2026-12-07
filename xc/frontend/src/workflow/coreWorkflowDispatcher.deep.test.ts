@@ -6,23 +6,41 @@ import {
   dispatchCoreWorkflowModRun,
   runLabelPrintSideEffect,
 } from './coreWorkflowDispatcher'
-import * as employeeApi from '@/utils/coreWorkflowEmployeeApi'
+import * as transport from '@/utils/apiBase'
 
 describe('coreWorkflowDispatcher deep', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('dispatchCoreWorkflowModRun skips when mod not installed', () => {
-    const spy = vi.spyOn(employeeApi, 'tryPostCoreWorkflowEmployeeRun')
-    dispatchCoreWorkflowModRun(false, 'wechat_msg', { action: 'status' })
-    expect(spy).not.toHaveBeenCalled()
+  const core = 'xcagi-core-workflow-employees'
+  const split = 'xcagi-workflow-employee-shipment-mgmt'
+  const bridge = { id: 'xcagi-workflow-visualization-bridge' }
+  const member = { id: 'shipment_mgmt', label: '出货管理' }
+  const audit = { action: 'audit_summary', purchaseUnit: '测试单位', orderId: 18 }
+
+  it.each([
+    [],
+    [bridge, { id: 'unrelated', workflow_employees: [member] }],
+    [{ id: split, workflow_employees: [member] }],
+    [{ id: core, workflow_employees: [] }],
+  ].map(mods => ({ mods })))('only dispatches when the workflow and its declared employee are present', async ({ mods }) => {
+    const http = vi.spyOn(transport, 'apiFetch')
+    await dispatchCoreWorkflowModRun(mods, 'shipment_mgmt', audit)
+    expect(http).not.toHaveBeenCalled()
   })
 
-  it('dispatchCoreWorkflowModRun posts when mod installed', () => {
-    const spy = vi.spyOn(employeeApi, 'tryPostCoreWorkflowEmployeeRun').mockResolvedValue(undefined)
-    dispatchCoreWorkflowModRun(true, 'label_print', { action: 'signal_ack' })
-    expect(spy).toHaveBeenCalledWith('label_print', { action: 'signal_ack' })
+  it.each([
+    { owners: [core], expected: core },
+    { owners: [split, core], expected: core },
+    { owners: [split], expected: split },
+  ])('posts the original audit exactly once through the installed owner $expected', async ({ owners, expected }) => {
+    const http = vi.spyOn(transport, 'apiFetch').mockResolvedValue(Response.json({ success: true }))
+    const mods = [bridge, ...owners.map(id => ({ id, workflow_employees: [member] }))]
+    await dispatchCoreWorkflowModRun(mods, 'shipment_mgmt', audit)
+    expect(http).toHaveBeenCalledTimes(1)
+    expect(http).toHaveBeenCalledWith(`/api/mod/${expected}/employees/shipment_mgmt/run`,
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(audit) }))
   })
 
   it('buildLabelPrintHostUpdate uses defaults', () => {
