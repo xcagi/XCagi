@@ -102,8 +102,8 @@ def test_onboarding_industry_catalog_neutral_names():
     assert "太阳鸟" not in str(cat)
     assert "奇士美" not in str(cat)
     paint = next(p for p in cat["open_packages"] if p["industry_id"] == "涂料")
-    assert paint["name"] == "涂料/油漆"
-    assert "批发" in paint["scenario"]
+    assert paint["name"] == "涂料与新材料"
+    assert "批次" in paint["scenario"]
     assert paint["selectable"] is True
     all_names = {
         p["industry_id"]: p["product_name"]
@@ -111,12 +111,12 @@ def test_onboarding_industry_catalog_neutral_names():
     }
     assert "考勤" not in all_names
     assert all_names["饰品包装"] == "饰品包装行业包"
-    # 开放引导行业全部可选(含通用清爽起步)；仅非引导项(如管理端)保留为预览不可选
+    # Company identity and package delivery are separate contracts.
     general = next(p for p in cat["open_packages"] if p["industry_id"] == "通用")
     assert general["selectable"] is True
-    assert general["name"] == "通用"
-    locked = next(p for p in cat["preview_packages"] if p["industry_id"] == "管理端")
-    assert locked["selectable"] is False
+    assert general["name"] == "综合型企业"
+    assert "管理端" not in all_names
+    assert cat["preview_packages"] == []
 
 
 def test_industry_baseline_generic_minimal():
