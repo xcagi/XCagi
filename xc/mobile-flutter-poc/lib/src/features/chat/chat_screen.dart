@@ -224,12 +224,20 @@ class _ChatScreenState extends _ChatStateActions
 
   Future<void> _chooseApprovalMode() async {
     final client = _repository?.client;
-    if (client == null || !_chatScopeCurrent || _sending) return;
+    if (client == null) return;
+    final epoch = _chatEpoch;
     final generation = client.authGeneration;
+    final conversationId = widget.conversation.id;
+    bool selectionIsCurrent() => mounted && _chatForeground && !_sending &&
+        epoch == _chatEpoch && _chatScopeCurrent &&
+        generation == client.authGeneration &&
+        widget.conversation.id == conversationId && _isCoreAssistantChat(widget.conversation);
+    if (!selectionIsCurrent()) return;
     try {
       final base = await client.resolveSessionBaseUrl();
+      if (!selectionIsCurrent()) return;
       final scope = await _currentToolScope();
-      if (!mounted || !_chatScopeCurrent || generation != client.authGeneration) return;
+      if (!selectionIsCurrent()) return;
       final mode = await showDialog<String>(context: context, builder: (dialog) => SimpleDialog(
         title: const Text('下一轮审批方式'),
         children: [
@@ -237,27 +245,22 @@ class _ChatScreenState extends _ChatStateActions
             SimpleDialogOption(onPressed: () => Navigator.pop(dialog, item.key), child: Text(item.value)),
         ],
       ));
-      if (mode == null || !mounted || _sending || !_chatScopeCurrent || scope != await _currentToolScope()) {
-        return;
-      }
+      if (mode == null || !selectionIsCurrent()) return;
+      if (scope != await _currentToolScope() || !selectionIsCurrent()) return;
       if (mode == 'full') {
-        if (!mounted) return;
         final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
           title: const Text('确认本轮全权限自动？'),
           content: const Text('可能自动执行获授权的高风险写入。仅本次发送有效，不保存或续用。服务端仍独立核验权限与风险。'),
           actions: [TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
             TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('确认'))],
         ));
-        if (confirmed != true) return;
+        if (confirmed != true || !selectionIsCurrent()) return;
       }
-      if (!mounted || _sending || !_chatScopeCurrent || scope != await _currentToolScope() ||
-          generation != client.authGeneration || base != await client.resolveSessionBaseUrl()) {
-        return;
-      }
-      if (!mounted) return;
+      if (scope != await _currentToolScope() || !selectionIsCurrent()) return;
+      if (base != await client.resolveSessionBaseUrl() || !selectionIsCurrent()) return;
       setState(() => _nextApproval = mode == 'manual' ? null : (mode: mode, generation: generation, base: base));
     } catch (_) {
-      if (mounted && _chatScopeCurrent) _showMessage('未确认当前连接，审批方式未改变');
+      if (selectionIsCurrent()) _showMessage('未确认当前连接，审批方式未改变');
     }
   }
 
