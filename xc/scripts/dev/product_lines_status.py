@@ -42,7 +42,7 @@ sys.path.insert(0, str(FHD_ROOT / "packages" / "xcagi_common"))
 from benchmark_evidence import recorded_provenance
 from verify_version_anchors import canonical_version, toolchain_version
 from xcagi_common.release_catalog import release_inventory_errors
-from scripts.release.public_release_notes import render_projection
+from scripts.release.public_release_notes import render_projection, render_site_pages
 
 CONFIG_PATH = FHD_ROOT / "config" / "product_lines.yaml"
 GATE_STATUSES = {"GREEN", "YELLOW", "RED", "UNKNOWN", "NOT RUN", "NOTRUN"}
@@ -601,11 +601,15 @@ def render_json(status: dict) -> str:
 # ---------------------------------------------------------------------- main
 
 def generated_views(cfg: dict, status: dict) -> dict[str, str]:
-    return {cfg["generated"]["json"]: render_json(status),
-            cfg["generated"]["doc"]: render_doc(status),
-            "成都修茈科技有限公司/data/release-history.json": render_projection(
-                {"release_history": status["release"]["history"]}
-            )}
+    site = Path("成都修茈科技有限公司")
+    projection = render_projection({"release_history": status["release"]["history"]})
+    pages = render_site_pages(REPO_ROOT / site, projection)
+    return {
+        cfg["generated"]["json"]: render_json(status),
+        cfg["generated"]["doc"]: render_doc(status),
+        str(site / "data/release-history.json"): projection,
+        **{str(site / name): content for name, content in pages.items()},
+    }
 
 
 def generate() -> int:

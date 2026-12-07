@@ -413,13 +413,14 @@ publish_site_static_to_live() {
   # History has its own canonical projection; keep the legacy presentation if present.
   if ! python3 "$XCMAX_ROOT/xc/scripts/release/public_release_notes.py" \
       --catalog "$XCMAX_ROOT/xc/config/download_release.json" \
-      --output "$git_site/data/release-history.json" --check; then
+      --output "$git_site/data/release-history.json" --site-dir "$git_site" --check; then
     log "ERROR: release history projection missing or stale"
     return 1
   fi
   # The unified repository tracks the site's published media at their final URLs.
   # Verify the same navigation projection checked by CI, and its actual dependencies.
   node "$git_site/partials/sync-navigation.mjs" --check || return 1
+  node "$git_site/scripts/sync-verify-evidence.mjs" --check || return 1
   local asset
   for asset in partials/navigation.css partials/loader.js partials/header.html partials/footer.html \
                assets/xiu-ci-logo.png assets/brand-logo.jpg assets/screenshots/hero-workforce.png \

@@ -17,6 +17,26 @@ afterEach(() => {
 })
 
 describe('router index behavior', () => {
+  it('resolves public catalog routes and keeps the signed-in workbench entry', async () => {
+    const router = (await import('./index')).default
+    const redirect = router.getRoutes().find(route => route.name === 'home')?.redirect
+    if (typeof redirect !== 'function') throw new Error('Expected the market entry to select a destination')
+
+    localStorage.removeItem('modstore_token')
+    expect(redirect(router.resolve('/'))).toEqual({ name: 'ai-store' })
+    for (const [path, name] of [['/ai-store', 'ai-store'], ['/catalog/42', 'catalog-detail']]) {
+      const resolved = router.resolve(path)
+      expect(resolved.name).toBe(name)
+      expect(resolved.matched.some(record => record.meta.auth || record.meta.admin)).toBe(false)
+    }
+    expect(router.resolve('/checkout/42').meta.auth).toBe(true)
+
+    localStorage.setItem('modstore_token', 'router-token')
+    expect(redirect(router.resolve('/'))).toEqual({ name: 'workbench-home' })
+    expect(router.resolve({ name: 'workbench-home' }).meta.auth).toBe(true)
+    expect(redirect(router.resolve('/#ai-market'))).toEqual({ name: 'ai-store', hash: '' })
+  })
+
   it('exposes the market overview behind the existing admin guard', async () => {
     const router = (await import('./index')).default
     expect(router.getRoutes().find((route) => route.path === '/admin')?.redirect).toBe('/admin/overview')

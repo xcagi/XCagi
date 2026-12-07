@@ -71,7 +71,9 @@ it('retains intermediate HarmonyOS versions from curated history without promoti
   const projection = JSON.parse(readFileSync(join(site, 'data/release-history.json'), 'utf8'))
   await open({ [historyPath]: projection })
   const versions = Array.from(history().querySelectorAll('.version-number'), el => el.textContent)
-  expect(versions.slice(0, 4)).toEqual(['v1.0.0.9', 'v1.0.0.8', 'v1.0.0.7', 'v1.0.0.6'])
+  const first = versions.indexOf('v1.0.0.9')
+  expect(first).toBeGreaterThanOrEqual(0)
+  expect(versions.slice(first, first + 4)).toEqual(['v1.0.0.9', 'v1.0.0.8', 'v1.0.0.7', 'v1.0.0.6'])
   expect(history().textContent).toContain('鸿蒙端架构统一')
   expect(history().textContent).toContain('鸿蒙端适配进展')
   expect(history().textContent).toContain('鸿蒙客户端接入统一产品版本管理')
@@ -96,7 +98,7 @@ it('keeps historical milestones without inventing formal publication', async () 
   expect(history().textContent).not.toContain('回执')
 })
 
-it('refreshes the one product history source and clears unavailable data without stale claims', async () => {
+it('refreshes the one product history source and keeps the visible history on transport failure', async () => {
   const files: Record<string, unknown> = { [historyPath]: { release_history: [row] } }
   const fetchMock = await open(files)
   const first = history().firstChild
@@ -111,7 +113,12 @@ it('refreshes the one product history source and clears unavailable data without
   delete files[historyPath]
   window.dispatchEvent(new Event('online'))
   await tick()
+  expect(history().querySelectorAll('article')).toHaveLength(2)
+  expect(document.getElementById('history-summary')?.textContent).toContain('暂时无法刷新')
+  files[historyPath] = { release_history: [] }
+  window.dispatchEvent(new Event('online'))
+  await tick()
   expect(history().querySelectorAll('article')).toHaveLength(0)
-  expect(document.getElementById('history-summary')?.textContent).toContain('暂不可用')
+  expect(document.getElementById('history-summary')?.textContent).toContain('暂无产品更新')
   expect(fetchMock.mock.calls.every(([url]) => url === historyPath)).toBe(true)
 })

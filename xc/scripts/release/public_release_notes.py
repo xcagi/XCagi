@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -56,6 +57,33 @@ def render_projection(catalog: dict) -> str:
                       ensure_ascii=False, indent=2) + "\n"
 
 
+def render_site_pages(site: Path, projection: str) -> dict[str, str]:
+    """Use the same product-history formatter for static HTML and live refresh."""
+    renderer = Path(__file__).with_name("render_public_history.cjs")
+    output = subprocess.run(
+        ["node", str(renderer), str(site.resolve() / "release-data.js")],
+        input=projection, text=True, capture_output=True, check=True,
+    )
+    snapshot = json.loads(output.stdout)
+    pages = {}
+    for name in ("index.html", "download.html", "download-releases.html"):
+        content = (site / name).read_text(encoding="utf-8")
+        slots = {"SUMMARY": snapshot["latest"] or "查看历史记录"}
+        if name == "download-releases.html":
+            slots["CARDS"] = "\n" + snapshot["cards"] + "\n"
+        for slot, value in slots.items():
+            begin, end = f"<!-- BEGIN RELEASE {slot} -->", f"<!-- END RELEASE {slot} -->"
+            if content.count(begin) != 1 or content.count(end) != 1:
+                raise ValueError(f"{name}: missing or duplicate {slot} marker")
+            prefix, _, rest = content.partition(begin)
+            _, marker, suffix = rest.partition(end)
+            if not marker:
+                raise ValueError(f"{name}: invalid {slot} markers")
+            content = prefix + begin + value + end + suffix
+        pages[name] = content
+    return pages
+
+
 def daily_public_notes(project: Path, day: str) -> list[str]:
     """Consume explicitly authored public candidate notes, never raw PRs."""
     prior = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
@@ -89,15 +117,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--site-dir", type=Path, help="Also update or verify static release sections")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     content = render_projection(json.loads(args.catalog.read_text(encoding="utf-8")))
-    if args.check:
-        if not args.output.is_file() or args.output.read_text(encoding="utf-8") != content:
-            raise SystemExit("public release history projection is missing or stale")
-    else:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(content, encoding="utf-8")
+    views = {args.output: content}
+    if args.site_dir:
+        views.update({args.site_dir / name: html for name, html in render_site_pages(args.site_dir, content).items()})
+    for path, expected in views.items():
+        if args.check:
+            if not path.is_file() or path.read_text(encoding="utf-8") != expected:
+                raise SystemExit(f"public release history projection is missing or stale: {path}")
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(expected, encoding="utf-8")
 
 
 if __name__ == "__main__":

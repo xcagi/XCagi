@@ -1,0 +1,28 @@
+{
+  "scope": "历史记录：匿名完整下载文件，核对字节数与 SHA-256。",
+  "version": "1.0.0.6",
+  "verified_at": "2026-10-15T22:55:16.946647+08:00",
+  "artifacts": [
+    {
+      "platform": "macOS Apple Silicon",
+      "filename": "XCAGI-Enterprise-1.0.0.6-mac-arm64.dmg",
+      "bytes": 568802820,
+      "sha256": "25c473c94ee0f7d41c83dd748a827417384cf160c15d172915440524f9eb9b7f",
+      "verified_at": "2026-10-15T22:40:16.295848+08:00"
+    },
+    {
+      "platform": "macOS Apple Silicon",
+      "filename": "XCAGI-Enterprise-1.0.0.6-mac-arm64.zip",
+      "bytes": 528146028,
+      "sha256": "a4e06614b0a4473b0778af868a158ad6800849bfe0cc9a24ed0a8698cd994503",
+      "verified_at": "2026-10-15T22:48:24.033622+08:00"
+    },
+    {
+      "platform": "Windows x64",
+      "filename": "XCAGI-Enterprise-Setup-1.0.0.6-x64.exe",
+      "bytes": 331819335,
+      "sha256": "9d7025e9367bb934868adb79be7a99bbb8dae728727aa7ace00c492c45f40100",
+      "verified_at": "2026-10-15T22:16:30.824973+08:00"
+    }
+  ]
+}

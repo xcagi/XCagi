@@ -45,6 +45,7 @@ def site(tmp_path):
         put(public / name, "fixture")
     # Other publishers have their own contracts. Use already-built static assets.
     put(public / "partials/sync-navigation.mjs", "")
+    put(public / "scripts/sync-verify-evidence.mjs", "")
     put(source / "xc/scripts/release/public_release_notes.py", "")
     put(deploy / "market/scripts/materialize-site-brand.mjs", "")
     put(deploy / "market/scripts/install-native-bindings.mjs", "")

@@ -33,7 +33,7 @@ export function installAuthGuards(router: Router): void {
       return { name: 'account-plans', query: to.query, replace: true }
     }
 
-    if ((String(to.name) === 'home' || String(to.name) === 'about') && to.hash === '#ai-market') {
+    if (to.name === 'about' && to.hash === '#ai-market') {
       return { name: 'ai-store', replace: true }
     }
 
