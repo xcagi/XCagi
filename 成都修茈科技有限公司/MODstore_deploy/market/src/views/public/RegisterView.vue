@@ -3,16 +3,16 @@
     <div class="auth-card">
       <h2>创建 XCAGI 账号</h2>
       <p class="auth-intro">注册后继续当前购买或免费体验。</p>
-      <div v-if="err" class="flash flash-err">{{ err }}</div>
+      <div v-if="err" role="alert" class="flash flash-err">{{ err }}</div>
       <form @submit.prevent="doRegister">
         <div class="form-group">
-          <label>用户名</label>
-          <input class="input" v-model="username" required minlength="2" maxlength="64" autocomplete="username" />
+          <label for="register-username">用户名</label>
+          <input id="register-username" class="input" v-model="username" required minlength="2" maxlength="64" autocomplete="username" />
         </div>
         <div class="form-group">
-          <label>邮箱（选填）</label>
-          <p class="field-hint">可不填；填写后可使用邮箱登录和找回密码。</p>
-          <input
+          <label for="register-email">邮箱（选填）</label>
+          <p id="register-email-hint" class="field-hint">可不填；填写后可使用邮箱登录和找回密码。</p>
+          <input id="register-email" aria-describedby="register-email-hint"
             class="input"
             type="email"
             v-model="email"
@@ -21,9 +21,9 @@
           />
         </div>
         <div v-if="emailTrimmed" class="form-group form-group-code">
-          <label>邮箱验证码（填写邮箱后必填）</label>
+          <label for="register-code">邮箱验证码（填写邮箱后必填）</label>
           <div class="code-row">
-            <input
+            <input id="register-code"
               class="input input-code"
               v-model="verificationCode"
               required
@@ -43,8 +43,8 @@
           </div>
         </div>
         <div class="form-group">
-          <label>密码</label>
-          <input class="input" type="password" v-model="password" required minlength="6" autocomplete="new-password" />
+          <label for="register-password">密码</label>
+          <input id="register-password" class="input" type="password" v-model="password" required minlength="6" autocomplete="new-password" />
         </div>
         <button type="submit" class="btn btn-primary-solid btn-block" :disabled="loading">
           {{ loading ? '注册中...' : '注册' }}
@@ -143,45 +143,12 @@ async function doRegister() {
 </script>
 
 <style scoped>
-.auth-page {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: 0;
-  box-sizing: border-box;
-  padding: 0 var(--layout-pad-x, 16px) 1rem;
-}
-.auth-card {
-  background: var(--wb-surface-elevated, #ffffff);
-  border-radius: 12px;
-  border: 0.5px solid var(--wb-border-default, rgba(0, 0, 0, 0.08));
-  box-shadow: var(--wb-card-shadow, 0 8px 28px rgba(0, 0, 0, 0.06));
-  padding: 32px;
-  width: 100%;
-  max-width: min(400px, 100%);
-  box-sizing: border-box;
-}
-.auth-card h2 {
-  font-size: 22px;
-  margin-bottom: 24px;
-  text-align: center;
-  color: var(--wb-text-primary, #1d1d1f);
-}
 .auth-intro {
   margin: -10px 0 22px;
   color: var(--wb-text-muted, #6e6e73);
   font-size: 14px;
   line-height: 1.65;
   text-align: center;
-}
-.form-group { margin-bottom: 16px; }
-.form-group label {
-  display: block;
-  font-size: 13px;
-  color: var(--wb-text-muted, #86868b);
-  margin-bottom: 6px;
 }
 .field-hint {
   font-size: 12px;
@@ -210,16 +177,5 @@ async function doRegister() {
 .btn-send:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-.btn-block { width: 100%; }
-.auth-footer {
-  text-align: center;
-  margin-top: 16px;
-  font-size: 14px;
-  color: var(--wb-text-muted, #86868b);
-}
-.link {
-  color: var(--wb-accent-primary, #0071e3);
-  font-weight: 500;
 }
 </style>
