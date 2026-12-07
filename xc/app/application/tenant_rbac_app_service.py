@@ -91,6 +91,21 @@ def bind_verified_market_identity(
     _audit_owner(user_id, tenant_id, accepted, reason)
 
 
+def _invitation_owner(db, inviter_user_id: int, tenant_id: int):
+    inviter = db.get(User, int(inviter_user_id))
+    tenant = db.get(Tenant, int(tenant_id))
+    if (
+        not inviter
+        or not tenant
+        or not tenant.is_active
+        or tenant.owner_user_id != inviter.id
+        or inviter.tenant_id != tenant.id
+        or not inviter.market_user_id
+    ):
+        raise TenantIdentityError("只有已验证的企业所有者可以邀请成员")
+    return inviter, tenant
+
+
 def create_tenant_invitation(*, inviter_user_id: int, tenant_id: int, target_username: str) -> dict:
     target = target_username.strip()
     if not target or len(target) > 128:
@@ -98,17 +113,7 @@ def create_tenant_invitation(*, inviter_user_id: int, tenant_id: int, target_use
     now = utc_now_naive()
     code = secrets.token_urlsafe(32)
     with get_host_db() as db:
-        inviter = db.get(User, int(inviter_user_id))
-        tenant = db.get(Tenant, int(tenant_id))
-        if (
-            not inviter
-            or not tenant
-            or not tenant.is_active
-            or tenant.owner_user_id != inviter.id
-            or inviter.tenant_id != tenant.id
-            or not inviter.market_user_id
-        ):
-            raise TenantIdentityError("只有已验证的企业所有者可以邀请成员")
+        inviter, tenant = _invitation_owner(db, inviter_user_id, tenant_id)
         if inviter.username.casefold() == target.casefold():
             raise TenantIdentityError("不能邀请自己")
         member_role = f"tenant:{tenant.id}:member"
@@ -134,7 +139,54 @@ def create_tenant_invitation(*, inviter_user_id: int, tenant_id: int, target_use
         success=True,
     )
     return {
-        "code": code, "target_username": target, "expires_at": expires_at,
+        "invitation_id": invite_id,
+        "code": code,
+        "target_username": target,
+        "expires_at": expires_at,
+        "audit_persisted": receipt is not None,
+        "audit_id": str(receipt) if receipt is not None else None,
+    }
+
+
+class TenantInvitationMissing(TenantIdentityError):
+    """The scoped owner cannot see this invitation."""
+
+
+class TenantInvitationFinished(TenantIdentityError):
+    """Only an unused, unexpired invitation can be revoked."""
+
+
+def revoke_tenant_invitation(*, inviter_user_id: int, tenant_id: int, invitation_id: int) -> dict:
+    with get_host_db() as db:
+        _invitation_owner(db, inviter_user_id, tenant_id)
+        scoped = db.query(TenantInvitation).filter_by(id=invitation_id, tenant_id=tenant_id)
+        invitation = scoped.with_for_update().first()
+        if invitation is None:
+            raise TenantInvitationMissing("未找到本企业的邀请")
+        if invitation.revoked_at is not None:
+            return {"invitation_id": invitation_id, "revoked_at": invitation.revoked_at.isoformat()}
+        now = utc_now_naive()
+        # Earlier desktop versions enforce expires_at even when rolled back.
+        changed = scoped.filter(
+            TenantInvitation.revoked_at.is_(None),
+            TenantInvitation.accepted_at.is_(None),
+            TenantInvitation.expires_at > now,
+        ).update({"revoked_at": now, "expires_at": now}, synchronize_session=False)
+        if changed != 1:
+            db.refresh(invitation)
+            if invitation.revoked_at is not None:
+                return {"invitation_id": invitation_id, "revoked_at": invitation.revoked_at.isoformat()}
+            raise TenantInvitationFinished("邀请已使用或已过期")
+    receipt = audit_logger.audit_log(
+        "tenant_invite_revoked",
+        inviter_user_id,
+        "",
+        {"tenant_id": tenant_id, "invite_id": invitation_id},
+        success=True,
+    )
+    return {
+        "invitation_id": invitation_id,
+        "revoked_at": now.isoformat(),
         "audit_persisted": receipt is not None,
         "audit_id": str(receipt) if receipt is not None else None,
     }
@@ -157,7 +209,12 @@ def accept_verified_tenant_invitation(
             .filter(TenantInvitation.token_sha256 == _digest(code.strip()))
             .first()
         )
-        if invitation is None or invitation.accepted_at is not None or invitation.expires_at <= now:
+        if (
+            invitation is None
+            or invitation.accepted_at is not None
+            or invitation.revoked_at is not None
+            or invitation.expires_at <= now
+        ):
             raise TenantIdentityError("邀请码无效或已过期")
         if invitation.target_username.casefold() != market_username.casefold():
             raise TenantIdentityError("邀请码与当前市场账号不匹配")
@@ -178,7 +235,12 @@ def accept_verified_tenant_invitation(
             raise TenantIdentityError("市场身份已绑定到其他本地账号")
         updated = (
             db.query(TenantInvitation)
-            .filter(TenantInvitation.id == invitation.id, TenantInvitation.accepted_at.is_(None))
+            .filter(
+                TenantInvitation.id == invitation.id,
+                TenantInvitation.accepted_at.is_(None),
+                TenantInvitation.revoked_at.is_(None),
+                TenantInvitation.expires_at > utc_now_naive(),
+            )
             .update(
                 {"accepted_at": now, "accepted_market_user_id": market_user_id},
                 synchronize_session=False,

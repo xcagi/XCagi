@@ -223,6 +223,7 @@ def test_invitation_binds_only_target_market_identity_once_and_never_moves_other
         session_id=sid,
     )
     assert accepted["tenant_id"] == tenant_id
+    assert _client(_sid).delete(f"/api/rbac/invitations/{invite['invitation_id']}").status_code == 409
     for response, action in ((invite, "tenant_invite_created"), (accepted, "tenant_invite_accepted")):
         assert response["audit_persisted"] is True
         assert read_audit_receipt(int(response["audit_id"]))["action"] == action
@@ -286,3 +287,94 @@ def test_existing_owner_session_loses_budget_authority_when_tenant_is_suspended(
         assert client.get(report_path).status_code == 403
         assert client.put(path, json={"expected_revision": 1, "limit_units": 10}).status_code == 403
         assert read_budget(str(tenant))["limit_units"] == 4
+
+
+def test_owner_revocation_is_private_idempotent_and_blocks_redemption(tmp_path, monkeypatch):
+    from app.domain.app_pure.audit_log_reader import read_audit_receipt
+
+    audit_path = tmp_path / "revoked.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(audit_path))
+    owner_id, tenant_id, _, owner_sid = _workspace()
+    _, _, _, other_sid = _workspace()
+    target = "member-" + uuid4().hex
+    member_sid = uuid4().hex
+    with get_host_db() as db:
+        member = User(username=target, password="unused", role="user", tier="enterprise")
+        db.add(member)
+        db.flush()
+        member_id = member.id
+        db.add(
+            Session(session_id=member_sid, user_id=member_id, expires_at=utc_now_naive() + timedelta(days=1))
+        )
+
+    RbacAppService().seed_missing_permissions()
+    owner = _client(owner_sid)
+    issued = owner.post("/api/rbac/invitations", json={"target_username": target})
+    assert issued.status_code == 201, issued.text
+    assert issued.headers["cache-control"] == "no-store"
+    record = issued.json()["data"]
+    invite_id, code = record["invitation_id"], record["code"]
+    url = f"/api/rbac/invitations/{invite_id}"
+    other = _client(other_sid)
+    assert other.delete(url).status_code == 404
+    assert other.delete("/api/rbac/invitations/2147483647").status_code == 404
+    assert _client(member_sid).delete(url).status_code == 403
+    assert _client("no-session").delete(url).status_code in (401, 403)
+    with get_host_db() as db:
+        assert db.get(TenantInvitation, invite_id).revoked_at is None
+
+    response = owner.delete(url)
+    assert response.status_code == 200, response.text
+    revoked = response.json()["data"]
+    assert code not in response.text and target not in response.text
+    assert revoked["invitation_id"] == invite_id and revoked["audit_persisted"]
+    assert read_audit_receipt(int(revoked["audit_id"]))["action"] == "tenant_invite_revoked"
+    repeated = owner.delete(url)
+    assert repeated.status_code == 200
+    assert repeated.json()["data"]["revoked_at"] == revoked["revoked_at"]
+    audit = audit_path.read_text(encoding="utf-8")
+    assert audit.count("tenant_invite_revoked") == 1 and code not in audit and target not in audit
+    with pytest.raises(TenantIdentityError):
+        accept_verified_tenant_invitation(
+            user_id=member_id, market_user_id=_market_id(), market_username=target,
+            code=code, session_id=member_sid,
+        )
+    with get_host_db() as db:
+        row = db.get(TenantInvitation, invite_id)
+        assert row.revoked_at is not None and row.expires_at == row.revoked_at
+        assert row.accepted_at is None and db.get(User, member_id).tenant_id is None
+        assert db.get(Tenant, tenant_id).owner_user_id == owner_id
+
+    fresh = owner.post("/api/rbac/invitations", json={"target_username": target}).json()["data"]
+    with get_host_db() as db:
+        db.get(TenantInvitation, fresh["invitation_id"]).expires_at = utc_now_naive() - timedelta(seconds=1)
+    assert owner.delete(f"/api/rbac/invitations/{fresh['invitation_id']}").status_code == 409
+    with pytest.raises(TenantIdentityError):
+        accept_verified_tenant_invitation(
+            user_id=member_id, market_user_id=_market_id(), market_username=target,
+            code=fresh["code"], session_id=member_sid,
+        )
+
+
+def test_revocation_schema_upgrades_existing_invitations_without_expiring_them(tmp_path):
+    from pathlib import Path
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory(str(Path(__file__).resolve().parents[2] / "alembic"))
+    migration = scripts.get_revision("2026_12_07_invitation_revoke").module
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'old-host.db'}")
+    with engine.begin() as db:
+        db.exec_driver_sql(
+            "CREATE TABLE tenant_invitations (id INTEGER PRIMARY KEY, token_sha256 VARCHAR(64), expires_at TIMESTAMP)"
+        )
+        db.exec_driver_sql("INSERT INTO tenant_invitations VALUES (1, 'retained', '2040-01-01')")
+        with Operations.context(MigrationContext.configure(db)):
+            migration.upgrade()
+            migration.upgrade()
+        row = db.exec_driver_sql("SELECT id, token_sha256, expires_at, revoked_at FROM tenant_invitations").one()
+        assert row == (1, "retained", "2040-01-01", None)
+    engine.dispose()
