@@ -186,9 +186,13 @@ from mcp.server.stdio import stdio_server
 async def tools(context, params):
     return types.ListToolsResult(tools=[types.Tool(name="inspect", input_schema={"type":"object"})])
 async def resources(context, params):
-    return types.ListResourcesResult(resources=[])
+    second = params and params.cursor == "page-2"
+    entry = types.Resource(name="second" if second else "first", uri="fixture://catalog/entry")
+    return types.ListResourcesResult(resources=[entry], next_cursor=None if second else "page-2")
 async def prompts(context, params):
-    return types.ListPromptsResult(prompts=[])
+    second = params and params.cursor == "page-2"
+    entry = types.Prompt(name="second" if second else "first")
+    return types.ListPromptsResult(prompts=[entry], next_cursor=None if second else "page-2")
 
 async def main():
     kind = sys.argv[1]
@@ -218,3 +222,39 @@ asyncio.run(main())
     if capability != "tools":
         result = mcp_registry.call_mcp_tool("mcp__capability_test", f"mcp_list_{capability}", {})
         assert result["success"] is True
+        catalog_page = result["structured_content"]
+        assert [item["name"] for item in catalog_page[capability]] == ["first", "second"]
+        assert json.loads(result["content"]) == catalog_page
+        if capability == "resources":
+            assert catalog_page["resources"][0]["uri"] == "fixture://catalog/entry"
+
+
+@pytest.mark.parametrize("collection", ["resources", "prompts"])
+@pytest.mark.parametrize("repeat", [False, True])
+def test_partial_catalogs_are_never_returned_as_complete(monkeypatch, collection, repeat):
+    from types import SimpleNamespace
+
+    from mcp import types
+
+    from app.infrastructure.mcp import client
+
+    calls = []
+
+    async def fetch(params=None):
+        calls.append(params)
+        cursor = "same" if repeat else str(len(calls))
+        if collection == "resources":
+            return types.ListResourcesResult(resources=[], next_cursor=cursor)
+        return types.ListPromptsResult(prompts=[], next_cursor=cursor)
+
+    async def connect(config, action):
+        return await action(SimpleNamespace(**{"list_" + collection: fetch}))
+
+    monkeypatch.setattr(client, "_with_session", connect)
+    reply = client.call_tool(
+        mcp_config.McpServerConfig(name="catalog", command="fixture"), "mcp_list_" + collection, {}
+    )
+    assert len(calls) == (2 if repeat else 10)
+    assert reply["error_code"] == "mcp_catalog_incomplete"
+    assert reply["success"] is False and reply["content"] == ""
+    assert "structured_content" not in reply
