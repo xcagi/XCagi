@@ -662,7 +662,7 @@ class DatasetRetrieval:
         if denied is not None:
             return denied
         try:
-            normalized = normalize_qa_pairs(payload)
+            normalized = normalize_qa_pairs(payload, strict=True)
         except ValueError as exc:
             return {"success": False, "dataset_id": dataset_key, "message": str(exc)}
         incoming = [{**pair, "tenant_id": tenant_key} for pair in normalized]
@@ -689,7 +689,13 @@ class DatasetRetrieval:
                 if key:
                     seen.add(key)
                 merged.append(row)
-            state.index["qa_pairs"] = [*others, *merged][:MAX_QA_PAIRS]
+            if len(others) + len(merged) > MAX_QA_PAIRS:
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "message": "QA exceeds dataset limit",
+                }
+            state.index["qa_pairs"] = [*others, *merged]
             self._repository._persist_locked()
         scoped = [row for row in merged if str(row.get("tenant_id") or "") == tenant_key]
         return {

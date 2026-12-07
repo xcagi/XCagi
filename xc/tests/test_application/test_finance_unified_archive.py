@@ -364,7 +364,7 @@ def test_api_does_not_return_success_on_incomplete_rebuild(monkeypatch):
 def test_ledger_track_is_read_from_original_transaction_not_requested_category(db_factory):
     with tenant_scope(7):
         assert archive.archive_from_crm_invoice(invoice())["archived"]
-        contract = archive._items_from_db(None, track="contract", limit=10)
-        token = archive._items_from_db(None, track="token", limit=10)
+        contract = archive.list_ledger(track="contract", limit=10)
+        token = archive.list_ledger(track="token", limit=10)
     assert len(contract) == 1 and contract[0]["track"] == "contract"
     assert token == []
