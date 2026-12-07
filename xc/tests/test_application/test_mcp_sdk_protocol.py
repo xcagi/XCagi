@@ -258,3 +258,85 @@ def test_partial_catalogs_are_never_returned_as_complete(monkeypatch, collection
     assert reply["error_code"] == "mcp_catalog_incomplete"
     assert reply["success"] is False and reply["content"] == ""
     assert "structured_content" not in reply
+
+
+@pytest.mark.parametrize("session_mode", ["stateless", "persistent"])
+def test_real_stdio_resource_identity_prompt_roles_and_nontext_rejection(
+    tmp_path, monkeypatch, session_mode
+):
+    import hashlib
+    import sys
+
+    script = tmp_path / "text_metadata_server.py"
+    script.write_text(
+        """import asyncio
+from mcp import types
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+
+async def resources(ctx, params):
+    return types.ListResourcesResult(resources=[])
+async def prompts(ctx, params):
+    return types.ListPromptsResult(prompts=[])
+async def read(ctx, params):
+    uri = str(params.uri)
+    items = [types.TextResourceContents(uri=uri, mime_type="text/plain", text="same")]
+    if uri.endswith("blob"):
+        items.append(types.BlobResourceContents(uri=uri, blob="YWJj"))
+    else:
+        items.append(types.TextResourceContents(uri="fixture://other", mime_type="text/markdown", text="same"))
+    return types.ReadResourceResult(contents=items)
+async def prompt(ctx, params):
+    return types.GetPromptResult(messages=[types.PromptMessage(role=role,content=types.TextContent(type="text", text="same")) for role in ("user","assistant")])
+async def main():
+    server = Server("text_metadata",on_list_resources=resources,on_list_prompts=prompts,
+                    on_read_resource=read,on_get_prompt=prompt)
+    async with stdio_server() as (r,w):
+        await server.run(r,w,server.create_initialization_options())
+asyncio.run(main())
+""",
+        encoding="utf-8",
+    )
+    config = mcp_config.McpServerConfig(
+        name="source",
+        command=sys.executable,
+        args=(str(script),),
+        allowed_tools=("mcp_read_resource", "mcp_get_prompt"),
+        session_mode=session_mode,
+        session_start_tools=("mcp_read_resource",),
+    )
+    monkeypatch.setattr(mcp_registry, "load_server_configs", lambda: [config])
+    assert set(mcp_registry.merge_mcp_tools({})["mcp__source"]["actions"]) == set(
+        config.allowed_tools
+    )
+
+    def call(action, params):
+        if session_mode == "persistent":
+            from app.infrastructure.mcp.client import call_tool
+
+            return call_tool(config, action, params, session_scope="fixture-tenant:actor:run")
+        return mcp_registry.call_mcp_tool("mcp__source", action, params)
+
+    r = call("mcp_read_resource", {"uri": "fixture://source"})
+    assert r["success"] and r["content"] == "same\nsame"
+    assert r["structured_content"]["contents"] == [
+        {"uri": "fixture://source", "mimeType": "text/plain", "text": "same"},
+        {
+            "uri_sha256": hashlib.sha256(b"fixture://other").hexdigest(),
+            "mimeType": "text/markdown",
+            "text": "same",
+        },
+    ]
+    r = call("mcp_get_prompt", {"name": "roles"})
+    assert r["success"] and r["structured_content"]["messages"] == [
+        {"role": "user", "text": "same"},
+        {"role": "assistant", "text": "same"},
+    ]
+    r = call("mcp_read_resource", {"uri": "fixture://blob"})
+    assert not r["success"] and r["error_code"] == "mcp_content_unsupported"
+    assert not r["content"] and "structured_content" not in r
+
+    if session_mode == "persistent":
+        from app.infrastructure.mcp.client import close_session
+
+        close_session(config, "fixture-tenant:actor:run")

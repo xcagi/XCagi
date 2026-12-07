@@ -316,6 +316,42 @@ def _result_text(result: Any) -> str:
     return _serialize(structured) if structured is not None else ""
 
 
+def _project_text_result(tool_name: str, result: Any, arguments: dict[str, Any]) -> dict:
+    """Preserve text block boundaries without persisting opaque metadata or secret URIs."""
+    from urllib.parse import urlsplit
+
+    resources = tool_name == "mcp_read_resource"
+    parts = result.contents if resources else result.messages
+    rows = []
+    size = 0
+    for part in parts:
+        block = part if resources else part.content
+        if not isinstance(getattr(block, "text", None), str):
+            raise ValueError("Unsupported MCP content")
+        row = {"text": block.text}
+        if resources:
+            uri = str(part.uri)
+            # Return the caller's own URI when safe. Identify other server-provided
+            # sources by digest without expanding the receipt's disclosure scope.
+            parsed = urlsplit(uri)
+            if uri == arguments.get("uri") and not (
+                parsed.query or parsed.fragment or parsed.username is not None
+            ):
+                row["uri"] = uri
+            else:
+                row["uri_sha256"] = hashlib.sha256(uri.encode()).hexdigest()
+            mime = _field(part, "mime_type", "mimeType")
+            if mime:
+                row["mimeType"] = mime
+        else:
+            row["role"] = part.role
+        size += len(_serialize(row).encode())
+        if size > 1024 * 1024 or len(rows) >= 1024:
+            raise ValueError("MCP text receipt too large")
+        rows.append(row)
+    return {"contents" if resources else "messages": rows}
+
+
 def _result_error(result: Any, tool_name: str) -> str:
     """Classify the MCP envelope, without interpreting resource or prompt text."""
     structured = _field(result, "structured_content", "structuredContent")
@@ -414,6 +450,8 @@ def call_tool(
     expected_session_id: str | None = None,
 ) -> dict[str, Any]:
     """调用外部 MCP 工具，返回统一工具结果。"""
+    if config.allowed_tools is not None and tool_name not in config.allowed_tools:
+        return {"success": False, "error_code": "mcp_action_not_published", "retryable": False}
     frozen_arguments = copy.deepcopy(arguments or {})
     safe_read = retry_safe or tool_name in RESOURCE_ACTIONS
     uncertain = (
@@ -468,27 +506,22 @@ def call_tool(
                 retry_safe=safe_read,
             )
         error_code = _result_error(result, tool_name)
+        structured = _field(result, "structured_content", "structuredContent")
         if not error_code and tool_name in {"mcp_read_resource", "mcp_get_prompt"}:
-            # This projection supports text only. Do not silently return a partial
-            # result or pass unreviewed binary payloads into durable tool receipts.
-            parts = (
-                result.contents
-                if tool_name == "mcp_read_resource"
-                else [getattr(item, "content", None) for item in result.messages]
-            )
-            if any(not isinstance(getattr(item, "text", None), str) for item in parts):
+            try:
+                structured = _project_text_result(tool_name, result, frozen_arguments)
+            except ValueError:
                 return {
                     "success": False,
                     "tool": tool_name,
                     "server": config.name,
                     "content": "",
                     "error_code": "mcp_content_unsupported",
-                    "message": "MCP 资源或提示词包含暂不支持的非文本内容，结果未完整交付",
+                    "message": "MCP 资源或提示词超出支持的文本回执范围，未交付",
                     "retryable": False,
                     **({"session_id": session_id} if session_id else {}),
                 }
         text = _result_text(result)
-        structured = _field(result, "structured_content", "structuredContent")
         if tool_name in {"mcp_list_resources", "mcp_list_prompts"}:
             collection = "resources" if tool_name == "mcp_list_resources" else "prompts"
             if not error_code and _field(result, "next_cursor", "nextCursor") is not None:
