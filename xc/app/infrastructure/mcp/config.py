@@ -59,6 +59,7 @@ class McpServerConfig:
     # Only these operator-reviewed actions may open a fresh stateful session.
     session_start_tools: tuple[str, ...] = ()
     browser: bool = False
+    allowed_tools: tuple[str, ...] | None = None
 
 
 def mcp_enabled() -> bool:
@@ -124,7 +125,16 @@ def _server_config(name: str, raw: object) -> McpServerConfig | None:
     if not math.isfinite(timeout) or not math.isfinite(idle):
         logger.warning("MCP 服务器 %s 的超时必须为有限值", name)
         return None
+    allowed = raw.get("allowed_tools")
+    if "allowed_tools" in raw and (
+        not isinstance(allowed, list)
+        or any(not isinstance(item, str) or not item or item != item.strip() for item in allowed)
+        or len(set(allowed)) != len(allowed)
+    ):
+        logger.warning("MCP 服务器 %s 的 allowed_tools 配置无效", name)
+        return None
     return McpServerConfig(
+        allowed_tools=None if allowed is None else tuple(allowed),
         name=name,
         transport=transport,
         command=command,

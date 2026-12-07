@@ -184,6 +184,17 @@ def _discover(
             actions[info.name] = _action_spec(info, config)
         for name in resource_actions:
             actions.setdefault(name, dict(_RESOURCE_ACTION_SPECS[name]))
+        if config.allowed_tools is not None:
+            actions = {name: spec for name, spec in actions.items() if name in config.allowed_tools}
+            if config.browser and "browser_snapshot" not in actions:
+                actions = {
+                    name: spec for name, spec in actions.items() if name in BROWSER_OBSERVATIONS
+                }
+            if not actions or (
+                config.session_mode == "persistent"
+                and not actions.keys() & set(config.session_start_tools)
+            ):
+                continue
         tools[tool_id] = {
             "description": (
                 f"外部 MCP 服务器 {config.name}（{len(actions)} 个工具）"

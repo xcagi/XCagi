@@ -10,7 +10,8 @@
       ],
       "env": {},
       "timeout_seconds": 20,
-      "read_only_tools": []
+      "read_only_tools": [],
+      "allowed_tools": ["read_file", "list_directory"]
     },
     "example-remote": {
       "transport": "http",

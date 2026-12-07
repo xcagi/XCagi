@@ -459,7 +459,7 @@ def test_synthetic_resource_action_dispatches_to_session(monkeypatch) -> None:
 
     class Session:
         async def read_resource(self, uri):
-            return SimpleNamespace(contents=[SimpleNamespace(text=f"content:{uri}")])
+            return SimpleNamespace(contents=[SimpleNamespace(uri=uri, text=f"content:{uri}")])
 
     async def fake_with_session(config, action):
         return await action(Session())
@@ -1076,3 +1076,45 @@ def test_mcp_nontext_results_are_not_reported_as_delivered(monkeypatch, mixed, a
     assert output["error_code"] == "mcp_content_unsupported"
     assert output["content"] == "" and output["retryable"] is False
     assert "structured_content" not in output and "content_blocks" not in output
+
+
+@pytest.mark.parametrize("invalid", [None, "read", [""], [3], ["a","a"], [" a"]])
+def test_invalid_published_actions_disable_service(invalid):
+    assert mcp_config._server_config("demo", {"command": "demo", "allowed_tools": invalid}) is None
+
+
+def test_published_actions_bound_discovery_execution_and_revocation(monkeypatch):
+    from dataclasses import replace
+    from app.domain.autonomy.autonomy_guard import AutonomyGuard
+    from app.infrastructure.mcp.client import McpToolList
+
+    guard = AutonomyGuard(audit_sink=lambda record: record)
+    monkeypatch.setattr("app.domain.autonomy.autonomy_guard.get_autonomy_guard", lambda: guard)
+    config = mcp_config._server_config(
+        "demo", {"command": "demo", "allowed_tools": ["read", "mcp_list_resources", "future"]}
+    )
+    monkeypatch.setattr(mcp_registry, "load_server_configs", lambda: [config])
+    infos = McpToolList(
+        [
+            McpToolInfo(name=n, description="", input_schema={}, read_only=False)
+            for n in ("read", "write")
+        ]
+    )
+    infos.resource_actions = ("mcp_list_resources", "mcp_read_resource")
+    monkeypatch.setattr(mcp_registry, "list_tools", lambda c: infos)
+
+    def unexpected(*a, **kw):
+        pytest.fail("unpublished capability reached transport")
+
+    monkeypatch.setattr(mcp_registry, "call_tool", unexpected)
+    for name in ("write", "mcp_read_resource"):
+        assert not mcp_registry.call_mcp_tool("mcp__demo", name)["success"]
+        assert guard.get_action_spec("mcp__demo", name) is None
+    assert set(mcp_registry.merge_mcp_tools({})["mcp__demo"]["actions"]) == {
+        "read",
+        "mcp_list_resources",
+    }
+    config = replace(config, allowed_tools=())
+    assert not mcp_registry.call_mcp_tool("mcp__demo", "read")["success"]
+    assert guard.get_action_spec("mcp__demo", "read") is None
+    assert "mcp__demo" not in mcp_registry.merge_mcp_tools({})
