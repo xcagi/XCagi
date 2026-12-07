@@ -149,6 +149,8 @@ def _create_journal_entry(data: dict[str, Any], db: Any) -> dict[str, Any]:
         account = None
         if account_id:
             account = _find_account(db, account_id)
+            if account is None or (account_code is not None and account_code != account.code):
+                return {"success": False, "message": "会计科目 ID 与编码不一致或科目不存在"}
         elif account_code:
             account = _find_account_by_code(db, account_code)
         try:
