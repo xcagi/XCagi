@@ -72,7 +72,11 @@ def visible_dataset_ids(catalog: dict[str, Any] | None) -> list[str]:
         key
         for key, info in catalog.items()
         if isinstance(info, dict)
-        and ((info.get("document_count") or 0) > 0 or (info.get("qa_pair_count") or 0) > 0)
+        and (
+            (info.get("document_count") or 0) > 0
+            or (info.get("chunk_count") or 0) > 0
+            or (info.get("qa_pair_count") or 0) > 0
+        )
     ]
     preferred = os.environ.get("XCAGI_KNOWLEDGE_DEFAULT_DATASET", "").strip()
     return sorted(eligible, key=lambda key: (key != preferred, key))[:16]

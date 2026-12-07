@@ -253,6 +253,26 @@ def test_historical_unlinked_chunk_requires_tenant_and_preserves_its_acl(tmp_pat
         and saved["chunks"][0]["metadata"]["source"] == "manual.txt"
     )
     assert "document_id" not in saved["chunks"][0]["metadata"]
+    # Discovery must include authorized restored standalone chunks even with no document rows.
+    from app.application.dataset_rag.automatic_recall import visible_dataset_ids
+
+    fresh = _service(tmp_path)
+    catalog = fresh.status(access_context=_ctx(), include_documents=False)["datasets"]
+    assert catalog["copy"]["document_count"] == 0
+    assert catalog["copy"]["chunk_count"] == 1
+    assert visible_dataset_ids(catalog) == ["copy"]
+    assert fresh.query(
+        dataset_id="copy", query="legacy manual", retrieval_mode="keyword", access_context=_ctx()
+    )["chunks"]
+    foreign = fresh.status(access_context=_ctx("t2"), include_documents=False)["datasets"]
+    assert foreign["copy"]["chunk_count"] == 0
+    assert visible_dataset_ids(foreign) == []
+    denied = DatasetAccessContext(
+        actor_id="bob", tenant_id="t1", permissions=frozenset({"dataset.read"})
+    )
+    restricted = fresh.status(access_context=denied, include_documents=False)["datasets"]
+    assert restricted["copy"]["chunk_count"] == 0
+    assert visible_dataset_ids(restricted) == []
     del row["metadata"]["tenant_id"]
     original = (tmp_path / "datasets.json").read_bytes()
     assert not service.import_dataset("copy", archive, overwrite=True, access_context=_ctx())[
