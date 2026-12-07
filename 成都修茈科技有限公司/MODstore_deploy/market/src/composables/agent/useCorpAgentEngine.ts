@@ -61,11 +61,12 @@ export function useCorpAgentEngine() {
 
     const pathname = `${location.pathname}`
     const pageId = resolveCorpPageId(pathname)
-    const domExcerpt = serializeVisibleDom().slice(0, 800)
+    // 合并页包含企业需求表单，公开咨询不隐式采集表单或签名链接。
+    const domExcerpt = pageId === 'solutions' ? '' : serializeVisibleDom().slice(0, 800)
 
     try {
       const context: AgentContext = {
-        route: `${location.pathname}${location.search}`,
+        route: pageId === 'solutions' ? pathname : `${location.pathname}${location.search}`,
         pageTitle: document.title,
         pageSummary: getStructuredPageSummary({ corpPathname: pathname, domExcerpt }),
         userMessage: text || displayText,
@@ -105,7 +106,7 @@ export function useCorpAgentEngine() {
         context.history,
         imageDataUrl || null,
       )
-      const reply = llmReply || (pageId === 'solutions' ? '咨询暂不可用，请稍后重试，或通过联系我们页提交需求。' : fallbackReply(location.origin))
+      const reply = llmReply || (pageId === 'solutions' ? '咨询暂不可用，请稍后重试，或在本页提交需求。' : fallbackReply(location.origin))
       await finishWithReply('', reply)
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
@@ -168,7 +169,7 @@ async function tryCorpLlmChat(
 
     const visitorId = getOrCreateCorpVisitorId()
     try {
-      const intakeName = String(getBridge()?.getState?.()?.name || '').trim()
+      const intakeName = pageId === 'solutions' ? '' : String(getBridge()?.getState?.()?.name || '').trim()
       if (intakeName) setCorpVisitorLabel(intakeName)
     } catch {
       // ignore
