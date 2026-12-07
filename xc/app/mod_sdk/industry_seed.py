@@ -15,6 +15,11 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 
+def _system_mod_ids() -> set[str]:
+    doc = load_industry_baseline_document()
+    return set(_dedupe(doc.get("system_mod_ids") or ["attendance-industry"]))
+
+
 def open_industry_seed_mod_ids() -> list[str]:
     """onboarding_open_industry_ids 对应的中性行业 mod_id（L2 池成员）。"""
     doc = load_industry_baseline_document()
@@ -41,7 +46,7 @@ def open_industry_seed_mod_ids() -> list[str]:
         mid = str(row.get("mod_id") or "").strip()
         if mid.endswith("-industry") and mid not in host_foundation_ids:
             out.append(mid)
-    return _dedupe(out)
+    return _dedupe(out + sorted(_system_mod_ids()))
 
 
 def industry_mod_id_for(industry_id: str) -> str | None:
@@ -89,6 +94,8 @@ def resolve_industry_or_mod_id(raw: str) -> tuple[str | None, str | None]:
     if mid:
         return key, mid
     open_ids = set(open_industry_seed_mod_ids())
+    if key in _system_mod_ids():
+        return None, key
     if key in open_ids:
         for iid in load_industry_baseline_document().get("onboarding_open_industry_ids") or []:
             if industry_mod_id_for(str(iid)) == key:
@@ -173,7 +180,10 @@ def _existing_mod_directory(root: str, mod_id: str) -> Path | None:
 def other_open_industry_mod_ids(keep_mod_id: str) -> list[str]:
     """除 keep 外，open 行业池中的其它中性 mod_id（换行业清理用）。"""
     keep = str(keep_mod_id or "").strip()
-    return [mid for mid in open_industry_seed_mod_ids() if mid and mid != keep]
+    return [
+        mid for mid in open_industry_seed_mod_ids()
+        if mid and mid != keep and mid not in _system_mod_ids()
+    ]
 
 
 def deactivate_other_open_industry_mods(
@@ -190,7 +200,7 @@ def deactivate_other_open_industry_mods(
     if str(keep_mod_id or "").strip():
         keep.add(str(keep_mod_id).strip())
     results: list[dict[str, Any]] = []
-    for mod_id in open_industry_seed_mod_ids():
+    for mod_id in other_open_industry_mod_ids(""):
         if mod_id in keep:
             continue
         try:
@@ -235,6 +245,8 @@ def seed_industry_mod(
             "message": f"无法解析行业或 Mod：{industry_id}",
         }
 
+    # Installing a system module must never switch or remove an industry shell.
+    deactivate_others = deactivate_others and mod_id not in _system_mod_ids()
     from app.infrastructure.mods.mod_manager import get_mod_manager
 
     mm = get_mod_manager()
@@ -385,6 +397,8 @@ async def install_industry_seed_with_fallback(industry_id: str) -> dict[str, Any
     """安装行业壳及其通用业务模块；池内 seed 优先，Catalog 兜底。"""
     iid = str(industry_id or "").strip()
     bundle_ids = industry_seed_mod_ids_for(iid)
+    if iid in _system_mod_ids() or (bundle_ids and set(bundle_ids) <= _system_mod_ids()):
+        return await _install_one_industry_seed_with_fallback(iid, deactivate_others=False)
     if len(bundle_ids) <= 1:
         return await _install_one_industry_seed_with_fallback(
             iid,
