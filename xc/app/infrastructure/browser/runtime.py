@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from app.domain.browser_policy import canonical_origin, css_selector, locator_strategy
 from app.domain.browser_policy import receipt_url as _receipt_url
+from app.domain.browser_receipt import download_display_name
 from app.infrastructure.browser.locators import resolve_locator as _locator
 from app.infrastructure.browser.navigation import (
     EMPTY_NAVIGATION_RESPONSE,
@@ -387,7 +388,15 @@ async def execute_browser_plan(
                                 )
                                 path = artifact_dir / f"download-{uuid4().hex}{suffix}"
                                 await download.save_as(path)
-                                result["artifacts"].append(_artifact(path, result["artifacts"]))
+                                artifact = _artifact(path, result["artifacts"])
+                                artifact["download"] = {
+                                    "step_index": index,
+                                    "tab": step.get("tab", "main"),
+                                    "display_name": download_display_name(
+                                        download.suggested_filename, path.name
+                                    ),
+                                }
+                                result["artifacts"].append(artifact)
                             elif action == "upload":
                                 await locator.set_input_files(
                                     [

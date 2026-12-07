@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from app.application.tools.surface_authority import require_surface_authority
 from app.domain.browser_contract import BrowserExecute, BrowserObserve
 from app.domain.browser_policy import canonical_origin
-from app.domain.browser_receipt import mark_delivery_incomplete
+from app.domain.browser_receipt import download_display_name, mark_delivery_incomplete
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
@@ -107,6 +107,25 @@ def _persist_artifacts(
         evidence: dict = {"name": Path(item["name"]).name, "status": "not_saved"}
         error_code = "browser_artifact_invalid"
         try:
+            download = item.get("download")
+            if download is not None:
+                steps = result.get("steps", [])
+                index = download.get("step_index") if isinstance(download, dict) else None
+                if (
+                    type(index) is not int
+                    or not 0 <= index < len(steps)
+                    or steps[index].get("index") != index
+                    or steps[index].get("action") != "download"
+                    or download.get("tab") != steps[index].get("tab", "main")
+                ):
+                    raise ValueError("download event does not match its original step")
+                evidence["download"] = {
+                    "step_index": index,
+                    "tab": steps[index].get("tab", "main"),
+                    "display_name": download_display_name(
+                        download.get("display_name"), evidence["name"]
+                    ),
+                }
             path = Path(item["path"])
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
                 raise ValueError("browser artifact is outside its task directory")
@@ -128,7 +147,21 @@ def _persist_artifacts(
                 error_code = "browser_artifact_format_unsupported"
                 raise ValueError("unsupported run file format")
             error_code = "browser_artifact_storage_failed"
-            persisted.append(store(content, item["name"]))
+            artifact = store(content, item["name"])
+            if download is not None:
+                # One content-addressed artifact can belong to several download actions.
+                if not any(a["artifact_id"] == artifact["artifact_id"] for a in persisted):
+                    persisted.append(artifact)
+                result.setdefault("downloads", []).append(
+                    {
+                        **evidence["download"],
+                        "artifact_id": artifact["artifact_id"],
+                        "sha256": item["sha256"],
+                        "size_bytes": len(content),
+                    }
+                )
+            else:
+                persisted.append(artifact)
         except RECOVERABLE_ERRORS:
             unsaved.append({**evidence, "error_code": error_code})
     result["artifacts"] = persisted
