@@ -185,7 +185,7 @@ AI 等级定义以产品宪章 P014、P042、§2 为唯一规范；下表是面�
 `request.state.industry_id ← User.industry_id`（admin → 管理端，兜底 通用），再派生 Persona 身份。
 - 实现：[app/middleware/industry_context.py](../app/middleware/industry_context.py)、[app/application/ai_chat/compat/entry.py](../app/application/ai_chat/compat/entry.py)。
 
-行业体系的当前可注册范围为 8 选 1：通用、饰品包装、涂料、考勤、批发、电商、餐饮、物流；管理端为 admin 专用行业，不出现在企业注册选择中。后续新增行业只能先进入 [config/industry_presets.json](../config/industry_presets.json)，再绑定对应 Mod、字段词表、导航标签、示例数据与权限策略。
+后端基础行业当前为通用、饰品包装、涂料、批发、电商、餐饮、物流。管理端为 admin 专用行业，考勤为跨行业系统 Mod，二者不属于新企业行业选择；历史考勤账号保留兼容。新增专属行业能力需绑定对应 Mod、字段词表、导航标签、示例数据与权限策略。
 
 Persona 不作为用户可随意填写的字段持久化，统一运行时派生：
 
