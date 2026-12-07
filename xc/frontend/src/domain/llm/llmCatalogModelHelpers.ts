@@ -36,7 +36,7 @@ export function modelOptionLabel(row: LlmModelRow): string {
 }
 
 export function modelsForCategory<T extends { category?: string }>(
-  block: { models?: string[]; models_detailed?: T[] } | null | undefined,
+  block: { provider?: string; models?: string[]; models_detailed?: T[] } | null | undefined,
   cat: string,
 ): (T | { id: string; category: 'llm' })[] {
   if (!block) return []
@@ -45,7 +45,7 @@ export function modelsForCategory<T extends { category?: string }>(
     return detailed.filter((r) => r.category === cat)
   }
   if (cat === 'llm' && block.models?.length) {
-    return block.models.map((id) => ({ id, category: 'llm' }))
+    return block.models.map((id) => ({ id, category: 'llm' as const }))
   }
   return []
 }

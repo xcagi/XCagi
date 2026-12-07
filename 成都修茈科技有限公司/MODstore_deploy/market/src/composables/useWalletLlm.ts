@@ -18,6 +18,7 @@ import {
   providerTileMinPriceHint,
 } from './useLlmPricingDisplay'
 import { providerHasImageCapability, providerHasVideoCapability } from '../llmMedia'
+import { buildProviderStatusMap } from '../domain/llm/providerCredential'
 import { categoryLabel as sharedCategoryLabel, modelOptionLabel as sharedModelOptionLabel, modelsForCategory as sharedModelsForCategory, resolveCatalogPreference } from './llmCatalogModelHelpers'
 import {
   errorMessage,
@@ -116,13 +117,7 @@ export function useWalletLlm() {
   })
 
   /** provider id -> /api/llm/status 行 */
-  const llmStatusByProvider = computed(() => {
-    const m: Record<string, LlmStatusRecord> = {}
-    for (const s of llmStatusList.value || []) {
-      if (s && s.provider) m[s.provider] = s
-    }
-    return m
-  })
+  const llmStatusByProvider = computed(() => buildProviderStatusMap(llmStatusList.value))
 
   /** 磁贴顺序：目录与健康检查均为 ok 的厂商靠前（密钥错误、降级列表靠后） */
   const catalogProvidersSorted = computed(() => {

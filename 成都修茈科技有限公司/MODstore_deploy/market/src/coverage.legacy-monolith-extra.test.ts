@@ -133,7 +133,8 @@ describe('legacyMonolith focused branch coverage', () => {
     await expect(legacyApi.llmChat('deepseek', 'deepseek-chat', [{ role: 'user', content: 'hi' }])).resolves.toMatchObject({
       content: 'ok',
     })
-    const [, request] = mocks.requestJson.mock.calls.at(-1) || []
+    const request = mocks.requestJson.mock.calls[mocks.requestJson.mock.calls.length - 1]?.[1]
+    expect(request?.body).toBeDefined()
     expect(JSON.parse(request.body)).not.toHaveProperty('allow_failover')
     expect(JSON.parse(request.body)).toHaveProperty('client_request_id')
 
