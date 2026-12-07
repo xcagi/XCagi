@@ -107,26 +107,17 @@ class FinanceAppService:
             ).filter(PurchaseOrder.status.notin_(["cancelled", "completed"]))
             total_payable = _to_float(ap_q.scalar()) or 0.0
 
-            # 手工凭证汇总
-            manual_receipt = (
-                _to_float(
-                    db.query(func.sum(FinancialTransaction.amount))
-                    .filter(FinancialTransaction.transaction_type == "receipt")
-                    .filter(FinancialTransaction.status == "completed")
-                    .scalar()
-                )
-                or 0.0
+            manual_q = db.query(
+                FinancialTransaction.transaction_type, func.sum(FinancialTransaction.amount)
+            ).filter(
+                FinancialTransaction.status == "completed",
+                FinancialTransaction.transaction_type.in_(("receipt", "payment")),
             )
-
-            manual_payment = (
-                _to_float(
-                    db.query(func.sum(FinancialTransaction.amount))
-                    .filter(FinancialTransaction.transaction_type == "payment")
-                    .filter(FinancialTransaction.status == "completed")
-                    .scalar()
-                )
-                or 0.0
-            )
+            if start_date:
+                manual_q = manual_q.filter(FinancialTransaction.transaction_date >= start_date)
+            if end_date:
+                manual_q = manual_q.filter(FinancialTransaction.transaction_date <= end_date)
+            manual_totals = dict(manual_q.group_by(FinancialTransaction.transaction_type).all())
 
             gross_profit = total_revenue - total_cost
             gross_margin = (gross_profit / total_revenue * 100) if total_revenue else 0.0
@@ -139,8 +130,8 @@ class FinanceAppService:
                     "gross_profit": round(gross_profit, 2),
                     "gross_margin_pct": round(gross_margin, 2),
                     "total_payable": round(total_payable, 2),
-                    "manual_receipt": manual_receipt,
-                    "manual_payment": manual_payment,
+                    "manual_receipt": _to_float(manual_totals.get("receipt")) or 0.0,
+                    "manual_payment": _to_float(manual_totals.get("payment")) or 0.0,
                     "period": {
                         "start": start_date.isoformat() if start_date else None,
                         "end": end_date.isoformat() if end_date else None,
