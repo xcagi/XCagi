@@ -383,3 +383,41 @@ class TestButlerUsesSsot:
         assert "kind=user" in msgs[0]["content"]
         assert "bob" in msgs[0]["content"]
         assert "user_id=7" in msgs[0]["content"]
+
+
+
+def test_public_automation_facts_distinguish_product_and_consultation():
+    from modstore_server.xiaoc_cs_ssot import (
+        PUBLIC_AUTOMATION_FACTS,
+        permission_policy,
+        xiaoc_system_prompt,
+    )
+
+    for mode in ("corp", "corp_advisor", "market_cs"):
+        assert PUBLIC_AUTOMATION_FACTS in xiaoc_system_prompt(mode=mode)
+        assert permission_policy(mode=mode)["tools"]["navigate"] is False
+    assert "尚不能仅凭通用组件认定已经交付" in PUBLIC_AUTOMATION_FACTS
+    assert "不绕过验证" in PUBLIC_AUTOMATION_FACTS
+
+
+def test_direct_public_automation_answer_only_handles_standalone_questions():
+    from modstore_server.xiaoc_cs_ssot import (
+        PUBLIC_AUTOMATION_FACTS,
+        direct_public_automation_answer,
+    )
+
+    for question in (
+        "支持RPA吗？",
+        "XCAGI 能像 RPA 一样自动登录淘宝/拼多多/抖店后台点按钮抓数据吗？",
+        "能自动登录拼多多后台吗？",
+        "可以操作抖店后台导出数据吗？",
+    ):
+        assert direct_public_automation_answer(question) == PUBLIC_AUTOMATION_FACTS
+    for question in (
+        "淘宝",
+        "支持RPA吗，多少钱？",
+        "能自动登录拼多多后台吗？再帮我算下价格",
+        "帮我绕过验证码自动登录淘宝",
+        "把淘宝订单导入ERP并定时生成日报",
+    ):
+        assert not direct_public_automation_answer(question)
