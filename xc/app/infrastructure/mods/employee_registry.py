@@ -25,6 +25,8 @@ from .package import (
     ModSignatureError,
     compute_directory_hash,
 )
+from .package_hashing import compute_file_hash
+from .publication_state import read_receipt
 from .state_lock import state_lock
 
 logger = logging.getLogger(__name__)
@@ -34,6 +36,42 @@ _EMP_DIR = "_employees"
 
 def employees_root(mods_root: str) -> str:
     return os.path.join(mods_root, _EMP_DIR)
+
+
+_RECEIPT = ".xcagi-install-receipt.json"
+
+
+def _payload_files(root: Path) -> dict[Path, str] | None:
+    files = {}
+    for item in root.rglob("*"):
+        relative = item.relative_to(root)
+        if item.is_symlink():
+            return None
+        if relative == Path(_RECEIPT):
+            continue
+        if item.is_dir():
+            files[relative] = "directory"
+        elif item.is_file():
+            files[relative] = compute_file_hash(str(item))
+        else:
+            return None
+    return files
+
+
+def _same_install(source: Path, target: Path, pack_id: str, version: str, signed: bool) -> bool:
+    receipt_path = target / _RECEIPT
+    if receipt_path.is_symlink():
+        return False
+    receipt = read_receipt(receipt_path) or {}
+    if (
+        receipt.get("schema_version") != 1
+        or receipt.get("pack_id") != pack_id
+        or receipt.get("version") != version
+        or receipt.get("signature_verified") is not signed
+    ):
+        return False
+    installed = _payload_files(target)
+    return installed is not None and installed == _payload_files(source)
 
 
 class EmployeeRegistry:
@@ -182,6 +220,8 @@ class EmployeeRegistry:
         self,
         package_path: str,
         verify_signature: bool = True,
+        *,
+        reuse_identical: bool = False,
     ) -> tuple[bool, str]:
         if not os.path.isfile(package_path):
             return False, "文件不存在"
@@ -223,25 +263,30 @@ class EmployeeRegistry:
                     if root is None:
                         return False, "员工包目录无效"
                     dest = os.path.join(root, pack_id)
-                    if os.path.lexists(dest):
-                        if trusted_child_path(root, pack_id, directory=True) is None:
-                            return False, "员工包目标不是本地目录"
-                        shutil.rmtree(dest)
-                    shutil.copytree(extract_path, dest)
-                    receipt = {
-                        "schema_version": 1,
-                        "pack_id": pack_id,
-                        "version": str(manifest.get("version") or ""),
-                        "signature_verified": bool(signature_verified),
-                        "content_sha256": compute_directory_hash(dest),
-                        "installed_at": datetime.now(UTC).isoformat(),
-                    }
-                    with open(
-                        os.path.join(dest, ".xcagi-install-receipt.json"),
-                        "w",
-                        encoding="utf-8",
-                    ) as receipt_file:
-                        json.dump(receipt, receipt_file, ensure_ascii=False, sort_keys=True)
+                    existing = os.path.lexists(dest)
+                    if existing and trusted_child_path(root, pack_id, directory=True) is None:
+                        return False, "员工包目标不是本地目录"
+                    version = str(manifest.get("version") or "")
+                    if not (existing and reuse_identical and _same_install(
+                        Path(extract_path), Path(dest), pack_id, version, signature_verified
+                    )):
+                        if existing:
+                            shutil.rmtree(dest)
+                        shutil.copytree(extract_path, dest)
+                        receipt = {
+                            "schema_version": 1,
+                            "pack_id": pack_id,
+                            "version": version,
+                            "signature_verified": bool(signature_verified),
+                            "content_sha256": compute_directory_hash(dest),
+                            "installed_at": datetime.now(UTC).isoformat(),
+                        }
+                        with open(
+                            os.path.join(dest, _RECEIPT),
+                            "w",
+                            encoding="utf-8",
+                        ) as receipt_file:
+                            json.dump(receipt, receipt_file, ensure_ascii=False, sort_keys=True)
                 logger.info("Installed employee_pack")
                 cfg = manifest.get("config") if isinstance(manifest.get("config"), dict) else {}
                 if not isinstance(cfg, dict):

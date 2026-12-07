@@ -27,14 +27,18 @@ def _wrapped_zip() -> bytes:
 
 
 @pytest.fixture
-def package_adapters(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Mock, Mock]:
+def package_adapters(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[Mock, Mock]:
+    ownership = tmp_path_factory.mktemp("ownership") / "tenant_employee_packs.json"
+    monkeypatch.setattr("app.mod_sdk.tenant_employee_packs._record_path", lambda: ownership)
     original_named = tempfile.NamedTemporaryFile
     original_mkstemp = tempfile.mkstemp
     monkeypatch.setattr(
         tempfile, "NamedTemporaryFile", lambda **kwargs: original_named(dir=tmp_path, **kwargs)
     )
     monkeypatch.setattr(
-        tempfile, "mkstemp", lambda **kwargs: original_mkstemp(dir=tmp_path, **kwargs)
+        tempfile, "mkstemp", lambda **kwargs: original_mkstemp(**({"dir": tmp_path} | kwargs))
     )
     manager = Mock()
     registry = Mock()

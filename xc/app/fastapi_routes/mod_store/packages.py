@@ -24,7 +24,6 @@ from app.application.mod_store.protocols import (
     ModPackageWriter,
 )
 from app.infrastructure.mods.artifact_constants import ARTIFACT_BUNDLE, ARTIFACT_EMPLOYEE_PACK
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .schemas import ModStoreInstallResult
 
@@ -82,10 +81,18 @@ class PackageInstaller:
         artifact = self._artifact(path)
         if artifact == ARTIFACT_EMPLOYEE_PACK:
             ok, message = self._employees().install_from_package(
-                path, verify_signature=verify_signature
+                path, verify_signature=verify_signature, reuse_identical=True
             )
             if ok:
-                self._mark_tenant_owned(path)
+                try:
+                    self._mark_tenant_owned(path)
+                except (OSError, ValueError):
+                    self._logger.warning("mark tenant owned employee pack failed", exc_info=True)
+                    return ModStoreInstallResult(
+                        success=False,
+                        message="员工包已注册，归属记录未能核实。请修复本机存储后重试安装。",
+                        data={"registered": True, "ownership_status": "unconfirmed"},
+                    )
             return ModStoreInstallResult(success=bool(ok), message=message, data=None)
         ok, message, metadata = self._mods().install_mod_package(
             path, verify_signature=verify_signature, activate=activate, owner_scope=owner_scope
@@ -101,14 +108,11 @@ class PackageInstaller:
 
     def _mark_tenant_owned(self, package_path: str) -> None:
         """商店安装成功的员工包记为本机租户自有员工，企业端才可见。"""
-        try:
-            from app.infrastructure.mods.artifact_package import peek_manifest_from_zip
-            from app.mod_sdk.tenant_employee_packs import mark_tenant_owned_pack
+        from app.infrastructure.mods.artifact_package import peek_manifest_from_zip
+        from app.mod_sdk.tenant_employee_packs import mark_tenant_owned_pack
 
-            manifest = peek_manifest_from_zip(package_path) or {}
-            mark_tenant_owned_pack(str(manifest.get("id") or ""))
-        except RECOVERABLE_ERRORS:
-            self._logger.warning("mark tenant owned employee pack failed", exc_info=True)
+        manifest = peek_manifest_from_zip(package_path)
+        mark_tenant_owned_pack(str(manifest.get("id") or ""))
 
     async def from_catalog(
         self,

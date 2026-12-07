@@ -12,6 +12,10 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
+
+from app.infrastructure.mods.publication_state import write_receipt
+
 logger = logging.getLogger(__name__)
 
 _FILE_NAME = "tenant_employee_packs.json"
@@ -23,36 +27,38 @@ def _record_path() -> Path:
     return Path(get_app_data_dir()) / "data" / _FILE_NAME
 
 
-def tenant_owned_pack_ids() -> set[str]:
-    path = _record_path()
-    if not path.is_file():
-        return set()
+def _read_pack_ids(path: Path) -> set[str]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        logger.warning("read tenant employee packs failed", exc_info=True)
+    except FileNotFoundError:
         return set()
     rows = raw.get("pack_ids") if isinstance(raw, dict) else raw
-    return {str(item).strip() for item in (rows or []) if str(item).strip()}
+    if not isinstance(rows, list):
+        raise ValueError("员工包归属记录格式无效")
+    return {str(item).strip() for item in rows if str(item).strip()}
+
+
+def tenant_owned_pack_ids() -> set[str]:
+    try:
+        return _read_pack_ids(_record_path())
+    except (OSError, ValueError):
+        logger.warning("read tenant employee packs failed", exc_info=True)
+        return set()
 
 
 def mark_tenant_owned_pack(pack_id: str) -> None:
     pid = str(pack_id or "").strip()
     if not pid:
-        return
-    ids = tenant_owned_pack_ids()
-    if pid in ids:
-        return
-    ids.add(pid)
+        raise ValueError("缺少员工包 ID")
     path = _record_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps({"pack_ids": sorted(ids)}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-    except OSError:
-        logger.warning("write tenant employee packs failed", exc_info=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=5):
+        ids = _read_pack_ids(path)
+        if pid not in ids:
+            ids.add(pid)
+            write_receipt(path, {"pack_ids": sorted(ids)})
+            if _read_pack_ids(path) != ids:
+                raise OSError("员工包归属记录未能核实")
 
 
 def annotate_tenant_owned(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -201,3 +201,102 @@ async def test_store_upload_reports_metadata_only_and_preserves_member_files(bun
     assert result.data["id"] == "metadata-only"
     assert (root / "metadata-only" / "manifest.json").is_file()
     assert not (root / "member").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["catalog", "mobile", "upload"])
+async def test_employee_ownership_retry_reuses_signed_install(bundle_library, tmp_path, monkeypatch, entry):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.fastapi_routes import mod_store_routes as store
+    from app.fastapi_routes.mobile_extensions import backends
+    from app.fastapi_routes.mobile_extensions.routes_workspace import WorkspaceRoutes
+    from app.fastapi_routes.mods_routes import get_mods_router
+    from app.mod_sdk import tenant_employee_packs as ownership
+
+    root, resolver, archive, _ = bundle_library
+    pack = archive("test-worker", artifact="employee_pack", employee={"id": "worker"})
+    record = tmp_path / "host-data" / "tenant_employee_packs.json"
+    record.parent.write_text("unavailable")
+    monkeypatch.setattr(ownership, "_record_path", lambda: record)
+    monkeypatch.setattr(store, "_employee_registry", lambda: get_employee_registry(str(root)))
+    monkeypatch.setattr(mod_manager, "get_mod_manager", lambda: resolver.mm)
+    monkeypatch.setenv("XCAGI_REQUIRE_SIGNED_MODS", "1")
+
+    async def download(path, target, **kwargs):
+        target.write_bytes(pack.read_bytes())
+
+    async def versions(path, **kwargs):
+        return {"versions": ["1"]}
+
+    monkeypatch.setattr(store, "catalog_download_to", download)
+    monkeypatch.setattr(store, "catalog_get_json", versions)
+    app = FastAPI()
+    app.include_router(store.router, prefix="/api/mod-store")
+    app.include_router(get_mods_router())
+    mobile = WorkspaceRoutes(SimpleNamespace(install_mod=backends.install_mod), lambda: SimpleNamespace(account_tier="enterprise"))
+    app.include_router(mobile.router, prefix="/api/mobile")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async def install():
+            if entry == "upload":
+                response = await client.post("/api/mod-store/upload", files={"file": ("worker.xcemp", pack.read_bytes())})
+            else:
+                prefix = "/api/mobile/mod-store" if entry == "mobile" else "/api/mod-store"
+                response = await client.post(prefix + "/install", json={"pkg_id": "test-worker", "version": "1"})
+            response.raise_for_status()
+            return response.json()
+
+        async def owned():
+            response = await client.get("/api/mods/")
+            response.raise_for_status()
+            return next(row["tenant_owned"] for row in response.json()["data"] if row["id"] == "test-worker")
+
+        partial = await install()
+        assert partial["success"] is False
+        assert partial["data"] == {"registered": True, "ownership_status": "unconfirmed"}
+        assert await owned() is False
+        receipt = root / "_employees" / "test-worker" / ".xcagi-install-receipt.json"
+        original = receipt.read_bytes()
+        assert json.loads(original)["signature_verified"] is True
+
+        record.parent.unlink()
+        record.parent.mkdir()
+        record.write_text('["existing-pack"]')
+        assert (await install())["success"] is True
+        assert receipt.read_bytes() == original
+        assert await owned() is True
+        assert json.loads(record.read_bytes()) == {"pack_ids": ["existing-pack", "test-worker"]}
+
+        # Another approved artifact with the same ID and version is an update.
+        archive("test-worker", payload={"instructions.txt": b"new"}, artifact="employee_pack", employee={"id": "worker"})
+        assert (await install())["success"] is True
+        assert (receipt.parent / "instructions.txt").read_text() == "new"
+
+
+def test_ownership_record_preserves_corruption_and_concurrent_additions(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.mod_sdk import tenant_employee_packs as ownership
+
+    record = tmp_path / "ownership.json"
+    monkeypatch.setattr(ownership, "_record_path", lambda: record)
+    record.write_text("damaged")
+    with pytest.raises(ValueError):
+        ownership.mark_tenant_owned_pack("valid")
+    assert record.read_text() == "damaged"
+
+    record.write_text('["existing"]')
+    ids = {f"pack-{i}" for i in range(12)}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(ownership.mark_tenant_owned_pack, ids))
+    assert ownership.tenant_owned_pack_ids() == ids | {"existing"}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ownership, "write_receipt", lambda path, data: None)
+        with pytest.raises(OSError, match="未能核实"):
+            ownership.mark_tenant_owned_pack("missing")
+    assert ownership.tenant_owned_pack_ids() == ids | {"existing"}
