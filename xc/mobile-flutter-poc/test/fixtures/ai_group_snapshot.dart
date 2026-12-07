@@ -1,6 +1,7 @@
 // ignore_for_file: prefer_single_quotes
 
-import '../models/conversation.dart';
+// Historical group snapshot for widget tests only, not live business data.
+import 'package:xcagi_flutter_poc/src/models/conversation.dart';
 
 part 'ai_group_snapshot_depts1.part.dart';
 part 'ai_group_snapshot_depts2.part.dart';
