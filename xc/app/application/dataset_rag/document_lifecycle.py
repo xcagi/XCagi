@@ -38,6 +38,7 @@ from app.application.dataset_rag.models import (
 )
 from app.application.dataset_rag.repository import DatasetRepository, DatasetSnapshotError
 from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
+from app.infrastructure.document_parsing.file_scan import FileScanBlocked, admit_file
 from app.infrastructure.rag import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.security.safe_download_path import UnsafeDownloadPathError
@@ -377,6 +378,8 @@ class DocumentLifecycle:
     ) -> dict[str, Any]:
         dataset_key = _clean_key(dataset_id, default="default")
 
+        scan_receipt = None
+
         def document_output(
             document: DatasetDocument, state: _DatasetState, **extra: Any
         ) -> dict[str, Any]:
@@ -389,6 +392,7 @@ class DocumentLifecycle:
                 "vector_backend_sync_status": state.index.get(
                     "vector_backend_sync_status", "unverified"
                 ),
+                **({"file_scan": scan_receipt} if scan_receipt else {}),
                 **extra,
             }
 
@@ -396,6 +400,7 @@ class DocumentLifecycle:
         auto_version = version is None or str(version).strip() == ""
         source_label = source.strip() or file_path.strip() or "inline"
         base_metadata = dict(metadata or {})
+        base_metadata.pop("file_scan", None)
         try:
             normalized_acl = normalize_document_acl(base_metadata.get(ACL_METADATA_KEY))
         except ValueError as exc:
@@ -444,7 +449,13 @@ class DocumentLifecycle:
                 extract_metadata: dict[str, Any] = {}
             elif file_path.strip():
                 path = self._parser._resolve_file_path(file_path)
-                extracted_text, parser, extract_metadata = self._parser._extract_file_text(path)
+                with admit_file(path, tenant=tenant_key, dataset=dataset_key) as (
+                    admitted,
+                    scan_receipt,
+                ):
+                    extracted_text, parser, extract_metadata = self._parser._extract_file_text(
+                        admitted
+                    )
                 source_label = source.strip() or path.name
                 base_metadata.setdefault("file_path", str(path))
             else:
@@ -464,6 +475,9 @@ class DocumentLifecycle:
             # 同一来源的重复导入必须可识别：文档级内容哈希是唯一去重键，
             # 否则每次导入都会因版本自增而新增一条文档记录。
             document_content_hash = hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()
+            if scan_receipt and scan_receipt.get("status") == "clean":
+                # Distinguish different uploaded bytes even when parsers produce identical text.
+                base_metadata["file_scan"] = {k: scan_receipt[k] for k in ("sha256", "policy")}
             if idempotency_key:
                 fingerprint = hashlib.sha256(
                     json.dumps(
@@ -485,6 +499,8 @@ class DocumentLifecycle:
                 base_metadata["ingest_fingerprint"] = fingerprint
             # Keep the pre-hash fingerprint contract for durable idempotency receipts.
             base_metadata["document_content_hash"] = document_content_hash
+            if scan_receipt:
+                base_metadata["file_scan"] = scan_receipt
             with self._repository.lock:
                 state = self._repository.datasets.setdefault(
                     dataset_key, _DatasetState(dataset_key)
@@ -630,6 +646,15 @@ class DocumentLifecycle:
                             if doc.tenant_id == tenant_key
                             and doc.source == source_label
                             and doc.version == latest_version
+                            and (
+                                not scan_receipt
+                                or scan_receipt["status"] != "clean"
+                                or (
+                                    isinstance((doc.metadata or {}).get("file_scan"), dict)
+                                    and doc.metadata["file_scan"].get("sha256")
+                                    == scan_receipt["sha256"]
+                                )
+                            )
                             and str((doc.metadata or {}).get("document_content_hash") or "")
                             == document_content_hash
                         ),
@@ -662,6 +687,14 @@ class DocumentLifecycle:
                     source_write_guard()
                 self._repository._persist_locked()
                 return document_output(document, state)
+        except FileScanBlocked as exc:
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "error_code": "dataset_file_scan_blocked",
+                "message": str(exc),
+                "file_scan": exc.receipt,
+            }
         except DatasetSnapshotError:
             logger.exception("dataset snapshot failed during document ingestion")
             return {
