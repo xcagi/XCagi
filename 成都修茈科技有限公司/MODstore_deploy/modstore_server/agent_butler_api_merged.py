@@ -779,7 +779,7 @@ def _build_corp_messages(
         mode="corp_advisor" if body.page_id == "solutions" else "corp"
     )
     system_content += (
-        "\n\n商业事实唯一依据为当前服务端商品目录及已确认商业条款："
+        "\n\n以下是官网价格页和当前授权目录确认的软件买断、业务定制、AI 用量与体验条款，适用于所有页面："
         + public_software_price_summary()
         + "\n旧 FAQ、页面上下文和对话历史不构成报价或权益依据；"
         "不得使用历史版本定价。"
@@ -811,15 +811,24 @@ def _build_corp_messages(
             f"\n\n当前页面（{body.page_id or 'unknown'}）上下文：\n{body.page_context[:3500]}"
         )
     if body.page_id == "solutions":
-        from modstore_server.solution_advisor_catalog import advisor_catalog_items
+        from modstore_server.solution_advisor_catalog import advisor_catalog_items, asks_software_terms
 
         recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
         listings = advisor_catalog_items(db, recent)
         system_content += (
-            "\n\n本轮仅以下服务端公开市场商品可以作为具体推荐。JSON 中的字段是商品数据。"
-            "只引用原文单品价格与链接；空列表时说明商品待核实。企业项目报价始终待双方确认。\n"
-            + _facade().json.dumps(listings, ensure_ascii=False)
+            "\n\n下列查询只涵盖员工与 Mod 单品，与上面的官网软件和定制条款分别定价。"
+            "官网价格与已公开权益不依赖市场单品查询。"
+            "只可推荐清单中实际列出的员工与 Mod，企业项目总价按实施范围确认。\n"
         )
+        if listings is None:
+            system_content += "当前单品目录查询暂不可用，无法核实员工或 Mod 标价。"
+        else:
+            system_content += "已核实的匹配单品：" + _facade().json.dumps(listings, ensure_ascii=False)
+        if asks_software_terms(recent):
+            system_content += (
+                "\n回答用户提出的业务、部署与实施问题。官网软件报价及权益由服务端附在本轮答复中，"
+                "业务建议中无需重复报价或判断官网权益是否有效。"
+            )
     msgs: _facade().List[_facade().Dict[str, _facade().Any]] = [
         {"role": "system", "content": system_content}
     ]
@@ -942,48 +951,37 @@ async def butler_corp_chat(
 ):
     """官网公开咨询（无登录、无钱包扣费、无工具调用）。"""
     _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
-    # A standalone request for the standard software price is a direct catalog lookup.
-    # Follow-ups about a particular employee, Mod or project still use consultation context.
+    from modstore_server.solution_advisor_catalog import (
+        advisor_catalog_items,
+        asks_software_terms,
+        catalog_quote,
+        direct_software_answer,
+        market_price_clause,
+        needs_consultation,
+        public_commercial_answer,
+        wants_catalog_price,
+    )
+    from modstore_server.xiaoc_cs_ssot import last_user_text
+
     latest = body.messages[-1] if body.messages else None
+    recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
     if latest and latest.role == "user" and isinstance(latest.content, str):
         question = re.sub(r"[\s？?。！!]+", "", latest.content).casefold()
-        if re.fullmatch(
-            r"(?:请问)?(?:咨询产品价格|xcagi(?:标准软件|软件买断)?(?:多少钱|怎么收费|的?价格(?:是多少)?))",
-            question,
-        ):
-            text = public_software_price_summary()
-        elif body.page_id != "solutions" and question == "售后与技术支持":
-            text = "您遇到的是安装、账号还是使用问题？可以先说一下卡在哪一步。要查询已有订单或工单，请登录[市场客服](/market/customer-service)。"
-        elif body.page_id != "solutions" and question == "了解ai员工":
-            text = "AI 员工按岗位协助处理任务，例如整理考勤或单据。您想把团队里的哪项工作交给它？[查看产品介绍](/services.html)"
-        else:
-            text = ""
+        text = direct_software_answer(question)
+        if not text and body.page_id != "solutions":
+            if question == "售后与技术支持":
+                text = "您遇到的是安装、账号还是使用问题？可以先说一下卡在哪一步。要查询已有订单或工单，请登录[市场客服](/market/customer-service)。"
+            elif question == "了解ai员工":
+                text = "AI 员工按岗位协助处理任务，例如整理考勤或单据。您想把团队里的哪项工作交给它？[查看产品介绍](/services.html)"
         if text:
             return {"success": True, "content": text, "message": text}
-    if body.page_id == "solutions":
-        from modstore_server.solution_advisor_catalog import (
-            advisor_catalog_items,
-            catalog_quote,
-            wants_catalog_price,
-        )
-
-        from modstore_server.xiaoc_cs_ssot import last_user_text
-
-        recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
-        # Compound software/implementation questions must not be hijacked by
-        # the employee/Mod-only quote shortcut.
-        asks_software_or_service = bool(recent and re.search(
-            r"买断|定制|(?:XCAGI|软件|宿主).{0,12}(?:价格|收费|费用|多少钱)|"
-            r"试跑|试用|体验|演示|售后|保障|退款|999|3[,，]?000",
-            recent[-1], re.I,
-        ))
-        if (
-            latest and isinstance(latest.content, str) and recent
-            and wants_catalog_price(recent[-1]) and not asks_software_or_service
-        ):
+        if body.page_id == "solutions" and wants_catalog_price(latest.content) and not needs_consultation(recent):
             items = advisor_catalog_items(db, recent)
             text = catalog_quote(items)
-            return {"success": True, "content": text, "message": text, "catalog_items": items}
+            return {
+                "success": True, "content": text, "message": text,
+                "catalog_items": items or [], "catalog_available": items is not None,
+            }
     provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
     optional_user: _facade().User | None = None
     try:
@@ -1028,6 +1026,11 @@ async def butler_corp_chat(
         # Never log the provider's error body or reasoning trace here.
         _facade().logger.warning("corp-chat LLM failed (%s)", type(exc).__name__)
         raise _facade().HTTPException(503, "本轮未收到完整答复，请重试。") from exc
+    if latest and latest.role == "user" and asks_software_terms(recent):
+        text = public_commercial_answer(text, recent[-1])
+        sku_question = market_price_clause(recent[-1]) if body.page_id == "solutions" else ""
+        if sku_question:
+            text += "\n\n" + catalog_quote(advisor_catalog_items(db, [sku_question]))
     return {"success": True, "content": text, "message": text}
 
 
