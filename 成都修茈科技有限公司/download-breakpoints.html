@@ -4,111 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>断点清单 | XCAGI 产品下载</title>
-    <style>
-      :root {
-        color-scheme: light;
-        --ink: #111318;
-        --muted: #626b78;
-        --soft: #f5f7fa;
-        --line: #e2e6ec;
-        --line-dark: #cfd5dd;
-        --blue: #1267e8;
-        --blue-soft: #edf4ff;
-        --green: #118866;
-        --green-soft: #eaf8f3;
-        --red: #c0392b;
-        --red-soft: #fdecea;
-        --amber: #b86a12;
-        --amber-soft: #fff4e5;
-      }
-      * { box-sizing: border-box; }
-      html { scroll-behavior: smooth; }
-      body {
-        margin: 0;
-        min-width: 320px;
-        color: var(--ink);
-        background: #fbfcfe;
-        font-family: Inter, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
-        -webkit-font-smoothing: antialiased;
-      }
-      a { color: inherit; }
-      .container { width: min(1200px, calc(100% - 48px)); margin: 0 auto; }
-      .page-hero {
-        border-bottom: 1px solid var(--line);
-        background: var(--soft);
-        padding: 44px 0 36px;
-      }
-      .eyebrow {
-        margin: 0 0 12px; color: var(--red); font-size: 11px; font-weight: 750;
-        letter-spacing: 0.12em; text-transform: uppercase;
-      }
-      .page-hero h1 {
-        margin: 0 0 12px; font-size: clamp(34px, 4.5vw, 48px); letter-spacing: -0.05em; line-height: 1.1;
-      }
-      .page-hero p { margin: 0; max-width: 560px; color: var(--muted); font-size: 15px; line-height: 1.65; }
-      .page-meta { margin-top: 14px; color: #8b94a0; font-size: 12px; }
-      .board { padding: 36px 0 64px; }
-      .progress-sum {
-        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 22px;
-      }
-      .progress-sum-card {
-        padding: 16px 18px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
-      }
-      .progress-sum-card strong { display: block; font-size: 22px; letter-spacing: -0.03em; line-height: 1.1; }
-      .progress-sum-card span { display: block; margin-top: 6px; color: #7b8490; font-size: 11px; font-weight: 650; }
-      .progress-sum-card.is-p0 strong { color: var(--red); }
-      .progress-sum-card.is-todo strong { color: var(--amber); }
-      .progress-sum-card.is-ok strong { color: var(--green); }
-      .progress-list { display: grid; gap: 10px; }
-      .progress-item {
-        display: grid; grid-template-columns: auto 1fr auto; gap: 12px 16px; align-items: start;
-        padding: 16px 18px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
-      }
-      .progress-item.is-done { opacity: 0.72; }
-      .progress-pri {
-        min-width: 42px; padding: 4px 8px; border-radius: 8px; font-size: 11px; font-weight: 800; text-align: center;
-      }
-      .progress-pri.p0 { color: var(--red); background: var(--red-soft); }
-      .progress-pri.p1 { color: var(--amber); background: var(--amber-soft); }
-      .progress-pri.p2 { color: var(--blue); background: var(--blue-soft); }
-      .progress-pri.ok { color: var(--green); background: var(--green-soft); }
-      .progress-item h2 {
-        margin: 0 0 6px; font-size: 14px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.45;
-      }
-      .progress-item.is-done h2 {
-        color: #7b8490; text-decoration: line-through; text-decoration-color: rgba(123, 132, 144, 0.45);
-      }
-      .progress-item-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; color: #8b94a0; font-size: 11px; }
-      .progress-status {
-        padding: 4px 9px; border-radius: 999px; color: #5f6874; background: var(--soft);
-        font-size: 11px; font-weight: 700; white-space: nowrap;
-      }
-      .progress-empty {
-        padding: 36px 18px; border: 1px dashed var(--line-dark); border-radius: 14px;
-        color: #8b94a0; font-size: 13px; text-align: center; background: #fff;
-      }
-      .progress-note { margin: 20px 0 0; color: #9aa3ad; font-size: 11px; line-height: 1.6; }
-      .footer {
-        border-top: 1px solid var(--line); background: #fff;
-      }
-      .footer-inner {
-        min-height: 64px; display: flex; align-items: center; justify-content: space-between;
-        gap: 16px; color: #8b94a0; font-size: 12px;
-      }
-      .footer-links { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-      .footer-links a { text-decoration: none; }
-      .footer-links a:hover { color: var(--ink); }
-      @media (max-width: 760px) {
-        .progress-sum { grid-template-columns: 1fr; }
-        .progress-item { grid-template-columns: auto 1fr; }
-        .progress-status { grid-column: 2; }
-        .footer-inner { flex-direction: column; align-items: flex-start; padding: 18px 0; }
-      }
-    </style>
-  <meta name="description" content="XCAGI 断点清单：正式版本中已知限制与阻断问题的公开说明。" />
+    <link rel="stylesheet" href="/assets/public-issue-board.css" />
+  <meta name="description" content="跟踪 GitHub 上标记为 bug、仍待处理的问题。" />
 <meta property="og:site_name" content="XCAGI" />
 <meta property="og:title" content="断点清单 | XCAGI 产品下载" />
-<meta property="og:description" content="XCAGI 企业业务自动化平台：围绕考勤、销售、客服、ERP、Excel 单据和企业流程开展自动化。" />
+<meta property="og:description" content="跟踪 GitHub 上标记为 bug、仍待处理的问题。" />
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://xiu-ci.com/download/breakpoints" />
 <meta property="og:image" content="https://xiu-ci.com/assets/brand-logo.jpg" />
@@ -149,7 +49,7 @@
       "@id": "https://xiu-ci.com/download/breakpoints#webpage",
       "url": "https://xiu-ci.com/download/breakpoints",
       "name": "断点清单 | XCAGI 产品下载",
-      "description": "XCAGI 断点清单：正式版本中已知限制与阻断问题的公开说明。",
+      "description": "跟踪 GitHub 上标记为 bug、仍待处理的问题。",
       "isPartOf": {
         "@id": "https://xiu-ci.com/#website"
       },
@@ -218,9 +118,9 @@
     <main>
       <section class="page-hero">
         <div class="container">
-          <p class="eyebrow">Public breakpoints</p>
+
           <h1>断点清单</h1>
-          <p>当日 AI 补丁与紧急修复进度（只读公开）。不含源码路径与内部标识，仅供查阅进度。</p>
+          <p>跟踪 GitHub 上标记为 bug、仍待处理的问题。</p>
           <p class="page-meta" id="board-meta">加载中…</p>
         </div>
       </section>
@@ -228,7 +128,7 @@
         <div class="container">
           <div class="progress-sum" id="board-sum" aria-live="polite"></div>
           <div class="progress-list" id="board-list" aria-live="polite"></div>
-          <p class="progress-note">公开看板仅供查阅进度，不提供下载、导出或源码访问。</p>
+
         </div>
       </section>
     </main>
