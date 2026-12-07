@@ -572,6 +572,7 @@ def test_auto_execution_respects_autonomy_policy(
     monkeypatch, policy_decision, allowed, requires_confirmation, expected
 ):
     from app.application.agent_orchestrator.run_repair import RunRepair
+    from app.domain.autonomy.autonomy_guard import get_autonomy_guard
     from app.domain.autonomy.risk_types import RiskDecision, RiskLevel
 
     decision = RiskDecision(
@@ -581,13 +582,31 @@ def test_auto_execution_respects_autonomy_policy(
         risk_level=RiskLevel.MEDIUM,
         decision=policy_decision,
     )
-    monkeypatch.setattr(
-        "app.domain.autonomy.autonomy_guard.evaluate_risk",
-        Mock(return_value=decision),
+    guard = get_autonomy_guard()
+    step = _make_step(
+        tool_id="dataset_rag", action="ingest_document", risk="medium", idempotent=False
     )
-    step = _make_step(risk="medium", idempotent=False)
     context = {"chat_approval_mode": "auto"}
+    assert guard.get_action_spec(step.tool_id, step.action)["risk"] == "medium"
+    evaluate = Mock(return_value=decision)
+    monkeypatch.setattr(guard, "evaluate", evaluate)
+
     assert RunRepair.can_auto_execute(step, context) is expected
+    evaluate.assert_called_once_with(
+        {"action": "dataset_rag.ingest_document", "tool_id": step.tool_id, "operation": step.action},
+        context,
+        action_id=f"auto_approval:{step.step_id}",
+        source="agent_orchestrator.chat_auto_approval",
+    )
+
+
+def test_auto_execution_rejects_an_unregistered_action():
+    from app.application.agent_orchestrator.run_repair import RunRepair
+
+    step = _make_step(
+        tool_id="unknown_tool", action="unknown_action", risk="medium", idempotent=False
+    )
+    assert RunRepair.can_auto_execute(step, {"chat_approval_mode": "auto"}) is False
 
 
 # ---------------------------------------------------------------------------
