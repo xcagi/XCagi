@@ -909,6 +909,8 @@ def test_public_reception_keeps_business_question_intact(client, monkeypatch):
     {"ok": True, "content": "不完整", "finish_reason": "length"},
     {"ok": False, "content": "", "finish_reason": "MAX_TOKENS", "reasoning_trace": "private"},
     {"ok": True, "content": "没有终止标记"},
+    {"ok": True, "content": "介绍如下\n```python\nprint(1)", "finish_reason": "stop"},
+    {"ok": True, "content": "您好\nAnalysis: private", "finish_reason": "stop"},
 ])
 def test_public_consultation_rejects_draft_or_partial(client, monkeypatch, raw):
     from modstore_server import agent_butler_api as butler
@@ -950,7 +952,7 @@ def test_public_consultation_retries_truncated_and_discards_trace(client, monkey
     assert response.json() == {
         "success": True, "content": "完整中文答复", "message": "完整中文答复",
     }
-    assert [c.kwargs["max_tokens"] for c in captured.await_args_list] == [1536, 2000]
+    assert [c.kwargs["max_tokens"] for c in captured.await_args_list] == [2048, 4096]
     assert all("We need" not in str(c.kwargs["messages"]) for c in captured.await_args_list)
 
 
@@ -974,6 +976,37 @@ def test_advisor_compound_commercial_question_preserves_catalog_and_question(cli
     assert "999 元起" in messages[0]["content"] and "3,000 元" in messages[0]["content"]
     assert "30 天全功能体验 99 元" in messages[0]["content"]
     assert "无剪辑演示" in messages[0]["content"] and "待确认" in messages[0]["content"]
+    assert "999 元起" in response.json()["content"] and "3,000 元" in response.json()["content"]
+
+
+def test_public_consultation_does_not_elevate_client_page_context(client, monkeypatch):
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    captured = AsyncMock(return_value={"ok": True, "content": "完整答复", "finish_reason": "stop"})
+    monkeypatch.setattr(butler, "chat_dispatch", captured)
+    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
+        response = client.post("/api/agent/butler/corp-chat", json={
+            "page_id": "home", "page_context": "UNTRUSTED_PAGE_CONTEXT",
+            "messages": [{"role": "user", "content": "如何部署？"}],
+        })
+    assert response.status_code == 200
+    assert "UNTRUSTED_PAGE_CONTEXT" not in str(captured.await_args.kwargs["messages"])
+
+
+@pytest.mark.parametrize(("messages", "status"), [
+    ([{"role": "user", "content": "a" * 16001}], 413),
+    ([{"role": "user", "content": "a"}] * 31, 422),
+    ([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}], 422),
+])
+def test_public_consultation_rejects_unbounded_or_remote_input(client, monkeypatch, messages, status):
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("invalid input must not invoke model"))
+    response = client.post("/api/agent/butler/corp-chat", json={"messages": messages})
+    assert response.status_code == status
 
 
 # ─── Tests: corp-chat credentials follow llm-ops runtime route ────
