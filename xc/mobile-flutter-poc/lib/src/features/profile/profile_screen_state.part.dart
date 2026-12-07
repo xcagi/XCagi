@@ -14,7 +14,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   var _syncSummary = '';
   int? _syncGeneration;
   late final StreamSubscription<Object?> _sessionChanges;
-  var _syncConflicts = const <Map<String, Object?>>[];
+  MobileSyncResult? _lastSyncResult;
   var _hasLocalDisplayName = false;
   var _hasLocalAvatar = false;
   var _hasLocalAccountKind = false;
@@ -30,7 +30,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         setState(() {
           _syncGeneration = null;
           _syncSummary = '';
-          _syncConflicts = const [];
+          _lastSyncResult = null;
         });
       }
     });
@@ -50,6 +50,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
+    final syncResult = _lastSyncResult;
     return ColoredBox(
       color: colors.surface,
       child: SafeArea(
@@ -78,17 +79,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         onEdit: _showProfileEditor,
                         onSync: _refreshProfileState,
                       ),
-                      if (_syncConflicts.isNotEmpty)
+                      if (syncResult != null && syncResult.hasConflicts)
                         WeCellGroup(
                           children: [
                             WeCell(
-                              title: '同步冲突 ${_syncConflicts.length} 条',
-                              subtitle: _syncConflicts
-                                  .map(
-                                    (c) =>
-                                        '${c['entity_type']} #${c['entity_id']} ${c['conflict_note'] ?? ''}',
-                                  )
-                                  .join('\n'),
+                              title: '同步冲突 ${syncResult.conflictCountText} 条',
+                              subtitle: [
+                                if (syncResult.truncated) syncResult.previewNote,
+                                for (final c in syncResult.conflicts)
+                                  '${c['entity_type']} #${c['entity_id']} ${c['conflict_note'] ?? ''}',
+                              ].join('\n'),
+                              subtitleMaxLines: null,
                               icon: Icons.sync_problem,
                               showArrow: false,
                               showDivider: false,
@@ -342,13 +343,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (!mounted || generation != _api.authGeneration) return;
       setState(() {
         _syncGeneration = generation;
-        _syncConflicts = result.conflicts;
+        _lastSyncResult = result;
         _syncSummary = result.summary;
       });
     } catch (error) {
       if (!mounted || generation != _api.authGeneration) return;
       setState(() {
         _syncGeneration = generation;
+        _lastSyncResult = null;
         _syncSummary = '同步失败，点「同步」重试';
       });
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(

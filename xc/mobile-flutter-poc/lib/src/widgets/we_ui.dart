@@ -130,6 +130,7 @@ class WeCell extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle = '',
+    this.subtitleMaxLines = 2,
     this.value = '',
     this.icon,
     this.iconColor = AppTheme.brand,
@@ -143,6 +144,7 @@ class WeCell extends StatelessWidget {
 
   final String title;
   final String subtitle;
+  final int? subtitleMaxLines;
   final String value;
   final IconData? icon;
   final Color iconColor;
@@ -227,8 +229,8 @@ class WeCell extends StatelessWidget {
                         if (subtitle.trim().isNotEmpty)
                           Text(
                             subtitle,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                            maxLines: subtitleMaxLines,
+                            overflow: subtitleMaxLines == null ? null : TextOverflow.ellipsis,
                             style: textTheme.bodySmall?.copyWith(
                               color: colors.textSecondary,
                             ),
