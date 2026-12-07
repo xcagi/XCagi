@@ -284,7 +284,7 @@ def test_server_release_is_retained_by_version_and_full_sha_before_pointer_switc
 
 
 @pytest.mark.parametrize("preserve", ["0", "1"])
-@pytest.mark.parametrize("wrong_field", ["", "git_sha", "artifact_sha256", "admin_console_sha256"])
+@pytest.mark.parametrize("wrong_field", ["", "git_sha", "artifact_sha256", "admin_console_sha256", "runtime_blocker", "missing_runtime"])
 def test_tarball_apply_ignores_optional_image_digest_but_verifies_artifact(
     tmp_path: Path,
     preserve: str,
@@ -301,6 +301,8 @@ def test_tarball_apply_ignores_optional_image_digest_but_verifies_artifact(
 
     health_payload = json.dumps(
         {
+            "status": "healthy",
+            "runtime": {"status": "healthy", "blockers": []},
             "build": {
                 "git_sha": "b" * 40,
                 "artifact_sha256": artifact_sha,
@@ -310,7 +312,12 @@ def test_tarball_apply_ignores_optional_image_digest_but_verifies_artifact(
     )
     if wrong_field:
         payload = json.loads(health_payload)
-        payload["build"][wrong_field] = "e" * len(payload["build"][wrong_field])
+        if wrong_field == "runtime_blocker":
+            payload["runtime"]["blockers"] = [{"required": True}]
+        elif wrong_field == "missing_runtime":
+            del payload["runtime"]
+        else:
+            payload["build"][wrong_field] = "e" * len(payload["build"][wrong_field])
         health_payload = json.dumps(payload)
     health_attempts = tmp_path / "health-attempts"
 

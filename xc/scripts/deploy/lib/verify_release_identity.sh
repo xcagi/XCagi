@@ -8,6 +8,8 @@ verify_release_identity_payload() {
   local expected_artifact_sha256="${4:-}"
   local expected_admin_console_sha256="${5:-}"
 
+  local verification_mode="${6:-identity}"
+
   if [[ -z "$expected_git_sha" ]]; then
     echo "[identity] expected git SHA is required" >&2
     return 1
@@ -15,7 +17,8 @@ verify_release_identity_payload() {
   HEALTH_PAYLOAD="$payload" EXPECTED_GIT_SHA="$expected_git_sha" \
     EXPECTED_IMAGE_DIGEST="$expected_image_digest" \
     EXPECTED_ARTIFACT_SHA256="$expected_artifact_sha256" \
-    EXPECTED_ADMIN_CONSOLE_SHA256="$expected_admin_console_sha256" python3 - <<'PY'
+    EXPECTED_ADMIN_CONSOLE_SHA256="$expected_admin_console_sha256" \
+    VERIFICATION_MODE="$verification_mode" python3 - <<'PY'
 import json
 import os
 import sys
@@ -24,6 +27,24 @@ try:
     payload = json.loads(os.environ["HEALTH_PAYLOAD"])
 except (KeyError, json.JSONDecodeError) as exc:
     print(f"[identity] invalid health JSON: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+if not isinstance(payload, dict):
+    print("[identity] health JSON must be an object", file=sys.stderr)
+    raise SystemExit(1)
+mode = os.environ["VERIFICATION_MODE"]
+if mode == "health":
+    runtime = payload.get("runtime")
+    if (
+        payload.get("status") not in ("healthy", "degraded")
+        or not isinstance(runtime, dict)
+        or runtime.get("status") not in ("healthy", "degraded")
+        or runtime.get("blockers") != []
+    ):
+        print("[identity] required runtime readiness not verified", file=sys.stderr)
+        raise SystemExit(1)
+elif mode != "identity":
+    print("[identity] unknown verification mode", file=sys.stderr)
     raise SystemExit(1)
 
 build = payload.get("build") if isinstance(payload.get("build"), dict) else payload
@@ -73,5 +94,5 @@ verify_release_health_identity() {
 
   payload="$(curl --noproxy '*' -fsS --max-time 8 "$health_url")" || return 1
   verify_release_identity_payload \
-    "$payload" "$expected_git_sha" "$expected_image_digest" "$expected_artifact_sha256" "$expected_admin_console_sha256"
+    "$payload" "$expected_git_sha" "$expected_image_digest" "$expected_artifact_sha256" "$expected_admin_console_sha256" health
 }
