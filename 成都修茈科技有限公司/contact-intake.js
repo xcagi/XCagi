@@ -112,9 +112,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     state.extraNote = text
     note.value = text
     lastAdvisorSummary = text
-    const questionnaire = form.closest('details')
     revealContactPanel('#full-inquiry')
-    if (questionnaire) questionnaire.open = true
     const notice = document.getElementById('advisor-intake-notice')
     if (notice) {
       notice.textContent = '已带入您确认的方案摘要。可在「计划」中修改，提交前可再次核对。'
@@ -146,12 +144,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch {
       // The existing contact form remains available when tab storage is unavailable.
     }
-    const questionnaire = form.closest('details')
-    if (questionnaire) {
-      revealContactPanel('#full-inquiry')
-      questionnaire.open = true
-      questionnaire.scrollIntoView({ block: 'start' })
-    }
+    revealContactPanel('#full-inquiry')
+    document.getElementById('enterprise-intake')?.scrollIntoView({ block: 'start' })
     if (notice) {
       notice.textContent = message
       notice.hidden = false
@@ -1517,68 +1511,47 @@ document.addEventListener('DOMContentLoaded', async () => {
     return Boolean(form.querySelector('.intake-wizard-body')?.classList.contains('is-submitted'))
   }
 
-  // 统一咨询页：两种视图共用原表单、签名链接和方案交接。
-  const deepIntake = document.getElementById('full-inquiry')
-  const quickIntake = document.getElementById('quick-inquiry-panel')
-  const contactChannels = document.getElementById('contact-channels-panel')
-  const chatView = document.getElementById('online-consultation')
-  const humanView = document.getElementById('human-consultation')
+  // 两个主入口；详细需求与联系方式直接切换同级视图。
+  const views = {
+    chat: document.getElementById('online-consultation'),
+    human: document.getElementById('human-consultation'),
+    detail: document.getElementById('enterprise-intake'),
+    contact: document.getElementById('contact-channels'),
+  }
   const chatTab = document.getElementById('consultation-tab-chat')
   const humanTab = document.getElementById('consultation-tab-human')
   const initialQuery = new URLSearchParams(window.location.search)
   const signedIntake = initialQuery.has('cs_uid') && initialQuery.has('cs_t')
   function setConsultationMode(mode) {
-    if (!chatView || !humanView) return
-    const chat = mode === 'chat'
-    chatView.hidden = !chat
-    humanView.hidden = chat
-    if (chat) {
-      chatTab?.setAttribute('aria-current', 'true')
-      humanTab?.removeAttribute('aria-current')
-    } else {
-      humanTab?.setAttribute('aria-current', 'true')
-      chatTab?.removeAttribute('aria-current')
+    if (!views.chat || !views.human) return
+    for (const [name, view] of Object.entries(views)) {
+      if (view) view.hidden = name !== mode
     }
+    if (mode === 'chat') chatTab?.setAttribute('aria-current', 'true')
+    else chatTab?.removeAttribute('aria-current')
+    if (mode === 'human') humanTab?.setAttribute('aria-current', 'true')
+    else humanTab?.removeAttribute('aria-current')
   }
   function revealContactPanel(hash) {
-    if (hash === '#online-consultation') {
-      setConsultationMode('chat')
-      return
-    }
-    if (hash === '#human-consultation') {
-      setConsultationMode('human')
-      if (quickIntake) quickIntake.open = true
-      return
-    }
     if (typeof hash !== 'string' || !hash.startsWith('#')) return
+    if (/^#advisor-[0-9a-f-]{36}$/i.test(hash)) {
+      setConsultationMode('detail')
+      return
+    }
     const target = document.getElementById(hash.slice(1))
-    const panel = target?.closest('details.consultation-secondary')
-    if (hash === '#full-inquiry' || (deepIntake && panel === deepIntake) || /^#advisor-[0-9a-f-]{36}$/i.test(hash)) {
-      setConsultationMode('human')
-      if (quickIntake) quickIntake.open = false
-      if (deepIntake) deepIntake.open = true
-    } else if (hash === '#quick-inquiry' || (quickIntake && panel === quickIntake)) {
-      setConsultationMode('human')
-      if (quickIntake) quickIntake.open = true
-    } else if (hash === '#contact-channels' || (contactChannels && panel === contactChannels)) {
-      setConsultationMode('human')
-      if (contactChannels) contactChannels.open = true
-    } else if (target && humanView?.contains(target)) {
-      setConsultationMode('human')
+    if (!target) return
+    for (const [name, view] of Object.entries(views)) {
+      if (view?.contains(target)) {
+        setConsultationMode(name)
+        return
+      }
     }
   }
   function syncConsultationLocation() {
-    if (!window.location.hash) {
-      if (signedIntake) revealContactPanel('#full-inquiry')
-      else setConsultationMode('chat')
-      return
-    }
+    setConsultationMode(signedIntake ? 'detail' : 'chat')
     revealContactPanel(window.location.hash)
   }
-  setConsultationMode('chat')
-  if (signedIntake) revealContactPanel('#full-inquiry')
   syncConsultationLocation()
-  if (signedIntake && !window.location.hash) deepIntake?.scrollIntoView({ block: 'start' })
   window.addEventListener('hashchange', syncConsultationLocation)
   document.addEventListener('click', (event) => {
     const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null
