@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Publish the exact production release payload to the restricted DR receiver.
+# Called after a successful production deploy; component payloads may arrive
+# independently and are verified/applied independently on DR.
+
+set -euo pipefail
+
+fail() {
+  local code="$1"; shift
+  if declare -F log >/dev/null; then log "ERROR: $*"; else printf '%s\n' "$*" >&2; fi
+  exit "$code"
+}
+readonly preserve_history="${XCMAX_PRESERVE_RELEASE_HISTORY:-0}"
+[[ "${EUID}" == "0" ]] || fail 2 "请以 root 运行"
+
+ENV_FILE="${OPS_ENV_FILE:-/etc/xcmax-ops.env}"
+if [[ -f "$ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+
+COMPONENT=""
+SHA=""
+while (($#)); do
+  case "$1" in
+    --component) COMPONENT="${2:-}"; shift 2 ;;
+    --sha) SHA="${2:-}"; shift 2 ;;
+    *) echo "未知参数: $1" >&2; exit 2 ;;
+  esac
+done
+[[ "$COMPONENT" == "fhd" || "$COMPONENT" == "modstore" ]] || fail 2 "--component 必须为 fhd 或 modstore"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail 2 "--sha 必须是 40 位提交"
+
+TARGET="${OPS_BACKUP_SSH_TARGET:-}"
+KEY="${OPS_BACKUP_SSH_KEY:-/root/.ssh/xcmax_dr_ed25519}"
+REMOTE_ROOT="${OPS_BACKUP_SSH_DEST:-.}"
+SOURCE_ROOT="${OPS_XCMAX_ROOT:-/root/XCMAX}"
+FHD_ARTIFACT_DIR="${OPS_FHD_ARTIFACT_DIR:-/var/www/update/releases/stable/server}"
+MODSTORE_CURRENT="${OPS_MODSTORE_CURRENT:-/opt/xcmax/current}"
+SPOOL="${OPS_RELEASE_SPOOL:-/var/backups/xcmax/releases}"
+STATE="${OPS_STATE_DIR:-/var/lib/xcmax-ops}/state"
+LOG="${OPS_LOG_DIR:-/var/log/xcmax-ops}/release-sync.log"
+LOCK="/run/lock/xcmax-release-sync-${COMPONENT}.lock"
+TRANSFER_LOCK="${OPS_DR_TRANSFER_LOCK:-/run/lock/xcmax-dr-transfer.lock}"
+TRANSFER_WAIT_SECONDS="${OPS_DR_TRANSFER_WAIT_SECONDS:-1800}"
+REMOTE_COMPONENT_KEEP="${OPS_DR_INCOMING_COMPONENT_KEEP:-2}"
+PRUNE_HELPER="${OPS_RELEASE_SYNC_PRUNE_HELPER:-$(dirname -- "${BASH_SOURCE[0]}")/xcmax_release_sync_prune.py}"
+
+[[ -n "$TARGET" && -f "$KEY" ]] || fail 1 "温备 SSH 目标或私钥未配置"
+[[ "$REMOTE_COMPONENT_KEEP" =~ ^[0-9]+$ && "$REMOTE_COMPONENT_KEEP" -ge 2 ]] || fail 2 "OPS_DR_INCOMING_COMPONENT_KEEP 必须是不小于 2 的整数"
+[[ -r "$PRUNE_HELPER" ]] || fail 1 "DR 入站容量选择器不可用: $PRUNE_HELPER"
+install -d -m 0700 "$SPOOL" "$STATE" "$(dirname "$LOG")"
+touch "$LOG"
+exec 9>"$LOCK"
+flock -n 9 || exit 0
+
+log() {
+  echo "[$(date -Is)] $*" | tee -a "$LOG"
+}
+
+last_sha_file="$STATE/release_sync_${COMPONENT}_sha"
+if [[ -f "$last_sha_file" && "$(cat "$last_sha_file")" == "$SHA" ]]; then
+  exit 0
+fi
+
+staging="$SPOOL/.staging-${SHA}-${COMPONENT}-$$"
+remote_listing="$SPOOL/.remote-listing-${SHA}-${COMPONENT}-$$"
+remote_victims="$SPOOL/.remote-victims-${SHA}-${COMPONENT}-$$"
+remote_cleared_listing="$SPOOL/.remote-cleared-listing-${SHA}-${COMPONENT}-$$"
+missing_source_dir="$SPOOL/.remote-delete-missing-${SHA}-${COMPONENT}-$$"
+cleanup() {
+  rm -rf -- "$staging" "$missing_source_dir"
+  rm -f -- "$remote_listing" "$remote_victims" "$remote_cleared_listing"
+}
+trap cleanup EXIT
+[[ ! -e "$missing_source_dir" ]] || fail 1 "拒绝使用已存在的删除源目录: $missing_source_dir"
+install -d -m 0700 "$staging" "$missing_source_dir"
+
+if [[ "$COMPONENT" == "modstore" ]]; then
+  git -C "$SOURCE_ROOT" cat-file -e "${SHA}^{commit}"
+  active_sha="$(
+    python3 - "$MODSTORE_CURRENT/.xcmax-release.json" <<'PY'
+import json
+import sys
+print(json.load(open(sys.argv[1], encoding="utf-8")).get("git_sha", ""))
+PY
+  )"
+  [[ "$active_sha" == "$SHA" ]] || fail 1 "MODstore 生产运行 SHA=$active_sha，拒绝同步请求 SHA=$SHA"
+  # Match the immutable production artifact byte for byte before transport
+  # compression; partial re-archives cannot prove the manifest's artifact hash.
+  git -C "$SOURCE_ROOT" -c tar.umask=0002 archive --format=tar "$SHA" |
+    gzip -n >"$staging/modstore-source.tar.gz"
+  expected_artifact_sha="$(python3 - "$MODSTORE_CURRENT/.xcmax-release.json" <<'PY'
+import json
+import sys
+print(json.load(open(sys.argv[1], encoding="utf-8"))["artifact_sha256"])
+PY
+  )"
+  [[ "$(gzip -dc "$staging/modstore-source.tar.gz" | sha256sum | awk '{print $1}')" == "$expected_artifact_sha" ]] ||
+    fail 1 "MODstore Git archive 与生产不可变制品哈希不一致"
+  runtime_dist="$MODSTORE_CURRENT/成都修茈科技有限公司/MODstore_deploy/market/dist"
+  [[ -f "$runtime_dist/index.html" ]] || fail 1 "MODstore 生产前端产物不存在: $runtime_dist/index.html"
+  tar -C "$(dirname "$runtime_dist")" -czf \
+    "$staging/modstore-static.tar.gz" dist
+  cp "$MODSTORE_CURRENT/.xcmax-release.json" "$staging/modstore-release.json"
+  (
+    cd "$staging"
+    sha256sum \
+      modstore-source.tar.gz modstore-static.tar.gz modstore-release.json \
+      >modstore.MANIFEST.txt
+  )
+else
+  manifest="$FHD_ARTIFACT_DIR/fhd-manifest.json"
+  readarray -t manifest_values < <(
+    python3 - "$manifest" <<'PY'
+import json
+import sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+print(doc.get("git_sha", ""))
+print(doc.get("artifact", ""))
+print(doc.get("deploy_mode", "tarball"))
+PY
+  )
+  [[ "${manifest_values[0]:-}" == "$SHA" ]] || fail 1 "FHD manifest SHA=${manifest_values[0]:-missing}，拒绝同步 SHA=$SHA"
+  artifact="${manifest_values[1]:-}"
+  [[ -n "$artifact" && -s "$FHD_ARTIFACT_DIR/$artifact" ]] || fail 1 "FHD 发布制品不存在: $artifact"
+  cp "$manifest" "$staging/fhd-manifest.json"
+  cp "$FHD_ARTIFACT_DIR/$artifact" "$staging/$artifact"
+  if [[ "${manifest_values[2]:-}" == "image" &&
+    -s "$FHD_ARTIFACT_DIR/fhd-api-image.tar.gz" ]]; then
+    cp "$FHD_ARTIFACT_DIR/fhd-api-image.tar.gz" "$staging/"
+  fi
+  (
+    cd "$staging"
+    find . -maxdepth 1 -type f ! -name 'fhd.MANIFEST.txt' -print0 |
+      sort -z | xargs -0 sha256sum >fhd.MANIFEST.txt
+  )
+fi
+
+printf '%s\n' "$SHA" >"$staging/${COMPONENT}.SHA"
+date -u +%s >"$staging/${COMPONENT}.CREATED_AT"
+
+(
+  flock -w "$TRANSFER_WAIT_SECONDS" 8 || exit 1
+  LC_ALL=C rsync --list-only -r \
+    -e "ssh -i $KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+    "${TARGET}:${REMOTE_ROOT}/runtime-releases/" \
+    >"$remote_listing" 2>>"$LOG"
+  python3 "$PRUNE_HELPER" \
+    --component "$COMPONENT" \
+    --target-sha "$SHA" \
+    --keep "$REMOTE_COMPONENT_KEEP" --preserve-history "$preserve_history" \
+    <"$remote_listing" >"$remote_victims"
+  while IFS= read -r victim; do
+    [[ "$victim" =~ ^[0-9a-f]{40}$ && "$victim" != "$SHA" ]] || fail 1 "DR 入站容量选择器返回非法 SHA"
+    rsync -r --force --delete-missing-args --ignore-missing-args \
+      -e "ssh -i $KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+      "$missing_source_dir/$victim" \
+      "${TARGET}:${REMOTE_ROOT}/runtime-releases/" \
+      >>"$LOG" 2>&1
+    LC_ALL=C rsync --list-only -r \
+      -e "ssh -i $KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+      "${TARGET}:${REMOTE_ROOT}/runtime-releases/" \
+      >"$remote_cleared_listing" 2>>"$LOG"
+    if awk -v victim="$victim" -v prefix="${victim}/" \
+      'NF >= 5 && ($5 == victim || index($5, prefix) == 1) { found = 1 }
+       END { exit found ? 0 : 1 }' \
+      "$remote_cleared_listing"; then
+      fail 1 "DR 入站候选腾位后仍存在: component=$COMPONENT sha=$victim"
+    fi
+    log "DR 入站发布已安全腾位: component=$COMPONENT removed_sha=$victim"
+  done <"$remote_victims"
+  rsync -a --partial --delay-updates \
+    -e "ssh -i $KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+    "$staging/" "${TARGET}:${REMOTE_ROOT}/runtime-releases/${SHA}/" \
+    >>"$LOG" 2>&1
+) 8>"$TRANSFER_LOCK"
+
+printf '%s\n' "$SHA" >"$STATE/release_sync_${COMPONENT}_sha"
+date -u +%s >"$STATE/release_sync_${COMPONENT}_last_success"
+log "生产发布已同步到 DR: component=$COMPONENT sha=$SHA"
