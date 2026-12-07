@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 服务器 cron：从 XCMAX 单仓自动更新官网静态、market/dist、MODstore 栈（非 FHD tarball 链）。
+# 服务器 cron：从产品仓库自动更新官网静态、market/dist、MODstore 栈（非 FHD tarball 链）。
 #
 # 环境变量:
-#   XCMAX_ROOT               单仓根，默认 /root/XCMAX
+#   XCMAX_ROOT               仓库根，默认 /root/XCagi
 #   XCMAX_SITE_ROOT          官网逻辑根（symlink），默认 /root/成都修茈科技有限公司
 #   XCMAX_MODSTORE_ROOT      MODstore 部署目录，默认 $XCMAX_SITE_ROOT/MODstore_deploy
 #   XCMAX_GIT_BRANCH         默认 main
@@ -13,7 +13,7 @@
 #   XCMAX_AUTO_UPDATE_LOCK   默认 /tmp/xcmax-site-auto-update.lock
 set -euo pipefail
 
-XCMAX_ROOT="${XCMAX_ROOT:-/root/XCMAX}"
+XCMAX_ROOT="${XCMAX_ROOT:-/root/XCagi}"
 SITE_SUBDIR="成都修茈科技有限公司"
 SITE_ROOT="${XCMAX_SITE_ROOT:-/root/${SITE_SUBDIR}}"
 MODSTORE_ROOT="${XCMAX_MODSTORE_ROOT:-${SITE_ROOT}/MODstore_deploy}"
@@ -305,6 +305,9 @@ paths_changed_since() {
   if [[ -z "$old_sha" || "$old_sha" == "$new_sha" ]]; then
     return 0
   fi
+  # The recorded SHA may belong to a previous repository layout; an unknown
+  # commit means there is no comparable diff, so treat it as "no change".
+  git -C "$repo" cat-file -e "${old_sha}^{commit}" 2>/dev/null || return 0
   # Keep non-ASCII paths literal: quoted C-style paths cannot match the
   # Chinese repository prefixes used by the market and corporate site.
   git -C "$repo" -c core.quotePath=false diff --name-only "$old_sha" "$new_sha" | grep -qE "$pattern"
@@ -314,6 +317,11 @@ sync_site_static() {
   local old_sha="$1"
   local new_sha="$2"
   if [[ -z "$old_sha" || "$old_sha" == "$new_sha" ]]; then
+    return 0
+  fi
+  if ! git -C "$XCMAX_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
+    log "INFO: recorded sha ${old_sha:0:12} is unknown in this repository; publishing current site tree"
+    publish_site_static_to_live
     return 0
   fi
   local changed
@@ -564,8 +572,15 @@ fi
 if [[ -n "${live_release_sha}" ]]; then
   remote_main_sha="$(git -C "$XCMAX_ROOT" rev-parse "origin/${BRANCH}" 2>/dev/null || true)"
   if [[ -n "${remote_main_sha}" && "${live_release_sha}" != "${remote_main_sha}"       && "${XCMAX_FORCE_AUTO_UPDATE:-0}" != "1" ]]; then
-    log "hotfix hold: live release ${live_release_sha:0:12} != origin/${BRANCH} ${remote_main_sha:0:12}; skip overwrite"
-    exit 0
+    # The pinned release SHA may belong to a different repository than the one
+    # this script syncs. A foreign SHA never equals this repo's main tip and
+    # would freeze every cron tick forever, so hold only when the SHA is known
+    # here and genuinely diverges from main.
+    if git -C "$XCMAX_ROOT" cat-file -e "${live_release_sha}^{commit}" 2>/dev/null; then
+      log "hotfix hold: live release ${live_release_sha:0:12} != origin/${BRANCH} ${remote_main_sha:0:12}; skip overwrite"
+      exit 0
+    fi
+    log "WARN: live release ${live_release_sha:0:12} is not in ${XCMAX_ROOT}; proceed with site sync"
   fi
 fi
 
