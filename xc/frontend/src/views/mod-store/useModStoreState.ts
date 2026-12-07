@@ -1,15 +1,9 @@
 import { computed, ref } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
 import type { ModCatalogItemUi } from '@/api/modStore'
-import {
-  catalogStoreCollection,
-  isEmployeePackListingModId,
-  STORE_COLLECTION_HOST_FOUNDATION,
-  STORE_COLLECTION_INDUSTRY_MOD,
-  STORE_COLLECTION_OFFICE_AUX,
-  STORE_COLLECTION_OFFICE_EMPLOYEE,
-  STORE_COLLECTION_WORKFLOW_EMPLOYEE,
-} from '@/constants/genericModPack'
+import { catalogStoreCollection } from '@/constants/genericModPack'
+import { classifyMarketItem, type MarketType } from '@/constants/marketCatalogClassification'
+export type { MarketType } from '@/constants/marketCatalogClassification'
 
 /** 市场目录行：ModCatalogItemUi + 视图字段（icon / new_version / config） */
 export type StoreModRow = ModCatalogItemUi & {
@@ -18,20 +12,8 @@ export type StoreModRow = ModCatalogItemUi & {
   config?: { host_foundation_pack?: boolean }
 }
 
-export type MarketType = 'module' | 'employee'
-
-/** Local installed rows can lack artifact metadata; retain the existing employee collection/ID taxonomy. */
 export function marketItemType(mod?: StoreModRow | null): MarketType | null {
-  if (!mod) return null
-  const artifact = String(mod.artifact || '').trim().toLowerCase()
-  if (!['', 'mod', 'bundle', 'employee_pack'].includes(artifact)) return null
-  if (artifact === 'employee_pack') return 'employee'
-  const collection = catalogStoreCollection(mod)
-  if ([STORE_COLLECTION_HOST_FOUNDATION, STORE_COLLECTION_OFFICE_EMPLOYEE, STORE_COLLECTION_OFFICE_AUX,
-    STORE_COLLECTION_WORKFLOW_EMPLOYEE].includes(collection) || isEmployeePackListingModId(mod.pkg_id || mod.id)) {
-    return 'employee'
-  }
-  return collection === STORE_COLLECTION_INDUSTRY_MOD ? 'module' : null
+  return mod ? classifyMarketItem(mod, catalogStoreCollection(mod)) : null
 }
 
 export interface ModStoreState {

@@ -1,5 +1,6 @@
 // 拆分自 AiStoreView.vue：目录加载、导航与筛选逻辑（逻辑逐字迁移，行为不变）。
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { classifyMarketItem, type MarketType } from '../../../../../../xc/frontend/src/constants/marketCatalogClassification'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../api'
 import { ApiError } from '../../infrastructure/http/client'
@@ -27,6 +28,9 @@ export function useAiStoreCatalog() {
   const total = ref(0)
   const activeTheme = ref<'host_foundation' | 'office' | 'office_aux' | 'workflow' | ''>('')
   const storeNav = ref<StoreNavId>('all')
+  const marketType = ref<MarketType>('employee')
+  let lastEmployeeNav: StoreNavId = 'all'
+  let loadGeneration = 0
   const showAdvancedFilters = ref(false)
   const bundleDownloading = ref(false)
   let suppressFilterWatch = false
@@ -36,7 +40,7 @@ export function useAiStoreCatalog() {
   const attachModId = computed(() => String(route.query.attachModId || '').trim())
 
   const storeNavTabs: StoreNavTab[] = [
-    { id: 'all', label: '全部商品', icon: undefined, badge: '' },
+    { id: 'all', label: '全部员工', icon: undefined, badge: '' },
     { id: 'host_foundation', label: '宿主基础员工', icon: undefined, badge: '1' },
     { id: 'office', label: '办公员工包', icon: 'office', badge: String(OFFICE_EMPLOYEE_PKG_IDS.length) },
     { id: 'office_aux', label: '办公员工附属包1', icon: 'report', badge: '' },
@@ -48,7 +52,7 @@ export function useAiStoreCatalog() {
   const officeAuxNavBadge = ref('')
 
   const storeNavTabsDisplay = computed(() =>
-    storeNavTabs.map((tab) =>
+    (marketType.value === 'module' ? [] : storeNavTabs).map((tab) =>
       tab.id === 'office_aux' ? { ...tab, badge: officeAuxNavBadge.value } : tab,
     ),
   )
@@ -70,18 +74,19 @@ export function useAiStoreCatalog() {
       const list = ((res.items || []) as AiStoreItem[]).filter((it) => isOfficeAuxPack1Pkg(it.pkg_id))
       officeAuxNavBadge.value = String(list.length)
     } catch {
-      officeAuxNavBadge.value = '0'
+      officeAuxNavBadge.value = ''
     }
   }
 
   const mainListTitle = computed(() => {
+    if (marketType.value === 'module') return appliedQ.value ? `搜索模块「${appliedQ.value}」` : '业务模块'
     if (activeTheme.value === 'host_foundation') return '宿主基础能力（预装员工）'
     if (activeTheme.value === 'office') return '办公员工包'
     if (activeTheme.value === 'office_aux') return '办公员工附属包1'
     if (activeTheme.value === 'workflow') return '工作流员工'
     if (filters.materialCategory === 'ai_employee') return 'AI 员工'
     if (appliedQ.value) return `搜索「${appliedQ.value}」`
-    return '全部商品'
+    return '全部员工'
   })
 
   const advancedFilterCount = computed(() => {
@@ -164,8 +169,8 @@ export function useAiStoreCatalog() {
   })
 
   const facetIndustries = computed(() => facets.value.industries || [])
-  const facetArtifacts = computed(() => facets.value.artifacts || [])
-  const facetMaterialCategories = computed(() => facets.value.material_categories || [])
+  const facetArtifacts = computed(() => (facets.value.artifacts || []).filter(artifact => marketType.value === 'employee' ? ['mod', 'bundle', 'employee_pack'].includes(artifact) : ['mod', 'bundle'].includes(artifact)))
+  const facetMaterialCategories = computed(() => (facets.value.material_categories || []).filter(category => marketType.value === 'employee' ? category === 'ai_employee' : category !== 'ai_employee'))
   const facetLicenseScopes = computed(() => facets.value.license_scopes || [])
   const _facetSecurityLevels = computed(() => facets.value.security_levels || [])
 
@@ -185,50 +190,47 @@ export function useAiStoreCatalog() {
   }
 
   async function loadItems(cacheBust = false) {
+    if (loadItemsTimer) {
+      clearTimeout(loadItemsTimer)
+      loadItemsTimer = null
+    }
+    const generation = ++loadGeneration
+    const type = marketType.value
+    const theme = activeTheme.value
+    const query = appliedQ.value
+    const { artifact, industry, securityLevel, materialCategory, licenseScope } = filters
+    const collection = theme === 'host_foundation' ? HOST_FOUNDATION_COLLECTION
+      : theme === 'office' ? OFFICE_EMPLOYEE_COLLECTION
+      : theme === 'office_aux' ? OFFICE_AUX_PACK_1_COLLECTION
+      : theme === 'workflow' ? WORKFLOW_EMPLOYEE_COLLECTION : ''
     loading.value = true
     err.value = ''
     try {
-      const res = await api.catalog(
-        appliedQ.value,
-        filters.artifact,
-        80,
-        0,
-        filters.industry,
-        filters.securityLevel,
-        filters.materialCategory,
-        filters.licenseScope,
-        cacheBust,
-        activeTheme.value === 'host_foundation'
-          ? HOST_FOUNDATION_COLLECTION
-          : activeTheme.value === 'office'
-            ? OFFICE_EMPLOYEE_COLLECTION
-            : activeTheme.value === 'office_aux'
-              ? OFFICE_AUX_PACK_1_COLLECTION
-              : activeTheme.value === 'workflow'
-                ? WORKFLOW_EMPLOYEE_COLLECTION
-                : '',
-      )
-      let list = ((res.items || []) as AiStoreItem[]).map((it) => ({
-        ...it,
-        price: Number(it.price ?? 0) || 0,
-        favorite_count: Number(it.favorite_count ?? 0) || 0,
-        favorited: !!it.favorited,
+      // Category filtering must happen across all server pages, not just the first mixed page.
+      const pageSize = 200
+      const seen = new Map<number | string, AiStoreItem>()
+      for (let offset = 0; ; ) {
+        const res = await api.catalog(query, artifact, pageSize, offset, industry, securityLevel,
+          materialCategory, licenseScope, cacheBust, collection)
+        if (generation !== loadGeneration) return
+        const page = (res.items || []) as AiStoreItem[]
+        for (const item of page) seen.set(item.id, item)
+        offset += page.length
+        if (!page.length || page.length < pageSize || (typeof res.total === 'number' && offset >= res.total)) break
+      }
+      let list = [...seen.values()].filter(item => classifyMarketItem(item) === type).map(item => ({
+        ...item,
+        price: Number(item.price ?? 0) || 0,
+        favorite_count: Number(item.favorite_count ?? 0) || 0,
+        favorited: !!item.favorited,
       }))
-      // 服务端未识别 collection 时会退回「全部 ai_employee」；前端按导航再收窄，避免附属包误展示主包 11 件
-      if (activeTheme.value === 'office') {
-        list = list.filter((it) => isOfficeEmployeePkg(it.pkg_id))
-      } else if (activeTheme.value === 'office_aux') {
-        list = list.filter((it) => isOfficeAuxPack1Pkg(it.pkg_id))
-      }
+      if (theme === 'office') list = list.filter(item => isOfficeEmployeePkg(item.pkg_id))
+      else if (theme === 'office_aux') list = list.filter(item => isOfficeAuxPack1Pkg(item.pkg_id))
       items.value = list
-      total.value =
-        activeTheme.value === 'office' || activeTheme.value === 'office_aux'
-          ? list.length
-          : (res.total ?? list.length)
-      if (activeTheme.value === 'office_aux') {
-        officeAuxNavBadge.value = String(list.length)
-      }
+      total.value = list.length
+      if (theme === 'office_aux') officeAuxNavBadge.value = String(list.length)
     } catch (e: unknown) {
+      if (generation !== loadGeneration) return
       if (e instanceof ApiError && e.status === 429) {
         err.value = '请求过于频繁，请稍等几秒后刷新页面'
       } else {
@@ -237,7 +239,7 @@ export function useAiStoreCatalog() {
       items.value = []
       total.value = 0
     } finally {
-      loading.value = false
+      if (generation === loadGeneration) loading.value = false
     }
   }
 
@@ -267,67 +269,49 @@ export function useAiStoreCatalog() {
   }
 
   function resetFilters() {
+    suppressFilterWatch = true
     searchQ.value = ''
     appliedQ.value = ''
     filters.industry = ''
-    filters.artifact = ''
-    filters.materialCategory = ''
     filters.licenseScope = ''
     filters.securityLevel = ''
-    activeTheme.value = ''
-    storeNav.value = 'all'
-    loadItems()
-  }
-
-  function setStoreNav(id: StoreNavId) {
-    if (storeNav.value === id && id !== 'all') return
-    suppressFilterWatch = true
-    storeNav.value = id
-    if (id === 'host_foundation') {
-      activeTheme.value = 'host_foundation'
-      filters.materialCategory = 'ai_employee'
-      filters.artifact = 'employee_pack'
-      scheduleLoadItems()
-      suppressFilterWatch = false
-      return
-    }
-    if (id === 'office') {
-      activeTheme.value = 'office'
-      filters.materialCategory = 'ai_employee'
-      filters.artifact = 'employee_pack'
-      scheduleLoadItems()
-      suppressFilterWatch = false
-      return
-    }
-    if (id === 'office_aux') {
-      activeTheme.value = 'office_aux'
-      filters.materialCategory = 'ai_employee'
-      filters.artifact = 'employee_pack'
-      scheduleLoadItems()
-      suppressFilterWatch = false
-      return
-    }
-    if (id === 'workflow') {
-      activeTheme.value = 'workflow'
-      filters.materialCategory = 'ai_employee'
-      filters.artifact = 'mod'
-      scheduleLoadItems()
-      suppressFilterWatch = false
-      return
-    }
-    activeTheme.value = ''
-    if (id === 'ai_employee') {
-      filters.materialCategory = 'ai_employee'
-      filters.artifact = ''
-    } else {
-      filters.materialCategory = ''
-      filters.artifact = ''
-    }
-    scheduleLoadItems()
+    // Clearing filters must not jump to a different primary category.
+    setStoreNav(storeNav.value, false, true)
     suppressFilterWatch = false
   }
 
+  function setMarketType(value: unknown) {
+    if (value !== 'module' && value !== 'employee') return
+    if (value === marketType.value) return
+    setStoreNav(value === 'module' ? 'industry_mod' : lastEmployeeNav)
+  }
+
+  function setStoreNav(id: StoreNavId, syncRoute = true, force = false) {
+    if (storeNav.value === id && !force) return
+    suppressFilterWatch = true
+    const type: MarketType = id === 'industry_mod' ? 'module' : 'employee'
+    marketType.value = type
+    storeNav.value = id
+    if (type === 'employee') lastEmployeeNav = id
+    activeTheme.value = id === 'host_foundation' || id === 'office' || id === 'office_aux' || id === 'workflow' ? id : ''
+    filters.materialCategory = activeTheme.value || id === 'ai_employee' ? 'ai_employee' : ''
+    filters.artifact = activeTheme.value && id !== 'workflow' ? 'employee_pack' : id === 'workflow' ? 'mod' : ''
+    items.value = []
+    total.value = 0
+    scheduleLoadItems()
+    suppressFilterWatch = false
+    if (syncRoute) {
+      const query = { ...route.query }
+      delete query.collection
+      delete query.tab
+      void router.replace({ query: { ...query, type, nav: id } })
+    }
+  }
+
   function scheduleLoadItems(cacheBust = false) {
+    // Invalidate an older in-flight result immediately, before the debounce fires.
+    ++loadGeneration
+    loading.value = true
     if (loadItemsTimer) clearTimeout(loadItemsTimer)
     loadItemsTimer = setTimeout(() => {
       loadItemsTimer = null
@@ -351,23 +335,37 @@ export function useAiStoreCatalog() {
     },
   )
 
+  function navFromRoute(): StoreNavId {
+    const hint = String(route.query.nav || route.query.tab || route.query.collection || '').trim()
+    if (route.query.type === 'module' || hint === 'industry_mod') return 'industry_mod'
+    if (['office_aux', 'office_aux_2', OFFICE_AUX_PACK_1_COLLECTION, 'office_employee_aux_pack_2'].includes(hint)) return 'office_aux'
+    if (hint === 'office' || hint === OFFICE_EMPLOYEE_COLLECTION) return 'office'
+    if (hint === 'workflow' || hint === WORKFLOW_EMPLOYEE_COLLECTION) return 'workflow'
+    if (hint === 'host_foundation' || hint === HOST_FOUNDATION_COLLECTION) return 'host_foundation'
+    if (hint === 'ai_employee') return 'ai_employee'
+    return 'all'
+  }
+
+  watch(() => [route.query.type, route.query.nav, route.query.tab, route.query.collection], () => {
+    setStoreNav(navFromRoute(), false)
+  })
+
   onMounted(async () => {
+    const nav = navFromRoute()
+    if (nav !== 'all') setStoreNav(nav, false)
+    else void loadItems()
     await loadFacets()
     void refreshOfficeAuxNavBadge()
-    const navHint = String(route.query.nav || route.query.collection || '').trim()
-    if (
-      navHint === 'office_aux' ||
-      navHint === 'office_aux_2' ||
-      navHint === OFFICE_AUX_PACK_1_COLLECTION ||
-      navHint === 'office_employee_aux_pack_2'
-    ) {
-      setStoreNav('office_aux')
-      return
-    }
-    await loadItems()
+  })
+
+  onBeforeUnmount(() => {
+    ++loadGeneration
+    if (loadItemsTimer) clearTimeout(loadItemsTimer)
   })
 
   return {
+    marketType,
+    setMarketType,
     loading,
     err,
     items,
