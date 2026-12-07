@@ -1,0 +1,170 @@
+{
+  "id": "management-consulting-industry",
+  "name": "咨询与管理服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "咨询项目、顾问工时、咨询报告交付。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/management-consulting-industry/workspace",
+    "menu": [
+      {
+        "id": "management-consulting-industry-workspace",
+        "label": "咨询与管理服务工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/management-consulting-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "咨询",
+    "name": "咨询与管理服务",
+    "description": "咨询项目、顾问工时、咨询报告交付",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "service_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "engagements",
+        "label": "咨询项目",
+        "states": [
+          "已立项",
+          "执行中",
+          "已归档"
+        ],
+        "fields": [
+          {
+            "key": "customer_ref",
+            "label": "客户档案编号",
+            "type": "text"
+          },
+          {
+            "key": "mandate",
+            "label": "咨询课题",
+            "type": "text"
+          },
+          {
+            "key": "assignee",
+            "label": "负责人代号",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "结项期限",
+            "type": "date"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "time_entries",
+            "field": "project"
+          },
+          {
+            "section": "reports",
+            "field": "project"
+          }
+        ]
+      },
+      {
+        "id": "time_entries",
+        "label": "顾问工时",
+        "states": [
+          "待复核",
+          "已复核"
+        ],
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目编号",
+            "type": "text",
+            "ref": "engagements",
+            "requires_open": true
+          },
+          {
+            "key": "consultant",
+            "label": "顾问代号",
+            "type": "text"
+          },
+          {
+            "key": "work_date",
+            "label": "服务日期",
+            "type": "date"
+          },
+          {
+            "key": "hours",
+            "label": "投入小时数",
+            "type": "positive"
+          },
+          {
+            "key": "activity",
+            "label": "服务事项",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "reports",
+        "label": "咨询报告交付",
+        "states": [
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目编号",
+            "type": "text",
+            "ref": "engagements",
+            "requires_open": true
+          },
+          {
+            "key": "version",
+            "label": "报告版本",
+            "type": "text"
+          },
+          {
+            "key": "evidence_ref",
+            "label": "交付凭据编号",
+            "type": "text"
+          },
+          {
+            "key": "delivered",
+            "label": "交付日期",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  }
+}

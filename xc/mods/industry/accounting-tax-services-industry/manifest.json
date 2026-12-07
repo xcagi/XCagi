@@ -1,0 +1,169 @@
+{
+  "id": "accounting-tax-services-industry",
+  "name": "财税与会计服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "账期服务委托、账期资料核对、服务结果交接。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/accounting-tax-services-industry/workspace",
+    "menu": [
+      {
+        "id": "accounting-tax-services-industry-workspace",
+        "label": "财税与会计服务工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/accounting-tax-services-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "财税",
+    "name": "财税与会计服务",
+    "description": "账期服务委托、账期资料核对、服务结果交接",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "service_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "periods",
+        "label": "账期服务委托",
+        "states": [
+          "已受托",
+          "整理中",
+          "已归档"
+        ],
+        "fields": [
+          {
+            "key": "customer_ref",
+            "label": "客户档案编号",
+            "type": "text"
+          },
+          {
+            "key": "ledger_ref",
+            "label": "账套编号",
+            "type": "text"
+          },
+          {
+            "key": "start",
+            "label": "账期起日",
+            "type": "date"
+          },
+          {
+            "key": "end",
+            "label": "下一账期起日",
+            "type": "date"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "checklists",
+            "field": "period"
+          },
+          {
+            "section": "receipts",
+            "field": "period"
+          }
+        ],
+        "period": {
+          "start": "start",
+          "end": "end"
+        }
+      },
+      {
+        "id": "checklists",
+        "label": "账期资料核对",
+        "states": [
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "period",
+            "label": "账期委托编号",
+            "type": "text",
+            "ref": "periods",
+            "requires_open": true
+          },
+          {
+            "key": "category",
+            "label": "资料类别",
+            "type": "text"
+          },
+          {
+            "key": "document_ref",
+            "label": "凭证或附件索引",
+            "type": "text"
+          },
+          {
+            "key": "assignee",
+            "label": "负责人代号",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "receipts",
+        "label": "服务结果交接",
+        "states": [
+          "待复核",
+          "已复核"
+        ],
+        "fields": [
+          {
+            "key": "period",
+            "label": "账期委托编号",
+            "type": "text",
+            "ref": "periods",
+            "requires_open": true
+          },
+          {
+            "key": "service",
+            "label": "服务事项",
+            "type": "text"
+          },
+          {
+            "key": "result_ref",
+            "label": "报表、申报回执或客户交接单编号",
+            "type": "text"
+          },
+          {
+            "key": "received",
+            "label": "收件日期",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  }
+}

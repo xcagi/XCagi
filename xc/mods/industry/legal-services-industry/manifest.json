@@ -1,0 +1,165 @@
+{
+  "id": "legal-services-industry",
+  "name": "法律服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "法律服务事项、期限事项、法律文书交付。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/legal-services-industry/workspace",
+    "menu": [
+      {
+        "id": "legal-services-industry-workspace",
+        "label": "法律服务工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/legal-services-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "法律",
+    "name": "法律服务",
+    "description": "法律服务事项、期限事项、法律文书交付",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "service_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "matters",
+        "label": "法律服务事项",
+        "states": [
+          "已受理",
+          "办理中",
+          "已结案"
+        ],
+        "fields": [
+          {
+            "key": "customer_ref",
+            "label": "客户档案编号",
+            "type": "text"
+          },
+          {
+            "key": "engagement_ref",
+            "label": "委托书编号",
+            "type": "text"
+          },
+          {
+            "key": "matter_type",
+            "label": "事项类别",
+            "type": "text"
+          },
+          {
+            "key": "assignee",
+            "label": "负责人代号",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "deadlines",
+            "field": "matter"
+          },
+          {
+            "section": "deliveries",
+            "field": "matter"
+          }
+        ]
+      },
+      {
+        "id": "deadlines",
+        "label": "期限事项",
+        "states": [
+          "待办理",
+          "已留存结果"
+        ],
+        "fields": [
+          {
+            "key": "matter",
+            "label": "事项编号",
+            "type": "text",
+            "ref": "matters",
+            "requires_open": true
+          },
+          {
+            "key": "due",
+            "label": "办理期限",
+            "type": "date"
+          },
+          {
+            "key": "action",
+            "label": "待办理事项",
+            "type": "text"
+          },
+          {
+            "key": "result_ref",
+            "label": "办理凭据编号",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "deliveries",
+        "label": "法律文书交付",
+        "states": [
+          "待核验",
+          "已核验"
+        ],
+        "fields": [
+          {
+            "key": "matter",
+            "label": "事项编号",
+            "type": "text",
+            "ref": "matters",
+            "requires_open": true
+          },
+          {
+            "key": "document_ref",
+            "label": "文书归档编号",
+            "type": "text"
+          },
+          {
+            "key": "evidence_ref",
+            "label": "交付凭据编号",
+            "type": "text"
+          },
+          {
+            "key": "delivered",
+            "label": "交付日期",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  }
+}

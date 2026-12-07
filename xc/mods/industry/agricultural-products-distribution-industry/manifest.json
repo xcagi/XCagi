@@ -1,0 +1,113 @@
+{
+  "id": "agricultural-products-distribution-industry",
+  "name": "农产品流通行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "产地批次到货验收支持分批确认、差异登记与回执查询。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "农产品流通",
+    "name": "农产品流通",
+    "description": "产地、分级、批次、冷链与损耗",
+    "product_fields": {
+      "name": "农产品名称",
+      "model": "商品编码",
+      "category": "农产品类别",
+      "price": "单价",
+      "unit": "单位"
+    },
+    "order_types": {
+      "shipment": "销售订单",
+      "receipt": "入库单",
+      "return": "退货单"
+    },
+    "intent_keywords": {
+      "product": [
+        "农产品",
+        "商品编码",
+        "商品",
+        "库存"
+      ],
+      "customer": [
+        "采购客户",
+        "客户",
+        "联系人"
+      ]
+    },
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "农产品",
+    "entity_plural": "农产品",
+    "query_title": "农产品查询",
+    "query_description": "查询农产品及商品编码",
+    "query_placeholder": "输入商品编码或名称",
+    "records": "出货记录",
+    "entity_list": "农产品管理"
+  },
+  "ui_starter_pack": [
+    {
+      "text": "查农产品库存",
+      "label": "查商品",
+      "hint": "查农产品库存"
+    },
+    {
+      "text": "查看农产品订单",
+      "label": "查订单",
+      "hint": "查看农产品订单"
+    },
+    {
+      "text": "查看库存预警",
+      "label": "库存预警",
+      "hint": "查看库存预警"
+    }
+  ],
+  "frontend": {
+    "menu": [
+      {
+        "id": "agricultural-products-distribution-industry-handover",
+        "label": "产地批次到货验收",
+        "icon": "fa-briefcase",
+        "path": "/mod/agricultural-products-distribution-industry/handover"
+      }
+    ],
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/agricultural-products-distribution-industry/handover"
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "quantity_handover": {
+    "title": "产地批次到货验收",
+    "subject": "产地及农产品批次",
+    "source": "发运单号",
+    "receiver": "收货市场或经销商",
+    "evidence": "过磅或验收单号",
+    "units": [
+      "千克",
+      "箱"
+    ],
+    "instructions": "按发运单号登记应交量。根据过磅或验收单号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "blueprints"
+  }
+}

@@ -1,0 +1,163 @@
+{
+  "id": "business-services-industry",
+  "name": "企业服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "服务委托、交付批次、客户反馈。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/business-services-industry/workspace",
+    "menu": [
+      {
+        "id": "business-services-industry-workspace",
+        "label": "企业服务工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/business-services-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "企业服务",
+    "name": "企业服务",
+    "description": "服务委托、交付批次、客户反馈",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "service_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "engagements",
+        "label": "服务委托",
+        "states": [
+          "已受理",
+          "履约中",
+          "已归档"
+        ],
+        "fields": [
+          {
+            "key": "customer_ref",
+            "label": "客户档案编号",
+            "type": "text"
+          },
+          {
+            "key": "contract_ref",
+            "label": "合同编号",
+            "type": "text"
+          },
+          {
+            "key": "scope",
+            "label": "委托范围",
+            "type": "text"
+          },
+          {
+            "key": "assignee",
+            "label": "负责人代号",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "deliverables",
+            "field": "engagement"
+          }
+        ]
+      },
+      {
+        "id": "deliverables",
+        "label": "交付批次",
+        "states": [
+          "待交付",
+          "已提交",
+          "已登记反馈"
+        ],
+        "fields": [
+          {
+            "key": "engagement",
+            "label": "委托编号",
+            "type": "text",
+            "ref": "engagements",
+            "requires_open": true
+          },
+          {
+            "key": "deliverable",
+            "label": "交付内容",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "承诺交付日",
+            "type": "date"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "feedback",
+            "field": "delivery"
+          }
+        ]
+      },
+      {
+        "id": "feedback",
+        "label": "客户反馈",
+        "states": [
+          "待核验",
+          "已核验"
+        ],
+        "fields": [
+          {
+            "key": "delivery",
+            "label": "交付批次编号",
+            "type": "text",
+            "ref": "deliverables",
+            "requires_open": true
+          },
+          {
+            "key": "evidence_ref",
+            "label": "交付凭据编号",
+            "type": "text"
+          },
+          {
+            "key": "response",
+            "label": "客户反馈摘要",
+            "type": "text"
+          },
+          {
+            "key": "received",
+            "label": "反馈日期",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  }
+}

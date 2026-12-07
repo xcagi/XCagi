@@ -1,0 +1,109 @@
+"""Exercise the installed package entry, tenant session, SQLite receipt and replay."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+from runpy import run_path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.db.models.tenant import Tenant
+from app.infrastructure.contracts.industry_package_validator import validate_industry_manifest
+from app.infrastructure.mods.mod_auth import ModContextMiddleware
+from app.mod_sdk.industry_seed import industry_mod_id_for
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = sorted(p.parent.name for p in (ROOT / "mods/industry").glob("*/manifest.json")
+                  if "quantity_handover" in json.loads(p.read_text(encoding="utf-8")))
+assert len(PROFILES) == 27
+
+
+@pytest.fixture
+def accounts(trusted_actor, tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    # Supply installed-package availability. Enterprise identity and owner access use host SQL.
+    monkeypatch.setattr("app.infrastructure.mods.mod_manager.ensure_mod_api_ready", lambda *a, **kw: True)
+    owner, other, employee = [trusted_actor(tenant_id=tid) for tid in (70, 71, 70)]
+    with owner.factory.begin() as db:
+        for actor in (owner, other):
+            db.add(Tenant(id=actor.tenant_id, code=f"org-{actor.tenant_id}", owner_user_id=actor.user_id))
+    return owner.headers, other.headers, employee.headers
+
+
+def client_for(mid):
+    base = ROOT / "mods/industry" / mid
+    mf = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    app = FastAPI()
+    app.add_middleware(ModContextMiddleware)
+    blueprint = run_path(str(base / "backend" / (mf["backend"]["entry"] + ".py")))
+    blueprint["register_fastapi_routes"](app, mid)
+    return TestClient(app)
+
+
+def dispatch(unit):
+    return {"code": "LOT-42", "subject": "P42", "receiver": "R42", "source_ref": "O42",
+            "expected": "10.015", "unit": unit}
+
+
+def receipt(code, approved, rejected, revision, reason=""):
+    return {"code": code, "evidence": "POD-" + code, "accepted": approved, "rejected": rejected,
+            "reason": reason, "revision": revision}
+
+
+@pytest.mark.parametrize("mid", PROFILES)
+def test_registered_partial_and_final_receipt_survive_restart(accounts, mid):
+    owner, other, employee = accounts
+    mf_path = ROOT / "mods/industry" / mid / "manifest.json"
+    mf = json.loads(mf_path.read_text(encoding="utf-8"))
+    assert not validate_industry_manifest(mf_path)
+    assert industry_mod_id_for(mf["industry"]["id"]) == mid
+    path = f"/api/mod/{mid}/handovers"
+    item = path + "/LOT-42"
+    with client_for(mid) as client:
+        settings = client.get(path, headers=owner).json()["workflow"]
+        assert settings == mf["quantity_handover"]
+        payload = dispatch(settings["units"][0])
+        assert client.post(path, headers=employee, json=payload).status_code == 403
+        assert client.get(path).status_code in {401, 403}
+        for _ in range(2):
+            opened = client.post(path, headers=owner, json=payload)
+            assert opened.status_code == 201, opened.text
+            assert opened.json()["revision"] == 1
+        assert client.post(path, headers=owner, json={**payload, "expected": "12"}).status_code == 409
+        received = receipt("R1", "4.015", "0", 1)
+        target = item + "/receipts"
+        assert client.post(target, headers=other, json=received).status_code == 404
+        assert client.post(target, headers=owner, json={**received, "tenant_id": 71}).status_code == 422
+        for _ in range(2):
+            partial = client.post(target, headers=owner, json=received).json()
+            assert (partial["status"], partial["outstanding"], partial["revision"]) == ("partial", "6", 2)
+        assert client.post(target, headers=owner, json={**received, "code": "duplicate-proof"}).status_code == 409
+        assert client.post(target, headers=owner, json=receipt("R2", "6.001", "0", 2)).status_code == 409
+        assert client.post(target, headers=owner, json=receipt("R2", "5", "1", 2)).status_code == 422
+        final = receipt("R2", "5", "1", 2, "包装破损，单独复核")
+        assert client.post(target, headers=owner, json=final).json()["status"] == "closed_with_discrepancy"
+    with client_for(mid) as new_client:
+        detail = new_client.get(item, headers=owner).json()
+        assert detail["expected"] == "10.015" and detail["accepted"] == "9.015"
+        assert detail["rejected"] == "1" and detail["outstanding"] == "0"
+        assert [r["code"] for r in detail["receipts"]] == ["R1", "R2"]
+        assert all(r["recorded_at"] for r in detail["receipts"])
+        assert new_client.get(path, headers=other).json()["records"] == []
+
+
+def test_simultaneous_receipts_cannot_consume_same_remainder(accounts):
+    owner, _, _ = accounts
+    mid = "wholesale-distribution-industry"
+    path = f"/api/mod/{mid}/handovers"
+    with client_for(mid) as client:
+        assert client.post(path, json=dispatch("件"), headers=owner).status_code == 201
+        def post(key):
+            response = client.post(path + "/LOT-42/receipts", headers=owner,
+                                   json=receipt(key, "10.015", "0", 1))
+            return response.status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(post, ["A", "B"])) == [201, 409]
+        detail = client.get(path + "/LOT-42", headers=owner).json()
+        assert (detail["status"], detail["outstanding"], len(detail["receipts"])) == ("accepted", "0", 1)

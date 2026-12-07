@@ -54,6 +54,19 @@ def test_shared_attendance_seed_has_no_industry_identity():
     assert resolve_industry_or_mod_id("attendance-industry") == (None, "attendance-industry")
 
 
+@pytest.mark.asyncio
+async def test_explicit_neutral_profile_install_never_installs_recommendations(monkeypatch):
+    install = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(
+        "app.mod_sdk.industry_seed._install_one_industry_seed_with_fallback", install
+    )
+    result = await install_industry_seed_with_fallback("accessories-packaging-industry")
+    assert result["success"] is True
+    install.assert_awaited_once_with(
+        "accessories-packaging-industry", deactivate_others=False
+    )
+
+
 def test_other_open_industry_mod_ids_excludes_keep():
     others = other_open_industry_mod_ids("coating-industry")
     assert "coating-industry" not in others

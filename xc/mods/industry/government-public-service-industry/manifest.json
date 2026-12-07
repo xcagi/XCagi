@@ -1,0 +1,242 @@
+{
+  "id": "government-public-service-industry",
+  "name": "政府与公共事业行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "独立基础配置；专业模块为待交付合同，非可执行功能。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "政府事业",
+    "name": "政府与公共事业",
+    "description": "政务事项、项目、公文、资产",
+    "welcome_intro": "你好，我是政府与公共事业业务助手。",
+    "welcome_bullets": [
+      "通用业务数据与待办",
+      "按需安装并验收行业模块"
+    ],
+    "quick_buttons": [
+      {
+        "text": "查看现有业务数据",
+        "label": "业务数据"
+      },
+      {
+        "text": "查看当前待办事项",
+        "label": "待办"
+      }
+    ],
+    "placeholder_normal": "输入业务需求",
+    "specialist_module_requirements": [
+      {
+        "id": "government-case",
+        "name": "政务事项",
+        "required_fields": [
+          "事项编号",
+          "申请主体",
+          "受理部门",
+          "事项类别",
+          "办理期限",
+          "处理依据",
+          "结果回执"
+        ],
+        "lifecycle": "待受理→受理→审核→办结→归档；补正与退回留痕",
+        "acceptance": "同一事项重复受理、超期提醒、越权审核拒绝；办结有正式回执",
+        "status": "not_implemented"
+      },
+      {
+        "id": "public-project",
+        "name": "公共项目",
+        "required_fields": [
+          "项目编号",
+          "主管部门",
+          "负责人",
+          "预算来源",
+          "里程碑",
+          "实际成本",
+          "验收记录"
+        ],
+        "lifecycle": "立项→审批→实施→验收→归档",
+        "acceptance": "预算超限拒绝或转审批；验收证据与项目唯一关联",
+        "status": "not_implemented"
+      },
+      {
+        "id": "official-document",
+        "name": "公文流转",
+        "required_fields": [
+          "文号",
+          "标题",
+          "密级",
+          "发文单位",
+          "收文单位",
+          "版本",
+          "签批记录",
+          "归档号"
+        ],
+        "lifecycle": "拟稿→审核→签批→发文→签收→归档",
+        "acceptance": "无签批不得发文；归档版本不可静默覆盖；密级访问受限",
+        "status": "not_implemented"
+      },
+      {
+        "id": "public-asset",
+        "name": "公共资产",
+        "required_fields": [
+          "资产编号",
+          "分类",
+          "责任部门",
+          "保管人",
+          "入账原值",
+          "使用状态",
+          "盘点结果"
+        ],
+        "lifecycle": "购置→验收→登记→领用→盘点→调拨或处置",
+        "acceptance": "资产唯一编号；调拨审批；处置需有权人确认，关联原财务凭证",
+        "status": "not_implemented"
+      }
+    ]
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/government-public-service-industry/workspace",
+    "menu": [
+      {
+        "id": "government-public-service-industry-workspace",
+        "label": "政府与公共事业工作区",
+        "path": "/mod/government-public-service-industry/workspace",
+        "icon": "fa-briefcase"
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "public_service_workspace": {
+    "schema_version": 1,
+    "contract_id": "public-project",
+    "scope": "项目预算内的里程碑费用登记与验收凭据关联",
+    "sections": [
+      {
+        "id": "projects",
+        "label": "公共项目",
+        "states": [
+          "已登记",
+          "实施中",
+          "验收归档"
+        ],
+        "fields": [
+          {
+            "key": "department",
+            "label": "责任部门",
+            "type": "text"
+          },
+          {
+            "key": "assignee",
+            "label": "负责人代号",
+            "type": "text"
+          },
+          {
+            "key": "budget_ref",
+            "label": "已批准预算来源编号",
+            "type": "text"
+          },
+          {
+            "key": "budget",
+            "label": "预算额度（元）",
+            "type": "money"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "milestones",
+            "field": "project"
+          }
+        ]
+      },
+      {
+        "id": "milestones",
+        "label": "项目里程碑费用",
+        "states": [
+          "已登记",
+          "待复验",
+          "已归档"
+        ],
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目编号",
+            "type": "text",
+            "ref": "projects",
+            "requires_open": true
+          },
+          {
+            "key": "amount",
+            "label": "实际发生额（元）",
+            "type": "money"
+          },
+          {
+            "key": "voucher_ref",
+            "label": "原始费用凭证编号",
+            "type": "text"
+          },
+          {
+            "key": "delivered",
+            "label": "交付日期",
+            "type": "date"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "acceptance",
+            "field": "milestone"
+          }
+        ],
+        "parent_limit": {
+          "ref": "project",
+          "maximum": "budget",
+          "quantity": "amount"
+        }
+      },
+      {
+        "id": "acceptance",
+        "label": "里程碑验收",
+        "states": [
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "milestone",
+            "label": "里程碑编号",
+            "type": "text",
+            "ref": "milestones",
+            "requires_open": true
+          },
+          {
+            "key": "evidence_ref",
+            "label": "正式验收凭据编号",
+            "type": "text"
+          },
+          {
+            "key": "reviewer",
+            "label": "核验责任人代号",
+            "type": "text"
+          },
+          {
+            "key": "received",
+            "label": "验收日期",
+            "type": "date"
+          }
+        ],
+        "unique_fields": [
+          "milestone"
+        ]
+      }
+    ]
+  }
+}

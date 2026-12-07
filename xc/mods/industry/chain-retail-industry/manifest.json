@@ -1,0 +1,113 @@
+{
+  "id": "chain-retail-industry",
+  "name": "连锁零售行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "门店调拨交接支持分批确认、差异登记与回执查询。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "连锁零售",
+    "name": "连锁零售",
+    "description": "POS、门店、会员、促销与调拨",
+    "product_fields": {
+      "name": "商品名称",
+      "model": "商品编码",
+      "category": "商品类别",
+      "price": "单价",
+      "unit": "单位"
+    },
+    "order_types": {
+      "shipment": "零售订单",
+      "receipt": "入库单",
+      "return": "退货单"
+    },
+    "intent_keywords": {
+      "product": [
+        "商品",
+        "商品编码",
+        "商品",
+        "库存"
+      ],
+      "customer": [
+        "客户",
+        "客户",
+        "联系人"
+      ]
+    },
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "商品",
+    "entity_plural": "商品",
+    "query_title": "商品查询",
+    "query_description": "查询商品及商品编码",
+    "query_placeholder": "输入商品编码或名称",
+    "records": "出货记录",
+    "entity_list": "商品管理"
+  },
+  "ui_starter_pack": [
+    {
+      "text": "查商品库存",
+      "label": "查商品",
+      "hint": "查商品库存"
+    },
+    {
+      "text": "查看零售订单",
+      "label": "查订单",
+      "hint": "查看零售订单"
+    },
+    {
+      "text": "查看库存预警",
+      "label": "库存预警",
+      "hint": "查看库存预警"
+    }
+  ],
+  "frontend": {
+    "menu": [
+      {
+        "id": "chain-retail-industry-handover",
+        "label": "门店调拨交接",
+        "icon": "fa-briefcase",
+        "path": "/mod/chain-retail-industry/handover"
+      }
+    ],
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/chain-retail-industry/handover"
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "quantity_handover": {
+    "title": "门店调拨交接",
+    "subject": "调拨商品及货号",
+    "source": "ERP 调拨单号",
+    "receiver": "调入门店",
+    "evidence": "门店点收凭证号",
+    "units": [
+      "件",
+      "箱"
+    ],
+    "instructions": "按ERP 调拨单号登记应交量。根据门店点收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "blueprints"
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "id": "advertising-creative-industry",
+  "name": "广告与创意服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "客户关系、策划、素材、投放、效果的业务登记与状态核验。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/advertising-creative-industry/workspace",
+    "menu": [
+      {
+        "id": "advertising-creative-industry-workspace",
+        "label": "广告与创意服务工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/advertising-creative-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "广告创意",
+    "name": "广告与创意服务",
+    "description": "客户关系、策划、素材、投放、效果",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "business_contract": "config/business.json"
+}

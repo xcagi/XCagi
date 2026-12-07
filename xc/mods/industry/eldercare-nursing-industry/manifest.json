@@ -1,0 +1,361 @@
+{
+  "id": "eldercare-nursing-industry",
+  "name": "养老与护理行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "养老与护理独立行业配置；复用通用 ERP。专属模块需完成真实业务实现及独立验收后启用。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "养老护理",
+    "name": "养老与护理",
+    "description": "长者、床位、照护与家属服务",
+    "subsystems": {
+      "residents": {
+        "label": "长者档案",
+        "entity": "长者档案",
+        "visible": false,
+        "fields": [
+          {
+            "key": "resident_id",
+            "label": "长者档案号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "display_name",
+            "label": "姓名",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "admitted_on",
+            "label": "入住日期",
+            "type": "date",
+            "required": true
+          },
+          {
+            "key": "guardian_reference",
+            "label": "联系人及授权引用",
+            "type": "text"
+          },
+          {
+            "key": "assessment_reference",
+            "label": "入住评估引用",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "入住状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "待评估→在住→退住；档案仅向授权人员开放。"
+      },
+      "care-beds": {
+        "label": "床位管理",
+        "entity": "床位管理",
+        "visible": false,
+        "fields": [
+          {
+            "key": "bed_id",
+            "label": "床位编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "room_id",
+            "label": "房间编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "resident_id",
+            "label": "当前长者编号",
+            "type": "text"
+          },
+          {
+            "key": "occupied_from",
+            "label": "占用开始时间",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "床位状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "空闲→预留→占用→清洁→空闲；同床同时间仅一个入住者，保留调床历史。"
+      },
+      "care-plans": {
+        "label": "护理计划",
+        "entity": "护理计划",
+        "visible": false,
+        "fields": [
+          {
+            "key": "plan_id",
+            "label": "护理计划号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "resident_id",
+            "label": "长者档案号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "responsible_id",
+            "label": "负责人",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "assessment_reference",
+            "label": "评估引用",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "valid_from",
+            "label": "生效日期",
+            "type": "date",
+            "required": true
+          },
+          {
+            "key": "valid_until",
+            "label": "复评日期",
+            "type": "date",
+            "required": true
+          },
+          {
+            "key": "approval_reference",
+            "label": "批准凭证引用",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "计划状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "拟定→专业复核→生效→结束或修订；不由 AI 自主改变医疗护理决定。"
+      },
+      "care-service-records": {
+        "label": "护理服务记录",
+        "entity": "护理服务记录",
+        "visible": false,
+        "fields": [
+          {
+            "key": "record_id",
+            "label": "护理记录号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "resident_id",
+            "label": "长者档案号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "plan_id",
+            "label": "护理计划号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "caregiver_id",
+            "label": "护理员",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "performed_at",
+            "label": "服务时间",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "record_reference",
+            "label": "服务记录引用",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "handover_reference",
+            "label": "交接记录引用",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "记录状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "待执行→已执行→已复核；异常转人工，校验计划有效性和人员授权，重复记录拒绝。"
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "商品",
+    "entity_plural": "商品",
+    "query_title": "商品查询",
+    "query_description": "查询通用 ERP 商品",
+    "query_placeholder": "输入商品名称或货号",
+    "records": "业务记录",
+    "entity_list": "商品管理"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/eldercare-nursing-industry/workspace",
+    "menu": [
+      {
+        "id": "eldercare-nursing-industry-workspace",
+        "label": "养老与护理工作区",
+        "path": "/mod/eldercare-nursing-industry/workspace",
+        "icon": "fa-briefcase"
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "public_service_workspace": {
+    "schema_version": 1,
+    "contract_id": "care-beds",
+    "scope": "床位预留、占用冲突核验及交接登记",
+    "sections": [
+      {
+        "id": "beds",
+        "label": "可用床位",
+        "states": [
+          "已登记",
+          "已停用"
+        ],
+        "fields": [
+          {
+            "key": "room",
+            "label": "房间编号",
+            "type": "text"
+          },
+          {
+            "key": "ward",
+            "label": "服务区域",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "stays",
+            "field": "bed",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "id": "stays",
+        "label": "床位占用排期",
+        "states": [
+          "已预留",
+          "已入住",
+          "已交接"
+        ],
+        "fields": [
+          {
+            "key": "bed",
+            "label": "床位编号",
+            "type": "text",
+            "ref": "beds",
+            "requires_open": true
+          },
+          {
+            "key": "resident",
+            "label": "长者授权档案代号",
+            "type": "text"
+          },
+          {
+            "key": "admission_ref",
+            "label": "入住授权单编号",
+            "type": "text"
+          },
+          {
+            "key": "start",
+            "label": "开始时间（本地时间）",
+            "type": "datetime"
+          },
+          {
+            "key": "end",
+            "label": "结束时间（本地时间）",
+            "type": "datetime"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "handovers",
+            "field": "stay"
+          }
+        ],
+        "period": {
+          "start": "start",
+          "end": "end",
+          "exclusive_resources": [
+            "bed",
+            "resident"
+          ]
+        },
+        "allow_cancel_booking": true
+      },
+      {
+        "id": "handovers",
+        "label": "离床清洁交接",
+        "states": [
+          "待复核",
+          "已复核"
+        ],
+        "fields": [
+          {
+            "key": "stay",
+            "label": "床位占用编号",
+            "type": "text",
+            "ref": "stays",
+            "requires_open": true
+          },
+          {
+            "key": "handover_ref",
+            "label": "交接单编号",
+            "type": "text"
+          },
+          {
+            "key": "cleaning_ref",
+            "label": "清洁记录编号",
+            "type": "text"
+          },
+          {
+            "key": "released",
+            "label": "交接日期",
+            "type": "date"
+          }
+        ],
+        "unique_fields": [
+          "stay"
+        ]
+      }
+    ]
+  }
+}

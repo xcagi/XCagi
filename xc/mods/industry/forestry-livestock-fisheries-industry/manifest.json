@@ -1,0 +1,112 @@
+{
+  "id": "forestry-livestock-fisheries-industry",
+  "name": "林业、牧业与渔业行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "产出批次收储核对支持分批确认、差异登记与回执查询。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "林牧渔业",
+    "name": "林业、牧业与渔业",
+    "description": "养殖、投入品、批次、生长记录",
+    "product_fields": {
+      "name": "林牧渔产品名称",
+      "model": "产品编码",
+      "category": "林牧渔产品类别",
+      "price": "单价",
+      "unit": "单位"
+    },
+    "order_types": {
+      "shipment": "销售订单",
+      "receipt": "入库单",
+      "return": "退货单"
+    },
+    "intent_keywords": {
+      "product": [
+        "林牧渔产品",
+        "产品编码",
+        "商品",
+        "库存"
+      ],
+      "customer": [
+        "客户",
+        "联系人"
+      ]
+    },
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "林牧渔产品",
+    "entity_plural": "林牧渔产品",
+    "query_title": "林牧渔产品查询",
+    "query_description": "查询林牧渔产品及产品编码",
+    "query_placeholder": "输入产品编码或名称",
+    "records": "出货记录",
+    "entity_list": "林牧渔产品管理"
+  },
+  "ui_starter_pack": [
+    {
+      "text": "查询林牧渔产品库存",
+      "label": "查商品",
+      "hint": "查询林牧渔产品库存"
+    },
+    {
+      "text": "查看销售订单",
+      "label": "查订单",
+      "hint": "查看销售订单"
+    },
+    {
+      "text": "查看库存预警",
+      "label": "库存预警",
+      "hint": "查看库存预警"
+    }
+  ],
+  "frontend": {
+    "menu": [
+      {
+        "id": "forestry-livestock-fisheries-industry-handover",
+        "label": "产出批次收储核对",
+        "icon": "fa-briefcase",
+        "path": "/mod/forestry-livestock-fisheries-industry/handover"
+      }
+    ],
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/forestry-livestock-fisheries-industry/handover"
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "quantity_handover": {
+    "title": "产出批次收储核对",
+    "subject": "产区及产出批次",
+    "source": "收储计划号",
+    "receiver": "冷库或收储点",
+    "evidence": "过磅回执号",
+    "units": [
+      "千克",
+      "箱"
+    ],
+    "instructions": "按收储计划号登记应交量。根据过磅回执号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "blueprints"
+  }
+}

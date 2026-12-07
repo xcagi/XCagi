@@ -1,0 +1,56 @@
+{
+  "id": "general-manufacturing-industry",
+  "name": "制造业行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "制造业",
+    "name": "制造业",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "quantity_handover": {
+    "title": "完工工序交接",
+    "subject": "工单及产品批次",
+    "source": "生产工单号",
+    "receiver": "下道工序或成品库",
+    "evidence": "班组交接单号",
+    "units": [
+      "件",
+      "套"
+    ],
+    "instructions": "按生产工单号登记应交量。根据班组交接单号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "description": "完工工序交接支持分批确认、差异登记与回执查询。",
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/general-manufacturing-industry/handover",
+    "menu": [
+      {
+        "id": "general-manufacturing-industry-handover",
+        "label": "完工工序交接",
+        "icon": "fa-briefcase",
+        "path": "/mod/general-manufacturing-industry/handover"
+      }
+    ]
+  }
+}

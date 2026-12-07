@@ -29,14 +29,15 @@ def _mod_manifest_exists(mod_id: str) -> bool:
 
 
 def test_attendance_workspace_open_to_generic_users():
-    """考勤工作区通用开放：enterprise 捆绑 attendance-industry；suppress 只压太阳鸟 legacy。"""
+    """考勤保留安装包资源与通用开放资格，但不默认安装。"""
     base = json.loads((ROOT / "config/host_profiles/_base.json").read_text())
     enterprise = json.loads((ROOT / "config/host_profiles/enterprise.json").read_text())
     suppress = base["client_mod_policies"]["suppress_generic_shell_mod_ids"]
     assert "attendance-industry" not in suppress
     assert "taiyangniao-pro" in suppress
-    for field in ("package_stage_ids", "sku_bundled_mod_ids"):
-        assert "attendance-industry" in enterprise[field], field
+    assert "attendance-industry" in enterprise["package_stage_ids"]
+    assert "attendance-industry" not in enterprise["sku_bundled_mod_ids"]
+    assert "xcagi-erp-domain-bridge" in enterprise["sku_bundled_mod_ids"]
 
 
 def test_profile_stage_lists_only_existing_modules():

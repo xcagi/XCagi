@@ -1,0 +1,164 @@
+{
+  "id": "restaurant-dining-industry",
+  "name": "餐饮行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "餐桌档案、订桌单与翻台交接，可按时段预约和查回履约结果。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/restaurant-dining-industry/workspace",
+    "menu": [
+      {
+        "id": "restaurant-dining-industry-workspace",
+        "label": "餐饮工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/restaurant-dining-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "餐饮",
+    "name": "餐饮",
+    "description": "餐桌档案、订桌单、翻台交接",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "service_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "resources",
+        "label": "餐桌档案",
+        "states": [
+          "可预约",
+          "已停用"
+        ],
+        "fields": [
+          {
+            "key": "location",
+            "label": "门店及就餐区域",
+            "type": "text"
+          },
+          {
+            "key": "specialty",
+            "label": "用餐方式",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "bookings",
+            "field": "resource",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "id": "bookings",
+        "label": "订桌单",
+        "states": [
+          "已订桌",
+          "已入座",
+          "已清台"
+        ],
+        "fields": [
+          {
+            "key": "resource",
+            "label": "餐桌编号",
+            "type": "text",
+            "ref": "resources",
+            "requires_open": true
+          },
+          {
+            "key": "customer",
+            "label": "客户业务编号",
+            "type": "text"
+          },
+          {
+            "key": "service",
+            "label": "用餐安排",
+            "type": "text"
+          },
+          {
+            "key": "start",
+            "label": "开始时间（本地时间）",
+            "type": "datetime"
+          },
+          {
+            "key": "end",
+            "label": "结束时间（本地时间）",
+            "type": "datetime"
+          }
+        ],
+        "period": {
+          "start": "start",
+          "end": "end",
+          "exclusive_resource": "resource"
+        },
+        "allow_cancel_booking": true,
+        "complete_with": [
+          {
+            "section": "deliveries",
+            "field": "booking"
+          }
+        ]
+      },
+      {
+        "id": "deliveries",
+        "label": "翻台交接",
+        "states": [
+          "已登记",
+          "已复核"
+        ],
+        "fields": [
+          {
+            "key": "booking",
+            "label": "订桌单编号",
+            "type": "text",
+            "ref": "bookings",
+            "requires_open": true
+          },
+          {
+            "key": "accepted_by",
+            "label": "餐桌交接人",
+            "type": "text"
+          },
+          {
+            "key": "outcome",
+            "label": "清台与重新摆台情况",
+            "type": "text"
+          }
+        ]
+      }
+    ]
+  }
+}

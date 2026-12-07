@@ -1,0 +1,113 @@
+{
+  "id": "import-export-industry",
+  "name": "进出口贸易行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "货代装箱交接支持分批确认、差异登记与回执查询。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "进出口",
+    "name": "进出口贸易",
+    "description": "外贸订单、合同、报关单证与外币结算",
+    "product_fields": {
+      "name": "商品名称",
+      "model": "货号",
+      "category": "商品类别",
+      "price": "单价",
+      "unit": "单位"
+    },
+    "order_types": {
+      "shipment": "贸易订单",
+      "receipt": "入库单",
+      "return": "退货单"
+    },
+    "intent_keywords": {
+      "product": [
+        "商品",
+        "货号",
+        "商品",
+        "库存"
+      ],
+      "customer": [
+        "贸易客户",
+        "客户",
+        "联系人"
+      ]
+    },
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "商品",
+    "entity_plural": "商品",
+    "query_title": "商品查询",
+    "query_description": "查询商品及货号",
+    "query_placeholder": "输入货号或名称",
+    "records": "出货记录",
+    "entity_list": "商品管理"
+  },
+  "ui_starter_pack": [
+    {
+      "text": "查贸易商品",
+      "label": "查商品",
+      "hint": "查贸易商品"
+    },
+    {
+      "text": "查看贸易订单",
+      "label": "查订单",
+      "hint": "查看贸易订单"
+    },
+    {
+      "text": "查看库存预警",
+      "label": "库存预警",
+      "hint": "查看库存预警"
+    }
+  ],
+  "frontend": {
+    "menu": [
+      {
+        "id": "import-export-industry-handover",
+        "label": "货代装箱交接",
+        "icon": "fa-briefcase",
+        "path": "/mod/import-export-industry/handover"
+      }
+    ],
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/import-export-industry/handover"
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "quantity_handover": {
+    "title": "货代装箱交接",
+    "subject": "货品及箱唛",
+    "source": "装箱单编号",
+    "receiver": "承运代理",
+    "evidence": "货代收货回单号",
+    "units": [
+      "箱",
+      "托"
+    ],
+    "instructions": "按装箱单编号登记应交量。根据货代收货回单号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "blueprints"
+  }
+}

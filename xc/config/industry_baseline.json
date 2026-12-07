@@ -1,22 +1,109 @@
 {
   "schema_version": 2,
-  "core_mod_ids": ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"],
+  "core_mod_ids": [
+    "xcagi-planner-bridge",
+    "xcagi-neuro-bus-bridge"
+  ],
   "custom_employee_extension_mod_ids": [
     "xcagi-core-workflow-employees",
     "xcagi-office-employee-pack-bridge"
   ],
-  "system_mod_ids": ["attendance-industry"],
-  "legacy_only_industry_ids": ["考勤"],
+  "system_mod_ids": [
+    "attendance-industry"
+  ],
+  "legacy_only_industry_ids": [
+    "考勤"
+  ],
   "onboarding_open_industry_ids": [
+    "医疗健康",
+    "教育",
+    "养老护理",
+    "社会服务",
     "通用",
     "饰品包装",
     "涂料",
     "批发",
     "电商",
     "餐饮",
-    "物流"
+    "物流",
+    "连锁零售",
+    "进出口",
+    "供应链贸易",
+    "汽车流通",
+    "农产品流通",
+    "仓储配送",
+    "农业",
+    "林牧渔业",
+    "能源电力",
+    "环保水务",
+    "采矿资源",
+    "建筑工程",
+    "工程安装",
+    "房地产",
+    "物业",
+    "装修设计",
+    "建材",
+    "政府事业",
+    "社会组织",
+    "园区运营",
+    "公用设施",
+    "企业服务",
+    "咨询",
+    "财税",
+    "法律",
+    "人力资源",
+    "金融",
+    "租赁",
+    "会展",
+    "制造业",
+    "机械设备",
+    "电子电器",
+    "汽车",
+    "新能源装备",
+    "酒店",
+    "旅游文体",
+    "生活服务",
+    "美容健康",
+    "家政",
+    "化工",
+    "食品制造",
+    "纺织服装",
+    "医药制造",
+    "包装印刷",
+    "家居制造",
+    "软件信息",
+    "人工智能",
+    "互联网",
+    "通信",
+    "文化传媒",
+    "广告创意",
+    "科研技术"
   ],
   "industry_packages": {
+    "医疗健康": {
+      "mod_id": "healthcare-service-industry",
+      "product_name": "医疗与健康服务行业包",
+      "note": "授权预约档案索引、服务预约、到场或爽约登记可在行业工作区办理。",
+      "initialization_profile": true
+    },
+    "教育": {
+      "mod_id": "education-training-industry",
+      "product_name": "教育与培训行业包",
+      "note": "开课索引、课次排期、课次出勤可在行业工作区办理。",
+      "initialization_profile": true
+    },
+    "养老护理": {
+      "mod_id": "eldercare-nursing-industry",
+      "product_name": "养老与护理行业包",
+      "note": "可用床位、床位占用排期、离床清洁交接可在行业工作区办理。",
+      "initialization_profile": true
+    },
+    "社会服务": {
+      "mod_id": "social-work-service-industry",
+      "product_name": "社会工作与服务行业包",
+      "note": "社工活动、活动报名、出勤核验可在行业工作区办理。",
+      "initialization_profile": true
+    },
     "通用": {
       "mod_id": "xcagi-planner-bridge",
       "product_name": "通用基础行业包",
@@ -25,7 +112,8 @@
     "饰品包装": {
       "mod_id": "accessories-packaging-industry",
       "product_name": "饰品包装行业包",
-      "note": "饰品包装行业壳；太阳鸟考勤能力由通用 attendance-industry 模块提供"
+      "note": "包材批次验收通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
     },
     "考勤": {
       "mod_id": "attendance-industry",
@@ -35,30 +123,345 @@
     "涂料": {
       "mod_id": "coating-industry",
       "product_name": "涂料行业包",
-      "note": "客户品牌见 config/customer_delivery.json"
+      "note": "成品批次经销交付通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
     },
     "批发": {
-      "mod_id": "xcagi-erp-domain-bridge",
-      "product_name": "批发分销基础行业包",
-      "note": "开放行业基础种子；正式专属行业包进入 pilot/ga 前可由扩展市场替换"
+      "mod_id": "wholesale-distribution-industry",
+      "product_name": "批发分销行业包",
+      "note": "经销商订单签收通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
     },
     "电商": {
-      "mod_id": "xcagi-customer-service-bridge",
-      "product_name": "电商客服基础行业包",
-      "note": "开放行业基础种子；正式订单/店铺专属行业包进入 pilot/ga 前可由扩展市场替换"
+      "mod_id": "ecommerce-retail-industry",
+      "product_name": "电商零售行业包",
+      "note": "包裹履约核销通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
     },
     "餐饮": {
-      "mod_id": "xcagi-erp-domain-bridge",
-      "product_name": "餐饮门店基础行业包",
-      "note": "开放行业基础种子；正式食材/门店专属行业包进入 pilot/ga 前可由扩展市场替换"
+      "mod_id": "restaurant-dining-industry",
+      "product_name": "餐饮行业包",
+      "note": "餐桌档案、订桌单与翻台交接，可按时段预约和查回履约结果。",
+      "initialization_profile": true
     },
     "物流": {
-      "mod_id": "xcagi-erp-domain-bridge",
-      "product_name": "物流运单基础行业包",
-      "note": "开放行业基础种子；正式运单专属行业包进入 pilot/ga 前可由扩展市场替换"
+      "mod_id": "logistics-transport-industry",
+      "product_name": "物流运输行业包",
+      "note": "运单交付签收通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "连锁零售": {
+      "mod_id": "chain-retail-industry",
+      "product_name": "连锁零售行业包",
+      "note": "门店调拨交接通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "进出口": {
+      "mod_id": "import-export-industry",
+      "product_name": "进出口贸易行业包",
+      "note": "货代装箱交接通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "供应链贸易": {
+      "mod_id": "supply-chain-trade-industry",
+      "product_name": "供应链贸易行业包",
+      "note": "采购到货核对通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "汽车流通": {
+      "mod_id": "automotive-sales-service-industry",
+      "product_name": "汽车销售与服务行业包",
+      "note": "车辆交付核对通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "农产品流通": {
+      "mod_id": "agricultural-products-distribution-industry",
+      "product_name": "农产品流通行业包",
+      "note": "产地批次到货验收通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "仓储配送": {
+      "mod_id": "warehousing-distribution-industry",
+      "product_name": "仓储配送行业包",
+      "note": "波次出库交接通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "农业": {
+      "mod_id": "agriculture-planting-industry",
+      "product_name": "农业与种植行业包",
+      "note": "采收批次交接通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "林牧渔业": {
+      "mod_id": "forestry-livestock-fisheries-industry",
+      "product_name": "林业、牧业与渔业行业包",
+      "note": "产出批次收储核对通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "能源电力": {
+      "mod_id": "energy-power-industry",
+      "product_name": "能源与电力行业包",
+      "note": "设备到场交接通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "环保水务": {
+      "mod_id": "environment-water-industry",
+      "product_name": "环保与水务行业包",
+      "note": "巡检样品移交通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "采矿资源": {
+      "mod_id": "mining-resources-industry",
+      "product_name": "采矿与资源行业包",
+      "note": "矿料运输磅单核销通过行业工作区办理；数量回执独立于 ERP 库存过账。",
+      "initialization_profile": true
+    },
+    "建筑工程": {
+      "mod_id": "construction-engineering-industry",
+      "product_name": "建筑工程行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "工程安装": {
+      "mod_id": "installation-maintenance-industry",
+      "product_name": "工程安装维保行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "房地产": {
+      "mod_id": "real-estate-development-industry",
+      "product_name": "房地产开发行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "物业": {
+      "mod_id": "property-management-industry",
+      "product_name": "物业管理行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "装修设计": {
+      "mod_id": "interior-design-renovation-industry",
+      "product_name": "装修设计行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "建材": {
+      "mod_id": "building-materials-distribution-industry",
+      "product_name": "建材家居流通行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "政府事业": {
+      "mod_id": "government-public-service-industry",
+      "product_name": "政府与公共事业行业包",
+      "note": "公共项目、项目里程碑费用、里程碑验收可在行业工作区办理。",
+      "initialization_profile": true
+    },
+    "社会组织": {
+      "mod_id": "association-social-organization-industry",
+      "product_name": "协会与社会组织行业包",
+      "note": "协会活动、活动报名、出勤核验可在行业工作区办理。",
+      "initialization_profile": true
+    },
+    "园区运营": {
+      "mod_id": "industrial-park-services-industry",
+      "product_name": "园区与产业服务行业包",
+      "note": "独占园区空间、园区空间占用、退租验收可在行业工作区办理。",
+      "initialization_profile": true
+    },
+    "公用设施": {
+      "mod_id": "public-facility-operations-industry",
+      "product_name": "公共设施运营行业包",
+      "note": "设施缺陷登记、维修工单、维修复验可在行业工作区办理。",
+      "initialization_profile": true
+    },
+    "化工": {
+      "mod_id": "chemical-materials-industry",
+      "product_name": "化工与新材料行业包",
+      "note": "成品包装批次移交通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "食品制造": {
+      "mod_id": "food-beverage-industry",
+      "product_name": "食品饮料制造行业包",
+      "note": "成品批次冷链交接通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "纺织服装": {
+      "mod_id": "textile-apparel-industry",
+      "product_name": "纺织服装行业包",
+      "note": "裁片外协交接通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "医药制造": {
+      "mod_id": "pharma-medical-industry",
+      "product_name": "医药与医疗器械行业包",
+      "note": "器械包装批次交接通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "包装印刷": {
+      "mod_id": "packaging-printing-industry",
+      "product_name": "包装印刷行业包",
+      "note": "印件成品交付通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "家居制造": {
+      "mod_id": "home-furniture-industry",
+      "product_name": "家居家具制造行业包",
+      "note": "定制安装件到场核对通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "企业服务": {
+      "mod_id": "business-services-industry",
+      "product_name": "企业服务行业包",
+      "note": "服务委托、交付批次、客户反馈",
+      "initialization_profile": true
+    },
+    "咨询": {
+      "mod_id": "management-consulting-industry",
+      "product_name": "咨询与管理服务行业包",
+      "note": "咨询项目、顾问工时、咨询报告交付",
+      "initialization_profile": true
+    },
+    "财税": {
+      "mod_id": "accounting-tax-services-industry",
+      "product_name": "财税与会计服务行业包",
+      "note": "账期服务委托、账期资料核对、服务结果交接",
+      "initialization_profile": true
+    },
+    "法律": {
+      "mod_id": "legal-services-industry",
+      "product_name": "法律服务行业包",
+      "note": "法律服务事项、期限事项、法律文书交付",
+      "initialization_profile": true
+    },
+    "人力资源": {
+      "mod_id": "human-resources-services-industry",
+      "product_name": "人力资源服务行业包",
+      "note": "招聘委托、应聘跟进、甄选结果交接",
+      "initialization_profile": true
+    },
+    "金融": {
+      "mod_id": "financial-insurance-services-industry",
+      "product_name": "金融与保险服务行业包",
+      "note": "金融保险服务受理、申请材料核对、机构回执交接",
+      "initialization_profile": true
+    },
+    "租赁": {
+      "mod_id": "asset-rental-services-industry",
+      "product_name": "租赁与资产服务行业包",
+      "note": "租赁资产、资产租期、交付单、归还验收单",
+      "initialization_profile": true
+    },
+    "会展": {
+      "mod_id": "event-convention-services-industry",
+      "product_name": "会展与商务活动行业包",
+      "note": "可预订场地、活动排期、现场服务工单、服务验收记录",
+      "initialization_profile": true
+    },
+    "制造业": {
+      "mod_id": "general-manufacturing-industry",
+      "product_name": "制造业行业包",
+      "initialization_profile": true,
+      "note": "完工工序交接通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "机械设备": {
+      "mod_id": "machinery-equipment-industry",
+      "product_name": "机械与设备制造行业包",
+      "initialization_profile": true,
+      "note": "机加工件交检通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "电子电器": {
+      "mod_id": "electronics-appliance-industry",
+      "product_name": "电子与电器制造行业包",
+      "initialization_profile": true,
+      "note": "装配批次送检通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "汽车": {
+      "mod_id": "automotive-components-industry",
+      "product_name": "汽车与零部件行业包",
+      "initialization_profile": true,
+      "note": "零部件线边交付通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "新能源装备": {
+      "mod_id": "new-energy-equipment-industry",
+      "product_name": "新能源与装备行业包",
+      "initialization_profile": true,
+      "note": "项目设备出厂交接通过行业工作区办理；数量回执独立于 ERP 库存过账。"
+    },
+    "酒店": {
+      "mod_id": "hotel-accommodation-industry",
+      "product_name": "酒店行业包",
+      "note": "客房档案、客房预订与退房查房，可按时段预约和查回履约结果。",
+      "initialization_profile": true
+    },
+    "旅游文体": {
+      "mod_id": "tourism-sports-venue-industry",
+      "product_name": "旅游文体行业包",
+      "note": "包场场地档案、场地包场预订与场地交还，可按时段预约和查回履约结果。",
+      "initialization_profile": true
+    },
+    "生活服务": {
+      "mod_id": "resident-repair-industry",
+      "product_name": "生活服务行业包",
+      "note": "维修班组档案、维修派工单与维修验收，可按时段预约和查回履约结果。",
+      "initialization_profile": true
+    },
+    "美容健康": {
+      "mod_id": "beauty-wellness-industry",
+      "product_name": "美容健康行业包",
+      "note": "服务技师档案、护理预约与护理交付，可按时段预约和查回履约结果。",
+      "initialization_profile": true
+    },
+    "家政": {
+      "mod_id": "housekeeping-community-industry",
+      "product_name": "家政行业包",
+      "note": "家政人员档案、上门派工单与上门服务签收，可按时段预约和查回履约结果。",
+      "initialization_profile": true
+    },
+    "软件信息": {
+      "mod_id": "software-information-industry",
+      "product_name": "软件与信息技术行业包",
+      "note": "项目、需求、研发、测试、交付的业务登记与状态核验。",
+      "initialization_profile": true
+    },
+    "人工智能": {
+      "mod_id": "ai-data-industry",
+      "product_name": "人工智能与数据服务行业包",
+      "note": "模型、算力、数据、任务、成本核算的业务登记与状态核验。",
+      "initialization_profile": true
+    },
+    "互联网": {
+      "mod_id": "internet-platform-industry",
+      "product_name": "互联网与平台服务行业包",
+      "note": "平台用户、内容、平台交易、平台运营的业务登记与状态核验。",
+      "initialization_profile": true
+    },
+    "通信": {
+      "mod_id": "telecom-infrastructure-industry",
+      "product_name": "通信与数字基础设施行业包",
+      "note": "网络资源、设备、工单、运维的业务登记与状态核验。",
+      "initialization_profile": true
+    },
+    "文化传媒": {
+      "mod_id": "culture-media-industry",
+      "product_name": "文化传媒与内容行业包",
+      "note": "内容、版权、制作、发行的业务登记与状态核验。",
+      "initialization_profile": true
+    },
+    "广告创意": {
+      "mod_id": "advertising-creative-industry",
+      "product_name": "广告与创意服务行业包",
+      "note": "客户关系、策划、素材、投放、效果的业务登记与状态核验。",
+      "initialization_profile": true
+    },
+    "科研技术": {
+      "mod_id": "research-technology-industry",
+      "product_name": "科研与技术服务行业包",
+      "note": "课题、实验、成果、知识资产的业务登记与状态核验。",
+      "initialization_profile": true
     }
   },
   "mod_labels": {
+    "healthcare-service-industry": "医疗与健康服务行业包",
+    "education-training-industry": "教育与培训行业包",
+    "eldercare-nursing-industry": "养老与护理行业包",
+    "social-work-service-industry": "社会工作与服务行业包",
     "xcagi-planner-bridge": "智能对话 / Planner 底座",
     "xcagi-neuro-bus-bridge": "智能生态事件总线",
     "accessories-packaging-industry": "饰品包装行业包",
@@ -70,62 +473,689 @@
     "xcagi-office-employee-pack-bridge": "办公员工侧栏桥接",
     "xcagi-customer-service-bridge": "客服能力桥接",
     "xcagi-lan-license-bridge": "局域网许可",
-    "lan-gate-ai-employee": "局域网网关侧栏入口"
+    "lan-gate-ai-employee": "局域网网关侧栏入口",
+    "wholesale-distribution-industry": "批发分销行业包",
+    "ecommerce-retail-industry": "电商零售行业包",
+    "chain-retail-industry": "连锁零售行业包",
+    "import-export-industry": "进出口贸易行业包",
+    "supply-chain-trade-industry": "供应链贸易行业包",
+    "automotive-sales-service-industry": "汽车销售与服务行业包",
+    "agricultural-products-distribution-industry": "农产品流通行业包",
+    "logistics-transport-industry": "物流运输行业包",
+    "warehousing-distribution-industry": "仓储配送行业包",
+    "agriculture-planting-industry": "农业与种植行业包",
+    "forestry-livestock-fisheries-industry": "林业、牧业与渔业行业包",
+    "energy-power-industry": "能源与电力行业包",
+    "environment-water-industry": "环保与水务行业包",
+    "mining-resources-industry": "采矿与资源行业包",
+    "construction-engineering-industry": "建筑工程行业包",
+    "installation-maintenance-industry": "工程安装维保行业包",
+    "real-estate-development-industry": "房地产开发行业包",
+    "property-management-industry": "物业管理行业包",
+    "interior-design-renovation-industry": "装修设计行业包",
+    "building-materials-distribution-industry": "建材家居流通行业包",
+    "government-public-service-industry": "政府与公共事业行业包",
+    "association-social-organization-industry": "协会与社会组织行业包",
+    "industrial-park-services-industry": "园区与产业服务行业包",
+    "public-facility-operations-industry": "公共设施运营行业包",
+    "chemical-materials-industry": "化工与新材料行业包",
+    "food-beverage-industry": "食品饮料制造行业包",
+    "textile-apparel-industry": "纺织服装行业包",
+    "pharma-medical-industry": "医药与医疗器械行业包",
+    "packaging-printing-industry": "包装印刷行业包",
+    "home-furniture-industry": "家居家具制造行业包",
+    "business-services-industry": "企业服务行业包",
+    "management-consulting-industry": "咨询与管理服务行业包",
+    "accounting-tax-services-industry": "财税与会计服务行业包",
+    "legal-services-industry": "法律服务行业包",
+    "human-resources-services-industry": "人力资源服务行业包",
+    "financial-insurance-services-industry": "金融与保险服务行业包",
+    "asset-rental-services-industry": "租赁与资产服务行业包",
+    "event-convention-services-industry": "会展与商务活动行业包",
+    "general-manufacturing-industry": "制造业行业包",
+    "machinery-equipment-industry": "机械与设备制造行业包",
+    "electronics-appliance-industry": "电子与电器制造行业包",
+    "automotive-components-industry": "汽车与零部件行业包",
+    "new-energy-equipment-industry": "新能源与装备行业包",
+    "restaurant-dining-industry": "餐饮行业包",
+    "hotel-accommodation-industry": "酒店行业包",
+    "tourism-sports-venue-industry": "旅游文体行业包",
+    "resident-repair-industry": "生活服务行业包",
+    "beauty-wellness-industry": "美容健康行业包",
+    "housekeeping-community-industry": "家政行业包",
+    "software-information-industry": "软件与信息技术行业包",
+    "ai-data-industry": "人工智能与数据服务行业包",
+    "internet-platform-industry": "互联网与平台服务行业包",
+    "telecom-infrastructure-industry": "通信与数字基础设施行业包",
+    "culture-media-industry": "文化传媒与内容行业包",
+    "advertising-creative-industry": "广告与创意服务行业包",
+    "research-technology-industry": "科研与技术服务行业包"
   },
   "industries": {
-    "通用": {
-      "summary": "保持干净页面：对话与智能生态即可起步，其它能力按需再补。",
-      "host_mod_ids": [],
-      "optional_host_mod_ids": ["xcagi-planner-excel-tools", "xcagi-erp-domain-bridge"]
-    },
-    "饰品包装": {
-      "summary": "饰品包装：以产品、订单、库存与标签为行业主线，考勤作为通用业务模块独立加载。",
+    "医疗健康": {
+      "summary": "授权预约档案索引、服务预约、到场或爽约登记。",
       "host_mod_ids": [
-        "xcagi-erp-domain-bridge",
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
         "xcagi-planner-excel-tools",
         "xcagi-approval-bridge"
-      ],
-      "optional_host_mod_ids": ["xcagi-customer-service-bridge"],
-      "capability_mod_ids": ["attendance-industry"]
+      ]
     },
-    "考勤": {
-      "summary": "考勤排班：先补 ERP 门面与表格工具侧栏，再装行业包；部门/人员与 AI 员工在账号定制 Mod。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
-    },
-    "涂料": {
-      "summary": "涂料化工：先补 ERP、审批与表格工具侧栏，再装行业包；AI 员工在账号定制 Mod。",
+    "教育": {
+      "summary": "开课索引、课次排期、课次出勤。",
       "host_mod_ids": [
-        "xcagi-erp-domain-bridge",
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge"
+      ]
+    },
+    "养老护理": {
+      "summary": "可用床位、床位占用排期、离床清洁交接。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge"
+      ]
+    },
+    "社会服务": {
+      "summary": "社工活动、活动报名、出勤核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge"
+      ]
+    },
+    "通用": {
+      "summary": "通用：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "饰品包装": {
+      "summary": "饰品、包装制品、订单与库存。包材批次验收支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
         "xcagi-planner-excel-tools",
         "xcagi-approval-bridge",
         "xcagi-customer-service-bridge"
       ],
-      "optional_host_mod_ids": []
+      "capability_mod_ids": [
+        "attendance-industry"
+      ]
     },
-    "批发": {
-      "summary": "批发分销：侧栏基础线装齐后，可从扩展市场按需选行业 Mod。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge", "xcagi-customer-service-bridge"]
-    },
-    "电商": {
-      "summary": "电商零售：侧栏基础线装齐后，订单类 Mod 可按需安装。",
+    "考勤": {
+      "summary": "考勤排班：先补 ERP 门面与表格工具侧栏，再装行业包；部门/人员与 AI 员工在账号定制 Mod。",
       "host_mod_ids": [
         "xcagi-erp-domain-bridge",
-        "xcagi-planner-excel-tools",
-        "xcagi-customer-service-bridge"
+        "xcagi-planner-excel-tools"
       ],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge"
+      ]
+    },
+    "涂料": {
+      "summary": "配方、批次、库存、渠道与出货。成品批次经销交付支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "批发": {
+      "summary": "客户、价格、库存与出货。经销商订单签收支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "电商": {
+      "summary": "商品、订单、会员与履约。包裹履约核销支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
     },
     "餐饮": {
-      "summary": "餐饮门店：侧栏基础线装齐后，食材订货 Mod 可按需安装。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-customer-service-bridge"]
+      "summary": "餐饮可办理订桌单、翻台交接与时段撤销。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-customer-service-bridge"
+      ]
     },
     "物流": {
-      "summary": "物流运单：侧栏基础线装齐后，运单类 Mod 可按需安装。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "summary": "运单、车辆、线路与结算。运单交付签收支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "连锁零售": {
+      "summary": "门店、商品、会员与调拨。门店调拨交接支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "进出口": {
+      "summary": "询报价、合同、单证与结算。货代装箱交接支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "供应链贸易": {
+      "summary": "采购、销售、仓储与资金协同。采购到货核对支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "汽车流通": {
+      "summary": "车辆、客户、门店与售后。车辆交付核对支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "农产品流通": {
+      "summary": "产地、批次、仓储与分销。产地批次到货验收支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "仓储配送": {
+      "summary": "仓库、库存、波次与配送。波次出库交接支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "农业": {
+      "summary": "基地、农资、生产与销售。采收批次交接支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "林牧渔业": {
+      "summary": "养殖、批次、投入品与销售。产出批次收储核对支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "能源电力": {
+      "summary": "项目、设备、巡检与交易。设备到场交接支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "环保水务": {
+      "summary": "项目、监测、设备与运维。巡检样品移交支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "采矿资源": {
+      "summary": "矿区、生产、设备与安全。矿料运输磅单核销支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "建筑工程": {
+      "summary": "建筑工程：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "工程安装": {
+      "summary": "工程安装维保：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "房地产": {
+      "summary": "房地产开发：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "物业": {
+      "summary": "物业管理：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "装修设计": {
+      "summary": "装修设计：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "建材": {
+      "summary": "建材家居流通：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "政府事业": {
+      "summary": "公共项目、项目里程碑费用、里程碑验收。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "社会组织": {
+      "summary": "协会活动、活动报名、出勤核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "园区运营": {
+      "summary": "独占园区空间、园区空间占用、退租验收。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "公用设施": {
+      "summary": "设施缺陷登记、维修工单、维修复验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "化工": {
+      "summary": "批次、质检、仓储与安全管理。成品包装批次移交支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [],
+      "optional_host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ]
+    },
+    "食品制造": {
+      "summary": "原料、批次、保质期与渠道。成品批次冷链交接支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [],
+      "optional_host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ]
+    },
+    "纺织服装": {
+      "summary": "款式、面辅料、生产与订单。裁片外协交接支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [],
+      "optional_host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ]
+    },
+    "医药制造": {
+      "summary": "批次、质量、合规与流通。器械包装批次交接支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [],
+      "optional_host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ]
+    },
+    "包装印刷": {
+      "summary": "订单、材料、排产与交付。印件成品交付支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [],
+      "optional_host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ]
+    },
+    "家居制造": {
+      "summary": "定制、物料、生产与安装。定制安装件到场核对支持分次点收、差异登记及凭证回查。",
+      "host_mod_ids": [],
+      "optional_host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ]
+    },
+    "企业服务": {
+      "summary": "服务委托、交付批次、客户反馈。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "咨询": {
+      "summary": "咨询项目、顾问工时、咨询报告交付。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "财税": {
+      "summary": "账期服务委托、账期资料核对、服务结果交接。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "法律": {
+      "summary": "法律服务事项、期限事项、法律文书交付。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "人力资源": {
+      "summary": "招聘委托、应聘跟进、甄选结果交接。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "金融": {
+      "summary": "金融保险服务受理、申请材料核对、机构回执交接。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "租赁": {
+      "summary": "租赁资产、资产租期、交付单、归还验收单。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "会展": {
+      "summary": "可预订场地、活动排期、现场服务工单、服务验收记录。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "制造业": {
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [],
+      "summary": "生产、采购、库存与质量管理。完工工序交接支持分次点收、差异登记及凭证回查。"
+    },
+    "机械设备": {
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [],
+      "summary": "设备、零部件、工单与售后。机加工件交检支持分次点收、差异登记及凭证回查。"
+    },
+    "电子电器": {
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [],
+      "summary": "物料、BOM、生产与质检。装配批次送检支持分次点收、差异登记及凭证回查。"
+    },
+    "汽车": {
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [],
+      "summary": "汽配、生产、渠道与售后。零部件线边交付支持分次点收、差异登记及凭证回查。"
+    },
+    "新能源装备": {
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [],
+      "summary": "储能、光伏、设备与项目交付。项目设备出厂交接支持分次点收、差异登记及凭证回查。"
+    },
+    "酒店": {
+      "summary": "酒店可办理客房预订、退房查房与时段撤销。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "旅游文体": {
+      "summary": "旅游文体可办理场地包场预订、场地交还与时段撤销。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "生活服务": {
+      "summary": "生活服务可办理维修派工单、维修验收与时段撤销。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "美容健康": {
+      "summary": "美容健康可办理护理预约、护理交付与时段撤销。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "家政": {
+      "summary": "家政可办理上门派工单、上门服务签收与时段撤销。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "软件信息": {
+      "summary": "项目、需求、研发、测试、交付的业务登记与状态核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "人工智能": {
+      "summary": "模型、算力、数据、任务、成本核算的业务登记与状态核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "互联网": {
+      "summary": "平台用户、内容、平台交易、平台运营的业务登记与状态核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "通信": {
+      "summary": "网络资源、设备、工单、运维的业务登记与状态核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "文化传媒": {
+      "summary": "内容、版权、制作、发行的业务登记与状态核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "广告创意": {
+      "summary": "客户关系、策划、素材、投放、效果的业务登记与状态核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "科研技术": {
+      "summary": "课题、实验、成果、知识资产的业务登记与状态核验。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
     }
   }
 }

@@ -1,0 +1,369 @@
+{
+  "id": "healthcare-service-industry",
+  "name": "医疗与健康服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "医疗与健康服务独立行业配置；复用通用 ERP。专属模块需完成真实业务实现及独立验收后启用。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "医疗健康",
+    "name": "医疗与健康服务",
+    "description": "患者、预约、服务与合规",
+    "subsystems": {
+      "patients": {
+        "label": "患者档案",
+        "entity": "患者档案",
+        "visible": false,
+        "fields": [
+          {
+            "key": "patient_id",
+            "label": "患者档案号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "display_name",
+            "label": "姓名",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "contact",
+            "label": "联系方式",
+            "type": "text"
+          },
+          {
+            "key": "consent_reference",
+            "label": "授权凭证引用",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "档案状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "登记、归档及授权管理；唯一档案号；不得复制至 ERP 客户表。"
+      },
+      "appointments": {
+        "label": "医疗预约",
+        "entity": "医疗预约",
+        "visible": false,
+        "fields": [
+          {
+            "key": "appointment_id",
+            "label": "预约号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "patient_id",
+            "label": "患者档案号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "provider_id",
+            "label": "服务人员",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "service_id",
+            "label": "服务项目",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "starts_at",
+            "label": "预约开始时间",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "ends_at",
+            "label": "预约结束时间",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "status",
+            "label": "预约状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "待确认→已预约→已到诊→已完成；允许取消或爽约；校验患者存在、时间顺序及服务人员冲突。"
+      },
+      "health-service-records": {
+        "label": "医疗服务记录",
+        "entity": "医疗服务记录",
+        "visible": false,
+        "fields": [
+          {
+            "key": "record_id",
+            "label": "记录编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "patient_id",
+            "label": "患者档案号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "appointment_id",
+            "label": "预约号",
+            "type": "text"
+          },
+          {
+            "key": "provider_id",
+            "label": "服务人员",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "service_date",
+            "label": "服务日期",
+            "type": "date",
+            "required": true
+          },
+          {
+            "key": "record_reference",
+            "label": "受控记录引用",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "signature_reference",
+            "label": "签署凭证引用",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "记录状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "草稿→专业人员签署→归档；更正保留历史；不自动生成诊断、处方或修改签署记录。"
+      },
+      "medical-compliance": {
+        "label": "医疗合规",
+        "entity": "医疗合规",
+        "visible": false,
+        "fields": [
+          {
+            "key": "compliance_id",
+            "label": "合规记录号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "subject_reference",
+            "label": "受控业务引用",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "control_type",
+            "label": "核查类型",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "reviewer_id",
+            "label": "复核人员",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "evidence_reference",
+            "label": "证据引用",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "reviewed_on",
+            "label": "复核日期",
+            "type": "date"
+          },
+          {
+            "key": "status",
+            "label": "核查状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "授权、资质、访问与留存核查；敏感导出走既有审批；不宣称满足某地医疗监管认证。"
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "商品",
+    "entity_plural": "商品",
+    "query_title": "商品查询",
+    "query_description": "查询通用 ERP 商品",
+    "query_placeholder": "输入商品名称或货号",
+    "records": "业务记录",
+    "entity_list": "商品管理"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/healthcare-service-industry/workspace",
+    "menu": [
+      {
+        "id": "healthcare-service-industry-workspace",
+        "label": "医疗与健康服务工作区",
+        "path": "/mod/healthcare-service-industry/workspace",
+        "icon": "fa-briefcase"
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "public_service_workspace": {
+    "schema_version": 1,
+    "contract_id": "appointments",
+    "scope": "行政预约及时段、到场登记",
+    "sections": [
+      {
+        "id": "intake",
+        "label": "授权预约档案索引",
+        "states": [
+          "已登记",
+          "已停用"
+        ],
+        "fields": [
+          {
+            "key": "external_ref",
+            "label": "授权档案代号",
+            "type": "text"
+          },
+          {
+            "key": "consent_ref",
+            "label": "预约授权凭据编号",
+            "type": "text"
+          }
+        ],
+        "unique_fields": [
+          "external_ref"
+        ],
+        "complete_with": [
+          {
+            "section": "appointments",
+            "field": "person",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "id": "appointments",
+        "label": "服务预约",
+        "states": [
+          "已预约",
+          "待登记结果",
+          "已归档"
+        ],
+        "fields": [
+          {
+            "key": "person",
+            "label": "预约档案编号",
+            "type": "text",
+            "ref": "intake",
+            "requires_open": true
+          },
+          {
+            "key": "provider",
+            "label": "服务人员代号",
+            "type": "text"
+          },
+          {
+            "key": "service",
+            "label": "服务项目编号",
+            "type": "text"
+          },
+          {
+            "key": "start",
+            "label": "开始时间（本地时间）",
+            "type": "datetime"
+          },
+          {
+            "key": "end",
+            "label": "结束时间（本地时间）",
+            "type": "datetime"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "attendance",
+            "field": "appointment"
+          }
+        ],
+        "period": {
+          "start": "start",
+          "end": "end",
+          "exclusive_resources": [
+            "provider",
+            "person"
+          ]
+        },
+        "allow_cancel_booking": true
+      },
+      {
+        "id": "attendance",
+        "label": "到场或爽约登记",
+        "states": [
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "appointment",
+            "label": "业务记录编号",
+            "type": "text",
+            "ref": "appointments",
+            "requires_open": true
+          },
+          {
+            "key": "outcome",
+            "label": "出勤结果",
+            "type": "choice",
+            "choices": [
+              "已到场",
+              "未到场"
+            ]
+          },
+          {
+            "key": "evidence_ref",
+            "label": "签到或缺席记录编号",
+            "type": "text"
+          },
+          {
+            "key": "recorded",
+            "label": "记录日期",
+            "type": "date"
+          }
+        ],
+        "unique_fields": [
+          "appointment"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "id": "pharma-medical-industry",
+  "name": "医药与医疗器械行业包",
+  "version": "0.1.0",
+  "author": "XCAGI",
+  "description": "批次证据、效期优先候选和质量合规资料缺项核对。只读证据与业务规划初版，未提供审核放行或生产过账。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/pharma-medical-industry/planning",
+    "menu": [
+      {
+        "id": "pharma-medical-industry-planning",
+        "label": "医药与医疗器械工作台",
+        "icon": "fa-industry",
+        "path": "/mod/pharma-medical-industry/planning"
+      },
+      {
+        "id": "pharma-medical-industry-handover",
+        "label": "器械包装批次交接",
+        "icon": "fa-briefcase",
+        "path": "/mod/pharma-medical-industry/handover"
+      }
+    ]
+  },
+  "industry": {
+    "id": "医药制造",
+    "name": "医药与医疗器械",
+    "description": "批次证据、效期优先候选和质量合规资料缺项核对",
+    "subsystems": {
+      "products": {
+        "label": "药械产品管理",
+        "entity": "药械产品",
+        "fields": [
+          {
+            "key": "model_number",
+            "label": "编码/型号",
+            "type": "text",
+            "semantic": "model"
+          },
+          {
+            "key": "name",
+            "label": "名称",
+            "type": "text",
+            "required": true,
+            "semantic": "entity_name"
+          },
+          {
+            "key": "specification",
+            "label": "规格",
+            "type": "text",
+            "semantic": "spec"
+          },
+          {
+            "key": "unit",
+            "label": "单位",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "import_templates": [],
+  "samples": [],
+  "quantity_handover": {
+    "title": "器械包装批次交接",
+    "subject": "包装规格及器械批号",
+    "source": "批次移交单号",
+    "receiver": "接收仓位",
+    "evidence": "点收凭证号",
+    "units": [
+      "盒",
+      "箱"
+    ],
+    "instructions": "按批次移交单号登记应交量。根据点收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  }
+}

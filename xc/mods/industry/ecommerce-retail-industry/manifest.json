@@ -1,0 +1,113 @@
+{
+  "id": "ecommerce-retail-industry",
+  "name": "电商零售行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "包裹履约核销支持分批确认、差异登记与回执查询。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "电商",
+    "name": "电商零售",
+    "description": "多店铺、SKU、订单、售后与平台对账",
+    "product_fields": {
+      "name": "商品名称",
+      "model": "SKU",
+      "category": "商品类别",
+      "price": "单价",
+      "unit": "单位"
+    },
+    "order_types": {
+      "shipment": "商品订单",
+      "receipt": "入库单",
+      "return": "退货单"
+    },
+    "intent_keywords": {
+      "product": [
+        "商品",
+        "SKU",
+        "商品",
+        "库存"
+      ],
+      "customer": [
+        "买家",
+        "客户",
+        "联系人"
+      ]
+    },
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "商品",
+    "entity_plural": "商品",
+    "query_title": "商品查询",
+    "query_description": "查询商品及SKU",
+    "query_placeholder": "输入SKU或名称",
+    "records": "出货记录",
+    "entity_list": "商品管理"
+  },
+  "ui_starter_pack": [
+    {
+      "text": "查 SKU 库存",
+      "label": "查商品",
+      "hint": "查 SKU 库存"
+    },
+    {
+      "text": "查看待处理订单",
+      "label": "查订单",
+      "hint": "查看待处理订单"
+    },
+    {
+      "text": "查看库存预警",
+      "label": "库存预警",
+      "hint": "查看库存预警"
+    }
+  ],
+  "frontend": {
+    "menu": [
+      {
+        "id": "ecommerce-retail-industry-handover",
+        "label": "包裹履约核销",
+        "icon": "fa-briefcase",
+        "path": "/mod/ecommerce-retail-industry/handover"
+      }
+    ],
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/ecommerce-retail-industry/handover"
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "quantity_handover": {
+    "title": "包裹履约核销",
+    "subject": "商品及包裹批次",
+    "source": "平台履约单号",
+    "receiver": "收件点或自提点",
+    "evidence": "物流签收凭证号",
+    "units": [
+      "件",
+      "单"
+    ],
+    "instructions": "按平台履约单号登记应交量。根据物流签收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "blueprints"
+  }
+}

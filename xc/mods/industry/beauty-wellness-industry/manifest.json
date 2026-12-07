@@ -1,0 +1,164 @@
+{
+  "id": "beauty-wellness-industry",
+  "name": "美容健康行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "服务技师档案、护理预约与护理交付，可按时段预约和查回履约结果。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/beauty-wellness-industry/workspace",
+    "menu": [
+      {
+        "id": "beauty-wellness-industry-workspace",
+        "label": "美容健康工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/beauty-wellness-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "美容健康",
+    "name": "美容健康",
+    "description": "服务技师档案、护理预约、护理交付",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "service_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "resources",
+        "label": "服务技师档案",
+        "states": [
+          "可预约",
+          "已停用"
+        ],
+        "fields": [
+          {
+            "key": "location",
+            "label": "门店及工位",
+            "type": "text"
+          },
+          {
+            "key": "specialty",
+            "label": "可办护理项目",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "bookings",
+            "field": "resource",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "id": "bookings",
+        "label": "护理预约",
+        "states": [
+          "已预约",
+          "护理中",
+          "已完成"
+        ],
+        "fields": [
+          {
+            "key": "resource",
+            "label": "服务技师编号",
+            "type": "text",
+            "ref": "resources",
+            "requires_open": true
+          },
+          {
+            "key": "customer",
+            "label": "客户业务编号",
+            "type": "text"
+          },
+          {
+            "key": "service",
+            "label": "护理项目与要求",
+            "type": "text"
+          },
+          {
+            "key": "start",
+            "label": "开始时间（本地时间）",
+            "type": "datetime"
+          },
+          {
+            "key": "end",
+            "label": "结束时间（本地时间）",
+            "type": "datetime"
+          }
+        ],
+        "period": {
+          "start": "start",
+          "end": "end",
+          "exclusive_resource": "resource"
+        },
+        "allow_cancel_booking": true,
+        "complete_with": [
+          {
+            "section": "deliveries",
+            "field": "booking"
+          }
+        ]
+      },
+      {
+        "id": "deliveries",
+        "label": "护理交付",
+        "states": [
+          "已登记",
+          "已复核"
+        ],
+        "fields": [
+          {
+            "key": "booking",
+            "label": "护理预约编号",
+            "type": "text",
+            "ref": "bookings",
+            "requires_open": true
+          },
+          {
+            "key": "accepted_by",
+            "label": "服务确认人编号",
+            "type": "text"
+          },
+          {
+            "key": "outcome",
+            "label": "已完成项目与服务反馈",
+            "type": "text"
+          }
+        ]
+      }
+    ]
+  }
+}
