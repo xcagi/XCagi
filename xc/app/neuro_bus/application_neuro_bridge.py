@@ -389,7 +389,7 @@ def neuro_notify_user_changed(
     )
 
 
-def approval_event_identity(row: Any) -> dict[str, Any]:
+def approval_event_identity(row: Any, *, include_run: bool = False) -> dict[str, Any]:
     """Project persisted approval identity only; this is not an authorization check."""
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
@@ -414,6 +414,13 @@ def approval_event_identity(row: Any) -> dict[str, Any]:
                 "request_no": identity["approval_request_no"],
             }
         )
+    if include_run and getattr(row, "business_type", None) == "workflow_tool" and _stack_on():
+        from app.utils.operational_errors import BOUNDARY_ERRORS
+
+        try:
+            identity.update(_approval_run_identity(row, identity))
+        except BOUNDARY_ERRORS:
+            logger.debug("approval run observation unavailable")
     return identity
 
 
@@ -533,13 +540,9 @@ def notify_committed_approval(row: Any, *, actor_id: int, action: str | None = N
     if not _stack_on():
         return
     try:
-        identity = approval_event_identity(row)
+        identity = approval_event_identity(row, include_run=True)
         if type(actor_id) is int and actor_id > 0:
             identity["actor_id"] = str(actor_id)
-        try:
-            identity.update(_approval_run_identity(row, identity))
-        except BOUNDARY_ERRORS:
-            logger.debug("approval run observation unavailable")
         neuro_notify_approval_changed(
             action or str(row.status),
             approval_id=identity.get("approval_row_id", ""),
