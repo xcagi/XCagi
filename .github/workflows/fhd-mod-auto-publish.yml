@@ -1,13 +1,13 @@
 name: Mod Auto Publish
 # Public Mods use the main host; private releases use the owner-bound production center.
 on:
-  pull_request:
+  push:
     branches: [main]
-    types: [closed]
     paths:
       - "xc/mods/**"
       - "xc/mods_admin/**"
       - "xc/XCAGI/mods/**"
+      - "xc/config/duty_roster.json"
   workflow_dispatch:
     inputs:
       source_sha:
@@ -29,18 +29,17 @@ defaults:
     working-directory: .
 
 env:
-  SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.merge_commit_sha || inputs.source_sha }}
+  SOURCE_SHA: ${{ github.event_name == 'push' && github.sha || inputs.source_sha }}
 
 jobs:
   prepare:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request' && github.event.pull_request.merged == true)
+      github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      count: ${{ steps.plan.outputs.count }}
+      matrix: ${{ steps.plan.outputs.matrix || steps.candidate.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count || steps.candidate.outputs.count }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,7 +55,20 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - name: Discover public source candidates without publication credentials
+        if: github.event_name == 'push'
+        id: candidate
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          matrix=$(python xc/scripts/dev/mod_publish_plan.py \
+            --source-sha "$SOURCE_SHA" --repository "$GITHUB_REPOSITORY" \
+            --base-sha "$BEFORE_SHA" --public-only --plan-only --output xc/test_reports/modstore_publish/source-plan.json)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq '.include | length' <<< "$matrix")" >> "$GITHUB_OUTPUT"
       - name: Resolve exact main sources, version bumps and successful checks
+        if: github.event_name == 'workflow_dispatch'
         id: plan
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PROTECTION_TOKEN }}
@@ -65,7 +77,7 @@ jobs:
           set -euo pipefail
           matrix=$(python xc/scripts/dev/mod_publish_plan.py \
             --source-sha "$SOURCE_SHA" --repository "$GITHUB_REPOSITORY" \
-            --mod-id "$REQUESTED_MOD_ID" --wait-seconds 1800 \
+            --mod-id "$REQUESTED_MOD_ID" --wait-seconds 1800 --public-only \
             --output xc/test_reports/modstore_publish/source-plan.json)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "count=$(jq '.include | length' <<< "$matrix")" >> "$GITHUB_OUTPUT"
@@ -88,6 +100,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
