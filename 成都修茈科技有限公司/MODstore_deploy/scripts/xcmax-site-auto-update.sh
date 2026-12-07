@@ -413,7 +413,7 @@ publish_site_static_to_live() {
   # History has its own canonical projection; keep the legacy presentation if present.
   if ! python3 "$XCMAX_ROOT/xc/scripts/release/public_release_notes.py" \
       --catalog "$XCMAX_ROOT/xc/config/download_release.json" \
-      --output "$git_site/data/release-history.json" --check; then
+      --output "$git_site/data/release-history.json" --site-dir "$git_site" --check; then
     log "ERROR: release history projection missing or stale"
     return 1
   fi

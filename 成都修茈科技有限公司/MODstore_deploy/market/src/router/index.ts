@@ -1,8 +1,16 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { installAuthGuards } from './guards'
+import { useAuthStore } from '../stores/auth'
 
 const routes: RouteRecordRaw[] = [
-  { path: '/', name: 'home', redirect: { name: 'workbench-home' }, meta: { auth: true } },
+  {
+    path: '/',
+    name: 'home',
+    redirect: (to) => {
+      if (to.hash === '#ai-market') return { name: 'ai-store', hash: '' }
+      return { name: useAuthStore().hasToken() ? 'workbench-home' : 'ai-store' }
+    },
+  },
   {
     path: '/about',
     name: 'about',
