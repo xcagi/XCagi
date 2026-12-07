@@ -44,6 +44,9 @@ export const useAgentStore = defineStore('agent', () => {
   const isOpen = ref(false)
   const mode = ref<ButlerMode>('idle')
   const consentGiven = ref(loadConsent())
+  // The public website may offer ordinary reception without granting workbench consent.
+  const publicReceptionEnabled = ref(false)
+  const canOpenPanel = computed(() => publicReceptionEnabled.value || consentGiven.value)
   const showPermissionDialog = ref(false)
   const position = ref(loadPos())
   const dismissed = ref(loadDismissed())
@@ -63,8 +66,13 @@ export const useAgentStore = defineStore('agent', () => {
 
   const isIdle = computed(() => mode.value === 'idle')
 
+  function enablePublicReception() {
+    publicReceptionEnabled.value = true
+    showPermissionDialog.value = false
+  }
+
   function openPanel(opts?: { focusFiles?: boolean }) {
-    if (!consentGiven.value) {
+    if (!canOpenPanel.value) {
       showPermissionDialog.value = true
       return
     }
@@ -201,6 +209,8 @@ export const useAgentStore = defineStore('agent', () => {
     isOpen,
     mode,
     consentGiven,
+    canOpenPanel,
+    enablePublicReception,
     showPermissionDialog,
     position,
     dismissed,

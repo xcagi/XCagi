@@ -29,6 +29,7 @@ function visit() {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useAgentStore()
+  store.enablePublicReception()
   bindCorpReceptionSession(store, 'reception')
   const wrapper = shallowMount(CorpButlerRoot, {
     props: { reception: true }, global: { plugins: [pinia], stubs: { Teleport: true } },
@@ -40,15 +41,16 @@ beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
 
 describe('public reception', () => {
-  it('waits for consent and engagement, greets once in text, and restores the same conversation on another page', async () => {
+  it('opens immediately on engagement without consent, greets once in text, and restores the same conversation on another page', async () => {
     vi.useFakeTimers()
     const { store, wrapper } = visit()
     await vi.advanceTimersByTimeAsync(1500)
     expect(store.messages).toEqual([])
     store.openPanel()
-    expect(store.showPermissionDialog).toBe(true)
-    expect(store.messages).toEqual([])
-    store.grantConsent()
+    expect(store.showPermissionDialog).toBe(false)
+    expect(store.isOpen).toBe(true)
+    expect(store.consentGiven).toBe(false)
+    expect(localStorage.getItem('xc_butler_consent')).toBeNull()
     await nextTick()
     expect(store.messages.map(m => m.content)).toEqual([CORP_RECEPTION_GREETING])
     expect(speakCorpIntro).not.toHaveBeenCalled()
@@ -72,7 +74,7 @@ describe('public reception', () => {
 
   it('reads subsequent replies only while the visitor enables the speaker', async () => {
     const { store, wrapper } = visit()
-    store.grantConsent()
+    store.openPanel()
     await nextTick()
     const panel = wrapper.getComponent(FloatingAgentPanel)
     wrapper.getComponent(FloatingAgentPanel).vm.$emit('toggle-read-aloud')

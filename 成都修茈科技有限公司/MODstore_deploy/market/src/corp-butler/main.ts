@@ -37,6 +37,7 @@ async function bootCorpButler() {
   await corpRouter.isReady()
 
   const store = useAgentStore(pinia)
+  store.enablePublicReception()
   const advisor = document.getElementById('xc-career-advisor') && resolveCorpPageId(location.pathname) === 'solutions'
   const stopSession = bindCorpReceptionSession(store, advisor ? 'advisor' : 'reception')
   if (stopSession) app.onUnmount(stopSession)

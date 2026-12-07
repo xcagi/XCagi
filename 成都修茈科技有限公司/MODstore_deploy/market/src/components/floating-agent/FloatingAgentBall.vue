@@ -5,7 +5,7 @@
     class="butler-ball"
     :class="{
       'butler-ball--light': forceLight || isLightTheme,
-      'butler-ball--consent-pending': !consentGiven,
+      'butler-ball--consent-pending': !canOpenPanel,
       'butler-ball--open': isOpen,
       'butler-ball--corp-anchor': props.corpMode,
       'butler-ball--dragging': isDraggingUi,
@@ -40,7 +40,7 @@
     <span v-else-if="unreadCount > 0 && !isOpen" class="butler-ball__badge">
       {{ unreadCount > 9 ? '9+' : unreadCount }}
     </span>
-    <span v-if="!consentGiven && !reception" class="butler-ball__hint">点我启用</span>
+    <span v-if="!canOpenPanel && !reception" class="butler-ball__hint">点我启用</span>
   </button>
 </template>
 
@@ -55,7 +55,7 @@ import { saveCorpBallPosition } from '../../corp-butler/corpBallPosition'
 
 const agentStore = useAgentStore()
 const trayStore = useButlerWorkbenchTrayStore()
-const { isOpen, consentGiven, unreadCount, position } = storeToRefs(agentStore)
+const { isOpen, canOpenPanel, unreadCount, position } = storeToRefs(agentStore)
 const { overflowCount: fileOverflowCount } = storeToRefs(trayStore)
 
 const props = defineProps<{
@@ -149,7 +149,7 @@ function onPointerUp(e: PointerEvent) {
 }
 
 function handleToggle() {
-  if (!agentStore.consentGiven) {
+  if (!agentStore.canOpenPanel) {
     agentStore.showPermissionDialog = true
     return
   }
