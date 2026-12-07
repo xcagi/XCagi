@@ -7,6 +7,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
+from tests.test_application.test_admin_duty_dispatch import _platform_account
 
 PACK_ROOT = Path(__file__).parents[1] / "mods_admin" / "_employees" / "top-architect"
 EMPLOYEES = "/api/mod/top-architect/employees"
@@ -178,12 +180,14 @@ def test_native_read_only_claim_cannot_override_a_write_or_an_unsettled_parent()
     assert execution_result_pending_state(result) == "unknown"
 
 
-def test_enterprise_desktop_cannot_run_control_plane_reviewer(admin_review, monkeypatch):
-    actor, repo = admin_review
+def test_enterprise_desktop_cannot_run_control_plane_reviewer(runtime_entry, monkeypatch):
+    state = runtime_entry
+    _platform_account(state)
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     with client() as api:
-        response = api.post(EMPLOYEE + "/run", headers=actor.headers, json=REVIEW)
+        response = api.post(EMPLOYEE + "/run", headers=state.actor.headers, json=REVIEW)
     body = response.json()
-    assert body["success"] is False and body["execution_state"] == "failed"
-    run = repo.get(body["run_id"])
-    assert run.status == "failed" and "violations" not in body["data"]
+    assert body["execution_state"] == "blocked" and body["success"] is False, body
+    assert body["error_code"] == "employee_product_plane_blocked"
+    assert "violations" not in body["data"]
+    assert not state.repository.list_recent()
