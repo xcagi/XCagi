@@ -25,18 +25,21 @@ _HEADER_QUESTIONS = frozenset({"question", "q", "问题", "questions"})
 _HEADER_ANSWERS = frozenset({"answer", "a", "答案", "answers"})
 
 
-def normalize_qa_pairs(raw: Any) -> list[dict[str, str]]:
+def normalize_qa_pairs(raw: Any, *, strict: bool = False) -> list[dict[str, str]]:
     """把列表、JSON 文本或 CSV/TSV 文本归一化为问答对列表。
 
     非法输入抛 ``ValueError``；空列表表示清空，不视为错误。
+    写入使用 strict，拒绝缺字段、非显式空批次及超容量，避免部分导入覆盖原数据。
     """
-    rows = _coerce_rows(raw)
+    rows = _coerce_rows(raw, strict=strict)
     pairs: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for question, answer in rows:
         question = str(question or "").strip()[:MAX_QUESTION_CHARS]
         answer = str(answer or "").strip()[:MAX_ANSWER_CHARS]
         if not question or not answer:
+            if strict:
+                raise ValueError("qa pairs require both question and answer")
             continue
         key = (question.casefold(), answer.casefold())
         if key in seen:
@@ -49,7 +52,9 @@ def normalize_qa_pairs(raw: Any) -> list[dict[str, str]]:
                 "answer": answer,
             }
         )
-        if len(pairs) >= MAX_QA_PAIRS:
+        if strict and len(pairs) > MAX_QA_PAIRS:
+            raise ValueError("QA exceeds dataset limit")
+        if not strict and len(pairs) >= MAX_QA_PAIRS:
             break
     return pairs
 
@@ -94,29 +99,34 @@ def scoped_qa_pairs(index: dict[str, Any] | None, tenant_id: str) -> list[dict[s
     ]
 
 
-def _coerce_rows(raw: Any) -> list[tuple[Any, Any]]:
+def _coerce_rows(raw: Any, *, strict: bool = False) -> list[tuple[Any, Any]]:
     if raw is None:
+        if strict:
+            raise ValueError("use an explicit empty list to clear QA pairs")
         return []
     if isinstance(raw, str):
-        return _rows_from_text(raw)
+        return _rows_from_text(raw, strict=strict)
     if isinstance(raw, dict):
         return _rows_from_dicts([raw])
     if isinstance(raw, (list, tuple)):
         if all(isinstance(item, dict) for item in raw):
             return _rows_from_dicts(list(raw))
-        return _rows_from_sequences(list(raw))
+        return _rows_from_sequences(list(raw), strict=strict)
     raise ValueError("qa pairs must be a list, mapping or CSV/TSV text")
 
 
-def _rows_from_text(text: str) -> list[tuple[Any, Any]]:
+def _rows_from_text(text: str, *, strict: bool = False) -> list[tuple[Any, Any]]:
     body = text.strip()
     if not body:
+        if strict:
+            raise ValueError("use an explicit empty list to clear QA pairs")
         return []
     if body[0] in "[{":
         try:
-            return _coerce_rows(json.loads(body))
+            decoded = json.loads(body)
         except ValueError as exc:
             raise ValueError("qa pairs JSON is not valid") from exc
+        return _coerce_rows(decoded, strict=strict)
     delimiter = "\t" if "\t" in body and "," not in body.split("\n", 1)[0] else ","
     rows = [
         row
@@ -130,6 +140,8 @@ def _rows_from_text(text: str) -> list[tuple[Any, Any]]:
         and len(rows[0]) >= 2
     ):
         rows = rows[1:]
+    if strict and (not rows or any(len(row) < 2 for row in rows)):
+        raise ValueError("qa pairs CSV/TSV requires question and answer rows")
     return [(row[0], row[1]) for row in rows if len(row) >= 2]
 
 
@@ -141,13 +153,15 @@ def _rows_from_dicts(rows: list[dict[str, Any]]) -> list[tuple[Any, Any]]:
     ]
 
 
-def _rows_from_sequences(rows: list[Any]) -> list[tuple[Any, Any]]:
+def _rows_from_sequences(rows: list[Any], *, strict: bool = False) -> list[tuple[Any, Any]]:
     pairs: list[tuple[Any, Any]] = []
     for row in rows:
         if isinstance(row, dict):
             pairs.append((_pick(row, _QUESTION_KEYS), _pick(row, _ANSWER_KEYS)))
         elif isinstance(row, (list, tuple)) and len(row) >= 2:
             pairs.append((row[0], row[1]))
+        elif strict:
+            raise ValueError("qa pairs require question and answer rows")
     return pairs
 
 
