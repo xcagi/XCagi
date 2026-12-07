@@ -170,3 +170,72 @@ def test_preview_includes_history_vs_previous_confirmed_report(tmp_path, monkeyp
         assert hist["total_gmv_delta_cny"] == -20.0
     finally:
         app.dependency_overrides.pop(require_user, None)
+
+
+def test_host_activity_preview_and_persisted_cycle_share_one_snapshot(tmp_path, monkeypatch):
+    import modstore_server.models as models
+    from modstore_server import reconciliation
+
+    monkeypatch.setenv("MODSTORE_DB_PATH", str(tmp_path / "host_recon.sqlite"))
+    orders_dir = tmp_path / "orders"
+    orders_dir.mkdir()
+    monkeypatch.setenv("MODSTORE_PAYMENT_ORDERS_DIR", str(orders_dir))
+    monkeypatch.setenv("XCAGI_FHD_INTERNAL_URL", "https://host.invalid")
+    monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "local-test-only")
+    models._engine = None
+    models._SessionFactory = None
+    models.init_db()
+
+    (orders_dir / "order_market.json").write_text(json.dumps({
+        "out_trade_no": "MARKET-1", "total_amount": "10.00", "status": "paid",
+        "paid_at": "2026-01-15T12:00:00+00:00",
+        "created_at": "2026-01-15T12:00:00+00:00",
+    }), encoding="utf-8")
+    host = {
+        "period_start": "2026-01-01T00:00:00+00:00",
+        "period_end": "2026-02-01T00:00:00+00:00",
+        "orders": [], "totals": {}, "anomalies": [],
+        "activity": [
+            {"kind": "payment_observed", "out_trade_no": "HOST-1",
+             "source_id": "HOST-TRADE", "amount_cents": 1234,
+             "occurred_at": "2026-01-15T12:00:00+00:00"},
+            {"kind": "refund_confirmed", "out_trade_no": "OLD-HOST",
+             "source_id": "REFUND-1", "amount_cents": 200,
+             "occurred_at": "2026-01-16T12:00:00+00:00"},
+        ],
+    }
+    calls = []
+
+    def fetch(url, **kwargs):
+        assert url.endswith("/api/internal/payment/reconciliation-period")
+        assert kwargs["params"]["include_activity"] == "true"
+        calls.append(url)
+        return types.SimpleNamespace(
+            status_code=200, json=lambda: {"success": True, "fhd_host_snapshot": host}
+        )
+
+    monkeypatch.setattr(reconciliation.httpx, "get", fetch)
+    app = create_app(load_default_config())
+    client = TestClient(app)
+    headers = {"X-Internal-Api-Key": "local-test-only"}
+    body = {"period_start": "2026-01-01T00:00:00", "period_end": "2026-02-01T00:00:00"}
+    response = client.post("/api/internal/reconciliation/preview", json=body, headers=headers)
+    assert response.status_code == 200
+    snap = response.json()["payment_reconcile"]["platform_snapshot"]
+    assert (snap["total_orders"], snap["total_gmv"], snap["refunds_amount"]) == (2, 22.34, 2.0)
+    assert len(calls) == 1
+
+    response = client.post("/api/internal/reconciliation/run-cycle", json=body, headers=headers)
+    assert response.status_code == 200
+    result = response.json()
+    assert len(calls) == 2
+    assert result["report"]["total_gmv"] == result["payment_reconcile"]["platform_snapshot"]["total_gmv"] == 22.34
+    with models.get_session_factory()() as session:
+        stored = session.get(models.ReconciliationReport, result["report_id"])
+        assert stored.total_orders == 2 and stored.refunds_amount == 2.0
+
+    host.pop("activity")
+    response = client.post("/api/internal/reconciliation/run-cycle", json=body, headers=headers)
+    assert response.status_code == 502
+    with models.get_session_factory()() as session:
+        assert session.query(models.ReconciliationReport).count() == 1

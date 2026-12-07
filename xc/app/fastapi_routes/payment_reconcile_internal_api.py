@@ -30,6 +30,7 @@ def api_fhd_reconciliation_period(
     request: Request,
     period_start: str = Query(..., description="ISO 8601"),
     period_end: str = Query(..., description="ISO 8601"),
+    include_activity: bool = False,
 ):
     _require_internal_api_key(request)
     from app.application.payment_reconciliation_app_service import (
@@ -43,7 +44,11 @@ def api_fhd_reconciliation_period(
         raise HTTPException(400, detail="invalid period_start or period_end")
     if end <= start:
         raise HTTPException(400, detail="period_end must be after period_start")
-    snap = compute_fhd_period_snapshot(start, end)
+    snap = (
+        compute_fhd_period_snapshot(start, end, include_activity=True)
+        if include_activity
+        else compute_fhd_period_snapshot(start, end)
+    )
     return JSONResponse(
         {
             "success": True,

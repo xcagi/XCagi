@@ -40,6 +40,7 @@ from modstore_server import payment_orders as _po
 from modstore_server.api.auth_deps import require_user
 from modstore_server.models import ReconciliationReport, User, get_session_factory
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.reconciliation_host_activity import utc_naive
 from modstore_server.reconciliation_snapshot import build_skill_payload as _build_skill_payload
 from modstore_server.reconciliation_snapshot import (
     compute_period_snapshot as _compute_period_snapshot,
@@ -107,14 +108,17 @@ def _fetch_fhd_host_snapshot(
         or os.environ.get("XCAGI_CS_INTAKE_LINK_SECRET")
         or ""
     ).strip()
-    if not base or not key:
+    if not base:
         return {"included": False, "reason": "fhd_internal_not_configured"}
+    if not key:
+        return {"included": False, "reason": "fhd_internal_key_missing"}
     try:
         resp = httpx.get(
             f"{base}/api/internal/payment/reconciliation-period",
             params={
                 "period_start": period_start.isoformat(),
                 "period_end": period_end.isoformat(),
+                "include_activity": "true",
             },
             headers={"X-Internal-Api-Key": key},
             timeout=30.0,
@@ -126,12 +130,12 @@ def _fetch_fhd_host_snapshot(
                 "detail": "宿主对账服务拒绝请求",
             }
         data = resp.json()
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or data.get("success") is not True:
             return {"included": False, "reason": "invalid_fhd_response"}
         snap = data.get("fhd_host_snapshot")
         if not isinstance(snap, dict):
             return {"included": False, "reason": "missing_fhd_host_snapshot"}
-        return {"included": True, **snap}
+        return {**snap, "included": True}
     except RECOVERABLE_ERRORS as exc:
         logger.warning("fetch fhd reconciliation snapshot failed: %s", exc)
         return {
@@ -147,7 +151,7 @@ def _fetch_fhd_host_snapshot(
 def _parse_dt(s: str) -> datetime:
     try:
         dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        return dt.replace(tzinfo=None) if dt.tzinfo else dt
+        return utc_naive(dt)
     except ValueError as exc:
         raise HTTPException(400, f"日期格式错误（期望 ISO 8601）：{s}") from exc
 
@@ -175,9 +179,11 @@ def _generate_report(
     session,
     period_start: datetime,
     period_end: datetime,
+    *,
+    snapshot: Optional[dict[str, Any]] = None,
 ) -> ReconciliationReport:
     """按时间段汇总并写入 ReconciliationReport 快照。"""
-    snap = _compute_period_snapshot(session, period_start, period_end)
+    snap = snapshot if snapshot is not None else _compute_period_snapshot(session, period_start, period_end)
     now = datetime.now(UTC).replace(tzinfo=None)
     report = ReconciliationReport(
         period_start=period_start,
@@ -282,8 +288,8 @@ def api_internal_run_reconciliation_cycle(
 
     sf = get_session_factory()
     with sf() as session:
-        report = _generate_report(session, period_start, period_end)
         snap = _compute_period_snapshot(session, period_start, period_end)
+        report = _generate_report(session, period_start, period_end, snapshot=snap)
         prev = _previous_confirmed_snapshot(session, period_start)
         skill = _build_skill_payload(
             snap,
