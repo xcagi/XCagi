@@ -131,3 +131,72 @@ def test_real_ledger_route_preserves_result_and_never_writes(trusted_actor, monk
     finally:
         event.remove(Engine, "before_cursor_execute", read_sql_only)
     assert dump() == before
+
+@pytest.mark.parametrize("by_code", [False, True])
+def test_filtered_ledger_paginates_matching_lines_with_stable_total(trusted_actor, by_code):
+    actor = trusted_actor(permissions=["tool.finance.ledger_query"])
+    day = date(2026, 1, 1)
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        selected = ChartOfAccount(tenant_id=actor.tenant_id, code="1122", name="selected")
+        other = ChartOfAccount(tenant_id=actor.tenant_id, code="6001", name="other")
+        db.add_all([selected, other])
+        db.flush()
+        selected_id = selected.id
+
+        def add_entry(number, account, references, *, status="posted", when=day):
+            db.add(
+                JournalEntry(
+                    tenant_id=actor.tenant_id,
+                    entry_no=number,
+                    journal_date=when,
+                    status=status,
+                    lines=[
+                        JournalEntryLine(
+                            tenant_id=actor.tenant_id,
+                            account_id=account.id,
+                            account_code=account.code,
+                            debit=1,
+                            credit=0,
+                            reference=reference,
+                        )
+                        for reference in references
+                    ],
+                )
+            )
+            db.flush()
+
+        add_entry("oldest", selected, ["a", "b"])
+        add_entry("matching", selected, ["c"])
+        add_entry("draft", selected, ["draft"], status="draft")
+        add_entry("before", selected, ["before"], when=day - timedelta(days=1))
+        for i in range(3):
+            add_entry(f"unrelated-{i}", other, [str(i)])
+    with tenant_scope(8), actor.factory.begin() as db:
+        foreign = ChartOfAccount(tenant_id=8, code="1122", name="foreign")
+        db.add(foreign)
+        db.flush()
+        db.add(JournalEntry(
+            tenant_id=8, entry_no="foreign", journal_date=day, status="posted",
+            lines=[JournalEntryLine(tenant_id=8, account_id=foreign.id,
+                                    account_code="1122", debit=1, credit=0)],
+        ))
+
+    params = {"account_code": "1122"} if by_code else {"account_id": selected_id}
+    executor = AgentToolExecutor()
+    def query(page):
+        return executor.execute(
+            AgentStep(
+                node_id=f"ledger-page-{page}", tool_id="finance", action="ledger_query",
+                params={**params, "page": page, "per_page": 2, "status": "posted",
+                        "start_date": day.isoformat(), "end_date": day.isoformat()},
+            ),
+            runtime_context=actor.context,
+        )
+
+    first, second, empty = (query(page) for page in (1, 2, 3))
+    for result in (first, second, empty):
+        assert result["success"] is True
+        assert result["total"] == 3
+    assert [row["reference"] for row in first["data"]] == ["c", "a"]
+    assert [row["reference"] for row in second["data"]] == ["b"]
+    assert empty["data"] == []
