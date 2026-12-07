@@ -295,3 +295,109 @@ def test_historical_inventory_never_creates_or_rebuilds_files(db_path):
     with pytest.raises(sqlite3.DatabaseError):
         inventory(db_path)
     assert db_path.read_bytes() == original
+
+
+def test_roster_comparison_uses_one_managed_account_and_preserves_both_backups(
+    tmp_path, monkeypatch, capsys
+):
+    import sys
+
+    from scripts.audit_historical_sync import ROSTER_FIELDS, main
+
+    history = tmp_path / "legacy.db"
+    managed = tmp_path / "managed.db"
+    for path in (history, managed):
+        with closing(sqlite3.connect(path)) as conn:
+            for table, fields in ROSTER_FIELDS.items():
+                columns = ", ".join(f"{field} TEXT COLLATE NOCASE" for field in fields)
+                conn.execute(
+                    f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, source_file TEXT, "
+                    f"owner_user_id TEXT COLLATE NOCASE, {columns})"
+                )
+            conn.commit()
+    with closing(sqlite3.connect(history)) as conn:
+        conn.executemany(
+            "INSERT INTO attendance_employees VALUES (?, ?, NULL, ?, 'D', 'M', 'G', '1', 'P', 'U')",
+            [
+                (1, "xcmax_sync", "Private"),
+                (2, "xcmax_sync", "private"),
+                (3, "xcmax_sync", "other"),
+                (4, "xcmax_sync", "   "),
+                (5, "manual", "ignore"),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO attendance_departments VALUES (1, 'xcmax_sync', NULL, 'D', 'M', 'G')"
+        )
+        conn.commit()
+    with closing(sqlite3.connect(managed)) as conn:
+        conn.executemany(
+            "INSERT INTO attendance_employees VALUES (?, ?, ?, ?, 'D', 'M', 'G', '1', ?, 'U')",
+            [
+                (11, "manual", "Account", "Private", "P"),
+                (12, "file", "Account", "Private", "P"),
+                (13, "manual", "Account", "private", "P"),
+                (14, "xcmax_sync", "Account", "other", "P"),
+                (15, "manual", "account", "other", "P"),
+                (16, "manual", "Account", "other", "Changed"),
+                (17, "", "Account", "other", "P"),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO attendance_departments VALUES (10, 'manual', 'Account', 'D', 'M', 'G')"
+        )
+        conn.commit()
+    original = history.read_bytes(), managed.read_bytes()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["audit", "--db", str(history), "--managed-db", str(managed), "--managed-owner", "Account"],
+    )
+    assert main() == 0
+    output = capsys.readouterr().out
+    assert "Private" not in output and "Account" not in output and "Changed" not in output
+    comparison = json.loads(output)["roster_comparison"]
+    assert comparison["status"] == "ownership_unverified"
+    assert comparison["tables"]["attendance_employees"]["rows"] == [
+        {"historical_id": 1, "status": "multiple_candidates", "payload_matches": 2},
+        {"historical_id": 2, "status": "single_candidate", "payload_matches": 1},
+        {"historical_id": 3, "status": "no_candidate", "payload_matches": 0},
+        {"historical_id": 4, "status": "identity_missing"},
+    ]
+    assert comparison["tables"]["attendance_departments"]["rows"] == [
+        {"historical_id": 1, "status": "single_candidate", "payload_matches": 1},
+    ]
+    assert (history.read_bytes(), managed.read_bytes()) == original
+
+
+def test_roster_comparison_preserves_unknown_schemas_and_requires_paired_inputs(
+    tmp_path, monkeypatch
+):
+    import sys
+
+    from scripts.audit_historical_sync import compare_roster, main
+
+    history, managed = tmp_path / "history.db", tmp_path / "managed.db"
+    with pytest.raises(FileNotFoundError):
+        compare_roster(history, managed, "A")
+    assert not history.exists() and not managed.exists()
+    for path in (history, managed):
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute(
+                "CREATE TABLE attendance_departments(id, source_file, department, main_department, attendance_group)"
+            )
+            conn.commit()
+    result = compare_roster(history, managed, "A")
+    assert result["tables"] == {
+        "attendance_employees": {"status": "historical_schema_unverified"},
+        "attendance_departments": {"status": "managed_schema_unverified"},
+    }
+    for missing in (
+        ["--managed-db", str(managed)],
+        ["--managed-owner", "A"],
+        ["--managed-db", str(managed), "--managed-owner", " "],
+    ):
+        monkeypatch.setattr(sys, "argv", ["audit", "--db", str(history), *missing])
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2

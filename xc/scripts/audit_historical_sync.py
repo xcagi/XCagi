@@ -20,6 +20,18 @@ KEYS = {
     "products": ("model_number", "name", "unit", "specification", "price"),
     "customers": ("customer_name", "contact_person", "contact_phone", "address", "purchase_unit"),
 }
+ROSTER_FIELDS = {
+    "attendance_employees": (
+        "employee_name",
+        "department",
+        "main_department",
+        "attendance_group",
+        "employee_no",
+        "position",
+        "user_id",
+    ),
+    "attendance_departments": ("department", "main_department", "attendance_group"),
+}
 
 
 @contextmanager
@@ -82,12 +94,67 @@ def inbox_inventory(path: Path) -> list[dict]:
         ]
 
 
+def compare_roster(historical_db: Path, managed_db: Path, managed_owner: str) -> dict:
+    """Compare tagged payloads with a single managed roster, without assigning ownership."""
+    if not managed_owner.strip():
+        raise ValueError("A managed roster owner is required")
+    result = {}
+    with read_snapshot(historical_db) as history, read_snapshot(managed_db) as managed:
+        for table, fields in ROSTER_FIELDS.items():
+            historical_columns = {r[1] for r in history.execute(f"PRAGMA table_info({table})")}
+            managed_columns = {r[1] for r in managed.execute(f"PRAGMA table_info({table})")}
+            if not {"id", "source_file", *fields} <= historical_columns:
+                result[table] = {"status": "historical_schema_unverified"}
+                continue
+            if not {"owner_user_id", "source_file", *fields} <= managed_columns:
+                result[table] = {"status": "managed_schema_unverified"}
+                continue
+
+            selected = ", ".join(fields)
+            # Byte-exact payloads. Imported databases can have NOCASE column collations.
+            grouped = ", ".join(f"{field} COLLATE BINARY" for field in fields)
+            candidates = {
+                row[:-1]: row[-1]
+                for row in managed.execute(
+                    f"SELECT {selected}, COUNT(*) FROM {table} "
+                    "WHERE owner_user_id COLLATE BINARY = ? AND trim(source_file) != '' "
+                    f"AND source_file != ? GROUP BY {grouped}",
+                    (managed_owner, MARKER),
+                )
+            }
+            rows = []
+            for row in history.execute(
+                f"SELECT id, {selected} FROM {table} WHERE source_file=? ORDER BY id", (MARKER,)
+            ):
+                if not str(row[1] or "").strip():
+                    rows.append({"historical_id": row[0], "status": "identity_missing"})
+                    continue
+                count = candidates.get(row[1:], 0)
+                status = {0: "no_candidate", 1: "single_candidate"}.get(
+                    count, "multiple_candidates"
+                )
+                rows.append({"historical_id": row[0], "status": status, "payload_matches": count})
+            result[table] = {
+                "status": "review_required" if rows else "no_marker_found",
+                "rows": rows,
+            }
+    return {"status": "ownership_unverified", "tables": result}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True, type=Path, help="Explicit historical SQLite backup")
     parser.add_argument("--sync-db", type=Path, help="Optional corresponding sync ledger backup")
+    parser.add_argument("--managed-db", type=Path, help="Official attendance roster SQLite backup")
+    parser.add_argument("--managed-owner", help="Target managed roster account username")
     args = parser.parse_args()
+    if (args.managed_db is None) != (args.managed_owner is None) or (
+        args.managed_owner is not None and not args.managed_owner.strip()
+    ):
+        parser.error("--managed-db and a nonempty --managed-owner are required together")
     report = inventory(args.db)
+    if args.managed_db is not None:
+        report["roster_comparison"] = compare_roster(args.db, args.managed_db, args.managed_owner)
     if args.sync_db is not None:
         report["inbox"] = inbox_inventory(args.sync_db)
     print(json.dumps(report, ensure_ascii=False, indent=2))
