@@ -47,6 +47,39 @@ def _tarball_release(tmp_path: Path, git_sha: str, **metadata: str):
     return out_dir, artifact, artifact_sha
 
 
+def test_server_release_checkout_identity_uses_head_and_rejects_old_sha(tmp_path: Path) -> None:
+    root = tmp_path / "checkout"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for message in ("old", "current"):
+        subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=Test", "-c",
+             "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", message],
+            check=True,
+        )
+
+    def rev(ref: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", ref], text=True
+        ).strip()
+
+    old, current = rev("HEAD^"), rev("HEAD")
+    script = FHD_ROOT / "scripts/deploy/lib/version.sh"
+    for expected in ("", "local", current):
+        result = _run_bash(
+            "-c", 'source "$1"; release_checkout_sha "$2" "$3"',
+            "test", str(script), str(root), expected, env={},
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == current
+    result = _run_bash(
+        "-c", 'source "$1"; release_checkout_sha "$2" "$3"',
+        "test", str(script), str(root), old, env={},
+    )
+    assert result.returncode != 0
+    assert "differs from checked-out Git HEAD" in result.stderr
+
+
 def test_server_release_bundles_and_bootstraps_vendored_langgraph() -> None:
     pack = (FHD_ROOT / "scripts/deploy/fhd-pack-release.sh").read_text(encoding="utf-8")
     apply = (FHD_ROOT / "scripts/deploy/fhd-apply-release.sh").read_text(encoding="utf-8")
