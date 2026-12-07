@@ -7,8 +7,6 @@
         'butler-float-root--speaking': introSpeaking,
       }"
     >
-      <AgentPermissionDialog v-if="showPermissionDialog" corp-mode :reception="reception" :advisor-mode="isAdvisorPage" @agree="onConsentAgreed" @dismiss="agentStore.dismissLater()" />
-
       <FloatingAgentBall v-if="!isAdvisorPage" :is-speaking="introSpeaking" force-light corp-mode :reception="reception" />
       <Transition name="panel-pop">
         <FloatingAgentPanel
@@ -132,7 +130,6 @@ import {
   speakCorpIntro,
   stopCorpIntroSpeech,
 } from './corpPageIntro'
-import AgentPermissionDialog from '../components/floating-agent/AgentPermissionDialog.vue'
 import FloatingAgentBall from '../components/floating-agent/FloatingAgentBall.vue'
 import FloatingAgentPanel from '../components/floating-agent/FloatingAgentPanel.vue'
 import CorpContactIntakeModal from '../components/floating-agent/CorpContactIntakeModal.vue'
@@ -140,15 +137,14 @@ import TtsSubtitleOverlay from '../components/TtsSubtitleOverlay.vue'
 
 const props = defineProps<{ reception?: boolean }>()
 const agentStore = useAgentStore()
-const { isOpen, showPermissionDialog, position } = storeToRefs(agentStore)
+const { isOpen, position } = storeToRefs(agentStore)
 const { handleInput: engineHandleInput, runIntakeTask: engineRunIntakeTask } = useCorpAgentEngine()
-const pendingIntakeAction = ref<QuickAction | null>(null)
 const introSpeaking = ref(false)
 const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
 // Reuse the management-side portrait copied from desktop public assets by materializeSiteBrand.
 const advisorAvatarUrl = '/corp-butler/ai-butler-male-avatar-v1.jpg'
 const advisorAvatarFailed = ref(false)
-const advisorDraft = ref(isAdvisorPage && agentStore.consentGiven ? takeCorpAdvisorDraft() : '')
+const advisorDraft = ref(isAdvisorPage ? takeCorpAdvisorDraft() : '')
 const advisorPane = ref<'chat' | 'plan'>('chat')
 const advisorPrompts = ['我们重复工作很多，想提高效率', '了解本地部署和收费', '我想招聘 AI 员工', '帮我制定企业解决方案']
 const advisorInput = ref<HTMLTextAreaElement | null>(null)
@@ -246,10 +242,6 @@ function transferAdvisorPlan() {
 async function submitAdvisor() {
   const message = advisorDraft.value.trim()
   if (!message || agentStore.isLoading) return
-  if (!agentStore.consentGiven) {
-    agentStore.openPanel()
-    return
-  }
   advisorDraft.value = ''
   const request = engineHandleInput(message)
   await nextTick()
@@ -267,7 +259,7 @@ watch(isOpen, (open) => {
     stopSpeech()
     return
   }
-  if (!agentStore.consentGiven || greeted) return
+  if (greeted) return
   greeted = true
   if (!claimCorpReceptionGreeting() || agentStore.messages.length) return
   agentStore.addMessage({
@@ -332,20 +324,6 @@ async function runIntakeTask(action: QuickAction): Promise<void> {
   await speakAssistantReply()
 }
 
-function flushPendingIntakeFill() {
-  const action = pendingIntakeAction.value
-  if (!action) return
-  pendingIntakeAction.value = null
-  agentStore.openPanel()
-  void runIntakeTask(action)
-}
-
-function onConsentAgreed() {
-  agentStore.grantConsent()
-  flushPendingIntakeFill()
-  if (isAdvisorPage) void submitAdvisor()
-}
-
 /** 联系页右侧是问卷主栏，管家改锚定左下角避免遮挡选项 */
 const isContactPage = computed(() => {
   if (typeof window === 'undefined') return false
@@ -369,9 +347,7 @@ function onViewportResize() {
 function onIntakeAssist(ev: Event) {
   const detail = (ev as CustomEvent<{ message?: string; prompt?: string; filled?: boolean }>).detail || {}
   if (detail.filled) {
-    if (agentStore.consentGiven) {
-      agentStore.openPanel()
-    }
+    agentStore.openPanel()
     return
   }
   const action: QuickAction = {
@@ -381,11 +357,6 @@ function onIntakeAssist(ev: Event) {
   }
   if (detail.prompt?.trim()) {
     action.payload = { prompt: detail.prompt.trim() }
-  }
-  if (!agentStore.consentGiven) {
-    pendingIntakeAction.value = action
-    agentStore.showPermissionDialog = true
-    return
   }
   agentStore.openPanel()
   void runIntakeTask(action)
@@ -521,8 +492,7 @@ onBeforeUnmount(() => {
 }
 
 .butler-float-root--corp .butler-ball,
-.butler-float-root--corp .butler-panel,
-.butler-float-root--corp .perm-overlay {
+.butler-float-root--corp .butler-panel {
   pointer-events: auto !important;
 }
 
