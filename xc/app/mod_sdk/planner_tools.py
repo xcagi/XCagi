@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
+from app.utils.deployment import env_flag as _truthy_env
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 PLANNER_FACADE_MOD_ID = "xcagi-planner-bridge"
@@ -19,10 +20,6 @@ PLANNER_FACADE_MOD_ID = "xcagi-planner-bridge"
 logger = logging.getLogger(__name__)
 
 ExecuteToolFn = Callable[..., str]
-
-
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_planner_mod_dir() -> Path | None:
