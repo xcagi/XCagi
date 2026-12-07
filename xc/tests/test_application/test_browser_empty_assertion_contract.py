@@ -53,3 +53,17 @@ def test_nonempty_and_visibility_expectations_unchanged():
         BrowserCheck(kind="visible", locator=locator, expected="")
     with pytest.raises(ValidationError):
         BrowserCheck(kind="url", locator=locator, expected="https://example.invalid")
+
+
+@pytest.mark.parametrize("expected", ["true", "false"])
+def test_checked_assertion_receipt_uses_observed_boolean(expected):
+    control = BrowserCheck(kind="checked", locator={"label": "Accept"}, expected=expected)
+    wire = control.model_dump(exclude_none=True)
+    assert observed_assertion(wire, expected == "true")["status"] == "passed"
+    assert observed_assertion(wire, expected != "true")["status"] == "failed"
+
+
+@pytest.mark.parametrize("extra", [{}, {"expected": ""}, {"expected": "yes"}, {"expected": False}])
+def test_checked_assertion_requires_explicit_state(extra):
+    with pytest.raises(ValidationError):
+        BrowserCheck.model_validate({"kind": "checked", "locator": {"label": "Accept"}, **extra})
