@@ -65,3 +65,30 @@ it('version evolution is reachable in desktop, mobile and the homepage footer', 
     expect(links[0].getAttribute('href')).toBe('/download/releases')
   }
 })
+
+it('developer center exposes real market routes and runnable examples without scripts', () => {
+  const page = parse(readFileSync(join(site, 'developer.html'), 'utf8'))
+  const main = page.querySelector('main')!
+  const hrefs = Array.from(main.querySelectorAll('a'), (link) => link.getAttribute('href'))
+  for (const target of [
+    '/market/workbench/unified',
+    '/market/workbench/repository',
+    '/market/workbench/employee',
+    '/market/dev?tab=tokens',
+    '/market/dev?tab=webhooks',
+    '/market/dev?tab=docs',
+  ]) expect(hrefs).toContain(target)
+  const router = readFileSync(join(site, 'MODstore_deploy/market/src/router/index.ts'), 'utf8')
+  expect(router).toContain("path: '/dev'")
+  expect(router).toContain("path: 'repository'")
+  expect(router).toContain("path: 'employee'")
+  expect(router).toContain("path: 'unified'")
+  for (const target of ['quickstart', 'open-api', 'xcauto']) expect(page.getElementById(target)).not.toBeNull()
+  const examples = Array.from(main.querySelectorAll('pre code'), (code) => code.textContent ?? '')
+  expect(examples).toHaveLength(3)
+  expect(examples.every((example) => example.trim().startsWith('curl --fail-with-body'))).toBe(true)
+  expect(examples.join('\n')).toContain('/v1/mod-sync/mods')
+  expect(main.textContent).toContain('通用员工、工作流与管理接口不接受 PAT')
+  expect(main.textContent).toContain('仅在专用计费服务明确启用时可用')
+  expect(main.textContent).not.toContain('写操作走 PAT')
+})
