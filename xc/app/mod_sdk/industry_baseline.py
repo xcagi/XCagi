@@ -56,6 +56,12 @@ def _dedupe(seq: list[str]) -> list[str]:
     return out
 
 
+def is_legacy_only_industry(industry_id: str) -> bool:
+    """Legacy industry bindings may be read, but are not new industry choices."""
+    doc = load_industry_baseline_document()
+    return str(industry_id or "").strip() in (doc.get("legacy_only_industry_ids") or ["考勤"])
+
+
 def _industry_row(industry_id: str) -> dict[str, Any]:
     doc = load_industry_baseline_document()
     industries = doc.get("industries") or {}
@@ -226,9 +232,9 @@ def industry_entitled_for_client_mods(industry_id: str, entitled_mod_ids: set[st
     )
 
     iid = str(industry_id or "").strip()
-    if not iid:
+    if not iid or is_legacy_only_industry(iid):
         return False
-    # 开放引导行业(涂料/考勤等中性行业包随产品分发)在引导期始终可选，
+    # 开放引导行业(涂料等中性行业包随产品分发)在引导期始终可选，
     # 不受"市场客户 Mod 权益"限制——否则新注册企业账号选不到自己注册的行业。
     try:
         doc = load_industry_baseline_document()
@@ -267,6 +273,8 @@ def filter_onboarding_catalog_for_entitlements(
         if not isinstance(pkg, dict):
             continue
         iid = str(pkg.get("industry_id") or "").strip()
+        if is_legacy_only_industry(iid):
+            continue
         row = dict(pkg)
         if industry_entitled_for_client_mods(iid, entitled):
             row["selectable"] = True
@@ -283,6 +291,8 @@ def filter_onboarding_catalog_for_entitlements(
             preview_pkgs.append(pkg)
             continue
         iid = str(pkg.get("industry_id") or "").strip()
+        if is_legacy_only_industry(iid):
+            continue
         row = dict(pkg)
         if iid and iid not in open_by_id and industry_entitled_for_client_mods(iid, entitled):
             row["selectable"] = True
@@ -357,12 +367,14 @@ async def build_onboarding_industry_catalog_for_request(request) -> dict[str, An
         uid_industry = delivery_industry or _user_industry_id(user)
         if uid_industry:
             forced_ids.add(uid_industry)
+            if is_legacy_only_industry(uid_industry):
+                meta["selected_industry_id"] = uid_industry
         owner_id = resolve_workspace_owner_id(request, user)
         if owner_id:
             meta["owner_id"] = owner_id
             prefs = get_workspace_prefs(owner_id)
             selected = delivery_industry or str(prefs.get("selected_industry_id") or "").strip()
-            if selected:
+            if selected and (not is_legacy_only_industry(selected) or selected == uid_industry):
                 meta["selected_industry_id"] = selected
                 forced_ids.add(selected)
 
@@ -389,7 +401,10 @@ async def build_onboarding_industry_catalog_for_request(request) -> dict[str, An
 
 def build_onboarding_industry_catalog() -> dict[str, Any]:
     doc = load_industry_baseline_document()
-    open_ids = _dedupe([str(x) for x in (doc.get("onboarding_open_industry_ids") or []) if x])
+    open_ids = _dedupe([
+        str(x) for x in (doc.get("onboarding_open_industry_ids") or [])
+        if x and not is_legacy_only_industry(str(x))
+    ])
 
     presets_doc: dict[str, Any] = {}
     try:
@@ -412,7 +427,11 @@ def build_onboarding_industry_catalog() -> dict[str, Any]:
     if not isinstance(preset_ids, list):
         preset_ids = list((presets or {}).keys())
     preview_ids = _dedupe(
-        [str(x) for x in preset_ids if str(x or "").strip() and str(x).strip() not in open_ids]
+        [
+            str(x) for x in preset_ids
+            if str(x or "").strip() and str(x).strip() not in open_ids
+            and not is_legacy_only_industry(str(x))
+        ]
     )
     preview_packages = [
         _onboarding_package_row(iid, selectable=False, presets=presets) for iid in preview_ids
