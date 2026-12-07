@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.application import chat_stream_replay
@@ -202,7 +203,9 @@ async def _follow_replay(
             yield revoked
             return
         try:
-            rows = chat_stream_replay.events_after(turn_id, cursor, owner=owner, tenant=tenant)
+            rows = await run_in_threadpool(
+                chat_stream_replay.events_after, turn_id, cursor, owner=owner, tenant=tenant
+            )
             for row in rows:
                 if not await authorize():
                     yield revoked
@@ -213,9 +216,11 @@ async def _follow_replay(
                     deadline = time.monotonic() + idle_timeout
                 if (row.get("payload") or {}).get("type") != "stream_scope":
                     yield _replay_line(row)
-            if chat_stream_replay.finish_status(turn_id, owner=owner, tenant=tenant):
-                for row in chat_stream_replay.events_after(
-                    turn_id, cursor, owner=owner, tenant=tenant
+            if await run_in_threadpool(
+                chat_stream_replay.finish_status, turn_id, owner=owner, tenant=tenant
+            ):
+                for row in await run_in_threadpool(
+                    chat_stream_replay.events_after, turn_id, cursor, owner=owner, tenant=tenant
                 ):
                     if not await authorize():
                         yield revoked
@@ -227,7 +232,9 @@ async def _follow_replay(
             # 租约消失且无终态：生产端已失联，明确落中断事件而不是空等到超时。
             if (
                 time.monotonic() - started > chat_stream_replay.LEASE_TTL_SECONDS + 5
-                and not chat_stream_replay.lease_alive(turn_id, owner=owner, tenant=tenant)
+                and not await run_in_threadpool(
+                    chat_stream_replay.lease_alive, turn_id, owner=owner, tenant=tenant
+                )
             ):
                 yield _replay_error_line("STREAM_INTERRUPTED", "对话流已中断，请重试。")
                 return
@@ -265,13 +272,19 @@ async def _follow_scoped_replay(
             if not await authorize():
                 yield revoked
                 return
-            rows = chat_stream_replay.events_after(turn_id, owner=owner, tenant=tenant, limit=1)
+            rows = await run_in_threadpool(
+                chat_stream_replay.events_after, turn_id, owner=owner, tenant=tenant, limit=1
+            )
             if rows:
                 break
             if (
                 time.monotonic() >= deadline
-                or chat_stream_replay.finish_status(turn_id, owner=owner, tenant=tenant)
-                or not chat_stream_replay.lease_alive(turn_id, owner=owner, tenant=tenant)
+                or await run_in_threadpool(
+                    chat_stream_replay.finish_status, turn_id, owner=owner, tenant=tenant
+                )
+                or not await run_in_threadpool(
+                    chat_stream_replay.lease_alive, turn_id, owner=owner, tenant=tenant
+                )
             ):
                 raise chat_stream_replay.ReplayBackendUnavailable("原流缺少范围证据")
             await asyncio.sleep(0.1)
@@ -563,8 +576,12 @@ async def ai_chat_stream_resume(
     owner = str(principal.user_id)
     tenant = str(principal.tenant_id or "")
     try:
-        has_replay = chat_stream_replay.has_replay(turn_id, owner=owner, tenant=tenant)
-        status = chat_stream_replay.finish_status(turn_id, owner=owner, tenant=tenant)
+        has_replay = await run_in_threadpool(
+            chat_stream_replay.has_replay, turn_id, owner=owner, tenant=tenant
+        )
+        status = await run_in_threadpool(
+            chat_stream_replay.finish_status, turn_id, owner=owner, tenant=tenant
+        )
     except chat_stream_replay.ReplayBackendUnavailable:
         raise HTTPException(status_code=503, detail="断线续传服务暂不可用，请稍后重试。") from None
     if not has_replay and not status:
