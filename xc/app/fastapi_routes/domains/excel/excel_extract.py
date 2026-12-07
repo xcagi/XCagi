@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.application.shipment_excel_elt_security import (
     ShipmentEltPathError,
@@ -245,6 +247,23 @@ def extract_from_excel(data: dict[str, Any] = Body(default_factory=dict)):
         return JSONResponse({"success": False, "message": _EXCEL_UNAVAILABLE}, status_code=500)
 
 
+def _extract_uploaded_excel(
+    filename: str, body: bytes, sheet_name: str | None, header_row: int, parse_mode: str
+) -> JSONResponse:
+    # Validate the existing output root before creating a per-request directory.
+    target = resolve_elt_output_path(Path(TEMP_EXCEL_DIR) / filename)
+    with tempfile.TemporaryDirectory(prefix="extract-", dir=target.parent) as directory:
+        file_path = resolve_elt_output_path(Path(directory) / filename)
+        with file_path.open("xb") as stream:
+            stream.write(body)
+        mode = (parse_mode or "").strip().lower()
+        if mode in ("attendance_detail", "attendance", "考勤明细"):
+            result, status = _extract_attendance_detail_roster(file_path, sheet_name)
+        else:
+            result, status = _extract_from_excel(file_path, sheet_name, header_row)
+        return JSONResponse(result, status_code=status)
+
+
 @router.post("/extract/upload")
 async def extract_upload(
     excel_file: UploadFile | None = File(default=None),
@@ -264,18 +283,10 @@ async def extract_upload(
         if not upload_name:
             return JSONResponse({"success": False, "message": "文件名无效"}, status_code=400)
         filename = f"extract_{timestamp}_{upload_name}"
-        file_path = resolve_elt_output_path(Path(TEMP_EXCEL_DIR) / filename)
         body = await excel_file.read()
-        with open(file_path, "wb") as f:
-            f.write(body)
-        mode = (parse_mode or "").strip().lower()
-        if mode in ("attendance_detail", "attendance", "考勤明细"):
-            result, status = _extract_attendance_detail_roster(file_path, sheet_name)
-        else:
-            result, status = _extract_from_excel(file_path, sheet_name, header_row)
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        return JSONResponse(result, status_code=status)
+        return await run_in_threadpool(
+            _extract_uploaded_excel, filename, body, sheet_name, header_row, parse_mode
+        )
     except RECOVERABLE_ERRORS:
         logger.exception("上传并提取 Excel 数据失败")
         return JSONResponse({"success": False, "message": _EXCEL_UNAVAILABLE}, status_code=500)

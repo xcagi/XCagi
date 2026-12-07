@@ -241,6 +241,7 @@
   <small>活动结束后软件长期买断价和定制起价不变。</small>
 </div>
         <p class="home-more">免费体验仅含个人基础功能，不含企业业务模块。</p>
+        <p class="home-more"><span id="home-release-status" aria-live="polite">正在核对官方下载版本…</span> · <a href="/download">查看各平台下载</a></p>
         <p class="home-platforms" aria-label="正式平台状态">平台状态：Windows <span data-platform-status="Windows 桌面">签约级</span><i></i>macOS <span data-platform-status="macOS 桌面">签约级</span><i></i>Android <span data-platform-status="Android">实验骨架·非签约级</span><i></i>Web <span data-platform-status="Web / 后端">签约级</span></p>
       </div>
       <figure class="home-hero-figure">
@@ -345,6 +346,28 @@
     })
     .catch(function () { /* 拉取失败保留占位文案，不手写事实 */ })
     .then(function () { factsLoaded = true; armHero() })
+})()
+</script>
+<script src="/release-data.js"></script>
+<script>
+;(function () {
+  'use strict'
+  var status = document.getElementById('home-release-status')
+  var releases = window.XCReleaseData
+  if (!status) return
+  if (!releases || typeof releases.watch !== 'function') {
+    status.textContent = '下载版本请以下载中心为准'
+    return
+  }
+  releases.watch(function (snapshot) {
+    var current = releases.view(snapshot.pointer, snapshot.manifest, snapshot.windowsHotfix)
+    var platforms = [['win', 'x64', 'Windows'], ['mac', 'arm64', 'macOS Apple Silicon'], ['mac', 'x64', 'macOS Intel'], ['android', '', 'Android 实验版']]
+    var available = platforms.map(function (row) {
+      var result = current.platform(row[0], row[1])
+      return result.artifact ? row[2] + ' v' + result.version + (result.temporary ? '（临时包）' : '') : ''
+    }).filter(Boolean)
+    status.textContent = available.length ? '当前开放下载：' + available.join(' / ') : '当前未核实可下载的安装包'
+  })
 })()
 </script>
 <script src="./main.js?v=20261125launch"></script>
