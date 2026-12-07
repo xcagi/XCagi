@@ -21,6 +21,17 @@ def to_decimal(value: Any) -> Decimal:
     return Decimal(str(value))
 
 
+def valid_journal_amount(amount: Decimal) -> bool:
+    """Validate Numeric(18, 2), the SQLite decimal readback and the numeric API receipt."""
+    if not amount.is_finite() or not 0 <= amount <= Decimal("9999999999999999.99"):
+        return False
+    cent = Decimal("0.01")
+    if amount != amount.quantize(cent):
+        return False
+    encoded = float(amount)
+    return Decimal(str(encoded)) == amount and Decimal.from_float(encoded).quantize(cent) == amount
+
+
 DEFAULT_CHART_OF_ACCOUNTS: list[dict[str, Any]] = [
     {"code": "1401", "name": "库存商品", "type": "asset", "debit_credit": "debit"},
     {"code": "2201", "name": "应付账款", "type": "liability", "debit_credit": "credit"},

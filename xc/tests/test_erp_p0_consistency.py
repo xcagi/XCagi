@@ -479,3 +479,42 @@ def test_purchase_cross_table_reconciliation_checks_batch_and_payable(tmp_path, 
             assert denied["reason_code"] == "completed_purchase_receipt_required"
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("amounts", "accepted"),
+    [
+        (["0.01", "50.25"], True),
+        (["10000000000000001"], False),
+        (["9007199254740992.01"], False),
+        (["5000000000000000.00"] * 2, False),
+        (["9999999999999999.99"], False),
+        (["999999999999999.99"], False),
+    ],
+)
+def test_journal_preserves_exact_cents_through_commit_and_reply(tmp_path, amounts, accepted):
+    from app.db.models.accounting import ChartOfAccount, JournalEntry, JournalEntryLine
+    from app.domain.shared_services.accounting_services import create_journal_entry
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'amounts.sqlite'}")
+    for model in (ChartOfAccount, JournalEntry, JournalEntryLine):
+        model.__table__.create(engine)
+    lines = [
+        {"account_code": "1001", side: amount} for amount in amounts for side in ("debit", "credit")
+    ]
+    with Session(engine) as db:
+        result = create_journal_entry({"entry_no": "precision", "lines": lines}, db=db)
+        assert result["success"] is accepted
+        db.commit()
+    with Session(engine) as db:
+        if accepted:
+            amount = sum(map(Decimal, amounts))
+            entry = db.query(JournalEntry).one()
+            assert entry.debit_total == entry.credit_total == amount
+            assert Decimal(str(result["data"]["debit_total"])) == amount
+            assert [line.debit + line.credit for line in entry.lines] == [
+                Decimal(row.get("debit", row.get("credit"))) for row in lines
+            ]
+        else:
+            assert db.query(JournalEntry).count() == db.query(JournalEntryLine).count() == 0
+    engine.dispose()

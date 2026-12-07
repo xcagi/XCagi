@@ -19,6 +19,7 @@ from app.domain.shared_services.accounting_values import (
 )
 from app.domain.shared_services.accounting_values import (
     DEFAULT_CHART_OF_ACCOUNTS,
+    valid_journal_amount,
 )
 from app.domain.shared_services.accounting_values import (
     to_decimal as _to_decimal,
@@ -56,9 +57,7 @@ def query_financial_ledger(
             q = q.filter(JournalEntry.journal_date >= start_date)
         if end_date:
             q = q.filter(JournalEntry.journal_date <= end_date)
-        q = q.order_by(JournalEntry.journal_date.desc(), JournalEntry.id.desc())
-        total = q.count()
-        entries = q.offset((page - 1) * per_page).limit(per_page).all()
+        entry_order = (JournalEntry.journal_date.desc(), JournalEntry.id.desc())
 
         if account_id is not None or account_code:
             account = (
@@ -72,38 +71,44 @@ def query_financial_ledger(
             )
             if account is None:
                 return {"success": False, "message": "科目不存在", "data": []}
-            lines = []
-            for entry in entries:
-                for line in entry.lines:
-                    if account_id is not None and line.account_id != account_id:
-                        continue
-                    if account_code and line.account_code != account_code:
-                        continue
-                    lines.append(
-                        {
-                            "entry_id": entry.id,
-                            "entry_no": entry.entry_no,
-                            "journal_date": (
-                                entry.journal_date.isoformat() if entry.journal_date else None
-                            ),
-                            "description": entry.description,
-                            "account_code": line.account_code,
-                            "account_name": line.account_name,
-                            "debit": _to_float(line.debit),
-                            "credit": _to_float(line.credit),
-                            "partner_name": line.partner_name,
-                            "reference": line.reference,
-                        }
-                    )
+            matches = q.add_entity(JournalEntryLine).join(JournalEntry.lines)
+            if account_id is not None:
+                matches = matches.filter(JournalEntryLine.account_id == account_id)
+            if account_code:
+                matches = matches.filter(JournalEntryLine.account_code == account_code)
+            total = matches.count()
+            page_rows = (
+                matches.order_by(*entry_order, JournalEntryLine.id)
+                .offset((page - 1) * per_page)
+                .limit(per_page)
+                .all()
+            )
+            lines = [
+                {
+                    "entry_id": entry.id,
+                    "entry_no": entry.entry_no,
+                    "journal_date": entry.journal_date.isoformat() if entry.journal_date else None,
+                    "description": entry.description,
+                    "account_code": line.account_code,
+                    "account_name": line.account_name,
+                    "debit": _to_float(line.debit),
+                    "credit": _to_float(line.credit),
+                    "partner_name": line.partner_name,
+                    "reference": line.reference,
+                }
+                for entry, line in page_rows
+            ]
             return {
                 "success": True,
                 "data": lines,
-                "total": len(lines),
+                "total": total,
                 "page": page,
                 "per_page": per_page,
                 "account": account.to_dict(),
             }
 
+        total = q.count()
+        entries = q.order_by(*entry_order).offset((page - 1) * per_page).limit(per_page).all()
         return {
             "success": True,
             "data": [e.to_dict() for e in entries],
@@ -150,14 +155,10 @@ def _create_journal_entry(data: dict[str, Any], db: Any) -> dict[str, Any]:
             debit = _to_decimal(item.get("debit", 0))
             credit = _to_decimal(item.get("credit", 0))
             for amount in (debit, credit):
-                if (
-                    not amount.is_finite()
-                    or amount < 0
-                    or amount != amount.quantize(Decimal("0.01"))
-                ):
-                    raise ValueError("会计金额必须是非负、最多两位小数的有限数")
+                if not valid_journal_amount(amount):
+                    raise ValueError("金额超出可精确表示的范围")
         except (ValueError, TypeError, InvalidOperation):
-            return {"success": False, "message": "会计金额必须是非负、最多两位小数的有限数"}
+            return {"success": False, "message": "会计金额须为非负整分且在可精确表示的范围内"}
         if (debit > 0) == (credit > 0):
             return {"success": False, "message": "分录行必须且只能有一侧借贷金额"}
         if status == "posted" and not (account_code or account):
@@ -182,6 +183,9 @@ def _create_journal_entry(data: dict[str, Any], db: Any) -> dict[str, Any]:
             "success": False,
             "message": f"借贷不平衡: 借 {debit_total} vs 贷 {credit_total}",
         }
+
+    if not valid_journal_amount(debit_total):
+        return {"success": False, "message": "凭证合计超出可精确表示的金额范围"}
 
     entry_no = data.get("entry_no") or _generate_entry_no()
     entry = JournalEntry(
