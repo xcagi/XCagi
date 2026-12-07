@@ -147,7 +147,7 @@ def _create_journal_entry(data: dict[str, Any], db: Any) -> dict[str, Any]:
         account_id = item.get("account_id")
         account_code = str(item.get("account_code") or "").strip() or None
         account = None
-        if account_id:
+        if account_id is not None and account_id != "":
             account = _find_account(db, account_id)
             if account is None or (account_code is not None and account_code != account.code):
                 return {"success": False, "message": "会计科目 ID 与编码不一致或科目不存在"}
@@ -228,10 +228,20 @@ def _create_journal_entry(data: dict[str, Any], db: Any) -> dict[str, Any]:
     }
 
 
-def _find_account(db: Any, account_id: int) -> ChartOfAccount | None:
+def _find_account(db: Any, account_id: Any) -> ChartOfAccount | None:
+    if isinstance(account_id, str):
+        digits = account_id.strip().removeprefix("+")
+        if not digits.isascii() or not digits.isdecimal():
+            return None
+        digits = digits.lstrip("0") or "0"
+        if len(digits) > 19:
+            return None
+        account_id = int(digits)
+    if type(account_id) is not int or not 0 < account_id <= 2**63 - 1:
+        return None
     return cast(
         "ChartOfAccount | None",
-        db.query(ChartOfAccount).filter(ChartOfAccount.id == int(account_id)).first(),
+        db.query(ChartOfAccount).filter(ChartOfAccount.id == account_id).first(),
     )
 
 
