@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 CREATE INDEX IF NOT EXISTS idx_tools_tenant ON tools(tenant_id, status);
 CREATE INDEX IF NOT EXISTS idx_calls_tool ON calls(tool_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_calls_tool_tenant ON calls(tool_id, tenant_id);
 CREATE INDEX IF NOT EXISTS idx_events_tenant ON events(tenant_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_tenant_tool ON events(tenant_id, tool_id, id);
 """
