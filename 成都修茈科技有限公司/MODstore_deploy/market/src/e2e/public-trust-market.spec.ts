@@ -12,7 +12,7 @@ test('a guest can browse, filter and open a public product before signing in to 
   const writes: string[] = []
   const authorizedReads: string[] = []
 
-  await page.route('**/api/**', async (route) => {
+  await page.route(url => url.pathname.startsWith('/api/'), async (route) => {
     const request = route.request()
     const { pathname, searchParams } = new URL(request.url())
     if (pathname === '/api/payment/checkout' || pathname.endsWith('/buy')) {
