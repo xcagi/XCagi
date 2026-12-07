@@ -159,8 +159,14 @@
     if (typeof text === 'string') el.textContent = text
     return el
   }
-  function publicTitle(release) {
-    if (release.publication_state === 'candidate' || release.publication_state === 'accepted') return '产品能力升级'
+  function publicTitle(release, notes) {
+    if (release.publication_state === 'candidate' || release.publication_state === 'accepted') {
+      if (!notes.size) return '版本记录'
+      var title = typeof release.title === 'string' ? release.title : ''
+      // A platform-specific historical title identifies the work, not release readiness.
+      if (/^HarmonyOS ARM64/.test(title)) return notes.has('架构') ? '鸿蒙端架构统一' : '鸿蒙端适配进展'
+      return '产品能力升级'
+    }
     var title = typeof release.title === 'string' ? release.title.trim() : ''
     title = title.replace(/验证版本$/, '验证').replace(/与 CI /, '与系统').replace(/认证、异步、锁与系统全面硬化/, '认证、异步与并发可靠性')
     return title && !internal.test(title) ? title : '功能与体验更新'
@@ -218,13 +224,7 @@
       return /^[\d]+(?:\.(?:\d+|x)){1,3}$/i.test(release.version)
     }).map(function (release) {
       return { release:release, notes:productNotes(release) }
-    }).filter(function (item) {
-      if (item.notes.size > 0) return true
-      var row = item.release
-      return !['candidate','accepted','withdrawn'].includes(row.publication_state) &&
-        publicTitle(row) !== '功能与体验更新' &&
-        /桌面|应用内更新|工作台|智能|业务|架构|员工|能力|体验|权限|系统|可靠性/.test(publicTitle(row))
-    })
+    }).filter(function (item) { return item.release.publication_state !== 'withdrawn' })
     if (!history.length) {
       summaryEl.textContent = '暂无产品更新。'
       return
@@ -242,7 +242,7 @@
       meta.append(element('span', 'v' + release.version, 'version-number'),
         element('span', stateLabel(release), 'version-state'))
       var article = element('article', '', 'release-card')
-      article.append(element('h3', publicTitle(release)))
+      article.append(element('h3', publicTitle(release, entry.notes)))
       var container = element('div', '', 'note-groups')
       Object.keys(groups).forEach(function (category) {
         var notes = entry.notes.get(category)
@@ -255,6 +255,7 @@
         container.append(group)
       })
       if (entry.notes.size) article.append(container)
+      else article.append(element('p', '暂无已整理的产品功能说明。', 'version-state'))
       item.append(meta, article)
       historyEl.append(item)
     })
