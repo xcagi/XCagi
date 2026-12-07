@@ -8,6 +8,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import get_current_user, get_db
@@ -144,7 +145,25 @@ def get_release_acceptance(
         query = query.filter(
             UpdateInstallationReceipt.target_build_sha == build_sha.strip().lower()
         )
-    rows = query.order_by(UpdateInstallationReceipt.reported_at.desc()).limit(2000).all()
+    # Rank within the requested release before selecting the latest receipt
+    # per device. Repeated heartbeats must not hide an older failed device.
+    ranked = query.with_entities(
+        UpdateInstallationReceipt.id.label("receipt_id"),
+        func.row_number().over(
+            partition_by=UpdateInstallationReceipt.installation_id,
+            order_by=(
+                UpdateInstallationReceipt.reported_at.desc(),
+                UpdateInstallationReceipt.id.desc(),
+            ),
+        ).label("receipt_rank"),
+    ).subquery()
+    rows = (
+        db.query(UpdateInstallationReceipt)
+        .join(ranked, ranked.c.receipt_id == UpdateInstallationReceipt.id)
+        .filter(ranked.c.receipt_rank == 1)
+        .order_by(UpdateInstallationReceipt.id.asc())
+        .all()
+    )
     verdict = judge_release_acceptance(rows, version=version.strip())
     # The judge accepts version-only receipts; bind the API response to the
     # exact build used in the database filter before the closeout may act.

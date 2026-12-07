@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import uuid
+
+import pytest
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -251,3 +253,74 @@ class TestAcceptanceEndpoint:
                 user=admin,
             )
             assert only_other["verdict"] == "rejected"
+
+
+@pytest.mark.parametrize("count", [1999, 2000, 3000])
+@pytest.mark.parametrize("failure_status", ["failed", "rolled_back", "revoked"])
+def test_acceptance_keeps_old_device_failure_beyond_global_limit(client, count, failure_status):
+    from modstore_server.db.delivery_commerce import UpdateInstallationReceipt
+    from modstore_server.models import User, get_session_factory
+    from modstore_server.update_installation_api import get_release_acceptance
+
+    with get_session_factory()() as db:
+        suffix = uuid.uuid4().hex
+        admin = User(
+            username=f"acc_{suffix[:12]}",
+            email=f"acc_{suffix}@pytest.local",
+            password_hash="x",
+            is_admin=True,
+        )
+        db.add(admin)
+        db.flush()
+        version = f"test-{suffix}"
+        sha = "a" * 40
+        timestamp = datetime(2026, 1, 1)
+
+        def receipt(device, platform, status, offset, *, build=sha, channel="stable", target=version):
+            return UpdateInstallationReceipt(
+                user_id=admin.id,
+                installation_id=f"{suffix}-{device}",
+                idempotency_key=uuid.uuid4().hex,
+                channel=channel,
+                platform=platform,
+                target_version=target,
+                target_build_sha=build,
+                installed_version=target if status == "installed" else "",
+                installed_build_sha=build if status == "installed" else "",
+                status=status,
+                reported_at=timestamp + timedelta(seconds=offset),
+            )
+
+        db.add(receipt("old", "win32", failure_status, 0))
+        db.add_all(
+            receipt("win" if i % 2 else "mac", "win32" if i % 2 else "darwin", "installed", i + 1)
+            for i in range(count)
+        )
+        # These later receipts do not belong to the requested release.
+        db.add_all([
+            receipt("old", "win32", "installed", count + 1, build="b" * 40),
+            receipt("old", "win32", "installed", count + 2, channel="staging"),
+            receipt("old", "win32", "installed", count + 3, target=version + "-other"),
+        ])
+        db.commit()
+
+        def verdict():
+            return get_release_acceptance(
+                version=version, channel="stable", build_sha=sha.upper(), db=db, user=admin
+            )
+
+        rejected = verdict()
+        assert rejected["verdict"] == "rejected"
+        assert rejected["reported_devices"] == 3
+        assert rejected["build_sha"] == sha
+        assert rejected["failures"][0]["installation_id"] == f"{suffix}-old"
+        assert rejected["failures"][0]["status"] == failure_status
+
+        # Equal timestamps: a higher receipt ID wins deterministically.
+        db.add(receipt("old", "win32", "installed", 0))
+        db.commit()
+        assert verdict()["verdict"] == "accepted"
+        assert verdict()["reported_devices"] == 3
+        db.add(receipt("old", "win32", failure_status, 0))
+        db.commit()
+        assert verdict()["verdict"] == "rejected"
