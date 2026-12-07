@@ -765,20 +765,10 @@ def _ai_wallet_transaction_payload(
 def _find_ai_preauth_by_hold(
     session: _facade().Any, user_id: int, hold_no: str
 ) -> _facade().Transaction | None:
-    rows = (
-        session.query(_facade().Transaction)
-        .filter(
-            _facade().Transaction.user_id == user_id,
-            _facade().Transaction.txn_type == "ai_preauth",
-        )
-        .order_by(_facade().Transaction.created_at.desc())
-        .limit(200)
-        .all()
-    )
-    for row in rows:
-        if str(_facade()._parse_ai_wallet_meta(row.description).get("hold_no") or "") == hold_no:
-            return row
-    return None
+    rows = _facade()._ai_txns_for_hold(session, user_id, "ai_preauth", hold_no)
+    if len(rows) > 1:
+        raise _facade().HTTPException(409, "预授权流水冲突")
+    return rows[0] if rows else None
 
 
 def _find_ai_txn_by_key(
@@ -803,9 +793,11 @@ def _ai_txns_for_hold(
         .filter(
             _facade().Transaction.user_id == user_id,
             _facade().Transaction.txn_type == txn_type,
+            _facade().Transaction.description.contains(
+                _facade().json.dumps(hold_no, ensure_ascii=False), autoescape=True
+            ),
         )
         .order_by(_facade().Transaction.created_at.desc())
-        .limit(200)
         .all()
     )
     return [
@@ -857,6 +849,48 @@ def _ai_hold_payload(
     }
 
 
+def _stored_ai_hold(session, preauth):
+    """Project only committed ledger evidence, including the zero-delta settlement."""
+    hold = _facade()._ai_hold_payload(preauth, status="held")
+    hold_no = hold["hold_no"]
+    settled = _facade()._ai_txns_for_hold(session, preauth.user_id, "ai_settle", hold_no)
+    released = _facade()._ai_txns_for_hold(session, preauth.user_id, "ai_release", hold_no)
+    if preauth.status != "completed" or len(settled) + len(released) > 1:
+        raise _facade().HTTPException(409, "预授权流水待核对")
+    if settled:
+        txn = settled[0]
+        # The settlement ledger entry is the signed *difference* to the reservation.
+        amount = abs(preauth.amount) - txn.amount
+        meta = _facade()._parse_ai_wallet_meta(txn.description)
+        if (
+            txn.status != "completed"
+            or amount < 0
+            or meta.get("actual_amount") != _facade()._wallet_money_str(amount)
+        ):
+            raise _facade().HTTPException(409, "结算流水待核对")
+        hold.update(
+            status="settled", settled_amount=meta["actual_amount"], settlement_transaction_id=txn.id
+        )
+    elif released:
+        txn = released[0]
+        if txn.status != "completed" or txn.amount != abs(preauth.amount):
+            raise _facade().HTTPException(409, "释放流水待核对")
+        hold.update(status="released", settlement_transaction_id=txn.id)
+    return hold
+
+
+@_facade().router.get("/wallet/ai/holds/{hold_no}")
+def api_wallet_ai_read_hold(
+    hold_no: str, user: _facade().User = _facade().Depends(_facade()._get_current_user)
+):
+    sf = _facade().get_session_factory()
+    with sf() as session:
+        preauth = _facade()._find_ai_preauth_by_hold(session, user.id, hold_no)
+        if not preauth:
+            raise _facade().HTTPException(404, "预授权不存在")
+        return {"ok": True, "hold": _stored_ai_hold(session, preauth)}
+
+
 @_facade().router.post("/wallet/ai/preauthorize")
 def api_wallet_ai_preauthorize(
     body: AiWalletPreauthorizeDTO,
@@ -867,12 +901,20 @@ def api_wallet_ai_preauthorize(
     key = body.idempotency_key.strip()
     sf = _facade().get_session_factory()
     with sf() as session:
-        existing = _facade()._find_ai_txn_by_key(session, user.id, "ai_preauth", key)
         wallet = _locked_wallet(session, user.id)
+        existing = _facade()._find_ai_txn_by_key(session, user.id, "ai_preauth", key)
         if existing:
+            hold = _stored_ai_hold(session, existing)
+            if (
+                hold["amount"] != _facade()._wallet_money_str(amount)
+                or hold["provider"] != body.provider[:64]
+                or hold["model"] != body.model[:128]
+                or hold["request_id"] != body.request_id[:128]
+            ):
+                raise _facade().HTTPException(409, "预授权幂等键与原请求不匹配")
             return {
                 "ok": True,
-                "hold": _facade()._ai_hold_payload(existing, status="held"),
+                "hold": hold,
                 "balance": _facade()._wallet_money_str(wallet.balance),
                 "idempotent": True,
             }
@@ -922,20 +964,27 @@ def api_wallet_ai_settle(
     key = body.idempotency_key.strip()
     sf = _facade().get_session_factory()
     with sf() as session:
-        existing = _facade()._find_ai_txn_by_key(session, user.id, "ai_settle", key)
         wallet = _locked_wallet(session, user.id)
+        existing = _facade()._find_ai_txn_by_key(session, user.id, "ai_settle", key)
         preauth = _facade()._find_ai_preauth_by_hold(session, user.id, body.hold_no.strip())
         if not preauth:
             raise _facade().HTTPException(404, "预授权不存在")
+        hold = _stored_ai_hold(session, preauth)
         if existing:
+            if (
+                hold.get("settlement_transaction_id") != existing.id
+                or hold["status"] != "settled"
+                or hold["settled_amount"] != _facade()._wallet_money_str(actual)
+            ):
+                raise _facade().HTTPException(409, "结算幂等键与原交易不匹配")
             return {
                 "ok": True,
-                "hold": _facade()._ai_hold_payload(
-                    preauth, status="settled", settled_amount=actual
-                ),
+                "hold": hold,
                 "balance": _facade()._wallet_money_str(wallet.balance),
                 "idempotent": True,
             }
+        if hold["status"] != "held":
+            raise _facade().HTTPException(409, "预授权已终结")
         reserved = abs(_facade()._wallet_money(preauth.amount))
         delta = actual - reserved
         balance_before = _facade()._wallet_money(wallet.balance)
@@ -962,7 +1011,7 @@ def api_wallet_ai_settle(
         session.commit()
         return {
             "ok": True,
-            "hold": _facade()._ai_hold_payload(preauth, status="settled", settled_amount=actual),
+            "hold": _stored_ai_hold(session, preauth),
             "balance": _facade()._wallet_money_str(wallet.balance),
         }
 
@@ -976,38 +1025,18 @@ def api_wallet_ai_release(
     key = body.idempotency_key.strip()
     sf = _facade().get_session_factory()
     with sf() as session:
-        existing = _facade()._find_ai_txn_by_key(session, user.id, "ai_release", key)
         wallet = _locked_wallet(session, user.id)
+        existing = _facade()._find_ai_txn_by_key(session, user.id, "ai_release", key)
         preauth = _facade()._find_ai_preauth_by_hold(session, user.id, body.hold_no.strip())
         if not preauth:
             raise _facade().HTTPException(404, "预授权不存在")
-        if existing:
+        hold = _stored_ai_hold(session, preauth)
+        if existing and hold.get("settlement_transaction_id") != existing.id:
+            raise _facade().HTTPException(409, "释放幂等键与原交易不匹配")
+        if hold["status"] != "held":
             return {
                 "ok": True,
-                "hold": _facade()._ai_hold_payload(preauth, status="released", settled_amount=0),
-                "balance": _facade()._wallet_money_str(wallet.balance),
-                "idempotent": True,
-            }
-        settled = (
-            session.query(_facade().Transaction)
-            .filter(
-                _facade().Transaction.user_id == user.id,
-                _facade().Transaction.txn_type == "ai_settle",
-            )
-            .order_by(_facade().Transaction.created_at.desc())
-            .limit(200)
-            .all()
-        )
-        if any(
-            (
-                str(_facade()._parse_ai_wallet_meta(row.description).get("hold_no") or "")
-                == body.hold_no.strip()
-                for row in settled
-            )
-        ):
-            return {
-                "ok": True,
-                "hold": _facade()._ai_hold_payload(preauth, status="settled", settled_amount=0),
+                "hold": hold,
                 "balance": _facade()._wallet_money_str(wallet.balance),
                 "idempotent": True,
             }

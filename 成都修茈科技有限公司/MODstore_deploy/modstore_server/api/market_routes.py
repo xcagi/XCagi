@@ -142,6 +142,7 @@ from modstore_server.api.market_routes_merged import (
     _ai_hold_payload as _ai_hold_payload,
     api_wallet_ai_preauthorize as api_wallet_ai_preauthorize,
     api_wallet_ai_settle as api_wallet_ai_settle,
+    api_wallet_ai_read_hold as api_wallet_ai_read_hold,
     api_wallet_ai_release as api_wallet_ai_release,
     api_wallet_ai_refund as api_wallet_ai_refund,
     api_wallet_transactions as api_wallet_transactions,
