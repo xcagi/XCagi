@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -82,6 +83,8 @@ def test_multi_query_fuses_results_from_each_dataset(tmp_path) -> None:
         (row["score"] for row in result["chunks"]), reverse=True
     )
     assert [item["dataset_id"] for item in result["datasets"]] == ["kb-refund", "kb-invoice"]
+    for key in ("kb-refund", "kb-invoice"):
+        assert service.query_gaps(key, access_context=_ctx())["total"] == 0
 
 
 def test_multi_query_deduplicates_dataset_ids(tmp_path) -> None:
@@ -139,6 +142,8 @@ def test_multi_query_denied_context_fails_without_leaking(tmp_path) -> None:
         "kb-refund",
         "kb-invoice",
     }
+    for key in ("kb-refund", "kb-invoice"):
+        assert service.query_gaps(key, access_context=_ctx())["total"] == 0
 
 
 def test_multi_answer_synthesizes_citations_across_datasets(tmp_path) -> None:
@@ -191,3 +196,64 @@ def test_multi_query_route_validates_and_dispatches() -> None:
     assert calls[0]["params"]["query"] == "退款"
     assert empty.status_code == 422
     assert too_many.status_code == 422
+
+@pytest.mark.parametrize("method", ["multi_query", "multi_answer"])
+def test_multi_gap_preserves_original_across_rewrites_and_reopen(tmp_path, monkeypatch, method):
+    from app.infrastructure.llm import query_rewrite
+
+    service = _service(tmp_path)
+    _seed(service)
+    rewrite_calls = []
+    retrieval_calls = []
+
+    def rewrite(question, history):
+        rewrite_calls.append(question)
+        return f"改写问题{len(rewrite_calls)}"
+
+    def retrieve(**kwargs):
+        retrieval_calls.append(kwargs)
+        return {
+            "success": kwargs["dataset_id"] != "denied",
+            "chunks": [],
+            "tenant_id": "t1",
+            "query": kwargs["query"],
+        }
+
+    monkeypatch.setattr(query_rewrite, "rewrite_query", rewrite)
+    monkeypatch.setattr(service._retrieval, "query", retrieve)
+    ctx = _ctx()
+    history = [{"role": "user", "content": "上一条"}]
+    for _ in range(2):
+        result = getattr(service, method)(
+            dataset_ids=["kb-refund", "kb-invoice", "kb-refund", "denied"],
+            query="原始问题",
+            history=history,
+            tenant_id="t1",
+            access_context=ctx,
+        )
+        assert result["success"] is True
+        assert result["original_query"] == "原始问题"
+    assert rewrite_calls == ["原始问题", "原始问题"]
+    assert [call["query"] for call in retrieval_calls] == ["改写问题1"] * 3 + ["改写问题2"] * 3
+    assert all(call["access_context"] == ctx for call in retrieval_calls)
+
+    # No-history requests still record the submitted question, not a prior rewrite.
+    service.multi_query(
+        dataset_ids=["kb-refund", "kb-invoice"],
+        query="另一个原始问题",
+        tenant_id="t1",
+        access_context=ctx,
+    )
+    assert len(rewrite_calls) == 2
+    reopened = _service(tmp_path)
+    other = DatasetAccessContext(
+        actor_id="bob", tenant_id="t2", permissions=frozenset({"dataset.read"}), is_admin=False
+    )
+    for key in ("kb-refund", "kb-invoice"):
+        gaps = reopened.query_gaps(key, access_context=ctx)
+        assert {(row["query"], row["count"]) for row in gaps["gaps"]} == {
+            ("原始问题", 2),
+            ("另一个原始问题", 1),
+        }
+        assert reopened.query_gaps(key, access_context=other)["total"] == 0
+    assert reopened.query_gaps("denied", access_context=ctx)["total"] == 0
