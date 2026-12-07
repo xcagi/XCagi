@@ -82,8 +82,16 @@ def test_malformed_persisted_context_is_not_treated_as_unscoped(frozen_conversat
 
 
 @pytest.mark.parametrize("mod_id", ["", "example-192"])
+@pytest.mark.parametrize(
+    ("requested_role", "stored_role"),
+    [
+        ("user", "user"),
+        ("ai", "assistant"),
+        ("bot", "assistant"),
+    ],
+)
 def test_native_message_receipt_freezes_the_scope_of_the_new_row(
-    trusted_actor, monkeypatch, mod_id
+    trusted_actor, monkeypatch, mod_id, requested_role, stored_role
 ):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -92,6 +100,7 @@ def test_native_message_receipt_freezes_the_scope_of_the_new_row(
     from app.application.agent_orchestrator.run_models import RunContextScope
     from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
     from app.db.models.ai import AIConversation
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.fastapi_app.middleware_extra import register_extra_middleware
     from app.fastapi_routes.domains.conversation.conversation_routes import router
 
@@ -102,7 +111,14 @@ def test_native_message_receipt_freezes_the_scope_of_the_new_row(
     app.include_router(router)
     register_extra_middleware(app)
     session = "new-receipt"
-    note = {"session_id": session, "role": "user", "content": "own dispatch note"}
+    note = {
+        "session_id": session,
+        "role": requested_role,
+        "content": "测" * 501 + "末尾\n",
+        "intent": "review detail",
+        "user_id": "untrusted-owner",
+        "saved_message_sha256_v1": "client",
+    }
     with TestClient(app) as client:
         received = client.post("/api/ai/message/save", headers=owner.headers, json=note)
         assert received.status_code == 200
@@ -128,4 +144,22 @@ def test_native_message_receipt_freezes_the_scope_of_the_new_row(
             session,
             str(owner.user_id),
             note["content"],
+        )
+        context = original.metadata["runtime_context"]
+        assert context["request"]["role"] == row.role == stored_role
+        evidence = {
+            "message_id": row.id,
+            "user_id": row.user_id,
+            "tenant_id": str(owner.tenant_id),
+            "mod_id": mod_id,
+            "session_id": row.session_id,
+            "revision": 0,
+            "role": row.role,
+            "intent": row.intent,
+            "content": row.content,
+        }
+        digest = context["saved_message_sha256_v1"]
+        assert digest == canonical_digest(evidence)
+        assert digest != canonical_digest(
+            {**evidence, "content": context["request"]["content_preview"]}
         )
