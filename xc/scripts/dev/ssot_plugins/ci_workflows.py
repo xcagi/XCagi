@@ -22,6 +22,7 @@ def check_drift() -> int:
         "fhd-para-github-worker.yml",
         "fhd-agent-cross-module-contracts.yml",
         "fhd-changelog-gate.yml",
+        "fhd-mod-auto-publish.yml",
         "fhd-ci-mobile-flutter.yml",
         "fhd-windows-backend-runtime.yml",
         "fhd-release-convergence-readback.yml",
