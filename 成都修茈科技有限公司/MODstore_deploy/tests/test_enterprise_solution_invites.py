@@ -77,13 +77,13 @@ def business(tmp_path, monkeypatch):
         request = {
             "actor": "a" * 64,
             "requirements_sha256": fact["requirements_sha256"],
-            "parent_run_id": "parent-test",
         }
         key = {"X-Internal-Api-Key": "enterprise-test-internal"}
         for progress in (
-            {"employee_id": CUSTOMER, "child_run_id": "service-test"},
+            {"employee_id": CUSTOMER, "parent_run_id": "service-parent", "child_run_id": "service-test"},
             {"review": {"scope": "核对清单", "acceptance": "主管验收", "dependencies": "样例"}},
-            {"employee_id": PARTNER, "child_run_id": "partner-test", "assessment": "先验证一张表"},
+            {"employee_id": PARTNER, "parent_run_id": "partner-parent", "child_run_id": "partner-test",
+             "assessment": "先验证一张表"},
         ):
             res = client.post(url, headers=key, json={**request, **progress})
             assert res.status_code == 200, res.text
