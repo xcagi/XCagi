@@ -381,3 +381,82 @@ def test_list_withholds_incomplete_or_unowned_records(tmp_path, monkeypatch, fai
         reply = client.get("/api/finance/unified-ledger")
         assert reply.status_code == 500 and reply.json()["items"] == []
         assert reply.json()["success"] is False
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["sqlite", "postgres"])
+def test_ledger_preserves_original_currencies(tmp_path, monkeypatch, postgres):
+    from sqlalchemy import insert
+
+    from app.db.models.finance import FinancialTransaction
+
+    with (
+        ledger_storage(tmp_path, monkeypatch, postgres=postgres, tenant_id=None) as engine,
+        client_for(10) as client,
+    ):
+        with engine.begin() as conn:
+            conn.execute(
+                insert(FinancialTransaction),
+                [
+                    dict(
+                        transaction_type="receipt",
+                        currency=code,
+                        amount=amount,
+                        tenant_id=tenant,
+                        counterparty_id=user,
+                    )
+                    for code, amount, tenant, user in [
+                        ("CNY", 100, 1, 10),
+                        ("USD", 100, 1, 10),
+                        ("USD", -5, 1, 10),
+                        ("USD", 0, 1, 11),
+                        ("USD", 777, 2, 12),
+                    ]
+                ],
+            )
+        result = client.get(SUMMARY).json()
+        assert result["summary_currency"] == "CNY"
+        assert result["summary"]["receipt"] == {
+            "count": 4,
+            "amount_cents": None,
+            "by_currency": {
+                "CNY": {"count": 1, "amount_cents": 10000},
+                "USD": {"count": 3, "amount_cents": 9500},
+            },
+        }
+        assert client.get(SUMMARY, params={"market_user_id": 11}).json()["summary"] == {
+            "receipt": {
+                "count": 1,
+                "amount_cents": None,
+                "by_currency": {"USD": {"count": 1, "amount_cents": 0}},
+            }
+        }
+        listed = client.get("/api/finance/unified-ledger", params={"track": "receipt"}).json()
+        assert sorted((row["currency"], row["amount_cents"]) for row in listed["items"]) == [
+            ("CNY", 10000),
+            ("USD", -500),
+            ("USD", 0),
+            ("USD", 10000),
+        ]
+
+
+def test_legacy_pipeline_currency_is_preserved(tmp_path, monkeypatch):
+    with ledger_storage(tmp_path, monkeypatch, tenant_id=None), client_for(10) as client:
+        document = {
+            "market_user_id": 10,
+            "invoice": {"amount_cents": 100},
+            "payment": {"confirmed_at": "date", "amount_cents": 25, "currency": "USD"},
+        }
+        (tmp_path / "pipeline" / "10.json").write_text(json.dumps(document))
+        assert client.get(SUMMARY).json()["summary"]["contract"] == {
+            "count": 2,
+            "amount_cents": None,
+            "by_currency": {
+                "CNY": {"count": 1, "amount_cents": 100},
+                "USD": {"count": 1, "amount_cents": 25},
+            },
+        }
+        rows = client.get("/api/finance/unified-ledger").json()["items"]
+        assert {row["source_type"]: row["currency"] for row in rows} == {
+            "crm_invoice": "CNY",
+            "pipeline_payment": "USD",
+        }

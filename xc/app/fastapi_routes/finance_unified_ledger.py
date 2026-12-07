@@ -79,7 +79,7 @@ def finance_unified_ledger_summary(
     request: Request,
     market_user_id: Optional[int] = Query(default=None, ge=1),
 ):
-    """按轨道汇总笔数与金额（分）。"""
+    """按轨道汇总。amount_cents 仅表示人民币分；含外币的轨道改读 by_currency。"""
     try:
         from app.application.finance_unified_ledger_app_service import summarize_ledger
 
@@ -88,6 +88,7 @@ def finance_unified_ledger_summary(
         return {
             "success": True,
             "summary": summary,
+            "summary_currency": "CNY",
             "finance_self_hosted": True,
         }
     except TenantScopeError:
