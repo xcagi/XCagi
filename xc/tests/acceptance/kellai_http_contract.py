@@ -7,6 +7,9 @@ import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -101,6 +104,13 @@ def platform():
             thread.join()
 
 
+@dataclass
+class Gateway:
+    webhook_url: str
+    webhook_secret: str
+    restart: Callable[[], None]
+
+
 @pytest.fixture
 def live_gateway(platform, tmp_path, monkeypatch):
     backend = Path(os.environ["KELLAI_BACKEND"]).resolve(strict=True)
@@ -121,33 +131,43 @@ def live_gateway(platform, tmp_path, monkeypatch):
         "TEST_WEBHOOK_SECRET": os.urandom(32).hex(),
         "TEST_PAIRING_TOKEN": "test-token-" + "x" * 40,
     }
-    with subprocess.Popen(
-        [str(python), str(seed), provider, str(ready)], env=env, cwd=tmp_path
-    ) as proc:
-        try:
+    with ExitStack() as processes:
+
+        def launch(descriptor, *restore):
+            proc = processes.enter_context(
+                subprocess.Popen(
+                    [str(python), str(seed), provider, str(descriptor), *map(str, restore)],
+                    env=env,
+                    cwd=tmp_path,
+                )
+            )
+            processes.callback(proc.kill)
             deadline = time.monotonic() + 25
-            while not ready.exists():
+            while not descriptor.exists():
                 assert proc.poll() is None, "Kellai exited before readiness"
                 assert time.monotonic() < deadline, "Kellai start timed out"
                 time.sleep(0.05)
-            desc = json.loads(ready.read_text())
+            desc = json.loads(descriptor.read_text())
+            base_url = f"http://127.0.0.1:{desc['port']}/api/kellai"
             monkeypatch.setattr(
                 kellai_client,
                 "_BASE",
-                f"http://127.0.0.1:{desc['port']}/api/kellai/integrations/xcmax/",
+                f"{base_url}/integrations/xcmax/",
             )
             for key in ("customer_id", "contact_id"):
                 monkeypatch.setitem(PARAMS, key, desc[key])
-            yield (
-                f"http://127.0.0.1:{desc['port']}/api/kellai/webhook/chatwoot/{desc['team_id']}",
-                env["TEST_WEBHOOK_SECRET"],
-            )
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            return proc, f"{base_url}/webhook/chatwoot/{desc['team_id']}"
+
+        proc, webhook_url = launch(ready)
+
+        def restart():
+            nonlocal proc
+            proc.kill()
+            proc.wait(timeout=5)
+            proc, gateway.webhook_url = launch(tmp_path / f"after-{proc.pid}.json", ready)
+
+        gateway = Gateway(webhook_url, env["TEST_WEBHOOK_SECRET"], restart)
+        yield gateway
 
 
 def test_two_services_confirm_original_delivery_once(live_gateway, platform, request):
@@ -160,6 +180,8 @@ def test_two_services_confirm_original_delivery_once(live_gateway, platform, req
     assert receipt["task_id"] == run.run_id
     assert receipt["approval_id"] == run.metadata["approval_receipt"]["grant_id"]
     assert receipt["request_id"] == platform.message["content_attributes"]["kellai_request_id"]
+    assert _observe(run, step, context, result)["code"] == "result_delivery_confirmation_pending"
+    live_gateway.restart()
     assert _observe(run, step, context, result)["code"] == "result_delivery_confirmation_pending"
     platform.message["status"] = "delivered"
     report = _observe(run, step, context, result)
@@ -310,7 +332,7 @@ def test_life_owner_proves_original_reply_sender_and_can_revoke(
 
 
 def post_signed_callback(gateway, message):
-    url, secret = gateway
+    url, secret = gateway.webhook_url, gateway.webhook_secret
     payload = {
         **message,
         "event": "message_created",
