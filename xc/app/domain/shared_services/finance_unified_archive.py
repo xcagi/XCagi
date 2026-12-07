@@ -40,6 +40,7 @@ def _ledger_item_from_invoice(inv: dict[str, Any]) -> dict[str, Any]:
         "source_id": inv.get("id"),
         "track": "contract",
         "amount_cents": cents,
+        "currency": inv.get("currency", "CNY"),
         "status": str(inv.get("status") or "issued"),
         "invoice_no": str(inv.get("invoice_no") or ""),
         "payment_ref": str(inv.get("payment_reference") or ""),
@@ -107,6 +108,7 @@ def _items_from_pipeline(market_user_ids: set[int], *, limit: int) -> list[dict[
                     "source_id": uid,
                     "track": "contract",
                     "amount_cents": _payment_cents(record),
+                    "currency": record.get("currency", "CNY"),
                     "status": str(record.get("status") or "paid"),
                     "payment_ref": str(record.get("reference") or ""),
                     "occurred_at": str(record["confirmed_at"]),
@@ -153,6 +155,7 @@ def _items_from_db(
                 "source_type": "financial_transaction",
                 "source_id": row.id,
                 "track": normalized_track,
+                "currency": row.currency,
                 "amount_cents": cents,
                 "status": str(row.status or ""),
                 "invoice_no": "",
@@ -190,13 +193,17 @@ def list_ledger(
     return _items_from_pipeline(owned, limit=cap)
 
 
-def _pipeline_summary_cents(doc: dict[str, Any]) -> Iterator[int]:
-    """Read only whole cents for documents belonging to the verified pipeline owner."""
-    for kind, record in _pipeline_records(doc):
-        if kind == "payment":
-            yield _payment_cents(record)
-        else:
-            yield _whole_cents(record.get("amount_cents"))
+def _track_summary(by_currency: dict[str, dict[str, int]]) -> dict[str, Any]:
+    """Keep the original CNY result; other units must be read by currency."""
+    if any(not isinstance(code, str) or not code.strip() for code in by_currency):
+        raise ValueError("台账流水缺少币种")
+    if by_currency.keys() == {"CNY"}:
+        return by_currency["CNY"]
+    return {
+        "count": sum(group["count"] for group in by_currency.values()),
+        "amount_cents": None,
+        "by_currency": by_currency,
+    }
 
 
 def summarize_ledger(*, market_user_id: int | None = None) -> dict[str, Any]:
@@ -221,19 +228,19 @@ def summarize_ledger(*, market_user_id: int | None = None) -> dict[str, Any]:
                 Decimal("-9999999999.99"), Decimal("9999999999.99")
             )
             cents = case((supported, cents))
-        query = db.query(track, func.count(txn.id), func.count(cents), func.sum(cents)).filter(
-            txn.tenant_id == tenant_id
-        )
+        query = db.query(
+            track, txn.currency, func.count(txn.id), func.count(cents), func.sum(cents)
+        ).filter(txn.tenant_id == tenant_id)
         if market_user_id is not None:
             query = query.filter(txn.counterparty_id == market_user_id)
-        totals = query.group_by(track).all()
+        totals = query.group_by(track, txn.currency).all()
     if totals:
-        result = {}
-        for key, count, valid_count, amount in totals:
+        by_track: dict[str, dict[str, dict[str, int]]] = {}
+        for key, currency, count, valid_count, amount in totals:
             if count != valid_count:
                 raise ValueError("台账流水金额无效")
-            result[key] = {"count": count, "amount_cents": int(amount)}
-        return result
+            by_track.setdefault(key, {})[currency] = {"count": count, "amount_cents": int(amount)}
+        return {key: _track_summary(groups) for key, groups in by_track.items()}
 
     # Legacy sources identify customers by market account, without a tenant
     # column. Resolve active ownership before reading any financial documents.
@@ -244,13 +251,20 @@ def summarize_ledger(*, market_user_id: int | None = None) -> dict[str, Any]:
     if invoice_count:
         return {"contract": {"count": invoice_count, "amount_cents": invoice_cents}}
 
-    count = 0
-    amount = 0
+    by_currency: dict[str, dict[str, int]] = {}
     for doc in _iter_pipeline_docs(market_user_ids=owned):
-        for document_cents in _pipeline_summary_cents(doc):
-            count += 1
-            amount += document_cents
-    return {"contract": {"count": count, "amount_cents": amount}} if count else {}
+        for kind, record in _pipeline_records(doc):
+            cents_value = (
+                _payment_cents(record)
+                if kind == "payment"
+                else _whole_cents(record.get("amount_cents"))
+            )
+            group = by_currency.setdefault(
+                record.get("currency", "CNY"), {"count": 0, "amount_cents": 0}
+            )
+            group["count"] += 1
+            group["amount_cents"] += cents_value
+    return {"contract": _track_summary(by_currency)} if by_currency else {}
 
 
 def _invoice_archive_existing(
@@ -365,6 +379,7 @@ def archive_from_crm_invoice(
         "market_user_id",
         "invoice_no",
         "amount_cents",
+        "currency",
         "status",
         "occurred_at",
         "label",

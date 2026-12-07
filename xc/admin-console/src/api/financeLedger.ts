@@ -5,6 +5,7 @@ export type UnifiedLedgerEntry = {
   source_id?: string | number;
   track?: string;
   amount_cents?: number;
+  currency?: string;
   status?: string;
   invoice_no?: string;
   payment_ref?: string;

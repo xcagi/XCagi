@@ -284,7 +284,7 @@
             <tr v-for="row in financeLedgerItems" :key="`${row.source_type}-${row.source_id}`">
               <td>{{ financeTrackLabel(String(row.track)) }}</td>
               <td>{{ String(row.invoice_no || row.payment_ref || `${row.source_type}#${row.source_id}`) }}</td>
-              <td>¥{{ formatLedgerYuan(Number(row.amount_cents)) }}</td>
+              <td>{{ formatLedgerYuan(Number(row.amount_cents)) }} {{ row.currency || '币种未标明' }}</td>
               <td>{{ String(row.status) }}</td>
               <td>{{ formatLedgerTime(String(row.occurred_at)) }}</td>
             </tr>
