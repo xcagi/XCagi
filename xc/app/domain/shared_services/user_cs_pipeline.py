@@ -364,14 +364,28 @@ def _display_name_from_doc(doc: dict[str, Any], username: str = "") -> str:
     return login
 
 
-def _iter_pipeline_docs() -> list[dict[str, Any]]:
+def _iter_pipeline_docs(*, market_user_ids: set[int] | None = None) -> list[dict[str, Any]]:
     docs: list[dict[str, Any]] = []
     seen: set[int] = set()
     for root in _pipeline_roots():
-        if not root.is_dir():
-            continue
-        for path in sorted(root.glob("*.json")):
-            doc = _read_pipeline_file(path)
+        if market_user_ids is None:
+            paths = sorted(root.glob("*.json")) if root.is_dir() else []
+        else:
+            try:
+                paths = sorted(path for path in root.iterdir() if path.suffix == ".json")
+            except FileNotFoundError:
+                continue
+        for path in paths:
+            if market_user_ids is not None:
+                if not path.stem.isdecimal() or int(path.stem) not in market_user_ids:
+                    continue
+                if int(path.stem) in seen:
+                    continue
+                doc = _read_pipeline_file(path, strict=True)
+                if doc is None:
+                    raise PipelineStorageError("客户漏斗财务来源在读取时消失")
+            else:
+                doc = _read_pipeline_file(path)
             if not doc:
                 continue
             uid = int(doc.get("market_user_id") or 0)

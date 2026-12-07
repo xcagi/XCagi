@@ -3,10 +3,13 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DBAPIError
 
+from app.domain.context.current_request import TenantScopeError
+from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -26,9 +29,19 @@ class FinanceLedgerListResponse(BaseModel):
 router = APIRouter(prefix="/api/finance", tags=["finance-unified-ledger"])
 
 
+def _require_ledger_session(request: Request) -> None:
+    try:
+        get_logged_in_user(request)
+    except HTTPException as exc:
+        if exc.status_code not in (401, 403):
+            raise
+        raise TenantScopeError("财务台账需要当前有效的企业会话") from exc
+
+
 @router.get("/unified-ledger")
 def finance_unified_ledger(
-    market_user_id: Optional[int] = Query(default=None),
+    request: Request,
+    market_user_id: Optional[int] = Query(default=None, ge=1),
     track: Optional[str] = Query(default=None, description="contract|token|manual"),
     limit: int = Query(default=200, ge=1, le=2000),
 ):
@@ -36,6 +49,7 @@ def finance_unified_ledger(
     try:
         from app.application.finance_unified_ledger_app_service import list_ledger
 
+        _require_ledger_session(request)
         items = list_ledger(
             market_user_id=market_user_id,
             track=track,
@@ -47,7 +61,12 @@ def finance_unified_ledger(
             "finance_self_hosted": True,
             "count": len(items),
         }
-    except RECOVERABLE_ERRORS:
+    except TenantScopeError:
+        return JSONResponse(
+            {"success": False, "message": "财务台账需要已验证的企业范围", "items": [], "count": 0},
+            status_code=403,
+        )
+    except (DBAPIError, *RECOVERABLE_ERRORS):
         logger.exception("unified-ledger list failed")
         return JSONResponse(
             {"success": False, "message": "财务台账服务暂时不可用", "items": [], "count": 0},
@@ -57,19 +76,26 @@ def finance_unified_ledger(
 
 @router.get("/unified-ledger/summary")
 def finance_unified_ledger_summary(
-    market_user_id: Optional[int] = Query(default=None),
+    request: Request,
+    market_user_id: Optional[int] = Query(default=None, ge=1),
 ):
     """按轨道汇总笔数与金额（分）。"""
     try:
         from app.application.finance_unified_ledger_app_service import summarize_ledger
 
+        _require_ledger_session(request)
         summary = summarize_ledger(market_user_id=market_user_id)
         return {
             "success": True,
             "summary": summary,
             "finance_self_hosted": True,
         }
-    except RECOVERABLE_ERRORS:
+    except TenantScopeError:
+        return JSONResponse(
+            {"success": False, "message": "财务汇总需要已验证的企业范围", "summary": None},
+            status_code=403,
+        )
+    except (DBAPIError, *RECOVERABLE_ERRORS):
         logger.exception("unified-ledger summary failed")
         return JSONResponse(
             {"success": False, "message": "财务台账服务暂时不可用", "summary": None},

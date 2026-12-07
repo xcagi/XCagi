@@ -496,6 +496,7 @@ class TestProductRepositoryBatchOps:
         from sqlalchemy import create_engine, select
         from sqlalchemy.orm import Session
         from app.db.models.product import Product, UomCategory, UomUnit
+        from app.infrastructure.tenant_scope import tenant_scope
 
         engine = create_engine("sqlite://")
         try:
@@ -508,8 +509,8 @@ class TestProductRepositoryBatchOps:
                     yield db
 
             with (
+                tenant_scope(101),
                 patch("app.infrastructure.repositories.product_repository_impl.get_db", isolated_db),
-                patch("app.infrastructure.repositories.product_repository_impl.tenant_id_for_write", return_value=101),
             ):
                 result = repo.batch_create([
                     {"name": "first", "model_number": "sku-1"},
@@ -522,12 +523,70 @@ class TestProductRepositoryBatchOps:
             assert result["success_count"] == 2
             assert result["failed_count"] == 2
             assert [row["index"] for row in result["failed_products"]] == [1, 2]
-            with Session(engine) as db:
+            with tenant_scope(101), Session(engine) as db:
                 rows = db.scalars(select(Product).order_by(Product.id)).all()
                 assert [(row.name, row.tenant_id) for row in rows] == [
                     ("first", 101), ("last", 101),
                 ]
                 assert result["product_ids"] == [row.id for row in rows]
+            # The actual global ORM filter must still hide these rows from the default tenant.
+            with tenant_scope(1), Session(engine) as db:
+                assert db.scalars(select(Product)).all() == []
+        finally:
+            engine.dispose()
+
+    @pytest.mark.parametrize(("commit_applied", "expected_rows"), [(False, 100), (True, 101)])
+    def test_batch_create_unconfirmed_second_commit_requires_reconciliation(
+        self, repo, commit_applied, expected_rows
+    ):
+        from sqlalchemy import create_engine, func, select
+        from sqlalchemy.orm import Session
+        from app.db.models.product import Product, UomCategory, UomUnit
+        from app.infrastructure.tenant_scope import tenant_scope
+
+        engine = create_engine("sqlite://")
+        commit_count = 0
+
+        class FaultSession(Session):
+            def commit(self):
+                nonlocal commit_count
+                commit_count += 1
+                if commit_count == 2 and not commit_applied:
+                    raise OSError("connection lost before commit")
+                super().commit()
+                if commit_count == 2 and commit_applied:
+                    raise OSError("commit acknowledgement lost")
+
+        try:
+            for model in (UomCategory, UomUnit, Product):
+                model.__table__.create(engine)
+
+            @contextmanager
+            def isolated_db():
+                with FaultSession(engine) as db:
+                    yield db
+
+            with (
+                tenant_scope(101),
+                patch("app.infrastructure.repositories.product_repository_impl.get_db", isolated_db),
+            ):
+                result = repo.batch_create([
+                    {"name": f"product-{i}", "model_number": f"sku-{i}"}
+                    for i in range(101)
+                ])
+
+            assert result["success"] is False
+            assert result["execution_state"] == "unknown"
+            assert result["reconciliation_required"] is True
+            assert result["retryable"] is False
+            assert "success_count" not in result
+            assert "failed_count" not in result
+            assert "勿重复提交" in result["message"]
+            assert commit_count == 2
+            with tenant_scope(101), Session(engine) as db:
+                assert db.scalar(select(func.count()).select_from(Product)) == expected_rows
+            with tenant_scope(1), Session(engine) as db:
+                assert db.scalar(select(func.count()).select_from(Product)) == 0
         finally:
             engine.dispose()
 
@@ -535,6 +594,7 @@ class TestProductRepositoryBatchOps:
         from sqlalchemy import create_engine, event, func, select
         from sqlalchemy.orm import Session
         from app.db.models.product import Product, UomCategory, UomUnit
+        from app.infrastructure.tenant_scope import tenant_scope
 
         engine = create_engine("sqlite://")
         try:
@@ -549,8 +609,8 @@ class TestProductRepositoryBatchOps:
                     yield db
 
             with (
+                tenant_scope(101),
                 patch("app.infrastructure.repositories.product_repository_impl.get_db", isolated_db),
-                patch("app.infrastructure.repositories.product_repository_impl.tenant_id_for_write", return_value=101),
             ):
                 result = repo.batch_create([
                     {"name": f"product-{i}", "model_number": f"sku-{i}"}
@@ -561,8 +621,10 @@ class TestProductRepositoryBatchOps:
             assert result["success_count"] == 500
             assert result["failed_count"] == 0
             assert len(commits) == 5
-            with Session(engine) as db:
+            with tenant_scope(101), Session(engine) as db:
                 assert db.scalar(select(func.count()).select_from(Product).where(Product.tenant_id == 101)) == 500
+            with tenant_scope(1), Session(engine) as db:
+                assert db.scalar(select(func.count()).select_from(Product)) == 0
         finally:
             engine.dispose()
 

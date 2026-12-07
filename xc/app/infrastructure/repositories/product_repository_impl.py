@@ -292,6 +292,7 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
             return {"success": False, "message": "产品更新失败，请稍后重试"}
 
     def batch_create(self, products_data: list[dict[str, Any]]) -> dict[str, Any]:
+        write_attempted = False
         try:
             if not products_data:
                 return {"success": False, "message": "产品列表不能为空"}
@@ -350,6 +351,7 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
                             )
 
                     if batch_records:
+                        write_attempted = True
                         try:
                             db.bulk_insert_mappings(ProductModel, batch_records)
                         except (IntegrityError, DataError):
@@ -394,6 +396,14 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
             return result
 
         except _REPOSITORY_ERRORS:
+            if write_attempted:
+                return {
+                    "success": False,
+                    "message": "批量添加结果未确认，请核对原任务及产品记录，勿重复提交。",
+                    "execution_state": "unknown",
+                    "reconciliation_required": True,
+                    "retryable": False,
+                }
             return {"success": False, "message": "批量添加失败，请稍后重试"}
 
     def batch_delete(self, product_ids: list[int]) -> dict[str, Any]:

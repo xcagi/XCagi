@@ -291,7 +291,13 @@ class TestBatchAddProducts:
 
     def test_batch_with_optimizer_does_not_invent_counts(self, service, mock_repo):
         service._query_optimizer = MagicMock()
-        receipt = {"success": False, "message": "unknown"}
+        receipt = {
+            "success": False,
+            "message": "unknown",
+            "execution_state": "unknown",
+            "reconciliation_required": True,
+            "retryable": False,
+        }
         mock_repo.batch_create.return_value = receipt
         assert service.batch_add_products([{"name": "P"}] * 11) == receipt
 

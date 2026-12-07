@@ -211,6 +211,27 @@ def _files(
             structure = inspect_run_file_structure(content, actual_suffix)
         rows = step.params.get("rows" if step.tool_id == "excel_analysis" else "data")
         comparison = compare_run_file_table(rows, content, actual_suffix) if not suffix else {}
+        from app.domain.office_draft import (
+            DRAFT,
+            content_digest,
+            draft_proposal,
+            verify_document_content,
+        )
+
+        publication = {}
+        if office and DRAFT in step.params:
+            proposal = draft_proposal(step.params)
+            marker = metadata.get(DRAFT)
+            if (
+                not isinstance(marker, dict)
+                or marker.get("content_sha256") != content_digest(proposal)
+                or marker.get("previous_version") != proposal["previous_version"]
+                or type(marker.get("version")) is not int
+                or marker["version"] < 1
+                or not verify_document_content(content, proposal)
+            ):
+                return _report("failed", "draft_content_mismatch", "run_artifact")
+            publication["draft_sha256"] = canonical_hash(marker)
         checks.append(
             _report(
                 "verified",
@@ -223,6 +244,7 @@ def _files(
                 tenant_id=str(context["tenant_id"]),
                 owner_user_id=str(context["user_id"]),
                 verification_scope="artifact_integrity",
+                **publication,
                 **comparison,
                 **structure,
             )["checks"][0]

@@ -1602,20 +1602,17 @@ class TestItemsFromPipeline:
         with patch(
             "app.domain.shared_services.user_cs_pipeline._iter_pipeline_docs", return_value=[]
         ):
-            items = fin_archive._items_from_pipeline(None, limit=10)
+            items = fin_archive._items_from_pipeline({1}, limit=10)
         assert items == []
 
     def test_filters_by_market_user_id(self):
-        docs = [
-            {"market_user_id": 1, "invoice": {"id": 1, "amount_cents": 100}},
-            {"market_user_id": 2, "invoice": {"id": 2, "amount_cents": 200}},
-        ]
         with patch(
-            "app.domain.shared_services.user_cs_pipeline._iter_pipeline_docs", return_value=docs
-        ):
-            items = fin_archive._items_from_pipeline(1, limit=10)
-        assert len(items) == 1
-        assert items[0]["source_id"] == 1
+            "app.domain.shared_services.user_cs_pipeline._iter_pipeline_docs",
+            return_value=[{"market_user_id": 1, "invoice": {"id": 1, "amount_cents": 100}}],
+        ) as reader:
+            items = fin_archive._items_from_pipeline({1}, limit=10)
+        reader.assert_called_once_with(market_user_ids={1})
+        assert [row["source_id"] for row in items] == [1]
 
     def test_with_payment_confirmed(self):
         docs = [
@@ -1633,7 +1630,7 @@ class TestItemsFromPipeline:
         with patch(
             "app.domain.shared_services.user_cs_pipeline._iter_pipeline_docs", return_value=docs
         ):
-            items = fin_archive._items_from_pipeline(None, limit=10)
+            items = fin_archive._items_from_pipeline({1}, limit=10)
         assert len(items) == 1
         assert items[0]["source_type"] == "pipeline_payment"
         assert items[0]["amount_cents"] == 500
@@ -1644,7 +1641,7 @@ class TestItemsFromPipeline:
         with patch(
             "app.domain.shared_services.user_cs_pipeline._iter_pipeline_docs", return_value=docs
         ):
-            items = fin_archive._items_from_pipeline(None, limit=3)
+            items = fin_archive._items_from_pipeline(set(range(10)), limit=3)
         assert len(items) == 3
 
     def test_payment_without_confirmed_at_skipped(self):
@@ -1657,26 +1654,31 @@ class TestItemsFromPipeline:
         with patch(
             "app.domain.shared_services.user_cs_pipeline._iter_pipeline_docs", return_value=docs
         ):
-            items = fin_archive._items_from_pipeline(None, limit=10)
+            items = fin_archive._items_from_pipeline({1}, limit=10)
         assert items == []
 
 
 class TestItemsFromDb:
-    def test_import_error_returns_empty(self):
-        with patch("builtins.__import__", side_effect=ImportError("no db")):
-            items = fin_archive._items_from_db(None, track=None, limit=10)
-        assert items == []
-
-    def test_query_error_returns_empty(self):
+    def test_import_error_is_not_an_empty_archive(self):
         with (
-            patch("app.db.SessionLocal", side_effect=OSError("no db")),
-            patch("app.db.models.finance.FinancialTransaction", create=True),
+            patch("builtins.__import__", side_effect=ImportError("no db")),
+            pytest.raises(ImportError),
         ):
-            items = fin_archive._items_from_db(None, track=None, limit=10)
-        assert items == []
+            fin_archive._items_from_db(None, tenant_id=1, track=None, limit=10)
+
+    def test_query_error_is_not_an_empty_archive(self):
+        with patch("app.db.SessionLocal", side_effect=OSError("no db")), pytest.raises(OSError):
+            fin_archive._items_from_db(None, tenant_id=1, track=None, limit=10)
 
 
 class TestListLedger:
+    @pytest.fixture(autouse=True)
+    def isolated_ledger(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage
+
+        with ledger_storage(tmp_path, monkeypatch):
+            yield
+
     def test_returns_db_items_when_available(self):
         db_items = [{"source_type": "financial_transaction", "amount_cents": 100}]
         with patch(
@@ -1694,8 +1696,8 @@ class TestListLedger:
                 return_value=[],
             ),
             patch(
-                "app.domain.shared_services.user_cs_crm_store.list_crm_invoices",
-                return_value={"items": crm_items},
+                "app.domain.shared_services.user_cs_crm_store.list_invoices_for_users",
+                return_value=crm_items,
             ),
         ):
             result = fin_archive.list_ledger(limit=50)
@@ -1710,8 +1712,8 @@ class TestListLedger:
                 return_value=[],
             ),
             patch(
-                "app.domain.shared_services.user_cs_crm_store.list_crm_invoices",
-                return_value={"items": []},
+                "app.domain.shared_services.user_cs_crm_store.list_invoices_for_users",
+                return_value=[],
             ),
             patch(
                 "app.domain.shared_services.user_cs_pipeline._iter_pipeline_docs",
@@ -1739,14 +1741,14 @@ class TestListLedger:
             fin_archive.list_ledger(limit=0)
         assert mock_db.call_args.kwargs["limit"] == 1
 
-    def test_crm_error_falls_to_pipeline(self):
+    def test_crm_error_does_not_fall_to_pipeline(self):
         with (
             patch(
                 "app.domain.shared_services.finance_unified_archive._items_from_db",
                 return_value=[],
             ),
             patch(
-                "app.domain.shared_services.user_cs_crm_store.list_crm_invoices",
+                "app.domain.shared_services.user_cs_crm_store.list_invoices_for_users",
                 side_effect=OSError("crm down"),
             ),
             patch(
@@ -1754,39 +1756,35 @@ class TestListLedger:
                 return_value=[],
             ),
         ):
-            result = fin_archive.list_ledger(limit=50)
-        assert result == []
+            with pytest.raises(OSError):
+                fin_archive.list_ledger(limit=50)
 
 
 class TestSummarizeLedger:
-    def test_empty_ledger(self):
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=[]
-        ):
-            result = fin_archive.summarize_ledger()
-        assert result == {}
+    def test_empty_ledger(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage
 
-    def test_summarizes_by_track(self):
-        items = [
-            {"track": "contract", "amount_cents": 100},
-            {"track": "contract", "amount_cents": 200},
-            {"track": "manual", "amount_cents": 50},
-        ]
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=items
-        ):
-            result = fin_archive.summarize_ledger()
-        assert result["contract"]["count"] == 2
-        assert result["contract"]["amount_cents"] == 300
-        assert result["manual"]["count"] == 1
+        with ledger_storage(tmp_path, monkeypatch):
+            assert fin_archive.summarize_ledger() == {}
 
-    def test_missing_track_defaults_to_manual(self):
-        items = [{"amount_cents": 100}]
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=items
-        ):
-            result = fin_archive.summarize_ledger()
-        assert "manual" in result
+    def test_summarizes_by_track(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage, transactions
+
+        with ledger_storage(tmp_path, monkeypatch) as engine:
+            transactions(
+                engine, [("contract", 100, 1, 10), ("contract", 200, 1, 10), ("manual", 50, 1, 10)]
+            )
+            assert fin_archive.summarize_ledger() == {
+                "contract": {"count": 2, "amount_cents": 300},
+                "manual": {"count": 1, "amount_cents": 50},
+            }
+
+    def test_missing_track_defaults_to_manual(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage, transactions
+
+        with ledger_storage(tmp_path, monkeypatch) as engine:
+            transactions(engine, [("", 100, 1, 10)])
+            assert fin_archive.summarize_ledger() == {"manual": {"count": 1, "amount_cents": 100}}
 
 
 class TestArchiveFromCrmInvoice:
