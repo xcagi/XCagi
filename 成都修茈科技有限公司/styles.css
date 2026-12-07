@@ -4171,3 +4171,10 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
 .launch-campaign small { display: block; opacity: .8; }
 @keyframes launch-clock-enter { from { opacity: .6; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) { .launch-campaign-clock time, .launch-campaign-clock output { animation: none; } }
+
+/* 合并页复用原问卷；无独立浮窗时手机仍保留 AI 填单入口。 */
+.page-solutions #full-inquiry, .page-solutions #quick-inquiry, .page-solutions #contact-channels { scroll-margin-top: 100px; }
+@media (max-width: 960px) {
+  body.page-contact.page-solutions .contact-intake-aside-column { display: block; order: 2; }
+  body.page-contact.page-solutions .contact-intake-aside { display: none; }
+}
