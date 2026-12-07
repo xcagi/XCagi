@@ -127,7 +127,7 @@
             <dl class="admin-user-card__meta">
               <div class="admin-user-card__row">
                 <dt>行业</dt>
-                <dd>{{ u.industry_id || '通用' }}</dd>
+                <dd>{{ u.industry_id === '考勤' ? '历史考勤绑定' : (u.industry_id || '通用') }}</dd>
               </div>
               <div class="admin-user-card__row">
                 <dt>Mod</dt>
