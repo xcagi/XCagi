@@ -231,29 +231,32 @@ class MobileDesktopDeviceListData {
   const MobileDesktopDeviceListData({
     required this.items,
     required this.onlineCount,
+    this.activeWebSessionCount = 0,
   });
 
   final List<MobileDesktopDevice> items;
   final int onlineCount;
+  final int activeWebSessionCount;
 
   factory MobileDesktopDeviceListData.fromJson(Map<String, Object?> json) {
     final rawItems = json['items'];
-    final items = rawItems is List
-        ? rawItems
-            .whereType<Map>()
-            .map(
-              (item) => MobileDesktopDevice.fromJson(
-                Map<String, Object?>.from(item),
-              ),
-            )
-            .toList(growable: false)
-        : const <MobileDesktopDevice>[];
+    final rows = rawItems is List ? rawItems.whereType<Map>() : const <Map>[];
+    final devices = <MobileDesktopDevice>[];
+    var legacyActiveSessions = 0;
+    for (final row in rows) {
+      final item = Map<String, Object?>.from(row);
+      if (item['presence_source'] == 'relay_poll') {
+        devices.add(MobileDesktopDevice.fromJson(item));
+      } else if (!item.containsKey('presence_source') && item['online'] == true) {
+        // Older servers exposed page heartbeats in items.
+        legacyActiveSessions++;
+      }
+    }
     return MobileDesktopDeviceListData(
-      items: items,
-      onlineCount: _readInt(
-        json,
-        const ['online_count'],
-        items.where((item) => item.online).length,
+      items: devices,
+      onlineCount: devices.where((device) => device.online).length,
+      activeWebSessionCount: _readInt(
+        json, const ['active_web_session_count'], legacyActiveSessions,
       ),
     );
   }

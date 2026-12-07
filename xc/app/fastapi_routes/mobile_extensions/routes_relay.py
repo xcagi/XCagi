@@ -28,6 +28,7 @@ from app.fastapi_routes.mobile_extensions.models import (
     RelayMobileBindAccountBody,
     RelayTaskCreateBody,
 )
+from app.fastapi_routes.mobile_extensions.presence import mobile_presence_scope
 from app.utils.device_system.mobile_api import format_mobile_response
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -131,10 +132,12 @@ class RelayRoutes:
 
         @router.post("/relay/mobile/bind-account", response_model=None)
         async def mobile_relay_bind_account(
-            body: RelayMobileBindAccountBody, user: MobilePrincipal | None = Depends(get_user)
+            body: RelayMobileBindAccountBody,
+            request: Request,
+            user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             uid, username = ports.mobile_user_identity(user)
-            if uid <= 0 or not getattr(user, "is_active", False):
+            if user is None or uid <= 0 or not getattr(user, "is_active", False):
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
@@ -151,7 +154,9 @@ class RelayRoutes:
                     status_code=429,
                 )
             try:
+                scope = mobile_presence_scope(request, user)
                 desktop = ports.mobile_relay_service().bind_mobile_by_account(
+                    presence_scope=scope,
                     user_id=uid,
                     username=username,
                     relay_id=body.relay_id,
@@ -165,6 +170,8 @@ class RelayRoutes:
                         status_code=404,
                     )
                 user_public = ports.mobile_user_public_dict(user)
+                if scope:
+                    user_public["account_kind"] = scope.partition(":")[0]
                 return format_mobile_response(
                     data={
                         "desktop": desktop,
@@ -182,15 +189,19 @@ class RelayRoutes:
         self.mobile_relay_bind_account = mobile_relay_bind_account
 
         @router.get("/relay/mobile/desktops", response_model=None)
-        async def mobile_relay_desktops(user: MobilePrincipal | None = Depends(get_user)) -> object:
+        async def mobile_relay_desktops(
+            request: Request, user: MobilePrincipal | None = Depends(get_user)
+        ) -> object:
             uid, _ = ports.mobile_user_identity(user)
-            if uid <= 0:
+            if user is None or uid <= 0:
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
                 )
             try:
-                items = ports.mobile_relay_service().list_desktops(user_id=uid)
+                items = ports.mobile_relay_service().list_presence_desktops(
+                    user_id=uid, presence_scope=mobile_presence_scope(request, user)
+                )
                 return format_mobile_response(data={"items": items, "count": len(items)})
             except RECOVERABLE_ERRORS:
                 logger.exception("mobile_relay_desktops")

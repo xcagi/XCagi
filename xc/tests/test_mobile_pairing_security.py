@@ -109,11 +109,17 @@ async def test_cloud_register_and_renew_are_rate_limited():
 async def test_cloud_bind_requires_active_principal_and_code_even_with_relay_id():
     body = routes.RelayMobileBindAccountBody(relay_id="relay-12345678")
     with patch.object(routes, "MobileRelayService") as service:
-        assert (await routes.mobile_relay_bind_account(body, user=None)).status_code == 401
+        assert (
+            await routes.mobile_relay_bind_account(body, _request(), user=None)
+        ).status_code == 401
         inactive = _user()
         inactive.is_active = False
-        assert (await routes.mobile_relay_bind_account(body, user=inactive)).status_code == 401
-        assert (await routes.mobile_relay_bind_account(body, user=_user())).status_code == 400
+        assert (
+            await routes.mobile_relay_bind_account(body, _request(), user=inactive)
+        ).status_code == 401
+        assert (
+            await routes.mobile_relay_bind_account(body, _request(), user=_user())
+        ).status_code == 400
         service.assert_not_called()
 
 

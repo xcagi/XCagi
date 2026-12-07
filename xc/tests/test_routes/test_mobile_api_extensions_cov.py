@@ -13,7 +13,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import Request
 from starlette.requests import Request
 
 from app.db.models.user import Session as HostSession
@@ -736,7 +735,9 @@ class TestMobileRelayDesktops:
     async def test_uid_zero_unauthorized(self, m):
         """branch [1002,1003]: uid <= 0 → 401."""
         with patch.object(m, "_mobile_user_identity", return_value=(0, "")):
-            result = await m.mobile_relay_desktops(user=_user(uid=0))
+            result = await m.mobile_relay_desktops(
+                request=Request({"type": "http", "headers": []}), user=_user(uid=0)
+            )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -746,8 +747,10 @@ class TestMobileRelayDesktops:
             patch.object(m, "_mobile_user_identity", return_value=(5, "u5")),
             patch("app.fastapi_routes.mobile_api_extensions.MobileRelayService") as svc_cls,
         ):
-            svc_cls.return_value.list_desktops.return_value = []
-            result = await m.mobile_relay_desktops(user=_user(uid=5))
+            svc_cls.return_value.list_presence_desktops.return_value = []
+            result = await m.mobile_relay_desktops(
+                request=Request({"type": "http", "headers": []}), user=_user(uid=5)
+            )
         assert result is not None
 
     @pytest.mark.asyncio
@@ -759,8 +762,10 @@ class TestMobileRelayDesktops:
             patch.object(m, "_mobile_user_identity", return_value=(5, "u5")),
             patch("app.fastapi_routes.mobile_api_extensions.MobileRelayService") as svc_cls,
         ):
-            svc_cls.return_value.list_desktops.side_effect = err_class("fail")
-            result = await m.mobile_relay_desktops(user=_user(uid=5))
+            svc_cls.return_value.list_presence_desktops.side_effect = err_class("fail")
+            result = await m.mobile_relay_desktops(
+                request=Request({"type": "http", "headers": []}), user=_user(uid=5)
+            )
         assert result.status_code == 500
 
 

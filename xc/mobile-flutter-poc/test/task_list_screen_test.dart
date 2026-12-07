@@ -78,7 +78,16 @@ class Tasks extends MobileRepository {
   }
 
   @override
-  Future<List<MobileDesktopDevice>> loadDesktopDevices() => loadDevices();
+  Future<MobileDesktopDeviceListData> loadDesktopPresence() async {
+    final items = await loadDevices();
+    return MobileDesktopDeviceListData(
+      items: items,
+      onlineCount: items.where((item) => item.online).length,
+      activeWebSessionCount: activeWebSessions,
+    );
+  }
+
+  int activeWebSessions = 0;
 
   @override
   Future<List<ApprovalRequest>> loadApprovals() async => [];
@@ -382,6 +391,13 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: TaskListScreen(repository: repo)));
     await tester.pumpAndSettle();
     expect(find.text('桌面在线：Mac'), findsOneWidget);
+    repo.activeWebSessions = 1;
+    repo.loadDevices = () async => [];
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无桌面设备记录\n网页会话活跃：1'), findsOneWidget);
+    expect(find.textContaining('桌面在线'), findsNothing);
+    repo.activeWebSessions = 0;
     repo.loadDevices = () async => throw TimeoutException('network timeout');
     await tester.pump(const Duration(seconds: 15));
     await tester.pumpAndSettle();
@@ -392,7 +408,7 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     expect(find.text('暂无桌面设备记录'), findsOneWidget);
-    expect(repo.loads, 3);
+    expect(repo.loads, 4);
     await tester.pumpWidget(const SizedBox());
   });
 

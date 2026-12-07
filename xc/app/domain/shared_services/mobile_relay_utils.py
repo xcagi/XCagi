@@ -8,6 +8,13 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+DESKTOP_ONLINE_LEASE_SECONDS = 30
+
+
+def _lease_cutoff(now: str, seconds: int) -> str:
+    """Derive a lease boundary from the operation's recorded UTC timestamp."""
+    return (datetime.fromisoformat(now) - timedelta(seconds=seconds)).isoformat()
+
 
 def _utc_now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()

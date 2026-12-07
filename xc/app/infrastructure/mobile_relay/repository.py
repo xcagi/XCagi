@@ -13,7 +13,14 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.application.mobile_relay_ports import Database, Projection, Schema
-from app.domain.shared_services.mobile_relay_utils import _row_dict, _token_hash
+from app.domain.shared_services.mobile_relay_utils import (
+    DESKTOP_ONLINE_LEASE_SECONDS,
+    _lease_cutoff,
+    _row_dict,
+    _token_hash,
+    _utc_now,
+)
+from app.infrastructure.mobile_relay.presence import ensure_presence_scope
 
 
 def _ensure_public_key_column(db: Session) -> None:
@@ -73,6 +80,7 @@ def ensure_tables(db: Session) -> None:
                 capabilities_json TEXT NOT NULL DEFAULT '{}',
                 desktop_public_key VARCHAR(256) NOT NULL DEFAULT '',
                 last_seen_at VARCHAR(64),
+                presence_scope TEXT NOT NULL DEFAULT '',
                 expires_at VARCHAR(64) NOT NULL,
                 created_at VARCHAR(64) NOT NULL,
                 updated_at VARCHAR(64) NOT NULL
@@ -114,27 +122,53 @@ def ensure_tables(db: Session) -> None:
     )
     _ensure_public_key_column(db)
     _ensure_request_key_column(db)
+    ensure_presence_scope(db, "mobile_relay_desktops")
 
 
 def list_desktops(
     *, user_id: int, database: Database, ensure_schema: Schema, project: Projection
 ) -> list[dict[str, Any]]:
+    """Original account-level routing lookup used by the host's dispatch workers."""
+    return _read_desktops(
+        """SELECT * FROM mobile_relay_desktops
+           WHERE mobile_user_id = :user_id AND status = 'paired' ORDER BY updated_at DESC""",
+        {"user_id": user_id},
+        database,
+        ensure_schema,
+        project,
+    )
+
+
+def list_presence_desktops(
+    *,
+    user_id: int,
+    presence_scope: str | None,
+    database: Database,
+    ensure_schema: Schema,
+    project: Projection,
+) -> list[dict[str, Any]]:
+    if not presence_scope:
+        return []
+    return _read_desktops(
+        """SELECT * FROM mobile_relay_desktops WHERE mobile_user_id = :user_id
+           AND status = 'paired' AND presence_scope = :scope ORDER BY updated_at DESC""",
+        {"user_id": user_id, "scope": presence_scope},
+        database,
+        ensure_schema,
+        project,
+    )
+
+
+def _read_desktops(
+    statement: str,
+    params: dict[str, Any],
+    database: Database,
+    ensure_schema: Schema,
+    project: Projection,
+) -> list[dict[str, Any]]:
     with database() as db:
         ensure_schema(db)
-        rows = (
-            db.execute(
-                text(
-                    """
-                    SELECT * FROM mobile_relay_desktops
-                    WHERE mobile_user_id = :user_id AND status = 'paired'
-                    ORDER BY updated_at DESC
-                    """
-                ),
-                {"user_id": int(user_id)},
-            )
-            .mappings()
-            .all()
-        )
+        rows = db.execute(text(statement), params).mappings().all()
         return [project(_row_dict(row)) for row in rows]
 
 
@@ -234,6 +268,8 @@ def public_desktop(data: dict[str, Any]) -> dict[str, Any]:
     if host and host not in {"0.0.0.0", "::"}:
         local_base_url = f"http://{host}{f':{port}' if port > 0 else ''}"
     status = data.get("status") or "pending"
+    seen = data.get("last_seen_at") or ""
+    now = _utc_now()
     return {
         "relay_id": data.get("relay_id"),
         "label": data.get("desktop_label") or "XCAGI 桌面执行端",
@@ -243,7 +279,9 @@ def public_desktop(data: dict[str, Any]) -> dict[str, Any]:
         "local_base_url": local_base_url,
         "paired_at": data.get("updated_at") if status == "paired" else "",
         "capabilities": capabilities,
-        "last_seen_at": data.get("last_seen_at") or "",
+        "last_seen_at": seen,
+        "online": status == "paired"
+        and _lease_cutoff(now, DESKTOP_ONLINE_LEASE_SECONDS) <= seen <= now,
         "created_at": data.get("created_at") or "",
         "updated_at": data.get("updated_at") or "",
         # 已绑定手机的账号名；供桌面端设置页展示「已连接：xxx 的手机」，与手机端「服务」文案对齐。

@@ -1,4 +1,4 @@
-"""桌面设备心跳：用于移动端判断任务执行端是否在线。"""
+"""登录网页会话的最近活动时间。桌面执行端的在线租约由已配对中继维护。"""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ class DesktopDeviceRecord(Base):
     device_id: Mapped[str] = mapped_column(String(160), primary_key=True)
     user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     tenant_id: Mapped[str] = mapped_column(String(128), nullable=False, default="", index=True)
+    presence_scope: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     label: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     platform: Mapped[str] = mapped_column(String(32), nullable=False, default="desktop")
     app_version: Mapped[str] = mapped_column(String(64), nullable=False, default="")

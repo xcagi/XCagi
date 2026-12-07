@@ -205,12 +205,17 @@ abstract class _RepoServicesBase extends _RepoChatBase {
     return response.data?.items ?? const <MobileTaskSummary>[];
   }
 
-  Future<List<MobileDesktopDevice>> loadDesktopDevices() async {
+  Future<MobileDesktopDeviceListData> loadDesktopPresence() async {
     final response = await _client.mobileDesktopDevices();
     if (!response.success) {
       throw MobileRepositoryException(response.message.ifEmpty('桌面设备加载失败'));
     }
-    return response.data?.items ?? const <MobileDesktopDevice>[];
+    return response.data ??
+        const MobileDesktopDeviceListData(items: [], onlineCount: 0);
+  }
+
+  Future<List<MobileDesktopDevice>> loadDesktopDevices() async {
+    return (await loadDesktopPresence()).items;
   }
 
   Future<List<MarketCapability>> loadMarketCapabilities() async {

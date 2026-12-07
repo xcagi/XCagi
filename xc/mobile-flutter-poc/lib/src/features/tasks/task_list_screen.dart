@@ -25,7 +25,7 @@ class _TaskListScreenState extends State<TaskListScreen>
     with WidgetsBindingObserver {
   late final MobileRepository _repository;
   late Future<List<MobileTaskSummary>> _tasksFuture;
-  late Future<List<MobileDesktopDevice>> _devicesFuture;
+  late Future<MobileDesktopDeviceListData> _devicesFuture;
   late final NativeWorkspaceSession _session;
   Timer? _poll;
   bool _foreground = true;
@@ -44,7 +44,7 @@ class _TaskListScreenState extends State<TaskListScreen>
     _session = NativeWorkspaceSession(_repository.client)
       ..addListener(_invalidate);
     _tasksFuture = _loadScoped(_repository.loadTasks);
-    _devicesFuture = _loadScoped(_repository.loadDesktopDevices);
+    _devicesFuture = _loadScoped(_repository.loadDesktopPresence);
     unawaited(_observeRefresh());
   }
 
@@ -304,7 +304,7 @@ class _TaskListScreenState extends State<TaskListScreen>
     _poll?.cancel();
     setState(() {
       _tasksFuture = _loadScoped(_repository.loadTasks);
-      _devicesFuture = _loadScoped(_repository.loadDesktopDevices);
+      _devicesFuture = _loadScoped(_repository.loadDesktopPresence);
     });
     await _observeRefresh();
   }
@@ -408,15 +408,15 @@ class _TaskCell extends StatelessWidget {
 class _DesktopStatusLine extends StatelessWidget {
   const _DesktopStatusLine({required this.future});
 
-  final Future<List<MobileDesktopDevice>> future;
+  final Future<MobileDesktopDeviceListData> future;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
-    return FutureBuilder<List<MobileDesktopDevice>>(
+    return FutureBuilder<MobileDesktopDeviceListData>(
       future: future,
       builder: (context, snapshot) {
-        final devices = snapshot.data ?? const <MobileDesktopDevice>[];
+        final devices = snapshot.data?.items ?? const <MobileDesktopDevice>[];
         final online = devices.where((device) => device.online).length;
         final names = devices
             .where((device) => device.online)
@@ -431,10 +431,13 @@ class _DesktopStatusLine extends StatelessWidget {
                     : online > 0
                         ? '桌面在线：$names'
                         : '桌面端当前不在线';
+        final sessions = snapshot.data?.activeWebSessionCount ?? 0;
+        final showSessions = snapshot.connectionState == ConnectionState.done &&
+            !snapshot.hasError && sessions > 0;
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(
-            status,
+            showSessions ? '$status\n网页会话活跃：$sessions' : status,
             style: TextStyle(
               color: colors.textTertiary,
               fontSize: 12,

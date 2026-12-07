@@ -552,39 +552,49 @@ def _ensure_desktop_device_table() -> None:
     from sqlalchemy import Table, inspect
 
     from app.db.models.desktop_device import DesktopDeviceRecord
+    from app.infrastructure.mobile_relay.presence import ensure_presence_scope
 
     with backends.database() as db:
         bind = db.get_bind()
         insp = inspect(bind)
         if not insp.has_table(DesktopDeviceRecord.__tablename__):
             cast("Table", DesktopDeviceRecord.__table__).create(bind, checkfirst=True)
+        ensure_presence_scope(db, "desktop_devices")
 
 
 def _desktop_device_heartbeat(
     *,
     user_id: int,
     tenant_id: str,
+    presence_scope: str,
     device_id: str,
     label: str,
     platform: str,
     app_version: str,
     capabilities: dict[str, Any],
 ) -> dict[str, Any]:
+    import hashlib
     from datetime import datetime
 
     from app.db.models.desktop_device import DesktopDeviceRecord
 
     _ensure_desktop_device_table()
     now = datetime.now()
+    storage_id = hashlib.sha256(
+        json.dumps([user_id, presence_scope, device_id]).encode()
+    ).hexdigest()
     with backends.database() as db:
         record = (
-            db.query(DesktopDeviceRecord).filter(DesktopDeviceRecord.device_id == device_id).first()
+            db.query(DesktopDeviceRecord)
+            .filter(DesktopDeviceRecord.device_id == storage_id)
+            .first()
         )
         if record is None:
-            record = DesktopDeviceRecord(device_id=device_id)
+            record = DesktopDeviceRecord(device_id=storage_id)
             db.add(record)
         record.user_id = user_id
         record.tenant_id = tenant_id
+        record.presence_scope = presence_scope
         record.label = label
         record.platform = platform
         record.app_version = app_version
@@ -592,55 +602,46 @@ def _desktop_device_heartbeat(
         record.last_seen_at = now
         db.commit()
         return {
-            "device_id": record.device_id,
+            "device_id": device_id,
             "label": record.label,
             "platform": record.platform,
             "app_version": record.app_version,
             "last_seen_at": now,
-            "online": True,
             "capabilities": capabilities,
         }
 
 
-def _desktop_device_list(
-    *, user_id: int, tenant_id: str, online_within_seconds: int
-) -> list[dict[str, Any]]:
+def _active_web_session_count(
+    *, user_id: int, tenant_id: str, presence_scope: str, online_within_seconds: int
+) -> int:
     from datetime import datetime, timedelta
 
     from app.db.models.desktop_device import DesktopDeviceRecord
 
     _ensure_desktop_device_table()
     now = datetime.now()
-    online_after = now - timedelta(seconds=online_within_seconds)
     with backends.database() as db:
-        query = db.query(DesktopDeviceRecord).filter(DesktopDeviceRecord.user_id == user_id)
-        if tenant_id:
-            query = query.filter(DesktopDeviceRecord.tenant_id == tenant_id)
-        records = query.order_by(DesktopDeviceRecord.last_seen_at.desc()).limit(20).all()
-        items: list[dict[str, Any]] = []
-        for record in records:
-            try:
-                capabilities = json.loads(record.capabilities_json or "{}")
-            except (TypeError, ValueError):
-                capabilities = {}
-            items.append(
-                {
-                    "device_id": record.device_id,
-                    "label": record.label,
-                    "platform": record.platform,
-                    "app_version": record.app_version,
-                    "last_seen_at": record.last_seen_at,
-                    "online": bool(record.last_seen_at and record.last_seen_at >= online_after),
-                    "capabilities": capabilities if isinstance(capabilities, dict) else {},
-                }
+        return (
+            db.query(DesktopDeviceRecord)
+            .filter(
+                DesktopDeviceRecord.user_id == user_id,
+                DesktopDeviceRecord.tenant_id == tenant_id,
+                DesktopDeviceRecord.presence_scope == presence_scope,
+                DesktopDeviceRecord.last_seen_at.between(
+                    now - timedelta(seconds=online_within_seconds), now
+                ),
             )
-        return items
+            .count()
+        )
 
 
 _desktop_devices = DesktopDeviceRoutes(
     DesktopDeviceRoutesPorts(
         upsert_heartbeat=contracts.late_callback(lambda: _desktop_device_heartbeat),
-        list_devices=contracts.late_callback(lambda: _desktop_device_list),
+        active_web_sessions=contracts.late_callback(lambda: _active_web_session_count),
+        paired_desktops=lambda user_id, scope: MobileRelayService().list_presence_desktops(
+            user_id=user_id, presence_scope=scope
+        ),
     ),
     get_mobile_user,
 )
