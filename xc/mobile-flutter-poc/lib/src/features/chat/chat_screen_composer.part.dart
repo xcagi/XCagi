@@ -55,8 +55,8 @@ class _Composer extends StatelessWidget {
         ),
         border: InputBorder.none,
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 8,
+          horizontal: XcagiSpacing.md,
+          vertical: XcagiSpacing.sm,
         ),
       ),
     );
@@ -67,7 +67,7 @@ class _Composer extends StatelessWidget {
     );
     final tools = _ComposerIconButton(
       icon: AppIcons.add,
-      iconSize: 26,
+      iconSize: 22,
       selected: showTools,
       onPressed: onToggleTools,
       tooltip: '更多工具',
@@ -112,9 +112,9 @@ class _Composer extends StatelessWidget {
                 child: Container(
                   key: const ValueKey('core_assistant_composer'),
                   decoration: BoxDecoration(
-                    color: colors.surface,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: colors.divider),
+                    color: colors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(XcagiShapeTokens.extraLarge),
+                    border: Border.all(color: colors.divider, width: 0.5),
                   ),
                   padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
                   child: Column(
@@ -141,7 +141,7 @@ class _Composer extends StatelessWidget {
               )
             else
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: XcagiSpacing.sm, vertical: XcagiSpacing.sm),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
@@ -149,11 +149,12 @@ class _Composer extends StatelessWidget {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Container(
+                        key: const ValueKey('chat_composer_input_surface'),
                         constraints: const BoxConstraints(minHeight: 44),
                         decoration: BoxDecoration(
-                          color: colors.surface,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: colors.divider),
+                          color: colors.surfaceHigh,
+                          borderRadius: BorderRadius.circular(XcagiShapeTokens.extraLarge),
+                          border: Border.all(color: colors.divider, width: 0.5),
                         ),
                         alignment: Alignment.center,
                         child: input,
@@ -197,7 +198,7 @@ class _ComposerIconButton extends StatelessWidget {
         onPressed: onPressed,
         padding: EdgeInsets.zero,
         icon: Icon(icon, size: iconSize),
-        color: selected ? colors.brand : colors.textPrimary,
+        color: selected ? colors.brand : colors.textStrongSecondary,
         tooltip: tooltip,
       ),
     );

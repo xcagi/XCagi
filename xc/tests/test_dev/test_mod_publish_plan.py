@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -144,15 +145,18 @@ def test_required_checks_use_exact_sha_latest_attempt_and_expected_app():
 
 
 def test_workflow_binds_main_source_and_does_not_cancel_other_mods(tmp_path):
-    root = SCRIPT.parents[2]
-    text = (root / ".github/workflows/mod-auto-publish.yml").read_text()
+    root = SCRIPT.parents[3]
+    assert not (root / "xc/.github/workflows/mod-auto-publish.yml").exists()
+    text = (root / ".github/workflows/fhd-mod-auto-publish.yml").read_text()
     workflow = yaml.safe_load(text)
     event = workflow.get("on", workflow.get(True))
-    assert event["pull_request"]["branches"] == ["main"]
-    assert set(event["pull_request"]["paths"]) == {
+    assert "pull_request" not in event
+    assert event["push"]["branches"] == ["main"]
+    assert set(event["push"]["paths"]) == {
         "xc/mods/**",
         "xc/mods_admin/**",
         "xc/XCAGI/mods/**",
+        "xc/config/duty_roster.json",
     }
     assert event["workflow_dispatch"]["inputs"]["source_sha"]["required"]
     assert "cancel-in-progress: true" not in text
@@ -160,7 +164,13 @@ def test_workflow_binds_main_source_and_does_not_cancel_other_mods(tmp_path):
         checkout = next(row for row in job["steps"] if row.get("uses") == "actions/checkout@v4")
         assert checkout["with"]["ref"] == "${{ env.SOURCE_SHA }}"
     assert '--src "$MOD_SOURCE"' in text
-    assert "--wait-seconds 1800" in text
+    assert "--wait-seconds 1800 --public-only" in text
+    candidate = next(row for row in workflow["jobs"]["prepare"]["steps"] if row.get("id") == "candidate")
+    assert candidate["if"] == "github.event_name == 'push'"
+    assert "secrets." not in json.dumps(candidate)
+    assert '--base-sha "$BEFORE_SHA" --public-only --plan-only' in candidate["run"]
+    assert candidate["env"]["BEFORE_SHA"] == "${{ github.event.before }}"
+    assert event["workflow_dispatch"]["inputs"]["publish_release"]["default"] is False
     steps = workflow["jobs"]["package-and-publish"]["steps"]
     guard = next(
         row for row in steps if row.get("name") == "Require signing configuration before building"
@@ -203,3 +213,42 @@ def test_management_relocation_preserves_release_version_gate(repository, kind):
         assert plan.discover(repository, sha) == [
             {"id": "employee-one", "source": new, "version": "1.0.1"}
         ]
+
+
+def test_public_source_plan_covers_entire_push_without_authorizing_publication(repository):
+    before = git(repository, "rev-parse", "HEAD")
+    roster = repository / "xc/config/duty_roster.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text(json.dumps({"areas": [{"ids": ["duty-one"]}]}))
+
+    def add(source, **fields):
+        write_mod(repository, source)
+        manifest = repository / source / "manifest.json"
+        content = json.loads(manifest.read_text())
+        content.update(public_listing=True, **fields)
+        manifest.write_text(json.dumps(content))
+
+    add("xc/mods/tools/public-mod")
+    add("xc/mods/_employees/duty-one", artifact="employee_pack")
+    add("xc/mods/tools/customer-one", customer_id="test-customer")
+    add("xc/mods_admin/_employees/internal-one", artifact="employee_pack")
+    add("xc/XCAGI/mods/mirror-one")
+    commit_main(repository, "first push commit")
+    add("xc/mods/_employees/public-employee", artifact="employee_pack")
+    add("xc/mods/tools/private-one", visibility="private")
+    write_mod(repository, "xc/mods/tools/no-explicit-consent")
+    sha = commit_main(repository, "last push commit")
+    output = repository / "plan.json"
+    args = [sys.executable, str(SCRIPT), "--source-sha", sha, "--repository", "test/repo", "--public-only", "--output", str(output)]
+    run = subprocess.run(args + ["--base-sha", before, "--plan-only"], cwd=repository, capture_output=True, text=True, check=True)
+    result = json.loads(output.read_text())
+    assert result["plan_only"] is True
+    assert result["source_sha"] == sha
+    assert {row["id"] for row in result["include"]} == {"public-mod", "public-employee"}
+    assert json.loads(run.stdout)["include"] == result["include"]
+    output.unlink()
+    for forbidden in ("duty-one", "customer-one", "internal-one", "mirror-one", "private-one", "no-explicit-consent"):
+        result = subprocess.run(args + ["--mod-id", forbidden, "--plan-only"], cwd=repository, capture_output=True, text=True)
+        assert result.returncode != 0
+        assert "no eligible public canonical release" in result.stderr
+        assert not output.exists()

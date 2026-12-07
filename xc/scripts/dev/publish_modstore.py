@@ -46,6 +46,25 @@ def _read_manifest(package: Path) -> dict[str, Any]:
     return value
 
 
+def public_manifest_allowed(manifest: dict[str, Any]) -> bool:
+    """One eligibility policy for source planning and signed publication."""
+    return not (
+        manifest.get("public_listing") is not True
+        or str(manifest.get("visibility") or "").lower() in {"private", "customer", "internal"}
+        or any(
+            manifest.get(key)
+            for key in (
+                "customer_account",
+                "account_mod_id",
+                "owner_id",
+                "owner_user_id",
+                "customer_id",
+                "tenant_id",
+            )
+        )
+    )
+
+
 def _metadata(
     manifest: dict[str, Any],
     *,
@@ -62,21 +81,7 @@ def _metadata(
         raise PublishError("manifest.id contains unsafe characters")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,31}", version):
         raise PublishError("manifest.version contains unsafe characters")
-    if (
-        manifest.get("public_listing") is not True
-        or str(manifest.get("visibility") or "").lower() in {"private", "customer", "internal"}
-        or any(
-            manifest.get(key)
-            for key in (
-                "customer_account",
-                "account_mod_id",
-                "owner_id",
-                "owner_user_id",
-                "customer_id",
-                "tenant_id",
-            )
-        )
-    ):
+    if not public_manifest_allowed(manifest):
         raise PublishError(
             "explicit public_listing=true is required; private/customer packages must use the owner-bound production-center delivery channel"
         )

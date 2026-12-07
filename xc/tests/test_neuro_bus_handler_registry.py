@@ -69,3 +69,49 @@ def test_register_all_domain_handlers_registers_existing_modules():
     assert {"order", "customer", "payment", "wechat"}.issubset(
         set(result.get("domain_managed", []))
     )
+
+
+@pytest.mark.parametrize("handlers", [False, True])
+@pytest.mark.parametrize(
+    ("disable", "enable", "installed", "manifest_flag", "expected"),
+    [
+        (" TRUE ", "1", True, True, False),
+        ("YeS", None, True, True, False),
+        ("on", "on", False, False, False),
+        ("0", "YeS", False, False, True),
+        ("", " TRUE ", False, False, True),
+        (None, None, True, True, True),
+        ("false", "0", True, True, True),
+        (None, None, False, True, False),
+        (None, None, True, False, False),
+        ("unexpected", "  ", True, "true", False),
+        (None, None, True, 1, False),
+    ],
+)
+def test_neuro_bus_shared_deployment_flags(
+    monkeypatch, handlers, disable, enable, installed, manifest_flag, expected
+):
+    from app.mod_sdk import neuro_bus_compat as facade
+    from app.mod_sdk import neuro_bus_handler_registry as registry
+
+    module = registry if handlers else facade
+    disable_key = (
+        "XCAGI_DISABLE_NEURO_BUS_HANDLERS_MOD" if handlers else "XCAGI_DISABLE_NEURO_BUS_MOD"
+    )
+    enable_key = (
+        "XCAGI_NEURO_BUS_HANDLERS_VIA_MOD" if handlers else "XCAGI_NEURO_BUS_VIA_MOD"
+    )
+    manifest_key = "neuro_bus_handlers_via_mod" if handlers else "neuro_bus_facade"
+    for key, value in ((disable_key, disable), (enable_key, enable)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    monkeypatch.setattr(facade, "is_neuro_bus_mod_installed", lambda: installed)
+    monkeypatch.setattr(module, "_read_manifest", lambda: {"config": {manifest_key: manifest_flag}})
+    fn = (
+        registry.is_neuro_bus_handlers_via_mod_enabled
+        if handlers
+        else facade.is_neuro_bus_via_mod_enabled
+    )
+    assert fn() is expected

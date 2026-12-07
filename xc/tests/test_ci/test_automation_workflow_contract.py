@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def workflow(path):
+    if path == ".github/workflows/fhd-mod-auto-publish.yml":
+        return yaml.load((ROOT / path).read_text(), Loader=yaml.BaseLoader)
     return yaml.load(contract_workflow(ROOT, path).read_text(), Loader=yaml.BaseLoader)
 
 
@@ -57,7 +59,7 @@ def test_post_merge_ci_checkout_and_title_share_the_explicit_target(source):
             "XCAGI_RELEASE_SHA",
         ),
         (
-            "xc/.github/workflows/mod-auto-publish.yml",
+            ".github/workflows/fhd-mod-auto-publish.yml",
             "prepare",
             "Require exact main source before loading publication code",
             "SOURCE_SHA",
