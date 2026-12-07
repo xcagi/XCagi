@@ -7,6 +7,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from app.application.desktop_relay.messages import (
+    READ_ONLY_GIT_KINDS,
+    GitOperationNeedsConfirmation,
+    _confirmed_git_payload,
+)
 from app.application.desktop_relay.protocols import (
     ClassifyResultCall,
     JsonObject,
@@ -45,6 +50,8 @@ class RelayTaskExecutor:
         raw_payload = task.get("payload")
         payload: dict[str, Any] = dict(raw_payload) if isinstance(raw_payload, dict) else {}
         if kind in GIT_OP_KINDS:
+            if not _confirmed_git_payload(kind, payload):
+                return self._unconfirmed_git()
             return self.ports.git_op(kind, payload)
         message = str(
             payload.get("message")
@@ -55,9 +62,14 @@ class RelayTaskExecutor:
         ).strip()
         if not message:
             return {"error": "任务缺少 message"}
-        parsed_git_op = self.ports.git_message(payload, message)
+        try:
+            parsed_git_op = self.ports.git_message(payload, message)
+        except GitOperationNeedsConfirmation:
+            return self._unconfirmed_git()
         if parsed_git_op is not None:
             (git_kind, git_payload) = parsed_git_op
+            if git_kind not in READ_ONLY_GIT_KINDS:
+                return self._unconfirmed_git()
             return self.ports.git_op(git_kind, git_payload)
         self.ports.ensure_services()
         claude_service_class = self.ports.claude_factory()
@@ -217,3 +229,12 @@ class RelayTaskExecutor:
         except RECOVERABLE_ERRORS as exc:
             self.logger.exception("mobile relay Codex task failed")
             return {"error": str(exc)[:1000]}
+
+    @staticmethod
+    def _unconfirmed_git() -> JsonObject:
+        return {
+            "ok": False,
+            "_relay_status": "blocked",
+            "error": "分支操作尚未确认，请从分支详情选择要执行的 Git 操作。",
+            "retryable": False,
+        }
