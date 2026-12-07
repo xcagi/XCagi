@@ -178,8 +178,30 @@ def public_commercial_terms() -> dict[str, Any]:
     return dict(data)
 
 
+def public_personal_experience_summary() -> str:
+    """Describe the current personal license, not an enterprise trial."""
+    plan = account_license_plan(PERSONAL_PLAN_ID)
+    if not plan or type(plan.get("amount_cents")) is not int:
+        return "本轮未能读取个人体验授权，请以官网价格页为准。"
+    features = "；".join(plan.get("features") or [])
+    return (
+        f"**个人免费体验**：¥{plan['amount_cents'] / 100:g}，{plan['description']}"
+        f"不含企业业务模块；{features}。"
+        "[免费体验个人版](/market/account-plans?plan=saas-personal-free&source=official-site)。"
+    )
+
+
+def public_site_demo_summary() -> str:
+    """Reference the published homepage control; do not claim live acceptance."""
+    return (
+        "**产品演示**：[官网首页](/#home-workspace-preview)桌面工作台旁设有“播放演示”入口。"
+        "演示资源可用时点击播放；若暂时无法播放，可查看工作台原图。"
+        "这是普通产品展示，不等同于已验收的无剪辑业务演示或自助试跑环境。"
+    )
+
+
 def public_software_price_summary() -> str:
-    """Quote the active checkout catalog and commercial terms for public consultations."""
+    """Quote the active checkout catalog and published public product entry points."""
     plan = account_license_plan(STANDARD_PLAN_ID)
     terms = public_commercial_terms()
     parts = []
@@ -199,6 +221,7 @@ def public_software_price_summary() -> str:
         parts.append("本轮未能读取定制起价，请以官网最新确认的正式条款为准。")
     if terms.get("ai_billing") == "usage":
         parts.append(terms.get("ai_description") or "AI 使用费按实际用量另计。")
+    parts.append(public_personal_experience_summary())
     trial = account_license_plan("saas-trial-30")
     if trial and all(
         isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
@@ -208,6 +231,7 @@ def public_software_price_summary() -> str:
             f"含 {trial['quota_cents'] / 100:,g} 元 AI 使用额度。"
             "这是体验商品口径，不代表自助试跑环境或无剪辑演示已经核验。"
         )
+    parts.append(public_site_demo_summary())
     parts.append("查看[官网价格说明](/pricing.html)。")
     return "\n\n".join(parts)
 
@@ -223,4 +247,6 @@ __all__ = [
     "public_account_license_plans",
     "public_commercial_terms",
     "public_software_price_summary",
+    "public_personal_experience_summary",
+    "public_site_demo_summary",
 ]
