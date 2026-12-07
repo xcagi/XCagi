@@ -18,6 +18,7 @@ sys.path.insert(0, str(FHD))
 from scripts.ci.para_pr_integration import REPOSITORY, SHANGHAI, github, integration_queue
 from scripts.dev.verify_version_anchors import canonical_version
 from scripts.dev.version_sync import replace_file_bytes, sync
+from scripts.release.public_release_notes import daily_public_notes
 
 CATALOG = FHD / "config/download_release.json"
 
@@ -208,7 +209,7 @@ def prepare_candidate(source: str, day: str) -> str:
             "date": day,
             "title": f"Para 集成候选 {version}",
             "channel": "候选构建",
-            "notes": ["待冻结原包、Para 复测和正式渠道读回。"],
+            "notes": [*daily_public_notes(FHD, day), "待冻结原包、Para 复测和正式渠道读回。"],
             "platforms": ["Windows x64", "macOS arm64/x64", "Android", "iOS"],
             "provenance": {"repository": repository, "integrated_main": source},
         },

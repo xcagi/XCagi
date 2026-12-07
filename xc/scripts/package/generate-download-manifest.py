@@ -35,6 +35,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.release.public_release_notes import public_history  # noqa: E402
+
 # Product-line SSOT: specs/product-lines-3-plus-2.md.
 # The frozen personal SKU is historical and must stay out of current channels.
 ACTIVE_RELEASE_SKUS = ("enterprise",)
@@ -166,7 +169,7 @@ def load_release_history(source: Path, version: str) -> list[dict]:
         or not all(isinstance(note, str) and note.strip() for note in notes)
     ):
         raise ValueError("release_history[0].notes must contain non-empty strings")
-    return history
+    return public_history(history)
 
 
 def main() -> int:

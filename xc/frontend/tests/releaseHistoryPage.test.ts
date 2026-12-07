@@ -64,3 +64,13 @@ it('updates history on reconnect and keeps current availability independent when
   expect(document.getElementById('history-summary')?.textContent).toContain('暂不可用')
   expect(document.getElementById('current-platforms')?.textContent).toContain('Windows x64：v' + version)
 })
+
+it('filters historical states and does not link unverified artifacts', async () => {
+  await open({ [historyPath]: { release_history: [row, { ...row, version: '1.0.0.8', publication_state: 'published' }] } })
+  const filter = document.getElementById('history-filter') as HTMLSelectElement
+  filter.value = 'published'
+  filter.dispatchEvent(new Event('change'))
+  expect(document.querySelectorAll('#release-history article')).toHaveLength(1)
+  expect(document.getElementById('release-history')?.textContent).toContain('1.0.0.8')
+  expect(document.querySelector('#current-platforms a')).toBeNull()
+})

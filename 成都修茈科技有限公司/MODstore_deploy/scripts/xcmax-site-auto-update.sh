@@ -364,9 +364,13 @@ publish_site_static_to_live() {
     log "WARN: git site tree missing: $git_site"
     return 0
   fi
-  for base in release-history.json release-presentation.json; do
-    [[ -f "$git_site/data/$base" ]] || { log "ERROR: missing release projection: $base"; return 1; }
-  done
+  # History has its own canonical projection; keep the legacy presentation if present.
+  if ! python3 "$XCMAX_ROOT/xc/scripts/release/public_release_notes.py" \
+      --catalog "$XCMAX_ROOT/xc/config/download_release.json" \
+      --output "$git_site/data/release-history.json" --check; then
+    log "ERROR: release history projection missing or stale"
+    return 1
+  fi
   # Restore exact legacy URLs before exposing either the Git tree or a live copy.
   if ! python3 "$git_site/scripts/evidence_assets.py" materialize; then
     log "ERROR: evidence reconstruction failed; stop before publishing static pages"
@@ -433,7 +437,15 @@ publish_site_static_to_live() {
   mkdir -p "$live_site/data"
   chmod u+w "$live_site/data"
   for base in release-history.json release-presentation.json; do
-    cp -f "$git_site/data/$base" "$live_site/data/$base"
+    [[ -f "$git_site/data/$base" ]] || continue
+    local projection_tmp
+    projection_tmp="$(mktemp "$live_site/data/.$base.XXXXXX")"
+    if ! cp -f "$git_site/data/$base" "$projection_tmp" ||
+       ! chmod 644 "$projection_tmp" ||
+       ! mv -f "$projection_tmp" "$live_site/data/$base"; then
+      rm -f "$projection_tmp"
+      return 1
+    fi
   done
   # Keep release root traversable for unprivileged nginx after chmod u+w above.
   chmod a+rx "$live_site" 2>/dev/null || true
