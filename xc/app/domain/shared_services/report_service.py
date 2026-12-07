@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import pandas as pd  # noqa: F401 - compatibility patch point for existing tests/extensions
 from sqlalchemy import func
-from sqlalchemy.orm import lazyload
+from sqlalchemy.orm import joinedload, lazyload
 
 from app.db.models import (
     Customer,
@@ -339,6 +339,8 @@ class ReportService(NeuroEventPublisherMixin):
     ) -> dict[str, Any]:
         with get_db() as db:
             query = db.query(PurchaseOrder)
+            if group_by == "supplier":
+                query = query.options(joinedload(PurchaseOrder.supplier))
 
             if start_date:
                 query = query.filter(PurchaseOrder.order_date >= as_date(start_date))

@@ -380,7 +380,7 @@ class TestGetPurchaseReport:
         mock_order.order_date = datetime(2026, 1, 15)
 
         mock_db = MagicMock()
-        mock_db.query.return_value.all.return_value = [mock_order]
+        mock_db.query.return_value.options.return_value.all.return_value = [mock_order]
         mock_get_db.return_value = _mock_db_ctx(mock_db)
 
         result = service.get_purchase_report(group_by="supplier")
@@ -456,7 +456,7 @@ class TestGetPurchaseReport:
         mock_order.order_date = datetime(2026, 1, 15)
 
         mock_db = MagicMock()
-        mock_db.query.return_value.all.return_value = [mock_order]
+        mock_db.query.return_value.options.return_value.all.return_value = [mock_order]
         mock_get_db.return_value = _mock_db_ctx(mock_db)
 
         result = service.get_purchase_report(group_by="supplier")
