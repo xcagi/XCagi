@@ -17,6 +17,7 @@ from app.infrastructure.browser.locators import resolve_locator
 from app.infrastructure.browser.navigation import (
     EMPTY_NAVIGATION_RESPONSE,
     ExplicitGetNavigation,
+    NavigationHTTPError,
     UnconfirmedRedirect,
 )
 from app.infrastructure.browser.snapshot import (
@@ -460,6 +461,11 @@ class PlaywrightComputer:
                 status="outcome_unknown" if in_action else "failed",
                 error_code="computer_timeout",
                 message="浏览器操作超时，未自动重试",
+            )
+        except NavigationHTTPError as exc:
+            result.update(
+                error_code="computer_navigation_http_error",
+                message=f"浏览器导航返回 HTTP {exc}，已停止后续步骤",
             )
         except _OriginDenied:
             result.update(
