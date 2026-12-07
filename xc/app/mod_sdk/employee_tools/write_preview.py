@@ -86,6 +86,10 @@ def _scope_limits(root: Path) -> dict[str, int]:
     return limits
 
 
+def _valid_mode(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 0o777
+
+
 def _snapshot_created_at(meta: Any, expected_id: str) -> datetime:
     if (
         not isinstance(meta, dict)
@@ -109,6 +113,15 @@ def _snapshot_created_at(meta: Any, expected_id: str) -> datetime:
         and (not isinstance(after, str) or not re.fullmatch(r"[0-9a-f]{64}", after))
     ):
         raise ValueError("invalid snapshot hash")
+    if "before_mode" in meta or "after_mode" in meta:
+        if (
+            not meta["existed"]
+            or not _valid_mode(meta.get("before_mode"))
+            or "after_mode" not in meta
+            or (after is None) != (meta["after_mode"] is None)
+            or (after is not None and not _valid_mode(meta["after_mode"]))
+        ):
+            raise ValueError("invalid snapshot permission evidence")
     created = datetime.fromisoformat(meta["created_at"])
     if created.tzinfo is None:
         raise ValueError("snapshot timestamp has no offset")
@@ -209,6 +222,11 @@ def save_snapshot(
         "pending": pending,
         "created_at": datetime.now(UTC).isoformat(),
     }
+    if before is not None and os.name == "posix":
+        mode = stat.S_IMODE(target.stat().st_mode)
+        if not _valid_mode(mode):
+            raise SnapshotBudgetBlocked("snapshot_unsupported_permissions")
+        meta.update(before_mode=mode, after_mode=mode if after is not None else None)
     encoded = json.dumps(meta, ensure_ascii=False).encode("utf-8")
     limits = _scope_limits(root)
     usage = {}
@@ -258,6 +276,31 @@ def read_snapshot(
     return data
 
 
+def _restore_recorded_mode(
+    target: Path, backup: bytes, current: bytes | None, before_mode: int, after_mode: int | None
+) -> None:
+    flags = os.O_RDWR | os.O_NOFOLLOW
+    if current is None:
+        flags |= os.O_CREAT | os.O_EXCL
+    fd = os.open(target, flags, 0o600)
+    with os.fdopen(fd, "r+b") as stream:
+        observed = os.fstat(stream.fileno())
+        if not stat.S_ISREG(observed.st_mode) or (
+            current is not None
+            and (stat.S_IMODE(observed.st_mode) != after_mode or stream.read() != current)
+        ):
+            raise OSError("file changed before restore")
+        stream.seek(0)
+        stream.write(backup)
+        stream.truncate()
+        stream.flush()
+        if stat.S_IMODE(os.fstat(stream.fileno()).st_mode) != before_mode:
+            os.fchmod(stream.fileno(), before_mode)
+        stream.seek(0)
+        if stream.read() != backup or stat.S_IMODE(os.fstat(stream.fileno()).st_mode) != before_mode:
+            raise OSError("restored file did not match snapshot")
+
+
 def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any]) -> dict[str, Any]:
     """Restore ``target`` to the snapshot; fail closed when the file changed since."""
     meta = read_snapshot(snapshot_id, target=target, context=context)
@@ -278,7 +321,16 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
         if meta["existed"]:
             if _sha256(backup) != meta["before_sha256"]:
                 return {"ok": False, "error": "快照原始内容已损坏，已拒绝撤销"}
-            target.write_bytes(backup)
+            if "before_mode" in meta:
+                if os.name != "posix":
+                    return {"ok": False, "error": "当前平台无法核验原文件权限"}
+                _restore_recorded_mode(
+                    target, backup, current, meta["before_mode"], meta["after_mode"]
+                )
+            else:
+                if current is None and os.name == "posix":
+                    return {"ok": False, "error": "历史快照缺少原文件权限，已拒绝重建"}
+                target.write_bytes(backup)
         elif backup:
             return {"ok": False, "error": "快照原始内容已损坏，已拒绝撤销"}
         else:
@@ -286,7 +338,12 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
     except OSError:
         logger.warning("Write snapshot restoration failed", exc_info=True)
         return {"ok": False, "error": "撤销失败，请检查文件权限或稍后重试"}
-    return {"ok": True, "path": str(meta.get("path") or ""), "restored": True}
+    return {
+        "ok": True,
+        "path": str(meta.get("path") or ""),
+        "restored": True,
+        "permission_status": "verified" if "before_mode" in meta else "unknown",
+    }
 
 
 def snapshot_payload(
@@ -312,6 +369,11 @@ def snapshot_payload(
     usage = meta.pop("_retention_usage", {})
     if prepared:
         meta.update(after_sha256=_sha256(after) if after is not None else None, pending=False)
+        if "before_mode" in meta:
+            mode = stat.S_IMODE(target.stat().st_mode) if after is not None else None
+            if mode is not None and not _valid_mode(mode):
+                raise OSError("unsupported permissions after patch")
+            meta["after_mode"] = mode
         (snapshot_root(target, context) / f"{meta['snapshot_id']}.json").write_text(
             json.dumps(meta, ensure_ascii=False), encoding="utf-8"
         )
