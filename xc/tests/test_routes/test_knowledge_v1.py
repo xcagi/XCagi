@@ -327,3 +327,19 @@ def test_omniscient_query_receipt(knowledge_api, query, overview, results, expec
         assert "private" not in str(receipt)
         if receipt["partial"]:
             assert receipt["chunks"][0]["dataset_id"] == "b"
+
+
+def test_typed_metadata_filter_on_authenticated_query(knowledge_api):
+    client, _, _ = knowledge_api
+    for source, limit in (("old", 99), ("eligible", 100)):
+        saved = client.post(_BASE + "/documents", json={
+            "source": source, "text": f"warranty policy {source}", "metadata": {"limit": limit},
+        })
+        assert saved.status_code == 200 and saved.json()["success"]
+    params = {"query": "warranty", "include_answer": False,
+              "metadata_filter": {"$where_v1": {"field": "limit", "op": "gte", "value": 100}}}
+    response = client.post(_BASE + "/query", json=params)
+    assert response.status_code == 200
+    assert {r["metadata"]["source"] for r in response.json()["chunks"]} == {"eligible"}, response.text
+    params["metadata_filter"]["$where_v1"]["value"] = "100"
+    assert client.post(_BASE + "/query", json=params).status_code == 422

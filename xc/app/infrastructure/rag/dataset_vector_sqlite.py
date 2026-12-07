@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
+from app.domain.dataset_rag.metadata_condition import CONDITION, compile_condition
 from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.external_sqlite import connect_sqlite
@@ -154,6 +155,9 @@ class DatasetVectorSQLiteIndex:
     ) -> list[RetrievedChunk]:
         if not all(math.isfinite(value) for value in query_vector):
             raise ValueError("Query vectors must contain finite numbers")
+        condition = compile_condition(metadata_filter or {})
+        if condition is not None:
+            metadata_filter = {k: v for k, v in metadata_filter.items() if k != CONDITION}
         limit = max(1, int(top_k or 1))
         selected: list[tuple[float, int, RetrievedChunk]] = []
         latest = str(version or "").strip().lower() == "latest"
@@ -169,6 +173,8 @@ class DatasetVectorSQLiteIndex:
                 )
                 for row in self._query_rows(conn, dataset_id, tenant_id=tenant_id):
                     chunk = _facade()._row_to_chunk(row)
+                    if condition is not None and not condition(chunk.metadata or {}):
+                        continue
                     if not _facade()._filter_chunks(
                         [chunk],
                         tenant_id=tenant_id,
@@ -192,6 +198,8 @@ class DatasetVectorSQLiteIndex:
                 self._query_rows(conn, dataset_id, tenant_id=tenant_id, latest=latest)
             ):
                 chunk = _facade()._row_to_chunk(row)
+                if not latest and condition is not None and not condition(chunk.metadata or {}):
+                    continue
                 if not latest and not _facade()._filter_chunks(
                     [chunk],
                     tenant_id=tenant_id,

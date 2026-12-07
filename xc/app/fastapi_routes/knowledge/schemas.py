@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.domain.dataset_rag.metadata_condition import compile_condition
+
 _DATASET_UPLOAD_EXTENSIONS = frozenset(
     {
         ".pdf",
@@ -217,7 +219,11 @@ class DatasetQueryRequest(BaseModel):
     version: str = Field(
         "", max_length=80, description="document version number, vN, latest, or empty"
     )
-    metadata_filter: dict[str, Any] = Field(default_factory=dict)
+    metadata_filter: dict[str, Any] = Field(default_factory=dict, description=(
+        "Legacy metadata equality and tags, with optional $where_v1. Use and/or groups "
+        "or {field, op, value}. Numeric: gt/gte/lt/lte. ISO dates: before/after/"
+        "on_or_before/on_or_after. Typed scalar equality: eq."
+    ))
     tags: list[str] = Field(
         default_factory=list, max_length=_MAX_TAGS, description="only return documents with any tag"
     )
@@ -269,6 +275,7 @@ class DatasetQueryRequest(BaseModel):
     @classmethod
     def validate_metadata_filter(cls, value: dict[str, Any]) -> dict[str, Any]:
         _ensure_bounded_metadata(value)
+        compile_condition(value)
         return value
 
     @field_validator("tags")
