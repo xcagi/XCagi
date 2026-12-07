@@ -82,9 +82,10 @@ ANCHORS: list[tuple[str, str, str]] = [
 ]
 
 
-def canonical_version() -> str:
+def canonical_version(version_md: Path | None = None) -> str:
     """从 VERSION.md 动态读取稳定产品版本（四段）。唯一数字 SSOT 出口。"""
-    version_md = REPO_ROOT / "VERSION.md"
+    if version_md is None:
+        version_md = REPO_ROOT / "VERSION.md"
     if not version_md.is_file():
         raise FileNotFoundError(f"missing {version_md}")
     for line in version_md.read_text(encoding="utf-8").splitlines():

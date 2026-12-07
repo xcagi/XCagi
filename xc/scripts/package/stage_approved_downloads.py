@@ -1,0 +1,174 @@
+"""Stage only the original installers cleared for the official website channel."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages/xcagi_common"))
+from xcagi_common.release_catalog import release_inventory_errors
+
+
+def packages(version):
+    base = "XCAGI-Enterprise"
+    windows = f"{base}-Setup-{version}-x64.exe"
+    yield "windows", "x64", "windows", windows, windows
+    for arch in ("arm64", "x64"):
+        mac = f"{base}-{version}-mac-{arch}.dmg"
+        yield "macos", arch, f"macos-{arch}", mac, mac
+    yield (
+        "android",
+        "universal",
+        "android",
+        f"XCAGI-Android-{version}.apk",
+        f"{base}-Android-{version}.apk",
+    )
+    yield "ios", "arm64", "ios", "XCAGI.ipa", f"{base}-iOS-{version}.ipa"
+    yield (
+        "harmonyos",
+        "arm64",
+        "harmony",
+        "XCAGI-harmony-signed.hap",
+        f"{base}-HarmonyOS-{version}.hap",
+    )
+
+
+def verify_original(platform, source, receipt, version, sha, run, attempt, digest):
+    """Read native build evidence from the same Actions attempt as the installer."""
+    if platform == "windows":
+        proof = json.loads((source.parent / "windows-signing-receipt.json").read_text())
+        expected = dict(
+            version=version,
+            git_sha=sha,
+            build_run_id=run,
+            build_run_attempt=attempt,
+            filename=source.name,
+            sha256=digest,
+            size=source.stat().st_size,
+            signature_status="signed",
+            authenticode_status="Valid",
+        )
+        if any(proof.get(k) != v for k, v in expected.items()) or not all(
+            re.fullmatch(r"[0-9a-fA-F]{40}", proof.get(key) or "")
+            for key in ("signer_thumbprint", "timestamp_thumbprint")
+        ):
+            raise ValueError("Windows Authenticode receipt mismatch")
+        return
+    if platform == "android":
+        signing = json.loads((source.parent / "signing.json").read_text())
+        if signing.get("signing") != "release-signed":
+            raise ValueError("Android official download requires a release-signed APK")
+        receipt = source.parent
+    checksums = {"ios": "ios-candidate.sha256", "harmonyos": "XCAGI-harmony-signed.hap.sha256"}
+    proof = (receipt / checksums.get(platform, "SHA256SUMS")).read_text().splitlines()
+    # The original Android archive also supported an app-release.apk alias.
+    filenames = {source.name, "app-release.apk"} if platform == "android" else {source.name}
+    digests = [
+        row.split()[0] for row in proof if len(row.split()) == 2 and row.split()[1] in filenames
+    ]
+    if not digests or any(item != digest for item in digests):
+        raise ValueError(f"native digest mismatch: {source.name}")
+    if platform in {"macos", "android"}:
+        if (receipt / "source-commit.txt").read_text().strip() != sha:
+            raise ValueError(f"native source mismatch: {source.name}")
+        info = dict(
+            line.split("=", 1) for line in (receipt / "build-info.txt").read_text().splitlines()
+        )
+        expected = dict(version=version, run_id=run, run_attempt=attempt)
+    elif platform == "ios":
+        info = dict(
+            line.split("=", 1) for line in (receipt / "ios-candidate.txt").read_text().splitlines()
+        )
+        expected = dict(
+            product_version=version,
+            source_sha=sha,
+            run_id=run,
+            run_attempt=attempt,
+            codesign="verified",
+            embedded_profile="verified",
+        )
+    else:
+        return  # The signed HAP digest is emitted by the upstream signing verification.
+    if any(info.get(k) != v for k, v in expected.items()):
+        raise ValueError(f"native identity mismatch: {source.name}")
+
+
+def stage_approved(catalog, artifacts, stage, version, sha, run, attempt):
+    errors = release_inventory_errors(catalog)
+    if errors:
+        raise ValueError("; ".join(errors))
+    release = catalog["release_history"][0]
+    if (catalog.get("version_lock"), catalog.get("download_version"), release["version"]) != (
+        version,
+    ) * 3:
+        raise ValueError("catalog does not authorize this product version")
+    if release["publication_state"] == "withdrawn":
+        raise ValueError("version has been withdrawn")
+    if any(stage.iterdir()):
+        raise ValueError("staging directory must be empty")
+    originals = []
+    for platform, arch, directory, source_name, public_name in packages(version):
+        matches = list((artifacts / directory).rglob(source_name))
+        if (
+            len(matches) != 1
+            or matches[0].is_symlink()
+            or not matches[0].is_file()
+            or not matches[0].stat().st_size
+        ):
+            raise ValueError(f"missing, empty or ambiguous original: {public_name}")
+        source = matches[0]
+        with source.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        deliveries = [
+            row
+            for row in release.get("deliveries", [])
+            if (row["product"], row["sku"], row["platform"], row["arch"], row["channel"])
+            == ("xcagi", "enterprise", platform, arch, "official-download")
+            and row["source_sha"] == sha
+            and str(row["build_run_id"]) == run
+            and str(row.get("build_run_attempt", "")) == attempt
+            and row["artifact_sha256"] == digest
+            and row["state"] in {"accepted", "published"}
+        ]
+        if len(deliveries) != 1:
+            raise ValueError(f"missing or ambiguous approved delivery: {platform}/{arch}")
+        delivery = deliveries[0]
+        proof = delivery.get("evidence") or {}
+        if (
+            delivery["signature"] != "signed"
+            or (platform == "macos" and delivery["notarization"] != "accepted")
+            or not all(
+                isinstance(proof.get(key), str) and proof[key].strip()
+                for key in ("acceptance", "authorization")
+            )
+        ):
+            raise ValueError(
+                f"installer differs from its signed, approved delivery: {platform}/{arch}"
+            )
+        verify_original(
+            platform, source, artifacts / "receipts" / directory, version, sha, run, attempt, digest
+        )
+        originals.append((source, stage / public_name))
+    for source, target in originals:
+        os.link(source, target)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("catalog", "artifacts", "stage"):
+        parser.add_argument(f"--{key}", required=True, type=Path)
+    for key in ("version", "sha", "run", "attempt"):
+        parser.add_argument(f"--{key}", required=True)
+    args = parser.parse_args()
+    stage_approved(
+        json.loads(args.catalog.read_text()),
+        args.artifacts,
+        args.stage,
+        args.version,
+        args.sha,
+        args.run,
+        args.attempt,
+    )

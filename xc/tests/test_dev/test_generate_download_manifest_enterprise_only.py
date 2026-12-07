@@ -257,9 +257,15 @@ def test_release_workflow_notarizes_outer_dmg_and_hard_fails_gatekeeper() -> Non
 
     assert 'xcrun notarytool submit "${DMG_PATH}"' in finalize_script
     assert 'python3 "${ROOT}/scripts/package/staple-macos-dmg.py" "${DMG_PATH}"' in finalize_script
-    assert "buildBlockMap" in finalize_script
-    assert "executeAppBuilderAsJson" not in finalize_script
-    assert "generate-update-metadata.mjs" in finalize_script
+    refresh = (FHD_ROOT / "scripts/package/refresh-macos-dmg-blockmap.cjs").read_text()
+    assert 'node "${ROOT}/scripts/package/refresh-macos-dmg-blockmap.cjs" "${DMG_PATH}"' in finalize_script
+    assert "buildBlockMap(dmg, 'gzip', `${dmg}.blockmap`)" in refresh
+    assert "executeAppBuilderAsJson" not in refresh
+    assert not any(
+        "generate-update-metadata.mjs" in line
+        for line in finalize_script.splitlines()
+        if not line.lstrip().startswith("#")
+    )
 
 
 def test_desktop_build_info_requires_and_preserves_full_git_identity(tmp_path: Path) -> None:
