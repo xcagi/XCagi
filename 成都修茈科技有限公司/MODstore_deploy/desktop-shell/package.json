@@ -1,0 +1,37 @@
+{
+  "name": "xcagi-desktop",
+  "productName": "XCAGI",
+  "version": "1.0.0",
+  "description": "XCAGI 桌面客户端（精简 Web 客户端 · 稳定 1.0 · 干净构建链）",
+  "main": "main.js",
+  "author": "成都修茈科技有限公司",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/42433422/xcagi-modstore.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --x64 --publish never --config electron-builder.config.cjs"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "brace-expansion@^1.0.0": "1.1.21",
+    "brace-expansion@^2.0.0": "2.1.7",
+    "brace-expansion@>=5.0.0": "5.0.12",
+    "fast-uri": "3.1.9",
+    "js-yaml": "4.3.2",
+    "postcss": "8.5.25",
+    "tar": "7.5.21",
+    "undici": "6.29.1",
+    "@xmldom/xmldom": "0.8.15",
+    "minimatch@>=7.0.0 <11.0.1": "11.0.9"
+  }
+}

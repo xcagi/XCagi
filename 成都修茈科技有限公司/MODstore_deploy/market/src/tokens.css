@@ -1,0 +1,301 @@
+@import './design-tokens.generated.css';
+
+/**
+ * Design tokens — semantic variables for layout, color, and motion.
+ * Consumed from style.css and scoped views; extend gradually.
+ */
+:root {
+  --color-bg-body: var(--xc-token-market-base-color-bg-body);
+  --color-bg-page: var(--xc-token-market-base-color-bg-page);
+  --color-bg-elevated: var(--xc-token-market-base-color-bg-elevated);
+  --color-bg-card: var(--xc-token-market-base-color-bg-card);
+  --color-text-primary: var(--xc-token-market-base-color-text-primary);
+  --color-text-secondary: var(--xc-token-market-base-color-text-secondary);
+  --color-text-muted: var(--xc-token-market-base-color-text-muted);
+  --color-border-subtle: var(--xc-token-market-base-color-border-subtle);
+  --color-primary: var(--xc-token-market-base-color-primary);
+  --color-accent-green: var(--xc-token-market-base-color-accent-green);
+  --color-accent-blue: var(--xc-token-market-base-color-accent-blue);
+  --color-accent-indigo: var(--xc-token-market-base-color-accent-indigo);
+  --color-accent-violet: var(--xc-token-market-base-color-accent-violet);
+  --color-focus-ring: var(--xc-token-market-base-color-focus-ring);
+  --radius-sm: var(--xc-token-market-base-radius-sm);
+  --radius-md: var(--xc-token-market-base-radius-md);
+  --radius-lg: var(--xc-token-market-base-radius-lg);
+  --radius-xl: var(--xc-token-market-base-radius-xl);
+  --shadow-focus: var(--xc-token-market-base-shadow-focus);
+  --shadow-glow-sm: var(--xc-token-market-base-shadow-glow-sm);
+  --shadow-glow-md: var(--xc-token-market-base-shadow-glow-md);
+  --glass-bg: var(--xc-token-market-base-glass-bg);
+  --glass-border: var(--xc-token-market-base-glass-border);
+  --glass-blur: var(--xc-token-market-base-glass-blur);
+  --dg-panel-bg: var(--xc-token-market-base-dg-panel-bg);
+  --dg-header-bg: var(--xc-token-market-base-dg-header-bg);
+  --dg-flow-bg: var(--xc-token-market-base-dg-flow-bg);
+  --dg-stat-bg: var(--xc-token-market-base-dg-stat-bg);
+  --dg-stat-bg-ok: var(--xc-token-market-base-dg-stat-bg-ok);
+  --dg-stat-bg-warn: var(--xc-token-market-base-dg-stat-bg-warn);
+  --dg-stat-bg-healthy: var(--xc-token-market-base-dg-stat-bg-healthy);
+  --dg-stat-bg-dep: var(--xc-token-market-base-dg-stat-bg-dep);
+  --dg-stat-bg-err: var(--xc-token-market-base-dg-stat-bg-err);
+  --dg-btn-hover: var(--xc-token-market-base-dg-btn-hover);
+  --dg-menu-shadow: var(--xc-token-market-base-dg-menu-shadow);
+  --dg-panel-shadow: var(--xc-token-market-base-dg-panel-shadow);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-duration-nav: var(--xc-token-market-reduced-motion-motion-duration-nav);
+  }
+}
+
+/* Global keyboard focus — applies app-wide (shell styles live in App.vue). */
+a:focus-visible,
+button:focus-visible,
+.nav-link:focus-visible,
+.mode-tab:focus-visible,
+.btn:focus-visible,
+.input:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+.nav-link:focus-visible,
+.mode-tab:focus-visible {
+  border-radius: var(--radius-sm);
+}
+.input:focus-visible {
+  border-radius: var(--radius-md);
+}
+
+/* ── Workbench semantic tokens (`html[data-workbench-theme]` set by personalSettings) ── */
+/* 未设置属性时与浅色一致，避免首屏默认深色闪烁 */
+html[data-workbench-theme='dark'] {
+  --wb-text-primary: var(--xc-token-market-dark-wb-text-primary);
+  --wb-text-secondary: var(--xc-token-market-dark-wb-text-secondary);
+  --wb-text-muted: var(--xc-token-market-dark-wb-text-muted);
+  --wb-border-default: var(--xc-token-market-dark-wb-border-default);
+  --wb-border-muted: var(--xc-token-market-dark-wb-border-muted);
+  --wb-surface-elevated: var(--xc-token-market-dark-wb-surface-elevated);
+  --wb-surface-sunken: var(--xc-token-market-dark-wb-surface-sunken);
+  --wb-surface-overlay: var(--xc-token-market-dark-wb-surface-overlay);
+  --wb-accent-primary: var(--xc-token-market-dark-wb-accent-primary);
+  --wb-accent-soft: var(--xc-token-market-dark-wb-accent-soft);
+  --wb-status-success: var(--xc-token-market-dark-wb-status-success);
+  --wb-status-warning: var(--xc-token-market-dark-wb-status-warning);
+  --wb-status-danger: var(--xc-token-market-dark-wb-status-danger);
+  --wb-card-shadow: var(--xc-token-market-dark-wb-card-shadow);
+  --wb-radius-sm: var(--xc-token-market-dark-wb-radius-sm);
+  --wb-radius-md: var(--xc-token-market-dark-wb-radius-md);
+  --wb-radius-lg: var(--xc-token-market-dark-wb-radius-lg);
+  --wb-radius-xl: var(--xc-token-market-dark-wb-radius-xl);
+  --wb-sidebar-width: var(--xc-token-market-dark-wb-sidebar-width);
+  --wb-sidebar-collapsed-width: var(--xc-token-market-dark-wb-sidebar-collapsed-width);
+  --wb-sidebar-bg: var(--xc-token-market-dark-wb-sidebar-bg);
+  --wb-sidebar-border: var(--xc-token-market-dark-wb-sidebar-border);
+  --wb-sidebar-item-hover: var(--xc-token-market-dark-wb-sidebar-item-hover);
+  --wb-sidebar-item-active: var(--xc-token-market-dark-wb-sidebar-item-active);
+  --wb-sidebar-text: var(--xc-token-market-dark-wb-sidebar-text);
+  --wb-sidebar-text-muted: var(--xc-token-market-dark-wb-sidebar-text-muted);
+  --wb-sidebar-divider: var(--xc-token-market-dark-wb-sidebar-divider);
+  --wb-dialog-bg: var(--xc-token-market-dark-wb-dialog-bg);
+  --wb-dialog-border: var(--xc-token-market-dark-wb-dialog-border);
+  --wb-dialog-text: var(--xc-token-market-dark-wb-dialog-text);
+  --wb-dialog-text-muted: var(--xc-token-market-dark-wb-dialog-text-muted);
+  --wb-dialog-input-bg: var(--xc-token-market-dark-wb-dialog-input-bg);
+  --wb-dialog-input-border: var(--xc-token-market-dark-wb-dialog-input-border);
+  --wb-main-max-width: var(--xc-token-market-dark-wb-main-max-width);
+  --wb-main-padding-x: var(--xc-token-market-dark-wb-main-padding-x);
+  --wb-input-radius: var(--xc-token-market-dark-wb-input-radius);
+  --wb-input-bg: var(--xc-token-market-dark-wb-input-bg);
+  --wb-input-border: var(--xc-token-market-dark-wb-input-border);
+  --wb-card-radius: var(--xc-token-market-dark-wb-card-radius);
+  --wb-card-bg: var(--xc-token-market-dark-wb-card-bg);
+  --wb-card-border: var(--xc-token-market-dark-wb-card-border);
+  --wb-card-hover-bg: var(--xc-token-market-dark-wb-card-hover-bg);
+  --wb-card-hover-border: var(--xc-token-market-dark-wb-card-hover-border);
+  --wb-card-hover-shadow: var(--xc-token-market-dark-wb-card-hover-shadow);
+  --wb-gradient-accent: var(--xc-token-market-dark-wb-gradient-accent);
+  --wb-gradient-accent-hover: var(--xc-token-market-dark-wb-gradient-accent-hover);
+  --wb-transition-fast: var(--xc-token-market-dark-wb-transition-fast);
+  --wb-transition-normal: var(--xc-token-market-dark-wb-transition-normal);
+  --wb-transition-slow: var(--xc-token-market-dark-wb-transition-slow);
+  --wb-msg-user-bg: var(--xc-token-market-dark-wb-msg-user-bg);
+  --wb-msg-ai-bg: var(--xc-token-market-dark-wb-msg-ai-bg);
+  --wb-msg-spacing: var(--xc-token-market-dark-wb-msg-spacing);
+  --wb-msg-max-width: var(--xc-token-market-dark-wb-msg-max-width);
+  --wb-glass-bg: var(--xc-token-market-dark-wb-glass-bg);
+  --wb-glass-border: var(--xc-token-market-dark-wb-glass-border);
+  --wb-glass-blur: var(--xc-token-market-dark-wb-glass-blur);
+  --wb-glow-accent: var(--xc-token-market-dark-wb-glow-accent);
+  --wb-glow-accent-strong: var(--xc-token-market-dark-wb-glow-accent-strong);
+  /* Aliases for legacy vars */
+  --text: var(--wb-text-primary);
+  --text-muted: var(--wb-text-muted);
+  --border: var(--wb-border-default);
+  --surface-2: var(--wb-surface-elevated);
+  --surface-3: var(--xc-token-market-dark-surface-3);
+  --accent: var(--wb-accent-primary);
+  --accent-dim: var(--wb-accent-soft);
+  --success: var(--wb-status-success);
+  --success-dim: var(--xc-token-market-dark-success-dim);
+  --error: var(--wb-status-danger);
+  --error-dim: var(--xc-token-market-dark-error-dim);
+  --error-surface: var(--xc-token-market-dark-error-surface);
+  --warn-dim: var(--xc-token-market-dark-warn-dim);
+  /* Legacy aliases for admin duty graph and older views */
+  --color-bg-page: var(--xc-token-market-dark-color-bg-page);
+  --color-bg-elevated: var(--xc-token-market-dark-color-bg-elevated);
+  --color-bg-card: var(--xc-token-market-dark-color-bg-card);
+  --color-text-primary: var(--wb-text-primary);
+  --color-text-secondary: var(--wb-text-secondary);
+  --color-text-muted: var(--wb-text-muted);
+  --color-border-subtle: var(--wb-border-default);
+  --color-primary: var(--wb-accent-primary);
+  --dg-panel-bg: var(--xc-token-market-dark-dg-panel-bg);
+  --dg-header-bg: var(--xc-token-market-dark-dg-header-bg);
+  --dg-flow-bg: var(--xc-token-market-dark-dg-flow-bg);
+  --dg-stat-bg: var(--xc-token-market-dark-dg-stat-bg);
+  --dg-stat-bg-ok: var(--xc-token-market-dark-dg-stat-bg-ok);
+  --dg-stat-bg-warn: var(--xc-token-market-dark-dg-stat-bg-warn);
+  --dg-stat-bg-healthy: var(--xc-token-market-dark-dg-stat-bg-healthy);
+  --dg-stat-bg-dep: var(--xc-token-market-dark-dg-stat-bg-dep);
+  --dg-stat-bg-err: var(--xc-token-market-dark-dg-stat-bg-err);
+  --dg-btn-hover: var(--xc-token-market-dark-dg-btn-hover);
+  --dg-menu-shadow: var(--xc-token-market-dark-dg-menu-shadow);
+  --dg-panel-shadow: var(--xc-token-market-dark-dg-panel-shadow);
+}
+
+html[data-workbench-theme='light'],
+html:not([data-workbench-theme]) {
+  --color-bg-body: var(--xc-token-market-light-color-bg-body);
+  --color-bg-page: var(--xc-token-market-light-color-bg-page);
+  --color-bg-elevated: var(--xc-token-market-light-color-bg-elevated);
+  --color-bg-card: var(--xc-token-market-light-color-bg-card);
+  --wb-text-primary: var(--xc-token-market-light-wb-text-primary);
+  --wb-text-secondary: var(--xc-token-market-light-wb-text-secondary);
+  --wb-text-muted: var(--xc-token-market-light-wb-text-muted);
+  --wb-border-default: var(--xc-token-market-light-wb-border-default);
+  --wb-border-muted: var(--xc-token-market-light-wb-border-muted);
+  --wb-surface-elevated: var(--xc-token-market-light-wb-surface-elevated);
+  --wb-surface-sunken: var(--xc-token-market-light-wb-surface-sunken);
+  --wb-surface-overlay: var(--xc-token-market-light-wb-surface-overlay);
+  --wb-accent-primary: var(--xc-token-market-light-wb-accent-primary);
+  --wb-accent-soft: var(--xc-token-market-light-wb-accent-soft);
+  --wb-status-success: var(--xc-token-market-light-wb-status-success);
+  --wb-status-warning: var(--xc-token-market-light-wb-status-warning);
+  --wb-status-danger: var(--xc-token-market-light-wb-status-danger);
+  --wb-card-shadow: var(--xc-token-market-light-wb-card-shadow);
+  --wb-radius-sm: var(--xc-token-market-light-wb-radius-sm);
+  --wb-radius-md: var(--xc-token-market-light-wb-radius-md);
+  --wb-radius-lg: var(--xc-token-market-light-wb-radius-lg);
+  --wb-sidebar-width: var(--xc-token-market-light-wb-sidebar-width);
+  --wb-sidebar-collapsed-width: var(--xc-token-market-light-wb-sidebar-collapsed-width);
+  --wb-sidebar-bg: var(--color-bg-body);
+  --wb-sidebar-border: var(--xc-token-market-light-wb-sidebar-border);
+  --wb-sidebar-item-hover: var(--xc-token-market-light-wb-sidebar-item-hover);
+  --wb-sidebar-item-active: var(--xc-token-market-light-wb-sidebar-item-active);
+  --wb-sidebar-text: var(--xc-token-market-light-wb-sidebar-text);
+  --wb-sidebar-text-muted: var(--xc-token-market-light-wb-sidebar-text-muted);
+  --wb-sidebar-divider: var(--xc-token-market-light-wb-sidebar-divider);
+  --wb-dialog-bg: var(--xc-token-market-light-wb-dialog-bg);
+  --wb-dialog-border: var(--xc-token-market-light-wb-dialog-border);
+  --wb-dialog-text: var(--xc-token-market-light-wb-dialog-text);
+  --wb-dialog-text-muted: var(--xc-token-market-light-wb-dialog-text-muted);
+  --wb-dialog-input-bg: var(--xc-token-market-light-wb-dialog-input-bg);
+  --wb-dialog-input-border: var(--xc-token-market-light-wb-dialog-input-border);
+  --wb-main-max-width: var(--xc-token-market-light-wb-main-max-width);
+  --wb-main-padding-x: var(--xc-token-market-light-wb-main-padding-x);
+  --wb-input-radius: var(--xc-token-market-light-wb-input-radius);
+  --wb-input-bg: var(--xc-token-market-light-wb-input-bg);
+  --wb-input-border: var(--xc-token-market-light-wb-input-border);
+  --wb-card-radius: var(--xc-token-market-light-wb-card-radius);
+  --wb-card-bg: var(--xc-token-market-light-wb-card-bg);
+  --wb-card-border: var(--xc-token-market-light-wb-card-border);
+  --wb-card-hover-bg: var(--xc-token-market-light-wb-card-hover-bg);
+  --wb-card-hover-border: var(--xc-token-market-light-wb-card-hover-border);
+  --wb-card-hover-shadow: var(--xc-token-market-light-wb-card-hover-shadow);
+  --wb-gradient-accent: var(--xc-token-market-light-wb-gradient-accent);
+  --wb-gradient-accent-hover: var(--xc-token-market-light-wb-gradient-accent-hover);
+  --wb-transition-fast: var(--xc-token-market-light-wb-transition-fast);
+  --wb-transition-normal: var(--xc-token-market-light-wb-transition-normal);
+  --wb-transition-slow: var(--xc-token-market-light-wb-transition-slow);
+  --wb-msg-user-bg: var(--xc-token-market-light-wb-msg-user-bg);
+  --wb-msg-ai-bg: var(--xc-token-market-light-wb-msg-ai-bg);
+  --wb-msg-spacing: var(--xc-token-market-light-wb-msg-spacing);
+  --wb-msg-max-width: var(--xc-token-market-light-wb-msg-max-width);
+  --wb-glass-bg: var(--xc-token-market-light-wb-glass-bg);
+  --wb-glass-border: var(--xc-token-market-light-wb-glass-border);
+  --wb-glass-blur: var(--xc-token-market-light-wb-glass-blur);
+  --wb-glow-accent: var(--xc-token-market-light-wb-glow-accent);
+  --wb-glow-accent-strong: var(--xc-token-market-light-wb-glow-accent-strong);
+  --text: var(--wb-text-primary);
+  --text-muted: var(--wb-text-muted);
+  --border: var(--wb-border-default);
+  --surface-2: var(--wb-surface-elevated);
+  --surface-3: var(--xc-token-market-light-surface-3);
+  --accent: var(--wb-accent-primary);
+  --accent-dim: var(--wb-accent-soft);
+  --success: var(--wb-status-success);
+  --success-dim: var(--xc-token-market-light-success-dim);
+  --error: var(--wb-status-danger);
+  --error-dim: var(--xc-token-market-light-error-dim);
+  --error-surface: var(--xc-token-market-light-error-surface);
+  --warn-dim: var(--xc-token-market-light-warn-dim);
+  --color-text-primary: var(--wb-text-primary);
+  --color-text-secondary: var(--wb-text-secondary);
+  --color-text-muted: var(--wb-text-muted);
+  --color-border-subtle: var(--wb-border-default);
+  --color-primary: var(--wb-accent-primary);
+  --dg-panel-bg: var(--xc-token-market-light-dg-panel-bg);
+  --dg-header-bg: var(--xc-token-market-light-dg-header-bg);
+  --dg-flow-bg: var(--xc-token-market-light-dg-flow-bg);
+  --dg-stat-bg: var(--xc-token-market-light-dg-stat-bg);
+  --dg-stat-bg-ok: var(--xc-token-market-light-dg-stat-bg-ok);
+  --dg-stat-bg-warn: var(--xc-token-market-light-dg-stat-bg-warn);
+  --dg-stat-bg-healthy: var(--xc-token-market-light-dg-stat-bg-healthy);
+  --dg-stat-bg-dep: var(--xc-token-market-light-dg-stat-bg-dep);
+  --dg-stat-bg-err: var(--xc-token-market-light-dg-stat-bg-err);
+  --dg-btn-hover: var(--xc-token-market-light-dg-btn-hover);
+  --dg-menu-shadow: var(--xc-token-market-light-dg-menu-shadow);
+  --dg-panel-shadow: var(--xc-token-market-light-dg-panel-shadow);
+}
+
+/* Upstream Element Plus uses the same workbench semantic contract. */
+html[data-workbench-theme],
+html:not([data-workbench-theme]) {
+  --el-color-primary: var(--wb-accent-primary);
+  --el-border-radius-base: var(--wb-radius-sm);
+  --el-bg-color: var(--wb-surface-elevated);
+  --el-bg-color-overlay: var(--wb-dialog-bg);
+  --el-text-color-primary: var(--wb-text-primary);
+  --el-text-color-regular: var(--wb-text-secondary);
+  --el-border-color: var(--wb-border-default);
+  --el-border-color-light: var(--wb-border-muted);
+  --el-bg-color-page: var(--color-bg-body);
+  --el-fill-color: var(--wb-surface-sunken);
+  --el-fill-color-blank: var(--wb-surface-elevated);
+  --el-text-color-placeholder: var(--wb-text-muted);
+  --el-text-color-disabled: var(--wb-text-muted);
+  --el-disabled-bg-color: var(--wb-surface-sunken);
+  --el-disabled-text-color: var(--wb-text-muted);
+  --el-color-success: var(--wb-status-success);
+  --el-color-warning: var(--wb-status-warning);
+  --el-color-danger: var(--wb-status-danger);
+  --el-color-info: var(--wb-text-secondary);
+  --el-color-primary-dark-2: color-mix(in srgb, var(--wb-accent-primary) 80%, var(--wb-text-primary));
+  --el-color-primary-light-3: color-mix(in srgb, var(--wb-accent-primary) 70%, var(--wb-surface-elevated));
+  --el-color-primary-light-5: color-mix(in srgb, var(--wb-accent-primary) 50%, var(--wb-surface-elevated));
+  --el-color-primary-light-7: color-mix(in srgb, var(--wb-accent-primary) 30%, var(--wb-surface-elevated));
+  --el-color-primary-light-8: color-mix(in srgb, var(--wb-accent-primary) 20%, var(--wb-surface-elevated));
+  --el-color-primary-light-9: var(--wb-accent-soft);
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-workbench-theme],
+  html:not([data-workbench-theme]) {
+    --wb-transition-fast: var(--xc-token-motion-reduced-ms) ease;
+    --wb-transition-normal: var(--xc-token-motion-reduced-ms) ease;
+    --wb-transition-slow: var(--xc-token-motion-reduced-ms) ease;
+  }
+}

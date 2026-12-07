@@ -1,0 +1,541 @@
+/* global styles — tokens + resets; shell/nav rules live in App.vue */
+@import './tokens.css';
+
+/* ── Light-theme global element overrides ── */
+html[data-workbench-theme='light'] {
+  background: var(--xc-token-market-global-light-page);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] body {
+  background: var(--xc-token-market-global-light-page);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] a {
+  color: var(--xc-token-market-global-light-primary);
+}
+
+html[data-workbench-theme='light'] a:hover {
+  color: var(--xc-token-market-global-light-primary-hover);
+}
+
+html[data-workbench-theme='light'] h1,
+html[data-workbench-theme='light'] h2,
+html[data-workbench-theme='light'] h3,
+html[data-workbench-theme='light'] h4,
+html[data-workbench-theme='light'] h5,
+html[data-workbench-theme='light'] h6 {
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] code {
+  background: var(--xc-token-market-global-black-alpha-04);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] pre {
+  background: var(--xc-token-market-global-black-alpha-04);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] pre code {
+  background: transparent;
+}
+
+html[data-workbench-theme='light'] hr {
+  border-color: var(--xc-token-market-global-black-alpha-08);
+}
+
+html[data-workbench-theme='light'] blockquote {
+  border-left-color: var(--xc-token-market-global-black-alpha-10);
+  color: var(--xc-token-market-global-light-muted);
+}
+
+html[data-workbench-theme='light'] table {
+  border-color: var(--xc-token-market-global-black-alpha-08);
+}
+
+html[data-workbench-theme='light'] th {
+  background: var(--xc-token-market-global-black-alpha-03);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] td {
+  border-color: var(--xc-token-market-global-black-alpha-06);
+}
+
+html[data-workbench-theme='light'] img {
+  opacity: 1;
+}
+
+html[data-workbench-theme='light'] input,
+html[data-workbench-theme='light'] textarea,
+html[data-workbench-theme='light'] select {
+  background: var(--xc-token-market-global-light-surface);
+  color: var(--xc-token-market-global-light-text);
+  border-color: var(--xc-token-market-global-black-alpha-08);
+}
+
+/* 暗色工作台：原生 select 下拉列表避免系统白底 */
+html:not([data-workbench-theme='light']) select {
+  color-scheme: dark;
+}
+
+html:not([data-workbench-theme='light']) select option {
+  background-color: var(--xc-token-market-global-dark-native-select);
+  color: var(--xc-token-market-global-dark-native-select-text);
+}
+
+html[data-workbench-theme='light'] input::placeholder,
+html[data-workbench-theme='light'] textarea::placeholder {
+  color: var(--xc-token-market-global-light-muted);
+}
+
+html[data-workbench-theme='light'] button {
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] ::selection {
+  background: var(--xc-token-market-global-primary-alpha-15);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] ::-webkit-scrollbar-thumb {
+  background: var(--xc-token-market-global-black-alpha-15);
+  border-radius: 4px;
+}
+
+html[data-workbench-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: var(--xc-token-market-global-black-alpha-25);
+}
+
+html[data-workbench-theme='light'] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ── Admin duty graph (global — avoids scoped selector gaps) ── */
+html[data-workbench-theme='light'] .dg-panel,
+html[data-workbench-theme='light'] .dg-header {
+  background: var(--dg-header-bg, var(--xc-token-market-global-light-surface));
+  border-color: var(--xc-token-market-global-black-alpha-08);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .dg-panel {
+  box-shadow: var(--dg-panel-shadow, 0 2px 12px var(--xc-token-market-global-black-alpha-06));
+}
+
+html[data-workbench-theme='light'] .dg-title,
+html[data-workbench-theme='light'] .dg-roster-hint,
+html[data-workbench-theme='light'] .dg-stat strong,
+html[data-workbench-theme='light'] .dg-close--text {
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .dg-roster-hint,
+html[data-workbench-theme='light'] .dg-stat,
+html[data-workbench-theme='light'] .dg-toggle,
+html[data-workbench-theme='light'] .dg-close {
+  color: var(--xc-token-market-global-light-secondary);
+}
+
+html[data-workbench-theme='light'] .dg-stat {
+  background: var(--dg-stat-bg, var(--xc-token-market-global-black-alpha-04));
+}
+
+html[data-workbench-theme='light'] .dg-stat--ok {
+  color: var(--xc-token-market-global-light-success-strong);
+  background: var(--dg-stat-bg-ok, var(--xc-token-market-global-success-alpha-10));
+}
+
+html[data-workbench-theme='light'] .dg-stat--healthy {
+  color: var(--xc-token-market-global-light-success-strong);
+  background: var(--dg-stat-bg-healthy, var(--xc-token-market-global-success-alpha-10));
+}
+
+html[data-workbench-theme='light'] .dg-stat--warn {
+  color: var(--xc-token-market-global-light-warning);
+  background: var(--dg-stat-bg-warn, var(--xc-token-market-global-warning-alpha-10));
+}
+
+html[data-workbench-theme='light'] .dg-stat--dep,
+html[data-workbench-theme='light'] .dg-stat--llm-ok {
+  color: var(--xc-token-market-global-light-primary);
+  background: var(--dg-stat-bg-dep, var(--xc-token-market-global-primary-alpha-10));
+}
+
+html[data-workbench-theme='light'] .dg-stat--llm-err {
+  color: var(--xc-token-market-global-light-danger);
+  background: var(--dg-stat-bg-err, var(--xc-token-market-global-danger-alpha-10));
+}
+
+html[data-workbench-theme='light'] .dg-stat--clickable:hover {
+  background: var(--xc-token-market-global-danger-alpha-12);
+}
+
+html[data-workbench-theme='light'] .dg-toggle-group {
+  border-color: var(--xc-token-market-global-black-alpha-12);
+  background: var(--xc-token-market-global-black-alpha-02);
+}
+
+html[data-workbench-theme='light'] .dg-toggle.active {
+  background: var(--color-primary, var(--xc-token-market-global-light-primary));
+  color: var(--xc-token-market-global-light-surface);
+}
+
+html[data-workbench-theme='light'] .dg-btn--ghost,
+html[data-workbench-theme='light'] .dg-btn--outline {
+  background: var(--xc-token-market-global-light-surface);
+  border-color: var(--xc-token-market-global-black-alpha-12);
+  color: var(--xc-token-market-global-light-secondary-strong);
+}
+
+html[data-workbench-theme='light'] .dg-btn--ghost:hover:not(:disabled),
+html[data-workbench-theme='light'] .dg-btn--outline:hover,
+html[data-workbench-theme='light'] .dg-close:hover,
+html[data-workbench-theme='light'] .dg-stat--toggle:hover,
+html[data-workbench-theme='light'] .dg-more-item:hover {
+  background: var(--xc-token-market-global-black-alpha-04);
+}
+
+html[data-workbench-theme='light'] .dg-more-menu {
+  background: var(--xc-token-market-global-light-surface);
+  border-color: var(--xc-token-market-global-black-alpha-10);
+  box-shadow: var(--dg-menu-shadow, 0 12px 28px var(--xc-token-market-global-black-alpha-10));
+}
+
+html[data-workbench-theme='light'] .dg-more-item {
+  color: var(--xc-token-market-global-light-secondary-strong);
+}
+
+html[data-workbench-theme='light'] .dg-flow {
+  background: var(--dg-flow-bg, var(--xc-token-market-global-light-page));
+}
+
+html[data-workbench-theme='light'] .vue-flow__controls {
+  background: var(--xc-token-market-global-light-surface);
+  border: 1px solid var(--xc-token-market-global-black-alpha-08);
+  box-shadow: 0 2px 8px var(--xc-token-market-global-black-alpha-06);
+}
+
+html[data-workbench-theme='light'] .vue-flow__controls-button {
+  background: var(--xc-token-market-global-light-surface);
+  border-bottom-color: var(--xc-token-market-global-black-alpha-06);
+  fill: var(--xc-token-market-global-light-secondary-strong);
+}
+
+html[data-workbench-theme='light'] .vue-flow__controls-button:hover {
+  background: var(--xc-token-market-global-black-alpha-04);
+}
+
+html[data-workbench-theme='light'] .vue-flow__minimap {
+  background: var(--xc-token-market-global-light-surface);
+  border: 1px solid var(--xc-token-market-global-black-alpha-08);
+}
+
+html[data-workbench-theme='light'] .dg-detail,
+html[data-workbench-theme='light'] .dg-gap-panel,
+html[data-workbench-theme='light'] .dg-run-panel,
+html[data-workbench-theme='light'] .dg-nokey-panel,
+html[data-workbench-theme='light'] .dg-loading {
+  background: var(--xc-token-market-global-light-surface);
+  border-color: var(--xc-token-market-global-black-alpha-08);
+  color: var(--xc-token-market-global-light-secondary);
+}
+
+html[data-workbench-theme='light'] .dg-section-toggle {
+  background: var(--xc-token-market-global-black-alpha-02);
+  border-top-color: var(--xc-token-market-global-black-alpha-08);
+  color: var(--xc-token-market-global-light-secondary);
+}
+
+html[data-workbench-theme='light'] .dg-section-toggle:hover {
+  background: var(--xc-token-market-global-black-alpha-04);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .dg-spinner {
+  border-color: var(--xc-token-market-global-black-alpha-08);
+  border-top-color: var(--color-primary, var(--xc-token-market-global-light-primary));
+}
+
+/* ── Admin shell sidebar (App.vue — not scoped via GlobalSidebar) ── */
+html[data-workbench-theme='light'] .wb-sidebar {
+  border-right: 1px solid var(--xc-token-market-global-black-alpha-06);
+}
+
+html[data-workbench-theme='light'] .wb-sidebar-toggle,
+html[data-workbench-theme='light'] .wb-sidebar-new-chat,
+html[data-workbench-theme='light'] .wb-sidebar-mode-btn,
+html[data-workbench-theme='light'] .wb-sidebar-balance,
+html[data-workbench-theme='light'] .wb-sidebar-logout-btn {
+  color: var(--xc-token-market-global-light-muted);
+}
+
+html[data-workbench-theme='light'] .wb-sidebar-toggle:hover,
+html[data-workbench-theme='light'] .wb-sidebar-new-chat:hover,
+html[data-workbench-theme='light'] .wb-sidebar-mode-btn:hover {
+  background: var(--xc-token-market-global-primary-alpha-06);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .wb-sidebar-mode-btn--active,
+html[data-workbench-theme='light'] .wb-sidebar-back-btn {
+  background: var(--xc-token-market-global-primary-alpha-10);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .wb-sidebar-admin-nav-title,
+html[data-workbench-theme='light'] .wb-sidebar-admin-label {
+  color: var(--xc-token-market-global-light-primary);
+}
+
+html[data-workbench-theme='light'] .wb-sidebar-divider,
+html[data-workbench-theme='light'] .wb-sidebar-bottom {
+  border-color: var(--xc-token-market-global-black-alpha-06);
+}
+
+html[data-workbench-theme='light'] .wb-sidebar-user-link {
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .wb-sidebar-level-badge {
+  background: var(--xc-token-market-global-primary-alpha-12);
+  color: var(--xc-token-market-global-primary-alpha-90);
+}
+
+html[data-workbench-theme='light'] .wb-user-menu__trigger {
+  background: var(--xc-token-market-global-black-alpha-04);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .wb-user-menu__trigger:hover {
+  background: var(--xc-token-market-global-primary-alpha-06);
+}
+
+html[data-workbench-theme='light'] .wb-user-menu__panel {
+  border-color: var(--xc-token-market-global-black-alpha-10);
+  box-shadow: 0 -8px 32px var(--xc-token-market-global-black-alpha-12);
+}
+
+html[data-workbench-theme='light'] .wb-user-menu__item:hover {
+  background: var(--xc-token-market-global-black-alpha-04);
+}
+
+html[data-workbench-theme='light'] .wb-user-menu__balance {
+  color: var(--xc-token-market-global-light-muted);
+}
+
+html[data-workbench-theme='light'] .wb-user-menu__divider {
+  background: var(--xc-token-market-global-black-alpha-08);
+}
+
+/* ── Admin pages (global — avoids scoped selector gaps) ── */
+html[data-workbench-theme='light'] .page-title,
+html[data-workbench-theme='light'] .db-title,
+html[data-workbench-theme='light'] .username,
+html[data-workbench-theme='light'] .name,
+html[data-workbench-theme='light'] .mod-editor-title,
+html[data-workbench-theme='light'] .mod-editor-option-label,
+html[data-workbench-theme='light'] .skill-market__title,
+html[data-workbench-theme='light'] .skill-card__name {
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .access-denied,
+html[data-workbench-theme='light'] .db-table,
+html[data-workbench-theme='light'] .aa-card,
+html[data-workbench-theme='light'] .oj-list,
+html[data-workbench-theme='light'] .oj-detail,
+html[data-workbench-theme='light'] .cr-drawer,
+html[data-workbench-theme='light'] .yo-card,
+html[data-workbench-theme='light'] .panel,
+html[data-workbench-theme='light'] .mod-editor-panel,
+html[data-workbench-theme='light'] .skill-card {
+  background: var(--xc-token-market-global-light-surface);
+  border-color: var(--xc-token-market-global-light-card-border);
+}
+
+html[data-workbench-theme='light'] .db-table th,
+html[data-workbench-theme='light'] .aa-table th,
+html[data-workbench-theme='light'] .oj-table thead th,
+html[data-workbench-theme='light'] .ops-audit-table th,
+html[data-workbench-theme='light'] .cr-table th,
+html[data-workbench-theme='light'] .table th {
+  background: var(--xc-token-market-global-light-table-surface);
+  color: var(--xc-token-market-global-light-secondary);
+  border-color: var(--xc-token-market-global-light-card-border);
+}
+
+html[data-workbench-theme='light'] .db-table td,
+html[data-workbench-theme='light'] .aa-table td,
+html[data-workbench-theme='light'] .oj-table td,
+html[data-workbench-theme='light'] .ops-audit-table td,
+html[data-workbench-theme='light'] .cr-table td,
+html[data-workbench-theme='light'] .table td {
+  color: var(--xc-token-market-global-light-table-text);
+  border-color: var(--xc-token-market-global-black-alpha-06);
+}
+
+html[data-workbench-theme='light'] .db-count,
+html[data-workbench-theme='light'] .pkg,
+html[data-workbench-theme='light'] .time,
+html[data-workbench-theme='light'] .db-empty,
+html[data-workbench-theme='light'] .loading,
+html[data-workbench-theme='light'] .user-filter-label,
+html[data-workbench-theme='light'] .mod-editor-hint,
+html[data-workbench-theme='light'] .mod-editor-loading,
+html[data-workbench-theme='light'] .mod-editor-option-id,
+html[data-workbench-theme='light'] .skill-market__sub,
+html[data-workbench-theme='light'] .skill-market__loading,
+html[data-workbench-theme='light'] .skill-market__empty,
+html[data-workbench-theme='light'] .skill-card__meta,
+html[data-workbench-theme='light'] .skill-card__version,
+html[data-workbench-theme='light'] .skill-card__desc {
+  color: var(--xc-token-market-global-light-secondary);
+}
+
+html[data-workbench-theme='light'] .filter-chip {
+  border-color: var(--xc-token-market-global-light-input-border);
+  color: var(--xc-token-market-global-light-secondary-strong);
+}
+
+html[data-workbench-theme='light'] .filter-chip--active {
+  background: var(--xc-token-market-global-warning-alpha-08);
+  border-color: var(--xc-token-market-global-warning-alpha-30);
+  color: var(--xc-token-market-global-light-warning);
+}
+
+html[data-workbench-theme='light'] .badge-user {
+  background: var(--xc-token-market-global-black-alpha-04);
+  color: var(--xc-token-market-global-light-secondary);
+}
+
+html[data-workbench-theme='light'] .mod-editor-overlay,
+html[data-workbench-theme='light'] .aa-modal,
+html[data-workbench-theme='light'] .cr-drawer-backdrop {
+  background: var(--xc-token-market-global-black-alpha-25);
+}
+
+html[data-workbench-theme='light'] .mod-editor-option {
+  border-color: var(--xc-token-market-global-light-card-border);
+}
+
+html[data-workbench-theme='light'] .mod-editor-option:hover {
+  background: var(--xc-token-market-global-black-alpha-03);
+}
+
+html[data-workbench-theme='light'] .admin-cs {
+  background: var(--xc-token-market-global-light-table-surface);
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .admin-cs__header p {
+  color: var(--xc-token-market-global-light-warning);
+}
+
+html[data-workbench-theme='light'] .admin-cs .panel {
+  background: var(--xc-token-market-global-light-surface);
+  border-color: var(--xc-token-market-global-light-card-border);
+}
+
+html[data-workbench-theme='light'] .admin-cs input,
+html[data-workbench-theme='light'] .admin-cs select,
+html[data-workbench-theme='light'] .admin-cs textarea {
+  background: var(--xc-token-market-global-light-surface);
+  color: var(--xc-token-market-global-light-text);
+  border-color: var(--xc-token-market-global-light-input-border);
+}
+
+/* Duty employees toolbar (slot content in graph header) */
+html[data-workbench-theme='light'] .adt-stat {
+  background: var(--xc-token-market-global-light-surface);
+  color: var(--xc-token-market-global-light-secondary);
+  border-color: var(--xc-token-market-global-light-card-border);
+}
+
+html[data-workbench-theme='light'] .adt-stat--btn:hover:not(:disabled) {
+  background: var(--xc-token-market-global-indigo-alpha-06);
+  border-color: var(--xc-token-market-global-brand-indigo);
+}
+
+html[data-workbench-theme='light'] .adt-stat strong {
+  color: var(--xc-token-market-global-light-text);
+}
+
+html[data-workbench-theme='light'] .adt-btn {
+  background: var(--xc-token-market-global-light-surface);
+  color: var(--xc-token-market-global-light-text);
+  border-color: var(--xc-token-market-global-light-input-border);
+}
+
+html[data-workbench-theme='light'] .adt-btn:hover:not(:disabled) {
+  background: var(--xc-token-market-global-black-alpha-03);
+}
+
+html[data-workbench-theme='light'] .adt-btn--primary {
+  background: var(--xc-token-market-global-indigo-alpha-08);
+  color: var(--xc-token-market-global-brand-indigo-dark);
+  border-color: var(--xc-token-market-global-brand-indigo);
+}
+
+html[data-workbench-theme='light'] .adt-btn--primary:hover:not(:disabled) {
+  background: var(--xc-token-market-global-indigo-alpha-14);
+}
+
+html[data-workbench-theme='light'] .adt-btn--ghost {
+  color: var(--xc-token-market-global-light-secondary);
+  border-color: var(--xc-token-market-global-light-input-border);
+}
+
+html[data-workbench-theme='light'] .adt-btn--active {
+  background: var(--xc-token-market-global-indigo-alpha-08);
+  color: var(--xc-token-market-global-brand-indigo-dark);
+  border-color: var(--xc-token-market-global-brand-indigo);
+}
+
+html[data-workbench-theme='light'] .adt-popover {
+  background: var(--xc-token-market-global-light-surface);
+  border-color: var(--xc-token-market-global-light-card-border);
+  box-shadow: 0 12px 28px var(--xc-token-market-global-black-alpha-10);
+}
+
+html[data-workbench-theme='light'] .adt-popover__hint,
+html[data-workbench-theme='light'] .adt-popover__label,
+html[data-workbench-theme='light'] .adt-msg {
+  color: var(--xc-token-market-global-light-secondary);
+}
+
+html[data-workbench-theme='light'] .adt-msg--err {
+  color: var(--xc-token-market-global-light-error-strong);
+}
+
+html[data-workbench-theme='light'] .admin-duty-dispatch {
+  background: var(--xc-token-market-global-indigo-alpha-03);
+  border-color: var(--xc-token-market-global-light-card-border);
+}
+
+html[data-workbench-theme='light'] .admin-duty-dispatch textarea {
+  background: var(--xc-token-market-global-light-surface);
+  color: var(--xc-token-market-global-light-text);
+  border-color: var(--xc-token-market-global-light-input-border);
+}
+
+html[data-workbench-theme='light'] .sm-btn {
+  background: var(--xc-token-market-global-light-surface);
+  border-color: var(--xc-token-market-global-light-input-border);
+  color: var(--xc-token-market-global-light-secondary-strong);
+}
+
+html[data-workbench-theme='light'] .sm-btn:hover {
+  background: var(--xc-token-market-global-black-alpha-03);
+}
+
+html[data-workbench-theme='light'] .dg-header-actions .adt-btn,
+html[data-workbench-theme='light'] .dg-header-actions .adt-stat,
+html[data-workbench-theme='light'] .dg-header-actions .adt-stat--btn,
+html[data-workbench-theme='light'] .dg-header-actions a {
+  pointer-events: auto;
+  cursor: pointer;
+}

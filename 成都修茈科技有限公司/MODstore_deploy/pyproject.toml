@@ -1,0 +1,285 @@
+[project]
+name = "modstore"
+version = "0.2.0"
+description = "MODstore：XCAGI Mod 库、制作、调试沙箱与同步"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+governance = ["retort-engine[evolution]>=0.4.0,<0.5", "xcagi-common>=0.1.0,<0.2", "filelock>=3.16,<5", "ortools==9.15.6755", "growthbook==4.0.1", "scikit-learn==1.8.0", "scipy==1.17.0"]
+web = [
+    "fastapi>=0.115",
+    # Model capabilities and routing are part of every web deployment.
+    "litellm==1.109.3",
+    # Account Responses and stream receipts share the reviewed SDK in every web install.
+    "openai==3.57.0",
+    # Explicit native output schemas are checked before billing in every web install.
+    "jsonschema==4.26.0",
+    "uvicorn[standard]>=0.27",
+    "websockets>=15,<17",
+    "python-multipart>=0.0.33",
+    "httpx[socks]>=0.27",
+    # Starlette 1.7 removes deprecated portal imports required by AnyIO 4.15.
+    "starlette>=1.7,<2",
+    "anyio>=4.15.1,<4.16",
+    "socksio>=1.0",
+    # 上界不可去掉：sqlalchemy 2.1.0 收紧 Query 类型推断，使 ~30 个既有模块在
+    # mypy 门禁下被判 56 条错误（2026-09-25 事故 WO-0f1b3d12bab4，代码零变更）。
+    # 2.1 的类型迁移单独立项，迁移完成前不得放行。
+    "sqlalchemy>=2.0,<2.1",
+    "alembic>=1.16,<2",
+    "psycopg2-binary>=2.9",
+    "PyJWT>=2.8",
+    "passlib[bcrypt]>=1.7",
+    "python-dotenv>=1.0",
+    "python-alipay-sdk>=3.4",
+    "python-pptx>=0.6.23",
+    # Signed private deliveries execute FHD's Mod SDK in a fresh interpreter.
+    "pandas>=2.0",
+    # Customer workflow replays verify actual workbook bytes on the API host too.
+    "openpyxl==3.1.5",
+    "PyYAML>=6.0",
+    "paramiko>=3.4",
+    "cryptography>=50.0.2",
+    "prometheus-client>=0.20",
+    "opentelemetry-api>=1.45.2,<2",
+    "pika>=1.3",
+    "edge-tts>=6.1",
+    # Was previously pulled in transitively by qq-botpy; keep explicit after QQ Bot retirement.
+    "APScheduler==3.11.3",
+]
+knowledge = [
+    "chromadb>=0.5",
+    "pysqlite3-binary>=0.5.4; platform_system == 'Linux'",
+    "pypdf>=4.0",
+    "PyMuPDF>=1.24",
+    "python-docx>=1.0",
+    "openpyxl>=3.1",
+    "bm25s==0.3.16",
+    "redis>=5.0",
+    "redisvl>=0.3.0",
+]
+employee-docs = [
+    "pypdf>=4.0",
+    "python-docx>=1.0",
+]
+evolution-metrics = [
+    # MODstore scheduler imports FHD's production autonomy evaluator, whose
+    # operating-metrics module uses pandas.  Keep the runtime extra complete
+    # so daily 30/90-day snapshots cannot silently degrade to stale evidence.
+    "pandas>=2.0",
+    "pytest>=9.1.1",
+    "pytest-cov>=4.1",
+    "pytest-asyncio>=1.4.0",
+]
+aliyun-tts = [
+    "dashscope>=1.14",
+]
+# Keep the existing extra compatible; the web runtime uses the same pinned Router.
+llm-router = [
+    "litellm==1.109.3",
+    # The strategic stream adapter observes this SDK's raw chunks before routing normalization.
+    "openai==3.57.0",
+]
+vibe = [
+    # vibe-coding 接入：NL → 代码 → 沙盒 → 自愈 + 仓库级 patch / heal。
+    # 与本仓库源码并列时建议在部署/开发机上手动 `pip install -e ../vibe-coding[web]`，
+    # 这样能把 path dep 的解析问题留给 pip。CI / 容器镜像可保留下面的版本约束以
+    # 强制 lockfile 锁版本；运行时由 `modstore_server.integrations.vibe_adapter`
+    # 做 import 失败的优雅降级。
+    "vibe-coding[web]>=0.1.0",
+]
+dev = [
+  # Exercise the pinned upstream authenticator and accounting writer together.
+  "litellm[proxy]==1.109.3",
+  "pytest>=9.1.1",
+  "pytest-cov>=4.1",
+  "pytest-asyncio>=1.4.0",
+  "opentelemetry-sdk>=1.45.2,<2",
+  "PyYAML>=6.0",
+  "black==26.10.1",
+  "isort==6.1.0",
+  "jsonschema==4.26.0",
+  "types-jsonschema==4.26.0.20261006",
+  # 工具精确固定；升级必须同时验证格式和类型检查。
+  "mypy==2.4.1",
+  "openpyxl>=3.1",
+  "pypdf>=4.0",
+  # Sparse-recall tests exercise the real pinned implementation without the full knowledge extra.
+  "bm25s==0.3.16",
+  # test_cache_extra imports RedisError directly; keep the release-gate
+  # environment self-contained instead of relying on runner-global packages.
+  "redis>=5.0",
+]
+
+[project.scripts]
+modman = "modman.cli:main"
+xcmax-terminal = "modstore_server.diagnostic_terminal_cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["modman*", "modstore_server*"]
+
+[tool.setuptools.package-data]
+modman = ["data/*.json"]
+modstore_server = ["data/commerce_terms.generated.json"]
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+skip_gitignore = true
+known_first_party = ["modman", "modstore_server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+xfail_strict = true
+filterwarnings = [
+    "error",
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]
+markers = [
+    "integration: HTTP/webhook integration tests",
+    "release_gate: release train / digest / deploy smoke subset (PR hard gate)",
+]
+
+[tool.coverage.run]
+source = ["modman", "modstore_server"]
+branch = true
+omit = ["*/tests/*", "*/modstore_server/workbench_script_runs/*"]
+
+[tool.coverage.report]
+# 适用于裸 ``coverage report``。enforced floor = 当前真实覆盖率(全量 tree 自承约 40%+,
+# 本地未实测:xcagi_common 要求 Python>=3.11)。设为诚实的 40 作棘轮——能挡回归、只可上调。
+# 路线图目标(尚未达成)为 80;CI 实际门禁见
+# .github/workflows/ci-backend-python.yml 的 MODSTORE_PY_COVERAGE_FLOOR(=40,与此一致),
+# 它发布到仓库根 .github/workflows/modstore-ci-backend-python.yml 后由 GitHub 实际执行。
+fail_under = 40
+
+[tool.mypy]
+python_version = "3.11"
+explicit_package_bases = true
+mypy_path = ["."]
+follow_imports = "normal"
+packages = ["modstore_server", "modman"]
+# 动态产物与沙箱跑一次脚本目录：不参与类型门禁（与 coverage.omit 对齐）。
+exclude = [
+    "(?x)^modstore_server/workbench_script_runs/",
+    # debt24 mechanical merges (runtime _facade().T annotations)
+    "(?x)^modstore_server/.+_merged[.]py$",
+]
+# 全仓默认检查；以下为当前仍有大量推断债的遗留模块列表（可随时从列表移除以恢复检查）。
+# 重新生成：`python scripts/export_mypy_ignore_modules.py --toml-fragment`
+warn_unused_configs = true
+warn_return_any = true
+no_implicit_optional = true
+show_error_codes = true
+ignore_missing_imports = false
+
+[[tool.mypy.overrides]]
+module = [
+    "modstore_server.infrastructure.db",
+    "modstore_server.api.deps",
+    "modstore_server.application.*",
+    "modstore_server.domain.*",
+]
+ignore_errors = false
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "fastapi.*",
+    "chromadb.*",
+    "redis.*",
+    "pika.*",
+    "edge_tts.*",
+    "dashscope.*",
+    "pptx.*",
+    "fitz.*",
+    "docx.*",
+    "openpyxl.*",
+    "PIL.*",
+    "alipay.*",
+    "app.*",
+    "apscheduler.*",
+    "bcrypt.*",
+    "dotenv.*",
+    "httpx.*",
+    "jwt.*",
+    "playwright.*",
+    "prometheus_client.*",
+    "psycopg2.*",
+    "pydantic.*",
+    "rank_bm25.*",
+    "sqlalchemy.*",
+    "starlette.*",
+    "uvicorn.*",
+    "websockets.*",
+    "xcagi_common.*",
+    "paramiko.*",
+    "pysqlite3.*",
+    "cursor_sdk.*",
+    "redisvl.*",
+    "vibe_coding.*",
+    "retort_engine.*",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "modstore_server.admin_duty_graph_api_merged",
+    "modstore_server.agent_butler_api_merged",
+    "modstore_server.api.app_factory_merged",
+    "modstore_server.api.authoring_merged",
+    "modstore_server.api.market_routes_merged",
+    "modstore_server.craft_steps_merged",
+    "modstore_server.customer_service_orchestrator_merged",
+    "modstore_server.daily_digest_merged",
+    "modstore_server.daily_digest_surface_audit_merged",
+    "modstore_server.employee_ai_pipeline_merged",
+    "modstore_server.employee_ai_scaffold_merged",
+    "modstore_server.employee_executor_merged",
+    "modstore_server.employee_executor_merged_mod1",
+    "modstore_server.employee_executor_merged_mod2",
+    "modstore_server.employee_asset_pipeline_merged",
+    "modstore_server.employee_asset_pipeline_merged_mod1",
+    "modstore_server.employee_asset_pipeline_merged_mod1_r1",
+    "modstore_server.employee_asset_pipeline_merged_mod1_r2",
+    "modstore_server.employee_asset_pipeline_merged_mod2",
+    "modstore_server.mod_scaffold_runner_merged",
+    "modstore_server.mod_scaffold_runner_merged_mod1",
+    "modstore_server.mod_scaffold_runner_merged_mod2",
+    "modstore_server.employee_autonomy_service_merged",
+    "modstore_server.employee_bench_merged",
+    "modstore_server.llm_api_merged",
+    "modstore_server.llm_catalog_merged",
+    "modstore_server.llm_runtime_autopilot_merged",
+    "modstore_server.market_auth_api_merged",
+    "modstore_server.market_catalog_browse_routes_merged",
+    "modstore_server.mod_ai_scaffold_merged",
+    "modstore_server.mod_employee_agent_runner_merged",
+    "modstore_server.openapi_connector_runtime_merged",
+    "modstore_server.para_delegate_handler_merged",
+    "modstore_server.production_line_orchestrator_merged",
+    "modstore_server.public_visualization_api_merged",
+    "modstore_server.release_train_merged",
+    "modstore_server.research_tools_merged",
+    "modstore_server.retort_clarification_operations_merged",
+    "modstore_server.self_evolution_operations_merged",
+    "modstore_server.strategic_layer_api_merged",
+    "modstore_server.time_rail_workflow_merged",
+    "modstore_server.workflow_scheduler_merged",
+]
+ignore_errors = true
+
