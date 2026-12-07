@@ -4,6 +4,7 @@ import json
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
+import pytest
 from modstore_server import employee_runtime, models, task_router, workflow_scheduler
 from modstore_server.duty_workforce_contracts import (
     contract_schedule,
@@ -416,7 +417,6 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
 
 def test_monorepo_resolves_every_reviewed_duty_and_its_dispatch_map(monkeypatch):
     from modstore_server.digest_vibe_line_dispatch import load_six_line_employee_map
-    from modstore_server.duty_workforce_contracts import resolve_reviewed_duty_employee_root
 
     root = Path(__file__).resolve().parents[3]
     monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(root))
@@ -434,15 +434,12 @@ def test_monorepo_resolves_every_reviewed_duty_and_its_dispatch_map(monkeypatch)
 
 
 def test_missing_canonical_duty_never_falls_back_to_old_pack(tmp_path, monkeypatch):
-    import pytest
-    from modstore_server.duty_workforce_contracts import resolve_reviewed_duty_employee_root
-
     monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(tmp_path))
     monkeypatch.delenv("MODSTORE_DUTY_WORK_CONTRACTS_PATH", raising=False)
     monkeypatch.delenv("MODSTORE_DUTY_EMPLOYEE_MANIFEST_ROOT", raising=False)
     legacy = tmp_path / "FHD/mods_admin/_employees/self-checker"
     legacy.mkdir(parents=True)
-    (legacy / "manifest.json").write_text('{"id":"self-checker"}')
+    (legacy / "manifest.json").write_text('{"id":"self-checker","employee_config_v2":{}}')
     config = tmp_path / "xc/config"
     config.mkdir(parents=True)
     source = Path(__file__).resolve().parents[3] / "xc/config/duty_employee_work_contracts.json"
@@ -457,3 +454,32 @@ def test_missing_canonical_duty_never_falls_back_to_old_pack(tmp_path, monkeypat
     (config / source.name).rename(archived_config / source.name)
     with pytest.raises(RuntimeError, match="work contracts unavailable"):
         workforce_contract_map()
+
+
+def test_explicit_contract_mount_is_authoritative_after_removal(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(root))
+    mounted = tmp_path / "deployed-contract.json"
+    mounted.write_text('{"contracts":[]}', encoding="utf-8")
+    monkeypatch.setenv("MODSTORE_DUTY_WORK_CONTRACTS_PATH", str(mounted))
+    assert workforce_contract_map() == {}
+
+    mounted.unlink()
+    with pytest.raises(RuntimeError, match="work contracts unavailable"):
+        workforce_contract_map()
+
+
+def test_explicit_pack_mount_is_authoritative_after_removal(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(root))
+    monkeypatch.delenv("MODSTORE_DUTY_WORK_CONTRACTS_PATH", raising=False)
+    monkeypatch.setenv("MODSTORE_DUTY_EMPLOYEE_MANIFEST_ROOT", str(tmp_path))
+    pack = tmp_path / "self-checker"
+    pack.mkdir()
+    manifest = pack / "manifest.json"
+    manifest.write_text('{"id":"self-checker","employee_config_v2":{}}', encoding="utf-8")
+    assert resolve_reviewed_duty_employee_root("self-checker") == pack
+
+    manifest.unlink()
+    with pytest.raises(RuntimeError, match="reviewed duty manifest unavailable"):
+        resolve_reviewed_duty_employee_root("self-checker")
