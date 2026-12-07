@@ -10,8 +10,8 @@ describe('onboardingIndustryCatalog', () => {
   it('covers broad company industry categories without duplicate ids', () => {
     const categoryIds = new Set(ONBOARDING_INDUSTRY_CATEGORIES.map((item) => item.id))
     const optionIds = ONBOARDING_INDUSTRY_OPTIONS.map((item) => item.id)
-    expect(categoryIds.size).toBeGreaterThanOrEqual(9)
-    expect(optionIds.length).toBeGreaterThanOrEqual(50)
+    expect(categoryIds.size).toBe(9)
+    expect(optionIds.length).toBe(63)
     expect(new Set(optionIds).size).toBe(optionIds.length)
     expect(optionIds).toContain('饰品包装')
     expect(optionIds).not.toContain('考勤')

@@ -272,7 +272,11 @@ def filter_onboarding_catalog_for_entitlements(
     catalog: dict[str, Any],
     entitled_mod_ids: set[str],
 ) -> dict[str, Any]:
-    """按企业客户 Mod 权益裁剪开放行业；未 entitlement 的开放项降级为 preview。"""
+    """企业行业身份不受 Mod 权益限制；兼容旧版仅含行业包的目录。"""
+    # The company taxonomy is not a license or installable package catalog.
+    # All registered company choices remain selectable even with no purchases.
+    if isinstance(catalog.get("company_industry_ids"), list):
+        return catalog
     entitled = {str(x).strip() for x in entitled_mod_ids if str(x).strip()}
     open_pkgs: list[dict[str, Any]] = []
     demoted: list[dict[str, Any]] = []
@@ -387,7 +391,10 @@ async def build_onboarding_industry_catalog_for_request(request) -> dict[str, An
                 forced_ids.add(selected)
 
     def _finish(cat: dict[str, Any]) -> dict[str, Any]:
-        return {**_ensure_industries_selectable(cat, forced_ids), **meta}
+        # Platform operations is an account role, never a company industry choice.
+        # Keep custom/historical company bindings recoverable without adding admin.
+        allowed_forced_ids = forced_ids - {"管理端", "attendance-industry"}
+        return {**_ensure_industries_selectable(cat, allowed_forced_ids), **meta}
 
     if not enterprise_mod_filter_active():
         return _finish(catalog)
@@ -429,6 +436,48 @@ def build_onboarding_industry_catalog() -> dict[str, Any]:
         if isinstance(presets_doc.get("presets"), dict)
         else {}
     )
+
+    # Company identity is a distinct catalog from the seven existing seed plans.
+    # Do not create fictional packages or grant rights by selecting a business.
+    company_catalog = presets_doc.get("company_industry_catalog")
+    if isinstance(company_catalog, dict):
+        options = company_catalog.get("options") or []
+        categories = company_catalog.get("categories") or []
+        company_rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for option in options:
+            if not isinstance(option, dict):
+                continue
+            iid = str(option.get("id") or "").strip()
+            if (
+                not iid
+                or iid in seen
+                or iid in {"管理端", "attendance-industry"}
+                or is_legacy_only_industry(iid)
+            ):
+                continue
+            seen.add(iid)
+            row = _onboarding_package_row(iid, selectable=True, presets=presets)
+            if not row["mod_id"]:
+                row["product_name"] = ""
+            row.update(
+                name=str(option.get("name") or iid),
+                scenario=str(option.get("scenario") or ""),
+                category_id=str(option.get("categoryId") or ""),
+                aliases=list(option.get("aliases") or []),
+                popular=bool(option.get("popular")),
+            )
+            company_rows.append(row)
+        company_ids = [row["industry_id"] for row in company_rows]
+        if company_ids:
+            return {
+                "schema_version": doc.get("schema_version", 1),
+                "company_industry_ids": company_ids,
+                "company_industry_categories": categories,
+                "open_industry_ids": company_ids,
+                "open_packages": company_rows,
+                "preview_packages": [],
+            }
 
     open_packages = [
         _onboarding_package_row(iid, selectable=True, presets=presets) for iid in open_ids
