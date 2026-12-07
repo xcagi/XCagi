@@ -6,9 +6,20 @@ import os
 import tempfile
 from pathlib import Path
 
+from filelock import Timeout
+
 from .employee_tool_ports import Payload, WorkspacePorts
 from .results import _err, _ok
-from .write_preview import _MAX_SNAPSHOT_BYTES, restore_snapshot, save_snapshot, snapshot_payload
+from .write_preview import (
+    _MAX_SNAPSHOT_BYTES,
+    SnapshotBudgetBlocked,
+    _scope_limits,
+    restore_snapshot,
+    save_snapshot,
+    snapshot_payload,
+    snapshot_root,
+    snapshot_write_lock,
+)
 
 
 async def tail_logs(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Payload:
@@ -111,21 +122,33 @@ async def write_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
         target.relative_to(root)
     except ValueError:
         return _err(f"路径 {rel_path} 越出 workspace_root")
-    undo_id = str(params.get("undo_snapshot_id") or "").strip()
+    try:
+        with snapshot_write_lock(target, ctx):
+            return _write_locked(
+                rel_path, content, target, ctx, str(params.get("undo_snapshot_id") or "").strip()
+            )
+    except SnapshotBudgetBlocked as exc:
+        return _err(str(exc), **exc.receipt)
+    except Timeout:
+        return _err(
+            "文件正在写入或撤销", snapshot_status="blocked", snapshot_reason="snapshot_busy"
+        )
+    except OSError as exc:
+        return _err(f"写入失败: {exc!r}")
+
+
+def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_id: str) -> Payload:
     if undo_id:
         restored = restore_snapshot(undo_id, target, context=ctx)
         if not restored.get("ok"):
             return _err(str(restored.get("error") or "撤销失败"))
         return _ok(f"已撤销 {rel_path} 的本次写入", path=rel_path, undo_snapshot_id=undo_id)
-    try:
-        before = target.read_bytes() if target.is_file() else None
-        preview = snapshot_payload(
-            rel_path, before, content.encode("utf-8"), target=target, context=ctx
-        )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content.encode("utf-8"))
-    except OSError as exc:
-        return _err(f"写入失败: {exc!r}")
+    before = target.read_bytes() if target.is_file() else None
+    preview = snapshot_payload(
+        rel_path, before, content.encode("utf-8"), target=target, context=ctx
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content.encode("utf-8"))
     return _ok(
         f"已写入 {rel_path}（{len(content)} 字符）",
         path=rel_path,
@@ -139,7 +162,6 @@ async def _development_file(
 ) -> Payload:
     from filelock import FileLock
 
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.business_write_guard import recheck_worker_claim
     from app.application.agent_orchestrator.verification_development import (
         development_observation,
@@ -150,6 +172,7 @@ async def _development_file(
     from app.application.employee_runtime.workspace_guard import build_employee_gate
     from app.application.shipment_excel_elt_security import _open_elt_output_under_root
     from app.application.tool_execution_deadline import check_invocation_deadline
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.utils.path_io.path_utils import get_app_data_dir
 
     attempted = False
@@ -180,7 +203,10 @@ async def _development_file(
             )
         lock_root = Path(get_app_data_dir()) / "development-file-locks"
         lock_root.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(lock_root / (canonical_hash([str(root), rel]) + ".lock")), timeout=5):
+        with (
+            FileLock(str(lock_root / (canonical_hash([str(root), rel]) + ".lock")), timeout=5),
+            snapshot_write_lock(target, bound),
+        ):
             bound = specialized_development_context(employee, payload, ctx)
             content = params["content"].encode()
             before = read_development_file(root, rel) if original["exists"] else None
@@ -197,6 +223,8 @@ async def _development_file(
                 **preview,
                 development_evidence=development_observation(bound),
             )
+    except SnapshotBudgetBlocked as exc:
+        return _err(str(exc), **exc.receipt, retryable=False, outcome_unknown=False)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return _err(
             str(exc),
@@ -227,6 +255,22 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
         target.relative_to(root)
     except ValueError:
         return _err(f"路径 {rel_path} 越出 workspace_root")
+    try:
+        with snapshot_write_lock(target, ctx):
+            return await _patch_locked(ports, ctx, root, target, rel_path, patch)
+    except SnapshotBudgetBlocked as exc:
+        return _err(str(exc), **exc.receipt)
+    except Timeout:
+        return _err(
+            "文件正在写入或撤销", snapshot_status="blocked", snapshot_reason="snapshot_busy"
+        )
+    except OSError as exc:
+        return _err(f"patch 快照或文件操作失败: {exc}")
+
+
+async def _patch_locked(
+    ports: WorkspacePorts, ctx: Payload, root: Path, target: Path, rel_path: str, patch: str
+) -> Payload:
     if not target.is_file():
         return _err(f"目标文件不存在: {rel_path}")
     try:
@@ -253,6 +297,8 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
             return _err(f"patch 校验失败: {check.get('stderr', '')[:500]}")
         if not _patch_targets_requested_file(str(check.get("stdout") or ""), root, target):
             return _err("patch 只能修改 params.path 指定的单个文件")
+        if len(before) > _MAX_SNAPSHOT_BYTES and _scope_limits(snapshot_root(target, ctx)):
+            raise SnapshotBudgetBlocked("snapshot_file_too_large")
         prepared = (
             save_snapshot(rel_path, before, None, target=target, context=ctx, pending=True)
             if len(before) <= _MAX_SNAPSHOT_BYTES
@@ -265,8 +311,6 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
         preview = snapshot_payload(
             rel_path, before, after, target=target, context=ctx, prepared=prepared
         )
-    except OSError as exc:
-        return _err(f"patch 快照或文件操作失败: {exc}")
     finally:
         if patch_tmp is not None:
             try:

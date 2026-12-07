@@ -299,15 +299,16 @@ jobs:
       IOS_SIGNING_MODE: ${{ inputs.ios_signing_mode }}
       IOS_MARKETING_VERSION: ${{ inputs.ios_marketing_version }}
       IOS_BUILD_NUMBER: ${{ inputs.ios_build_number }}
+      APPROVED_IOS_VERSIONS: ${{ vars.NIGHTLY_IOS_CANDIDATE_VERSIONS }}
+      SOURCE_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
       - name: Verify iOS store version inputs
         run: |
           set -euo pipefail
-          if [[ ! "$IOS_MARKETING_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$IOS_BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
-            echo "::error::Supply the App Store marketing version (x.y.z) and numeric build number for this source candidate."
-            exit 2
-          fi
+          tuple=$(python3 scripts/release/ios_candidate_versions.py --manual)
+          IFS=$'\t' read -r marketing build <<< "$tuple"
+          printf 'IOS_BUILD_NUMBER=%s\n' "$build" >> "$GITHUB_ENV"
       - id: flutter
         run: echo "version=$(cat mobile-flutter-poc/.flutter-version)" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2

@@ -1,5 +1,6 @@
 """Original HTTP model gateway with controlled provider and real local wallet."""
 
+
 import json
 import time
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.infrastructure.billing import model_usage as ledger
-from app.infrastructure.xiaox.model_gateway import router
+from app.infrastructure.xiaox.model_gateway import MODEL_PATH, router
 from app.infrastructure.xiaox.policy import ModelRoute
 
 
@@ -113,3 +114,11 @@ def gateway(tmp_path, monkeypatch):
     app.include_router(router)
     with TestClient(app) as client:
         yield client, store, calls, response, app
+
+
+def post(client, **body):
+    return client.post(
+        MODEL_PATH,
+        headers={"authorization": "Bearer model-secret"},
+        json={"model": "local-agent", "input": "test", **body},
+    )
