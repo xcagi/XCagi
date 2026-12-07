@@ -1,10 +1,14 @@
 """Purchase line precision, execution identifiers and matching original inbound receipts."""
 import hashlib
 import json
+import logging
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from app.db.models import PurchaseInbound
 from app.domain.shared_services.purchase_event_delivery import purchase_event_receipts
+from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+logger = logging.getLogger(__name__)
 
 
 def _line_values(item):
@@ -75,3 +79,31 @@ def _existing_auto_inbound(db, numbers, data):
         if matches
         else "原事件与持久入库单不一致",
     }
+
+
+def confirmed_order_receipt(service, expected):
+    """Check the original row using a new tenant-scoped session after a lost commit reply."""
+    try:
+        readback = service.get_purchase_order(expected["id"])
+    except RECOVERABLE_ERRORS:
+        logger.warning("无法核实采购订单提交结果", exc_info=True)
+        return False
+    return readback.get("success") is True and all(
+        readback["data"].get(key) == value for key, value in expected.items()
+    )
+
+
+def order_created_delivery(receipt, items, total_amount):
+    try:
+        from app.neuro_bus.domains.order_domain import get_order_domain
+
+        queued = get_order_domain().emit_order_created(
+            order_id=str(receipt["id"]),
+            customer_id=str(receipt["supplier_id"] or ""),
+            items=list(items),
+            total_amount=total_amount,
+        )
+    except RECOVERABLE_ERRORS:
+        logger.warning("采购订单已提交，事件入队结果待核对", exc_info=True)
+        queued = False
+    return {"status": "queued" if queued is True else "unconfirmed"}
