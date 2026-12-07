@@ -404,7 +404,7 @@
           var current = releaseView()
           var hotfix = current.interim()
           var version = state.tab === 'android' ? current.androidVersion : current.version
-          versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 实验版本 ' : '下载版本 ') : (state.loaded ? '版本信息暂不可用，可查看官方发布清单。' : '选择设备以查看已核验的安装包。'))
+          versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 实验版本 ' : '发布清单版本 ') : (state.loaded ? '版本信息暂不可用，可查看官方发布清单。' : '选择设备以查看已核验的安装包。'))
           if (version) versionEl.append(textElement('b', '', version))
           pendingEl.hidden = !state.loaded || !state.pointer || rows().every(function (row) { return !row.unavailable && Boolean(downloadUrl(row.platform, row.arch)) })
           noteEl.classList.toggle('is-warning', Boolean(hotfix) && hotfix.signature_status === 'unsigned' && state.tab === 'desktop')

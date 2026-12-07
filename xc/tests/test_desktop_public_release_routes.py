@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import os
 import re
-import runpy
 from pathlib import Path
 
+from scripts.release.public_release_notes import public_history
 from scripts.release.public_site_pointer_targets import pointer_targets
 from tests.public_site_contract import (
     market_site_script,
@@ -130,10 +130,7 @@ def test_download_pages_share_bounded_interim_and_artifact_identity_validation()
 def test_history_projection_preserves_canonical_records_without_rewriting_current_pointer() -> None:
     source = json.loads((REPO_ROOT / "xc/config/download_release.json").read_text())
     history = json.loads((site_contract_root() / "data/release-history.json").read_text())
-    project = runpy.run_path(
-        str(site_contract_root() / "scripts/build_capability_center.py")
-    )["public_projection"]
-    assert history["release_history"] == project(source["release_history"], set())
+    assert history["release_history"] == public_history(source["release_history"])
     assert "太阳鸟行业考勤归并与企业交付可见" in [
         entry["title"] for entry in source["release_history"]
     ]
