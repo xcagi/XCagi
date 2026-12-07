@@ -52,8 +52,10 @@ def _plain_text(value: Any) -> str:
     return "".join(parser.parts).strip()
 
 
-def _session_row(db, session: AIConversationSession) -> dict[str, Any]:
-    title, summary, count, updated = public_session_metadata(db, session)
+def _session_row(
+    db, session: AIConversationSession, *, has_private: bool | None = None
+) -> dict[str, Any]:
+    title, summary, count, updated = public_session_metadata(db, session, has_private=has_private)
     return {
         "session_id": session.session_id,
         "revision": int(session.revision or 0),
@@ -621,13 +623,15 @@ class TaskConversationStore:
         self, *, user_id: int, limit: int, offset: int = 0, newest_created: bool = False
     ) -> list[dict[str, Any]]:
         with get_db() as db:
-            query = ordered_public_sessions(db).filter(AIConversationSession.user_id == user_id)
+            query = ordered_public_sessions(db, include_private_presence=True).filter(
+                AIConversationSession.user_id == user_id
+            )
             if newest_created:
                 query = query.order_by(None).order_by(
                     AIConversationSession.created_at.desc(), AIConversationSession.id.desc()
                 )
             sessions = query.offset(offset).limit(limit).all()
-            return [_session_row(db, session) for session in sessions]
+            return [_session_row(db, session, has_private=private) for session, private in sessions]
 
     def prepare_revision(
         self, *, session_id: str, user_id: int, expected_revision: int | None = None
