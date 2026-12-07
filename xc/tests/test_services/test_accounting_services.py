@@ -297,3 +297,42 @@ class TestAgingReport:
             assert [b["amount"] for b in result["data"]] == [0.1, 0.2, 0.3, 0.4]
             assert result["total_outstanding"] == 1.0
             assert all(type(b["amount"]) is float for b in result["data"])
+
+
+@pytest.mark.parametrize("mode", ["id", "code", "both", "conflict", "missing_id"])
+def test_journal_account_identity_matches_authoritative_code(db_session, mode):
+    from app.db.models import JournalEntryLine
+
+    with tenant_scope(1):
+        svc.seed_default_chart_of_accounts()
+        account = db_session.query(ChartOfAccount).filter_by(code="1001").one()
+        identity = {
+            "id": {"account_id": account.id},
+            "code": {"account_code": "1001"},
+            "both": {"account_id": account.id, "account_code": "1001"},
+            "conflict": {"account_id": account.id, "account_code": "1122"},
+            "missing_id": {"account_id": 99999999, "account_code": "1001"},
+        }[mode]
+        result = svc.create_journal_entry(
+            {
+                "lines": [
+                    {"account_code": "6001", "credit": 100},
+                    {**identity, "debit": 100},
+                ]
+            },
+            db=db_session,
+        )
+        db_session.commit()
+        db_session.expire_all()
+        if mode in {"conflict", "missing_id"}:
+            assert result["success"] is False
+            assert db_session.query(JournalEntry).count() == 0
+            assert db_session.query(JournalEntryLine).count() == 0
+        else:
+            assert result["success"] is True
+            line = db_session.query(JournalEntryLine).filter_by(account_id=account.id).one()
+            assert line.account_code == account.code == "1001"
+            by_id = svc.query_financial_ledger(account_id=account.id)
+            by_code = svc.query_financial_ledger(account_code=account.code)
+            assert by_id["total"] == by_code["total"] == 1
+            assert by_id["data"] == by_code["data"]

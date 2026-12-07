@@ -1,474 +1,377 @@
-"""Branch-coverage tests for app.fastapi_routes.xcmax_admin.
-
-Targets missing branch arcs identified by coverage analysis, focusing on:
-  - lines 100-300: _market_admin_proxy, _digest_local_or_proxy, _self_maintenance_local_or_proxy
-  - lines 670-760: admin_set_user_profile validation branches
-  - Token-usage helpers: _to_int, _to_float, _estimate_cost_usd, collectors
-  - Route handlers: impersonate, sync, ops, local endpoints
-"""
+"""Administration of market accounts, impersonation and user profiles."""
 
 from __future__ import annotations
 
-import asyncio
-import json
-import os
-import tempfile
-from contextlib import ExitStack
-from contextlib import contextmanager as _shared_scope_contextmanager
+from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 import app.fastapi_routes.xcmax_admin as admin_routes
-from app.fastapi_routes.xcmax_admin import (
-    _estimate_cost_usd,
-    _inject_digest_api_base,
-    _probe_remote_health_sync,
-    _to_float,
-    _to_int,
+from tests.fixtures.xcmax_admin_routes import (
+    admin_request_with_query,
+    assert_admin_list,
+    authenticated_admin,
 )
-from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.test_routes.test_admin_employee_admission import admin_employee as admin_employee
+from tests.fixtures.xcmax_admin_routes import client as client
 
 
-@_shared_scope_contextmanager
-def _shared_scope_case_0(status_result, case_value_1, case_value_2):
+@contextmanager
+def impersonation_session(session_update):
     with (
-        patch("app.fastapi_routes.market_account._authorization_from_request", return_value="tok"),
-        patch(
-            "app.application.modstore_local_client.prefer_local_modstore",
-            return_value=case_value_2,
-        ),
-        patch(
-            case_value_1,
-            new=AsyncMock(return_value=status_result),
-        ),
-    ):
-        yield None
-
-
-@_shared_scope_contextmanager
-def _shared_scope_case_1(proxy_result, case_value_1):
-    with (
-        patch(
-            "app.application.modstore_local_client.prefer_local_modstore",
-            return_value=True,
-        ),
-        patch(
-            case_value_1,
-            new=AsyncMock(return_value=proxy_result),
-        ),
-    ):
-        yield None
-
-
-# ---------------------------------------------------------------------------
-# Shared fixtures
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def app_with_router() -> FastAPI:
-    app = FastAPI()
-    app.include_router(admin_routes.router)
-    return app
-
-
-@pytest.fixture
-def client(app_with_router: FastAPI) -> TestClient:
-    return TestClient(app_with_router, raise_server_exceptions=False)
-
-
-@pytest.fixture
-def cron_actor(trusted_actor):
-    return trusted_actor(user_id=7, tenant_id=11, role="admin")
-
-
-def _admin_session_patches():
-    """Context managers that make the session look like a valid admin."""
-    return (
-        patch(
-            "app.fastapi_routes.xcmax_admin._require_market_admin_session",
-            return_value=None,
-        ),
-    )
-
-
-def _mock_request(cookies: dict | None = None, headers: dict | None = None) -> MagicMock:
-    req = MagicMock(spec=Request)
-    req.cookies = cookies or {}
-    req.headers = headers or {}
-    return req
-
-
-# ---------------------------------------------------------------------------
-# _market_admin_proxy — lines 99-162
-# ---------------------------------------------------------------------------
-
-
-class TestMarketAdminProxyBranches:
-    """Cover the yuangon-onboard path branches and preference fallbacks."""
-
-    @pytest.mark.asyncio
-    async def test_yuangon_status_local_prefer_local_get(self):
-        """Lines 105,109: prefer_local_modstore=True + GET → calls get_yuangon_onboard_status_local."""
-        req = _mock_request()
-        with (
-            patch(
-                "app.fastapi_routes.xcmax_admin._require_market_admin_session", return_value=None
-            ),
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=True,
-            ),
-            patch(
-                "app.application.self_maintenance_app_service.get_yuangon_onboard_status_local",
-                new=AsyncMock(return_value={"success": True, "local": True}),
-            ),
-        ):
-            result = await admin_routes._market_admin_proxy(
-                req, "GET", "/api/admin/yuangon-onboard/status"
-            )
-        assert result == {"success": True, "local": True}
-
-    @pytest.mark.asyncio
-    async def test_yuangon_run_local_prefer_local_post(self):
-        """Lines 111-112: prefer_local_modstore=True + POST → calls run_yuangon_onboard_local."""
-        req = _mock_request()
-        with (
-            patch(
-                "app.fastapi_routes.xcmax_admin._require_market_admin_session", return_value=None
-            ),
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=True,
-            ),
-            patch(
-                "app.application.self_maintenance_app_service.run_yuangon_onboard_local",
-                new=AsyncMock(return_value={"success": True, "ran": True}),
-            ),
-        ):
-            result = await admin_routes._market_admin_proxy(
-                req,
-                "POST",
-                "/api/admin/yuangon-onboard/run",
-                json_body={"pkg_ids": "emp1"},
-            )
-        assert result == {"success": True, "ran": True}
-
-    @pytest.mark.asyncio
-    async def test_yuangon_local_raises_returns_502(self):
-        """Lines 113-118: local yuangon call raises → 502 with message."""
-        req = _mock_request()
-        with (
-            patch(
-                "app.fastapi_routes.xcmax_admin._require_market_admin_session", return_value=None
-            ),
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=True,
-            ),
-            patch(
-                "app.application.self_maintenance_app_service.get_yuangon_onboard_status_local",
-                new=AsyncMock(side_effect=ConnectionError("onboarding service unavailable")),
-            ),
-        ):
-            result = await admin_routes._market_admin_proxy(
-                req, "GET", "/api/admin/yuangon-onboard/status"
-            )
-        assert isinstance(result, JSONResponse)
-        assert result.status_code == 502
-
-    @pytest.mark.asyncio
-    async def test_market_account_import_error_returns_500(self):
-        """Lines 120-128: import of market_account helpers fails → 500."""
-        req = _mock_request()
-        with (
-            patch(
-                "app.fastapi_routes.xcmax_admin._require_market_admin_session", return_value=None
-            ),
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=False,
-            ),
-            patch.dict(
-                "sys.modules",
-                {"app.fastapi_routes.market_account": None},
-            ),
-        ):
-            # With market_account forced to None, import raises ImportError (a RECOVERABLE_ERROR).
-            # We patch _authorization_from_request at module level to sidestep the import.
-            pass  # This branch is difficult to trigger without a real import failure;
-            # instead we test by verifying the no-auth path, which is more tractable.
-
-    @pytest.mark.asyncio
-    async def test_json_body_none_uses_empty_dict_for_auth(self):
-        """Line 131: json_body is None → body_for_auth becomes {}."""
-        req = _mock_request()
-        auth_called_with: list[Any] = []
-
-        def fake_auth(request: Any, body: Any) -> str:
-            auth_called_with.append(body)
-            return "Bearer token"
-
-        with (
-            patch(
-                "app.fastapi_routes.xcmax_admin._require_market_admin_session", return_value=None
-            ),
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=False,
-            ),
-            patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
-                side_effect=fake_auth,
-            ),
-            patch(
-                "app.fastapi_routes.market_account._proxy_json",
-                new=AsyncMock(return_value={"ok": True}),
-            ),
-            patch(
-                "app.fastapi_routes.market_account._error_message",
-                return_value="err",
-            ),
-        ):
-            await admin_routes._market_admin_proxy(req, "GET", "/api/anything", json_body=None)
-
-        assert auth_called_with[0] == {}
-
-    @pytest.mark.asyncio
-    async def test_proxy_returns_json_response_passthrough(self):
-        """Line 149: _proxy_json returns JSONResponse → returned directly."""
-        req = _mock_request()
-        upstream = JSONResponse({"upstream": True}, status_code=200)
-        with (
-            patch(
-                "app.fastapi_routes.xcmax_admin._require_market_admin_session", return_value=None
-            ),
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=False,
-            ),
-            patch(
-                "app.fastapi_routes.market_account._authorization_from_request", return_value="tok"
-            ),
-            patch(
-                "app.fastapi_routes.market_account._proxy_json",
-                new=AsyncMock(return_value=upstream),
-            ),
-            patch("app.fastapi_routes.market_account._error_message", return_value="e"),
-        ):
-            result = await admin_routes._market_admin_proxy(req, "GET", "/api/anything")
-        assert result is upstream
-
-    @pytest.mark.asyncio
-    async def test_proxy_error_payload_default_status(self):
-        """Lines 151-161: payload with __proxy_error__ and missing status_code → 502."""
-        req = _mock_request()
-        with (
-            patch(
-                "app.fastapi_routes.xcmax_admin._require_market_admin_session", return_value=None
-            ),
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=False,
-            ),
-            patch(
-                "app.fastapi_routes.market_account._authorization_from_request", return_value="tok"
-            ),
-            patch(
-                "app.fastapi_routes.market_account._proxy_json",
-                new=AsyncMock(
-                    return_value={
-                        "__proxy_error__": True,
-                        "status_code": None,
-                        "payload": {"detail": "fail"},
-                    }
-                ),
-            ),
-            patch("app.fastapi_routes.market_account._error_message", return_value="msg"),
-        ):
-            result = await admin_routes._market_admin_proxy(req, "GET", "/api/anything")
-        assert isinstance(result, JSONResponse)
-        assert result.status_code == 502
-
-
-# ---------------------------------------------------------------------------
-# _digest_local_or_proxy — lines 165-222
-# ---------------------------------------------------------------------------
-
-
-class TestDigestLocalOrProxyBranches:
-    """Hit the missing branches in _digest_local_or_proxy."""
-
-    @pytest.mark.asyncio
-    async def test_prefer_local_post_falls_through_to_proxy(self, digest_admin_branch):
-        """Lines 175: prefer_local=True but method POST → skips local, goes to proxy."""
-        req = _mock_request()
-        proxy_result = {"proxied": True}
-        with _shared_scope_case_1(
-            proxy_result, case_value_1="app.fastapi_routes.xcmax_admin._market_admin_proxy"
-        ):
-            result = await admin_routes._digest_local_or_proxy(req, "POST", "/api/other")
-        assert result == proxy_result
-
-    @pytest.mark.asyncio
-    async def test_prefer_local_false_uses_proxy_with_admin_session(self, digest_admin_branch):
-        """Lines 216-222: prefer_local=False → require_admin_session=True."""
-        req = _mock_request()
-        proxy_result = {"ok": True}
-        with (
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=False,
-            ),
-            patch(
-                "app.fastapi_routes.xcmax_admin._market_admin_proxy",
-                new=AsyncMock(return_value=proxy_result),
-            ) as mock_proxy,
-        ):
-            result = await admin_routes._digest_local_or_proxy(req, "GET", "/api/path")
-        assert result == proxy_result
-        _, kwargs = mock_proxy.call_args
-        assert kwargs.get("require_admin_session") is True
-
-    @pytest.mark.asyncio
-    async def test_daily_digests_with_limit_offset_params(self, digest_admin_branch):
-        """Lines 183-187: path has limit= and offset= query params parsed correctly."""
-        req = _mock_request()
-        svc_result = {"items": []}
-        with (
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=True,
-            ),
-            patch(
-                "app.application.digest_email_app_service.list_daily_digests_local",
-                new=AsyncMock(return_value=svc_result),
-            ),
-            patch(
-                "app.fastapi_routes.xcmax_admin._fetch_remote_xcmax_daily_digests",
-                new=AsyncMock(return_value=None),
-            ),
-        ):
-            result = await admin_routes._digest_local_or_proxy(
-                req, "GET", "/api/agent/butler/daily-digests?limit=10&offset=5"
-            )
-        assert result == svc_result
-
-    @pytest.mark.asyncio
-    async def test_daily_digests_artifacts_path(self, digest_admin_branch):
-        """Lines 188-190: path ends with /artifacts."""
-        req = _mock_request()
-        arts_result = {"artifacts": []}
-        with _shared_scope_case_1(
-            arts_result,
-            case_value_1="app.application.digest_email_app_service.get_daily_digest_artifacts_local",
-        ):
-            result = await admin_routes._digest_local_or_proxy(
-                req, "GET", "/api/agent/butler/daily-digests/42/artifacts"
-            )
-        assert result == arts_result
-
-    @pytest.mark.asyncio
-    async def test_action_items_stats_with_params(self, digest_admin_branch):
-        """Lines 194-202: action-items/stats path with kind and day."""
-        req = _mock_request()
-        stats_result = {"total": 10}
-        with _shared_scope_case_1(
-            stats_result,
-            case_value_1="app.application.digest_email_app_service.action_items_stats_local",
-        ):
-            result = await admin_routes._digest_local_or_proxy(
-                req, "GET", "/api/admin/action-items/stats?kind=patch&day=2026-01-01"
-            )
-        assert result == stats_result
-
-    @pytest.mark.asyncio
-    async def test_action_items_list_with_params(self, digest_admin_branch):
-        """Lines 203-211: action-items list path with kind and day."""
-        req = _mock_request()
-        list_result = {"items": []}
-        with _shared_scope_case_1(
-            list_result,
-            case_value_1="app.application.digest_email_app_service.list_action_items_local",
-        ):
-            result = await admin_routes._digest_local_or_proxy(
-                req, "GET", "/api/admin/action-items?kind=update&day=2026-06-01"
-            )
-        assert result == list_result
-
-    @pytest.mark.asyncio
-    async def test_local_digest_raises_returns_502(self, digest_admin_branch):
-        """Lines 212-214: RECOVERABLE_ERRORS in local path → 502."""
-        req = _mock_request()
-        with (
-            patch(
-                "app.application.modstore_local_client.prefer_local_modstore",
-                return_value=True,
-            ),
-            patch(
-                "app.application.digest_email_app_service.list_daily_digests_local",
-                new=AsyncMock(side_effect=ConnectionError("digest store unavailable")),
-            ),
-            patch(
-                "app.fastapi_routes.xcmax_admin._fetch_remote_xcmax_daily_digests",
-                new=AsyncMock(return_value=None),
-            ),
-        ):
-            result = await admin_routes._digest_local_or_proxy(
-                req, "GET", "/api/agent/butler/daily-digests?limit=20&offset=0"
-            )
-        assert isinstance(result, JSONResponse)
-        assert result.status_code == 502
-
-
-# ---------------------------------------------------------------------------
-# _self_maintenance_local_or_proxy — lines 225-293
-# ---------------------------------------------------------------------------
-
-
-# Loop target routing is covered in application/test_self_maintenance_app_service_routes.py.
-
-
-# ---------------------------------------------------------------------------
-# admin_set_user_profile — lines 647-773  (lines 676-760 in the arc list)
-# ---------------------------------------------------------------------------
-
-
-def _admin_session_ok():
-    return patch(
-        "app.fastapi_routes.xcmax_admin._require_market_admin_session",
-        return_value=None,
-    )
-
-
-def _local_employee_execute_session_patches():
-    """Patches for local_employee_execute auth chain (sid + resolve_session_user + require_allowed)."""
-    mock_user = MagicMock(id=1)
-    return [
         patch(
             "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-            return_value="sid",
+            return_value="sid123",
         ),
         patch(
-            "app.infrastructure.auth.dependencies.resolve_session_user",
-            return_value=mock_user,
+            "app.application.session_account_meta.load_session_account_meta",
+            return_value={"account_kind": "admin", "market_is_admin": True},
+        ),
+        patch(session_update),
+        patch(
+            "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+            new=AsyncMock(return_value="Bearer tok"),
         ),
         patch(
-            "app.application.session_account_meta.enrich_session_meta_with_tenant",
-            return_value={"tenant_id": 1, "account_kind": "admin"},
+            "app.enterprise.mod_entitlements.refresh_session_entitlements_from_market",
+            new=AsyncMock(return_value=["mod1"]),
         ),
+        patch("app.enterprise.mod_entitlements.persist_entitlements_to_session_row"),
         patch(
-            "app.application.auth_permission_resolver.require_allowed",
+            "app.enterprise.mod_entitlements.reload_enterprise_mods_after_login",
+            new=AsyncMock(),
+        ),
+        patch("app.application.session_account_meta.audit_admin_action"),
+    ):
+        yield None
+
+
+class TestAdminSetUserProfileDeep:
+    """Cover the new user creation and entitled_industries validation branches."""
+
+    def _make_user(self, **kwargs):
+        user = MagicMock()
+        user.username = kwargs.get("username", "existing")
+        user.tier = kwargs.get("tier", "")
+        user.industry_id = kwargs.get("industry_id", "")
+        user.account_tier = kwargs.get("account_tier")
+        user.budget_range = kwargs.get("budget_range", "")
+        user.entitled_industries = kwargs.get("entitled_industries", [])
+        user.market_user_id = kwargs.get("market_user_id")
+        return user
+
+    @pytest.mark.asyncio
+    async def test_market_user_id_survives_username_change(self):
+        req = admin_request_with_query()
+        existing = self._make_user(
+            username="old-name",
+            market_user_id=81,
+            tier="enterprise",
+            entitled_industries=["通用"],
+        )
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.side_effect = [existing, None]
+        mock_get_db = MagicMock()
+        mock_get_db.return_value.__enter__.return_value = mock_db
+        mock_get_db.return_value.__exit__.return_value = False
+        with (
+            authenticated_admin(),
+            patch("app.db.session.get_db", mock_get_db),
+        ):
+            result = await admin_routes.admin_set_user_profile(
+                req,
+                81,
+                {"username": "new-name", "tier": "enterprise"},
+            )
+        assert result["success"] is True
+        assert result["data"]["market_user_id"] == 81
+        assert existing.username == "new-name"
+
+    @pytest.mark.asyncio
+    async def test_market_user_id_username_conflict_returns_409(self):
+        req = admin_request_with_query()
+        by_id = self._make_user(username="customer-a", market_user_id=82)
+        by_username = self._make_user(username="customer-b", market_user_id=83)
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.side_effect = [
+            by_id,
+            by_username,
+        ]
+        mock_get_db = MagicMock()
+        mock_get_db.return_value.__enter__.return_value = mock_db
+        mock_get_db.return_value.__exit__.return_value = False
+        with (
+            authenticated_admin(),
+            patch("app.db.session.get_db", mock_get_db),
+        ):
+            result = await admin_routes.admin_set_user_profile(
+                req,
+                82,
+                {"username": "customer-b"},
+            )
+        assert isinstance(result, JSONResponse)
+        assert result.status_code == 409
+
+    @pytest.mark.asyncio
+    async def test_new_user_creation(self):
+        """Lines 717-718: user not found → create new User."""
+        req = admin_request_with_query()
+        mock_db = MagicMock()
+        mock_query = MagicMock()
+        mock_query.filter.return_value.first.return_value = None
+        mock_db.query.return_value = mock_query
+        new_user = self._make_user(username="newuser", tier="", entitled_industries=[])
+        mock_user_class = MagicMock(return_value=new_user)
+
+        # get_db is used as `with get_db() as db:` — need context manager
+        mock_get_db = MagicMock()
+        mock_get_db.return_value.__enter__.return_value = mock_db
+        mock_get_db.return_value.__exit__.return_value = False
+
+        with (
+            authenticated_admin(),
+            patch("app.db.session.get_db", mock_get_db),
+            patch("app.db.models.user.User", mock_user_class),
+        ):
+            result = await admin_routes.admin_set_user_profile(
+                req,
+                1,
+                {"username": "newuser", "tier": "personal"},
+            )
+        assert isinstance(result, dict)
+        assert result["success"] is True
+        mock_db.add.assert_called_once()
+        mock_db.flush.assert_called_once()
+        mock_db.commit.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_industry_id_not_in_entitled_provided_returns_422(self):
+        """Lines 735-742: industry_id not in provided entitled_industries → 422."""
+        req = admin_request_with_query()
+        existing = self._make_user(username="u1", entitled_industries=["retail"])
+        mock_db = MagicMock()
+        mock_query = MagicMock()
+        mock_query.filter.return_value.first.return_value = existing
+        mock_db.query.return_value = mock_query
+        mock_get_db = MagicMock()
+        mock_get_db.return_value.__enter__.return_value = mock_db
+        mock_get_db.return_value.__exit__.return_value = False
+
+        with (
+            authenticated_admin(),
+            patch("app.db.session.get_db", mock_get_db),
+        ):
+            result = await admin_routes.admin_set_user_profile(
+                req,
+                1,
+                {
+                    "username": "u1",
+                    "industry_id": "manufacturing",
+                    "entitled_industries": ["retail", "services"],
+                },
+            )
+        assert isinstance(result, JSONResponse)
+        assert result.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_industry_id_not_provided_entitled_merges(self):
+        """Lines 744-746: industry_id provided, entitled not provided → merge."""
+        req = admin_request_with_query()
+        existing = self._make_user(username="u1", entitled_industries=["retail"])
+        mock_db = MagicMock()
+        mock_query = MagicMock()
+        mock_query.filter.return_value.first.return_value = existing
+        mock_db.query.return_value = mock_query
+        mock_get_db = MagicMock()
+        mock_get_db.return_value.__enter__.return_value = mock_db
+        mock_get_db.return_value.__exit__.return_value = False
+
+        with (
+            authenticated_admin(),
+            patch("app.db.session.get_db", mock_get_db),
+        ):
+            result = await admin_routes.admin_set_user_profile(
+                req,
+                1,
+                {"username": "u1", "industry_id": "manufacturing"},
+            )
+        assert isinstance(result, dict)
+        assert result["success"] is True
+        # entitled_industries should be set
+        assert existing.entitled_industries is not None
+
+    @pytest.mark.asyncio
+    async def test_set_all_fields_success(self):
+        """Lines 749, 751, 753, 755, 757, 758->761: set tier, industry_id, budget_range, account_tier, entitled."""
+        req = admin_request_with_query()
+        existing = self._make_user(username="u1", tier="", entitled_industries=[])
+        mock_db = MagicMock()
+        mock_query = MagicMock()
+        mock_query.filter.return_value.first.return_value = existing
+        mock_db.query.return_value = mock_query
+        mock_get_db = MagicMock()
+        mock_get_db.return_value.__enter__.return_value = mock_db
+        mock_get_db.return_value.__exit__.return_value = False
+
+        with (
+            authenticated_admin(),
+            patch("app.db.session.get_db", mock_get_db),
+        ):
+            result = await admin_routes.admin_set_user_profile(
+                req,
+                1,
+                {
+                    "username": "u1",
+                    "tier": "enterprise",
+                    "industry_id": "retail",
+                    "budget_range": "100k-500k",
+                    "account_tier": "pro",
+                    "entitled_industries": ["retail"],
+                },
+            )
+        assert isinstance(result, dict)
+        assert result["success"] is True
+        assert existing.tier == "enterprise"
+        assert existing.industry_id == "retail"
+        assert existing.budget_range == "100k-500k"
+
+    @pytest.mark.asyncio
+    async def test_personal_tier_clears_account_tier(self):
+        """Lines 756-757: tier=personal and no account_tier → clear account_tier."""
+        req = admin_request_with_query()
+        existing = self._make_user(username="u1", tier="personal", account_tier="pro")
+        mock_db = MagicMock()
+        mock_query = MagicMock()
+        mock_query.filter.return_value.first.return_value = existing
+        mock_db.query.return_value = mock_query
+        mock_get_db = MagicMock()
+        mock_get_db.return_value.__enter__.return_value = mock_db
+        mock_get_db.return_value.__exit__.return_value = False
+
+        with (
+            authenticated_admin(),
+            patch("app.db.session.get_db", mock_get_db),
+        ):
+            result = await admin_routes.admin_set_user_profile(
+                req,
+                1,
+                {"username": "u1", "tier": "personal"},
+            )
+        assert isinstance(result, dict)
+        assert result["success"] is True
+        assert existing.account_tier is None
+
+    @pytest.mark.asyncio
+    async def test_db_error_returns_500(self):
+        """Lines 771-773: DB error → 500."""
+        req = admin_request_with_query()
+        mock_get_db = MagicMock()
+        mock_get_db.return_value.__enter__.side_effect = ConnectionError("db down")
+        mock_get_db.return_value.__exit__.return_value = False
+
+        with (
+            authenticated_admin(),
+            patch("app.db.session.get_db", mock_get_db),
+        ):
+            result = await admin_routes.admin_set_user_profile(
+                req,
+                1,
+                {"username": "u1"},
+            )
+        assert isinstance(result, JSONResponse)
+        assert result.status_code == 500
+
+
+class TestAdminActivateEnterpriseImpersonation:
+    """Cover the full activate-enterprise flow."""
+
+    def test_missing_bridge_token_returns_400(self, client: TestClient):
+        """Line 945: no bridge_token → 400."""
+        resp = client.post("/api/xcmax/admin/impersonate/activate-enterprise", json={})
+        assert resp.status_code == 400
+
+    def test_empty_bridge_token_returns_400(self, client: TestClient):
+        """Line 945: empty bridge_token → 400."""
+        resp = client.post(
+            "/api/xcmax/admin/impersonate/activate-enterprise",
+            json={"bridge_token": "  "},
+        )
+        assert resp.status_code == 400
+
+    def test_invalid_bridge_token_returns_400(self, client: TestClient):
+        """Lines 947-951: consume returns None → 400."""
+        with patch(
+            "app.application.impersonation_bridge.consume_impersonation_bridge_token",
             return_value=None,
-        ),
-    ]
+        ):
+            resp = client.post(
+                "/api/xcmax/admin/impersonate/activate-enterprise",
+                json={"bridge_token": "invalid"},
+            )
+        assert resp.status_code == 400
+
+    def test_value_error_returns_400(self, client: TestClient):
+        """Lines 959-960: mirror raises ValueError → 400."""
+        with (
+            patch(
+                "app.application.impersonation_bridge.consume_impersonation_bridge_token",
+                return_value="admin-sid",
+            ),
+            patch(
+                "app.application.impersonation_bridge.mirror_admin_impersonation_to_enterprise_session",
+                side_effect=ValueError("bad session"),
+            ),
+        ):
+            resp = client.post(
+                "/api/xcmax/admin/impersonate/activate-enterprise",
+                json={"bridge_token": "valid"},
+            )
+        assert resp.status_code == 400
+        assert resp.json()["message"] == "代管会话无法激活，请核对登录状态"
+        assert "bad session" not in resp.text
+
+    def test_success_with_enterprise_session_id(self, client: TestClient):
+        """Lines 952-961: success path with enterprise_session_id in body."""
+        with (
+            patch(
+                "app.application.impersonation_bridge.consume_impersonation_bridge_token",
+                return_value="admin-sid",
+            ),
+            patch(
+                "app.application.impersonation_bridge.mirror_admin_impersonation_to_enterprise_session",
+                return_value="ent-sid",
+            ),
+        ):
+            resp = client.post(
+                "/api/xcmax/admin/impersonate/activate-enterprise",
+                json={"bridge_token": "valid", "enterprise_session_id": "ent-123"},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["session_id"] == "ent-sid"
+
+    def test_success_with_cookie_session(self, client: TestClient):
+        """Lines 953-955: use cookie for enterprise_sid."""
+        with (
+            patch(
+                "app.application.impersonation_bridge.consume_impersonation_bridge_token",
+                return_value="admin-sid",
+            ),
+            patch(
+                "app.application.impersonation_bridge.mirror_admin_impersonation_to_enterprise_session",
+                return_value="ent-sid",
+            ),
+        ):
+            client.cookies.set("session_id", "cookie-sid")
+            resp = client.post(
+                "/api/xcmax/admin/impersonate/activate-enterprise",
+                json={"bridge_token": "valid"},
+            )
+            client.cookies.delete("session_id")
+        assert resp.status_code == 200
 
 
 class TestAdminSetUserProfile:
@@ -476,7 +379,7 @@ class TestAdminSetUserProfile:
 
     def test_missing_username_422(self, client: TestClient):
         """Lines 691-692: empty username → 422."""
-        with _admin_session_ok():
+        with authenticated_admin():
             resp = client.put(
                 "/api/xcmax/admin/users/1/profile",
                 json={"username": ""},
@@ -485,7 +388,7 @@ class TestAdminSetUserProfile:
 
     def test_invalid_tier_422(self, client: TestClient):
         """Lines 693-697: tier not in _VALID_TIERS → 422."""
-        with _admin_session_ok():
+        with authenticated_admin():
             resp = client.put(
                 "/api/xcmax/admin/users/1/profile",
                 json={"username": "alice", "tier": "superadmin"},
@@ -495,7 +398,7 @@ class TestAdminSetUserProfile:
     def test_invalid_account_tier_422(self, client: TestClient):
         """Lines 699-708: account_tier not in VALID_ACCOUNT_TIERS → 422."""
         with (
-            _admin_session_ok(),
+            authenticated_admin(),
             patch(
                 "app.domain.app_pure.account_tier_derivation.normalize_account_tier",
                 return_value=None,
@@ -522,7 +425,7 @@ class TestAdminSetUserProfile:
         mock_db.query.return_value.filter.return_value.first.return_value = mock_user
 
         with (
-            _admin_session_ok(),
+            authenticated_admin(),
             patch(
                 "app.domain.app_pure.account_tier_derivation.normalize_account_tier",
                 return_value="pro",
@@ -562,7 +465,7 @@ class TestAdminSetUserProfile:
         mock_db.query.return_value.filter.return_value.first.return_value = mock_user
 
         with (
-            _admin_session_ok(),
+            authenticated_admin(),
             patch(
                 "app.domain.app_pure.account_tier_derivation.normalize_account_tier",
                 return_value=None,
@@ -626,7 +529,7 @@ class TestAdminSetUserProfile:
         mock_db.query.return_value.filter.return_value.first.return_value = mock_user
 
         with (
-            _admin_session_ok(),
+            authenticated_admin(),
             patch(
                 "app.domain.app_pure.account_tier_derivation.normalize_account_tier",
                 return_value=None,
@@ -673,7 +576,7 @@ class TestAdminSetUserProfile:
     def test_db_error_returns_500(self, client: TestClient):
         """Lines 771-773: RECOVERABLE_ERRORS from DB → 500."""
         with (
-            _admin_session_ok(),
+            authenticated_admin(),
             patch(
                 "app.domain.app_pure.account_tier_derivation.normalize_account_tier",
                 return_value=None,
@@ -703,11 +606,6 @@ class TestAdminSetUserProfile:
         assert resp.status_code == 500
 
 
-# ---------------------------------------------------------------------------
-# admin_list_user_profiles — lines 776-811
-# ---------------------------------------------------------------------------
-
-
 class TestAdminListUserProfiles:
     def test_gate_blocks(self, client: TestClient):
         """Session gate returns 403."""
@@ -721,7 +619,7 @@ class TestAdminListUserProfiles:
     def test_db_error_500(self, client: TestClient):
         """DB error → 500."""
         with (
-            _admin_session_ok(),
+            authenticated_admin(),
             patch("app.db.session.get_db", side_effect=RuntimeError("db")),
         ):
             resp = client.get("/api/xcmax/admin/users/profiles")
@@ -736,7 +634,7 @@ class TestAdminListUserProfiles:
             (41, "alice", "enterprise", "行业A", "pro", "medium", ["通用"])
         ]
         with (
-            _admin_session_ok(),
+            authenticated_admin(),
             patch("app.db.session.get_db", return_value=mock_db),
         ):
             resp = client.get("/api/xcmax/admin/users/profiles")
@@ -746,779 +644,226 @@ class TestAdminListUserProfiles:
         assert body["by_market_user_id"]["41"]["tier"] == "enterprise"
 
 
-# ---------------------------------------------------------------------------
-# _to_int and _to_float — lines 1882-1893
-# ---------------------------------------------------------------------------
-
-
-class TestToIntToFloat:
-    def test_to_int_valid(self):
-        assert _to_int(42) == 42
-
-    def test_to_int_str(self):
-        assert _to_int("7") == 7
-
-    def test_to_int_none(self):
-        assert _to_int(None) == 0
-
-    def test_to_int_bad_str(self):
-        assert _to_int("abc") == 0
-
-    def test_to_float_valid(self):
-        assert _to_float(3.14) == pytest.approx(3.14)
-
-    def test_to_float_str(self):
-        assert _to_float("1.5") == pytest.approx(1.5)
-
-    def test_to_float_none(self):
-        assert _to_float(None) == 0.0
-
-    def test_to_float_bad_str(self):
-        assert _to_float("xyz") == 0.0
-
-
-# ---------------------------------------------------------------------------
-# _estimate_cost_usd — lines 2137-2165
-# ---------------------------------------------------------------------------
-
-
-class TestEstimateCostUsd:
-    def test_unavailable_returns_zero(self):
-        assert _estimate_cost_usd("cursor", {"available": False}) == 0.0
-
-    def test_cursor_uses_cost_cents(self):
-        result = _estimate_cost_usd("cursor", {"available": True, "cost_cents": 250})
-        assert result == pytest.approx(2.5)
-
-    def test_codex_calculates_tokens(self):
-        data = {
-            "available": True,
-            "prompt_tokens": 1_000_000,
-            "cache_read_tokens": 500_000,
-            "completion_tokens": 100_000,
-            "reasoning_tokens": 50_000,
-        }
-        result = _estimate_cost_usd("codex", data)
-        assert result > 0
-
-    def test_trae_uses_turns(self):
-        data = {
-            "available": True,
-            "prompt_tokens": 1_000_000,
-            "completion_tokens": 500_000,
-        }
-        result = _estimate_cost_usd("trae", data)
-        assert result > 0
-
-    def test_local_uses_cost_units(self):
-        result = _estimate_cost_usd("local", {"available": True, "cost_units": 300})
-        assert result == pytest.approx(3.0)
-
-    def test_mimo_always_zero(self):
-        result = _estimate_cost_usd("mimo", {"available": True, "total_tokens": 999_999})
-        assert result == 0.0
-
-    def test_unknown_source_returns_zero(self):
-        result = _estimate_cost_usd("unknown_source", {"available": True})
-        assert result == 0.0
-
-
-# ---------------------------------------------------------------------------
-# _collect_local_ledger — lines 1896-1924
-# ---------------------------------------------------------------------------
-
-
-class TestCollectLocalLedger:
-    def test_failure_returns_unavailable(self):
-        with patch(
-            "app.infrastructure.billing.model_usage.list_model_usage_entries",
-            side_effect=FileNotFoundError("no ledger"),
-        ):
-            result = admin_routes._collect_local_ledger()
-        assert result["available"] is False
-
-    def test_success_returns_totals(self):
-        entries = [
-            {
-                "prompt_tokens": 100,
-                "completion_tokens": 50,
-                "total_tokens": 150,
-                "cost_units": 10,
-                "provider": "anthropic",
-                "model": "claude",
-            },
-            {
-                "prompt_tokens": 200,
-                "completion_tokens": 100,
-                "total_tokens": 300,
-                "cost_units": 20,
-                "provider": "anthropic",
-                "model": "claude",
-            },
-        ]
-        with patch(
-            "app.infrastructure.billing.model_usage.list_model_usage_entries",
-            return_value=entries,
-        ):
-            result = admin_routes._collect_local_ledger()
-        assert result["available"] is True
-        assert result["total_tokens"] == 450
-        assert result["prompt_tokens"] == 300
-        assert result["completion_tokens"] == 150
-
-
-# ---------------------------------------------------------------------------
-# _collect_cursor_usage — lines 1927-1985
-# ---------------------------------------------------------------------------
-
-
-class TestCollectCursorUsage:
-    def test_cli_not_found(self):
-        with (
-            patch("shutil.which", return_value=None),
-            patch("os.path.exists", return_value=False),
-        ):
-            result = admin_routes._collect_cursor_usage()
-        assert result["available"] is False
-        assert "cursor-usage CLI" in result["reason"]
-
-    def test_subprocess_error(self):
-        with (
-            patch("shutil.which", return_value="/usr/bin/cursor-usage"),
-            patch("os.path.exists", return_value=True),
-            patch(
-                "subprocess.run",
-                side_effect=PermissionError("cursor-usage is not executable"),
-            ),
-        ):
-            result = admin_routes._collect_cursor_usage()
-        assert result["available"] is False
-
-    def test_nonzero_exit(self):
-        proc = MagicMock()
-        proc.returncode = 1
-        proc.stdout = ""
-        with (
-            patch("shutil.which", return_value="/usr/bin/cursor-usage"),
-            patch("os.path.exists", return_value=True),
-            patch("subprocess.run", return_value=proc),
-        ):
-            result = admin_routes._collect_cursor_usage()
-        assert result["available"] is False
-        assert "exit=1" in result["reason"]
-
-    def test_bad_json(self):
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.stdout = "not-json"
-        with (
-            patch("shutil.which", return_value="/usr/bin/cursor-usage"),
-            patch("os.path.exists", return_value=True),
-            patch("subprocess.run", return_value=proc),
-        ):
-            result = admin_routes._collect_cursor_usage()
-        assert result["available"] is False
-
-    def test_success_aggregates(self):
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.stdout = json.dumps(
-            {
-                "aggregations": [
-                    {
-                        "modelIntent": "claude",
-                        "inputTokens": 100,
-                        "outputTokens": 50,
-                        "cacheReadTokens": 10,
-                        "cacheWriteTokens": 5,
-                        "totalCents": 20,
-                    },
-                ]
-            }
+class TestAdminRouteHandlers:
+    @pytest.mark.asyncio
+    async def test_admin_list_market_users(self, client: TestClient):
+        assert_admin_list(
+            client,
+            "app.fastapi_routes.xcmax_admin._market_admin_proxy",
+            "/api/xcmax/admin/market/users",
         )
-        with (
-            patch("shutil.which", return_value="/usr/bin/cursor-usage"),
-            patch("os.path.exists", return_value=True),
-            patch("subprocess.run", return_value=proc),
-        ):
-            result = admin_routes._collect_cursor_usage()
-        assert result["available"] is True
-        assert result["prompt_tokens"] == 100
-        assert result["completion_tokens"] == 50
 
+    @pytest.mark.asyncio
+    async def test_admin_list_assignable_mods(self, client: TestClient):
+        assert_admin_list(
+            client,
+            "app.fastapi_routes.xcmax_admin._market_admin_proxy",
+            "/api/xcmax/admin/market/assignable-mods",
+        )
 
-# ---------------------------------------------------------------------------
-# _collect_codex_usage — lines 1988-2063
-# ---------------------------------------------------------------------------
+    @pytest.mark.asyncio
+    async def test_admin_list_user_mods(self, client: TestClient):
+        assert_admin_list(
+            client,
+            "app.fastapi_routes.xcmax_admin._market_admin_proxy",
+            "/api/xcmax/admin/market/users/1/mods",
+        )
 
-
-class TestCollectCodexUsage:
-    def test_no_archived_dir(self, tmp_path):
-        with patch("os.path.expanduser", return_value=str(tmp_path / "nonexistent")):
-            result = admin_routes._collect_codex_usage()
-        assert result["available"] is False
-
-    def test_parses_token_events(self, tmp_path):
-        archived = tmp_path / "archived_sessions"
-        archived.mkdir()
-        events = [
-            json.dumps({"type": "session_meta", "payload": {"model": "gpt-5"}}),
-            json.dumps(
-                {
-                    "type": "event_msg",
-                    "payload": {
-                        "type": "token_count",
-                        "info": {
-                            "total_token_usage": {
-                                "input_tokens": 500,
-                                "cached_input_tokens": 100,
-                                "output_tokens": 200,
-                                "reasoning_output_tokens": 50,
-                                "total_tokens": 850,
-                            }
-                        },
-                    },
-                }
-            ),
-        ]
-        (archived / "session1.jsonl").write_text("\n".join(events))
-        with patch("os.path.expanduser", return_value=str(archived)):
-            result = admin_routes._collect_codex_usage()
-        assert result["available"] is True
-        assert result["sessions_with_tokens"] == 1
-        assert result["prompt_tokens"] == 500
-
-    def test_malformed_jsonl_skipped(self, tmp_path):
-        archived = tmp_path / "archived_sessions"
-        archived.mkdir()
-        (archived / "bad.jsonl").write_text("not-json\nalso-not-json\n")
-        with patch("os.path.expanduser", return_value=str(archived)):
-            result = admin_routes._collect_codex_usage()
-        assert result["available"] is True
-        assert result["sessions_with_tokens"] == 0
-
-
-# ---------------------------------------------------------------------------
-# _collect_trae_usage — lines 2066-2134
-# ---------------------------------------------------------------------------
-
-
-class TestCollectTraeUsage:
-    def test_no_state_db(self, tmp_path):
-        missing_path = str(tmp_path / "nonexistent" / "state.vscdb")
-        with patch("os.path.expanduser", return_value=missing_path):
-            result = admin_routes._collect_trae_usage()
-        assert result["available"] is False
-        assert "state.vscdb 不存在" in result["reason"]
-
-
-# ---------------------------------------------------------------------------
-# Local endpoint routes via TestClient
-# ---------------------------------------------------------------------------
-
-
-class TestLocalEndpoints:
-    def test_local_duty_graph_health_no_session(self, client: TestClient):
-        """Lines 1050-1054: no session → 401."""
-        with patch(
-            "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-            return_value=None,
-        ):
-            resp = client.get("/api/xcmax/local/duty-graph/health")
-        assert resp.status_code == 401
-
-    def test_local_duty_graph_health_with_session(self, client: TestClient):
-        """Lines 1055: session present → calls build_local_duty_graph_health."""
+    @pytest.mark.asyncio
+    async def test_admin_bind_user_mod(self, client: TestClient):
         with (
             patch(
-                "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-                return_value="sid",
+                "app.fastapi_routes.xcmax_admin._market_admin_proxy",
+                new=AsyncMock(return_value={"success": True}),
             ),
-            patch(
-                "app.application.local_duty_graph_health.build_local_duty_graph_health",
-                return_value={"healthy": True},
-            ),
+            patch("app.application.session_account_meta.audit_admin_action"),
         ):
-            resp = client.get("/api/xcmax/local/duty-graph/health")
-        assert resp.status_code == 200
+            response = client.post("/api/xcmax/admin/market/users/1/mods/test_mod")
+        assert response.status_code == 200
 
-    def test_local_self_maintenance_status_no_session(self, client: TestClient):
-        """Lines 1068-1071: no session → 401."""
-        with patch(
-            "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-            return_value=None,
-        ):
-            resp = client.get("/api/xcmax/local/ops/self-maintenance/status")
-        assert resp.status_code == 401
-
-    def test_local_self_maintenance_status_error(self, client: TestClient):
-        """Lines 1079-1083: service error → 502."""
+    @pytest.mark.asyncio
+    async def test_admin_unbind_user_mod(self, client: TestClient):
         with (
-            patch.dict("os.environ", {"MODSTORE_LOCAL_AUTOMATION": "1"}),
             patch(
-                "app.fastapi_routes.xcmax_admin._require_market_admin_session", return_value=None
+                "app.fastapi_routes.xcmax_admin._market_admin_proxy",
+                new=AsyncMock(return_value={"success": True}),
             ),
-            patch(
-                "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-                return_value="sid",
-            ),
-            patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
-                return_value="tok",
-            ),
-            patch(
-                "app.application.self_maintenance_app_service.get_runtime_status_local",
-                new=AsyncMock(side_effect=ConnectionError("maintenance service unavailable")),
-            ),
+            patch("app.application.session_account_meta.audit_admin_action"),
         ):
-            resp = client.get("/api/xcmax/local/ops/self-maintenance/status")
-        assert resp.status_code == 502
+            response = client.delete("/api/xcmax/admin/market/users/1/mods/test_mod")
+        assert response.status_code == 200
 
-    def test_local_governance_review_no_session(self, client: TestClient):
-        """Lines 1096-1099: no session → 401."""
+    @pytest.mark.asyncio
+    async def test_admin_set_user_admin(self, client: TestClient):
         with patch(
-            "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-            return_value=None,
+            "app.fastapi_routes.xcmax_admin._market_admin_proxy",
+            new=AsyncMock(return_value={"success": True}),
         ):
-            resp = client.post(
-                "/api/xcmax/local/ops/self-maintenance/governance-review",
-                json={},
+            response = client.put("/api/xcmax/admin/market/users/1/admin?is_admin=true")
+        assert response.status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_admin_set_user_enterprise(self, client: TestClient):
+        with patch(
+            "app.fastapi_routes.xcmax_admin._market_admin_proxy",
+            new=AsyncMock(return_value={"success": True}),
+        ):
+            response = client.put("/api/xcmax/admin/market/users/1/enterprise?is_enterprise=false")
+        assert response.status_code == 200
+
+
+class TestImpersonateRoutesAdditional:
+    @pytest.mark.asyncio
+    async def test_impersonate_success(self, client: TestClient):
+        with impersonation_session(
+            session_update="app.application.session_account_meta.persist_session_account_meta"
+        ):
+            response = client.post(
+                "/api/xcmax/admin/impersonate",
+                json={"market_user_id": 42, "username": "alice"},
             )
-        assert resp.status_code == 401
+        assert response.status_code == 200
 
-    def test_local_employee_cron_jobs_no_session(self, client: TestClient):
-        """Lines 1120-1123: no session → 401."""
-        with patch("app.application.employee_runtime.scheduler.get_employee_cron_jobs") as jobs:
-            resp = client.get("/api/xcmax/local/employee-cron/jobs")
-        assert resp.status_code == 401
-        jobs.assert_not_called()
-
-    def test_local_employee_cron_jobs_success(self, client: TestClient, cron_actor):
-        from app.infrastructure.auth.agent_mod_scope import validate_actor_context
-
-        with patch(
-            "app.application.employee_runtime.scheduler.get_employee_cron_jobs",
-            return_value=[{"id": "job1"}],
-        ) as jobs:
-            resp = client.get("/api/xcmax/local/employee-cron/jobs", headers=cron_actor.headers)
-        assert resp.status_code == 200
-        assert resp.json()["success"] is True
-        context = jobs.call_args.kwargs["runtime_context"]
-        assert validate_actor_context(context) is None
-        assert context["_actor_authorization"]["session_row_id"] == cron_actor.session_row_id
-
-    def test_local_employee_status_with_session(self, client: TestClient):
+    @pytest.mark.asyncio
+    async def test_impersonate_no_token(self, client: TestClient):
         with (
             patch(
                 "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-                return_value="sid",
+                return_value="sid123",
             ),
             patch(
-                "app.application.local_duty_graph_health.build_local_employee_status",
-                return_value={"employee_id": "emp1", "deployed": True},
+                "app.application.session_account_meta.load_session_account_meta",
+                return_value={"account_kind": "admin", "market_is_admin": True},
+            ),
+            patch("app.application.session_account_meta.persist_session_account_meta"),
+            patch(
+                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                new=AsyncMock(return_value=None),
+            ),
+            patch("app.application.session_account_meta.audit_admin_action"),
+        ):
+            response = client.post(
+                "/api/xcmax/admin/impersonate",
+                json={"market_user_id": 42, "username": "alice"},
+            )
+        assert response.status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_end_impersonate_success(self, client: TestClient):
+        with impersonation_session(
+            session_update="app.application.session_account_meta.clear_impersonation"
+        ):
+            response = client.post("/api/xcmax/admin/impersonate/end")
+        assert response.status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_end_impersonate_no_token(self, client: TestClient):
+        with (
+            patch(
+                "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
+                return_value="sid123",
+            ),
+            patch(
+                "app.application.session_account_meta.load_session_account_meta",
+                return_value={"account_kind": "admin", "market_is_admin": True},
+            ),
+            patch("app.application.session_account_meta.clear_impersonation"),
+            patch(
+                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                new=AsyncMock(return_value=None),
+            ),
+            patch("app.application.session_account_meta.audit_admin_action"),
+        ):
+            response = client.post("/api/xcmax/admin/impersonate/end")
+        assert response.status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_end_impersonate_no_session(self, client: TestClient):
+        with patch(
+            "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
+            return_value=None,
+        ):
+            response = client.post("/api/xcmax/admin/impersonate/end")
+        assert response.status_code == 401
+
+
+class TestRequireMarketAdminSession:
+    """Cover all branches of _require_market_admin_session."""
+
+    def test_no_session_returns_401(self):
+        """When no session id, should return 401."""
+        req = MagicMock(spec=Request)
+        with patch(
+            "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
+            return_value=None,
+        ):
+            result = admin_routes._require_market_admin_session(req)
+        assert isinstance(result, JSONResponse)
+        assert result.status_code == 401
+
+    def test_not_admin_returns_403(self):
+        """When account_kind is not admin, should return 403."""
+        req = MagicMock(spec=Request)
+        with (
+            patch(
+                "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
+                return_value="sid123",
+            ),
+            patch(
+                "app.application.session_account_meta.load_session_account_meta",
+                return_value={"account_kind": "user", "market_is_admin": True},
             ),
         ):
-            resp = client.get("/api/xcmax/local/employees/emp1/status")
-        assert resp.status_code == 200
+            result = admin_routes._require_market_admin_session(req)
+        assert isinstance(result, JSONResponse)
+        assert result.status_code == 403
 
-    def test_local_employee_manifest_not_found(self, client: TestClient):
-        """Lines 1244-1249: read_local_employee_manifest returns falsy → 404."""
+    def test_not_market_admin_returns_403(self):
+        """When market_is_admin is False, should return 403."""
+        req = MagicMock(spec=Request)
         with (
             patch(
                 "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-                return_value="sid",
+                return_value="sid123",
             ),
             patch(
-                "app.application.local_duty_graph_health.read_local_employee_manifest",
+                "app.application.session_account_meta.load_session_account_meta",
+                return_value={"account_kind": "admin", "market_is_admin": False},
+            ),
+        ):
+            result = admin_routes._require_market_admin_session(req)
+        assert isinstance(result, JSONResponse)
+        assert result.status_code == 403
+
+    def test_admin_session_returns_none(self):
+        """When admin session is valid, should return None."""
+        req = MagicMock(spec=Request)
+        with (
+            patch(
+                "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
+                return_value="sid123",
+            ),
+            patch(
+                "app.application.session_account_meta.load_session_account_meta",
+                return_value={"account_kind": "admin", "market_is_admin": True},
+            ),
+        ):
+            result = admin_routes._require_market_admin_session(req)
+        assert result is None
+
+    def test_meta_none_returns_403(self):
+        """When meta is None, should return 403."""
+        req = MagicMock(spec=Request)
+        with (
+            patch(
+                "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
+                return_value="sid123",
+            ),
+            patch(
+                "app.application.session_account_meta.load_session_account_meta",
                 return_value=None,
             ),
         ):
-            resp = client.get("/api/xcmax/local/employees/emp1/manifest")
-        assert resp.status_code == 404
-
-    def test_local_employee_manifest_found(self, client: TestClient):
-        with (
-            patch(
-                "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-                return_value="sid",
-            ),
-            patch(
-                "app.application.local_duty_graph_health.read_local_employee_manifest",
-                return_value={"id": "emp1", "tasks": []},
-            ),
-        ):
-            resp = client.get("/api/xcmax/local/employees/emp1/manifest")
-        assert resp.status_code == 200
-
-    def test_local_employee_execute_no_session(self, client: TestClient):
-        with patch(
-            "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-            return_value=None,
-        ):
-            resp = client.post("/api/xcmax/local/employees/emp1/execute", json={})
-        assert resp.status_code == 401
-
-    def test_local_employee_execute_no_task(self, client: TestClient):
-        """Lines 1201-1202: task empty → 400."""
-        with ExitStack() as stack:
-            for cm in _local_employee_execute_session_patches():
-                stack.enter_context(cm)
-            resp = client.post(
-                "/api/xcmax/local/employees/emp1/execute",
-                json={"task": ""},
-            )
-        assert resp.status_code == 400
-
-    def test_local_employee_execute_bad_input_data(self, client: TestClient):
-        """Lines 1204-1205: input_data not dict → 400."""
-        with ExitStack() as stack:
-            for cm in _local_employee_execute_session_patches():
-                stack.enter_context(cm)
-            resp = client.post(
-                "/api/xcmax/local/employees/emp1/execute",
-                json={
-                    "task": "run",
-                    "input_data": "not-a-dict",
-                    "idempotency_key": "invalid-input",
-                },
-            )
-        assert resp.status_code == 400
-
-    def test_local_employee_execute_success(self, client: TestClient, admin_employee):
-        entry = admin_employee
-        resp = client.post(
-            "/api/xcmax/local/employees/emp1/execute",
-            json={"task": "run_report", "idempotency_key": "admin-cov"},
-            headers=entry.actor.headers,
-        )
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["success"] is False
-        assert resp.json()["execution_state"] == "unknown"
-        assert resp.json()["run_id"] == resp.json()["agent_run_id"]
-        entry.invocation.assert_called_once()
-        assert entry.repository.get(resp.json()["run_id"]).user_id == str(entry.actor.user_id)
-
-
-# ---------------------------------------------------------------------------
-# ops endpoints
-# ---------------------------------------------------------------------------
-
-
-class TestOpsEndpoints:
-    def test_ops_job_detail_invalid_id(self, client: TestClient):
-        """Lines 1488-1489: jid empty → 400."""
-        with _admin_session_ok():
-            resp = client.get("/api/xcmax/ops/jobs/   ")
-        # sanitize strips spaces to empty → 400
-        assert resp.status_code in (400, 422)
-
-    def test_ops_duty_run_detail_invalid(self, client: TestClient):
-        """Lines 1505-1506: run_id <= 0 → 400."""
-        with _admin_session_ok():
-            resp = client.get("/api/xcmax/ops/duty-runs/0")
-        assert resp.status_code == 400
-
-    def test_ops_staffing_install_local_missing_id(self, client: TestClient):
-        """Lines 1549-1551: no employee_id → 400."""
-        with _admin_session_ok():
-            resp = client.post("/api/xcmax/ops/staffing/install-local", json={})
-        assert resp.status_code == 400
-
-
-# ---------------------------------------------------------------------------
-# Sync endpoints
-# ---------------------------------------------------------------------------
-
-
-class TestSyncEndpoints:
-    @pytest.mark.asyncio
-    async def test_sync_receive_list_body(self):
-        """Lines 1696: body is a list → items = body directly.
-
-        Calls the function directly because FastAPI can't parse dict|list
-        via TestClient in this version.
-        """
-        mock_db = MagicMock()
-        mock_db.enqueue_inbox.return_value = 2
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
-            patch("app.application.xcmax_sync_app.apply_inbox", return_value={"applied": 2}),
-            patch("app.mod_sdk.audit.write_audit_event"),
-        ):
-            result = await admin_routes.sync_receive(
-                [{"entity": "product", "id": 1}, {"entity": "product", "id": 2}]
-            )
-        assert result["success"] is True
-        assert result["received"] == 2
-
-    @pytest.mark.asyncio
-    async def test_sync_receive_dict_body(self):
-        """Lines 1696: body is a dict → wrapped in list."""
-        mock_db = MagicMock()
-        mock_db.enqueue_inbox.return_value = 1
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
-            patch("app.application.xcmax_sync_app.apply_inbox", return_value={"applied": 1}),
-            patch("app.mod_sdk.audit.write_audit_event"),
-        ):
-            result = await admin_routes.sync_receive({"entity": "product", "id": 1})
-        assert result["success"] is True
-        assert result["received"] == 1
-
-    @pytest.mark.asyncio
-    async def test_sync_receive_apply_error_handled(self):
-        """Lines 1702-1703: apply_inbox raises → result includes error key."""
-        mock_db = MagicMock()
-        mock_db.enqueue_inbox.return_value = 1
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
-            patch(
-                "app.application.xcmax_sync_app.apply_inbox",
-                side_effect=ConnectionError("sync store unavailable"),
-            ),
-            patch("app.mod_sdk.audit.write_audit_event"),
-        ):
-            result = await admin_routes.sync_receive({"entity": "x"})
-        assert result["success"] is True
-        assert "apply_result" in result
-
-
-
-
-# ---------------------------------------------------------------------------
-# admin_token_usage route
-# ---------------------------------------------------------------------------
-
-
-class TestAdminTokenUsage:
-    def test_no_session_401(self, client: TestClient):
-        with patch(
-            "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-            return_value=None,
-        ):
-            resp = client.get("/api/xcmax/admin/token-usage")
-        assert resp.status_code == 401
-
-    def test_with_session_returns_summary(self, client: TestClient):
-        summary = {
-            "success": True,
-            "grand_total_tokens": 0,
-            "sources": {},
-            "grand_prompt_tokens": 0,
-            "grand_completion_tokens": 0,
-            "grand_cost_usd": 0.0,
-            "collected_at": "2026-01-01 00:00:00",
-        }
-        with (
-            patch(
-                "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
-                return_value="sid",
-            ),
-            patch(
-                "app.fastapi_routes.xcmax_admin._build_token_usage_summary",
-                return_value=summary,
-            ),
-        ):
-            resp = client.get("/api/xcmax/admin/token-usage")
-        assert resp.status_code == 200
-        assert resp.json()["success"] is True
-
-
-# ---------------------------------------------------------------------------
-# _inject_digest_api_base
-# ---------------------------------------------------------------------------
-
-
-class TestInjectDigestApiBase:
-    def test_data_is_dict_injects_base(self):
-        payload = {"data": {"code": "abc"}}
-        result = _inject_digest_api_base(payload, "https://api.example.com")
-        assert result["data"]["digest_api_base"] == "https://api.example.com"
-
-    def test_data_not_dict_no_inject(self):
-        payload = {"data": [1, 2, 3]}
-        result = _inject_digest_api_base(payload, "https://api.example.com")
-        assert isinstance(result["data"], list)
-
-    def test_data_missing_no_inject(self):
-        payload = {"other": "field"}
-        result = _inject_digest_api_base(payload, "https://api.example.com")
-        assert "digest_api_base" not in result
-
-
-# ---------------------------------------------------------------------------
-# _probe_remote_health_sync — lines 1398-1431
-# ---------------------------------------------------------------------------
-
-
-class TestProbeRemoteHealthSync:
-    def test_success_path(self):
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps(
-            {"version": "1.2.3", "timestamp": "2026-01-01"}
-        ).encode()
-        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-        mock_resp.__exit__ = MagicMock(return_value=False)
-        with patch("urllib.request.urlopen", return_value=mock_resp):
-            result = _probe_remote_health_sync()
-        assert result["success"] is True
-        assert result["data"]["reachable"] is True
-        assert result["data"]["version"] == "1.2.3"
-
-    def test_network_error_path(self):
-        with patch("urllib.request.urlopen", side_effect=OSError("connection refused")):
-            result = _probe_remote_health_sync()
-        assert result["success"] is True
-        assert result["data"]["reachable"] is False
-        assert "error" in result["data"]
-
-    def test_version_from_git_sha(self):
-        """Line 1412: falls back to git_sha when version missing."""
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps({"git_sha": "abc123"}).encode()
-        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-        mock_resp.__exit__ = MagicMock(return_value=False)
-        with patch("urllib.request.urlopen", return_value=mock_resp):
-            result = _probe_remote_health_sync()
-        assert result["data"]["version"] == "abc123"
-
-
-# ---------------------------------------------------------------------------
-# get_digest_identity — lines 1006-1035
-# ---------------------------------------------------------------------------
-
-
-class TestGetDigestIdentity:
-    def test_404_upstream_returns_empty_code(self, client: TestClient):
-        """Lines 1019-1032: upstream 404 → success with empty code."""
-        with (
-            _admin_session_ok(),
-            patch(
-                "app.fastapi_routes.market_account._market_base_url",
-                return_value="https://market.example.com",
-            ),
-            patch(
-                "app.fastapi_routes.xcmax_admin._market_admin_proxy",
-                new=AsyncMock(return_value=JSONResponse({}, status_code=404)),
-            ),
-        ):
-            resp = client.get("/api/xcmax/admin/digest-identity")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["success"] is True
-        assert body["data"]["code"] == ""
-        assert body["data"]["valid"] is False
-
-    def test_dict_result_injected_with_base(self, client: TestClient):
-        """Lines 1033-1034: result is dict → inject digest_api_base."""
-        with (
-            _admin_session_ok(),
-            patch(
-                "app.fastapi_routes.market_account._market_base_url",
-                return_value="https://market.example.com",
-            ),
-            patch(
-                "app.fastapi_routes.xcmax_admin._market_admin_proxy",
-                new=AsyncMock(
-                    return_value={"success": True, "data": {"code": "XYZ", "valid": True}}
-                ),
-            ),
-        ):
-            resp = client.get("/api/xcmax/admin/digest-identity")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["data"]["digest_api_base"] == "https://market.example.com"
-
-    def test_non_dict_non_404_passthrough(self, client: TestClient):
-        """Line 1035: result is JSONResponse (non-404) → pass through."""
-        upstream = JSONResponse({"success": False}, status_code=502)
-        with (
-            _admin_session_ok(),
-            patch(
-                "app.fastapi_routes.market_account._market_base_url",
-                return_value="https://market.example.com",
-            ),
-            patch(
-                "app.fastapi_routes.xcmax_admin._market_admin_proxy",
-                new=AsyncMock(return_value=upstream),
-            ),
-        ):
-            resp = client.get("/api/xcmax/admin/digest-identity")
-        assert resp.status_code == 502
-
-
-# ---------------------------------------------------------------------------
-# local_employee_cron_job_run — lines 1128-1161
-# ---------------------------------------------------------------------------
-
-
-class TestLocalEmployeeCronJobRun:
-    def test_no_session_401(self, client: TestClient):
-        with patch("app.application.employee_runtime.scheduler.run_employee_cron_job") as run:
-            resp = client.post(
-                "/api/xcmax/local/employee-cron/jobs/job1/run",
-                json={"user_id": 7, "tenant_id": 11},
-            )
-        assert resp.status_code == 401
-        run.assert_not_called()
-
-    def test_unknown_job_404(self, client: TestClient, cron_actor):
-        """Lines 1159-1160: result has 'unknown employee cron job' error → 404."""
-        with patch(
-            "app.application.employee_runtime.scheduler.run_employee_cron_job",
-            return_value={
-                "success": False,
-                "error": "unknown employee cron job: bad-job",
-            },
-        ):
-            resp = client.post(
-                "/api/xcmax/local/employee-cron/jobs/bad-job/run",
-                json={},
-                headers=cron_actor.headers,
-            )
-        assert resp.status_code == 404
-
-    def test_known_job_success(self, client: TestClient, cron_actor):
-        with patch(
-            "app.application.employee_runtime.scheduler.run_employee_cron_job",
-            return_value={"success": True, "output": "ok"},
-        ):
-            resp = client.post(
-                "/api/xcmax/local/employee-cron/jobs/job1/run",
-                json={},
-                headers=cron_actor.headers,
-            )
-        assert resp.status_code == 200
-        assert resp.json()["success"] is True
-
-    def test_bad_body_user_id_cannot_override_session(self, client: TestClient, cron_actor):
-        """Caller identity hints cannot replace the verified session user."""
-        from app.infrastructure.auth.agent_mod_scope import validate_actor_context
-
-        call_kwargs: list[Any] = []
-
-        def fake_run(job_id: str, **kw: Any) -> dict:
-            call_kwargs.append(kw)
-            return {"success": True}
-
-        with patch(
-            "app.application.employee_runtime.scheduler.run_employee_cron_job",
-            side_effect=fake_run,
-        ):
-            resp = client.post(
-                "/api/xcmax/local/employee-cron/jobs/job1/run",
-                json={
-                    "user_id": "not-an-int",
-                    "tenant_id": 999,
-                    "input_data": {"user_id": 999, "tenant_id": 999},
-                },
-                headers=cron_actor.headers,
-            )
-        assert resp.status_code == 200
-        invocation = call_kwargs[0]
-        assert invocation["user_id"] == invocation["input_data"]["user_id"] == cron_actor.user_id
-        assert invocation["input_data"]["tenant_id"] == cron_actor.tenant_id
-        assert invocation["session_id"] == cron_actor.session_id
-        context = invocation["runtime_context"]
-        assert validate_actor_context(context) is None
-        assert context["_actor_authorization"]["session_row_id"] == cron_actor.session_row_id
+            result = admin_routes._require_market_admin_session(req)
+        assert isinstance(result, JSONResponse)
+        assert result.status_code == 403
