@@ -5,7 +5,6 @@ test.use({ channel: 'chrome' })
 test('a guest can browse, filter and open a public product before signing in to buy', async ({ page }) => {
   test.setTimeout(120_000)
 
-  const foundation = { id: 21, pkg_id: 'xcagi-host-foundation-employee', name: '验收用基础员工' }
   const invoice = { id: 42, pkg_id: 'invoice-fixture-employee', name: '验收用对账员工' }
   const inventory = { id: 43, pkg_id: 'inventory-fixture-employee', name: '验收用库存员工' }
   const product = { artifact: 'employee_pack', material_category: 'ai_employee', version: '1.0.0', price: 12, purchased: false }
@@ -22,7 +21,7 @@ test('a guest can browse, filter and open a public product before signing in to 
     if (request.headers().authorization) authorizedReads.push(pathname)
     if (pathname === '/api/market/catalog') {
       const collection = searchParams.get('collection')
-      const rows = collection === 'host_foundation' ? [foundation] : collection ? [] : [invoice, inventory]
+      const rows = collection ? [] : [invoice, inventory]
       const query = searchParams.get('q') || ''
       const items = rows.filter(row => row.name.includes(query)).map(row => ({ ...product, ...row }))
       return route.fulfill({ json: { items, total: items.length } })
@@ -37,9 +36,16 @@ test('a guest can browse, filter and open a public product before signing in to 
   await page.goto('./')
   await expect(page.getByRole('heading', { name: 'AI 市场', exact: true })).toBeVisible({ timeout: 60_000 })
   await expect(page).toHaveURL(url => url.pathname.endsWith('/ai-store'))
-  await expect(page.getByRole('heading', { name: foundation.name })).toBeVisible()
+  const categories = page.getByRole('navigation', { name: '员工分类', exact: true })
+  await expect(page.getByRole('heading', { name: invoice.name })).toBeVisible()
+  await expect(page.getByRole('link', { name: '详情', exact: true })).toHaveCount(2)
 
-  await page.getByRole('navigation', { name: '员工分类', exact: true }).getByRole('button', { name: '全部员工' }).click()
+  await categories.getByRole('button', { name: '宿主基础员工' }).click()
+  await expect(page).toHaveURL(url => url.searchParams.get('nav') === 'host_foundation')
+  await page.reload()
+  await expect(page.getByText('暂无符合条件的员工，请调整搜索条件或切换分类。')).toBeVisible()
+  await expect(page.getByRole('link', { name: '详情', exact: true })).toHaveCount(0)
+  await categories.getByRole('button', { name: '全部员工' }).click()
   await expect(page.getByRole('heading', { name: inventory.name })).toBeVisible()
   await expect(page.getByRole('heading', { name: invoice.name })).toBeVisible()
   await page.getByRole('searchbox').fill('对账')
