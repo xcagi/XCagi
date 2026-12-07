@@ -141,7 +141,15 @@ def browser_runtime(tmp_path, monkeypatch, trusted_actor):
     assert Path(executable).is_file(), (
         "Run npm run install:browser or set XCAGI_BROWSER_EXECUTABLE_PATH"
     )
+    session_tools = (
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_type",
+        "browser_click",
+        "browser_wait_for",
+    )
     config = McpServerConfig(
+        allowed_tools=session_tools,
         name=f"browser-live-{uuid.uuid4().hex}",
         command=node,
         args=(
@@ -179,16 +187,7 @@ def browser_runtime(tmp_path, monkeypatch, trusted_actor):
     tool = registry.tool_id_for(config.name)
     actor = trusted_actor(
         user_id=71,
-        permissions=[
-            f"tool.{tool}.{action}"
-            for action in (
-                "browser_navigate",
-                "browser_snapshot",
-                "browser_type",
-                "browser_click",
-                "browser_wait_for",
-            )
-        ],
+        permissions=[f"tool.{tool}.{action}" for action in session_tools],
     )
     context = {**actor.context, "employee_tool_allowlist": [tool]}
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
