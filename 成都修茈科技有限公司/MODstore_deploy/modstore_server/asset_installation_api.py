@@ -21,6 +21,7 @@ from modstore_server.db.delivery_commerce import (
     AssetInstallCommand,
     UpdateInstallationReceipt,
 )
+from modstore_server.market_shared import purchase_is_current as _purchase_is_current
 from modstore_server.models import User
 
 router = APIRouter(prefix="/api/asset-installations", tags=["asset-installations"])
@@ -64,22 +65,6 @@ def _latest_owned_installation_ids(session: Session, user_id: int) -> set[str]:
         for row in rows
         if str(row.installation_id or "").strip()
     }
-
-
-def _purchase_is_current(session: Session, user_id: int, catalog_id: int) -> bool:
-    """An inactive entitlement proves a gateway purchase was refunded/revoked.
-
-    Legacy wallet purchases predate entitlements and remain valid when no entitlement row exists.
-    """
-    rows = (
-        session.query(Entitlement)
-        .filter(
-            Entitlement.user_id == int(user_id),
-            Entitlement.catalog_id == int(catalog_id),
-        )
-        .all()
-    )
-    return not rows or any(bool(row.is_active) for row in rows)
 
 
 def _has_verifiable_artifact(item: CatalogItem) -> bool:
