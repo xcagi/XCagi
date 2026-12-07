@@ -23,7 +23,7 @@ from app.infrastructure.xiaox.policy import (
 )
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_qualification import synthetic_qualification
-from tests.test_application.test_xiaox_gateway import (
+from tests.fixtures.xiaox_runtime import (
     setup_gateway as setup_gateway,
 )
 
