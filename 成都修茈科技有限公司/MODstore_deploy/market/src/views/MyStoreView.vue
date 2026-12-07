@@ -3,17 +3,8 @@
     <h1 class="page-title">已购资产</h1>
     <p class="page-sub">您购买的 MOD 与 AI 员工可直接发送到已登录的 XCMAX；设备离线时会排队，重新上线后自动安装。</p>
     <div v-if="loading" class="loading">加载中...</div>
-    <div v-else-if="err" class="flash flash-err">{{ err }}</div>
+    <div v-else-if="err" class="state-msg" role="status">{{ err }}</div>
     <div v-else>
-      <div class="entitlement-card" v-if="myPlan">
-        <h3>当前套餐：{{ myPlan.name }}</h3>
-        <p class="plan-expire">到期时间：{{ formatDateTime(myPlan.expires_at) }}</p>
-        <div class="quota-row" v-if="quotas.length">
-          <span v-for="q in quotas" :key="q.quota_type" class="quota-pill">
-            {{ quotaLabel(q.quota_type) }} {{ q.remaining }}/{{ q.total }}
-          </span>
-        </div>
-      </div>
       <div v-if="items.length === 0" class="empty-state">
         <p>您还没有购买任何商品</p>
         <div class="empty-actions">
@@ -64,22 +55,9 @@ interface PurchasedItem {
   price_paid?: number
 }
 
-interface PlanInfo {
-  name?: string
-  expires_at?: string | null
-}
-
-interface QuotaRow {
-  quota_type: string
-  remaining?: number
-  total?: number
-}
-
 const items = ref<PurchasedItem[]>([])
 const loading = ref(true)
 const err = ref('')
-const myPlan = ref<PlanInfo | null>(null)
-const quotas = ref<QuotaRow[]>([])
 const installingId = ref('')
 const installStatus = ref<Record<string, string>>({})
 let disposed = false
@@ -104,24 +82,14 @@ async function loadStore() {
   loading.value = true
   err.value = ''
   try {
-    const [res, planRes] = await Promise.all([api.myStore(), api.paymentMyPlan()])
-    items.value = res.items
-    myPlan.value = planRes.plan ?? null
-    quotas.value = planRes.quotas || []
-  } catch (e) {
-    err.value = (e as Error)?.message || String(e)
+    const res = await api.myStore()
+    if (!Array.isArray(res?.items)) throw new Error('Invalid purchased asset response')
+    if (!disposed) items.value = res.items
+  } catch {
+    if (!disposed) err.value = '暂时无法加载已购资产，请刷新重试。'
   } finally {
-    loading.value = false
+    if (!disposed) loading.value = false
   }
-}
-
-function quotaLabel(t: string): string {
-  const m: Record<string, string> = {
-    employee_count: '员工数',
-    llm_calls: 'LLM 调用',
-    storage_mb: '存储(MB)',
-  }
-  return m[t] || t
 }
 
 async function doDownload(id: number | string) {
@@ -191,10 +159,6 @@ function formatDate(iso: string | undefined): string {
   return new Date(iso).toLocaleDateString('zh-CN')
 }
 
-function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  return new Date(iso).toLocaleString('zh-CN')
-}
 </script>
 
 <style scoped>
@@ -215,34 +179,6 @@ function formatDateTime(iso: string | null | undefined): string {
   color: rgba(255, 255, 255, 0.45);
   margin: 0 0 20px;
   line-height: 1.5;
-}
-.entitlement-card {
-  margin-bottom: 16px;
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
-  border-radius: 12px;
-  padding: 14px;
-  background: rgba(255, 255, 255, 0.03);
-}
-.entitlement-card h3 {
-  margin: 0 0 8px;
-  font-size: 15px;
-}
-.plan-expire {
-  margin: 0 0 10px;
-  color: rgba(255, 255, 255, 0.55);
-  font-size: 12px;
-}
-.quota-row {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.quota-pill {
-  font-size: 12px;
-  padding: 4px 8px;
-  border-radius: 999px;
-  background: rgba(129, 140, 248, 0.16);
-  color: #c7d2fe;
 }
 .mod-card {
   background: #111111;
@@ -306,20 +242,10 @@ function formatDateTime(iso: string | null | undefined): string {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
   gap: 16px;
 }
-.flash {
-  padding: 10px 16px;
-  border-radius: 8px;
-  margin-bottom: 16px;
-  font-size: 14px;
-}
-.flash-err {
-  background: rgba(255, 80, 80, 0.1);
-  color: #ff6b6b;
-}
-.loading {
+.loading, .state-msg {
   text-align: center;
   padding: 40px;
-  color: rgba(255, 255, 255, 0.4);
+  color: rgba(255, 255, 255, 0.55);
 }
 .empty-state {
   text-align: center;
@@ -386,20 +312,6 @@ html[data-workbench-theme='light'] .page-title {
 html[data-workbench-theme='light'] .page-sub {
   color: #86868b;
 }
-html[data-workbench-theme='light'] .entitlement-card {
-  border-color: rgba(0, 0, 0, 0.08);
-  background: #ffffff;
-}
-html[data-workbench-theme='light'] .entitlement-card h3 {
-  color: #1d1d1f;
-}
-html[data-workbench-theme='light'] .plan-expire {
-  color: #86868b;
-}
-html[data-workbench-theme='light'] .quota-pill {
-  background: rgba(0, 113, 227, 0.08);
-  color: #0071e3;
-}
 html[data-workbench-theme='light'] .mod-card {
   background: #ffffff;
   border-color: rgba(0, 0, 0, 0.06);
@@ -429,12 +341,9 @@ html[data-workbench-theme='light'] .mod-meta {
 html[data-workbench-theme='light'] .mod-purchase-info {
   color: #86868b;
 }
-html[data-workbench-theme='light'] .flash-err {
-  background: rgba(220, 53, 69, 0.08);
-  color: #dc2626;
-}
-html[data-workbench-theme='light'] .loading {
-  color: #86868b;
+html[data-workbench-theme='light'] .loading,
+html[data-workbench-theme='light'] .state-msg {
+  color: #5c5c58;
 }
 html[data-workbench-theme='light'] .empty-state > p:first-of-type {
   color: #1d1d1f;
