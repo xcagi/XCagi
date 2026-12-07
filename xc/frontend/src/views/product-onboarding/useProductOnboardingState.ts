@@ -65,6 +65,7 @@ export function useProductOnboardingState(route: RouteLocationNormalizedLoaded) 
     const options = new Map(listOnboardingIndustryOptions().map((item) => [item.id, { ...item, productName: '' }]))
     for (const pkg of onboardingCatalog.value?.open_packages || []) {
       const item = catalogChipRow(pkg)
+      if (item.id === '考勤' || item.id === 'attendance-industry') continue
       if (!options.has(item.id)) options.set(item.id, { ...item, categoryId: 'business-services', aliases: [], popular: true })
     }
     return [...options.values()]
@@ -89,7 +90,11 @@ export function useProductOnboardingState(route: RouteLocationNormalizedLoaded) 
   const visibleIndustryOptions = computed(() => industryExpanded.value || industryQuery.value.trim() ? filteredIndustryOptions.value : filteredIndustryOptions.value.slice(0, 10))
 
   function isIndustrySelectable(id: unknown): boolean {
-    return typeof id === 'string' && id.trim().length > 0 && id.trim().length <= 32
+    if (typeof id !== 'string' || id.trim().length === 0 || id.trim().length > 32) return false
+    const value = id.trim()
+    if (value === 'attendance-industry') return false
+    // A saved legacy binding may resume, but attendance is not a new industry.
+    return value !== '考勤' || onboardingCatalog.value?.selected_industry_id === '考勤'
   }
   function normalizePickedIndustryId(raw: unknown): string {
     const id = String(raw || '').trim()
