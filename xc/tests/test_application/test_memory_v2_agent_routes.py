@@ -13,8 +13,16 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.application.agent_orchestrator import InMemoryAgentRunRepository
+from app.application.agent_task_context import scoped_personal_memory_id
 from tests.fixtures.approved_capability_client import ApprovedCapabilityClient
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+
+
+def _stored_memory(payload, owner, memory_id):
+    (record,) = (
+        row for row in payload[owner]["memory_v2_records"] if row["memory_id"] == memory_id
+    )
+    return record
 
 
 def _client() -> TestClient:
@@ -164,11 +172,10 @@ def test_memory_v2_proposal_readback_preserves_pending_relation_conflict(
                     record = {**output["candidate"]}
                     assert record.pop("conflict_review")
                     persisted = json.loads(path.read_text())
-                    rows = next(iter(persisted.values()))["memory_v2_records"]
-                    index = next(
-                        i for i, row in enumerate(rows) if row["memory_id"] == record["memory_id"]
-                    )
-                    rows[index] = record
+                    owner = scoped_personal_memory_id(authenticated_memory_client.context)
+                    stored = _stored_memory(persisted, owner, record["memory_id"])
+                    assert stored.pop("conflict_review")
+                    assert stored == record
                     path.write_text(json.dumps(persisted))
                     return {**output, "candidate": record}
 
@@ -205,7 +212,6 @@ def test_memory_v2_lifecycle_routes_execute_through_agent(
     local_tools,
 ) -> None:
     import app.domain.shared_services.user_memory_service as memory_mod
-    from app.application.agent_task_context import scoped_personal_memory_id
     from app.db.models.user import User
 
     with authenticated_memory_client.factory.begin() as db:
@@ -330,6 +336,10 @@ def test_memory_v2_blocked_source_confirm_route_records_failed_agent_run(
             candidate = created.json()["candidate"]
             assert candidate["status"] == "rejected"
             assert candidate["source_policy"] == "blocked"
+            owner = scoped_personal_memory_id(authenticated_memory_client.context)
+            path = tmp_path / "memory" / "memory_store.json"
+            proposed = json.loads(path.read_text())
+            assert _stored_memory(proposed, owner, candidate["memory_id"]) == candidate
 
             confirm = client.post(
                 f"/memory/v2/{candidate['memory_id']}/confirm",
@@ -358,9 +368,8 @@ def test_memory_v2_blocked_source_confirm_route_records_failed_agent_run(
             assert verification["accepted"] is False
             assert verification["code"] == "execution_receipt_not_successful"
             assert "tool.completed" not in {event.event_type for event in run.events}
-            persisted = json.loads((tmp_path / "memory" / "memory_store.json").read_text())
-            records = next(iter(persisted.values()))["memory_v2_records"]
-            assert records == [candidate]
+            persisted = json.loads(path.read_text())
+            assert persisted[owner]["memory_v2_records"] == proposed[owner]["memory_v2_records"]
     finally:
         memory_mod.reset_user_memory_service()
 
@@ -392,6 +401,7 @@ def memory_case(tmp_path, monkeypatch, local_tools, authenticated_memory_client)
                 repo=repo,
                 client=client,
                 run=repo.get(result["run_id"]),
+                owner=scoped_personal_memory_id(authenticated_memory_client.context),
                 memory_id=result["candidate"]["memory_id"],
                 path=tmp_path / "memory" / "memory_store.json",
             )
@@ -520,6 +530,26 @@ def test_memory_readback_rejects_fabricated_output(memory_case, field):
     assert report["code"] == "result_memory_receipt_mismatch"
 
 
+def test_memory_readback_survives_changes_to_another_record_of_the_same_owner(memory_case):
+    created = memory_case.client.post(
+        "/memory/v2/candidates",
+        json={"memory_type": "preference", "key": "other", "value": "B", "source": "settings_ui"},
+    )
+    assert created.status_code == 200, created.json()
+    other_id = created.json()["candidate"]["memory_id"]
+    assert other_id != memory_case.memory_id
+    changed = memory_case.client.patch(f"/memory/v2/{other_id}", json={"value": "C"})
+    assert changed.status_code == 200, changed.json()
+    persisted = json.loads(memory_case.path.read_text())
+    assert _stored_memory(persisted, memory_case.owner, other_id)["value"] == "C"
+    original = _stored_memory(persisted, memory_case.owner, memory_case.memory_id)
+    assert original == memory_case.run.tool_calls[0].output["candidate"]
+
+    report = _memory_readback(memory_case.run)
+    assert report["status"] == "verified", report
+    assert report["checks"][0]["evidence"]["memory_id"] == memory_case.memory_id
+
+
 @pytest.mark.parametrize(
     "tamper", ["value", "revision", "recorded_at_utc", "owner", "missing", "symlink", "store"]
 )
@@ -527,9 +557,9 @@ def test_memory_readback_rejects_changed_original_store(memory_case, monkeypatch
     import app.domain.shared_services.user_memory_service as memory_mod
 
     payload = json.loads(memory_case.path.read_text())
-    owner = next(iter(payload))
+    owner = memory_case.owner
     if tamper in {"value", "revision", "recorded_at_utc"}:
-        payload[owner]["memory_v2_records"][0][tamper] = "changed"
+        _stored_memory(payload, owner, memory_case.memory_id)[tamper] = "changed"
         memory_case.path.write_text(json.dumps(payload))
     elif tamper == "owner":
         payload["other-owner"] = payload.pop(owner)
@@ -622,7 +652,8 @@ def test_memory_readback_rejects_wrong_effect_even_when_real_claim_and_output_ma
     assert call.metadata["verification"]["accepted"] is False
     assert writer.call_count == 1
     persisted = json.loads(memory_case.path.read_text())
-    assert next(iter(persisted.values()))["memory_v2_records"][0] == call.output["memory"]
+    stored = _stored_memory(persisted, memory_case.owner, memory_case.memory_id)
+    assert stored == call.output["memory"]
 
 
 def test_memory_readback_rejects_wrong_source_governance(memory_case, monkeypatch, local_tools):
@@ -705,7 +736,7 @@ def test_memory_readback_rejects_stale_owned_preference_and_preserves_other_owne
     )
     assert confirmed.status_code == 200, confirmed.json()
     persisted = json.loads(memory_case.path.read_text())
-    owner = next(iter(persisted))
+    owner = memory_case.owner
     previous = persisted[owner]["preferences"]["original"]
     other = {"value": "other-value", "memory_id": "another-memory"}
     persisted[owner]["preferences"]["unrelated"] = other
@@ -792,7 +823,7 @@ def test_memory_rejection_verifies_original_history_and_preserves_terminal_recor
         },
     ]
     persisted = json.loads(memory_case.path.read_text())
-    assert not next(iter(persisted.values()))["preferences"]
+    assert not persisted[memory_case.owner]["preferences"]
     repeated = memory_case.client.post(
         f"/memory/v2/{memory_case.memory_id}/reject",
         json={"user_id": "7", "reason": "a second reason must not rewrite the first"},
@@ -850,7 +881,9 @@ def test_memory_rejection_readback_requires_the_frozen_transition(
         else:
             record["history"].insert(0, {"action": "injected history"})
         persisted = json.loads(memory_case.path.read_text())
-        next(iter(persisted.values()))["memory_v2_records"][0] = record
+        stored = _stored_memory(persisted, memory_case.owner, memory_case.memory_id)
+        assert stored == output["memory"]
+        stored.update(record)
         memory_case.path.write_text(json.dumps(persisted))
         return {**output, "memory": record}
 
@@ -865,7 +898,8 @@ def test_memory_rejection_readback_requires_the_frozen_transition(
     assert call.metadata["verification"]["code"] == "result_memory_effect_mismatch"
     assert call.metadata["verification"]["accepted"] is False
     persisted = json.loads(memory_case.path.read_text())
-    assert next(iter(persisted.values()))["memory_v2_records"][0] == call.output["memory"]
+    stored = _stored_memory(persisted, memory_case.owner, memory_case.memory_id)
+    assert stored == call.output["memory"]
 
 
 def test_memory_store_keeps_concurrent_same_and_other_user_writes(tmp_path, monkeypatch) -> None:
@@ -997,7 +1031,6 @@ def test_memory_v2_lifecycle_routes_require_shared_approval(
     tmp_path, monkeypatch, authenticated_memory_client, account_tier
 ):
     import app.domain.shared_services.user_memory_service as memory_mod
-    from app.application.agent_task_context import scoped_personal_memory_id
     from app.db.models.user import User
 
     actor = authenticated_memory_client
