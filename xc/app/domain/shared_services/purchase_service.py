@@ -68,6 +68,16 @@ def _write_lock(db):
 class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
     """采购管理服务类"""
 
+    def _list_row(
+        self, document: PurchaseOrder | PurchaseInbound, *, include_warehouse: bool = False
+    ) -> dict[str, Any]:
+        row = self._model_to_dict(document)
+        row["supplier_name"] = document.supplier.name if document.supplier else None
+        if include_warehouse:
+            row["warehouse_name"] = document.warehouse.name if document.warehouse else None
+        row["items"] = [self._model_to_dict(item) for item in (document.items or ())]
+        return row
+
     def get_purchase_orders(
         self,
         supplier_id: int | None = None,
@@ -98,15 +108,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                 .all()
             )
 
-            result = []
-            for order in orders:
-                order_dict = self._model_to_dict(order)
-                order_dict["supplier_name"] = order.supplier.name if order.supplier else None
-                order_dict["items"] = (
-                    [self._model_to_dict(item) for item in order.items] if order.items else []
-                )
-                result.append(order_dict)
-
+            result = [self._list_row(order) for order in orders]
             return page_result(result, total, page, per_page)
 
     def get_purchase_order(self, order_id: int) -> dict[str, Any]:
@@ -899,18 +901,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                 .all()
             )
 
-            result = []
-            for inbound in inbounds:
-                inbound_dict = self._model_to_dict(inbound)
-                inbound_dict["supplier_name"] = inbound.supplier.name if inbound.supplier else None
-                inbound_dict["warehouse_name"] = (
-                    inbound.warehouse.name if inbound.warehouse else None
-                )
-                inbound_dict["items"] = (
-                    [self._model_to_dict(item) for item in inbound.items] if inbound.items else []
-                )
-                result.append(inbound_dict)
-
+            result = [self._list_row(inbound, include_warehouse=True) for inbound in inbounds]
             return page_result(result, total, page, per_page)
 
 
