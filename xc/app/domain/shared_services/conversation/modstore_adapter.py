@@ -33,11 +33,6 @@ from app.application.market_llm.catalog import _VISION_HINT_RE as _VISION_HINT_R
 from app.application.market_llm.catalog import (
     _catalog_model_vision_support as _catalog_model_vision_support,
 )
-from app.application.market_llm.openai_client import (
-    ModstoreOpenAICompatibleClient,
-    _ModstoreOpenAIChat as _ModstoreOpenAIChat,
-    _ModstoreOpenAICompletions as _ModstoreOpenAICompletions,
-)
 from app.application.market_llm.protocols import (
     ChatInput,
     CompletionPorts,
@@ -53,6 +48,11 @@ from app.infrastructure import modstore_transport as _transport
 from app.infrastructure.llm.modstore_chat_failover import is_market_chat_failoverable
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
 
+from app.application.market_llm.openai_client import (
+    ModstoreOpenAICompatibleClient,
+    _ModstoreOpenAIChat as _ModstoreOpenAIChat,
+    _ModstoreOpenAICompletions as _ModstoreOpenAICompletions,
+)
 from .stream_content_guard import _stream_payload_has_content
 
 logger = logging.getLogger(__name__)
