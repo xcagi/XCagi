@@ -228,7 +228,7 @@ async def test_admin_db_failure_never_reconstructs_user_or_refreshes(admin_sessi
         Mock(side_effect=OperationalError("synthetic unavailable", {}, None)),
     )
     consume = Mock()
-    monkeypatch.setattr(mobile_jwt, "_mark_refresh_jti_used", consume)
+    monkeypatch.setattr(mobile_jwt, "consume_refresh_jti", consume)
     assert (
         await get_mobile_user(
             _request(tokens["access_token"]), authorization="Bearer " + tokens["access_token"]
@@ -248,7 +248,7 @@ def test_refresh_rejection_does_not_consume_jti(admin_session, monkeypatch, stat
     tokens = _tokens()
     _revoke(admin_session, state)
     consume = Mock()
-    monkeypatch.setattr(mobile_jwt, "_mark_refresh_jti_used", consume)
+    monkeypatch.setattr(mobile_jwt, "consume_refresh_jti", consume)
     assert refresh_mobile_access_token(tokens["refresh_token"]) is None
     consume.assert_not_called()
 
@@ -272,7 +272,7 @@ def test_enterprise_claim_never_becomes_admin_via_session_meta(admin_session, mo
         ("admin", "valid", 200),
         ("admin", "disabled", 401),
         ("enterprise", "valid", 403),
-        ("enterprise", "expired", 403),
+        ("enterprise", "expired", 401),
     ],
 )
 def test_ai_group_management_gate_does_not_trust_old_meta(

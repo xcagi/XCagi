@@ -35,6 +35,7 @@ from app.fastapi_routes.mobile_auth_support import (
     web_login_error_message as _web_login_error_message,
 )
 from app.security.mobile_jwt import (
+    RefreshStoreUnavailable,
     issue_mobile_tokens,
     refresh_mobile_access_token,
     user_id_from_mobile_bearer,
@@ -326,7 +327,18 @@ async def mobile_auth_login_with_phone(body: dict):
 
 @router.post("/auth/refresh")
 async def mobile_auth_refresh(body: MobileRefreshRequest):
-    tokens = refresh_mobile_access_token(body.refresh_token.strip())
+    try:
+        tokens = refresh_mobile_access_token(body.refresh_token.strip())
+    except RefreshStoreUnavailable:
+        return JSONResponse(
+            format_mobile_response(
+                data={"reason": "auth_backend_unavailable"},
+                message="暂时无法确认登录状态，请稍后重试",
+                success=False,
+                code=503,
+            ),
+            status_code=503,
+        )
     if not tokens:
         return JSONResponse(
             format_mobile_response(
