@@ -113,7 +113,9 @@ async def list_employees(
             raise HTTPException(403, "上岗员工仅管理端可见")
         effective_scope = ("all" if is_admin else "store") if raw_scope == "auto" else raw_scope
         employees = [_annotate_employee_list_row(e) for e in list_employees_exec()]
-        if not is_admin:
+        if is_admin:
+            employees = [e for e in employees if e.get("compliance_status") != "delisted"]
+        else:
             visible_ids = accessible_employee_pack_ids(
                 db, user.id, (_employee_id_from_list_row(e) for e in employees)
             )

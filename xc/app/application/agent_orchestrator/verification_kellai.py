@@ -190,6 +190,8 @@ def verify_kellai_delivery(run, step, call, context: dict) -> dict:
         delivery_state=state,
         provider_source=provider["source"],
         approved_params_sha256=canonical_hash(params),
-        message_sha256=canonical_hash({key: message[key] for key in params}),
+        message_sha256=canonical_hash(
+            {key: message[key] for key in ("customer_id", "channel_type", "contact_id", "content")}
+        ),
         delivery_verified=True,
     )

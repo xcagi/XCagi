@@ -24,11 +24,8 @@ def test_catalog_index_empty(monkeypatch, tmp_path: Path):
     assert r.json() == {"packages": []}
 
 
-def test_remote_only_package_requires_available_publication_state(monkeypatch, tmp_path: Path):
+def test_remote_only_package_requires_available_publication_state(client, monkeypatch, tmp_path: Path):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
-    from fastapi.testclient import TestClient
-
-    from modstore_server.app import app
     from modstore_server.catalog_store import save_store
     from modstore_server.models import CatalogItem, get_session_factory
 
@@ -54,7 +51,6 @@ def test_remote_only_package_requires_available_publication_state(monkeypatch, t
             )
         )
         db.commit()
-    client = TestClient(app)
     assert client.get("/v1/packages", params={"q": "remote-catalog-only"}).json()["total"] == 1
     assert client.get("/v1/packages/remote-catalog-only/1.0.0").status_code == 200
     assert (
@@ -147,7 +143,7 @@ def test_catalog_upload_with_token(monkeypatch, tmp_path: Path):
     assert idx["packages"][0]["id"] == "catalog-test-mod"
 
 
-def test_remove_package_deletes_json_and_file(monkeypatch, tmp_path: Path):
+def test_remove_package_deletes_json_and_file(client, monkeypatch, tmp_path: Path):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
     from modstore_server.catalog_store import append_package, load_store, remove_package
 
@@ -177,7 +173,7 @@ def test_remove_package_deletes_json_and_file(monkeypatch, tmp_path: Path):
 
 
 
-def test_remove_package_preserves_shared_archive(monkeypatch, tmp_path: Path):
+def test_remove_package_preserves_shared_archive(client, monkeypatch, tmp_path: Path):
     from modstore_server import catalog_store
 
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))

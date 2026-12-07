@@ -369,7 +369,8 @@ beforeEach(() => {
   apiMock.adminDeleteEmployeePack.mockResolvedValue({})
   apiMock.adminPurgeAllEmployeePacks.mockResolvedValue({
     removed_packages_json: 1,
-    removed_db_rows: 2,
+    removed_db_rows: 0,
+    delisted_db_rows: 2,
     removed_files: 3,
   })
   apiMock.workbenchResearchContext.mockResolvedValue({ context: 'research', sources: ['s1'] })
@@ -584,7 +585,7 @@ describe('workbench canvas and rails coverage', () => {
     ;(window.confirm as UnsafeTestValue).mockReturnValueOnce(true)
     await vm.purgeAllEmployees()
     expect(apiMock.adminPurgeAllEmployeePacks).toHaveBeenCalled()
-    expect(vm.listError).toContain('packages.json')
+    expect(vm.listError).toContain('商品下架 2 个')
   })
 
   it('covers left rail error and non-admin branches', async () => {

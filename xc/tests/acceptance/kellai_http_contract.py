@@ -78,7 +78,7 @@ def platform():
             self.server.writes.append(body)
             self.server.message = {
                 **body,
-                "id": 91,
+                "id": 90 + len(self.server.writes),
                 "inbox_id": 11,
                 "conversation_id": 28,
                 "status": "sent",
@@ -299,3 +299,140 @@ def test_life_owner_proves_original_reply_sender_and_can_revoke(
         actor.pair()
         assert client.get(base).status_code == 409
         assert len(platform.writes) == 1
+
+
+@pytest.mark.parametrize("authorized", [["customer.edit", "tool.kellai.send"]], indirect=True)
+def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
+    live_gateway, platform, authorized, monkeypatch, tmp_path
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+    from app.application.workflow.clarification_node import build_clarify_node
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+    from app.db.models.tenant import Tenant
+    from app.fastapi_routes.domains.agent import agent_routes, route_support
+    from app.fastapi_routes.kellai_binding import router as binding_router
+    from tests.test_services.test_kellai_tools import approved_send
+
+    with authorized.factory.begin() as db:
+        db.add(
+            Tenant(id=authorized.tenant_id, code="owner-question", owner_user_id=authorized.user_id)
+        )
+    engine = create_engine(f"sqlite:///{tmp_path / 'original-run.sqlite'}")
+    factory = sessionmaker(bind=engine)
+    runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+    for component in [agent_routes, route_support]:
+        monkeypatch.setattr(component, "get_agent_run_repository", lambda: runs)
+        monkeypatch.setattr(component, "get_task_execution_repository", lambda: queue)
+    monkeypatch.setattr(agent_routes, "notify_agent_task_dispatcher", lambda: None)
+    headers = {
+        "X-XCMAX-Client-Shell": "enterprise",
+        "X-Kellai-Local-Pairing": "1",
+        **authorized.headers,
+    }
+    host = FastAPI()
+    host.include_router(binding_router)
+    host.include_router(agent_routes.router)
+    base = "/api/kellai/binding/owner-contact"
+    with TestClient(host, client=("127.0.0.1", 50000), headers=headers) as client:
+        _, first, first_step, context = approved_send(authorized, monkeypatch, PARAMS, runs)
+        stored_chatwoot_send(context, first, first_step)
+        platform.message["status"] = "read"
+        challenge = client.post(
+            base + "/challenge", json={"run_id": first.run_id, "step_id": first_step.step_id}
+        )
+        assert challenge.status_code == 200, challenge.text
+        prompt = challenge.json()["data"]
+        reply = {
+            "id": 190,
+            "inbox_id": 11,
+            "conversation_id": 28,
+            "message_type": 0,
+            "private": False,
+            "sender": {"id": 42, "type": "contact"},
+            "content_attributes": {"in_reply_to": 91},
+            "content": prompt["reply_text"],
+        }
+        platform.replies.append(reply)
+        confirm = client.post(
+            base + "/confirm",
+            json={"challenge_id": prompt["challenge_id"], "provider_id": 190},
+        )
+        assert confirm.status_code == 200, confirm.text
+        plan = PlanGraph(
+            plan_id="question-fixture",
+            intent="create",
+            nodes=[
+                build_clarify_node(
+                    "请输入客户名称",
+                    ambient={
+                        "target_node_id": "create",
+                        "clarification": {
+                            "reason": "missing_required",
+                            "missing_fields": ["unit_name"],
+                        },
+                    },
+                ),
+                WorkflowNode(node_id="create", tool_id="customers", action="create", params={}),
+            ],
+        )
+        work = AgentOrchestrator(repository=runs).start_run_from_plan(
+            user_id=str(authorized.user_id),
+            message="按名称创建客户",
+            plan=plan,
+            runtime_context=authorized.context,
+        )
+        url = f"/api/agent/runs/{work.run_id}/clarification"
+        question_id = work.steps[0].step_id
+        proposed = client.post(url, json={"step_id": question_id, "prepare_kellai_question": True})
+        assert proposed.status_code == 200, proposed.text
+        _, sent, step, context = approved_send(
+            authorized, monkeypatch, proposed.json()["params"], runs
+        )
+        stored_chatwoot_send(context, sent, step)
+        platform.message["status"] = "read"
+        assert platform.message["id"] == 92
+        event = {
+            "step_id": question_id,
+            "kellai_reply": {
+                "send_run_id": sent.run_id,
+                "send_step_id": step.step_id,
+                "provider_message_id": 191,
+            },
+        }
+        incoming = {
+            **reply,
+            "id": 191,
+            "content": "本机测试客户",
+            "content_attributes": {"in_reply_to": 91},
+        }
+        platform.replies.append(incoming)
+        wrong_question = client.post(url, json=event)
+        assert wrong_question.status_code == 409, wrong_question.text
+        assert queue.get(work.run_id) is None
+        incoming["content_attributes"]["in_reply_to"] = 92
+        incoming["sender"] = {"id": 43, "type": "contact"}
+        assert client.post(url, json=event).status_code == 400
+        incoming["sender"] = reply["sender"]
+        accepted = client.post(url, json=event)
+        assert accepted.status_code == 202, accepted.text
+        result = runs.get(work.run_id)
+        assert result.steps[1].params == {"unit_name": "本机测试客户"}
+        assert not result.tool_calls and result.metadata["dispatch"]["approved_step_id"] == ""
+        assert any(e.event_type == "step.owner_reply_verified" for e in result.events)
+        assert (
+            "kellai_owner_question" not in result.metadata
+            and queue.get(work.run_id).state == "queued"
+        )
+        assert client.post(url, json=event).status_code == 400
+        assert len(platform.writes) == 2 and runs.get(work.run_id).to_dict() == result.to_dict()
+    engine.dispose()

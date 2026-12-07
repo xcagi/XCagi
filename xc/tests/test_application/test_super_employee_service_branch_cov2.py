@@ -276,7 +276,7 @@ class TestDispatchModeBranches:
         assert result["accepted"] is False
 
     def test_webhook_empty_content(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "unknown_mode")
+        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhook")
         monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_WEBHOOK", "http://hook.test")
         mock_resp = _mock_response(status_code=200, json_data=None, content=b"")
         mock_resp.json = MagicMock(side_effect=ValueError("no json"))
@@ -293,7 +293,7 @@ class TestDispatchModeBranches:
         assert result["accepted"] is False
 
     def test_webhook_non_json_body(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "unknown_mode")
+        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhook")
         monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_WEBHOOK", "http://hook.test")
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -315,7 +315,7 @@ class TestDispatchModeBranches:
         assert result["safe_to_fallback"] is False
 
     def test_webhook_accepted_with_success_flag(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "unknown_mode")
+        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhook")
         monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_WEBHOOK", "http://hook.test")
         mock_resp = _mock_response(status_code=200, json_data={"success": True})
         mock_client = _mock_http_client(post_resp=mock_resp)
@@ -330,7 +330,7 @@ class TestDispatchModeBranches:
         assert result["status"] == "accepted"
 
     def test_webhook_accepted_with_accepted_flag(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "unknown_mode")
+        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhook")
         monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_WEBHOOK", "http://hook.test")
         mock_resp = _mock_response(status_code=200, json_data={"accepted": True})
         mock_client = _mock_http_client(post_resp=mock_resp)
@@ -344,7 +344,7 @@ class TestDispatchModeBranches:
         assert result["accepted"] is True
 
     def test_webhook_exception_preserves_unknown_receipt(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "unknown_mode")
+        monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhook")
         monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_WEBHOOK", "http://hook.test")
         mock_client = _mock_http_client(post_exc=ConnectionError("network error"))
         svc = _make_svc(

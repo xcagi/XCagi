@@ -1253,6 +1253,10 @@ def api_download_item(
             )
             .first()
         )
+        if purchased:
+            from modstore_server.market_shared import purchase_is_current
+
+            purchased = purchase_is_current(session, user.id, item.id)
         if not _facade()._market_item_visible_to_user(item, user, purchased=bool(purchased)):
             raise _facade().HTTPException(404, "商品不存在")
         if item.price > 0 and not purchased and not (user.is_admin or item.author_id == user.id):
@@ -1745,7 +1749,7 @@ def api_admin_delete_catalog(
 def api_admin_delete_employee_pack(
     pkg_id: str, user: _facade().User = _facade().Depends(_facade()._require_admin)
 ):
-    """删除员工包：清掉本地 ``/v1`` catalog（``packages.json`` + ``files/``）中该 ``pkg_id`` 全部版本，并删除 ``catalog_items`` 中 ``artifact=employee_pack`` 的登记行。"""
+    """下架员工包并保留已登记商品及其历史授权。"""
     from modstore_server import catalog_store
     from modstore_server.duty_roster import all_planned_employee_ids
 
@@ -1758,30 +1762,16 @@ def api_admin_delete_employee_pack(
             403,
             "该员工包属于编制在岗岗位（duty_roster / 员工工作流管理矩阵），禁止删除。若确需移除，请先从 yuangon 编制与 duty_roster.py 中调整岗位列表后再操作。",
         )
-    n_json = catalog_store.remove_package(pid, version=None)
-    removed_db = False
-    sf = _facade().get_session_factory()
-    with sf() as session:
-        rows = (
-            session.query(_facade().CatalogItem)
-            .filter(_facade().CatalogItem.artifact == "employee_pack")
-            .all()
-        )
-        to_delete = [x for x in rows if catalog_store.norm_pkg_id(x.pkg_id) == pid]
-        for item in to_delete:
-            if item.stored_filename:
-                file_path = _facade()._catalog_files_dir() / item.stored_filename
-                if file_path.is_file():
-                    file_path.unlink()
-            session.delete(item)
-        if to_delete:
-            session.commit()
-            removed_db = True
+    changes = catalog_store.delist_employee_packages(pid)
+    from modstore_server.market_catalog_api import _invalidate_market_catalog_caches
+
+    _invalidate_market_catalog_caches()
     return {
         "ok": True,
-        "removed_catalog_store": n_json,
-        "removed_db": removed_db,
-        "already_absent": n_json == 0 and (not removed_db),
+        "removed_catalog_store": changes["removed_packages_json"],
+        "removed_db": False,
+        "delisted_db": bool(changes["delisted_db_rows"]),
+        "already_absent": not (changes["removed_packages_json"] or changes["delisted_db_rows"]),
     }
 
 
@@ -1839,68 +1829,11 @@ def api_admin_purge_all_employee_packs(
 
     上岗员工由 ``duty_roster.py``/编制矩阵管理；商店清理不得删除这些岗位包。"""
     from modstore_server import catalog_store
+    from modstore_server.market_catalog_api import _invalidate_market_catalog_caches
 
-    removed_packages = 0
-    removed_files = 0
-    preserved_duty_packages = 0
-    with catalog_store._lock:
-        data = catalog_store.load_store()
-        kept = []
-        for r in data.get("packages") or []:
-            if str((r or {}).get("artifact") or "") == "employee_pack":
-                pid = str((r or {}).get("id") or (r or {}).get("pkg_id") or "").strip()
-                if _facade().is_restricted_market_package(pid, "employee_pack"):
-                    preserved_duty_packages += 1
-                    kept.append(r)
-                    continue
-                fn = str((r or {}).get("stored_filename") or "").strip()
-                if fn:
-                    p = catalog_store.files_dir() / fn
-                    if p.is_file():
-                        try:
-                            p.unlink()
-                            removed_files += 1
-                        except OSError:
-                            pass
-                removed_packages += 1
-                continue
-            kept.append(r)
-        data["packages"] = kept
-        catalog_store.save_store(data)
-    removed_db = 0
-    preserved_duty_db_rows = 0
-    sf = _facade().get_session_factory()
-    with sf() as session:
-        rows = (
-            session.query(_facade().CatalogItem)
-            .filter(_facade().CatalogItem.artifact == "employee_pack")
-            .all()
-        )
-        for item in rows:
-            if _facade().is_restricted_market_package(item.pkg_id, item.artifact):
-                preserved_duty_db_rows += 1
-                continue
-            stored = (item.stored_filename or "").strip()
-            if stored:
-                p = _facade()._catalog_files_dir() / stored
-                if p.is_file():
-                    try:
-                        p.unlink()
-                        removed_files += 1
-                    except OSError:
-                        pass
-            session.delete(item)
-        if rows:
-            session.commit()
-            removed_db = len(rows)
-    return {
-        "ok": True,
-        "removed_packages_json": removed_packages,
-        "removed_db_rows": removed_db,
-        "removed_files": removed_files,
-        "preserved_duty_packages_json": preserved_duty_packages,
-        "preserved_duty_db_rows": preserved_duty_db_rows,
-    }
+    changes = catalog_store.delist_employee_packages()
+    _invalidate_market_catalog_caches()
+    return {"ok": True, **changes}
 
 
 @_facade().router.post("/admin/mods/purge-all")

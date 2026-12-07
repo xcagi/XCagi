@@ -80,3 +80,36 @@ def test_resolve_planner_tool_executor_env(monkeypatch):
     raw = execute_planner_workflow_tool("excel_chart_recommend", {})
     assert json.loads(raw)["error_code"] == "unknown_tool"
     assert json.loads(raw)["execution_status"] == "not_started"
+
+
+@pytest.mark.parametrize(
+    "raw", [None, "", " ", "0", "1", "TRUE", " yes ", "on", "false", "invalid"]
+)
+@pytest.mark.parametrize("forced", [None, "1"])
+def test_planner_switches_share_deployment_authority(monkeypatch, raw, forced):
+    from app.mod_sdk import planner_native_tools as pnt
+    from app.mod_sdk import planner_tools as pt
+    from app.utils.deployment import env_flag
+
+    assert pt._truthy_env is pnt._truthy_env is env_flag
+    for name, value in (
+        ("XCAGI_DISABLE_PLANNER_MOD_TOOLS", raw),
+        ("XCAGI_DISABLE_PLANNER_NATIVE_TOOLS", raw),
+        ("XCAGI_PLANNER_TOOLS_VIA_MOD", forced),
+        ("XCAGI_PLANNER_NATIVE_TOOLS", forced),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    calls = []
+    monkeypatch.setattr(pt, "is_planner_mod_installed", lambda: calls.append("installed") or True)
+    monkeypatch.setattr(
+        pt, "_manifest_tools_execution_enabled", lambda: calls.append("manifest") or True
+    )
+    monkeypatch.setattr(pnt, "_discover_native_tool_mods", lambda: calls.append("discover") or [{}])
+
+    disabled = raw in ("1", "TRUE", " yes ", "on")
+    assert pt.is_planner_tools_via_mod_enabled() is (not disabled)
+    assert pnt.is_planner_native_tools_enabled() is (not disabled)
+    assert calls == ([] if disabled or forced else ["installed", "manifest", "discover"])
