@@ -108,7 +108,9 @@ class FinanceAppService:
             total_payable = _to_float(ap_q.scalar()) or 0.0
 
             manual_q = db.query(
-                FinancialTransaction.transaction_type, func.sum(FinancialTransaction.amount)
+                FinancialTransaction.currency,
+                FinancialTransaction.transaction_type,
+                func.sum(FinancialTransaction.amount),
             ).filter(
                 FinancialTransaction.status == "completed",
                 FinancialTransaction.transaction_type.in_(("receipt", "payment")),
@@ -117,7 +119,19 @@ class FinanceAppService:
                 manual_q = manual_q.filter(FinancialTransaction.transaction_date >= start_date)
             if end_date:
                 manual_q = manual_q.filter(FinancialTransaction.transaction_date <= end_date)
-            manual_totals = dict(manual_q.group_by(FinancialTransaction.transaction_type).all())
+            manual_by_currency: dict[str, dict[str, float]] = {}
+            for currency, kind, amount in manual_q.group_by(
+                FinancialTransaction.currency, FinancialTransaction.transaction_type
+            ).all():
+                if not currency or not currency.strip():
+                    return {
+                        "success": False,
+                        "error_code": "manual_currency_missing",
+                        "message": "所选期间有手工收付款缺少币种，无法汇总。",
+                    }
+                totals = manual_by_currency.setdefault(currency, {"receipt": 0.0, "payment": 0.0})
+                totals[kind] = float(amount)
+            cny = manual_by_currency.get("CNY", {})
 
             gross_profit = total_revenue - total_cost
             gross_margin = (gross_profit / total_revenue * 100) if total_revenue else 0.0
@@ -130,8 +144,10 @@ class FinanceAppService:
                     "gross_profit": round(gross_profit, 2),
                     "gross_margin_pct": round(gross_margin, 2),
                     "total_payable": round(total_payable, 2),
-                    "manual_receipt": _to_float(manual_totals.get("receipt")) or 0.0,
-                    "manual_payment": _to_float(manual_totals.get("payment")) or 0.0,
+                    "manual_receipt": cny.get("receipt", 0.0),
+                    "manual_payment": cny.get("payment", 0.0),
+                    "manual_currency": "CNY",
+                    "manual_by_currency": manual_by_currency,
                     "period": {
                         "start": start_date.isoformat() if start_date else None,
                         "end": end_date.isoformat() if end_date else None,
