@@ -24,13 +24,14 @@ function escapeHtml(s: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function safeUrl(raw: string): string {
+function safeUrl(raw: string, image = false): string {
   const s = String(raw || '').trim()
-  if (!s) return ''
-  if (/^javascript:/i.test(s)) return ''
-  if (/^sandbox:/i.test(s)) return ''
-  if (/^data:/i.test(s) && !/^data:image\//i.test(s)) return ''
-  if (/^vbscript:/i.test(s)) return ''
+  if (!s || /[\u0000-\u0020\u007f\\]/.test(s) || s.startsWith('//')) return ''
+  if (/^https?:\/\//i.test(s)) return s
+  if (!image && /^mailto:/i.test(s)) return s
+  if (image && /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/i.test(s)) return s
+  // Relative website paths and anchors only; never launch arbitrary protocols.
+  if (/^[^/?#]*:/.test(s)) return ''
   return s
 }
 
@@ -58,7 +59,7 @@ class PlaceholderTable {
   flush(text: string): string {
     if (!this.items.size) return text
     let out = text
-    for (const [id, html] of this.items) {
+    for (const [id, html] of Array.from(this.items).reverse()) {
       out = out.split(id).join(html)
     }
     return out
@@ -85,23 +86,23 @@ function inlineFormat(raw: string, ph: PlaceholderTable): string {
   s = escapeHtml(s)
 
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_m, alt, url, title) => {
-    const u = safeUrl(url)
-    if (!u) return alt
+    const u = safeUrl(url, true)
+    if (!u || alt.includes(VOID_PLACEHOLDER_PREFIX) || title?.includes(VOID_PLACEHOLDER_PREFIX)) return alt
     const t = title ? ` title="${title}"` : ''
-    return `<img src="${u}" alt="${alt}"${t} class="md-img" />`
+    return ph.push(`<img src="${u}" alt="${alt}"${t} class="md-img" />`)
   })
 
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_m, label, url, title) => {
     const u = safeUrl(url)
-    if (!u) return label
+    if (!u || title?.includes(VOID_PLACEHOLDER_PREFIX)) return label
     const t = title ? ` title="${title}"` : ''
-    return `<a href="${u}"${t} target="_blank" rel="noopener noreferrer" class="md-link">${label}</a>`
+    return ph.push(`<a href="${u}"${t} target="_blank" rel="noopener noreferrer" class="md-link">${label}</a>`)
   })
 
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>()]+)(?=[)\s]|$)/g, (_m, lead, url) => {
     const u = safeUrl(url)
     if (!u) return _m
-    return `${lead}<a href="${u}" target="_blank" rel="noopener noreferrer" class="md-link">${u}</a>`
+    return lead + ph.push(`<a href="${u}" target="_blank" rel="noopener noreferrer" class="md-link">${u}</a>`)
   })
 
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
