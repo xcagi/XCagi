@@ -509,6 +509,50 @@ def _handoff_retry_witness(record: Any, execution: Any) -> str:
     return canonical_hash((record.status, record.updated_at, record.payload_json, lease))
 
 
+def collect_startup_handoff_witnesses(
+    *,
+    repository: AgentRunRepository,
+    cutoff: str,
+    stopped: Callable[[], bool],
+) -> dict[str, str]:
+    """Rediscover only pre-start, unqueued handoff children after a failed scan.
+
+    This is a read-only observation, not a second recovery path. The existing
+    per-row witness, authorization, control and side-effect checks own recovery.
+    Never run the desktop startup-wide reconciliation against live new work.
+    """
+    from app.application.agent_orchestrator.run_sql_repository import (
+        SQLAlchemyAgentRunRepository,
+    )
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    if not isinstance(repository, SQLAlchemyAgentRunRepository):
+        return {}
+    boundary = (
+        cutoff if _desktop_single_process() else _stale_cutoff(cutoff, DEFAULT_STALE_AFTER_SECONDS)
+    )
+    observed: dict[str, str] = {}
+    with repository.transaction(read_only=True) as db:
+        records = db.query(AgentRunRecord).filter(
+            AgentRunRecord.status.in_(IN_FLIGHT_RUN_STATUSES),
+            AgentRunRecord.updated_at < boundary,
+            ~db.query(AgentTaskExecutionRecord).filter(
+                AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id
+            ).exists(),
+        )
+        for record in records.yield_per(128):
+            if stopped():
+                break
+            metadata = _load_payload(record.payload_json).get("metadata") or {}
+            context = metadata.get("runtime_context") if isinstance(metadata, dict) else None
+            if not isinstance(context, dict) or not str(
+                context.get("parent_run_id") or ""
+            ).startswith("handoff_parent_"):
+                continue
+            observed[record.run_id] = _handoff_retry_witness(record, None)
+    return observed
+
+
 def reconcile_stale_running_runs(
     *,
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
