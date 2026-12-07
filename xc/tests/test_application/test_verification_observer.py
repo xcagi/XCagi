@@ -32,6 +32,7 @@ from app.application.agent_orchestrator.verification_recovery import (
 from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.domain.task_lifecycle.control import SessionBook
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.kellai_credentials import kellai_keyring as kellai_keyring
 from tests.test_application.test_kellai_verification_readback import delivery as delivery
 from tests.test_application.test_verification_recovery import _add_failed_read, _run, _verified
 
