@@ -270,6 +270,7 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
             "model": result.get("model", ""),
             "llm_trace": result.get("llm_trace", {}),
             "context_compression": result.get("context_compression", {}),
+            **({"context_capacity": result["context_capacity"]} if result.get("context_capacity") else {}),
             "active_seconds": result.get("active_seconds"),
             **({"data": {"approval_card": card}} if card else {}),
         },

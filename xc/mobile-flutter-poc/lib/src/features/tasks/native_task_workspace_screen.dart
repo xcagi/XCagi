@@ -591,11 +591,29 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
         ])));
   }
 
+  Widget _contextCapacity(Map<String, Object?> value) {
+    final ratio = value['recent_input_ratio'];
+    final time = value['observed_at'];
+    final observed = time is num && time.isFinite && time > 0 && time < 253402300800
+        ? DateTime.fromMillisecondsSinceEpoch((time * 1000).round(), isUtc: true).toIso8601String() : null;
+    return ExpansionTile(
+      title: const Text('模型上下文容量'),
+      children: [
+        Text('最近执行请求输入 ${value['recent_input'] ?? '未知'} · 路由窗口 ${value['window_capacity'] ?? '未知'} tokens'
+            '${ratio is num ? '（${(ratio * 100).toStringAsFixed(1)}%）' : ''}'),
+        Text('原生压缩阈值 ${value['auto_compact_at'] ?? '未知'} · 当前线程剩余未知'),
+        Text("${value['request_id']}${value['attempt'] is int ? ' · 第 ${value['attempt']} 次尝试' : ''}${observed == null ? '' : ' · $observed'}"),
+      ],
+    );
+  }
+
   List<Widget> _runWidgets(Map<String, Object?> run) => [
         if ('${run['error'] ?? ''}'.isNotEmpty)
           Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text('执行说明：${run['error']}')),
+        if (_map(run['context_capacity'])['request_id'] is String && _map(run['context_capacity'])['request_id'] != '')
+          _contextCapacity(_map(run['context_capacity'])),
         if (_map(run['final_output']).isNotEmpty)
           Card(
               child: Padding(

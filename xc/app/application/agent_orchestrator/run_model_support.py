@@ -173,7 +173,18 @@ def preserve_model_requests(run: AgentRun, previous: AgentRun, *, compare_and_sw
         if candidate is None:
             merged[request_id] = copy.deepcopy(original)
             continue
+        frozen_context = ("_context_window", "_context_compact_at", "_context_input_kind")
+        if any(key in candidate and key not in original for key in frozen_context):
+            raise ValueError("historical context capacity cannot be backfilled")
+        if (
+            "_context_input_receipt" in candidate
+            and "_context_input_receipt" not in original
+            and original.get("state") in terminal
+        ):
+            raise ValueError("historical context usage cannot be backfilled")
         for key in (
+            *frozen_context,
+            "_context_input_receipt",
             "model",
             "provider_id",
             "expected_response_model",

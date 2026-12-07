@@ -1354,8 +1354,16 @@ async def run_xiaox_agent(
             recognition_instructions,
         )
 
-        mutate(
-            lambda run, _metadata: initialize_complexity(
+        def record_native_configuration(run: AgentRun, metadata: dict[str, Any]) -> None:
+            # Freeze the live SDK configuration within its original fenced generation.
+            # A gateway fallback can have another capacity without changing that SDK.
+            metadata["_native_context_config"] = {
+                "route_identity": pinned["route_identity"],
+                "generation": generation,
+                "window": config.context_window,
+                "compact_at": config.auto_compact_token_limit,
+            }
+            initialize_complexity(
                 run,
                 model_capacities={
                     "context_window": config.context_window,
@@ -1369,7 +1377,8 @@ async def run_xiaox_agent(
                     ),
                 },
             )
-        )
+
+        mutate(record_native_configuration)
         binding = store.get(run_id)
         skill_rules = [
             rule

@@ -592,6 +592,7 @@ def _claim(
 ) -> tuple[Any, int]:
     from app.application.agent_orchestrator.task_context import ensure_run_trace
     from app.domain.task_lifecycle.budget import budget_exceeded_payload
+    from app.domain.task_lifecycle.native_context import frozen_context_fields
     from app.infrastructure.billing.model_usage import estimate_llm_cost_units
     from app.infrastructure.llm.model_admission import admit_model_call
 
@@ -703,6 +704,9 @@ def _claim(
             run.metadata["reserved_cost_units"] = held + reserve
             calls[request_id] = {
                 "state": "reserved",
+                **frozen_context_fields(
+                    route.identity, route.context_window, metadata, prepared_body
+                ),
                 "reserved_units": reserve,
                 **({"patch_token_reservation": patch_reservation} if patch_limit else {}),
                 "model": route.model,
@@ -1491,6 +1495,16 @@ async def forward_responses(request: Request):
                     call["provider_response_id"] = response_id
                 if response.get("status") in _TERMINAL_STATES:
                     call["termination_reason"] = termination_reason(response)
+                    measured = response_usage(response)
+                    if matches and measured is not None:
+                        call.setdefault(
+                            "_context_input_receipt",
+                            {
+                                "basis": "responses.usage.input_tokens",
+                                "count": measured["prompt_tokens"],
+                                "observed_at": time.time(),
+                            },
+                        )
                 call["duration_ms"] = round((time.monotonic() - attempt_started) * 1000, 1)
 
             await anyio.to_thread.run_sync(lambda: store.update(binding.run_id, record))

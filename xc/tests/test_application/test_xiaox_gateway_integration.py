@@ -171,37 +171,20 @@ def test_real_pinned_cli_private_gateway_clarification_resume_and_billing(
             from tests.test_application.test_xiaox_goal_verifier import response
 
             payload = json.loads(body["input"][1]["content"])
-            if payload.get("task") == "extract_original_goal_obligations":
-                return response(
-                    {
-                        "obligations": [
-                            {
-                                "source_id": "request",
-                                "source": payload["original_request"]["text"],
-                                "kind": "reply",
-                                "acceptance": payload["original_request"]["text"],
-                            }
-                        ],
-                        "unresolved": [],
-                    }
-                )
-            if payload.get("task") == "review_original_goal_obligations":
-                return response(
-                    {
-                        "obligations": [
-                            {
-                                "goal_id": item["goal_id"],
-                                "verdict": "supported",
-                                "reason": "Declared test input",
-                            }
-                            for item in payload["candidate_obligations"]
-                        ],
-                        "omissions": [],
-                        "unresolved": [],
-                    }
-                )
             assert payload["task"] == "verify_runtime_goal" and body["tools"] == []
-            return response(fixture_goal_review(payload, kind="reply"))
+            review = fixture_goal_review(payload, kind="reply")
+            template = review["goals"][0]
+            review["goals"] = [
+                {
+                    **template,
+                    "goal_id": f"reply-{index}",
+                    "source": span["text"],
+                    "source_id": span["source_id"],
+                    "source_span_ids": [span["span_id"]],
+                }
+                for index, span in enumerate(payload["source_batch"])
+            ]
+            return response(review)
         stream_count += 1
         index = stream_count
         if index == 1:
@@ -360,14 +343,19 @@ def test_real_pinned_cli_private_gateway_clarification_resume_and_billing(
         ("queued", "running"),
         ("running", "completed"),
     ]
+    measured = second["context_capacity"]
+    assert measured["window_capacity"] == 32000 and measured["auto_compact_at"] == 28000
+    assert measured["recent_input"] == 128 and measured["status"] == "observed"
+    assert measured["current_remaining"] is None and measured["recent_input_ratio"] is None
+    assert runtime["model_requests"][measured["request_id"]]["purpose"] == "execution"
     assert second["business_completed"] is False and second["output"] == "已收到月份回答"
     assert saved.metadata["xiaox_runtime"]["thread_id"] == thread_id
     assert "waiting_input" not in saved.metadata["xiaox_runtime"]
     assert saved.metadata["xiaox_runtime"]["revoked"] is True
     assert saved.metadata["xiaox_runtime"]["coordinator_active"] is False
-    assert len(requests) == len(saved.llm_calls) == 6
+    assert len(requests) == len(saved.llm_calls) == 4
     calls = saved.metadata["xiaox_runtime"]["model_requests"].values()
-    assert sum(bool(call.get("inventory_job_id")) for call in calls) == 2
+    assert all(not call.get("inventory_job_id") for call in calls)
     assert {
         entry["state"] for entry in saved.metadata["xiaox_runtime"]["model_requests"].values()
     } == {"completed"}
@@ -382,8 +370,8 @@ def test_real_pinned_cli_private_gateway_clarification_resume_and_billing(
         )
         == 1
     )
-    assert saved.metadata["ai_cost_units_total"] == 6
-    assert ledger.get_model_wallet(str(actor.user_id))["balance_units"] == initial_balance - 6
+    assert saved.metadata["ai_cost_units_total"] == 4
+    assert ledger.get_model_wallet(str(actor.user_id))["balance_units"] == initial_balance - 4
     assert all(body["model"] == route.model and body["store"] is False for body in requests)
     assert saved.final_output["business_result"]["status"] == "reply_completed"
     assert saved.final_output["business_result"]["success"] is False

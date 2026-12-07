@@ -391,6 +391,7 @@ def test_verified_child_download_survives_chat_history_and_legacy_replay(monkeyp
     original = json.dumps(metadata)
     archive = SimpleNamespace(
         status="completed",
+        events=[],
         user_id="71",
         metadata={
             "runtime_type": "xiaox",
