@@ -107,6 +107,6 @@
     "instructions": "按收储计划号登记应交量。根据过磅回执号分次点收，记录差异原因，查回待确认数量与交接历史。"
   },
   "backend": {
-    "entry": "blueprints"
+    "entry": "industry_business"
   }
 }

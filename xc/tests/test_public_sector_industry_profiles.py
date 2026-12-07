@@ -44,9 +44,9 @@ def test_profile_discovery_and_existing_industry_identity(industry, mod_id):
     assert meta is not None and meta.industry["id"] == industry
     assert validate_dependencies(meta, [ERP])
     assert not validate_dependencies(meta, [])
-    assert meta.backend_entry == "blueprints"
+    assert meta.backend_entry == "industry_business"
     assert [item["path"] for item in meta.frontend_menu] == [f"/mod/{mod_id}/workspace"]
-    assert (path / "backend/blueprints.py").is_file() and (path / "frontend/routes.js").is_file()
+    assert (path / "frontend/routes.js").is_file()
     assert validate_industry_manifest(path / "manifest.json") == []
 
 

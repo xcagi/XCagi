@@ -42,7 +42,7 @@ def test_agriculture_energy_profile_registered_and_discoverable(industry, mod_id
     assert meta.industry["id"] == industry
     assert validate_dependencies(meta, [ERP])
     assert not validate_dependencies(meta, [])
-    assert meta.backend_entry == "blueprints"
+    assert meta.backend_entry == "industry_business"
     assert any(row["path"] == f"/mod/{mod_id}/handover" for row in meta.frontend_menu)
     catalog = build_onboarding_industry_catalog()
     assert any(row["industry_id"] == industry and row["mod_id"] == mod_id

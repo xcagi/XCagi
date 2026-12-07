@@ -1,6 +1,5 @@
 """Exercise installed service Mod entry points against owner-scoped SQLite storage."""
 
-import importlib.util
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -9,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from tests.fixtures.industry_entry import installed_entry
 
 from app.infrastructure.contracts.industry_package_validator import validate_industry_manifest
 from app.infrastructure.mods.mod_auth import ModContext
@@ -38,10 +39,7 @@ def mount_service(tmp_path, monkeypatch):
     )
 
     def mount(mod_id):
-        path = MODS / mod_id / "backend" / "blueprints.py"
-        spec = importlib.util.spec_from_file_location("service_blueprints", path)
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
+        entry = installed_entry(MODS / mod_id, mod_id)
         app = FastAPI()
         scope.active_mod = mod_id
 

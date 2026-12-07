@@ -38,7 +38,7 @@
     "instructions": "按装配工单号登记应交量。根据测试点收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
   },
   "backend": {
-    "entry": "blueprints"
+    "entry": "industry_business"
   },
   "description": "装配批次送检支持分批确认、差异登记与回执查询。",
   "frontend": {

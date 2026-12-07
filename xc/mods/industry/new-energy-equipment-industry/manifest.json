@@ -38,7 +38,7 @@
     "instructions": "按项目装运指令登记应交量。根据设备点收单号分次点收，记录差异原因，查回待确认数量与交接历史。"
   },
   "backend": {
-    "entry": "blueprints"
+    "entry": "industry_business"
   },
   "description": "项目设备出厂交接支持分批确认、差异登记与回执查询。",
   "frontend": {

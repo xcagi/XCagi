@@ -357,3 +357,27 @@ class TestMaterialRequirements:
         bom_id = bom["data"]["id"]
         assert not svc.preview_material_requirements(bom_id, 1, env["warehouse_id"])["success"]
         assert not svc.create_order({"bom_id": bom_id, "quantity": 1})["success"]
+
+
+def test_preview_material_requirements_through_registered_workflow():
+    from unittest.mock import MagicMock, patch
+
+    from app.domain.shared_services.tools_workflow_registered import _registered_router_mrp
+
+    mock_svc = MagicMock()
+    mock_svc.preview_material_requirements.return_value = {"success": True, "data": {}}
+    with patch(
+        "app.domain.shared_services.manufacturing_service.ManufacturingService",
+        return_value=mock_svc,
+    ):
+        result = _registered_router_mrp(
+            "preview_material_requirements",
+            {"bom_id": 9, "warehouse_id": 3, "quantity": 7},
+            {},
+            "shared",
+            "",
+        )
+    assert result["success"] is True
+    mock_svc.preview_material_requirements.assert_called_once_with(
+        bom_id=9, warehouse_id=3, quantity=7
+    )

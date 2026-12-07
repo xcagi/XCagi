@@ -108,6 +108,6 @@
     "instructions": "按平台履约单号登记应交量。根据物流签收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
   },
   "backend": {
-    "entry": "blueprints"
+    "entry": "industry_business"
   }
 }

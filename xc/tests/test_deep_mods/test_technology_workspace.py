@@ -1,7 +1,6 @@
 """Installed package routes, tenant isolation, persisted transitions and business metrics."""
 import json
 from pathlib import Path
-from runpy import run_path
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +11,7 @@ from app.infrastructure.contracts.industry_package_validator import validate_ind
 from app.infrastructure.mods.mod_auth import ModContextMiddleware
 from app.mod_sdk.industry_seed import industry_mod_id_for, open_industry_seed_mod_ids
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.industry_entry import installed_entry
 from tests.test_deep_mods.test_technology_industry_business import IDS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture
 def enterprise(trusted_actor, tmp_path, monkeypatch):
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path / "workspace"))
-    # Packages are loaded below from their real manifest and blueprint. Keep
+    # Packages are loaded below from their real manifest and host entry. Keep
     # global process installation state independent from the test-owned store.
     monkeypatch.setattr("app.infrastructure.mods.mod_manager.ensure_mod_api_ready", lambda *a, **kw: True)
     owner = trusted_actor(tenant_id=17)
@@ -34,11 +34,10 @@ def enterprise(trusted_actor, tmp_path, monkeypatch):
 
 def client_for(mod):
     directory = ROOT / "mods" / "industry" / mod
-    manifest = json.loads((directory / "manifest.json").read_text())
-    module = run_path(str(directory / "backend" / (manifest["backend"]["entry"] + ".py")))
+    module = installed_entry(directory, mod)
     app = FastAPI()
     app.add_middleware(ModContextMiddleware)
-    module["register_fastapi_routes"](app, mod)
+    module.register_fastapi_routes(app, mod)
     return TestClient(app)
 
 

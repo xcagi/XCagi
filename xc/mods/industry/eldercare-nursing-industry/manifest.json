@@ -234,7 +234,7 @@
     "exports": []
   },
   "backend": {
-    "entry": "blueprints"
+    "entry": "industry_business"
   },
   "public_service_workspace": {
     "schema_version": 1,

@@ -1,11 +1,12 @@
 """Record-level acceptance and archival through the six construction Mod entry points."""
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from tests.fixtures.industry_entry import installed_entry
 
 from app.infrastructure.auth import dependencies
 from app.infrastructure.mods.mod_auth import ModContext
@@ -40,9 +41,7 @@ def workspace(tmp_path, monkeypatch):
     def open_industry(industry):
         mid = industry_mod_id_for(industry)
         root = ROOT / "mods/industry" / mid
-        spec = spec_from_file_location("construction_blueprints", root / "backend/blueprints.py")
-        module = module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = installed_entry(root, mid)
         app = FastAPI()
 
         @app.middleware("http")

@@ -107,6 +107,6 @@
     "instructions": "按销售交付单号登记应交量。根据车辆移交凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
   },
   "backend": {
-    "entry": "blueprints"
+    "entry": "industry_business"
   }
 }

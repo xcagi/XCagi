@@ -1,5 +1,4 @@
 """Exercise the eight service-industry Mods through their packaged FastAPI entry points."""
-import importlib.util
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from tests.fixtures.industry_entry import installed_entry
 
 from app.infrastructure.auth import dependencies
 from app.infrastructure.contracts.industry_package_validator import validate_industry_manifest
@@ -32,9 +33,7 @@ def open_workspace(tmp_path, monkeypatch):
         assert mod_id in open_industry_seed_mod_ids()
         root = ROOT / "mods" / "industry" / mod_id
         assert not validate_industry_manifest(root / "manifest.json")
-        spec = importlib.util.spec_from_file_location("mod_blueprints", root / "backend/blueprints.py")
-        blueprints = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(blueprints)
+        blueprints = installed_entry(root, mod_id)
         app = FastAPI()
 
         @app.middleware("http")

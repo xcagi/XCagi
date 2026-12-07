@@ -10,7 +10,7 @@
     "xcagi-erp-domain-bridge": "*"
   },
   "backend": {
-    "entry": "blueprints"
+    "entry": "industry_business"
   },
   "frontend": {
     "routes": "frontend/routes",

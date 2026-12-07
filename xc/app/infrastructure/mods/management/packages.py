@@ -241,13 +241,16 @@ class ModPackages:
                 elif art == ARTIFACT_EMPLOYEE_PACK:
                     errors.extend(self._ports.employee_errors(manifest))
                 else:
+                    from .industry_entries import ENTRY, load_industry_business_entry
+
                     backend_path = os.path.join(extract_path, "backend")
-                    if os.path.isdir(backend_path):
-                        backend_entry = manifest.get("backend", {}).get("entry", "")
-                        if backend_entry:
-                            entry_file = os.path.join(backend_path, f"{backend_entry}.py")
-                            if not os.path.isfile(entry_file):
-                                errors.append(f"后端入口文件不存在：{backend_entry}.py")
+                    backend_entry = manifest.get("backend", {}).get("entry", "")
+                    if backend_entry == ENTRY:
+                        load_industry_business_entry(extract_path, mod_id)
+                    elif os.path.isdir(backend_path) and backend_entry:
+                        entry_file = os.path.join(backend_path, f"{backend_entry}.py")
+                        if not os.path.isfile(entry_file):
+                            errors.append(f"后端入口文件不存在：{backend_entry}.py")
                     frontend_routes = manifest.get("frontend", {}).get("routes", "")
                     if frontend_routes:
                         route = frontend_routes.removeprefix("frontend/").removesuffix(".js")

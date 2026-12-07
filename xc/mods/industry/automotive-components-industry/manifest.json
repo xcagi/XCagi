@@ -38,7 +38,7 @@
     "instructions": "按线边配送单号登记应交量。根据线边点收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
   },
   "backend": {
-    "entry": "blueprints"
+    "entry": "industry_business"
   },
   "description": "零部件线边交付支持分批确认、差异登记与回执查询。",
   "frontend": {

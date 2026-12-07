@@ -2,11 +2,12 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
-from runpy import run_path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from tests.fixtures.industry_entry import installed_entry
 
 from app.db.models.tenant import Tenant
 from app.infrastructure.contracts.industry_package_validator import validate_industry_manifest
@@ -37,8 +38,8 @@ def client_for(mid):
     mf = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
     app = FastAPI()
     app.add_middleware(ModContextMiddleware)
-    blueprint = run_path(str(base / "backend" / (mf["backend"]["entry"] + ".py")))
-    blueprint["register_fastapi_routes"](app, mid)
+    blueprint = installed_entry(base, mid)
+    blueprint.register_fastapi_routes(app, mid)
     return TestClient(app)
 
 
