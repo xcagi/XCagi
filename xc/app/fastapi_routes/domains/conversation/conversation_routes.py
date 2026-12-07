@@ -31,8 +31,23 @@ def _trace_ai_message_save(payload: dict, *, body: dict, scope: dict) -> dict:
         message = str(body.get("content") or "message saved")
         receipt_context = dict(scope)
         if scope and payload.get("success"):
+            from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
             receipt_context.update(
                 session_id=safe_body["session_id"], _conversation_revision=payload["revision"]
+            )
+            receipt_context["saved_message_sha256_v1"] = canonical_digest(
+                {
+                    "message_id": payload["message_id"],
+                    "user_id": safe_body["user_id"],
+                    "tenant_id": str(scope["tenant_id"]),
+                    "mod_id": scope["mod_id"],
+                    "session_id": safe_body["session_id"],
+                    "revision": payload["revision"],
+                    "role": safe_body["role"],
+                    "intent": safe_body["intent"],
+                    "content": message,
+                }
             )
         run = create_chat_trace_run(
             {
@@ -226,7 +241,7 @@ def ai_message_save(request: Request, body: dict = Body(default_factory=dict)):
         return JSONResponse({"success": False, "message": "消息内容不能为空"}, status_code=400)
 
     user_id_str, scope = _history_identity(request)
-    body = {**body, "user_id": user_id_str}
+    body = {**body, "user_id": user_id_str, "role": role}
     expected_revision = body.get("expected_revision", 0)
     if type(expected_revision) is not int or expected_revision < 0:
         raise HTTPException(status_code=422, detail="invalid expected_revision")

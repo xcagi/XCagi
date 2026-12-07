@@ -54,7 +54,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "PRODUCT_VERSION": product,
         "SOURCE_SHA": SOURCE,
     }
-    subprocess.run(["bash", "-c", dispatch["run"]], env=env, check=True)
+    subprocess.run(["bash", "-c", dispatch["run"]], env=env, cwd=ROOT, check=True)
     argv = argv_log.read_text().splitlines()
     assert argv[:7] == [
         "workflow",
@@ -74,8 +74,37 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "ios_signing_mode=xcode-managed",
     ]
     if approved:
-        assert argv[13:] == ["-f", "ios_marketing_version=2.1.0", "-f", "ios_build_number=010"]
+        assert argv[13:] == ["-f", "ios_marketing_version=2.1.0", "-f", "ios_build_number=10"]
         assert "BLOCKED" not in summary.read_text()
     else:
         assert argv[13:] == []
         assert "iOS BLOCKED" in summary.read_text()
+
+
+@pytest.mark.parametrize(("previous", "next_number", "permitted"), [
+    ("09", "0010", True), ("10", "010", False), ("010", "9", False), ("9", "000", False),
+])
+def test_allocations_are_numeric_across_marketing_and_product_rollovers(previous, next_number, permitted):
+    from scripts.release.ios_candidate_versions import approved_tuple
+
+    raw = json.dumps({"1.0.0.9": {"marketing_version": "1.0.0", "build_number": previous},
+                      "1.0.1.0": {"marketing_version": "1.1.0", "build_number": next_number,
+                                  "source_sha": SOURCE}})
+    for manual in (None, ("1.1.0", next_number)):
+        if permitted:
+            for _ in range(2):
+                assert approved_tuple("1.0.1.0", SOURCE, raw, manual=manual) == ("1.1.0", "10")
+        else:
+            with pytest.raises(ValueError):
+                approved_tuple("1.0.1.0", SOURCE, raw, manual=manual)
+
+
+def test_allocations_reject_conflicting_source_and_manual_numbers():
+    from scripts.release.ios_candidate_versions import approved_tuple
+
+    raw = json.dumps({PRODUCT: {**STORE, "source_sha": SOURCE}})
+    for sha, manual in (("f" * 40, None), (SOURCE, ("2.1.0", "11")), ("", None)):
+        with pytest.raises(ValueError):
+            approved_tuple(PRODUCT, sha, raw, manual=manual)
+    with pytest.raises(ValueError):
+        approved_tuple(PRODUCT, SOURCE, '{"x": {}, "x": {}}')

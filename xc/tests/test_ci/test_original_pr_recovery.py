@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.test_ci.test_self_heal_freshness import (
+from tests.test_ci.self_heal_fixtures import (
     BOT,
     NEW,
     OLD,

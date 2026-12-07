@@ -71,7 +71,6 @@ G11_EXEMPT: dict[str, str] = {
     "xc/tests/test_application/test_enterprise_projection.py": "runtime-convergence projection coverage",
     "xc/tests/test_application/test_native_task_recovery.py": "runtime-convergence recovery coverage",
     "xc/tests/test_application/test_task_dispatcher.py": "runtime-convergence dispatcher coverage",
-    "xc/tests/test_application/test_xiaox_binding.py": "runtime-convergence binding coverage",
     "xc/tests/fixtures/xiaox_http_runtime.py": "runtime-convergence shared xiaox runtime fixture",
 }
 

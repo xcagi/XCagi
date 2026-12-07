@@ -40,34 +40,7 @@ from app.domain.task_lifecycle.subtask_contract import (
 )
 from app.infrastructure.tenant_scope import tenant_scope
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-
-
-@pytest.fixture
-def admission_env(trusted_actor, monkeypatch):
-    actor = trusted_actor(user_id=71, tenant_id=7, permissions=["tool.finance.ledger_query"])
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
-    queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
-    set_agent_run_repository_for_tests(repository)
-    set_task_execution_repository_for_tests(queue)
-    invocations = []
-
-    def execute_in_process(self, step, *, runtime_context, deadline_monotonic):
-        invocations.append((step.tool_id, step.action, runtime_context["run_id"]))
-        return self.execute(step, runtime_context=runtime_context)
-
-    monkeypatch.setattr(AgentToolExecutor, "execute_with_deadline", execute_in_process)
-    try:
-        yield SimpleNamespace(
-            actor=actor,
-            repository=repository,
-            runner=AgentOrchestrator(repository=repository),
-            queue=queue,
-            invocations=invocations,
-        )
-    finally:
-        set_agent_run_repository_for_tests(None)
-        set_task_execution_repository_for_tests(None)
+from tests.fixtures.task_admission import admission_env as admission_env
 
 
 def _plan(key, *, metadata=None):
