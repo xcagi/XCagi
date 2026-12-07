@@ -239,7 +239,33 @@ if ($OfflinePairing) {
     $data = Get-EnvelopeData $payload
     $code = @($data.shortCode, $data.code, $data.pairingCode) | Where-Object { $_ } | Select-Object -First 1
     if ($payload.code -ne 200 -or $payload.success -isnot [bool] -or -not $payload.success -or
-        [string]$code -cnotmatch '^[0-9]{6}$') { throw 'Missing a valid issued pairing code' }
+        [string]$code -cnotmatch '^[0-9]{6}
+  Invoke-XcagiJson '/api/mod/xcagi-erp-domain-bridge/products/list?page=1&per_page=1' | Out-Null
+  'code=200'
+}
+
+Invoke-Check 'erp-mod-purchase-units' {
+  Invoke-XcagiJson '/api/mod/xcagi-erp-domain-bridge/purchase_units' | Out-Null
+  'code=200'
+}
+
+Invoke-Check 'compat-products-list-anonymous-denied' {
+  $status = Invoke-XcagiExpectDenied '/api/products/list?page=1&per_page=1'
+  "code=$status"
+}
+
+Invoke-Check 'compat-purchase-units-anonymous-denied' {
+  $status = Invoke-XcagiExpectDenied '/api/purchase_units'
+  "code=$status"
+}
+
+Write-Host "SMOKE_PASS=$script:PassCount"
+Write-Host "SMOKE_FAIL=$script:FailCount"
+
+if ($script:FailCount -ne 0) {
+  throw "Installed Windows smoke failed: $script:FailCount"
+}
+) { throw 'Missing a valid issued pairing code' }
     'code=200; issued=true'
   }
 }

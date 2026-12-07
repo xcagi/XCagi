@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>更新日志 | XCAGI 产品下载</title>
+  <meta name="description" content="XCAGI 版本历史、每日候选、正式发布与当前可下载制品。历史演进和当前下载状态独立核验。" />
+  <link rel="canonical" href="https://xiu-ci.com/download/releases" />
+  <meta property="og:url" content="https://xiu-ci.com/download/releases" />
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #182739; background: #f5f7fa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    a { color: #1756a0; text-underline-offset: .2em; }
+    header, footer { background: white; border-block: 1px solid #e0e6ed; }
+    .wrap { max-width: 1040px; margin: auto; padding: 24px; }
+    header .wrap, footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+    nav { display: flex; flex-wrap: wrap; gap: 16px; }
+    h1 { margin: 12px 0; font-size: clamp(2rem, 5vw, 3.4rem); letter-spacing: -.045em; }
+    h2 { margin: 0 0 12px; font-size: 1.4rem; }
+    h3 { margin: 8px 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+    p, li { line-height: 1.7; }
+    .intro { padding: 36px 0 12px; }
+    .intro p, .muted { color: #526275; }
+    .panel, article { background: white; border: 1px solid #dce4ec; border-radius: 12px; padding: 20px; margin: 16px 0; }
+    .tag { font-size: .85rem; padding: 4px 8px; background: #edf2f7; border-radius: 5px; display: inline-block; }
+    .versions { display: grid; gap: 6px; padding-left: 22px; }
+    .history { padding-left: 0; list-style: none; }
+    .history li { overflow-wrap: anywhere; }
+    .note-list { padding-left: 22px; }
+    .release-heading { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; }
+    .release-heading time { color: #526275; font-size: .9rem; }
+    .summary { color: #526275; }
+    @media (max-width: 600px) { .wrap { padding: 16px; } .panel, article { padding: 16px; } }
+  </style>
+</head>
+<body>
+<header><div class="wrap"><strong>XCAGI · 产品更新日志</strong><nav aria-label="更新日志导航"><a href="/">官网</a><a href="/download">产品下载</a><a href="/download/releases" aria-current="page">版本历史</a><a href="/contact.html">安装支持</a></nav></div></header>
+<main class="wrap">
+  <section class="intro">
+    <p>RELEASE NOTES</p>
+    <h1>XCAGI 版本历史</h1>
+    <p>逐版了解产品演进。每日构建候选、历史里程碑和正式发布分开展示；历史记录不等于当前可下载安装包。</p>
+    <p><a href="/download">查看当前可下载版本</a></p>
+  </section>
+  <section class="panel" aria-labelledby="current-title">
+    <h2 id="current-title">当前下载版本</h2>
+    <p id="current-pointer" aria-live="polite">正在核对官方下载指针…</p>
+    <ul class="versions" id="current-platforms" aria-label="各平台下载状态"></ul>
+    <p class="muted">下载状态依据线上正式指针与制品清单核对，不由历史条目推断。</p>
+  </section>
+  <section aria-labelledby="history-title">
+    <h2 id="history-title">逐版更新日志</h2>
+    <p class="summary" id="history-summary" aria-live="polite">正在获取版本历史…</p>
+    <ol class="history" id="release-history" aria-label="版本演进记录"></ol>
+    <p class="muted">历史来源：<a href="https://github.com/xcagi/XCagi/blob/main/xc/config/download_release.json">XCAGI 发布目录</a>的公开脱敏投影。页面自动同步，不直接读取内部目录，也不以历史记录作为安装包授权。</p>
+  </section>
+</main>
+<footer><div class="wrap"><span>© 成都修茈科技有限公司 · XCAGI 更新日志</span><a href="/download">返回下载中心</a></div></footer>
+<script src="/release-data.js"></script>
+<script>
+;(function () {
+  'use strict'
+  var releases = window.XCReleaseData
+  var pointerEl = document.getElementById('current-pointer')
+  var platformsEl = document.getElementById('current-platforms')
+  var summaryEl = document.getElementById('history-summary')
+  var historyEl = document.getElementById('release-history')
+  if (!releases) {
+    pointerEl.textContent = '下载版本服务暂不可用'
+    summaryEl.textContent = '版本历史服务暂不可用，请刷新页面重试'
+    return
+  }
+  function element(tag, text, className) {
+    var el = document.createElement(tag)
+    if (className) el.className = className
+    if (typeof text === 'string') el.textContent = text
+    return el
+  }
+  function strings(value) {
+    return Array.isArray(value) ? value.filter(function (item) { return typeof item === 'string' && item.trim() }) : []
+  }
+  function stateLabel(release) {
+    if (release.kind === 'milestone') return '历史里程碑'
+    switch (release.publication_state) {
+      case 'candidate': return '候选构建（非正式发布）'
+      case 'accepted': return '已验收（未证明已发布）'
+      case 'published': return '历史已发布（不代表当前可下载）'
+      case 'withdrawn': return '已撤回'
+      default: return '历史记录 · 发布状态待核实'
+    }
+  }
+  function render(snapshot) {
+    var current = releases.view(snapshot.pointer, snapshot.manifest, snapshot.windowsHotfix)
+    pointerEl.textContent = current.version ? '官方下载指针版本 v' + current.version : '官方下载指针暂不可用'
+    platformsEl.replaceChildren()
+    ;[['win', 'x64', 'Windows x64'], ['mac', 'arm64', 'macOS Apple Silicon'], ['mac', 'x64', 'macOS Intel'], ['android', '', 'Android 实验版']].forEach(function (row) {
+      var platform = current.platform(row[0], row[1])
+      var status = platform.artifact ? 'v' + platform.version + ' · ' + platform.channel : '未开放 / 未核实'
+      platformsEl.append(element('li', row[2] + '：' + status))
+    })
+
+    var projection = snapshot.history
+    historyEl.replaceChildren()
+    if (!projection || !Array.isArray(projection.release_history)) {
+      summaryEl.textContent = '版本历史暂不可用，将自动重试；不使用旧数据冒充最新历史。'
+      return
+    }
+    var history = releases.history(projection.release_history)
+    var candidates = history.filter(function (release) { return release.kind !== 'milestone' && release.publication_state === 'candidate' }).length
+    summaryEl.textContent = String(history.length) + ' 条去重演进记录 · ' + candidates + ' 条候选记录（均非正式发布次数）'
+    if (!history.length) summaryEl.textContent += ' · 暂无记录'
+    history.forEach(function (release) {
+      var item = element('li')
+      var article = element('article')
+      var heading = element('div', '', 'release-heading')
+      heading.append(element('h3', 'v' + release.version + (typeof release.title === 'string' && release.title ? ' · ' + release.title : '')))
+      var date = typeof release.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(release.date) ? release.date : ''
+      if (date) {
+        var time = element('time', date)
+        time.dateTime = date
+        heading.append(time)
+      }
+      article.append(heading, element('span', stateLabel(release), 'tag'))
+      if (release.version === current.version) article.append(element('p', '与当前下载指针版本一致；各平台仍需独立核对。', 'muted'))
+      var platforms = strings(release.platforms)
+      if (platforms.length) article.append(element('p', '记录涉及平台：' + platforms.join('、'), 'muted'))
+      var notes = strings(release.notes)
+      if (notes.length) {
+        var noteList = element('ul', '', 'note-list')
+        notes.forEach(function (note) { noteList.append(element('li', note)) })
+        article.append(noteList)
+      }
+      item.append(article)
+      historyEl.append(item)
+    })
+  }
+  function readHistoryPage() {
+    // The two reads are independent. A missing public pointer never invalidates
+    // a valid history projection, and a missing history never promotes a candidate.
+    return Promise.all([
+      releases.readSnapshot(),
+      releases.fetchJson('/data/release-history.json')
+    ]).then(function (results) {
+      return Object.assign({}, results[0], { history: results[1] })
+    })
+  }
+  if (typeof releases.watch === 'function' && typeof releases.readSnapshot === 'function') {
+    releases.watch(render, readHistoryPage)
+  } else {
+    // During staggered site deployment, older shared code can still render once.
+    Promise.all([
+      releases.fetchJson('/download-release.json').then(function (pointer) {
+        var url = releases.manifestUrl(pointer)
+        return Promise.resolve(url ? releases.fetchJson(url) : null).then(function (manifest) {
+          return { pointer: pointer, manifest: manifest }
+        })
+      }),
+      releases.fetchJson('/download-windows-hotfix.json'),
+      releases.fetchJson('/data/release-history.json')
+    ]).then(function (results) {
+      render(Object.assign({}, results[0], { windowsHotfix: results[1], history: results[2] }))
+    })
+  }
+})()
+</script>
+</body>
+</html>
