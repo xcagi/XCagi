@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.db.models import PurchaseOrder, ShipmentRecord, Supplier
+from app.db.models import FinancialTransaction, PurchaseOrder, ShipmentRecord, Supplier
 from app.fastapi_routes.finance import router
 
 
@@ -51,6 +51,24 @@ def finance_client(tmp_sqlite_db, monkeypatch):
                     amount=amount,
                 )
             )
+        for tenant, kind, amount, status, when in (
+            (1, "receipt", 100, "completed", datetime(2024, 1, 31)),
+            (1, "payment", 30, "completed", datetime(2024, 1, 31)),
+            (1, "receipt", 250, "completed", datetime(2024, 2, 1, 12)),
+            (1, "payment", 80, "completed", datetime(2024, 2, 1, 14)),
+            (1, "receipt", 1, "completed", datetime(2024, 2, 1, 14, 0, 0, 1)),
+            (1, "payment", 999, "pending", datetime(2024, 2, 1, 13)),
+            (2, "receipt", 888, "completed", datetime(2024, 2, 1, 13)),
+        ):
+            db.add(
+                FinancialTransaction(
+                    tenant_id=tenant,
+                    transaction_type=kind,
+                    amount=amount,
+                    status=status,
+                    transaction_date=when,
+                )
+            )
     monkeypatch.setattr("app.db.session.SessionLocal", factory)
     app = FastAPI()
     app.include_router(router)
@@ -84,3 +102,21 @@ def test_payables_includes_order_on_first_day(finance_client):
     result = finance_client.get("/api/finance/payables", params=period).json()
     assert result["total"] == 1
     assert [(row["order_no"], row["outstanding"]) for row in result["data"]] == [("2024-02-01", 1)]
+
+
+@pytest.mark.parametrize(
+    ("period", "receipt", "payment"),
+    [
+        ({"start_date": "2024-01-01", "end_date": "2024-01-31"}, 100, 30),
+        ({"start_date": "2024-02-01T12:00:00", "end_date": "2024-02-01T14:00:00"}, 250, 80),
+        ({"start_date": "2024-02-01T14:00:00"}, 1, 80),
+        ({"end_date": "2024-02-01T12:00:00"}, 350, 30),
+        ({"start_date": "2024-03-01"}, 0, 0),
+        ({}, 351, 110),
+    ],
+)
+def test_dashboard_manual_flows_follow_report_period(finance_client, period, receipt, payment):
+    response = finance_client.get("/api/finance/dashboard", params=period)
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert (data["manual_receipt"], data["manual_payment"]) == (receipt, payment)

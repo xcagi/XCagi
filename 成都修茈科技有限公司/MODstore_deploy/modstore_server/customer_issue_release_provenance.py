@@ -21,6 +21,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from modstore_server.release_convergence import _fetch_json, _fetch_text
+
 UPDATE_PUBLIC_KEY = (
     "-----BEGIN PUBLIC KEY-----\n"
     "MCowBQYDK2VwAyEAO6AeYJ05qwfSgpGR7+FZiL6cY0uGtSJVRqIiws3P6N8=\n"
@@ -34,36 +36,8 @@ _FEEDS = (
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
-def _fetch_json(url: str) -> dict[str, Any]:
-    headers = {"Accept": "application/json"}
-    with httpx.Client(
-        timeout=httpx.Timeout(10.0, connect=5.0), trust_env=False
-    ) as client:
-        response = client.get(url, headers=headers)
-        response.raise_for_status()
-        payload = response.json()
-    if not isinstance(payload, dict):
-        raise TypeError("expected JSON object")
-    return payload
-
-
-def _fetch_text(url: str) -> str:
-    with httpx.Client(
-        timeout=httpx.Timeout(10.0, connect=5.0), trust_env=False
-    ) as client:
-        response = client.get(url, headers={"Accept": "text/yaml,text/plain"})
-        response.raise_for_status()
-        return response.text
-
-
 def _archive_path(host_sha: str) -> Path:
-    try:
-        from modstore_server.mod_scaffold_runner import modstore_library_path
-    except ModuleNotFoundError as exc:
-        if exc.name != "modstore_server.mod_scaffold_runner":
-            raise
-        # The public contract can verify the live signed feed without a private library.
-        raise FileNotFoundError("Host release archive is unavailable") from exc
+    from modstore_server.mod_scaffold_runner import modstore_library_path
 
     return (
         Path(modstore_library_path()).resolve().parent
@@ -113,9 +87,7 @@ def _signed_release(text: str, host_sha: str, source_url: str) -> dict[str, Any]
             return None
         if not str(item.get("url") or "") or int(item.get("size") or 0) <= 0:
             return None
-        artifacts.append(
-            {"file": item["url"], "sha512": digest, "size": int(item["size"])}
-        )
+        artifacts.append({"file": item["url"], "sha512": digest, "size": int(item["size"])})
     return {
         "git_sha": host_sha,
         "source_ref": "main",
@@ -147,12 +119,11 @@ def resolve_host_release(host_sha: str) -> dict[str, Any] | None:
             if release is None:
                 continue
             comparison = _fetch_json(
-                f"https://api.github.com/repos/xcagi/XCagi/compare/main...{host_sha}"
+                f"https://api.github.com/repos/42433422/XCMAX/compare/main...{host_sha}"
             )
             if comparison.get("status") not in {"behind", "identical"}:
                 continue
-            merge_base = comparison.get("merge_base_commit")
-            if not isinstance(merge_base, dict) or merge_base.get("sha") != host_sha:
+            if (comparison.get("merge_base_commit") or {}).get("sha") != host_sha:
                 continue
             release["main_comparison_url"] = comparison.get("html_url", "")
             if archived_text is None:
