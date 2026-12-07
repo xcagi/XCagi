@@ -3,7 +3,7 @@
 
 七元契约沿用 cvm_autonomy_watcher.py：
   Signal(schedule 每 10 分钟 / workflow_dispatch) →
-  Diagnosis(6 surface 探测 + body_contains 断言) →
+  Diagnosis(官网页面及静态资源探测 + body_contains 断言) →
   Action(escalate → approval_ledger → IncidentEvent(scope=website)) →
   Policy(fail-open: ledger 写入失败不阻断探测) →
   Adapter(httpx GET) →
@@ -124,6 +124,17 @@ DEFAULT_SURFACES: list[SurfaceSpec] = [
         path="/partials/header.html",
         body_contains=["nav", "header", "成都修茈"],
         body_not_contains=["404 Not Found"],
+    ),
+    SurfaceSpec(
+        name="official_download",
+        path="/download",
+        body_contains=['id="download-list"'],
+    ),
+    SurfaceSpec(
+        name="partials_navigation_css",
+        path="/partials/navigation.css",
+        body_contains=[".site-header .brand-seal img"],
+        body_not_contains=["<html", "<!DOCTYPE html"],
     ),
     SurfaceSpec(
         name="partials_loader",

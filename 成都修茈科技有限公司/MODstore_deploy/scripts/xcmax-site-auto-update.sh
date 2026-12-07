@@ -84,7 +84,7 @@ git_sync_repo() {
 
 # Vite build 会把 public/ 根文件复制到 dist/；服务器常无法 npm build，需手动同步避免 SPA 回退 index.html
 sync_market_public_assets() {
-  node "${XCMAX_ROOT}/scripts/dev/materialize_media_assets.mjs" market || return $?
+  node "${XCMAX_ROOT}/${MODSTORE_PREFIX}/market/scripts/materialize-site-brand.mjs" || return $?
   local pub="${MODSTORE_ROOT}/market/public"
   local dist="${MODSTORE_ROOT}/market/dist"
   if [[ ! -d "$pub" || ! -d "$dist" ]]; then
@@ -105,6 +105,25 @@ sync_market_public_assets() {
   fi
 }
 
+# Each page and its shared navigation files are replaced by rename, on the
+# destination filesystem. Publish dependencies before HTML that references them.
+publish_public_file() {
+  local source="$1" destination="$2" temporary
+  temporary="$(mktemp "${destination}.XXXXXX")" || return 1
+  if ! install -m 644 "$source" "$temporary" || ! mv -f "$temporary" "$destination"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+}
+
+publish_corp_navigation() {
+  local source="$1" destination="$2" file
+  mkdir -p "$destination/partials" || return 1
+  for file in navigation.css loader.js header.html footer.html; do
+    publish_public_file "$source/partials/$file" "$destination/partials/$file" || return 1
+  done
+}
+
 # 误将 market/dist 作整站 root 时，把官网 *.html 同步进 dist（跳过 index.html，保留 Vue 入口）
 sync_corp_pages_to_dist_fallback() {
   local corp="${SITE_ROOT}"
@@ -113,25 +132,10 @@ sync_corp_pages_to_dist_fallback() {
     return 0
   fi
   local n=0
-  for f in "$corp"/*.html; do
-    [[ -f "$f" ]] || continue
-    local base
-    base="$(basename "$f")"
-    if [[ "$base" == "index.html" ]]; then
-      continue
-    fi
-    cp -af "$f" "${dist}/"
-    n=$((n + 1))
-  done
+  publish_corp_navigation "$corp" "$dist" || return 1
   for f in styles.css main.js contact-intake.js contact-channels.js visualization.js release-data.js; do
     if [[ -f "${corp}/${f}" ]]; then
       cp -af "${corp}/${f}" "${dist}/"
-      n=$((n + 1))
-    fi
-  done
-  for f in sunbird-logo.png partner-emblem-logo.png xiu-ci-logo.png; do
-    if [[ -f "${corp}/assets/${f}" ]]; then
-      cp -af "${corp}/assets/${f}" "${dist}/assets/"
       n=$((n + 1))
     fi
   done
@@ -140,6 +144,16 @@ sync_corp_pages_to_dist_fallback() {
     cp -af "${corp}/assets/." "${dist}/assets/"
     n=$((n + 1))
   fi
+  for f in "$corp"/*.html; do
+    [[ -f "$f" ]] || continue
+    local base
+    base="$(basename "$f")"
+    if [[ "$base" == "index.html" ]]; then
+      continue
+    fi
+    publish_public_file "$f" "$dist/$base" || return 1
+    n=$((n + 1))
+  done
   if [[ "$n" -gt 0 ]]; then
     log "官网静态已镜像到 market/dist（${n} 项，developer.html 等；勿长期依赖此路径）"
   fi
@@ -147,7 +161,7 @@ sync_corp_pages_to_dist_fallback() {
 
 # 官网 widget：nginx alias /corp-butler/ → 成都修茈科技有限公司/corp-butler/
 sync_corp_butler_assets() {
-  node "${XCMAX_ROOT}/scripts/dev/materialize_media_assets.mjs" market || return $?
+  node "${XCMAX_ROOT}/${MODSTORE_PREFIX}/market/scripts/materialize-site-brand.mjs" || return $?
   local corp_dir="${XCMAX_ROOT}/${SITE_SUBDIR}/corp-butler"
   # Build from the Git worktree. MODSTORE_ROOT may point at the immutable live
   # release, which is published only after this function completes.
@@ -361,8 +375,8 @@ guard_corp_download_marker() {
 publish_site_static_to_live() {
   local git_site="${XCMAX_ROOT}/${SITE_SUBDIR}"
   if [[ ! -d "$git_site" ]]; then
-    log "WARN: git site tree missing: $git_site"
-    return 0
+    log "ERROR: git site tree missing: $git_site"
+    return 1
   fi
   # History has its own canonical projection; keep the legacy presentation if present.
   if ! python3 "$XCMAX_ROOT/xc/scripts/release/public_release_notes.py" \
@@ -371,21 +385,24 @@ publish_site_static_to_live() {
     log "ERROR: release history projection missing or stale"
     return 1
   fi
-  # Restore exact legacy URLs before exposing either the Git tree or a live copy.
-  if ! python3 "$git_site/scripts/evidence_assets.py" materialize; then
-    log "ERROR: evidence reconstruction failed; stop before publishing static pages"
-    return 1
-  fi
-  if ! node "${XCMAX_ROOT}/scripts/dev/materialize_media_assets.mjs" marketing; then
-    log "ERROR: shared media reconstruction failed; stop before publishing static pages"
-    return 1
-  fi
+  # The unified repository tracks the site's published media at their final URLs.
+  # Verify the same navigation projection checked by CI, and its actual dependencies.
+  node "$git_site/partials/sync-navigation.mjs" --check || return 1
+  local asset
+  for asset in partials/navigation.css partials/loader.js partials/header.html partials/footer.html \
+               assets/xiu-ci-logo.png assets/brand-logo.jpg assets/screenshots/hero-workforce.png \
+               main.js release-data.js; do
+    if [[ ! -s "$git_site/$asset" ]]; then
+      log "ERROR: missing official site asset: $asset"
+      return 1
+    fi
+  done
   local live_site git_real
   live_site="$(readlink -f "$SITE_ROOT" 2>/dev/null || printf '%s' "$SITE_ROOT")"
   git_real="$(readlink -f "$git_site" 2>/dev/null || printf '%s' "$git_site")"
   if [[ -z "$live_site" || ! -d "$live_site" ]]; then
-    log "WARN: live site root missing: $SITE_ROOT"
-    return 0
+    log "ERROR: live site root missing: $SITE_ROOT"
+    return 1
   fi
   if [[ "$live_site" == "$git_real" ]]; then
     log "live site root == git tree，无需二次发布"
@@ -398,7 +415,8 @@ publish_site_static_to_live() {
   chmod u+w "$live_site/partials" "$live_site/assets" 2>/dev/null || true
   local f base
   shopt -s nullglob
-  for f in "$git_site"/*.html "$git_site"/styles.css "$git_site"/main.js "$git_site"/contact-intake.js \
+  publish_corp_navigation "$git_site" "$live_site" || return 1
+  for f in "$git_site"/styles.css "$git_site"/main.js "$git_site"/contact-intake.js \
            "$git_site"/contact-channels.js "$git_site"/release-data.js \
            "$git_site"/visualization.js "$git_site"/world-will.js "$git_site"/world-will-ticker.js \
            "$git_site"/world-will-ticker.css \
@@ -416,9 +434,6 @@ publish_site_static_to_live() {
   log "保留发布流程管理的 download-release.json（缺失时不推断发布）"
   if [[ -e "$live_site/download-windows-hotfix.json" ]]; then
     log "保留发布流程管理的 download-windows-hotfix.json"
-  fi
-  if [[ -d "$git_site/partials" ]]; then
-    cp -af "$git_site/partials/." "$live_site/partials/"
   fi
   if [[ -d "$git_site/assets" ]]; then
     cp -af "$git_site/assets/." "$live_site/assets/"
@@ -446,6 +461,9 @@ publish_site_static_to_live() {
       rm -f "$projection_tmp"
       return 1
     fi
+  done
+  for f in "$git_site"/*.html; do
+    publish_public_file "$f" "$live_site/${f##*/}" || return 1
   done
   # Keep release root traversable for unprivileged nginx after chmod u+w above.
   chmod a+rx "$live_site" 2>/dev/null || true
@@ -599,9 +617,9 @@ fi
 
 if [[ "$REPO_CHANGED" != true ]]; then
   sync_market_public_assets
-  sync_corp_pages_to_dist_fallback
   sync_corp_butler_assets
   publish_site_static_to_live
+  sync_corp_pages_to_dist_fallback
   ensure_market_dist || true
   validate_market_dist_identity || true
   log "XCMAX 无新提交，已检查 public→dist / corp-butler / market/dist"
@@ -644,11 +662,11 @@ if [[ -z "$OLD_XCMAX_SHA" ]]; then
 fi
 
 sync_market_public_assets
-sync_corp_pages_to_dist_fallback
 sync_corp_butler_assets
 # corp-butler is built into the Git worktree; publish it after the build so
 # nginx's immutable live root never keeps a stale bundle.
 publish_site_static_to_live
+sync_corp_pages_to_dist_fallback
 ensure_market_dist || true
 validate_market_dist_identity || true
 
