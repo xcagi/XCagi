@@ -87,10 +87,11 @@ async def _run_cmd(
     cwd: str | Path | None = None,
     timeout: int = _DEFAULT_TIMEOUT,
     env: dict[str, str] | None = None,
+    approved_interpreter: dict | None = None,
 ) -> Payload:
     """执行命令并返回结构化结果。"""
     return await CommandRunner(asyncio.create_subprocess_exec, dict(os.environ)).run(
-        args, cwd=cwd, timeout=timeout, env=env
+        args, cwd=cwd, timeout=timeout, env=env, approved_interpreter=approved_interpreter
     )
 
 
@@ -111,6 +112,12 @@ async def _api_call(method: str, path: str, *, api_base: str | None = None, **kw
 
 def _quality() -> QualityPorts:
     return QualityPorts(_FHD_ROOT, _SCRIPTS, _PYTHON, _run_cmd, _run_python_script)
+
+
+def quality_interpreter_identity() -> dict:
+    from app.utils.host_interpreter import interpreter_identity
+
+    return interpreter_identity(_quality().python)
 
 
 def _release() -> ReleasePorts:

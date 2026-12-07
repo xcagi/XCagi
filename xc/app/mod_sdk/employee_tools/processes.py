@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Protocol
 
+from app.utils.host_interpreter import InterpreterIdentityError, checked_interpreter
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .employee_tool_ports import Payload
@@ -61,16 +63,24 @@ class CommandRunner:
         cwd: str | Path | None = None,
         timeout: int = 120,
         env: dict[str, str] | None = None,
+        approved_interpreter: dict | None = None,
     ) -> Payload:
         process: asyncio.subprocess.Process | None = None
         try:
-            process = await self._spawn(
-                *args,
-                cwd=str(cwd) if cwd else None,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env={**self._environment, **(env or {})},
+            guard = (
+                checked_interpreter(args[0], expected=approved_interpreter)
+                if approved_interpreter is not None
+                else nullcontext((None, {}))
             )
+            with guard as (identity, launch):
+                process = await self._spawn(
+                    *args,
+                    cwd=str(cwd) if cwd else None,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env={**self._environment, **(env or {})},
+                    **launch,
+                )
             communication = process.communicate()
             try:
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(communication, timeout=timeout)
@@ -83,7 +93,10 @@ class CommandRunner:
                 "stdout": stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else "",
                 "stderr": stderr_bytes.decode("utf-8", errors="replace") if stderr_bytes else "",
                 "ok": process.returncode == 0,
+                **({"host_interpreter": identity} if identity is not None else {}),
             }
+        except InterpreterIdentityError:
+            raise
         except TimeoutError:
             return {
                 "returncode": -1,

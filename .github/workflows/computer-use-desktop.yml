@@ -13,6 +13,13 @@ on:
       - "xc/app/infrastructure/document_parsing/ocr.py"
       - "xc/tests/fixtures/computer_use_runtime.py"
       - "xc/tests/fixtures/windows_controls_live.ps1"
+      - "xc/app/application/agent_orchestrator/verification_development.py"
+      - "xc/app/mod_sdk/employee_specialized_tools.py"
+      - "xc/app/mod_sdk/employee_tools/employee_tool_ports.py"
+      - "xc/app/mod_sdk/employee_tools/processes.py"
+      - "xc/app/mod_sdk/employee_tools/quality.py"
+      - "xc/app/utils/host_interpreter.py"
+      - "xc/tests/test_utils/test_host_interpreter.py"
       - "xc/tests/test_computer_use_macos_live.py"
       - "xc/tests/test_computer_use_x11_live.py"
       - "xc/tests/test_windows_controls_live.py"
@@ -101,5 +108,56 @@ jobs:
         with:
           name: desktop-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desktop.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  host-interpreter:
+    name: Approved Python interpreter on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      PYTHONPATH: .
+      XCAGI_SKIP_INTENT_LLM: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install locked test dependencies
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify approved interpreter identity and check the JUnit receipt
+        shell: python
+        run: |
+          import os
+          import subprocess
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          sha = os.environ["GITHUB_SHA"]
+          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == sha
+          report = Path(os.environ["RUNNER_TEMP"]) / "host-interpreter.xml"
+          subprocess.run([
+              "uv", "run", "--no-sync", "python", "-m", "pytest", "-q", "-o", "addopts=",
+              "-o", f"junit_suite_name={sha}", f"--junitxml={report}",
+              "tests/test_utils/test_host_interpreter.py",
+          ], check=True)
+          suite, = ElementTree.parse(report).findall("./testsuite")
+          assert suite.attrib["name"] == sha and int(suite.attrib["tests"]) > 0
+          assert all(suite.attrib[key] == "0" for key in ("errors", "failures", "skipped"))
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: host-interpreter-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host-interpreter.xml
           if-no-files-found: error
           retention-days: 7
