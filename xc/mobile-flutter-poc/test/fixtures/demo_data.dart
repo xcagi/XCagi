@@ -1,6 +1,7 @@
-import '../models/conversation.dart';
-import '../policy/pinned_ids.dart';
-import 'duty_roster_ssot.dart';
+// Test-only sample conversations; never use as a production fallback.
+import 'package:xcagi_flutter_poc/src/models/conversation.dart';
+import 'package:xcagi_flutter_poc/src/policy/pinned_ids.dart';
+import 'package:xcagi_flutter_poc/src/data/duty_roster_ssot.dart';
 
 final demoConversations = <ConversationItem>[
   const ConversationItem(
