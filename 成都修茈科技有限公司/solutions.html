@@ -5,7 +5,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>解决方案 | 成都修茈科技有限公司 | XCAGI</title>
-    <link rel="stylesheet" href="./styles.css?v=20261207flatconsultation" />
+    <link rel="stylesheet" href="./styles.css?v=20261207singleconsultation" />
       <meta name="description" content="与小X职业顾问交流，梳理真实业务需求，探索适合企业的 AI 员工和业务模块。" />
     <meta property="og:site_name" content="XCAGI" />
     <meta property="og:title" content="解决方案 | 成都修茈科技有限公司 | XCAGI" />
@@ -115,7 +115,6 @@
     <div class="container consultation-container">
       <div class="consultation-heading">
         <h1 id="consultation-title">在线咨询与解决方案</h1>
-        <p>和小X聊聊你的业务，或预约人工顾问。</p>
         <a class="consultation-contact-link" href="#contact-channels">联系方式</a>
       </div>
       <nav class="consultation-switch" aria-label="咨询方式">
@@ -129,37 +128,27 @@
       </div>
       <section id="human-consultation" class="consultation-human consultation-view" aria-label="预约人工回访">
         <div id="quick-inquiry-panel" class="consultation-callback">
-              <div class="consultation-callback-intro">
-                <p class="consultation-kicker">XCAGI · 企业服务</p>
-                <h2 id="quick-inquiry">一对一人工咨询</h2>
-                <p>简单描述你的业务需求，顾问将根据你留下的联系方式跟进。</p>
-                <div class="consultation-callback-links">
-                  <a href="mailto:970882904@qq.com">970882904@qq.com</a>
-                  <a href="#contact-channels">企业微信 / 抖音</a>
-                  <a href="#full-inquiry">详细企业需求（选填）</a>
-                </div>
-                <small>成都修茈科技有限公司</small>
-              </div>
-              <div class="consultation-callback-content">
-                <h2>留下咨询需求</h2>
-                <form class="contact-quick" id="quick-contact-form">
-                  <div class="contact-quick-grid">
-                    <label>姓名 / 公司<input name="name" autocomplete="name" maxlength="128" placeholder="你的称呼或公司名称" required /></label>
-                    <label>联系邮箱<input name="email" type="email" autocomplete="email" maxlength="256" placeholder="方便顾问回复的邮箱" required /></label>
-                    <label>想解决什么问题<textarea name="message" maxlength="4000" rows="4" placeholder="例如：订单对账、客服自动化、企业本地部署" required></textarea></label>
-                  </div>
-                  <label class="quick-privacy"><input type="checkbox" required /> <span>我已阅读并同意<a href="/privacy.html">用户协议与隐私政策</a></span></label>
-                  <button class="btn btn-accent" type="submit">提交咨询，预约顾问联系</button>
-                  <p id="quick-contact-error" class="form-error" role="alert"></p>
-                </form>
-                <div id="quick-contact-success" class="form-success" role="status" hidden>已收到咨询信息。顾问将根据你留下的联系方式跟进，也可以继续<a href="#full-inquiry">完善企业需求</a>。</div>
-              </div>
+          <h2 id="quick-inquiry">预约人工回访</h2>
+          <form class="contact-quick" id="quick-contact-form">
+            <div class="contact-quick-grid">
+              <label>姓名 / 公司<input name="name" autocomplete="name" maxlength="128" placeholder="你的称呼或公司名称" required /></label>
+              <label>联系邮箱<input name="email" type="email" autocomplete="email" maxlength="256" placeholder="方便顾问回复的邮箱" required /></label>
+              <label>想解决什么问题<textarea name="message" maxlength="4000" rows="4" placeholder="例如：订单对账、客服自动化、企业本地部署" required></textarea></label>
+            </div>
+            <label class="quick-privacy"><input type="checkbox" required /> <span>我已阅读并同意<a href="/privacy.html">用户协议与隐私政策</a></span></label>
+            <button class="btn btn-accent" type="submit">提交咨询</button>
+            <p id="quick-contact-error" class="form-error" role="alert"></p>
+          </form>
+          <div id="quick-contact-success" class="form-success" role="status" hidden>已收到咨询信息，顾问将通过邮箱跟进。</div>
+          <div class="consultation-callback-links">
+            <a href="#full-inquiry">详细企业需求（选填）</a>
+            <a href="#contact-channels">联系方式</a>
+          </div>
         </div>
       </section>
       <section id="enterprise-intake" class="consultation-view" aria-label="企业方案落地">
         <header class="consultation-view-heading" id="full-inquiry"><h2>企业方案落地</h2><a href="#human-consultation">返回人工回访</a></header>
         <div class="contact-intake-layout">
-          <p class="contact-mobile-tagline">填写项目需求 · 约 3 分钟</p>
           <div class="contact-intake-aside-column">
 
 
@@ -171,9 +160,8 @@
             >
               <h2>AI 一键填单</h2>
               <p class="contact-intake-aside__lead">
-                只需填写公司与系统类型，AI 按典型场景预填右侧全流程问卷，您简单改一改即可提交。
+                填写公司与业务类型，AI 预填问卷，确认后再提交。
               </p>
-              <h3 class="contact-intake-aside__sub">公司与系统</h3>
               <div class="contact-intake-ai__fields">
                 <div class="form-field form-field--company-match">
                   <label for="intake-ai-company">公司名称</label>
