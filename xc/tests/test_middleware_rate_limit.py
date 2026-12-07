@@ -147,3 +147,76 @@ def test_proxy_clients_share_only_their_own_rate_bucket(monkeypatch, rate_limit_
         assert int(exhausted.headers["Retry-After"]) >= 1
         # A claimed leftmost address cannot evade the rightmost untrusted hop.
         assert call("203.0.113.99, 198.51.100.8, 10.20.0.3").status_code == 429
+
+
+@pytest.mark.parametrize("auth", [False, True])
+async def test_running_backend_does_not_block_health_or_duplicate_checks(
+    monkeypatch, rate_limit_app, auth
+):
+    import asyncio
+    import threading
+
+    import httpx
+
+    monkeypatch.delenv("XCAGI_DESKTOP_MODE", raising=False)
+    monkeypatch.setenv("XCAGI_AUTH_RATE_LIMIT", "1" if auth else "0")
+    monkeypatch.setenv("XCAGI_GLOBAL_RATE_LIMIT", "0" if auth else "1")
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def check(user_id, endpoint, max_requests, window_seconds):
+        calls.append((user_id, endpoint, threading.get_ident()))
+        entered.set()
+        assert release.wait(3), "the health probe could not run while the backend was waiting"
+        return {"allowed": True, "remaining": 17}
+
+    monkeypatch.setattr(rate_limiter_mod, "check_rate_limit", check)
+    transport = httpx.ASGITransport(app=rate_limit_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://local") as client:
+        method, path = ("POST", "/api/auth/login") if auth else ("GET", "/api/other/ping")
+        original = asyncio.create_task(client.request(method, path))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            probe = await asyncio.wait_for(client.get("/api/health"), timeout=2)
+            assert probe.status_code == 200 and not original.done()
+        finally:
+            release.set()
+        reply = await original
+        assert reply.status_code == 200
+        if not auth:
+            assert reply.headers["X-RateLimit-Remaining"] == "17"
+        assert len(calls) == 1 and calls[0][2] != threading.get_ident()
+
+
+async def test_cancelled_running_check_keeps_slot_until_physical_exit(monkeypatch):
+    import asyncio
+    import threading
+
+    gate = threading.BoundedSemaphore(1)
+    entered, release = threading.Event(), threading.Event()
+
+    def check(*args):
+        entered.set()
+        release.wait(3)
+        return {"allowed": True}
+
+    monkeypatch.setattr(rate_limiter_mod, "_HTTP_RATE_SLOTS", gate)
+    monkeypatch.setattr(rate_limiter_mod, "check_rate_limit", check)
+
+    async def call():
+        return await rate_limiter_mod.check_http_rate_limit(
+            "client", "path", max_requests=2, window_seconds=60
+        )
+
+    original = asyncio.create_task(call())
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        original.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await original
+        assert (await call())["allowed"] is False
+    finally:
+        release.set()
+    assert await asyncio.to_thread(gate.acquire, True, 2)
+    gate.release()
+    assert (await call())["allowed"] is True

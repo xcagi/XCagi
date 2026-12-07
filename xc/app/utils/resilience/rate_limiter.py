@@ -6,14 +6,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sys
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 from itertools import count
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from typing import Any, cast
 
 from app.utils.deployment import (
@@ -450,6 +453,31 @@ def ensure_rate_limit_backend() -> None:
         return
     if _get_redis_client() is None:
         raise RateLimitBackendError("分布式限流要求 Redis 后端，但当前不可用")
+
+
+# Bound both Redis worker connections and the number of queued HTTP checks.
+_HTTP_RATE_WORKERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="http-rate-limit")
+_HTTP_RATE_SLOTS = BoundedSemaphore(32)
+
+
+async def check_http_rate_limit(
+    user_id: str, endpoint: str, *, max_requests: int, window_seconds: int
+) -> dict[str, Any]:
+    """Run the original check exactly once without blocking the ASGI event loop."""
+    slots = _HTTP_RATE_SLOTS
+    if not slots.acquire(blocking=False):
+        return {"allowed": False, "remaining": 0, "reset_time": None, "retry_after": 1}
+    try:
+        work = _HTTP_RATE_WORKERS.submit(
+            copy_context().run, check_rate_limit, user_id, endpoint, max_requests, window_seconds
+        )
+    except RuntimeError:
+        slots.release()
+        raise
+    # A cancelled request releases capacity only once its physical check has
+    # completed or the executor has confirmed cancellation before start.
+    work.add_done_callback(lambda _: slots.release())
+    return await asyncio.wrap_future(work)
 
 
 def check_rate_limit(

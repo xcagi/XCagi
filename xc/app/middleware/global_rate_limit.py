@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.security.lan_ip import get_client_ip
-from app.utils.resilience.rate_limiter import check_rate_limit
+from app.utils.resilience.rate_limiter import check_http_rate_limit
 
 
 def _global_rate_limit_enabled() -> bool:
@@ -66,7 +66,7 @@ class GlobalRateLimitMiddleware(BaseHTTPMiddleware):
         endpoint = f"global:{path.split('/')[2] if path.count('/') >= 2 else 'api'}"
         key = f"{client}:{endpoint}"
 
-        result = check_rate_limit(
+        result = await check_http_rate_limit(
             key,
             endpoint,
             max_requests=_max_requests(),
