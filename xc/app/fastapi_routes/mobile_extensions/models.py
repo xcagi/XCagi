@@ -60,7 +60,7 @@ class RelayTaskCreateBody(BaseModel):
 class RelayDesktopPollBody(BaseModel):
     relay_id: str = Field(..., min_length=8, max_length=80)
     desktop_token: str = Field(..., min_length=16, max_length=256)
-    max_tasks: int = Field(default=5, ge=1, le=20)
+    max_tasks: int = Field(default=5, ge=0, le=20)
 
 
 class RelayDesktopCompleteBody(BaseModel):
