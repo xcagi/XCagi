@@ -22,12 +22,7 @@ def test_reconciliation_state_stays_in_user_data(monkeypatch, tmp_path: Path) ->
     data = str(tmp_path / "userdata")
     monkeypatch.setattr("app.utils.path_io.path_utils.get_data_dir", lambda: data)
 
-    def snap(_start, end):
-        row = {"period_start": "s", "orders": [], "totals": {}, "anomalies": []}
-        row["period_end"] = end.isoformat()
-        return row
-
-    monkeypatch.setattr(reconciliation_scheduler, "compute_fhd_period_snapshot", snap)
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(tmp_path / "orders.json"))
     assert reconciliation_scheduler.run_reconciliation_full_cycle()["success"] is True
     state = tmp_path / "userdata" / "reconciliation_state.json"
     assert state.is_file() and "XCAGI.app" not in str(state)

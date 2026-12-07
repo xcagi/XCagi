@@ -360,11 +360,16 @@ def get_entitlement(plan_id: str) -> dict[str, Any] | None:
     return None
 
 
-def list_orders() -> list[dict[str, Any]]:
+def list_orders(*, require_complete: bool = False) -> list[dict[str, Any]]:
     """本地订单记录快照（按创建时间升序）。"""
     with _lock:
         data = _load()
     orders = data.get("orders")
+    if require_complete and any(
+        not isinstance(row, dict) or row.get("out_trade_no") != number or not number
+        for number, row in orders.items()
+    ):
+        raise ValueError("payment order identity cannot be reconciled")
     items = [dict(v) for v in (orders or {}).values() if isinstance(v, dict)]
     items.sort(key=lambda r: str(r.get("created_at") or ""))
     return items

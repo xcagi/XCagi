@@ -77,8 +77,8 @@ def test_full_cycle_persists_last_run_and_next_cycle_starts_from_it(store) -> No
     "raw",
     [
         b'{"last_run":',
-        b'[]',
-        b'{}',
+        b"[]",
+        b"{}",
         b'{"last_run":{"period_end":"invalid"}}',
         b'{"last_run":{"period_end":123}}',
         b'{"last_run":"bad"}',
@@ -103,7 +103,10 @@ def test_invalid_checkpoint_is_not_reset_or_overwritten(store, tmp_path, monkeyp
     path.unlink()
     first = scheduler.run_reconciliation_full_cycle()
     assert first["success"] is True and first["order_count"] == 3
-    assert json.loads(path.read_text(encoding="utf-8"))["last_run"]["period_end"] == first["period_end"]
+    assert (
+        json.loads(path.read_text(encoding="utf-8"))["last_run"]["period_end"]
+        == first["period_end"]
+    )
     second = scheduler.run_reconciliation_full_cycle()
     assert second["period_start"] == first["period_end"] and second["order_count"] == 0
 
@@ -124,3 +127,146 @@ def test_unreadable_checkpoint_preserves_original(store, tmp_path, monkeypatch):
     assert scheduler.get_reconciliation_status()["success"] is False
     assert scheduler.run_reconciliation_full_cycle()["success"] is False
     assert path.read_bytes() == raw
+
+
+def test_late_payments_and_refunds_across_persisted_cycles(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.infrastructure.payment import order_store
+
+    checkpoint = tmp_path / "reconciliation_state.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: checkpoint)
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(tmp_path / "orders.json"))
+    start = datetime(2026, 12, 1, 10, tzinfo=UTC)
+
+    class Clock(datetime):
+        instant = start
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz)
+
+    monkeypatch.setattr(scheduler, "datetime", Clock)
+    monkeypatch.setattr(order_store, "_utc_iso", lambda: Clock.instant.isoformat())
+    for number in ("late", "refund", "stale", "legacy"):
+        order_store.record_checkout_pending(
+            out_trade_no=number, plan_id="", amount_cents=990, amount_yuan="9.90"
+        )
+
+    def pay(number):
+        return order_store.apply_notify_paid(
+            out_trade_no=number, trade_no="test-" + number, total_amount="9.90"
+        )[0]
+
+    assert pay("refund") == "marked_paid"
+    Clock.instant = start + timedelta(hours=1)
+    first = scheduler.run_reconciliation_full_cycle()
+    assert first["order_count"] == 4
+
+    # Event exactly at the upper bound is reserved for the next cycle.
+    assert pay("late") == "marked_paid"
+    order_store.update_order_status(out_trade_no="legacy", status="refunded")
+    for request, cents in (("r1", 400), ("r2", 590)):
+        assert (
+            order_store.reserve_refund_attempt(
+                out_trade_no="refund", out_request_no=request, amount_cents=cents
+            )[0]
+            == "refund_reserved"
+        )
+        assert (
+            order_store.confirm_refund_from_provider_query(
+                out_trade_no="refund", out_request_no=request, amount_cents=cents
+            )[0]
+            == "refund_confirmed"
+        )
+    Clock.instant = start + timedelta(hours=25)
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.fastapi_routes.operations_line_api import router
+
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        res = client.post("/api/operations-line/reconciliation/run", params={"dry_run": True})
+        assert res.status_code == 200
+        preview = res.json()["data"]
+        assert "test-late" not in res.text
+    assert preview["order_count"] == 0 and preview["totals"] == {}
+    expected = {
+        "payment_observed": {"count": 1, "amount_cents": 990},
+        "refund_confirmed": {"count": 2, "amount_cents": 990},
+        "pending_overdue": {"count": 1},
+    }
+    assert preview["activity_totals"] == expected
+    assert {row["out_trade_no"] for row in preview["anomalies"]} == {"stale", "legacy"}
+    assert json.loads(checkpoint.read_text())["last_run"]["period_end"] == first["period_end"]
+
+    # Independent scheduler invocations share the durable cursor.
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        runs = list(workers.map(lambda _: scheduler.run_reconciliation_full_cycle(), range(2)))
+    assert sorted((run["activity_totals"] for run in runs), key=len) == [{}, expected]
+    local = json.loads(checkpoint.read_text())["last_activity"]
+    assert {(e["kind"], e["source_id"]) for e in local["events"]} == {
+        ("payment_observed", "test-late"),
+        ("refund_confirmed", "r1"),
+        ("refund_confirmed", "r2"),
+        ("pending_overdue", "stale"),
+    }
+    assert pay("late") == "already_paid"
+    assert (
+        order_store.confirm_refund_from_provider_query(
+            out_trade_no="refund", out_request_no="r1", amount_cents=400
+        )[0]
+        == "already_confirmed"
+    )
+    Clock.instant += timedelta(hours=1)
+    assert scheduler.run_reconciliation_full_cycle()["activity_totals"] == {}
+
+
+def test_old_checkpoint_and_failed_write_do_not_rebook_older_evidence(tmp_path, monkeypatch):
+    checkpoint = tmp_path / "state.json"
+    ledger = tmp_path / "orders.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: checkpoint)
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(ledger))
+    old = datetime.now(UTC) - timedelta(hours=3)
+    ledger.write_text(
+        json.dumps(
+            {
+                "orders": {
+                    "paid": _order("paid", "paid", old, trade_no="T1", paid_at=old.isoformat())
+                }
+            }
+        )
+    )
+    original = json.dumps({"last_run": {"period_end": (old + timedelta(hours=1)).isoformat()}})
+    checkpoint.write_text(original)
+    with monkeypatch.context() as m:
+
+        def fail(*args):
+            raise OSError("injected checkpoint write failure")
+
+        m.setattr(scheduler.os, "replace", fail)
+        assert (
+            scheduler.run_reconciliation_full_cycle()["error"]
+            == "reconciliation_state_write_failed"
+        )
+    assert checkpoint.read_text() == original
+    result = scheduler.run_reconciliation_full_cycle()
+    assert result["activity_totals"] == {}
+    assert result["legacy_activity_review"]["observed_counts"] == {"payment_observed": 1}
+    assert (
+        scheduler.run_reconciliation_full_cycle()["legacy_activity_review"]
+        == result["legacy_activity_review"]
+    )
+    saved = checkpoint.read_bytes()
+    ledger.write_text('{"orders":{"lost":null}}')
+    assert scheduler.run_reconciliation_full_cycle()["error"] == "reconciliation_source_unreadable"
+    assert checkpoint.read_bytes() == saved
+
+    original_row = _order(
+        "A", "paid", old, trade_no="one-provider-payment", paid_at=old.isoformat()
+    )
+    ledger.write_text(
+        json.dumps({"orders": {"A": original_row, "B": dict(original_row, out_trade_no="B")}})
+    )
+    assert scheduler.run_reconciliation_full_cycle()["error"] == "reconciliation_source_unreadable"
+    assert checkpoint.read_bytes() == saved
