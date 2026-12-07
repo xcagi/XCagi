@@ -16,7 +16,6 @@
       #verified-history p, #verified-history ul { margin-block: 12px; }
       #verified-history ul { padding-inline-start: 1.4em; }
       #verified-history a, .xc-verify-link { text-decoration: underline; }
-      #verified-history summary { cursor: pointer; }
       #cap-strip:empty, #retry-evidence[hidden] { display: none; }
       #retry-evidence { margin-block: 8px; }
       /* 验证中心专用布局 */
@@ -274,12 +273,8 @@
           </p>
           <!-- BEGIN VERIFIED HISTORY -->
 <article id="verified-history" class="xc-plat-card">
-<h2>已公开的安装验收记录</h2>
-<p><strong>Windows x64、macOS Apple Silicon · v1.0.0.6</strong><br><time datetime="2026-10-15">2026-10-15</time> · 安装与更新交付验收通过。记录覆盖当次安装包，当前可下载版本见 <a href="/download">下载中心</a>。</p>
-<details><summary>当次验收安装包的 SHA-256</summary><dl class="xc2-kv">
-<dt>macOS Apple Silicon</dt><dd><code>25c473c94ee0f7d41c83dd748a827417384cf160c15d172915440524f9eb9b7f</code></dd>
-<dt>Windows x64</dt><dd><code>9d7025e9367bb934868adb79be7a99bbb8dae728727aa7ace00c492c45f40100</code></dd>
-</dl></details>
+<h2>已公开的验证记录</h2>
+<p><strong>Windows x64、macOS Apple Silicon · v1.0.0.6</strong><br><time datetime="2026-10-15">2026-10-15</time> · 公开分发的安装包已完成匿名整包下载，字节数与 SHA-256 均与发布记录一致。<a href="/capabilities/assets/evidence/desktop-public-download-1.0.0.6.json">查看当次下载校验记录</a></p>
 <ul>
 <li><a href="/capabilities/assets/evidence/windows-delivery-clean.json">Windows 全新安装</a> · v1.0.0.5 · <time datetime="2026-09-30">2026-09-30</time> · 18/18 项检查通过</li>
 <li><a href="/capabilities/assets/evidence/windows-delivery-upgrade.json">Windows 保留数据升级</a> · v1.0.0.5 · <time datetime="2026-09-30">2026-09-30</time> · 28/28 项检查通过</li>
@@ -296,7 +291,7 @@
       <section class="xc2-section xc2-section--soft" style="padding-top: clamp(48px, 6vw, 72px)">
         <div class="xc2-container">
           <h2 class="xc2-h2" style="font-size: clamp(24px, 3vw, 32px)">平台状态</h2>
-          <div class="xc-plat-grid" id="plat-grid"><p>Windows 与 macOS 历史安装验收见 <a class="xc-verify-link" href="#verified-history">上方记录</a>。各平台当前的安装选项见 <a class="xc-verify-link" href="/download">下载中心</a>。</p></div>
+          <div class="xc-plat-grid" id="plat-grid"><p>Windows 与 macOS 的历史验证范围见 <a class="xc-verify-link" href="#verified-history">上方记录</a>。各平台当前的安装选项见 <a class="xc-verify-link" href="/download">下载中心</a>。</p></div>
           <div class="xc-cap-strip" id="cap-strip"></div>
         </div>
       </section>
@@ -307,7 +302,7 @@
           <p class="xc2-lead" style="font-size: 16px">
             按功能核对测试环境、验收结果与已公开的录像。
           </p>
-          <div id="feat-list"><p>历史安装与升级记录见 <a class="xc-verify-link" href="#verified-history">已公开的安装验收记录</a>。</p></div>
+          <div id="feat-list"><p>历史安装、升级和下载校验记录见 <a class="xc-verify-link" href="#verified-history">已公开的验证记录</a>。</p></div>
         </div>
       </section>
 

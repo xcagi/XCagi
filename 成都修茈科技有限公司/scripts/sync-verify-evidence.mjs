@@ -15,15 +15,28 @@ const publicRuns = [
   ['windows-delivery-receipt.json', '3d616db1cfdb8e00bdd3f68cedb424ad74af21d8'],
 ]
 
+function publicDownloads(report) {
+  if (report.result !== 'PASS' || report.serverPackageHashes !== 'PASS' ||
+      report.anonymousPublicFullFileDownloads !== 'PASS' || !/^\d+(?:\.\d+){2,3}$/.test(report.version) ||
+      !/^\d{4}-\d{2}-\d{2}T/.test(report.issuedAt)) throw new Error('Missing public download verification')
+  const platforms = { windowsX64: 'Windows x64', macArm64: 'macOS Apple Silicon' }
+  const artifacts = report.artifacts.map(a => {
+    if (!platforms[a.platform] || a.version !== report.version || a.result !== 'PASS' ||
+        !/^XCAGI-[A-Za-z0-9.-]+\.(exe|dmg|zip)$/.test(a.file) || !Number.isSafeInteger(a.bytes) ||
+        a.bytes < 1 || !/^[a-f0-9]{64}$/.test(a.sha256) || !/^\d{4}-\d{2}-\d{2}T/.test(a.downloadVerifiedAt)) {
+      throw new Error('Invalid verified download entry')
+    }
+    return { platform: platforms[a.platform], filename: a.file, bytes: a.bytes,
+      sha256: a.sha256, verified_at: a.downloadVerifiedAt }
+  })
+  if (!artifacts.some(a => a.filename.endsWith('.exe')) || !artifacts.some(a => a.filename.endsWith('.dmg'))) throw new Error('Expected both desktop installers')
+  return { scope: '历史记录：匿名完整下载文件，核对字节数与 SHA-256。', version: report.version,
+    verified_at: report.issuedAt, artifacts }
+}
+
 function renderHistory(receipt, runs, delivery) {
   if (!/^\d+(?:\.\d+){2,3}$/.test(receipt.version) || !/^[a-f0-9]{64}$/.test(receipt.sha256)) throw new Error('Invalid Windows acceptance receipt')
-  if (!/^\d+(?:\.\d+){2,3}$/.test(delivery.version) || !/^\d{4}-\d{2}-\d{2}T/.test(delivery.issuedAt) || delivery.result !== 'PASS') throw new Error('Historical desktop delivery is unverified')
-  const platforms = { windowsX64: 'Windows x64', macArm64: 'macOS Apple Silicon' }
-  const files = delivery.actualArtifacts.filter(a => /\.(exe|dmg)$/.test(a.file))
-  if (files.length !== 2 || new Set(files.map(a => a.platform)).size !== 2 ||
-      !files.every(a => platforms[a.platform] && a.version === delivery.version && a.result === 'PASS' && /^[a-f0-9]{64}$/.test(a.sha256))) throw new Error('Incomplete historical desktop acceptance')
-  const date = delivery.issuedAt.slice(0, 10)
-  const summary = files.map(a => `<dt>${platforms[a.platform]}</dt><dd><code>${a.sha256}</code></dd>`).join('\n')
+  const date = delivery.verified_at.slice(0, 10)
   const labels = { Clean: 'Windows 全新安装', Upgrade: 'Windows 保留数据升级' }
   const windowsRows = runs.map(run => {
     if (!labels[run.mode] || run.candidate_sha256 !== receipt.sha256 || run.candidate_sha !== receipt.git_sha ||
@@ -34,11 +47,8 @@ function renderHistory(receipt, runs, delivery) {
     return `<li><a href="/capabilities/assets/evidence/windows-delivery-${run.mode.toLowerCase()}.json">${labels[run.mode]}</a> · v${receipt.version} · <time datetime="${day}">${day}</time> · ${passed}/${run.checks.length} 项检查通过</li>`
   }).join('\n')
   return `<article id="verified-history" class="xc-plat-card">
-<h2>已公开的安装验收记录</h2>
-<p><strong>Windows x64、macOS Apple Silicon · v${delivery.version}</strong><br><time datetime="${date}">${date}</time> · 安装与更新交付验收通过。记录覆盖当次安装包，当前可下载版本见 <a href="/download">下载中心</a>。</p>
-<details><summary>当次验收安装包的 SHA-256</summary><dl class="xc2-kv">
-${summary}
-</dl></details>
+<h2>已公开的验证记录</h2>
+<p><strong>Windows x64、macOS Apple Silicon · v${delivery.version}</strong><br><time datetime="${date}">${date}</time> · 公开分发的安装包已完成匿名整包下载，字节数与 SHA-256 均与发布记录一致。<a href="/capabilities/assets/evidence/desktop-public-download-${delivery.version}.json">查看当次下载校验记录</a></p>
 <ul>
 ${windowsRows}
 </ul>
@@ -54,9 +64,11 @@ const [clean, upgrade, receipt] = publicRuns.map(([file, reviewedBlob]) => {
   output.set(join(site, 'capabilities/assets/evidence', file), raw)
   return JSON.parse(raw)
 })
-// Only version, date and install-package hashes from this internal report are public.
-const delivery = JSON.parse(readFileSync(join(evidence,
-  'delivery-node12-15-1.0.0.6-20261015/node14-node15-server-delivery-final.json'), 'utf8'))
+// Publish only the download fields from the internal distribution report.
+const delivery = publicDownloads(JSON.parse(readFileSync(join(evidence,
+  'delivery-node12-15-1.0.0.6-20261015/node14-server-distribution-final.json'), 'utf8')))
+output.set(join(site, 'capabilities/assets/evidence/desktop-public-download-' + delivery.version + '.json'),
+  Buffer.from(JSON.stringify(delivery, null, 2) + '\n'))
 const page = join(site, 'verify.html')
 const html = readFileSync(page, 'utf8')
 const marker = /<!-- BEGIN VERIFIED HISTORY -->[\s\S]*?<!-- END VERIFIED HISTORY -->/g
