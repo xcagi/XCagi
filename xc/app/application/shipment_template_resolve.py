@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import tempfile
 import threading
 import time
@@ -28,6 +27,9 @@ from app.application.shipment_products_for_unit import (
     resolve_products_for_unit as resolve_products_for_unit,
 )
 from app.application.shipment_template_usage import log_template_usage as _log_template_usage
+from app.domain.customer.shipment_matching import (
+    shipment_customer_match_key as _normalize_unit_token,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_app_data_dir, get_base_dir
 from app.utils.security.safe_download_path import (
@@ -84,15 +86,6 @@ def _get_template_store():
     from app.utils.path_io.path_utils import get_base_dir
 
     return FileSystemTemplateStore(base_dir=get_base_dir())
-
-
-def _normalize_unit_token(value: str) -> str:
-    text = str(value or "").strip().lower()
-    if not text:
-        return ""
-    text = re.sub(r"(有限责任公司|有限公司|公司|家私|家具|商贸|贸易|建材|装饰)", "", text)
-    text = re.sub(r"[\s\-_()（）【】\[\]·,，.。/\\]+", "", text)
-    return text
 
 
 def _is_layout_file(path: str) -> bool:

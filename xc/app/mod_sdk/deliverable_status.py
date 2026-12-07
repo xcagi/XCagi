@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from app.infrastructure.mods import installed_mod_ids as _installed_mod_ids
 from app.mod_sdk.edition_policy import bundled_mods_dir, resolve_edition
 from app.mod_sdk.platform_shell import (
     GENERIC_HOST_MOD_IDS,
@@ -21,27 +22,6 @@ from app.mod_sdk.product_skus import (
 )
 from app.runtime_integrity import runtime_integrity_snapshot
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-
-def _installed_mod_ids() -> list[str]:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager
-
-        mm = get_mod_manager()
-        loaded = [m.id for m in (mm.list_loaded_mods() or []) if getattr(m, "id", None)]
-        scanned = [m.id for m in mm.scan_mods() if getattr(m, "id", None)]
-        if scanned or loaded:
-            seen: set[str] = set()
-            out: list[str] = []
-            for mid in scanned + loaded:
-                s = str(mid or "").strip()
-                if s and s not in seen:
-                    seen.add(s)
-                    out.append(s)
-            return out
-        return []
-    except RECOVERABLE_ERRORS:
-        return []
 
 
 def _mods_routes_loaded(app: FastAPI | None = None) -> bool | None:

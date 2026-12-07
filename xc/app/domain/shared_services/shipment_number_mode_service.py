@@ -8,6 +8,7 @@ from typing import Any
 from app.bootstrap import get_shipment_app_service
 from app.db.models import Product
 from app.db.session import get_db
+from app.domain.customer.shipment_matching import shipment_customer_match_key
 from app.domain.shared_services.shipment_number_mode_payloads import build_unit_not_found_payload
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -24,14 +25,7 @@ class ShipmentNumberModeService:
         r"(再加|还要|继续加|再补|加上|增加|减少|减去|删掉|删除|去掉|移除|改成|改为|改)"
     )
 
-    @staticmethod
-    def _normalize_unit_name(value: str) -> str:
-        text = str(value or "").strip().lower()
-        if not text:
-            return ""
-        text = re.sub(r"(有限责任公司|有限公司|公司|家私|家具|商贸|贸易|建材|装饰)", "", text)
-        text = re.sub(r"[\s\-_()（）【】\[\]·,，.。/\\]+", "", text)
-        return text
+    _normalize_unit_name = staticmethod(shipment_customer_match_key)
 
     def _query_active_purchase_unit_names(self) -> list[str]:
         from app.db.models.purchase_unit import PurchaseUnit

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import csv
 import io
-import os
 import time
 from collections.abc import Callable
 from functools import partial
@@ -18,6 +17,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from sqlalchemy import or_
 
 from app.application.elt.auxiliary_assets import _knowledge_receipt, _template_receipt
+from app.application.elt.availability import elt_unavailability
 from app.application.tools.workflow_spreadsheet_scope import (
     TenantScopeError,
     _bound_actor,
@@ -66,12 +66,7 @@ def _failure(code: str, message: str, **details: Any) -> dict[str, Any]:
 
 
 def _elt_enabled() -> bool:
-    flag = str(os.environ.get("FHD_ELT_CENTER_ENABLED") or "").strip().lower()
-    if flag not in {"1", "true", "yes", "on"}:
-        return False
-    from app.mod_sdk.product_skus import resolve_product_sku
-
-    return resolve_product_sku() == "enterprise"
+    return elt_unavailability() is None
 
 
 def _owned_upload(file_path: str, context: dict[str, Any]) -> dict[str, str]:

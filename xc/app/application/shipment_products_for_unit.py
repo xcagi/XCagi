@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
+from app.domain.customer.shipment_matching import (
+    shipment_customer_match_key as _normalize_unit_token,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-
-def _normalize_unit_token(value: str) -> str:
-    text = str(value or "").strip().lower()
-    text = re.sub(r"(有限责任公司|有限公司|公司|家私|家具|商贸|贸易|建材|装饰)", "", text)
-    return re.sub(r"[\s\-_()（）【】\[\]·,，.。/\\]+", "", text)
 
 
 def resolve_products_for_unit(unit_name: str, *, limit: int = 1) -> list[dict[str, Any]]:

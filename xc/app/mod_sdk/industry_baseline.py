@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any, cast
 
+from app.infrastructure import mods
 from app.mod_sdk.host_profile import resolve_fhd_config_dir
 from app.mod_sdk.industry_baseline_plans import (
     build_industry_baseline_plan,
@@ -13,6 +14,8 @@ from app.mod_sdk.industry_baseline_plans import (
     ensure_industries_selectable as _ensure_industries_selectable,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+_installed_mod_ids = mods.installed_mod_ids
 
 
 def _load_json(path):
@@ -39,20 +42,6 @@ def load_industry_baseline_document() -> dict[str, Any]:
             "通用": {"host_mod_ids": [], "optional_host_mod_ids": [], "industry_mod_ids": []}
         },
     }
-
-
-def _installed_mod_ids() -> list[str]:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager
-
-        mm = get_mod_manager()
-        loaded = [m.id for m in (mm.list_loaded_mods() or []) if getattr(m, "id", None)]
-        scanned = [m.id for m in mm.scan_mods() if getattr(m, "id", None)]
-        if scanned or loaded:
-            return _dedupe(scanned + loaded)
-        return []
-    except RECOVERABLE_ERRORS:
-        return []
 
 
 def _dedupe(seq: list[str]) -> list[str]:

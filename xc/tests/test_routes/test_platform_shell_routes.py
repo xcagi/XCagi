@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -18,6 +19,38 @@ def _make_app() -> FastAPI:
     app = FastAPI()
     app.include_router(router)
     return app
+
+
+def test_delivery_and_onboarding_include_scanned_and_loaded_mods(tmp_path, monkeypatch):
+    from app.infrastructure.mods import mod_manager
+    from app.infrastructure.mods.manifest import ModMetadata
+    from app.infrastructure.mods.registry import ModRegistry
+
+    disk_only = "xcagi-planner-bridge"
+    loaded_only = "xcagi-neuro-bus-bridge"
+    shared = "fixture-shared"
+    manager = mod_manager.ModManager(str(tmp_path))
+    registry = ModRegistry()
+    monkeypatch.setattr(manager, "all_mods_roots", lambda: [str(tmp_path)])
+    monkeypatch.setattr(mod_manager, "get_mod_manager", lambda: manager)
+    monkeypatch.setattr(mod_manager, "get_mod_registry", lambda: registry)
+    for mod_id in (disk_only, shared):
+        directory = tmp_path / mod_id
+        directory.mkdir()
+        (directory / "manifest.json").write_text(
+            json.dumps({"id": mod_id, "name": mod_id, "version": "1.0.0"}), encoding="utf-8"
+        )
+    for mod_id in (loaded_only, shared):
+        registry.register_mod(ModMetadata(id=mod_id, name=mod_id, version="1.0.0"))
+
+    with TestClient(_make_app()) as client:
+        status = client.get("/api/platform-shell/deliverable-status")
+        plan = client.get("/api/platform-shell/industry-baseline", params={"industry_id": "通用"})
+    assert status.status_code == plan.status_code == 200
+    assert status.json()["data"]["installed_mod_count"] == 3
+    core = next(group for group in plan.json()["data"]["groups"] if group["id"] == "core")
+    present = {item["mod_id"] for item in core["items"] if item["installed"]}
+    assert {disk_only, loaded_only} <= present
 
 
 # ---------------------------------------------------------------------------
