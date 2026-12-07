@@ -450,14 +450,16 @@ def remove_package(pkg_id: str, version: str | None = None, *, remove_files: boo
             removed += 1
         if not removed:
             return 0
-        retained = {
-            str(r.get("stored_filename") or "").strip() for r in new_pkgs
-        }
+        retained = {str(r.get("stored_filename") or "").strip() for r in new_pkgs}
         data["packages"] = new_pkgs
         # A failed index write must never remove previously downloadable bytes.
         save_store(data)
-        if remove_files:
-            root = files_dir()
+        if remove_files and candidates - retained:
+            try:
+                root = files_dir()
+            except OSError:
+                # The index is already committed; do not report a failed removal.
+                return removed
             for fn in candidates - retained:
                 # Historical metadata is not authority to unlink outside files/.
                 if Path(fn).name != fn or fn in {".", ".."} or "\\" in fn:
