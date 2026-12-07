@@ -551,7 +551,7 @@
                 <div class="download-box__head">
                   <div>
                     <strong>选择适合你的版本</strong>
-                    <p class="version" id="version">正在获取最新版本…</p>
+                    <p class="version" id="version" aria-live="polite">正在获取最新版本…</p>
                   </div>
                   <div class="tabs" role="tablist" aria-label="选择 XCAGI 平台">
                     <button
@@ -570,7 +570,7 @@
                   </div>
                 </div>
                 <p class="pending" id="pending" hidden>部分平台尚未开放，请以各平台下载按钮为准。</p>
-                <div id="platforms" class="download-platform-status"><strong>产品平台等级（来源：能力目录 / FHD/VERSION.md）</strong><span>Windows：<b data-platform-status="Windows 桌面">待核验</b></span><span>macOS：<b data-platform-status="macOS 桌面">待核验</b></span><span>Android：<b data-platform-status="Android">实验骨架·非签约级</b></span><span>Web：<b data-platform-status="Web / 后端">待核验</b></span></div>
+                <div id="platforms" class="download-platform-status"><strong>产品平台等级（来源：能力目录 / xc/VERSION.md）</strong><span>Windows：<b data-platform-status="Windows 桌面">待核验</b></span><span>macOS：<b data-platform-status="macOS 桌面">待核验</b></span><span>Android：<b data-platform-status="Android">实验骨架·非签约级</b></span><span>Web：<b data-platform-status="Web / 后端">待核验</b></span></div>
                 <div class="download-list" id="download-list" aria-live="polite" aria-label="XCAGI 可下载版本"></div>
                 <p class="download-note" id="download-note">
                   支持状态和当前开放安装包分开展示；Android 为实验版。安装后可按需安装行业 Mod。
@@ -618,7 +618,11 @@
         }
 
         var releases = window.XCReleaseData
-        if (!releases) return
+        if (!releases) {
+          document.getElementById('version').textContent = '版本服务暂不可用，请刷新页面重试。'
+          document.getElementById('pending').hidden = false
+          return
+        }
         var state = { pointer: null, manifest: null, windowsHotfix: null, loaded: false,
           tab: 'desktop', macArch: 'arm64', preferredPlatform: 'win' }
         function releaseView() { return releases.view(state.pointer, state.manifest, state.windowsHotfix) }
@@ -662,19 +666,12 @@
             (status.temporary ? ' · Authenticode ' + status.temporary.signature_status : '') +
             ' · 约 ' + Math.round(artifact.size / 1048576) + ' MB · SHA256 ' + artifact.sha256 : status.status
         }
-        function loadReleaseInfo() {
-          return fetch('/download-release.json', { cache: 'no-store' }).then(function (response) {
-            return response.ok && (response.headers.get('content-type') || '').includes('json') ? response.json() : null
-          }).catch(function () { return null }).then(function (pointer) {
-            state.pointer = pointer
-            var url = releases.manifestUrl(pointer)
-            return Promise.all([url ? releases.fetchJson(url) : null, releases.fetchJson('/download-windows-hotfix.json')])
-          }).then(function (results) {
-            state.manifest = results[0]
-            state.windowsHotfix = results[1]
-            state.loaded = true
-            render()
-          })
+        function applyReleaseSnapshot(snapshot) {
+          state.pointer = snapshot.pointer
+          state.manifest = snapshot.manifest
+          state.windowsHotfix = snapshot.windowsHotfix
+          state.loaded = true
+          render()
         }
 
         var listEl = document.getElementById('download-list')
@@ -765,7 +762,14 @@
         state.macArch = detectMacArch()
         if (state.preferredPlatform === 'android') state.tab = 'android'
         setTab(state.tab)
-        loadReleaseInfo()
+        if (typeof releases.watch === 'function') releases.watch(applyReleaseSnapshot)
+        else {
+          releases.fetchJson('/download-release.json').then(function (pointer) {
+            var url = releases.manifestUrl(pointer)
+            return Promise.all([url ? releases.fetchJson(url) : null, releases.fetchJson('/download-windows-hotfix.json')])
+              .then(function (results) { applyReleaseSnapshot({ pointer: pointer, manifest: results[0], windowsHotfix: results[1] }) })
+          })
+        }
       })()
     </script>
 

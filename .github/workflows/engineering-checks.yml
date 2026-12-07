@@ -274,6 +274,18 @@ jobs:
           if-no-files-found: warn
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
+      - name: Verify authoritative product batch writes and receipts
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_services/test_products_service.py::TestBatchAddProducts
+          tests/test_phase6_p18_backend.py::TestProductRepositoryBatchOps
+          --junitxml="${{ runner.temp }}/product-batch-authority.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: product-batch-authority-${{ github.sha }}
+          path: ${{ runner.temp }}/product-batch-authority.xml
+          if-no-files-found: warn
       - name: Verify signed order intake and reconciliation
         run: uv run --no-sync pytest -q tests/test_services/test_order_event_bridge.py tests/test_routes/test_order_event_webhook.py
       - name: Verify private delivery state authority and account readback
