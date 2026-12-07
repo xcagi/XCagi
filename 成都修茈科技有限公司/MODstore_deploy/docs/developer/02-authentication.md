@@ -1,6 +1,6 @@
 # Authentication — 凭证体系
 
-> 本页派生自[账号体系 SSOT](https://github.com/42433422/XCMAX/blob/main/FHD/docs/account_system_ssot.md#04-modstore-pat-能力边界)，不能将 scope 名称当作所有接口已开放。
+> 本页派生自[账号体系 SSOT](https://github.com/xcagi/XCagi/blob/main/xc/docs/account_system_ssot.md#04-modstore-pat-能力边界)，不能将 scope 名称当作所有接口已开放。
 
 MODstore 同时支持两种凭证；**两种都通过 `Authorization: Bearer xxx` 头携带**，服务端在认证管道里自动识别。
 
