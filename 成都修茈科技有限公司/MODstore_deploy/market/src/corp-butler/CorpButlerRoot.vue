@@ -33,7 +33,7 @@
       </div>
       <div class="career-advisor-conversation">
         <header class="career-advisor-header">
-          <span class="career-advisor-avatar" aria-hidden="true">X</span>
+          <span class="career-advisor-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>X</template></span>
           <div class="career-advisor-identity">
             <strong>小X</strong>
             <span>AI 职业顾问 · 企业方案咨询</span>
@@ -44,7 +44,7 @@
         <div ref="advisorLog" class="career-advisor-messages" role="log" aria-label="咨询记录" aria-live="polite" aria-relevant="additions text">
           <p class="career-advisor-divider">咨询开始</p>
           <article class="career-advisor-message career-advisor-message--assistant">
-            <span class="career-advisor-message-avatar" aria-hidden="true">X</span>
+            <span class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>X</template></span>
             <div class="career-advisor-bubble">
               <strong>小X</strong>
               <p>你好，我是小X。想了解 XCAGI、给团队减负，或制定企业方案？直接告诉我你的业务场景。</p>
@@ -55,7 +55,7 @@
           </article>
           <article v-for="msg in advisorMessages" :key="msg.id"
             :class="['career-advisor-message', 'career-advisor-message--' + msg.role, { 'career-advisor-message--error': msg.isError }]">
-            <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true">X</span>
+            <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>X</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : '小X' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
               <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
@@ -144,6 +144,9 @@ const { handleInput: engineHandleInput, runIntakeTask: engineRunIntakeTask } = u
 const pendingIntakeAction = ref<QuickAction | null>(null)
 const introSpeaking = ref(false)
 const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
+// Reuse the management-side portrait copied from desktop public assets by materializeSiteBrand.
+const advisorAvatarUrl = '/corp-butler/ai-butler-male-avatar-v1.jpg'
+const advisorAvatarFailed = ref(false)
 const advisorDraft = ref('')
 const advisorPane = ref<'chat' | 'plan'>('chat')
 const advisorPrompts = ['我们重复工作很多，想提高效率', '了解本地部署和收费', '我想招聘 AI 员工', '帮我制定企业解决方案']
@@ -462,7 +465,8 @@ onBeforeUnmount(() => {
 .career-advisor-solution-footer a { color: #24558b; }
 .career-advisor-conversation { min-width: 0; height: clamp(480px, 65dvh, 600px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .career-advisor-header { display: flex; align-items: center; gap: 13px; padding: 17px 24px; border-bottom: 1px solid #e7e9ed; background: #fff; }
-.career-advisor-avatar, .career-advisor-message-avatar { flex-shrink: 0; display: grid; place-items: center; font-weight: 700; color: #fff; background: #263e56; border-radius: 14px; }
+.career-advisor-avatar, .career-advisor-message-avatar { flex-shrink: 0; display: grid; place-items: center; font-weight: 700; color: #fff; background: #263e56; border-radius: 14px; overflow: hidden; }
+.career-advisor-avatar img, .career-advisor-message-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .career-advisor-avatar { width: 40px; height: 40px; font-size: 21px; }
 .career-advisor-identity { display: grid; gap: 3px; min-width: 0; }
 .career-advisor-identity strong { font-size: 17px; }
