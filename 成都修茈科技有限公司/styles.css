@@ -4175,7 +4175,7 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
   body.page-contact.page-solutions .contact-intake-aside { display: none; }
 }
 
-/* 单列咨询工作区：复用官网设计语言和原需求表，两个视图互斥。 */
+/* 扁平咨询工作区：全部视图同级，原接口不变。 */
 .page-solutions main { background: radial-gradient(ellipse at top, #eef4fc 0%, #f7f9fc 48%, #f7f9fc 100%); }
 .page-solutions .consultation-shell { padding: clamp(25px, 4vw, 46px) 0 24px; }
 .page-solutions .consultation-container, .page-solutions .contact-intake-section > .container, .page-solutions .contact-channels-section > .container { max-width: 940px; }
@@ -4189,16 +4189,27 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
 .page-solutions .consultation-switch a[aria-current="true"] { background: #fff; color: #172b43; box-shadow: 0 1px 5px #16263f16; }
 .page-solutions .consultation-switch a:focus-visible, .page-solutions .consultation-callback a:focus-visible { outline: 2px solid #1763d5; outline-offset: 3px; }
 .page-solutions #online-consultation, .page-solutions #human-consultation { scroll-margin-top: 90px; }
-.page-solutions #online-consultation[hidden], .page-solutions #human-consultation[hidden], .page-solutions #quick-contact-form[hidden], .page-solutions #quick-contact-success[hidden] { display: none !important; }
+.page-solutions .consultation-view[hidden], .page-solutions #quick-contact-form[hidden], .page-solutions #quick-contact-success[hidden] { display: none !important; }
+.page-solutions .consultation-view { scroll-margin-top: 90px; }
+.page-solutions .consultation-view-heading { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin:0 0 16px; }
+.page-solutions .consultation-view-heading h2 { margin:0; font-size:21px; }
+.page-solutions .consultation-view-heading a { font-size:13px; color:#24558b; }
+.page-solutions .consultation-callback { border:1px solid #dce4ee; background:#fff; }
+.page-solutions .consultation-contacts { background:#fff; padding:clamp(20px,4vw,34px); border:1px solid #dce4ee; border-radius:15px; }
+.page-solutions .consultation-email { margin:0 0 16px; overflow-wrap:anywhere; }
+.page-solutions .consultation-qr-grid { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:16px; }
+.page-solutions .consultation-qr-grid .contact-qr-pair { padding:0; border:0; background:transparent; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.page-solutions .consultation-qr-grid .contact-qr-pair--single { grid-template-columns:minmax(0,1fr); }
+.page-solutions #enterprise-intake .contact-intake-layout { grid-template-columns:minmax(0,1fr); }
+.page-solutions #enterprise-intake .contact-intake-aside-column { order:2; }
+@media(max-width:540px) {
+  .page-solutions .consultation-qr-grid { grid-template-columns:minmax(0,1fr); }
+  .page-solutions .consultation-qr-grid .contact-qr-pair--single { justify-content:start; grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 .page-solutions .consultation-fallback { padding: 24px; text-align: center; color: #526176; background: #fff; border: 1px solid #dce4ee; border-radius: 14px; }
 .page-solutions #xc-career-advisor:has(.career-advisor-chat) > .consultation-fallback { display: none; }
 .page-solutions .contact-intake-section, .page-solutions .contact-channels-section { padding: 0 0 12px; background: transparent; }
 .page-solutions .contact-deep-intake { width: calc(100% - 2 * var(--container-gutter, 24px)); max-width: 1156px; }
-.page-solutions .consultation-secondary { border: 1px solid #dce4ee; border-radius: 16px; background: #fff; margin-bottom: 10px; }
-.page-solutions .consultation-secondary > summary { display: list-item; padding: 14px 18px; margin: 0; background: transparent; border-radius: 14px; color: #27384c; font-weight: 650; cursor: pointer; }
-.page-solutions .consultation-secondary > summary span { font-size: 12px; font-weight: 400; margin-left: 10px; color: #526176; }
-.page-solutions .consultation-secondary[open] > summary { border-bottom: 1px solid #e4e8ee; border-radius: 14px 14px 0 0; }
-.page-solutions #quick-inquiry-panel[open] > summary { display: none; }
 .page-solutions .consultation-callback { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); border-radius: 15px; overflow: hidden; }
 .page-solutions .consultation-callback-intro { display: flex; flex-direction: column; min-width: 0; padding: clamp(22px, 4vw, 34px); color: #fff; background: #203951; }
 .page-solutions .consultation-callback-intro h2 { margin: 8px 0 10px; font-size: 24px; color: #fff; }
@@ -4214,8 +4225,6 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
 .page-solutions .consultation-callback .contact-quick .quick-privacy { display: flex; align-items: flex-start; gap: 8px; margin-top: 15px; font-weight: 400; }
 .page-solutions .consultation-callback .quick-privacy input { width: 17px; height: 17px; flex: 0 0 17px; margin: 3px 0 0; padding: 0; }
 .page-solutions .consultation-callback .contact-quick button { width: 100%; margin-top: 14px; }
-.page-solutions .consultation-secondary > .contact-intake-layout { margin-top: 18px; margin-bottom: 20px; }
-.page-solutions .consultation-secondary > .contact-channels { margin: 18px; }
 .page-solutions .contact-channels-section { padding-bottom: 28px; }
 @media (max-width: 640px) {
   .page-solutions .consultation-shell { padding: 23px 0 16px; }
@@ -4228,6 +4237,4 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
   .page-solutions .consultation-callback-intro h2 { font-size: 20px; }
   .page-solutions .consultation-callback-links { margin-top: 14px; }
   .page-solutions .consultation-callback-intro small { padding-top: 14px; }
-  .page-solutions .consultation-secondary > summary { padding: 13px 14px; }
-  .page-solutions .consultation-secondary > summary span { display: block; margin: 5px 0 0 16px; }
 }
