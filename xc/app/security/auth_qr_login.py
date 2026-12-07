@@ -47,11 +47,11 @@ def issue_auth_qr(
 def get_auth_qr(qr_id: str) -> dict[str, Any] | None:
     with _lock:
         rec = _qr_sessions.get((qr_id or "").strip())
-    if not rec:
-        return None
-    if int(rec.get("exp") or 0) < int(time.time()):
-        rec["status"] = "expired"
-    return dict(rec)
+        if not rec:
+            return None
+        if int(rec.get("exp") or 0) < int(time.time()):
+            rec["status"] = "expired"
+        return dict(rec)
 
 
 def poll_auth_qr(qr_id: str, poll_secret: str) -> dict[str, Any] | None:
@@ -77,6 +77,8 @@ def confirm_auth_qr(
         if int(rec.get("exp") or 0) < int(time.time()):
             rec["status"] = "expired"
             return False
+        if rec["status"] != "pending" or not (session_id or "").strip():
+            return False
         rec["status"] = "confirmed"
         rec["session_id"] = (session_id or "").strip()
         rec["login_payload"] = dict(login_payload or {})
@@ -89,6 +91,9 @@ def consume_confirmed_qr(qr_id: str, poll_secret: str) -> dict[str, Any] | None:
         rec = _qr_sessions.get(sid)
         if not rec or rec.get("poll_secret") != (poll_secret or "").strip():
             return None
+        if int(rec.get("exp") or 0) < int(time.time()):
+            rec["status"] = "expired"
+            return {"status": "expired"}
         if rec.get("status") != "confirmed":
             return dict(rec)
         out = dict(rec)
