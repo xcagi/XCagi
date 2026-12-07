@@ -115,3 +115,48 @@ def test_neuro_bus_shared_deployment_flags(
         else facade.is_neuro_bus_via_mod_enabled
     )
     assert fn() is expected
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (b'{"config":{"neuro_bus_handlers_via_mod":true}}',
+         {"config": {"neuro_bus_handlers_via_mod": True}}),
+        (b"[]", {}),
+        (b"null", {}),
+        (b"1", {}),
+        (b"{", {}),
+        (b"\xff", {}),
+        (b"{}", {}),
+        (None, {}),
+    ],
+)
+def test_neuro_bus_shared_manifest_reader(tmp_path, monkeypatch, payload, expected):
+    from app.mod_sdk import neuro_bus_compat as facade
+    from app.mod_sdk import neuro_bus_handler_registry as registry
+
+    monkeypatch.setattr(facade, "_resolve_mod_dir", lambda: tmp_path)
+    if payload is not None:
+        (tmp_path / "manifest.json").write_bytes(payload)
+    assert registry._read_manifest is facade._read_manifest
+    assert registry._read_manifest() == expected
+
+
+def test_neuro_bus_shared_manifest_reader_missing_directory(monkeypatch):
+    from app.mod_sdk import neuro_bus_compat as facade
+    from app.mod_sdk import neuro_bus_handler_registry as registry
+
+    monkeypatch.setattr(facade, "_resolve_mod_dir", lambda: None)
+    assert registry._read_manifest() == {}
+
+
+def test_neuro_bus_shared_manifest_reader_propagates_programming_error(monkeypatch):
+    from app.mod_sdk import neuro_bus_compat as facade
+    from app.mod_sdk import neuro_bus_handler_registry as registry
+
+    def fail():
+        raise RuntimeError("unexpected resolver failure")
+
+    monkeypatch.setattr(facade, "_resolve_mod_dir", fail)
+    with pytest.raises(RuntimeError, match="unexpected resolver failure"):
+        registry._read_manifest()
