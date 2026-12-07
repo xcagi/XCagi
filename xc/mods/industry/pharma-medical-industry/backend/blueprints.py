@@ -1,10 +1,8 @@
 """医药与医疗器械：复用宿主行业业务 SDK。"""
-from app.mod_sdk.manufacturing_industry import register_industry_manufacturing_routes
-
-
 from pathlib import Path
 
 from app.mod_sdk.industry_handover import register_handover
+from app.mod_sdk.manufacturing_industry import register_industry_manufacturing_routes
 
 
 def register_fastapi_routes(app, mod_id: str) -> None:

@@ -1,5 +1,5 @@
 <template>
-  <section v-if="workflow">
+  <section v-if="workflow" class="industry-handover">
     <h1>{{ workflow.title }}</h1>
     <p>{{ workflow.instructions }}</p>
     <p role="alert" v-if="error">{{ error }}</p>
@@ -36,6 +36,7 @@
     </article>
   </section>
   <p v-else-if="error" role="alert">{{ error }}</p>
+  <p v-else-if="busy" role="status">正在读取交接单…</p>
 </template>
 
 <script setup lang="ts">
@@ -125,5 +126,14 @@ watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
   dispatch.value = emptyDispatch()
   receipt.value = emptyReceipt()
   void run(s => listing(s))
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 </script>
+
+<style scoped>
+.industry-handover { padding: 1.25rem; min-width: 0; }
+form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem 1rem; margin: 1rem 0; }
+label { display: grid; gap: .25rem; }
+button, input, select { padding: .45rem .6rem; }
+li { margin: .4rem 0; overflow-wrap: anywhere; }
+article { border-top: 1px solid var(--xc-color-border); margin-top: 1rem; }
+</style>

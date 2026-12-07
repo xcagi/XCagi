@@ -83,6 +83,7 @@
 | 7 项科技传媒 | `tests/test_deep_mods/test_technology_workspace.py` | 31 类实体、前序记录核验、租户隔离、合法状态变更和实体持久化 |
 | 通用 ERP | `tests/test_services/test_purchase_order_commit_receipt.py`、`tests/neuro/test_purchase_approval_receipt.py` | 采购审批、回执、行项目及数量金额回读 |
 | 企业前端 | `frontend/src/constants/industryBusinessEntries.test.ts` | 每个专业包所声明的企业菜单能加载实际路由和 Vue 组件 |
+| 空企业显式安装 | `tests/test_industry_seed_business_lifecycle.py` | 先安装通用基础，再逐个显式安装 62 个行业包并写入不同单号。全部安装后重新查询早先的记录、核对另一租户隔离；遵守宿主限流 |
 | 安装资源 | `scripts/package/stage-industry-seeds.sh enterprise` | 按开户清单准备企业安装资源，另含通用考勤。账号是否安装由运行时处理 |
 
 ## 业务结果的范围

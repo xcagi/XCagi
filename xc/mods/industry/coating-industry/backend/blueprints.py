@@ -1,18 +1,16 @@
-"""涂料行业包 — FastAPI 占位路由。"""
+"""涂料行业包的成品交接与状态入口。"""
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-logger = logging.getLogger(__name__)
-
-
-from pathlib import Path
-
 from app.mod_sdk.industry_handover import register_handover
+
+logger = logging.getLogger(__name__)
 
 
 def register_fastapi_routes(app, mod_id: str) -> None:
@@ -25,14 +23,14 @@ def register_fastapi_routes(app, mod_id: str) -> None:
             {
                 "success": True,
                 "mod_id": mod_id,
-                "message": "coating-industry placeholder; install full .xcmod for production",
+                "message": "coating-industry batch handover available",
             }
         )
 
     app.include_router(router, prefix=f"/api/mods/{mod_id}")
     app.include_router(router, prefix=f"/api/mod/{mod_id}")
-    logger.info("Mod %s FastAPI routes registered (stub)", mod_id)
+    logger.info("Mod %s FastAPI routes registered", mod_id)
 
 
 def mod_init():
-    logger.info("Mod coating-industry initialized (stub)")
+    logger.info("Mod coating-industry initialized")

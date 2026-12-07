@@ -225,7 +225,7 @@ def deactivate_other_open_industry_mods(
 def seed_industry_mod(
     industry_id: str,
     *,
-    deactivate_others: bool = True,
+    deactivate_others: bool | None = None,
     keep_mod_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """
@@ -247,6 +247,10 @@ def seed_industry_mod(
             "message": f"无法解析行业或 Mod：{industry_id}",
         }
 
+    # On-demand restoration names the missing package. It must not remove other
+    # explicitly installed packages merely because their sibling is being repaired.
+    if deactivate_others is None:
+        deactivate_others = str(industry_id).strip() != mod_id
     # Installing a system module must never switch or remove an industry shell.
     deactivate_others = deactivate_others and mod_id not in _system_mod_ids()
     from app.infrastructure.mods.mod_manager import get_mod_manager
@@ -398,18 +402,12 @@ async def _install_one_industry_seed_with_fallback(
 async def install_industry_seed_with_fallback(industry_id: str) -> dict[str, Any]:
     """安装行业壳及其通用业务模块；池内 seed 优先，Catalog 兜底。"""
     iid = str(industry_id or "").strip()
-    # An explicit neutral profile package request is an additive installation,
-    # not a request to install the industry's recommended capability bundle.
-    profiles = load_industry_baseline_document().get("industry_packages") or {}
-    if any(
-        isinstance(row, dict)
-        and row.get("initialization_profile") is True
-        and row.get("mod_id") == iid
-        for row in profiles.values()
-    ):
+    # An explicit seed ID installs that package alongside earlier selections.
+    # An industry identity selects the default industry and its recommended bundle.
+    if iid in open_industry_seed_mod_ids():
         return await _install_one_industry_seed_with_fallback(iid, deactivate_others=False)
     bundle_ids = industry_seed_mod_ids_for(iid)
-    if iid in _system_mod_ids() or (bundle_ids and set(bundle_ids) <= _system_mod_ids()):
+    if bundle_ids and set(bundle_ids) <= _system_mod_ids():
         return await _install_one_industry_seed_with_fallback(iid, deactivate_others=False)
     if len(bundle_ids) <= 1:
         return await _install_one_industry_seed_with_fallback(

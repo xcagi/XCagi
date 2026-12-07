@@ -67,6 +67,18 @@ async def test_explicit_neutral_profile_install_never_installs_recommendations(m
     )
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection, replace", [
+    ("chemical-materials-industry", False),
+    ("化工", True),
+])
+async def test_industry_switch_and_explicit_install_have_distinct_scope(monkeypatch, selection, replace):
+    install = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr("app.mod_sdk.industry_seed._install_one_industry_seed_with_fallback", install)
+    assert (await install_industry_seed_with_fallback(selection))["success"]
+    install.assert_awaited_once_with(selection, deactivate_others=replace)
+
 def test_other_open_industry_mod_ids_excludes_keep():
     others = other_open_industry_mod_ids("coating-industry")
     assert "coating-industry" not in others
@@ -102,6 +114,26 @@ def test_seed_industry_mod_from_pool(tmp_path, monkeypatch):
     assert result["status"] in ("seeded", "already_present")
     assert (mods_root / "coating-industry" / "manifest.json").is_file()
 
+
+
+def test_restoring_an_explicit_seed_preserves_other_installed_packages(tmp_path, monkeypatch):
+    root = tmp_path / "mods"
+    first = root / "general-manufacturing-industry"
+    first.mkdir(parents=True)
+    pool = tmp_path / "pool"
+    target = "chemical-materials-industry"
+    (pool / target).mkdir(parents=True)
+    (pool / target / "manifest.json").write_text('{"id":"chemical-materials-industry"}')
+    from unittest.mock import Mock
+
+    manager = Mock(mods_root=str(root))
+    manager.load_mod.return_value = True
+    monkeypatch.setenv("XCAGI_INDUSTRY_SEEDS_DIR", str(pool))
+    monkeypatch.setattr("app.infrastructure.mods.mod_manager.get_mod_manager", lambda: manager)
+    result = seed_industry_mod(target)
+    assert result["status"] == "seeded" and result["deactivated"] == []
+    assert first.is_dir() and (root / target / "manifest.json").is_file()
+    manager.unload_mod.assert_not_called()
 
 def test_seed_industry_mod_pool_missing(tmp_path, monkeypatch):
     mods_root = tmp_path / "mods"
