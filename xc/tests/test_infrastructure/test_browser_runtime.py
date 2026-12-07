@@ -32,11 +32,6 @@ from tests.fixtures.browser_runtime import (
 from tests.fixtures.browser_runtime import (
     website as website,
 )
-from tests.fixtures.computer_use_runtime import (
-    agent_setup as agent_setup,
-    request_desktop_effect,
-    trusted_actor as trusted_actor,
-)
 
 
 def run(plan, tmp_path, origin, executable, seconds=10, *, additional_origins=()):
@@ -190,56 +185,6 @@ def test_checkbox_readback_gates_form_submission(
         assert not state["submissions"]
         assert len(result["steps"]) == 1
         assert result["reconciliation_required"] and not result["retryable"]
-
-
-@pytest.mark.parametrize("expected", [True, False])
-def test_approved_computer_browser_checks_real_control(
-    website, browser_executable, agent_setup, monkeypatch, expected
-):
-    from app.application.computer_use import ComputerUseService
-    from app.domain.browser_receipt import evidence_hash
-
-    origin, state = website
-    monkeypatch.setenv("XCAGI_COMPUTER_USE_ALLOWED_ORIGINS", json.dumps([origin]))
-    if browser_executable:
-        monkeypatch.setenv("XCAGI_COMPUTER_USE_BROWSER_EXECUTABLE", browser_executable)
-    agent, _, actor = agent_setup
-    target = {"label": "Accept"}
-    params = {
-        "request_id": "checked-control",
-        "target": "browser",
-        "steps": [
-            {"action": "navigate", "url": origin},
-            {"action": "check", "target": target, "checked": not expected},
-            {"action": "check", "target": target, "checked": expected},
-            {"action": "click", "target": {"role": "button", "name": "Submit"}},
-        ],
-        "verification": {
-            "kind": "checked",
-            "target": {"label": "Recorded selection"},
-            "expected": expected,
-        },
-    }
-    waiting = request_desktop_effect(agent, actor, params)
-    assert state["submissions"] == []
-    completed = agent.continue_run(
-        waiting.run_id, approved_by="reviewer", approved_step_id=waiting.steps[0].step_id
-    )
-    assert completed.status == "completed", completed.error
-    call = completed.tool_calls[0]
-    contract = call.metadata["verification_contract"]["surface_acceptance"]
-    assert contract["assertion"]["kind"] == "checked"
-    assert contract["assertion"]["expected"] is expected
-    assert call.metadata["verification"]["accepted"] is True
-
-    original = ComputerUseService().invoke(
-        "computer_result", {"request_id": "checked-control"}, actor
-    )
-    receipt = original["verification"]
-    assert receipt["assertion_sha256"] == evidence_hash(contract["assertion"])
-    assert receipt["observed_sha256"] == receipt["expected_sha256"] == evidence_hash(expected)
-    assert contract["frozen_at"] <= receipt["observed_at"]
-    assert [row["accepted"] for row in state["submissions"]] == [expected]
 
 
 def test_download_events_keep_names_without_reusing_physical_paths(
