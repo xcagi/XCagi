@@ -731,19 +731,26 @@ def test_archived_android_identity_comes_from_the_original_apk(tmp_path, variant
 @pytest.mark.parametrize("missing", ["", "dmg", "zip"])
 def test_finalized_mac_candidate_archive_uses_exact_source_files(tmp_path, arch, missing):
     steps = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())["jobs"][f"desktop-macos-{arch}"]["steps"]
-    notarize = next(step for step in steps if step.get("name") == "Notarize and staple DMG")
+    build = next(step for step in steps if step.get("name") == "Build signed macOS installer")
+    verify = next(
+        step for step in steps if "scripts/package/verify-macos-release-dmg.sh" in step.get("run", "")
+    )
     stage = next(step for step in steps if step.get("name") == "Record the finalized macOS candidate")
-    assert 'scripts/package/finalize-macos-dmg.sh "$dmg"' in notarize["run"]
-    assert f"XCAGI-Enterprise-${{v}}-mac-{arch}.dmg" in notarize["run"]
+    assert 'bash scripts/package/build-installer.sh "${{ needs.candidate-version.outputs.version }}" enterprise' in build["run"]
+    assert f'dmg="release/xcagi-v${{v}}/enterprise/XCAGI-Enterprise-${{v}}-mac-{arch}.dmg"' in verify["run"]
+    check = 'bash scripts/package/verify-macos-release-dmg.sh "$dmg" "$v" "$GITHUB_SHA" "${CSC_NAME:?Imported Developer ID required}"'
+    assert verify["run"].index(check) < verify["run"].index('node scripts/package/refresh-macos-dmg-blockmap.cjs "$dmg"')
     assert stage["env"]["CANDIDATE_ARCH"] == arch
     assert stage["env"]["PRODUCT_VERSION"] == "${{ needs.candidate-version.outputs.version }}"
     uploads = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
     assert len(uploads) == 2
     published, originals = uploads
-    assert steps.index(notarize) < steps.index(stage) < steps.index(published) < steps.index(originals)
-    assert not any(step.get("continue-on-error") for step in (notarize, stage, published, originals))
-    assert not published.get("if") and published["with"]["path"] == f"${{{{ runner.temp }}}}/macos-{arch}-receipt/"
-    assert originals["if"] == "github.event.repository.private == true"
+    sequence = (build, verify, stage, published, originals)
+    positions = [steps.index(step) for step in sequence]
+    assert positions == sorted(positions)
+    assert not any(step.get("continue-on-error") or step.get("if") for step in sequence)
+    assert published["with"]["path"] == f"${{{{ runner.temp }}}}/macos-{arch}-receipt/"
+    assert originals["with"]["name"] == f"xcagi-desktop-macos-{arch}"
     assert originals["with"]["path"] == "xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**"
     assert all(step["with"]["if-no-files-found"] == "error" for step in uploads)
     version = "1.0.0.8"
