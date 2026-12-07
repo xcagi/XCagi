@@ -182,7 +182,7 @@ export function useModStoreOnboarding(
         }
       }
 
-      await catalog.loadMods(false)
+      await catalog.loadMods(true)
       actions.refreshHostMods()
       await refreshDeliverable()
 

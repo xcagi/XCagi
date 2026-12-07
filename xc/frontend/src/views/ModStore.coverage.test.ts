@@ -128,10 +128,10 @@ vi.mock('@/composables/useTutorialCatalog', () => ({
   useTutorialCatalog: () => ({ buildContext: { value: {} }, registerTour: vi.fn() }),
 }))
 
-vi.mock('@/utils/marketCatalogCache', () => ({
+vi.mock('@/utils/marketCatalogCache', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/utils/marketCatalogCache')>(),
   buildMarketCatalogCacheKey: (tab: string, q = '') => `${tab}:${String(q || '').trim()}`,
-  isMarketCatalogCacheFresh: () => false,
-  readMarketCatalogCache: () => null,
+  readMarketCatalogCache: vi.fn(() => null),
   writeMarketCatalogCache: vi.fn(),
 }))
 
@@ -1317,31 +1317,55 @@ describe('ModStore.coverage – runOneClickInstallAndOnboard', () => {
     wrapper.unmount()
   })
 
-  it('tab=office 且有待安装 mod 时逐个安装并 completePackOnboard', async () => {
-    mockFetchDeliverableStatus.mockResolvedValue({ deliverable: true, missing_mod_ids: [] })
-    mockIsOfficeEmployeePkg.mockImplementation((id: string) => String(id || '').startsWith('office-emp-'))
-    // fetchMarketCatalog 返回空，让 allMods 在 loadMods 后为空 → remaining=0 → completePackOnboard
-    mockFetchMarketCatalog.mockResolvedValue({ items: [] })
-    // installModSilent 内部 apiFetch 返回 success=true
-    mockApiFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true }),
+  const officeRows = [
+    makeMod({ id: 'excel-generate-employee', name: 'Excel 生成', store_collection: 'office_employee_pack', artifact: 'employee_pack' }),
+    makeMod({ id: 'csv-generate-employee', name: 'CSV 生成', store_collection: 'office_employee_pack', artifact: 'employee_pack' }),
+  ]
+
+  async function officeInstallApi(install: (id: string) => { success: boolean; error?: string }) {
+    const office = await vi.importActual<typeof import('@/constants/officeEmployeePack')>('@/constants/officeEmployeePack')
+    mockIsOfficeEmployeePkg.mockImplementation(office.isOfficeEmployeePkg)
+    const posted: string[] = []
+    mockApiFetch.mockImplementation(async (url, options) => {
+      if (url === '/api/mod-store/catalog') {
+        return { ok: true, json: async () => ({ success: true, data: { available: [] } }) }
+      }
+      expect(url).toBe('/api/mod-store/install')
+      expect(options.method).toBe('POST')
+      const { pkg_id } = JSON.parse(options.body)
+      posted.push(pkg_id)
+      const result = install(pkg_id)
+      return { ok: true, json: async () => result }
     })
-    const { wrapper } = await mountModStore({ tab: 'office' })
-    await waitForAsync()
-    const vm: any = wrapper.vm
-    // 直接设置 allMods（loadMods 已完成）
-    vm.allMods = [
-      makeMod({ id: 'office-emp-1', is_installed: false, name: 'Office1' }),
-      makeMod({ id: 'office-emp-2', is_installed: false, name: 'Office2' }),
-    ]
-    await flushPromises()
-    mockReloadEmployeePacks.mockClear()
-    await vm.runOneClickInstallAndOnboard()
-    await waitForAsync()
-    // 应该调用了 reloadEmployeePacks（office tab）
-    expect(mockReloadEmployeePacks).toHaveBeenCalled()
-    wrapper.unmount()
+    return posted
+  }
+
+  it('tab=office 且有待安装员工时逐个安装，经最新目录确认后完成入驻', async () => {
+    const cache = await import('@/utils/marketCatalogCache')
+    const actual = await vi.importActual<typeof cache>('@/utils/marketCatalogCache')
+    const key = cache.buildMarketCatalogCacheKey('office')
+    const posted = await officeInstallApi(() => ({ success: true }))
+    mockFetchMarketCatalog.mockImplementation(async () => ({
+      items: officeRows.map((row) => ({ ...row, is_installed: posted.includes(row.id) })),
+    }))
+    actual.writeMarketCatalogCache(key, 'office', officeRows)
+    try {
+      await vi.mocked(cache.readMarketCatalogCache).withImplementation(actual.readMarketCatalogCache, async () => {
+        const { wrapper } = await mountModStore({ tab: 'office' })
+        try {
+          await waitForAsync()
+          const vm: any = wrapper.vm
+          expect(vm.oneClickPendingCount).toBe(2)
+          expect(mockFetchMarketCatalog).not.toHaveBeenCalled()
+          await vm.runOneClickInstallAndOnboard()
+          expect(posted).toEqual(officeRows.map((row) => row.id))
+          expect(mockFetchMarketCatalog).toHaveBeenCalledTimes(1)
+          expect(vm.oneClickPendingCount).toBe(0)
+          expect(mockReloadEmployeePacks).toHaveBeenCalled()
+          expect(mockMarkProductFlowCompleted).toHaveBeenCalledTimes(1)
+        } finally { wrapper.unmount() }
+      })
+    } finally { actual.clearMarketCatalogCache(key) }
   })
 
   it('办公包已安装时刷新失败可在同一入口重试', async () => {
@@ -1360,42 +1384,24 @@ describe('ModStore.coverage – runOneClickInstallAndOnboard', () => {
     wrapper.unmount()
   })
 
-  it('tab=office 且部分安装失败时 alert 错误详情', async () => {
-    mockFetchDeliverableStatus.mockResolvedValue({ deliverable: true, missing_mod_ids: [] })
-    mockIsOfficeEmployeePkg.mockImplementation((id: string) => String(id || '').startsWith('office-emp-'))
-    // installModSilent 内部 apiFetch 返回 success=false
-    mockApiFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: false, error: 'install err' }),
+  it.each([
+    ['部分安装失败', 'install err'],
+    ['installModSilent 抛错时', 'net boom'],
+  ])('tab=office 且%s显示对应员工和安装错误', async (_case, error) => {
+    const [row] = officeRows
+    const posted = await officeInstallApi(() => {
+      if (error === 'net boom') throw new Error(error)
+      return { success: false, error }
     })
-    mockFetchMarketCatalog.mockResolvedValue({ items: [] })
+    mockFetchMarketCatalog.mockImplementation(async () => ({ items: [{ ...row }] }))
     const { wrapper } = await mountModStore({ tab: 'office' })
-    await waitForAsync()
-    const vm: any = wrapper.vm
-    vm.allMods = [makeMod({ id: 'office-emp-1', is_installed: false, name: 'Office1' })]
-    await vm.runOneClickInstallAndOnboard()
-    await waitForAsync()
-    // 应该 alert 包含失败信息
-    const alertCalls = mockAppAlert.mock.calls.map((c: any[]) => c[0] as string)
-    expect(alertCalls.some((s) => s.includes('安装失败') || s.includes('install err'))).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('tab=office 且 installModSilent 抛错时记录 errors', async () => {
-    mockFetchDeliverableStatus.mockResolvedValue({ deliverable: true, missing_mod_ids: [] })
-    mockIsOfficeEmployeePkg.mockImplementation((id: string) => String(id || '').startsWith('office-emp-'))
-    // installModSilent 内部 apiFetch 抛错
-    mockApiFetch.mockRejectedValue(new Error('net boom'))
-    mockFetchMarketCatalog.mockResolvedValue({ items: [] })
-    const { wrapper } = await mountModStore({ tab: 'office' })
-    await waitForAsync()
-    const vm: any = wrapper.vm
-    vm.allMods = [makeMod({ id: 'office-emp-1', is_installed: false, name: 'Office1' })]
-    await vm.runOneClickInstallAndOnboard()
-    await waitForAsync()
-    const alertCalls = mockAppAlert.mock.calls.map((c: any[]) => c[0] as string)
-    expect(alertCalls.some((s) => s.includes('net boom') || s.includes('安装失败'))).toBe(true)
-    wrapper.unmount()
+    try {
+      await waitForAsync()
+      await (wrapper.vm as any).runOneClickInstallAndOnboard()
+      expect(posted).toEqual([row.id])
+      expect(mockAppAlert).toHaveBeenCalledWith(expect.stringContaining(`${row.name}：${error}`))
+      expect(mockMarkProductFlowCompleted).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 
   it('completePackOnboard：promptResult=started 时不 replace', async () => {
@@ -1476,28 +1482,21 @@ describe('ModStore.coverage – runOneClickInstallAndOnboard', () => {
     wrapper.unmount()
   })
 
-  it('tab=office 且 remaining>0 但 errors=0 时 alert 提示仍有未安装', async () => {
-    mockFetchDeliverableStatus.mockResolvedValue({ deliverable: true, missing_mod_ids: [] })
-    mockIsOfficeEmployeePkg.mockImplementation((id: string) => String(id || '').startsWith('office-emp-'))
-    // installModSilent 成功，但 loadMods 后 allMods 仍有未安装的 mod
-    mockApiFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true }),
-    })
-    // fetchMarketCatalog 返回未安装的 mod（loadMods 后 allMods 仍有未安装）
-    mockFetchMarketCatalog.mockResolvedValue({
-      items: [makeMod({ id: 'office-emp-1', is_installed: false, name: 'Office1' })],
-    })
+  it('tab=office 且 remaining>0 时以目录未安装回执阻止入驻', async () => {
+    const [row] = officeRows
+    const posted = await officeInstallApi(() => ({ success: true }))
+    mockFetchMarketCatalog.mockImplementation(async () => ({ items: [{ ...row }] }))
     const { wrapper } = await mountModStore({ tab: 'office' })
-    await waitForAsync()
-    const vm: any = wrapper.vm
-    vm.allMods = [makeMod({ id: 'office-emp-1', is_installed: false, name: 'Office1' })]
-    await vm.runOneClickInstallAndOnboard()
-    await waitForAsync()
-    // 应该 alert 提示仍有未安装
-    const alertCalls = mockAppAlert.mock.calls.map((c: any[]) => c[0] as string)
-    expect(alertCalls.some((s) => s.includes('仍有') || s.includes('未安装') || s.includes('已装齐'))).toBe(true)
-    wrapper.unmount()
+    try {
+      await waitForAsync()
+      const vm: any = wrapper.vm
+      await vm.runOneClickInstallAndOnboard()
+      expect(posted).toEqual([row.id])
+      expect(mockFetchMarketCatalog).toHaveBeenCalledTimes(2)
+      expect(vm.oneClickPendingCount).toBe(1)
+      expect(mockAppAlert).toHaveBeenCalledWith(expect.stringContaining('仍有 1 项未安装'))
+      expect(mockMarkProductFlowCompleted).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 })
 
