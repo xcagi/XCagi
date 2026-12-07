@@ -35,6 +35,9 @@ for (const file of readdirSync(site).filter(file => file.endsWith('.html'))) {
   const outside = source.slice(0,left) + source.slice(right + end.length)
   if (/<(?:header|nav)\b[^>]*(?:class="(?:site-header|case-nav|header-nav|mobile-menu)"|id="(?:main-nav|mobile-menu)")/i.test(outside)) report(file + ': independent navigation outside generated block')
   if (!/href="\/partials\/navigation\.css(?:\?[^"]*)?"/.test(outside) || !/src="\/partials\/loader\.js(?:\?[^"]*)?"/.test(outside)) report(file + ': missing shared navigation CSS or interaction')
+  // The existing main.js owns the idempotent public XiaoC bootstrap.
+  const assistantBoots = outside.match(/<script\b[^>]*\bsrc="(?:\.\/|\/)main\.js(?:\?[^"]*)?"/g) || []
+  if (assistantBoots.length !== 1) report(file + ': expected exactly one shared public assistant bootstrap (main.js)')
   if (source !== expected) {
     if (check) report(file + ': generated navigation drift; run node partials/sync-navigation.mjs')
     else writeFileSync(path, expected)
