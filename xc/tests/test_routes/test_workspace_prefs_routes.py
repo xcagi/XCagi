@@ -571,6 +571,7 @@ def test_unbound_cron_blocks_before_executor_but_manual_contract_survives(
     from app.application.agent_orchestrator.task_execution_sql_repository import (
         SQLAlchemyTaskExecutionRepository,
     )
+    from app.application.employee_runtime.scheduler import EmployeeCronJob
     from app.application.employee_runtime.scheduler_execution import _execute_job_task
     from app.application.tenant_workspace_prefs import (
         ENTERPRISE_LEVEL_KEY,
@@ -605,11 +606,17 @@ def test_unbound_cron_blocks_before_executor_but_manual_contract_survives(
     monkeypatch.setattr(
         "app.application.employee_runtime.executor.execute_employee_task_local", execute
     )
-    job = SimpleNamespace(
+    now = datetime.now(UTC)
+    job = EmployeeCronJob(
         job_id="original-job",
         employee_id="original-employee",
         task="read",
-        next_run_at=datetime.now(UTC),
+        schedule="daily",
+        hour=now.hour,
+        minute=now.minute,
+        timezone="UTC",
+        enabled=True,
+        next_run_at=now,
     )
     forged = {
         "trigger": "manual",

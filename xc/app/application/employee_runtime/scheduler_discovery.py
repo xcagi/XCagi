@@ -96,7 +96,7 @@ def _parse_manifest_schedule(manifest: dict[str, Any]) -> dict[str, Any] | None:
 
     schedule 格式::
         {"enabled": true, "hour": 9, "minute": 0,
-         "task": "...", "max_retries": 2}
+         "task": "...", "max_retries": 2, "weekdays": [1, 2, 3, 4, 5]}
 
     未声明 schedule 或 enabled=false 返回 None。
     """
@@ -140,6 +140,14 @@ def _job_from_manifest(
         not isinstance(item, str) or not item.strip() for item in schedule_dependencies
     ):
         raise ValueError("invalid scheduled employee dependencies")
+    weekdays = schedule.get("weekdays", list(_facade().DAILY_WEEKDAYS))
+    if (
+        not isinstance(weekdays, list)
+        or not weekdays
+        or any(type(day) is not int or not 1 <= day <= 7 for day in weekdays)
+        or len(set(weekdays)) != len(weekdays)
+    ):
+        raise ValueError("invalid employee schedule weekdays")
     now = datetime.now(tz)
     job = _facade().EmployeeCronJob(
         job_id=employee_id,
@@ -154,8 +162,9 @@ def _job_from_manifest(
         source="manifest",
         depends_on=depends_on,
         schedule_depends_on=list(dict.fromkeys(item.strip() for item in schedule_dependencies)),
+        weekdays=tuple(sorted(weekdays)),
     )
-    job.next_run_at = _facade()._initial_daily_run(now, hour, minute)
+    job.next_run_at = _facade()._initial_scheduled_run(now, hour, minute, job.weekdays)
     return cast("EmployeeCronJob", job)
 
 

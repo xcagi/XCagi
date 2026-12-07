@@ -58,11 +58,30 @@ def _timezone() -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
-def _next_daily_run(now: datetime, hour: int, minute: int) -> datetime:
-    today = _initial_daily_run(now, hour, minute)
-    if today.astimezone(UTC) <= now.astimezone(UTC):
-        return _initial_daily_run(now + timedelta(days=1), hour, minute)
-    return today
+DAILY_WEEKDAYS = (1, 2, 3, 4, 5, 6, 7)
+
+
+def _initial_scheduled_run(
+    now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+) -> datetime:
+    """Today's configured slot, or the next enabled local calendar day."""
+    for offset in range(7):
+        day = now + timedelta(days=offset)
+        if day.isoweekday() in weekdays:
+            return _initial_daily_run(day, hour, minute)
+    raise ValueError("employee cron has no enabled weekday")
+
+
+def _next_daily_run(
+    now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+) -> datetime:
+    for offset in range(8):
+        day = now + timedelta(days=offset)
+        if day.isoweekday() in weekdays:
+            slot = _initial_daily_run(day, hour, minute)
+            if slot.astimezone(UTC) > now.astimezone(UTC):
+                return slot
+    raise ValueError("employee cron has no next slot")
 
 
 def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
@@ -71,17 +90,26 @@ def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
     return local.astimezone(UTC).astimezone(now.tzinfo)
 
 
-def _latest_daily_run(now: datetime, hour: int, minute: int) -> datetime:
-    today = _initial_daily_run(now, hour, minute)
-    if today.astimezone(UTC) > now.astimezone(UTC):
-        return _initial_daily_run(now - timedelta(days=1), hour, minute)
-    return today
+def _latest_daily_run(
+    now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+) -> datetime:
+    for offset in range(8):
+        day = now - timedelta(days=offset)
+        if day.isoweekday() in weekdays:
+            slot = _initial_daily_run(day, hour, minute)
+            if slot.astimezone(UTC) <= now.astimezone(UTC):
+                return slot
+    raise ValueError("employee cron has no elapsed slot")
 
 
 def _manual_daily_slot(job: EmployeeCronJob, now: datetime) -> datetime:
     """Manual verification must never consume an upcoming automatic slot."""
-    latest = _latest_daily_run(now, job.hour, job.minute)
-    if job.next_run_at is not None and job.next_run_at.astimezone(UTC) < latest.astimezone(UTC):
+    latest = _latest_daily_run(now, job.hour, job.minute, job.weekdays)
+    if (
+        job.next_run_at is not None
+        and job.next_run_at.astimezone(ZoneInfo(job.timezone or "UTC")).isoweekday() in job.weekdays
+        and job.next_run_at.astimezone(UTC) < latest.astimezone(UTC)
+    ):
         return job.next_run_at
     return latest
 
@@ -127,6 +155,7 @@ class EmployeeCronJob:
     source: str = "env"
     depends_on: list[str] = field(default_factory=list)
     schedule_depends_on: list[str] = field(default_factory=list)
+    weekdays: tuple[int, ...] = DAILY_WEEKDAYS
 
     def to_dict(self) -> dict[str, Any]:
         next_run = self.next_run_at.isoformat() if self.next_run_at else None
@@ -156,6 +185,7 @@ class EmployeeCronJob:
             "hour": self.hour,
             "minute": self.minute,
             "timezone": self.timezone,
+            "weekdays": list(self.weekdays),
             "enabled": enabled,
             "running": self.running,
             "state": state,
@@ -235,8 +265,8 @@ def refresh_employee_scheduler_jobs() -> dict[str, Any]:
 def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
     """Keep the frozen due time for an unchanged schedule, never account state."""
     if job.enabled and previous.enabled and (
-        job.hour, job.minute, job.timezone
-    ) == (previous.hour, previous.minute, previous.timezone):
+        job.hour, job.minute, job.timezone, job.weekdays
+    ) == (previous.hour, previous.minute, previous.timezone, previous.weekdays):
         job.next_run_at = previous.next_run_at or job.next_run_at
         job.next_retry_at = previous.next_retry_at
         job.retry_count = previous.retry_count
@@ -260,7 +290,7 @@ def _restore_today_due_slot(job: EmployeeCronJob, now: datetime) -> None:
     Canonical SQL admission only dispatches already registered owners and fences
     old, pending and already admitted occurrences. Never invent an owner.
     """
-    if not job.enabled or job.next_run_at is None:
+    if not job.enabled or job.next_run_at is None or now.isoweekday() not in job.weekdays:
         return
     today = _initial_daily_run(now, job.hour, job.minute)
     if (

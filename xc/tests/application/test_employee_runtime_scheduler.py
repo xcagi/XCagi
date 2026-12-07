@@ -1339,3 +1339,96 @@ def test_cron_publish_contention_preserves_original_without_replay(
         assert caught.value.__cause__ is error
     with case.actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 1
+
+
+@pytest.mark.parametrize("weekdays", [[], [True], [0], [8], [1, 1], ["1"], None])
+def test_manifest_rejects_invalid_weekdays(weekdays):
+    from zoneinfo import ZoneInfo
+
+    manifest = {"employee_config_v2": {"metadata": {"schedule": {
+        "enabled": True, "weekdays": weekdays,
+    }}}}
+    with pytest.raises(ValueError, match="weekdays"):
+        scheduler._job_from_manifest("weekday-test", manifest, ZoneInfo("UTC"))
+
+
+def test_weekday_manifest_and_slot_calculation():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Asia/Shanghai")
+    manifest = {"employee_config_v2": {"metadata": {"schedule": {
+        "enabled": True, "hour": 9, "minute": 0, "weekdays": [5, 3, 1, 2, 4],
+    }}}}
+    job = scheduler._job_from_manifest("weekday-test", manifest, tz)
+    assert job.to_dict()["weekdays"] == [1, 2, 3, 4, 5]
+    fri = datetime(2026, 12, 4, 10, tzinfo=tz)
+    sat = datetime(2026, 12, 5, 10, tzinfo=tz)
+    mon = datetime(2026, 12, 7, 8, tzinfo=tz)
+    next_slot = datetime(2026, 12, 7, 9, tzinfo=tz)
+    previous_slot = datetime(2026, 12, 4, 9, tzinfo=tz)
+    assert scheduler._next_daily_run(fri, 9, 0, job.weekdays) == next_slot
+    assert scheduler._initial_scheduled_run(sat, 9, 0, job.weekdays) == next_slot
+    assert scheduler._latest_daily_run(mon, 9, 0, job.weekdays) == previous_slot
+    job.next_run_at = next_slot
+    scheduler._restore_today_due_slot(job, sat)
+    assert job.next_run_at == next_slot
+    assert scheduler._manual_daily_slot(job, sat) == previous_slot
+    assert scheduler._next_daily_run(fri, 9, 0) == datetime(2026, 12, 5, 9, tzinfo=tz)
+
+
+def test_weekday_change_invalidates_frozen_due_slot():
+    from datetime import UTC, datetime
+
+    old = scheduler.EmployeeCronJob("job", "job", "task", "daily", 9, 0, "UTC", True)
+    old.next_run_at = datetime(2026, 12, 5, 9, tzinfo=UTC)
+    old.next_retry_at = datetime(2026, 12, 5, 10, tzinfo=UTC)
+    new = scheduler.EmployeeCronJob(
+        "job", "job", "task", "daily", 9, 0, "UTC", True, weekdays=(1, 2, 3, 4, 5)
+    )
+    new.next_run_at = datetime(2026, 12, 7, 9, tzinfo=UTC)
+    scheduler._inherit_job_state(new, old)
+    assert new.next_run_at == datetime(2026, 12, 7, 9, tzinfo=UTC)
+    assert new.next_retry_at is None
+
+
+def test_weekday_registration_requires_explicit_renewal(canonical_cron):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.application.employee_runtime.scheduler_canonical import (
+        registered_contexts, registration_enabled, set_registration, submit_occurrence,
+    )
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    local = datetime.now(ZoneInfo(job.timezone))
+    job.next_run_at = local + timedelta(days=1)
+    context = case.actor.context
+    set_registration(job, context, repository=case.repository, enabled=True)
+    old = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    job.weekdays = (job.next_run_at.isoweekday(),)
+    assert registration_enabled(job, context, case.repository) is False
+    assert registered_contexts(job, case.repository) == []
+    kwargs = dict(
+        task=job.task, payload={}, context=context, scheduled_for=job.next_run_at,
+        repository=case.repository, queue=case.queue, automatic=True,
+    )
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(job, registration_generation=old, **kwargs)
+    set_registration(job, context, repository=case.repository, enabled=True)
+    new = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    assert new != old
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(job, registration_generation=old, **kwargs)
+    with pytest.raises(UnifiedTaskConflictError, match="星期"):
+        submit_occurrence(
+            job, registration_generation=new,
+            **{**kwargs, "scheduled_for": job.next_run_at + timedelta(days=1)},
+        )
+    result = submit_occurrence(job, registration_generation=new, **kwargs)
+    assert result["execution_state"] == "waiting_approval"
+    job.weekdays = scheduler.DAILY_WEEKDAYS
+    assert registration_enabled(job, context, case.repository) is False
+    assert registered_contexts(job, case.repository) == []
