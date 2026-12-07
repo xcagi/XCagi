@@ -14,13 +14,13 @@ type Conversation = {
 }
 
 const MAX_MESSAGES = 30
-const MAX_PUBLIC_MESSAGE_LENGTH = 16000
+const MAX_PUBLIC_MESSAGE_LENGTH = 24000
 export const MAX_ADVISOR_DRAFT = 2000
 
 // Legacy browser caches may contain pre-fix assistant drafts. Do not restore
 // or resend those as conversation history, while retaining legitimate English replies.
 export function isPublicAssistantDraft(content: string): boolean {
-  return /<\s*\/?\s*(?:think|thinking|reasoning|analysis)\b|^\s*(?:we need (?:to )?(?:answer|respond|craft|provide)|let['’]s craft (?:a |the )?(?:reply|response|answer)|analysis\s*:|internal (?:reasoning|thoughts?)\s*:)/i.test(content)
+  return /<\s*\/?\s*(?:think|thinking|reasoning|analysis)\b|^\s*(?:we need (?:to )?(?:answer|respond|craft|provide)|let['’]s craft (?:a |the )?(?:reply|response|answer)|analysis\s*:|internal (?:reasoning|thoughts?)\s*:)/im.test(content)
 }
 
 function getOwner(): string {
@@ -42,7 +42,7 @@ function publicMessages(value: unknown): AgentMessage[] {
     && (m.role === 'user' || m.role === 'assistant') && !m.isLoading && !m.isError
     && typeof m.content === 'string' && m.content.trim() && Number.isFinite(m.timestamp)
     && m.content.length <= MAX_PUBLIC_MESSAGE_LENGTH
-    && (m.role !== 'assistant' || !isPublicAssistantDraft(m.content))
+    && (m.role !== 'assistant' || (!isPublicAssistantDraft(m.content) && ((m.content.match(/^\s*```/gm)?.length ?? 0) % 2 === 0)))
   )).slice(-MAX_MESSAGES).map(({ id, role, content, timestamp }) =>
     ({ id: id.slice(0, 100), role, content, timestamp }))
 }
@@ -91,13 +91,14 @@ export function claimCorpReceptionGreeting(): boolean {
 /** Last visitor-authored questions are an editable draft, never a forwarded transcript. */
 export function suggestCorpAdvisorDraft(messages: AgentMessage[]): string {
   return publicMessages(messages).filter(m => m.role === 'user' && m.content !== '[图片]')
-    .slice(-3).map(m => m.content).join('\n').slice(0, MAX_ADVISOR_DRAFT)
+    .slice(-3).map(m => m.content).join('\n')
 }
 
 export function saveCorpAdvisorDraft(text: string): boolean {
   try {
     const record = read()
-    record.handoff = text.trim().slice(0, MAX_ADVISOR_DRAFT)
+    if (text.trim().length > MAX_ADVISOR_DRAFT) return false
+    record.handoff = text.trim()
     write(record)
     return true
   } catch {
