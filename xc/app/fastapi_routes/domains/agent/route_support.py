@@ -271,7 +271,10 @@ def public_run_dict(
             )
     if native_runtime:
         from app.application.agent_runtime.gateway import public_runtime_result
+        from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
 
+        if (run.metadata.get("xiaox_runtime") or {}).get("model_requests"):
+            data["context_capacity"] = runtime_model_observation(run)["context_capacity"]
         # Apply the public boundary after all fresh child and artifact readbacks.
         data = public_runtime_result(data)
         if principal is not None and run.status == "waiting_user":

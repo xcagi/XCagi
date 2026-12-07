@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import json
 import subprocess
 from pathlib import Path
@@ -157,12 +158,19 @@ def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, 
     target.write_bytes(b"old\n")
     ctx = {"workspace_root": str(tmp_path)}
 
-    async def git_run(args, *, cwd, timeout):
+    async def git_run(args, *, cwd, timeout, env=None):
         if "--check" not in args:
             snapshots = list(preview.snapshot_root(target, ctx).glob("*.bak"))
             assert len(snapshots) == 1
             assert snapshots[0].read_bytes() == b"old\n"
-        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
         return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
 
     patch = (
@@ -261,7 +269,7 @@ def test_prepared_real_patch_blocks_a_concurrent_undo(tmp_path, monkeypatch):
     monkeypatch.setenv("XCAGI_WRITE_SNAPSHOT_LIMITS", json.dumps({root.name: {"max_count": 3}}))
     prior = run(write_file(None, {"confirm": True, "path": target.name, "content": "old\n"}, ctx))
 
-    async def git_run(args, *, cwd, timeout):
+    async def git_run(args, *, cwd, timeout, env=None):
         if "--check" not in args:
             attempt = await write_file(
                 None,
@@ -269,7 +277,14 @@ def test_prepared_real_patch_blocks_a_concurrent_undo(tmp_path, monkeypatch):
                 ctx,
             )
             assert not attempt["ok"] and attempt["snapshot_reason"] == "snapshot_busy"
-        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
         return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
 
     result = run(
@@ -285,3 +300,229 @@ def test_prepared_real_patch_blocks_a_concurrent_undo(tmp_path, monkeypatch):
     )
     assert result["ok"] and target.read_bytes() == b"new\n"
     assert result["prior_snapshot_usage"]["snapshot_count"] == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("with_content", [False, True])
+def test_git_mode_changes_are_refused_before_applying(tmp_path, with_content):
+    target = tmp_path / "notes.sh"
+    target.write_bytes(b"old\n")
+    target.chmod(0o644)
+    patch = "diff --git a/notes.sh b/notes.sh\nold mode 100644\nnew mode 100755\n"
+    if with_content:
+        patch += "--- a/notes.sh\n+++ b/notes.sh\n@@ -1 +1 @@\n-old\n+new\n"
+    # These are supported Git patches. Employee file editing only accepts content changes.
+    checked = subprocess.run(
+        ["git", "apply", "--check", "-"], input=patch, text=True, cwd=tmp_path, capture_output=True
+    )
+    assert checked.returncode == 0, checked.stderr
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("mode patch must be rejected before git apply")
+
+    ctx = {"workspace_root": str(tmp_path)}
+    result = run(
+        patch_file(
+            WorkspacePorts(root=tmp_path, run=unexpected),
+            {"path": target.name, "patch": patch, "confirm": True},
+            ctx,
+        )
+    )
+    assert result["ok"] is False and "权限" in result["error"]
+    assert target.stat().st_mode & 0o777 == 0o644 and target.read_bytes() == b"old\n"
+    assert not list(preview.snapshot_root(target, ctx).glob("*.json"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("policy", [None, "content_only"])
+def test_mode_conflict_and_legacy_content_only_receipts(tmp_path, policy):
+    import json
+
+    target = tmp_path / "private"
+    target.write_bytes(b"original")
+    target.chmod(0o600)
+    ctx = {"workspace_root": str(tmp_path)}
+    params = {"path": target.name, "confirm": True}
+    receipt = run(write_file(None, {**params, "content": "new"}, ctx))
+    snap = receipt["snapshot_id"]
+    meta_path = preview.snapshot_root(target, ctx) / f"{snap}.json"
+    meta = json.loads(meta_path.read_text())
+    assert (meta["before_mode"], meta["after_mode"]) == (0o600, 0o600)
+    target.chmod(0o640)
+    undo = {**params, "undo_snapshot_id": snap}
+    assert run(write_file(None, undo, ctx))["ok"] is False
+    assert target.read_bytes() == b"new" and target.stat().st_mode & 0o777 == 0o640
+    for field in ("mode_policy", "before_mode", "after_mode"):
+        meta.pop(field)
+    if policy:
+        meta["mode_policy"] = policy
+    meta_path.write_text(json.dumps(meta))
+    restored = run(write_file(None, undo, ctx))
+    assert restored["ok"] and restored["restored_scope"] == "content_only"
+    assert target.read_bytes() == b"original" and target.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_removed_file_mode_is_verified_before_reporting_undo(tmp_path, legacy):
+    import json
+
+    target = tmp_path / "private.sh"
+    target.write_bytes(b"old\n")
+    target.chmod(0o750)
+    ctx = {"workspace_root": str(tmp_path)}
+
+    async def git_run(args, *, cwd, timeout, env=None):
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    params = {"confirm": True, "path": target.name}
+    patch = "--- a/private.sh\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+    receipt = run(
+        patch_file(WorkspacePorts(root=tmp_path, run=git_run), {**params, "patch": patch}, ctx)
+    )
+    assert receipt["ok"] and not target.exists()
+    snap = receipt["snapshot_id"]
+    if legacy:
+        path = preview.snapshot_root(target, ctx) / f"{snap}.json"
+        meta = json.loads(path.read_text())
+        for field in ("mode_policy", "before_mode", "after_mode"):
+            meta.pop(field)
+        path.write_text(json.dumps(meta))
+    undo = run(write_file(None, {**params, "undo_snapshot_id": snap}, ctx))
+    if legacy:
+        assert not undo["ok"] and not target.exists()
+    else:
+        assert undo["ok"] and undo["restored_scope"] == "content_and_posix_mode"
+        assert target.read_bytes() == b"old\n" and target.stat().st_mode & 0o777 == 0o750
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o750, 0o644])
+def test_content_patch_preserves_mode_through_git_and_undo(tmp_path, mode):
+    root = tmp_path / "work"
+    target = root / "nested" / "private.txt"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"old\n")
+    target.chmod(mode)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    path = "nested/private.txt"
+    patch = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+    ctx = {"workspace_root": str(root)}
+
+    async def git_run(args, *, cwd, timeout, env=None):
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
+        if "--check" not in args:
+            assert cwd != root and cwd.stat().st_mode & 0o777 == 0o700
+            assert target.read_bytes() == b"old\n" and target.stat().st_mode & 0o777 == mode
+            assert (cwd / path).read_bytes() == b"new\n"
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    ports = WorkspacePorts(root=root, run=git_run)
+    result = run(patch_file(ports, {"confirm": True, "path": path, "patch": patch}, ctx))
+    assert (
+        result["ok"] and target.read_bytes() == b"new\n" and target.stat().st_mode & 0o777 == mode
+    )
+    restored = run(
+        write_file(
+            None, {"confirm": True, "path": path, "undo_snapshot_id": result["snapshot_id"]}, ctx
+        )
+    )
+    assert (
+        restored["ok"] and target.read_bytes() == b"old\n" and target.stat().st_mode & 0o777 == mode
+    )
+    assert not list(target.parent.glob(".xc-patch-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+def test_private_patch_rechecks_external_mode_before_publishing(tmp_path):
+    target = tmp_path / "notes"
+    target.write_bytes(b"old\n")
+    target.chmod(0o640)
+    ctx = {"workspace_root": str(tmp_path)}
+
+    async def git_run(args, *, cwd, timeout, env=None):
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
+        if "--check" not in args:
+            target.chmod(0o600)
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    result = run(
+        patch_file(
+            WorkspacePorts(root=tmp_path, run=git_run),
+            {
+                "confirm": True,
+                "path": "notes",
+                "patch": "--- a/notes\n+++ b/notes\n@@ -1 +1 @@\n-old\n+new\n",
+            },
+            ctx,
+        )
+    )
+    assert (
+        not result["ok"]
+        and target.read_bytes() == b"old\n"
+        and target.stat().st_mode & 0o777 == 0o600
+    )
+    assert not list(target.parent.glob(".xc-patch-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+@pytest.mark.parametrize("nested_workspace", [False, True])
+@pytest.mark.parametrize("delete", [False, True])
+def test_full_git_diff_is_applied_from_the_requested_workspace(tmp_path, nested_workspace, delete):
+    from app.mod_sdk.employee_specialized_tools import _run_cmd
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    root = tmp_path / "project" if nested_workspace else tmp_path
+    target = root / "docs" / "note"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"old\n")
+    target.chmod(0o660)
+    subprocess.run(["git", "add", "--", "docs/note"], cwd=root, check=True)
+    if delete:
+        target.unlink()
+    else:
+        target.write_bytes(b"new\n")
+    patch = subprocess.check_output(
+        ["git", "diff", "--relative", "--", "docs/note"], cwd=root, text=True
+    )
+    assert patch.startswith("diff --git ")
+    target.write_bytes(b"old\n")
+    target.chmod(0o660)
+    ports = WorkspacePorts(root=root, run=_run_cmd)
+    ctx = {"workspace_root": str(root)}
+    result = run(patch_file(ports, {"confirm": True, "path": "docs/note", "patch": patch}, ctx))
+    assert result["ok"], result
+    if delete:
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == b"new\n" and target.stat().st_mode & 0o777 == 0o660
+    undo = run(
+        patch_file(
+            ports,
+            {"confirm": True, "path": "docs/note", "undo_snapshot_id": result["snapshot_id"]},
+            ctx,
+        )
+    )
+    assert undo["ok"] and target.read_bytes() == b"old\n" and target.stat().st_mode & 0o777 == 0o660

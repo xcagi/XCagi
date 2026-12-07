@@ -56,3 +56,15 @@ def sync_stream_request(monkeypatch):
         return req
 
     return make
+
+
+@pytest.fixture
+def workspace_prefs_app():
+    """Mount the production workspace preferences router in a fresh app for each test."""
+    from fastapi import FastAPI
+
+    from app.fastapi_routes.workspace_prefs_routes import router
+
+    app = FastAPI()
+    app.include_router(router)
+    return app

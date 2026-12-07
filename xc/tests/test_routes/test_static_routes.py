@@ -4,22 +4,21 @@ from __future__ import annotations
 
 import os
 import tempfile
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.fastapi_routes.domains.static.static_routes import router
+from app.fastapi_routes.domains.static import static_routes
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 def _assert_shared_vite_svg_0(self, _shared_literal_0, _shared_literal_1, _shared_literal_2):
     app, client, tmpdir = self._make_app_with_file(_shared_literal_0, _shared_literal_1)
     try:
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.get_base_dir", return_value=tmpdir
-        ):
+        with patch.object(static_routes, "get_base_dir", return_value=tmpdir):
             resp = client.get(_shared_literal_2)
             assert resp.status_code == 200
     finally:
@@ -30,50 +29,65 @@ def _assert_shared_vite_svg_0(self, _shared_literal_0, _shared_literal_1, _share
 
 def _create_app() -> FastAPI:
     app = FastAPI()
-    app.include_router(router)
+    app.include_router(static_routes.router)
     return app
+
+
+@pytest.fixture
+def client():
+    http = TestClient(_create_app())
+    try:
+        yield http
+    finally:
+        http.close()
+
+
+@contextmanager
+def _workspace_root(directory):
+    with (
+        patch.object(static_routes, "resolve_safe_path", return_value=directory),
+        patch.object(static_routes, "ROOT_DIR", directory),
+    ):
+        yield
 
 
 # ── gap_batch1_index ──────────────────────────────────────────
 
 
 class TestIndexRoute:
-    def test_returns_404_when_no_templates(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+    def test_returns_404_when_no_templates(self, client):
+        with patch.object(
+            static_routes,
+            "get_base_dir",
             return_value="/nonexistent",
         ):
             resp = client.get("/")
             assert resp.status_code == 404
 
-    def test_serves_vue_index(self):
+    def test_serves_vue_index(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             vue_dir = os.path.join(tmpdir, "templates", "vue-dist")
             os.makedirs(vue_dir)
             with open(os.path.join(vue_dir, "index.html"), "w") as f:
                 f.write("<html>Vue</html>")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/")
                 assert resp.status_code == 200
                 assert "Vue" in resp.text
 
-    def test_falls_back_to_legacy_template(self):
+    def test_falls_back_to_legacy_template(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpl_dir = os.path.join(tmpdir, "templates")
             os.makedirs(tmpl_dir)
             with open(os.path.join(tmpl_dir, "ai_assistant_console.html"), "w") as f:
                 f.write("<html>Legacy</html>")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/")
@@ -85,42 +99,39 @@ class TestIndexRoute:
 
 
 class TestStaticServe:
-    def test_serves_existing_static_file(self):
+    def test_serves_existing_static_file(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             static_dir = os.path.join(tmpdir, "templates", "vue-dist", "static")
             os.makedirs(static_dir)
             with open(os.path.join(static_dir, "app.js"), "w") as f:
                 f.write("console.log('hi')")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/static/app.js")
                 assert resp.status_code == 200
 
-    def test_returns_404_for_missing_static(self):
+    def test_returns_404_for_missing_static(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             vue_dir = os.path.join(tmpdir, "templates", "vue-dist", "static")
             os.makedirs(vue_dir)
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/static/missing.js")
                 assert resp.status_code == 404
 
-    def test_returns_404_for_directory(self):
+    def test_returns_404_for_directory(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             static_dir = os.path.join(tmpdir, "templates", "vue-dist", "static")
             os.makedirs(os.path.join(static_dir, "subdir"))
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/static/subdir")
@@ -144,14 +155,13 @@ class TestAssetRoutes:
     def test_vite_svg(self):
         return _assert_shared_vite_svg_0(self, "vite.svg", b"<svg></svg>", "/vite.svg")
 
-    def test_vite_svg_missing(self):
+    def test_vite_svg_missing(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             vue_dir = os.path.join(tmpdir, "templates", "vue-dist")
             os.makedirs(vue_dir)
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/vite.svg")
@@ -160,8 +170,9 @@ class TestAssetRoutes:
     def test_brand_xc_logo_jpg(self):
         app, client, tmpdir = self._make_app_with_file("brand-xc-logo.jpg")
         try:
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/brand-xc-logo.jpg")
@@ -174,8 +185,9 @@ class TestAssetRoutes:
     def test_brand_xc_logo_png(self):
         app, client, tmpdir = self._make_app_with_file("brand-xc-logo.png")
         try:
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/brand-xc-logo.png")
@@ -194,8 +206,9 @@ class TestAssetRoutes:
         with open(male, "wb") as fh:
             fh.write(b"\xff\xd8\xff")
         try:
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 female = client.get("/ai-butler-female-avatar-v1.png")
@@ -217,9 +230,7 @@ class TestAssetRoutes:
     def test_sw_js(self):
         return _assert_shared_vite_svg_0(self, "sw.js", b"self.addEventListener();", "/sw.js")
 
-    def test_favicon_returns_gif(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_favicon_returns_gif(self, client):
         resp = client.get("/favicon.ico")
         assert resp.status_code == 200
 
@@ -228,43 +239,40 @@ class TestAssetRoutes:
 
 
 class TestWorkflowEmployeesJson:
-    def test_serves_from_vue_dist(self):
+    def test_serves_from_vue_dist(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             vue_dir = os.path.join(tmpdir, "templates", "vue-dist")
             os.makedirs(vue_dir)
             with open(os.path.join(vue_dir, "workflow-employees.json"), "w") as f:
                 f.write('{"employees": []}')
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/workflow-employees.json")
                 assert resp.status_code == 200
 
-    def test_serves_from_frontend_public(self):
+    def test_serves_from_frontend_public(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             pub_dir = os.path.join(tmpdir, "frontend", "public")
             os.makedirs(pub_dir)
             with open(os.path.join(pub_dir, "workflow-employees.json"), "w") as f:
                 f.write('{"employees": []}')
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/workflow-employees.json")
                 assert resp.status_code == 200
 
-    def test_returns_404_when_nowhere(self):
+    def test_returns_404_when_nowhere(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             os.makedirs(os.path.join(tmpdir, "templates", "vue-dist"))
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/workflow-employees.json")
@@ -298,9 +306,7 @@ class TestOutputsRoute:
                 assert client.get("/outputs/report.pdf").status_code == 404
                 assert client.get("/outputs/../../2/shipment_outputs/report.pdf").status_code == 404
 
-    def test_missing_outputs_dir_returns_404(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_missing_outputs_dir_returns_404(self, client):
         with patch(
             "app.utils.path_io.path_utils.get_app_data_dir",
             return_value="/nonexistent",
@@ -309,19 +315,18 @@ class TestOutputsRoute:
                 "app.utils.path_io.path_utils.get_resource_path",
                 return_value="/nonexistent2",
             ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+                with patch.object(
+                    static_routes,
+                    "get_base_dir",
                     return_value="/nonexistent3",
                 ):
                     resp = client.get("/outputs/test.pdf")
                     assert resp.status_code == 404
 
-    def test_missing_file_returns_404(self):
+    def test_missing_file_returns_404(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             out_dir = os.path.join(tmpdir, "shipment_outputs")
             os.makedirs(out_dir)
-            app = _create_app()
-            client = TestClient(app)
             with patch(
                 "app.utils.path_io.path_utils.get_app_data_dir",
                 return_value=tmpdir,
@@ -329,14 +334,12 @@ class TestOutputsRoute:
                 resp = client.get("/outputs/missing.pdf")
                 assert resp.status_code == 404
 
-    def test_serves_existing_file(self):
+    def test_serves_existing_file(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             out_dir = os.path.join(tmpdir, "shipment_outputs")
             os.makedirs(out_dir)
             with open(os.path.join(out_dir, "report.pdf"), "wb") as f:
                 f.write(b"PDF content")
-            app = _create_app()
-            client = TestClient(app)
             with patch(
                 "app.utils.path_io.path_utils.get_app_data_dir",
                 return_value=tmpdir,
@@ -349,51 +352,47 @@ class TestOutputsRoute:
 
 
 class TestPageRoutes:
-    def test_test_buttons_missing(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+    def test_test_buttons_missing(self, client):
+        with patch.object(
+            static_routes,
+            "get_base_dir",
             return_value="/nonexistent",
         ):
             resp = client.get("/test-buttons")
             assert resp.status_code == 404
 
-    def test_products_test_missing(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+    def test_products_test_missing(self, client):
+        with patch.object(
+            static_routes,
+            "get_base_dir",
             return_value="/nonexistent",
         ):
             resp = client.get("/products-test")
             assert resp.status_code == 404
 
-    def test_console_serves_vue_index(self):
+    def test_console_serves_vue_index(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             vue_dir = os.path.join(tmpdir, "templates", "vue-dist")
             os.makedirs(vue_dir)
             with open(os.path.join(vue_dir, "index.html"), "w") as f:
                 f.write("<html>Console</html>")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/console")
                 assert resp.status_code == 200
 
-    def test_console_falls_back_to_legacy(self):
+    def test_console_falls_back_to_legacy(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpl_dir = os.path.join(tmpdir, "templates")
             os.makedirs(tmpl_dir)
             with open(os.path.join(tmpl_dir, "ai_assistant_console.html"), "w") as f:
                 f.write("<html>Legacy Console</html>")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.get_base_dir",
+            with patch.object(
+                static_routes,
+                "get_base_dir",
                 return_value=tmpdir,
             ):
                 resp = client.get("/console")
@@ -405,11 +404,10 @@ class TestPageRoutes:
 
 
 class TestTraditionalModeList:
-    def test_list_returns_json(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.list_files_response",
+    def test_list_returns_json(self, client):
+        with patch.object(
+            static_routes,
+            "list_files_response",
             return_value=({"files": []}, 200),
         ):
             resp = client.get("/api/traditional-mode/list")
@@ -417,11 +415,10 @@ class TestTraditionalModeList:
 
 
 class TestTraditionalModeRoot:
-    def test_root_returns_info(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.root_info_response",
+    def test_root_returns_info(self, client):
+        with patch.object(
+            static_routes,
+            "root_info_response",
             return_value={"root": "/tmp"},
         ):
             resp = client.get("/api/traditional-mode/root")
@@ -429,11 +426,10 @@ class TestTraditionalModeRoot:
 
 
 class TestTraditionalModeRead:
-    def test_read_returns_json(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.read_file_response",
+    def test_read_returns_json(self, client):
+        with patch.object(
+            static_routes,
+            "read_file_response",
             return_value=({"content": "hello"}, 200),
         ):
             resp = client.get("/api/traditional-mode/read?file=test.txt")
@@ -441,15 +437,14 @@ class TestTraditionalModeRead:
 
 
 class TestTraditionalModeWatch:
-    def test_watch_returns_stream(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_watch_returns_stream(self, client):
 
         def fake_sse(path):
             yield 'data: {"event":"change"}\n\n'
 
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.sse_watch_events",
+        with patch.object(
+            static_routes,
+            "sse_watch_events",
             side_effect=fake_sse,
         ):
             resp = client.get("/api/traditional-mode/watch")
@@ -457,11 +452,10 @@ class TestTraditionalModeWatch:
 
 
 class TestTraditionalModeStat:
-    def test_stat_returns_json(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.stat_response",
+    def test_stat_returns_json(self, client):
+        with patch.object(
+            static_routes,
+            "stat_response",
             return_value=({"exists": True}, 200),
         ):
             resp = client.get("/api/traditional-mode/agent/stat?path=test.txt")
@@ -469,11 +463,10 @@ class TestTraditionalModeStat:
 
 
 class TestTraditionalModeWriteText:
-    def test_write_text_returns_json(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.write_text_response",
+    def test_write_text_returns_json(self, client):
+        with patch.object(
+            static_routes,
+            "write_text_response",
             return_value=({"success": True}, 200),
         ):
             resp = client.post(
@@ -484,11 +477,10 @@ class TestTraditionalModeWriteText:
 
 
 class TestTraditionalModeWriteBase64:
-    def test_write_base64_returns_json(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.write_base64_response",
+    def test_write_base64_returns_json(self, client):
+        with patch.object(
+            static_routes,
+            "write_base64_response",
             return_value=({"success": True}, 200),
         ):
             resp = client.post(
@@ -499,11 +491,10 @@ class TestTraditionalModeWriteBase64:
 
 
 class TestTraditionalModeMove:
-    def test_move_returns_json(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.move_response",
+    def test_move_returns_json(self, client):
+        with patch.object(
+            static_routes,
+            "move_response",
             return_value=({"success": True}, 200),
         ):
             resp = client.post(
@@ -514,11 +505,10 @@ class TestTraditionalModeMove:
 
 
 class TestTraditionalModeCopy:
-    def test_copy_returns_json(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.copy_response",
+    def test_copy_returns_json(self, client):
+        with patch.object(
+            static_routes,
+            "copy_response",
             return_value=({"success": True}, 200),
         ):
             resp = client.post(
@@ -532,17 +522,14 @@ class TestTraditionalModeCopy:
 
 
 class TestTraditionalModeWrite:
-    def test_empty_body_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_empty_body_returns_400(self, client):
         resp = client.post("/api/traditional-mode/write", json={})
         assert resp.status_code == 400
 
-    def test_path_traversal_returns_403(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+    def test_path_traversal_returns_403(self, client):
+        with patch.object(
+            static_routes,
+            "resolve_safe_path",
             return_value=None,
         ):
             resp = client.post(
@@ -551,11 +538,10 @@ class TestTraditionalModeWrite:
             )
             assert resp.status_code == 403
 
-    def test_non_excel_type_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+    def test_non_excel_type_returns_400(self, client):
+        with patch.object(
+            static_routes,
+            "resolve_safe_path",
             return_value="/tmp/test.xlsx",
         ):
             resp = client.post(
@@ -564,11 +550,10 @@ class TestTraditionalModeWrite:
             )
             assert resp.status_code == 400
 
-    def test_openpyxl_not_installed_returns_500(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+    def test_openpyxl_not_installed_returns_500(self, client):
+        with patch.object(
+            static_routes,
+            "resolve_safe_path",
             return_value="/tmp/test.xlsx",
         ):
             with patch.dict("sys.modules", {"openpyxl": None}):
@@ -579,13 +564,12 @@ class TestTraditionalModeWrite:
                 # May be 500 or 400 depending on import error handling
                 assert resp.status_code in (400, 500)
 
-    def test_excel_write_success(self):
+    def test_excel_write_success(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             filepath = os.path.join(tmpdir, "test.xlsx")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+            with patch.object(
+                static_routes,
+                "resolve_safe_path",
                 return_value=filepath,
             ):
                 resp = client.post(
@@ -612,35 +596,28 @@ class TestTraditionalModeWrite:
 
 
 class TestTraditionalModeMkdir:
-    def test_empty_body_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_empty_body_returns_400(self, client):
         resp = client.post("/api/traditional-mode/mkdir", json={})
         assert resp.status_code == 400
 
-    def test_empty_name_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_empty_name_returns_400(self, client):
         resp = client.post(
             "/api/traditional-mode/mkdir",
             json={"path": "", "name": ""},
         )
         assert resp.status_code == 400
 
-    def test_illegal_chars_in_name_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_illegal_chars_in_name_returns_400(self, client):
         resp = client.post(
             "/api/traditional-mode/mkdir",
             json={"path": "", "name": "../evil"},
         )
         assert resp.status_code == 400
 
-    def test_path_traversal_returns_403(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+    def test_path_traversal_returns_403(self, client):
+        with patch.object(
+            static_routes,
+            "resolve_safe_path",
             return_value=None,
         ):
             resp = client.post(
@@ -649,79 +626,54 @@ class TestTraditionalModeMkdir:
             )
             assert resp.status_code == 403
 
-    def test_existing_folder_returns_409(self):
+    def test_existing_folder_returns_409(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             existing = os.path.join(tmpdir, "existing")
             os.makedirs(existing)
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
-                return_value=tmpdir,
-            ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.ROOT_DIR",
-                    tmpdir,
-                ):
-                    resp = client.post(
-                        "/api/traditional-mode/mkdir",
-                        json={"path": "", "name": "existing"},
-                    )
-                    assert resp.status_code == 409
+            with _workspace_root(tmpdir):
+                resp = client.post(
+                    "/api/traditional-mode/mkdir",
+                    json={"path": "", "name": "existing"},
+                )
+                assert resp.status_code == 409
 
-    def test_mkdir_success(self):
+    def test_mkdir_success(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
-                return_value=tmpdir,
-            ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.ROOT_DIR",
-                    tmpdir,
-                ):
-                    resp = client.post(
-                        "/api/traditional-mode/mkdir",
-                        json={"path": "", "name": "new_folder"},
-                    )
-                    assert resp.status_code == 200
-                    assert os.path.isdir(os.path.join(tmpdir, "new_folder"))
+            with _workspace_root(tmpdir):
+                resp = client.post(
+                    "/api/traditional-mode/mkdir",
+                    json={"path": "", "name": "new_folder"},
+                )
+                assert resp.status_code == 200
+                assert os.path.isdir(os.path.join(tmpdir, "new_folder"))
 
 
 # ── traditional_mode_rename ───────────────────────────────────
 
 
 class TestTraditionalModeRename:
-    def test_empty_body_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_empty_body_returns_400(self, client):
         resp = client.post("/api/traditional-mode/rename", json={})
         assert resp.status_code == 400
 
-    def test_empty_names_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_empty_names_returns_400(self, client):
         resp = client.post(
             "/api/traditional-mode/rename",
             json={"path": "", "old_name": "", "new_name": ""},
         )
         assert resp.status_code == 400
 
-    def test_illegal_new_name_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_illegal_new_name_returns_400(self, client):
         resp = client.post(
             "/api/traditional-mode/rename",
             json={"path": "", "old_name": "a", "new_name": "../evil"},
         )
         assert resp.status_code == 400
 
-    def test_path_traversal_returns_403(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+    def test_path_traversal_returns_403(self, client):
+        with patch.object(
+            static_routes,
+            "resolve_safe_path",
             return_value=None,
         ):
             resp = client.post(
@@ -730,93 +682,61 @@ class TestTraditionalModeRename:
             )
             assert resp.status_code == 403
 
-    def test_source_not_found_returns_404(self):
+    def test_source_not_found_returns_404(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
-                return_value=tmpdir,
-            ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.ROOT_DIR",
-                    tmpdir,
-                ):
-                    resp = client.post(
-                        "/api/traditional-mode/rename",
-                        json={"path": "", "old_name": "nonexistent", "new_name": "b"},
-                    )
-                    assert resp.status_code == 404
+            with _workspace_root(tmpdir):
+                resp = client.post(
+                    "/api/traditional-mode/rename",
+                    json={"path": "", "old_name": "nonexistent", "new_name": "b"},
+                )
+                assert resp.status_code == 404
 
-    def test_target_exists_returns_409(self):
+    def test_target_exists_returns_409(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             with open(os.path.join(tmpdir, "old.txt"), "w") as f:
                 f.write("old")
             with open(os.path.join(tmpdir, "new.txt"), "w") as f:
                 f.write("new")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
-                return_value=tmpdir,
-            ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.ROOT_DIR",
-                    tmpdir,
-                ):
-                    resp = client.post(
-                        "/api/traditional-mode/rename",
-                        json={"path": "", "old_name": "old.txt", "new_name": "new.txt"},
-                    )
-                    assert resp.status_code == 409
+            with _workspace_root(tmpdir):
+                resp = client.post(
+                    "/api/traditional-mode/rename",
+                    json={"path": "", "old_name": "old.txt", "new_name": "new.txt"},
+                )
+                assert resp.status_code == 409
 
-    def test_rename_success(self):
+    def test_rename_success(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             with open(os.path.join(tmpdir, "old.txt"), "w") as f:
                 f.write("content")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
-                return_value=tmpdir,
-            ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.ROOT_DIR",
-                    tmpdir,
-                ):
-                    resp = client.post(
-                        "/api/traditional-mode/rename",
-                        json={"path": "", "old_name": "old.txt", "new_name": "renamed.txt"},
-                    )
-                    assert resp.status_code == 200
-                    assert os.path.exists(os.path.join(tmpdir, "renamed.txt"))
-                    assert not os.path.exists(os.path.join(tmpdir, "old.txt"))
+            with _workspace_root(tmpdir):
+                resp = client.post(
+                    "/api/traditional-mode/rename",
+                    json={"path": "", "old_name": "old.txt", "new_name": "renamed.txt"},
+                )
+                assert resp.status_code == 200
+                assert os.path.exists(os.path.join(tmpdir, "renamed.txt"))
+                assert not os.path.exists(os.path.join(tmpdir, "old.txt"))
 
 
 # ── traditional_mode_delete ───────────────────────────────────
 
 
 class TestTraditionalModeDelete:
-    def test_empty_body_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_empty_body_returns_400(self, client):
         resp = client.post("/api/traditional-mode/delete", json={})
         assert resp.status_code == 400
 
-    def test_empty_name_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_empty_name_returns_400(self, client):
         resp = client.post(
             "/api/traditional-mode/delete",
             json={"path": "", "name": ""},
         )
         assert resp.status_code == 400
 
-    def test_path_traversal_returns_403(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+    def test_path_traversal_returns_403(self, client):
+        with patch.object(
+            static_routes,
+            "resolve_safe_path",
             return_value=None,
         ):
             resp = client.post(
@@ -825,80 +745,52 @@ class TestTraditionalModeDelete:
             )
             assert resp.status_code == 403
 
-    def test_not_found_returns_404(self):
+    def test_not_found_returns_404(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
-                return_value=tmpdir,
-            ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.ROOT_DIR",
-                    tmpdir,
-                ):
-                    resp = client.post(
-                        "/api/traditional-mode/delete",
-                        json={"path": "", "name": "nonexistent"},
-                    )
-                    assert resp.status_code == 404
+            with _workspace_root(tmpdir):
+                resp = client.post(
+                    "/api/traditional-mode/delete",
+                    json={"path": "", "name": "nonexistent"},
+                )
+                assert resp.status_code == 404
 
-    def test_delete_file_success(self):
+    def test_delete_file_success(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             filepath = os.path.join(tmpdir, "to_delete.txt")
             with open(filepath, "w") as f:
                 f.write("bye")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
-                return_value=tmpdir,
-            ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.ROOT_DIR",
-                    tmpdir,
-                ):
-                    resp = client.post(
-                        "/api/traditional-mode/delete",
-                        json={"path": "", "name": "to_delete.txt"},
-                    )
-                    assert resp.status_code == 200
-                    assert not os.path.exists(filepath)
+            with _workspace_root(tmpdir):
+                resp = client.post(
+                    "/api/traditional-mode/delete",
+                    json={"path": "", "name": "to_delete.txt"},
+                )
+                assert resp.status_code == 200
+                assert not os.path.exists(filepath)
 
-    def test_delete_directory_success(self):
+    def test_delete_directory_success(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             dirpath = os.path.join(tmpdir, "subdir")
             os.makedirs(dirpath)
             with open(os.path.join(dirpath, "inner.txt"), "w") as f:
                 f.write("inner")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
-                return_value=tmpdir,
-            ):
-                with patch(
-                    "app.fastapi_routes.domains.static.static_routes.ROOT_DIR",
-                    tmpdir,
-                ):
-                    resp = client.post(
-                        "/api/traditional-mode/delete",
-                        json={"path": "", "name": "subdir"},
-                    )
-                    assert resp.status_code == 200
-                    assert not os.path.exists(dirpath)
+            with _workspace_root(tmpdir):
+                resp = client.post(
+                    "/api/traditional-mode/delete",
+                    json={"path": "", "name": "subdir"},
+                )
+                assert resp.status_code == 200
+                assert not os.path.exists(dirpath)
 
 
 # ── traditional_mode_upload ───────────────────────────────────
 
 
 class TestTraditionalModeUpload:
-    def test_upload_success(self):
+    def test_upload_success(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+            with patch.object(
+                static_routes,
+                "resolve_safe_path",
                 return_value=tmpdir,
             ):
                 resp = client.post(
@@ -910,11 +802,10 @@ class TestTraditionalModeUpload:
                 assert resp.json()["success"] is True
                 assert "test.txt" in resp.json()["filename"]
 
-    def test_upload_no_filename_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+    def test_upload_no_filename_returns_400(self, client):
+        with patch.object(
+            static_routes,
+            "resolve_safe_path",
             return_value="/tmp",
         ):
             # Upload with empty filename - FastAPI may still set filename
@@ -929,11 +820,10 @@ class TestTraditionalModeUpload:
             # so we just verify the route works with a valid filename
             assert resp.status_code in (200, 400)
 
-    def test_upload_path_traversal_returns_403(self):
-        app = _create_app()
-        client = TestClient(app)
-        with patch(
-            "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+    def test_upload_path_traversal_returns_403(self, client):
+        with patch.object(
+            static_routes,
+            "resolve_safe_path",
             return_value=None,
         ):
             resp = client.post(
@@ -943,15 +833,14 @@ class TestTraditionalModeUpload:
             )
             assert resp.status_code == 403
 
-    def test_upload_existing_file_gets_renamed(self):
+    def test_upload_existing_file_gets_renamed(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
             # Pre-create the file
             with open(os.path.join(tmpdir, "test.txt"), "w") as f:
                 f.write("existing")
-            app = _create_app()
-            client = TestClient(app)
-            with patch(
-                "app.fastapi_routes.domains.static.static_routes.resolve_safe_path",
+            with patch.object(
+                static_routes,
+                "resolve_safe_path",
                 return_value=tmpdir,
             ):
                 resp = client.post(
@@ -968,9 +857,7 @@ class TestTraditionalModeUpload:
 
 
 class TestCustomersImportStub:
-    def test_returns_success(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_returns_success(self, client):
         resp = client.get("/api/customers/import")
         assert resp.status_code == 200
         assert resp.json()["success"] is True
@@ -980,15 +867,11 @@ class TestCustomersImportStub:
 
 
 class TestCustomersBatchDelete:
-    def test_empty_ids_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_empty_ids_returns_400(self, client):
         resp = client.delete("/api/customers/batch-delete")
         assert resp.status_code == 400
 
-    def test_ids_from_query_string(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_ids_from_query_string(self, client):
         mock_svc = MagicMock()
         mock_svc.batch_delete.return_value = {"success": True, "deleted": [1, 2]}
         with patch(
@@ -998,9 +881,7 @@ class TestCustomersBatchDelete:
             resp = client.delete("/api/customers/batch-delete?ids=1,2")
             assert resp.status_code == 200
 
-    def test_ids_from_body(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_ids_from_body(self, client):
         mock_svc = MagicMock()
         mock_svc.batch_delete.return_value = {"success": True, "deleted": [1]}
         with patch(
@@ -1017,9 +898,7 @@ class TestCustomersBatchDelete:
             )
             assert resp.status_code == 200
 
-    def test_value_error_returns_400(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_value_error_returns_400(self, client):
         with patch(
             "app.application.get_customer_app_service",
             side_effect=ValueError("bad id"),
@@ -1027,9 +906,7 @@ class TestCustomersBatchDelete:
             resp = client.delete("/api/customers/batch-delete?ids=abc")
             assert resp.status_code == 400
 
-    def test_associations_returns_409(self):
-        app = _create_app()
-        client = TestClient(app)
+    def test_associations_returns_409(self, client):
         mock_svc = MagicMock()
         mock_svc.batch_delete.return_value = {
             "success": False,
