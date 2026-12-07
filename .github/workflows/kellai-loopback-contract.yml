@@ -2,6 +2,11 @@ name: Kellai two-service loopback acceptance
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/kellai-loopback-contract.yml"
+      - "xc/tests/acceptance/kellai_http_contract.py"
   pull_request:
     paths:
       - ".github/workflows/kellai-loopback-contract.yml"
