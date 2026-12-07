@@ -147,6 +147,7 @@ def dispatch_management_employee(
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial, redact
     from app.application.agent_runtime.gateway import run_runtime_task
     from app.application.employee_runtime.tool_scope import host_employee_denial
+    from app.mod_sdk.product_plane import employee_execution_block_reason
 
     employee_id = params.get("employee_id")
     payload = params.get("input", {})
@@ -181,6 +182,13 @@ def dispatch_management_employee(
             "ok": False,
             "error_code": "employee_host_admin_required",
             "error": "管理端派工需要有效的平台管理员身份",
+            "execution_state": "blocked",
+        }
+    if blocked := employee_execution_block_reason(employee_id):
+        return {
+            "ok": False,
+            "error_code": "employee_product_plane_blocked",
+            "error": blocked,
             "execution_state": "blocked",
         }
     denial = host_employee_denial([employee_id], payload, context) or actor_tool_denial(
