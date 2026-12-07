@@ -28,14 +28,6 @@
 .product-flow .field-label { display:block; font-size:13px; margin:24px 0 9px; }
 .product-flow .field-hint { color:var(--flow-muted); font-size:12px; line-height:1.8; margin:10px 0 24px; }
 .product-flow .company-step { display:grid; grid-template-columns:1.05fr 1fr; align-items:center; min-height:370px; gap:42px; }
-.product-flow .company-orbit { position:relative; height:340px; display:grid; place-items:center; }
-.product-flow .orbit-ring { position:absolute; border:1px solid #a9c5f66b; width:310px; height:310px; border-radius:45% 55% 56% 44%; transform:rotate(-20deg); }
-.product-flow .orbit-ring-inner { width:245px; height:245px; transform:rotate(30deg); border-color:#bacfe75e; }
-.product-flow .company-seed { border:1px solid #b7d1fd; border-radius:36%; background:radial-gradient(circle at 30% 22%,#fff,#e8f0ff); box-shadow:0 16px 50px #3867b21b; width:165px; height:165px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:15px; padding:20px; }
-.product-flow .company-seed>span { font-size:44px; font-weight:750; color:var(--flow-blue); letter-spacing:-.08em; }
-.product-flow .company-seed small { color:#547299; max-width:100%; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.product-flow .orbit-note { position:absolute; font-size:12px; color:#597cae; background:#ffffffd9; border:1px solid #d8e4f5; padding:8px 12px; border-radius:20px; }
-.product-flow .orbit-note-one { top:20px; left:15px; }.product-flow .orbit-note-two { right:0; top:135px; }.product-flow .orbit-note-three { bottom:20px; left:50px; }
 .product-flow .industry-search { margin-bottom:10px; font-size:13px; }
 .product-flow .industry-categories { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:12px; }
 .product-flow .industry-categories button { border:0; color:#69809f; background:transparent; padding:6px 9px; border-radius:8px; font-size:12px; cursor:pointer; }
@@ -122,7 +114,6 @@
 .studio-onboarding .btn.text,.studio-onboarding .btn.link { color:var(--studio-muted); padding-left:12px; }
 .studio-onboarding .btn:focus-visible,.studio-onboarding button:focus-visible { outline:2px solid #3b82f6; outline-offset:3px; }
 .studio-onboarding .company-step { display:block; min-height:0; max-width:700px; margin:auto; text-align:center; }
-.studio-onboarding .company-orbit { display:none; }
 .studio-onboarding .company-introduction .field-label { color:var(--studio-muted); margin:34px 0 12px; }
 .studio-onboarding input.company-input { max-width:660px; padding:16px 6px; text-align:center; font-size:clamp(19px,2.4vw,32px); font-weight:300; letter-spacing:.08em; color:var(--studio-ink); background:transparent; border:0; border-radius:0; border-bottom:1px solid var(--studio-line); box-shadow:none; }
 .studio-onboarding input.company-input:focus { border-bottom:2px solid var(--studio-ink); box-shadow:none; }
@@ -140,7 +131,6 @@
 .studio-onboarding .industry-chip-scenario { color:var(--studio-muted); }
 .studio-onboarding .industry-understanding { justify-content:center; background:transparent; border-top:1px solid var(--studio-line); border-radius:0; color:var(--studio-ink); }
 .studio-onboarding .configuration-summary { justify-content:center; background:transparent; padding:12px; margin-bottom:16px; }
-.studio-onboarding .configuration-core { display:none; }
 .studio-onboarding .sidebar-preview-chip { border-radius:999px; background:var(--studio-surface); border:1px solid var(--studio-line); color:var(--studio-ink); }
 .studio-onboarding .capability-note,.studio-onboarding .host-pack-details,.studio-onboarding .optional-experience { color:var(--studio-muted); }
 .studio-onboarding .status-card { color:var(--studio-ink); background:var(--studio-selected); border-radius:14px; }
@@ -166,3 +156,11 @@
   .studio-onboarding *, .studio-onboarding *::before, .studio-onboarding *::after { animation:none!important; transition:none!important; }
   .studio-onboarding .studio-greeting path,.studio-onboarding .studio-entity-ring { stroke-dashoffset:0; }
 }
+
+/* Indeterminate while real configuration work is pending; full only after the existing readiness check. */
+.studio-onboarding .studio-progress { height:2px; max-width:420px; width:80%; background:var(--studio-line); overflow:hidden; margin:24px auto; border-radius:2px; }
+.studio-onboarding .studio-progress span { display:block; width:0; height:100%; background:var(--studio-ink); }
+.studio-onboarding .studio-progress.is-working span { width:32%; animation:studio-checking 1.2s ease-in-out infinite; }
+.studio-onboarding .studio-progress.is-ready span { width:100%; }
+@keyframes studio-checking { from { transform:translateX(-100%); } to { transform:translateX(312%); } }
+@media(prefers-reduced-motion:reduce) { .studio-onboarding .studio-progress.is-working span { width:100%; opacity:.28; } }
