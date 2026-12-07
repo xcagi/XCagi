@@ -474,6 +474,43 @@ def verify_agent_run(
             return _internal_error_response("recheck agent verification")
 
 
+@router.post("/api/agent/runs/{run_id}/events/{event_id}/notify-owner", response_model=None)
+def offer_owner_notification(
+    run_id: str,
+    event_id: str,
+    body: dict[str, Any] = Body(default_factory=dict),
+    principal: AgentPrincipal = Depends(require_agent_principal),
+) -> dict[str, Any] | JSONResponse:
+    from app.application import kellai_binding_app_service as binding
+    from app.application.agent_orchestrator.kellai_owner_notification import (
+        prepare_owner_notification,
+    )
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    if body:
+        return JSONResponse({"success": False, "message": "通知只接受原事件编号"}, status_code=400)
+    try:
+        with run_operation_lock(run_id):
+            runs = get_agent_run_repository()
+            orchestrator = AgentOrchestrator(repository=runs)
+            source, error = _owned_run(orchestrator, run_id, principal)
+            if error is not None:
+                return error
+            send = prepare_owner_notification(
+                source, event_id, context=authenticated_runtime_context({}, principal),
+                repository=runs, orchestrator=orchestrator,
+            )
+        return _run_response(send, principal=principal)
+    except binding.KellaiAuthorizationError as exc:
+        return JSONResponse({"success": False, "message": str(exc)}, status_code=exc.status_code)
+    except (AgentModAuthorizationError, PermissionError):
+        return JSONResponse({"success": False, "message": "原通知授权无效"}, status_code=403)
+    except ValueError as exc:
+        return JSONResponse({"success": False, "message": str(exc)}, status_code=409)
+    except RECOVERABLE_ERRORS:
+        return _internal_error_response("prepare owner notification")
+
+
 @router.post("/api/agent/runs/{run_id}/clarification", response_model=None)
 def answer_agent_clarification(
     run_id: str,
