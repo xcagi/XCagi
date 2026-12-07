@@ -84,10 +84,10 @@ class _ChatRichBody extends StatelessWidget {
             maxWidth: min(520.0, MediaQuery.sizeOf(context).width * 0.76),
           ),
           margin: const EdgeInsets.symmetric(vertical: 6),
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(XcagiSpacing.md),
           decoration: BoxDecoration(
             color: codeBackground,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(XcagiShapeTokens.medium),
           ),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -246,15 +246,15 @@ class MessageBubble extends StatelessWidget {
                       color: bubbleColor,
                       elevation: 0,
                       borderRadius: BorderRadius.only(
-                        topLeft: Radius.circular(isUser ? 12 : 4),
-                        topRight: Radius.circular(isUser ? 4 : 12),
-                        bottomLeft: const Radius.circular(12),
-                        bottomRight: const Radius.circular(12),
+                        topLeft: Radius.circular(isUser ? XcagiShapeTokens.large : XcagiShapeTokens.small),
+                        topRight: Radius.circular(isUser ? XcagiShapeTokens.small : XcagiShapeTokens.large),
+                        bottomLeft: const Radius.circular(XcagiShapeTokens.large),
+                        bottomRight: const Radius.circular(XcagiShapeTokens.large),
                       ),
                       child: Padding(
                         padding: EdgeInsets.symmetric(
-                          horizontal: openReply ? 4 : 12,
-                          vertical: openReply ? 8 : 10,
+                          horizontal: openReply ? 4 : XcagiSpacing.md,
+                          vertical: openReply ? XcagiSpacing.sm : XcagiSpacing.md,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -312,7 +312,7 @@ class MessageBubble extends StatelessWidget {
                                 style: TextStyle(
                                   color: textColor,
                                   fontSize: 15,
-                                  height: openReply ? 1.6 : 1.4,
+                                  height: 1.6,
                                   letterSpacing: 0,
                                 ),
                               )
@@ -323,7 +323,7 @@ class MessageBubble extends StatelessWidget {
                               style: TextStyle(
                                 color: textColor,
                                 fontSize: 15,
-                                height: openReply ? 1.6 : 1.4,
+                                height: 1.6,
                                 letterSpacing: 0,
                               ),
                             ),

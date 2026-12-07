@@ -90,6 +90,19 @@ void main() {
     expect(AppTheme.dark().cardTheme.color, XcagiThemeColors.dark.surface);
   });
 
+  test('light and dark chrome keep clean surfaces and consistent navigation', () {
+    for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+      expect(theme.appBarTheme.surfaceTintColor, Colors.transparent);
+      expect(theme.appBarTheme.scrolledUnderElevation, DesignTokens.elevationNone);
+      expect(theme.cardTheme.surfaceTintColor, Colors.transparent);
+      final cardShape = theme.cardTheme.shape! as RoundedRectangleBorder;
+      expect(cardShape.side.width, 0.5);
+      expect(theme.navigationBarTheme.height, DesignTokens.mobileGeometryNavigationHeight);
+      final icon = theme.navigationBarTheme.iconTheme!.resolve(<WidgetState>{});
+      expect(icon!.size, DesignTokens.mobileGeometryNavigationIcon);
+    }
+  });
+
   test('Material overlays and slider share tokens in both themes', () {
     for (final theme in [AppTheme.light(), AppTheme.dark()]) {
       final surface = theme.colorScheme.surface;

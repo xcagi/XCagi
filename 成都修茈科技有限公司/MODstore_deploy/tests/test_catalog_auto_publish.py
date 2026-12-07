@@ -16,7 +16,7 @@ from modstore_server.employee_config_v2 import validate_v2_config
 
 @pytest.fixture
 def signing_key(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "FHD"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "xc"))
     from app.infrastructure.mods import trusted_keys
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -573,3 +573,25 @@ def test_public_unsigned_archive_is_rejected_even_with_valid_automation_token(
     )
     assert response.status_code == 400, response.text
     assert load_store()["packages"] == []
+
+
+def test_auto_publish_repository_defaults_to_current_monorepo(monkeypatch):
+    from fastapi import HTTPException
+    from modstore_server.api.catalog_public_helpers import validated_automation_provenance
+
+    monkeypatch.delenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", raising=False)
+    payload = {
+        "source_repository": "xcagi/XCagi",
+        "source_sha": "a" * 40,
+        "workflow_run_id": "123",
+        "package_sha256": "b" * 64,
+    }
+    assert validated_automation_provenance(payload, package_sha256="b" * 64) == payload
+    with pytest.raises(HTTPException) as exc:
+        validated_automation_provenance(
+            {**payload, "source_repository": "42433422/XCMAX"}, package_sha256="b" * 64
+        )
+    assert exc.value.status_code == 403
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
+    custom = {**payload, "source_repository": "owner/repo"}
+    assert validated_automation_provenance(custom, package_sha256="b" * 64) == custom
