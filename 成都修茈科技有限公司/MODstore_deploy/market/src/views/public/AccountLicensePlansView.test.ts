@@ -85,6 +85,12 @@ describe('AccountLicensePlansView', () => {
     })
   })
 
+  it('links customization directly to the official solutions page outside the market router', async () => {
+    const wrapper = await openFreePlan()
+    expect(wrapper.get('.flow-note a[href="/solutions.html"]').text()).toBe('咨询定制')
+    expect(wrapper.find('.flow-note a[href="/customer-service"]').exists()).toBe(false)
+  })
+
   it('activates the free personal plan without checkout', async () => {
     const router = makeRouter()
     await router.push('/account-plans')

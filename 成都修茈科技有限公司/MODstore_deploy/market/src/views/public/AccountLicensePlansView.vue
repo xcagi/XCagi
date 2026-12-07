@@ -69,7 +69,7 @@
 
     <aside class="flow-note" aria-label="其他费用">
       <strong>费用分开，按需使用</strong>
-      <span>定制{{ customizationFrom === null ? '按需求报价' : ` ¥${(customizationFrom / 100).toLocaleString('zh-CN')} 起` }}：先确认需求、报价与验收内容，再下定制订单。起价不是全部需求的总价。<router-link to="/customer-service">咨询定制</router-link></span>
+      <span>定制{{ customizationFrom === null ? '按需求报价' : ` ¥${(customizationFrom / 100).toLocaleString('zh-CN')} 起` }}：先确认需求、报价与验收内容，再下定制订单。起价不是全部需求的总价。<a href="/solutions.html">咨询定制</a></span>
       <span>AI 调用按实际用量付费，价格与余额以费用页为准。<router-link to="/recharge">查看 AI 费用与充值</router-link></span>
     </aside>
     <p v-if="selectedPlan" class="other-options"><router-link :to="{ name: 'account-plans', query: { source: route.query.source } }">查看免费体验与软件说明</router-link></p>
