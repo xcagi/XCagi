@@ -6,6 +6,7 @@ export interface MarketCatalogRow {
   id?: string | number
   pkg_id?: string
   artifact?: string
+  product_type?: MarketType | null
   material_category?: string
   store_collection?: string
   config?: { host_foundation_pack?: boolean }
@@ -69,6 +70,8 @@ export function classifyMarketItem(row?: MarketCatalogRow | null, resolvedCollec
   if (!row) return null
   const artifact = String(row.artifact || '').trim().toLowerCase()
   if (!['', 'mod', 'bundle', 'employee_pack'].includes(artifact)) return null
+  if (isHostBridgeModId(packageId(row))) return null
+  if (row.product_type !== undefined) return row.product_type === 'module' || row.product_type === 'employee' ? row.product_type : null
   if (artifact === 'employee_pack') return 'employee'
   const collection = resolvedCollection ?? resolveMarketCollection(row)
   if (!collection) return null

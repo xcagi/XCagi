@@ -253,7 +253,7 @@ export function useFlowEditorActions(deps: FlowEditorActionsDeps) {
     description: '',
     template_category: '通用',
     template_difficulty: 'intermediate',
-    is_public: true,
+    is_public: false,
   })
 
   const TEMPLATE_CATEGORIES = ['客服', '营销', '数据分析', 'HR', '电商', '内容创作', '研发工程', '通用']
@@ -265,7 +265,7 @@ export function useFlowEditorActions(deps: FlowEditorActionsDeps) {
 
   function onSaveAsTemplate() {
     if (!graph.nodes.value.length) {
-      showFlash('err', '画布为空，无法发布为模板')
+      showFlash('err', '画布为空，无法保存为模板')
       return
     }
     saveAsTemplateModal.value.open = true
@@ -286,13 +286,13 @@ export function useFlowEditorActions(deps: FlowEditorActionsDeps) {
         description: m.description.trim(),
         template_category: m.template_category,
         template_difficulty: m.template_difficulty,
-        is_public: m.is_public,
+        is_public: false,
         price: 0,
       })) as { id?: number | string }
       m.open = false
-      showFlash('ok', `已发布为模板（id ${r?.id ?? '?'}）`)
+      showFlash('ok', `已保存为私有模板（id ${r?.id ?? '?'}）`)
     } catch (e) {
-      showFlash('err', '发布模板失败：' + explainError(e))
+      showFlash('err', '保存模板失败：' + explainError(e))
     } finally {
       m.busy = false
     }
