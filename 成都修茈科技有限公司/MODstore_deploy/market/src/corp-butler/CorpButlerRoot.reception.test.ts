@@ -91,3 +91,42 @@ describe('public reception', () => {
     wrapper.unmount()
   })
 })
+
+describe('online consultation message formatting', () => {
+  it('renders assistant Markdown in chat and solution preview while keeping visitor text literal', async () => {
+    const previous = location.pathname + location.search + location.hash
+    window.history.replaceState({}, '', '/solutions.html')
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.appendChild(target)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useAgentStore()
+    const reply = '## 建议方案\n\n**重点**\n\n- 自动化\n- 对账\n\n| 模块 | 建议 |\n| --- | --- |\n| 财务 | 对账 |\n\n[官网](/services.html) <script>literal()</script>'
+    store.addMessage({ id: 'visitor', role: 'user', content: '**访客原文**', timestamp: 1 })
+    store.addMessage({ id: 'advisor', role: 'assistant', content: reply, timestamp: 2 })
+    const wrapper = shallowMount(CorpButlerRoot, {
+      global: { plugins: [pinia], stubs: { Teleport: true, MessageBody: false } },
+    })
+    try {
+      await nextTick()
+      const chat = wrapper.get('.career-advisor-message--assistant .career-advisor-markdown')
+      const preview = wrapper.get('.career-advisor-suggestion')
+      for (const body of [chat, preview]) {
+        expect(body.get('h2').text()).toBe('建议方案')
+        expect(body.get('strong').text()).toBe('重点')
+        expect(body.findAll('li')).toHaveLength(2)
+        expect(body.get('td').text()).toBe('财务')
+        expect(body.get('a').attributes('href')).toBe('/services.html')
+        expect(body.find('script').exists()).toBe(false)
+      }
+      expect(wrapper.get('.career-advisor-message--user p').text()).toBe('**访客原文**')
+      await wrapper.get('.career-advisor-message--assistant .career-advisor-text-action').trigger('click')
+      expect(wrapper.get('#advisor-plan-summary').element).toHaveProperty('value', reply)
+    } finally {
+      wrapper.unmount()
+      target.remove()
+      window.history.replaceState({}, '', previous)
+    }
+  })
+})
