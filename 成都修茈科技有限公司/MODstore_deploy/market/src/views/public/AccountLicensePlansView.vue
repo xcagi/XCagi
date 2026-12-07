@@ -41,13 +41,13 @@
         v-for="plan in visiblePlans"
         :key="plan.id"
         class="license-card"
-        :class="{ 'license-card--requested': requestedPlanId === plan.id, 'license-card--standard': plan.id === 'saas-permanent-standard' }"
+        :class="{ 'license-card--requested': requestedPlanId === plan.id, 'license-card--standard': plan.id === 'saas-permanent-standard', 'license-card--trial': plan.id === 'saas-trial-30' }"
       >
         <div class="card-top">
           <span class="badge">{{ plan.badge || '使用方案' }}</span>
           <h2>{{ plan.name }}</h2>
           <p v-if="plan.license_type === 'free'" class="price">免费</p>
-          <p v-else class="price"><small>¥</small>{{ formatPrice(plan) }}<small v-if="plan.license_type === 'permanent'"> · 永久买断</small></p>
+          <p v-else class="price"><small>¥</small>{{ formatPrice(plan) }}<small v-if="plan.license_type === 'permanent'"> · 永久买断</small><small v-else-if="plan.license_type === 'trial'"> / {{ plan.duration_days || 30 }} 天</small></p>
           <p class="description">{{ plan.description }}</p>
           <p v-if="plan.license_type === 'free'" class="description">个人基础功能，不含企业业务模块。</p>
           <p v-else-if="plan.license_type === 'permanent'" class="description">一次付费，标准功能永久使用；AI 使用费和定制费另计。</p>
@@ -73,11 +73,6 @@
       <span>AI 调用按实际用量付费，价格与余额以费用页为准。<router-link to="/recharge">查看 AI 费用与充值</router-link></span>
     </aside>
     <p v-if="selectedPlan" class="other-options"><router-link :to="{ name: 'account-plans', query: { source: route.query.source } }">查看免费体验与软件说明</router-link></p>
-    <details v-if="trialPlan && selectedPlan?.id !== trialPlan.id" class="flow-note trial-entry">
-      <summary>需要验证企业功能？查看体验选项</summary>
-      <p>{{ trialPlan.name }} · ¥{{ formatPrice(trialPlan) }} / {{ trialPlan.duration_days || 30 }} 天。{{ trialPlan.description }}</p>
-      <button :disabled="checkingOut || accountLoading || permanentActivated" @click="buy(trialPlan)">{{ permanentActivated ? '已开通永久使用' : checkingOutId === trialPlan.id ? '正在前往支付…' : '购买体验' }}</button>
-    </details>
   </main>
 </template>
 
@@ -145,8 +140,14 @@ const checkingOutId = ref('')
 const errorMessage = ref('')
 const requestedPlanId = computed(() => String(Array.isArray(route.query.plan) ? route.query.plan[0] : route.query.plan || ''))
 const selectedPlan = computed(() => plans.value.find(plan => plan.id === requestedPlanId.value))
-const visiblePlans = computed(() => selectedPlan.value ? [selectedPlan.value] : plans.value.filter(plan => plan.license_type !== 'trial').sort((a, b) => Number(a.license_type === 'free') - Number(b.license_type === 'free')))
 const trialPlan = computed(() => plans.value.find(plan => plan.id === 'saas-trial-30'))
+const visiblePlans = computed(() => {
+  const selected = selectedPlan.value
+  const trial = trialPlan.value
+  if (selected) return trial && selected.id !== trial.id ? [selected, trial] : [selected]
+  const rank = (plan: AccountLicensePlan) => plan.license_type === 'permanent' ? 0 : plan.license_type === 'trial' ? 1 : 2
+  return [...plans.value].sort((a, b) => rank(a) - rank(b))
+})
 const formatPrice = (plan: AccountLicensePlan) => Number(plan.amount_cents == null ? plan.price : plan.amount_cents / 100).toLocaleString('zh-CN')
 
 onMounted(() => {
@@ -325,9 +326,6 @@ async function buy(plan: AccountLicensePlan, verification?: PersonalPlanVerifica
 .other-options { max-width: 680px; margin: 20px auto; text-align: center; }
 .license-page a { color: var(--site-blue); text-decoration: underline; text-underline-offset: 3px; }
 .license-page a:hover { color: var(--site-blue); }
-.trial-entry { display: block; }
-.trial-entry summary { cursor: pointer; font-weight: 600; color: var(--site-text); }
-.trial-entry button { max-width: 260px; }
 .badge { display: inline-block; padding: 4px 10px; color: var(--site-blue); background: var(--site-bg-soft); border-radius: var(--site-radius-pill); font-size: 13px; font-weight: 600; }
 .license-page .license-card h2 { margin: 12px 0 4px; color: var(--site-text); font-size: 20px; line-height: 1.35; }
 .price { margin: 8px 0 16px; color: var(--site-text); font-size: clamp(30px, 4vw, 36px); font-weight: 750; letter-spacing: -.02em; }
@@ -335,7 +333,7 @@ async function buy(plan: AccountLicensePlan, verification?: PersonalPlanVerifica
 .description, li { color: var(--site-text-soft); font-size: 15px; line-height: 1.7; }
 ul { flex: 1; padding-left: 20px; }
 .license-page button { width: 100%; min-height: 44px; padding: 12px 16px; color: var(--site-white); background: var(--site-blue); border: 1px solid transparent; border-radius: var(--site-radius-sm); font: inherit; font-weight: 650; cursor: pointer; }
-.license-card:not(.license-card--standard) button, .trial-entry button { color: var(--site-text); background: var(--site-panel); border-color: var(--site-line); }
+.license-card:not(.license-card--standard) button { color: var(--site-text); background: var(--site-panel); border-color: var(--site-line); }
 .license-page button:hover:not(:disabled) { filter: brightness(.96); }
 .license-page button:disabled { color: var(--site-text-soft); background: var(--site-bg); border-color: var(--site-line); cursor: not-allowed; }
 .license-page :is(button, a, input, summary):focus-visible { outline: 2px solid var(--site-blue); outline-offset: 3px; }
