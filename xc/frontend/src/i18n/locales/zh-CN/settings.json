@@ -39,6 +39,7 @@
     "auditEmpty": "暂无审计记录（可配置 AUDIT_LOG_PATH）",
     "auditSuccess": "成功",
     "auditFailed": "失败",
+    "auditUnknown": "结果未知",
     "auditLoadFailed": "加载审计日志失败",
     "refresh": "刷新",
     "exportCsv": "导出 CSV",
