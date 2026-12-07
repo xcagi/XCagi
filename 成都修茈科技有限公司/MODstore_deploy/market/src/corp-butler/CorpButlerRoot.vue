@@ -52,7 +52,7 @@
         <small class="career-advisor-label">{{ planSummary.trim().length }} / 2000 字</small>
         <p v-if="handoffError" role="alert" class="career-advisor-label">{{ handoffError }}</p>
       </form>
-      <a v-if="agentStore.messages.length" class="btn" href="/contact.html">直接填写需求表</a>
+      <a v-if="agentStore.messages.length" class="btn" href="#full-inquiry">直接填写需求表</a>
     </section>
   </Teleport>
 </template>
@@ -62,6 +62,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
+import { getBridge } from './contactIntakeBridge'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
 import { isContactPagePath } from '../content/siteKnowledge'
@@ -105,14 +106,17 @@ async function reviewAdvisorPlan(content: string) {
 function transferAdvisorPlan() {
   const summary = planSummary.value.trim()
   if (!summary || summary.length > 2000) return
-  try {
-    const id = window.crypto.randomUUID()
-    const record = { id, summary, createdAt: Date.now() }
-    window.sessionStorage.setItem('xc-advisor-intake-v1', JSON.stringify(record))
-    window.location.assign('/contact.html?source=solutions#advisor-' + id)
-  } catch {
-    handoffError.value = '浏览器无法带入草稿。可复制摘要，再选择直接填写需求表。'
+  const form = getBridge()
+  if (!form?.applyAdvisorSummary) {
+    handoffError.value = '需求表正在加载，请稍后重试。'
+    return
   }
+  if (!form.applyAdvisorSummary(summary)) {
+    handoffError.value = '请在当前问卷中核对或编辑已有说明。'
+    return
+  }
+  handoffError.value = ''
+  reviewingPlan.value = false
 }
 
 async function submitAdvisor() {

@@ -46,6 +46,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     privacyAgreed: false,
   }
 
+  let lastAdvisorSummary = null
   let stepIndex = 0
   const csIntake = { active: false, uid: null, token: '' }
 
@@ -103,6 +104,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     syncFieldsFromState()
   }
 
+  function applyAdvisorSummary(summary) {
+    const text = typeof summary === 'string' ? summary.trim() : ''
+    const note = form.elements.extraNote
+    if (!text || text.length > 2000 || csIntake.active || isSubmitted() || !note) return false
+    if (note.value && note.value !== lastAdvisorSummary) return false
+    state.extraNote = text
+    note.value = text
+    lastAdvisorSummary = text
+    const questionnaire = form.closest('details')
+    if (questionnaire) questionnaire.open = true
+    const notice = document.getElementById('advisor-intake-notice')
+    if (notice) {
+      notice.textContent = '已带入您确认的方案摘要。可在「计划」中修改，提交前可再次核对。'
+      notice.hidden = false
+      notice.focus()
+    }
+    return true
+  }
+
   function applyAdvisorPlan() {
     const url = new URL(window.location.href)
     if (url.searchParams.get('source') !== 'solutions' || !/^#advisor-[0-9a-f-]{36}$/i.test(url.hash)) return
@@ -118,10 +138,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const age = Date.now() - record.createdAt
         const text = typeof record.summary === 'string' ? record.summary.trim() : ''
         if (Number.isFinite(record.createdAt) && age >= 0 && age <= 10 * 60 * 1000 &&
-            text && text.length <= 2000 && !csIntake.active && form.elements.extraNote && !form.elements.extraNote.value) {
-          state.extraNote = text
-          form.elements.extraNote.value = text
-          message = '已带入您确认的方案摘要。可在「计划」中修改，提交前可再次核对。'
+            applyAdvisorSummary(text)) {
+          message = notice?.textContent || ''
         }
       }
     } catch {
@@ -1390,7 +1408,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         phone: state.phone,
         company: state.company,
         message: buildMessage(),
-        source: csIntake.active ? 'cs_intake' : tracking.source || 'contact',
+        source: csIntake.active ? 'cs_intake' : lastAdvisorSummary ? 'solutions' : tracking.source || 'contact',
         desktop_os: state.desktopOs,
         need_mobile: state.needMobile,
         privacy_agreed: true,
@@ -1497,6 +1515,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     return Boolean(form.querySelector('.intake-wizard-body')?.classList.contains('is-submitted'))
   }
 
+  // 统一解决方案页支持历史签名链接和页内问卷锚点。
+  const deepIntake = document.getElementById('full-inquiry')
+  const initialQuery = new URLSearchParams(window.location.search)
+  const signedIntake = initialQuery.has('cs_uid') && initialQuery.has('cs_t')
+  function revealDeepIntake() {
+    if (deepIntake && (signedIntake || window.location.hash === '#full-inquiry')) {
+      deepIntake.open = true
+    }
+  }
+  revealDeepIntake()
+  if (signedIntake && deepIntake && !window.location.hash) {
+    deepIntake.scrollIntoView({ block: 'start' })
+  }
+  window.addEventListener('hashchange', revealDeepIntake)
+
   const csrfOk = await ensureCsrfCookie()
   if (!csrfOk && apiError) {
     apiError.textContent = '会话初始化未完成，提交前请刷新页面（Cmd+Shift+R）。'
@@ -1509,6 +1542,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   form.dataset.intakeReady = 'true'
 
   window.XcContactIntake = {
+    applyAdvisorSummary,
     getState: () => ({ ...state, directions: [...state.directions] }),
     goToStep: goToStepById,
     applyDraft,
