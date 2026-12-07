@@ -286,6 +286,19 @@ def test_explicit_host_skill_is_frozen_and_unavailable_selection_rejected(
     assert not unknown.metadata.get("runtime_goal_contract")
 
 
+    source.write_text(
+        "---\nname: inventory-check\nmanual_only: true\n---\n" + "字" * 1501,
+        encoding="utf-8",
+    )
+    oversized = AgentRun(user_id=str(actor.user_id), message="/skill inventory-check")
+    oversized.metadata.update(runtime_context=actor.context, xiaox_runtime={})
+    with pytest.raises(AgentRuntimeContractError, match="不能完整加载") as exc:
+        prepare_runtime_goal(XiaoxBinding(oversized))
+    assert exc.value.code == "goal_skill_unavailable"
+    assert not oversized.metadata.get("runtime_goal_contract")
+    assert prepare_runtime_goal(XiaoxBinding(run)).contract == contract
+
+
 def test_knowledge_recall_passes_live_tenant_mod_acl_and_records_original_citations(
     trusted_actor, monkeypatch
 ):
