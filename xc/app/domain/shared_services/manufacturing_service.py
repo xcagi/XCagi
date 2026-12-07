@@ -11,8 +11,8 @@ from typing import Any
 from app.db.models import InventoryLedger, Warehouse
 from app.db.models.mrp import Bom, BomLine, ManufacturingOrder, ManufacturingOrderLine
 from app.db.session import get_db
+from app.domain.context.current_request import current_tenant_id
 from app.domain.shared_services.inventory_service import InventoryService
-from app.infrastructure.tenant_scope import current_tenant_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
