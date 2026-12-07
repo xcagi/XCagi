@@ -156,6 +156,30 @@ class TestJournalEntryReverse:
             assert second["success"] is False
             assert "已冲销" in second["message"]
 
+    def test_reverse_draft_rejected_without_posted_side_effect(self, db_session):
+        with tenant_scope(1):
+            svc.seed_default_chart_of_accounts()
+            result = svc.create_journal_entry(
+                {
+                    "journal_date": date.today(),
+                    "status": "draft",
+                    "lines": [
+                        {"account_code": "1122", "partner_id": 42, "debit": 100, "credit": 0},
+                        {"account_code": "6001", "debit": 0, "credit": 100},
+                    ],
+                }
+            )
+            assert result["success"] is True
+            entry_id = result["data"]["id"]
+            count = db_session.query(JournalEntry).count()
+            assert svc.journal_entry_reverse(entry_id)["success"] is False
+            db_session.expire_all()
+            original = db_session.query(JournalEntry).filter(JournalEntry.id == entry_id).one()
+            assert original.status == "draft"
+            assert original.reversed_at is None
+            assert db_session.query(JournalEntry).count() == count
+            assert svc.aging_report("receivable", 42)["total_outstanding"] == 0.0
+
     def test_reverse_missing_entry(self, db_session):
         """原凭证不存在返回失败。"""
         with tenant_scope(1):
