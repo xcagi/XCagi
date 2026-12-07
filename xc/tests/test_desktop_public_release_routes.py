@@ -91,19 +91,21 @@ def test_site_refreshes_preserve_a_verified_desktop_release_pointer() -> None:
     assert '"$git_site"/release-data.js' in auto_update
 
 
-def test_release_page_derives_history_and_current_version_independently() -> None:
+def test_release_page_focuses_on_product_history_and_delegates_downloads() -> None:
     page = (site_contract_root() / "download-releases.html").read_text()
     assert '<script src="/release-data.js"></script>' in page
-    assert "releases.view(" in page
     assert "innerHTML" not in page
     assert "fetchJson('/data/release-history.json')" in page
     assert "releases.history(projection.release_history)" in page
-    assert "String(history.length)" in page
-    assert "fetchJson('/download-release.json')" in page
-    assert "release.version === current.version" in page
+    assert "releases.watch(render, readHistoryPage)" in page
+    assert "productNotes(release)" in page
+    assert "研发进展 · 尚未正式发布" in page
     assert "history[0]" not in page and "fallbackHistory" not in page
-    assert "稳定版可下载" not in page
-    assert "历史已发布（不代表当前可下载）" in page
+    assert "href=\"/download\"" in page
+    for internal_display in ("current-platforms", "history-filter", "fetchJson('/download-release.json')",
+                             "fetchJson('/download-windows-hotfix.json')", "releases.view(", "artifact.url"):
+        assert internal_display not in page
+
 
 
 def test_download_pages_share_bounded_interim_and_artifact_identity_validation() -> None:
@@ -136,7 +138,7 @@ def test_history_projection_preserves_canonical_records_without_rewriting_curren
     assert "太阳鸟" not in public_text and "sunbird" not in public_text
     page = (site_contract_root() / "download-releases.html").read_text()
     assert "history.unshift" not in page and "hotfix.release" not in page
-    assert "fetchJson('/download-windows-hotfix.json')" in page
+    assert "fetchJson('/download-windows-hotfix.json')" not in page
 
 
 def test_crawl_files_follow_public_200_urls_and_are_published() -> None:
