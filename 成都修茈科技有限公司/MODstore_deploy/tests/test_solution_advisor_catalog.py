@@ -255,3 +255,20 @@ def test_official_fallback_discards_failed_generation_and_lists_verifiable_resul
         "page_id": "solutions", "messages": [{"role": "user", "content": "帮我对两张表查找差额"}],
     })
     assert ordinary.status_code == 503 and "999" not in ordinary.text
+
+
+@pytest.mark.parametrize("personal, verified", [
+    ({"amount_cents": 0, "license_type": "free"}, True),
+    ({"amount_cents": 275000}, False),
+    (None, False),
+])
+def test_missing_personal_plan_metadata_does_not_break_the_software_quote(monkeypatch, personal, verified):
+    from modstore_server import account_license_plans as catalog
+
+    lookup = catalog.account_license_plan
+    monkeypatch.setattr(catalog, "account_license_plan",
+                        lambda key: personal if key == catalog.PERSONAL_PLAN_ID else lookup(key))
+    answer = catalog.public_software_price_summary()
+    assert "3,000 元" in answer and "999 元起" in answer
+    assert ("**个人免费体验**：¥0" in answer) is verified
+    assert ("saas-personal-free" in answer) is verified
