@@ -5550,7 +5550,7 @@
           "finance"
         ],
         "summary": "Finance Dashboard",
-        "description": "财务总览：收入、成本、毛利、应付款汇总。",
+        "description": "财务总览包括收入、成本、毛利及应付款。手工收付款按原币种列于 manual_by_currency，兼容字段 manual_receipt 和 manual_payment 始终为 CNY。",
         "operationId": "finance_dashboard_api_finance_dashboard_get",
         "parameters": [
           {

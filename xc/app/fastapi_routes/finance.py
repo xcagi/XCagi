@@ -59,7 +59,7 @@ def finance_dashboard(
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
 ):
-    """财务总览：收入、成本、毛利、应付款汇总。"""
+    """财务总览包括收入、成本、毛利及应付款。手工收付款按原币种列于 manual_by_currency，兼容字段 manual_receipt 和 manual_payment 始终为 CNY。"""
     return _svc().get_dashboard(
         start_date=_parse_dt(start_date),
         end_date=_parse_dt(end_date),
