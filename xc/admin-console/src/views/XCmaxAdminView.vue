@@ -30,7 +30,7 @@
         </div>
       </div>
 
-      <AdminSectionNav v-model="overviewSection" view-transition label="总览内容" :items="[{ value: 'health', label: '服务健康' }, { value: 'release', label: '版本发布' }, { value: 'sync', label: '同步与冲突' }, { value: 'modules', label: '模块注册' }]" />
+      <AdminSectionNav v-model="overviewSection" view-transition label="总览内容" :items="[{ value: 'health', label: '服务健康' }, { value: 'release', label: '版本发布' }, { value: 'sync', label: '同步与冲突' }, { value: 'modules', label: '扩展注册' }]" />
       <div class="admin-grid admin-pane" :class="{ 'is-entering': overviewEntering }" tabindex="0" aria-label="总览内容区">
         <!-- 本地节点 -->
         <div v-show="overviewSection === 'health'" class="admin-card">
