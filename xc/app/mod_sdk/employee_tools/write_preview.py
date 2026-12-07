@@ -109,6 +109,18 @@ def _snapshot_created_at(meta: Any, expected_id: str) -> datetime:
         and (not isinstance(after, str) or not re.fullmatch(r"[0-9a-f]{64}", after))
     ):
         raise ValueError("invalid snapshot hash")
+    policy = meta.get("mode_policy")
+    if policy not in (None, "posix_rwx", "content_only"):
+        raise ValueError("invalid snapshot permission policy")
+    if policy == "posix_rwx":
+        for name, exists in (("before_mode", meta["existed"]), ("after_mode", after is not None)):
+            mode = meta[name]
+            if (
+                mode is not None
+                and (type(mode) is not int or not 0 <= mode <= 0o777)
+                or (mode is not None) != exists
+            ):
+                raise ValueError("invalid snapshot permission evidence")
     created = datetime.fromisoformat(meta["created_at"])
     if created.tzinfo is None:
         raise ValueError("snapshot timestamp has no offset")
@@ -187,6 +199,24 @@ def build_unified_diff(
     return lines[:max_lines], len(lines) > max_lines
 
 
+def _file_mode(target: Path) -> int | None:
+    try:
+        value = target.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(value) or stat.S_IMODE(value) > 0o777:
+        raise OSError("此类文件或特殊权限不支持可撤销写入")
+    return stat.S_IMODE(value)
+
+
+def prepare_snapshot(rel_path: str, before: bytes | None, *, target: Path, context: dict):
+    if before is not None and len(before) > _MAX_SNAPSHOT_BYTES:
+        if _scope_limits(snapshot_root(target, context)):
+            raise SnapshotBudgetBlocked("snapshot_file_too_large")
+        return None
+    return save_snapshot(rel_path, before, None, target=target, context=context, pending=True)
+
+
 def save_snapshot(
     rel_path: str,
     before: bytes | None,
@@ -209,6 +239,17 @@ def save_snapshot(
         "pending": pending,
         "created_at": datetime.now(UTC).isoformat(),
     }
+    if os.name == "posix":
+        mode = _file_mode(target)
+        if (mode is None) != (before is None):
+            raise OSError("快照与原文件不匹配")
+        meta.update(
+            mode_policy="posix_rwx",
+            before_mode=mode,
+            after_mode=mode if after is not None and not pending else None,
+        )
+    else:
+        meta["mode_policy"] = "content_only"
     encoded = json.dumps(meta, ensure_ascii=False).encode("utf-8")
     limits = _scope_limits(root)
     usage = {}
@@ -268,6 +309,12 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
         digest = _sha256(current) if current is not None else None
         if digest != meta.get("after_sha256"):
             return {"ok": False, "error": "文件在写入后又被修改，已拒绝撤销"}
+        policy = meta.get("mode_policy")
+        if policy == "posix_rwx":
+            if os.name != "posix" or _file_mode(target) != meta["after_mode"]:
+                return {"ok": False, "error": "文件权限在写入后又被修改，已拒绝撤销"}
+        elif meta["existed"] and current is None and os.name == "posix":
+            return {"ok": False, "error": "快照缺少被删除文件的原权限，无法安全恢复"}
         backup_path = snapshot_root(target, context) / f"{snapshot_id}.bak"
         if (
             not stat.S_ISREG(backup_path.lstat().st_mode)
@@ -278,15 +325,37 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
         if meta["existed"]:
             if _sha256(backup) != meta["before_sha256"]:
                 return {"ok": False, "error": "快照原始内容已损坏，已拒绝撤销"}
-            target.write_bytes(backup)
+            if current is None and policy == "posix_rwx":
+                # Create privately; make the recorded ordinary bits visible only after writing.
+                fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(backup)
+                    stream.flush()
+                    os.fchmod(stream.fileno(), meta["before_mode"])
+            else:
+                target.write_bytes(backup)
+                if policy == "posix_rwx" and _file_mode(target) != meta["before_mode"]:
+                    target.chmod(meta["before_mode"])
+            if target.read_bytes() != backup or (
+                policy == "posix_rwx" and _file_mode(target) != meta["before_mode"]
+            ):
+                return {"ok": False, "error": "未能核验恢复后的内容与权限"}
         elif backup:
             return {"ok": False, "error": "快照原始内容已损坏，已拒绝撤销"}
         else:
             target.unlink(missing_ok=True)
+            if target.exists():
+                return {"ok": False, "error": "未能核验恢复后的文件状态"}
     except OSError:
         logger.warning("Write snapshot restoration failed", exc_info=True)
         return {"ok": False, "error": "撤销失败，请检查文件权限或稍后重试"}
-    return {"ok": True, "path": str(meta.get("path") or ""), "restored": True}
+    scope = "content_and_posix_mode" if policy == "posix_rwx" else "content_only"
+    return {
+        "ok": True,
+        "path": str(meta.get("path") or ""),
+        "restored": True,
+        "restored_scope": scope,
+    }
 
 
 def snapshot_payload(
@@ -296,7 +365,7 @@ def snapshot_payload(
     *,
     target: Path,
     context: dict[str, Any],
-    prepared: dict[str, Any] | None = None,
+    prepared: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Diff plus snapshot metadata for a single write, omitting oversized snapshots."""
     diff, truncated = build_unified_diff(
@@ -304,17 +373,29 @@ def snapshot_payload(
         (before or b"").decode("utf-8", errors="replace"),
         (after or b"").decode("utf-8", errors="replace"),
     )
-    if before is not None and len(before) > _MAX_SNAPSHOT_BYTES:
-        if _scope_limits(snapshot_root(target, context)):
-            raise SnapshotBudgetBlocked("snapshot_file_too_large")
+    if prepared is None:
         return {"diff": diff, "diff_truncated": truncated, "snapshot_skipped": "文件过大"}
-    meta = prepared or save_snapshot(rel_path, before, after, target=target, context=context)
+    meta = prepared
     usage = meta.pop("_retention_usage", {})
-    if prepared:
-        meta.update(after_sha256=_sha256(after) if after is not None else None, pending=False)
-        (snapshot_root(target, context) / f"{meta['snapshot_id']}.json").write_text(
-            json.dumps(meta, ensure_ascii=False), encoding="utf-8"
-        )
+    if meta.get("mode_policy") == "posix_rwx":
+        mode = _file_mode(target)
+        if (mode is None) != (after is None):
+            raise OSError("文件写入结果与权限回读不一致")
+        meta["after_mode"] = mode
+    meta.update(after_sha256=_sha256(after) if after is not None else None, pending=False)
+    path = snapshot_root(target, context) / f"{meta['snapshot_id']}.json"
+    # On an interrupted final write, keep the readable pending record for reconciliation.
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, mode="w", encoding="utf-8", delete=False
+        ) as temp:
+            temporary_path = Path(temp.name)
+            json.dump(meta, temp, ensure_ascii=False)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
     return {
         "diff": diff,
         "diff_truncated": truncated,
