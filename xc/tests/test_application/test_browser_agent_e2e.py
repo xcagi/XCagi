@@ -20,6 +20,15 @@ from app.application.agent_orchestrator.result_verification import (
 from app.application.agent_orchestrator.run_models import ToolCall
 from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+from tests.fixtures.browser_runtime import (
+    browser_executable as browser_executable,
+)
+from tests.fixtures.browser_runtime import (
+    playwright_runtime as playwright_runtime,
+)
+from tests.fixtures.browser_runtime import (
+    website as website,
+)
 from tests.test_application.test_surface_worker import (
     _claim,
 )
@@ -32,22 +41,8 @@ from tests.test_application.test_surface_worker import (
 from tests.test_application.test_surface_worker import (
     surface as _surface,
 )
-from tests.test_infrastructure.test_browser_runtime import (
-    browser_executable as _browser_executable,
-)
-from tests.test_infrastructure.test_browser_runtime import (
-    playwright_runtime as _playwright_runtime,
-)
-from tests.test_infrastructure.test_browser_runtime import (
-    website as _website,
-)
 
 harness, sessions, surface = _harness, _sessions, _surface
-browser_executable, playwright_runtime, website = (
-    _browser_executable,
-    _playwright_runtime,
-    _website,
-)
 
 
 def test_approved_agent_spawns_real_browser_and_reuses_durable_receipt(
