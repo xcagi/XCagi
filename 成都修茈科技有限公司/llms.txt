@@ -23,7 +23,7 @@
 
 - [首页](https://xiu-ci.com/)：XCAGI 官网首页，产品总览与公开工作轨迹。
 - [关于修茈](https://xiu-ci.com/about.html)：公司介绍、产品结构与统一宿主理念。
-- [解决方案](https://xiu-ci.com/solutions.html)：面向具体业务场景的自动化方案。
+- [解决方案](https://xiu-ci.com/solutions.html)：小X职业顾问、企业需求提交与人工联系的统一入口。
 - [客户案例](https://xiu-ci.com/cases.html)：当前没有通过公开授权和证据核验的客户案例可展示。案例材料只会在授权、脱敏和结果复核完成后发布。
 - [价格](https://xiu-ci.com/pricing.html)：XCAGI 企业方案价格与交付范围。
 - [产品下载](https://xiu-ci.com/download)：各平台支持状态、可用版本与安装包信息。
@@ -33,7 +33,6 @@
 - [新闻资讯](https://xiu-ci.com/news.html)：产品动态与企业业务自动化行业观察。
 - [开发者中心](https://xiu-ci.com/developer.html)：第三方开发者门户与开放生态说明。
 - [AI 市场](https://xiu-ci.com/market/)：Mod 与 AI 员工市场。
-- [联系方式](https://xiu-ci.com/contact.html)：产品咨询、服务方向与需求提交入口。
 - [隐私政策](https://xiu-ci.com/privacy.html)：数据处理与隐私说明。
 - [Excel 转 AI](https://xiu-ci.com/excel-to-ai.html)：Excel 单据自动化场景说明。
 
@@ -52,7 +51,7 @@ Windows、macOS 和 Web 为签约级平台，Android 为实验版（非签约级
 访问[产品下载](https://xiu-ci.com/download)，页面提供各平台正式版本、安装包、校验说明与安装支持入口。
 
 **如何联系成都修茈科技有限公司？**
-邮件联系 970882904@qq.com，或通过[联系我们](https://xiu-ci.com/contact.html)提交需求。
+邮件联系 970882904@qq.com，或通过[解决方案](https://xiu-ci.com/solutions.html#quick-inquiry)提交需求。
 
 ## 使用说明
 
