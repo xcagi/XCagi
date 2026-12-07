@@ -4,7 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from retort_engine.pr_dry_run import review_pr_url
+from retort_engine.pr_dry_run import complete_pr_coverage, review_pr_url
 
 DEFAULT_COMPLEX_PR_URLS = (
     "https://github.com/42433422/XCMAX/pull/92",
@@ -53,52 +53,48 @@ def build_complex_pr_replay_report(
             }
         )
         severity_counts = {
-            severity: sum(
-                1 for item in comments if str(item.get("severity") or "") == severity
-            )
+            severity: sum(1 for item in comments if str(item.get("severity") or "") == severity)
             for severity in ("high", "medium", "low", "info")
         }
         file_count = int(summary.get("file_count") or 0)
         hunk_count = int(summary.get("hunk_count") or 0)
         fetched_bytes = int(summary.get("fetched_bytes") or 0)
         reviewed_new_changes = int(
-            ((review.get("review") or {}).get("summary") or {}).get(
-                "reviewed_new_change_count"
-            )
+            ((review.get("review") or {}).get("summary") or {}).get("reviewed_new_change_count")
             or 0
         )
-        complex_enough = (
-            file_count >= 3
-            or hunk_count >= 6
-            or fetched_bytes >= 10000
-            or bool(summary.get("truncated"))
-        )
+        complex_enough = file_count >= 3 or hunk_count >= 6 or fetched_bytes >= 10000
         replayed.append(
             {
-                "pr_url": str(review.get("pr_url") or url),
+                "pr_url": url,
                 "status": str(review.get("status") or ""),
                 "file_count": file_count,
                 "hunk_count": hunk_count,
                 "comment_count": int(summary.get("comment_count") or 0),
                 "reviewed_new_change_count": reviewed_new_changes,
                 "fetched_bytes": fetched_bytes,
-                "truncated": bool(summary.get("truncated")),
+                "truncated": summary.get("truncated"),
+                "coverage": (
+                    review.get("coverage")
+                    if review.get("pr_url") == url
+                    else {"state": "unknown", "reason": "source_mismatch"}
+                ),
                 "language_extensions": language_extensions,
                 "severity_counts": severity_counts,
                 "complex_enough": complex_enough,
             }
         )
-    reviewed = [item for item in replayed if item["status"] == "reviewed"]
+    reviewed = [item for item in replayed if complete_pr_coverage(item["pr_url"], item)]
     complex_items = [item for item in reviewed if item["complex_enough"]]
     total_comments = sum(int(item["comment_count"]) for item in reviewed)
     total_hunks = sum(int(item["hunk_count"]) for item in reviewed)
     total_files = sum(int(item["file_count"]) for item in reviewed)
-    total_reviewed_changes = sum(
-        int(item["reviewed_new_change_count"]) for item in reviewed
-    )
+    total_reviewed_changes = sum(int(item["reviewed_new_change_count"]) for item in reviewed)
     status = (
         "ready"
         if len(reviewed) >= 3
+        and len(reviewed) == len(replayed)
+        and len({item["coverage"]["diff_url"] for item in reviewed}) == len(reviewed)
         and len(complex_items) >= 3
         and total_comments >= 10
         and total_reviewed_changes >= 100
@@ -115,7 +111,7 @@ def build_complex_pr_replay_report(
             "total_hunk_count": total_hunks,
             "total_comment_count": total_comments,
             "total_reviewed_new_change_count": total_reviewed_changes,
-            "truncated_pr_count": sum(1 for item in reviewed if item["truncated"]),
+            "truncated_pr_count": sum(1 for item in replayed if item["truncated"]),
             "distinct_extension_count": len(
                 {ext for item in reviewed for ext in item["language_extensions"]}
             ),
