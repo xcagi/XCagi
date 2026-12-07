@@ -99,7 +99,14 @@ def test_form_receipt_upload_and_durable_download(website, browser_executable, t
             "steps": [
                 {"action": "fill", "locator": {"label": "Name"}, "value": "Alice"},
                 {"action": "select", "locator": {"label": "Plan"}, "value": "pro"},
-                {"action": "check", "locator": {"label": "Accept"}, "value": True},
+                {
+                    "action": "check",
+                    "locator": {"label": "Accept"},
+                    "value": True,
+                    "verify": [
+                        {"kind": "checked", "locator": {"label": "Accept"}, "expected": "true"}
+                    ],
+                },
                 {
                     "action": "upload",
                     "locator": {"label": "Evidence"},
@@ -139,6 +146,45 @@ def test_form_receipt_upload_and_durable_download(website, browser_executable, t
     assert json.loads(path.read_bytes()) == state["submissions"][0]
     assert hashlib.sha256(path.read_bytes()).hexdigest() == download["sha256"]
     assert any(item["mime_type"] == "image/png" for item in result["artifacts"])
+
+
+@pytest.mark.parametrize(("expected", "submit"), [("false", True), ("true", False)])
+def test_checkbox_readback_gates_form_submission(
+    website, browser_executable, tmp_path, expected, submit
+):
+    from app.domain.browser_contract import BrowserExecute
+    from app.domain.browser_receipt import evidence_hash
+
+    origin, state = website
+    check = {"kind": "checked", "locator": {"label": "Accept"}, "expected": expected}
+    plan = BrowserExecute.model_validate(
+        {
+            "url": origin,
+            "steps": [
+                {
+                    "action": "fill",
+                    "locator": {"label": "Name"},
+                    "value": "Buyer",
+                    "verify": [check],
+                },
+                {"action": "click", "locator": {"role": "button", "name": "Submit"}},
+            ],
+            "verify": [text_check("#receipt", "receipt-1:Buyer"), check],
+        }
+    ).model_dump(exclude_none=True)
+    result = run(plan, tmp_path, origin, browser_executable, seconds=5)
+    assert result["verified"] is submit
+    assert result["success"] is submit
+    if submit:
+        assert len(state["submissions"]) == 1
+        assert state["submissions"][0]["accepted"] is False
+        for receipt in (result["steps"][0]["verification"][0], result["verification"][1]):
+            assert receipt["status"] == "passed"
+            assert receipt["expected_sha256"] == receipt["observed_sha256"] == evidence_hash(False)
+    else:
+        assert not state["submissions"]
+        assert len(result["steps"]) == 1
+        assert result["reconciliation_required"] and not result["retryable"]
 
 
 def test_download_events_keep_names_without_reusing_physical_paths(

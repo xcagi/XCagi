@@ -20,7 +20,7 @@ def evidence_hash(value: Any) -> str:
 def assertion_value(kind: str, value: Any) -> Any:
     if kind == "text":
         return re.sub(r"\s+", " ", str(value or "")).strip()
-    if kind == "visible" and value in {"true", "false"}:
+    if kind in {"visible", "checked"} and value in {"true", "false"}:
         return value == "true"
     return value
 
