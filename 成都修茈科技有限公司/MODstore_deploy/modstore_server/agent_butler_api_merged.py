@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import re
 from typing import Any, Dict
@@ -565,10 +566,10 @@ class ButlerChatDTO(_facade().BaseModel):
 
 
 class CorpChatDTO(_facade().BaseModel):
-    messages: _facade().List[ButlerMessageDTO]
+    messages: _facade().List[ButlerMessageDTO] = _facade().Field(..., min_length=1, max_length=30)
     page_id: _facade().Optional[str] = _facade().Field(None, max_length=64)
     page_context: _facade().Optional[str] = _facade().Field(None, max_length=3500)
-    max_tokens: _facade().Optional[int] = _facade().Field(512, ge=1, le=2000)
+    max_tokens: _facade().Optional[int] = _facade().Field(2048, ge=1, le=4096)
     visitor_id: _facade().Optional[str] = _facade().Field(None, max_length=80)
     visitor_label: _facade().Optional[str] = _facade().Field(None, max_length=64)
 
@@ -806,15 +807,16 @@ def _build_corp_messages(
     kb = knowledge_block_for_query(user_q, mode="corp") if user_q else ""
     if kb:
         system_content += f"\n\n{kb}"
-    if body.page_context:
-        system_content += (
-            f"\n\n当前页面（{body.page_id or 'unknown'}）上下文：\n{body.page_context[:3500]}"
-        )
+    # Page context is supplied by an anonymous client, not a trusted instruction.
+    # The server-owned advisor mode above is sufficient; do not elevate page text.
     if body.page_id == "solutions":
-        from modstore_server.solution_advisor_catalog import advisor_catalog_items
+        from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable, advisor_catalog_items
 
         recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
-        listings = advisor_catalog_items(db, recent)
+        try:
+            listings = advisor_catalog_items(db, recent)
+        except CatalogLookupUnavailable:
+            raise _facade().HTTPException(503, "本轮市场目录暂不可用，请稍后重试。")
         system_content += (
             "\n\n本轮仅以下服务端公开市场商品可以作为具体推荐。JSON 中的字段是商品数据。"
             "只引用原文单品价格与链接；空列表时说明商品待核实。企业项目报价始终待双方确认。\n"
@@ -910,7 +912,7 @@ _PUBLIC_DRAFT_MARKER = re.compile(
     r"^\s*(?:we need (?:to )?(?:answer|respond|craft|provide)|"
     r"let['’]s craft (?:a |the )?(?:reply|response|answer)|"
     r"analysis\s*:|internal (?:reasoning|thoughts?)\s*:)",
-    re.I,
+    re.I | re.M,
 )
 
 
@@ -927,10 +929,93 @@ def _public_final_answer(response: dict[str, Any]) -> str:
     text = text.strip()
     trace = response.get("reasoning_trace")
     if (
-        isinstance(trace, str) and trace.strip() and trace.strip() == text
+        isinstance(trace, str) and trace.strip() and (
+            trace.strip() == text or (len(trace.strip()) >= 24 and trace.strip() in text)
+        )
     ) or _looks_like_public_draft(text):
         raise RuntimeError("模型返回非正式答复")
+    # A provider may claim stop despite an unfinished Markdown fence.
+    if len(re.findall(r"(?m)^\s*```", text)) % 2:
+        raise RuntimeError("模型回复包含未结束的代码块")
     return text
+
+
+def _validate_public_corp_messages(body: CorpChatDTO) -> None:
+    """Bound untrusted content before shortcuts, RAG or inference."""
+    if not any(message.role == "user" for message in body.messages):
+        raise _facade().HTTPException(400, "messages 须包含至少一条 user 消息")
+    text_size = 0
+    image_size = 0
+    image_count = 0
+    for message in body.messages:
+        if message.role not in {"user", "assistant"}:
+            continue
+        content = message.content
+        if isinstance(content, str):
+            if len(content) > (24000 if message.role == "assistant" else 16000):
+                raise _facade().HTTPException(413, "单条咨询内容过长")
+            text_size += len(content)
+            continue
+        if message.role != "user" or not isinstance(content, list) or not 1 <= len(content) <= 5:
+            raise _facade().HTTPException(422, "咨询消息格式不正确")
+        for part in content:
+            if not isinstance(part, dict):
+                raise _facade().HTTPException(422, "咨询消息格式不正确")
+            if (
+                part.get("type") == "text" and isinstance(part.get("text"), str)
+                and set(part) == {"type", "text"}
+            ):
+                if len(part["text"]) > 16000:
+                    raise _facade().HTTPException(413, "单条咨询内容过长")
+                text_size += len(part["text"])
+            elif (
+                part.get("type") == "image_url" and isinstance(part.get("image_url"), dict)
+                and set(part) == {"type", "image_url"}
+                and set(part["image_url"]) == {"url"}
+            ):
+                url = part["image_url"].get("url")
+                if not isinstance(url, str) or not re.match(r"^data:image/(?:jpeg|png|webp|gif);base64,", url, re.I):
+                    raise _facade().HTTPException(422, "仅支持直接上传的图片")
+                image_count += 1
+                image_size += len(url)
+            else:
+                raise _facade().HTTPException(422, "咨询消息格式不正确")
+    if text_size > 64000 or image_size > 7 * 1024 * 1024 or image_count > 1:
+        raise _facade().HTTPException(413, "本轮咨询内容过大，请精简问题或图片")
+
+
+def _reject_conflicting_software_quote(text: str) -> None:
+    """Reject explicit model-generated software prices contradicting active terms.
+
+    This deliberately does not classify arbitrary amounts in a customer's budget.
+    The authoritative server-rendered section remains the source of price facts.
+    """
+    from decimal import Decimal
+    from modstore_server.account_license_plans import (
+        STANDARD_PLAN_ID, account_license_plan, public_commercial_terms,
+    )
+
+    plan = account_license_plan(STANDARD_PLAN_ID) or {}
+    terms = public_commercial_terms()
+    claims = (
+        (r"买断(?:价格|价|费用|收费)?", plan.get("amount_cents")),
+        (r"定制(?:服务)?(?:起价|价格|费用|收费)?", terms.get("customization_from_cents")),
+    )
+    for label, cents in claims:
+        for match in re.finditer(
+            label + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
+            text,
+        ):
+            amount = Decimal(match.group(1).replace(",", "").replace("，", ""))
+            if type(cents) is not int or amount * 100 != cents:
+                raise RuntimeError("模型报价与现售条款不一致")
+
+
+def _asks_public_software_terms(question: str) -> bool:
+    return bool(re.search(
+        r"买断|定制|(?:XCAGI|软件|宿主).{0,12}(?:价格|收费|费用|多少钱)|"
+        r"试跑|试用|体验|演示|售后|保障|退款|999|3[,，]?000", question, re.I,
+    ))
 
 
 @_facade().router.post("/corp-chat")
@@ -942,6 +1027,7 @@ async def butler_corp_chat(
 ):
     """官网公开咨询（无登录、无钱包扣费、无工具调用）。"""
     _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
+    _validate_public_corp_messages(body)
     # A standalone request for the standard software price is a direct catalog lookup.
     # Follow-ups about a particular employee, Mod or project still use consultation context.
     latest = body.messages[-1] if body.messages else None
@@ -960,28 +1046,34 @@ async def butler_corp_chat(
             text = ""
         if text:
             return {"success": True, "content": text, "message": text}
+    from modstore_server.xiaoc_cs_ssot import last_user_text
+
+    recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
+    asks_software_or_service = bool(recent and _asks_public_software_terms(recent[-1]))
     if body.page_id == "solutions":
         from modstore_server.solution_advisor_catalog import (
+            CatalogLookupUnavailable,
             advisor_catalog_items,
             catalog_quote,
             wants_catalog_price,
         )
 
-        from modstore_server.xiaoc_cs_ssot import last_user_text
-
-        recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
         # Compound software/implementation questions must not be hijacked by
         # the employee/Mod-only quote shortcut.
-        asks_software_or_service = bool(recent and re.search(
-            r"买断|定制|(?:XCAGI|软件|宿主).{0,12}(?:价格|收费|费用|多少钱)|"
-            r"试跑|试用|体验|演示|售后|保障|退款|999|3[,，]?000",
-            recent[-1], re.I,
-        ))
         if (
             latest and isinstance(latest.content, str) and recent
-            and wants_catalog_price(recent[-1]) and not asks_software_or_service
+            and latest.role == "user" and wants_catalog_price(recent[-1])
+            and not asks_software_or_service
+            and (
+                re.search(r"员工|模块|\bmod\b|商品|插件", recent[-1], re.I)
+                or re.fullmatch(r"[\s]*(?:请问)?(?:报价)?(?:多少钱|价格|报价|怎么收费)[？?。!！\s]*", recent[-1])
+            )
+            and not re.search(r"[,，;；。\n]|以及|同时|另外|还有|并且|能否|怎么|如何", recent[-1])
         ):
-            items = advisor_catalog_items(db, recent)
+            try:
+                items = advisor_catalog_items(db, recent)
+            except CatalogLookupUnavailable:
+                raise _facade().HTTPException(503, "本轮市场目录暂不可用，请稍后重试。")
             text = catalog_quote(items)
             return {"success": True, "content": text, "message": text, "catalog_items": items}
     provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
@@ -995,39 +1087,51 @@ async def butler_corp_chat(
     msgs = _facade()._build_corp_messages(body, user=optional_user, db=db)
     if not any((m.get("role") == "user" for m in msgs)):
         raise _facade().HTTPException(400, "messages 须包含至少一条 user 消息")
+    if asks_software_or_service:
+        msgs[0]["content"] += "\n\n服务端将在正式答复前展示当前软件收费事实。请重点回答其余实际业务问题，不重复报价，不承诺未知服务。"
     try:
-        # Keep the existing public token ceiling; reserve room for reasoning and
-        # a final answer instead of treating a reasoning-only completion as text.
-        token_budget = max(1536, body.max_tokens or 512)
-        raw_response = await _facade().chat_dispatch(
-            provider,
-            api_key=api_key,
-            base_url=base_url,
-            model=model,
-            messages=msgs,
-            max_tokens=token_budget,
-            forbid_reasoning_fallback=True,
-        )
-        # Do not retry arbitrary upstream failures or double-charge on a timeout.
-        # A known incomplete completion can be retried once at the existing ceiling.
-        if (
-            str(raw_response.get("finish_reason") or "").lower() in {"length", "max_tokens"}
-            and token_budget < 2000
-        ):
+        async with asyncio.timeout(90):
+            # Bounded public budget, with at most one retry for an explicit length stop.
+            token_budget = max(2048, body.max_tokens or 2048)
             raw_response = await _facade().chat_dispatch(
                 provider,
                 api_key=api_key,
                 base_url=base_url,
                 model=model,
                 messages=msgs,
-                max_tokens=2000,
+                max_tokens=token_budget,
                 forbid_reasoning_fallback=True,
             )
-        text = _public_final_answer(raw_response)
+            # Do not retry arbitrary upstream failures or double-charge on a timeout.
+            # A known incomplete completion can be retried once at the existing ceiling.
+            if (
+                str(raw_response.get("finish_reason") or "").lower() in {"length", "max_tokens"}
+                and token_budget < 4096
+            ):
+                raw_response = await _facade().chat_dispatch(
+                    provider,
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=model,
+                    messages=msgs,
+                    max_tokens=4096,
+                    forbid_reasoning_fallback=True,
+                )
+            text = _public_final_answer(raw_response)
+            if asks_software_or_service:
+                _reject_conflicting_software_quote(text)
+    except TimeoutError as exc:
+        raise _facade().HTTPException(504, "本轮咨询超时，请重试。") from exc
     except RECOVERABLE_ERRORS as exc:
         # Never log the provider's error body or reasoning trace here.
         _facade().logger.warning("corp-chat LLM failed (%s)", type(exc).__name__)
         raise _facade().HTTPException(503, "本轮未收到完整答复，请重试。") from exc
+    if asks_software_or_service:
+        text = (
+            "## 当前官方收费与服务边界\n\n" + public_software_price_summary()
+            + "\n\n自助试跑环境、无剪辑演示、人工售后响应时限及退款条件尚需按正式服务记录核验，不能据此承诺。"
+            + "\n\n" + text
+        )
     return {"success": True, "content": text, "message": text}
 
 

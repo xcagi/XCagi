@@ -170,6 +170,7 @@ describe('legacyMonolith focused branch coverage', () => {
     expect(mocks.requestJson).toHaveBeenCalledWith('/api/agent/butler/corp-chat', {
       method: 'POST',
       body: JSON.stringify(guest),
+      timeoutMs: 100_000,
     })
   })
 

@@ -60,12 +60,12 @@
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : '小X' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
               <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
-              <div v-else-if="msg.role === 'assistant' && !msg.isError" class="career-advisor-markdown" v-html="renderMarkdown(msg.content)" />
+              <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderMarkdown(msg.content)" />
               <p v-else>{{ msg.content }}</p>
               <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && msg.content"
                 type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg.content)">整理为需求草稿</button>
               <button v-if="msg.isError && msg.id === advisorMessages[advisorMessages.length - 1]?.id"
-                type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorDraft">重新编辑问题</button>
+                type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorDraft">重新发送</button>
             </div>
           </article>
         </div>
@@ -179,9 +179,13 @@ function prepareCallback() {
   if (field && !field.value && lastQuestion?.content) field.value = lastQuestion.content
 }
 
-function retryAdvisorDraft() {
+async function retryAdvisorDraft() {
+  if (agentStore.isLoading) return
+  const last = advisorMessages.value.at(-1)
   const previous = [...advisorMessages.value].reverse().find(m => m.role === 'user')
-  if (previous) void chooseAdvisorPrompt(previous.content)
+  if (!last?.isError || !previous) return
+  agentStore.updateMessage(last.id, { content: '…', isLoading: true, isError: false })
+  await engineHandleInput(previous.content, { skipUserInsert: true })
 }
 
 function onAdvisorKeydown(event: KeyboardEvent) {
@@ -220,14 +224,19 @@ async function reviewAdvisorPlan(content: string) {
   planSummary.value = content
   reviewingPlan.value = true
   advisorPane.value = 'plan'
-  handoffError.value = ''
+  handoffError.value = content.trim().length > 2000
+    ? '完整方案已保留。需求表最多接收 2000 字，请保留关键目标、范围与验收条件后再确认。'
+    : ''
   await nextTick()
   planInput.value?.focus()
 }
 
 function transferAdvisorPlan() {
   const summary = planSummary.value.trim()
-  if (!summary || summary.length > 2000) return
+  if (!summary || summary.length > 2000) {
+    handoffError.value = '请将需求草稿精简为 1–2000 字；完整咨询方案仍保留在对话中。'
+    return
+  }
   const form = getBridge()
   if (!form?.applyAdvisorSummary) {
     handoffError.value = '需求表正在加载，请稍后重试。'

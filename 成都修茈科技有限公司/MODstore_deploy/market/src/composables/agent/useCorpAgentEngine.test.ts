@@ -84,6 +84,21 @@ describe('useCorpAgentEngine', () => {
     expect(last.content).not.toContain('503')
   })
 
+  it('reuses the failed turn without duplicating the visitor question', async () => {
+    vi.mocked(api.agentCorpChat).mockRejectedValueOnce(new Error('503'))
+    const engine = useCorpAgentEngine()
+    const store = useAgentStore()
+    await engine.handleInput('我的原问题')
+    const failed = store.messages.at(-1)!
+    store.updateMessage(failed.id, { content: '…', isLoading: true, isError: false })
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce({ success: true, content: '完整答复' })
+    await engine.handleInput('我的原问题', { skipUserInsert: true })
+    expect(store.messages.map(m => m.content)).toEqual(['我的原问题', '完整答复'])
+    expect(vi.mocked(api.agentCorpChat).mock.calls[1][0].messages).toEqual([
+      { role: 'user', content: '我的原问题' },
+    ])
+  })
+
   it('discards a late answer after the visitor clears the conversation', async () => {
     let resolve!: (value: { success: boolean; content: string }) => void
     vi.mocked(api.agentCorpChat).mockImplementationOnce(() => new Promise(done => { resolve = done }))
