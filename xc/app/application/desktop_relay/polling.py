@@ -68,9 +68,9 @@ class RelayTaskDelivery:
         if not binding.valid:
             return
         with self.ports.inflight_lock():
-            free = self.ports.max_concurrent() - len(self.ports.inflight())
-        if free <= 0:
-            return
+            free = max(0, self.ports.max_concurrent() - len(self.ports.inflight()))
+        # A busy desktop is still online; zero capacity renews the same lease
+        # without asking the relay to claim any tasks.
         with self.ports.http_client(self.ports.timeout()) as client:
             response = client.post(
                 self.ports.api_url("/api/mobile/v1/relay/desktop/poll", binding.base_url),
@@ -111,7 +111,7 @@ class RelayTaskDelivery:
                 changes["mobile_username"] = mobile_username
         if self.ports.update_config(binding, changes) is None:
             return
-        if not isinstance(tasks, list):
+        if free == 0 or not isinstance(tasks, list):
             return
         for task in tasks:
             if not isinstance(task, dict):

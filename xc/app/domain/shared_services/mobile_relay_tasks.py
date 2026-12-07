@@ -459,7 +459,8 @@ class RelayTaskQueue:
                     {
                         "relay_id": relay_id.strip(),
                         "user_id": desktop.get("mobile_user_id"),
-                        "limit": max(1, min(20, int(max_tasks))),
+                        # Zero is an authenticated lease renewal, not a task claim.
+                        "limit": max(0, min(20, int(max_tasks))),
                     },
                 )
                 .mappings()
