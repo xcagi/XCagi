@@ -121,7 +121,7 @@ import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import MarketStoreSurface from './mod-store/MarketStoreSurface.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useModsStore } from '@/stores/mods'
-import { MOD_STORE_MARKET_TYPES, MARKET_HOT_KEYWORDS, MARKET_FEATURED_PACKS } from '@/constants/modStoreNavigation'
+import { MOD_STORE_MARKET_TYPES, MARKET_HOT_KEYWORDS, MARKET_FEATURED_PACKS, MARKET_DEFAULT_EMPLOYEE_TAB } from '@/constants/modStoreNavigation'
 import Modal from '@/components/Modal.vue'
 import ModDetails from './ModDetails.vue'
 import { useTutorialCatalog } from '@/composables/useTutorialCatalog'
@@ -207,11 +207,11 @@ export default {
     const marketTypes = [...MOD_STORE_MARKET_TYPES]
     const employeeNavTabs = storeNavTabs.filter((tab) => tab.id !== 'industry_mod')
     const employeeTabs = new Set(employeeNavTabs.map((tab) => tab.id))
-    let lastEmployeeTab = 'host_foundation'
+    let lastEmployeeTab = MARKET_DEFAULT_EMPLOYEE_TAB
     const selectionFromRoute = () => {
       const tab = typeof route.query.tab === 'string' ? route.query.tab.trim() : ''
       const type = route.query.type === 'module' || (route.query.type !== 'employee' && tab === 'industry_mod') ? 'module' : 'employee'
-      return { type, tab: type === 'module' ? (tab === 'installed' ? tab : 'industry_mod') : employeeTabs.has(tab) ? tab : 'host_foundation' }
+      return { type, tab: type === 'module' ? (tab === 'installed' ? tab : 'industry_mod') : employeeTabs.has(tab) ? tab : MARKET_DEFAULT_EMPLOYEE_TAB }
     }
     const selectCatalog = (type, tab) => {
       marketType.value = type
