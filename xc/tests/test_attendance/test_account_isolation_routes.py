@@ -16,6 +16,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.fixtures.backend_ci_isolation import isolated_login_host_db as isolated_login_host_db
+
 MOD_BACKEND = (
     Path(__file__).resolve().parents[2] / "mods" / "attendance-industry" / "backend"
 )
@@ -27,13 +29,7 @@ class _FakeUser:
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
-    state: dict[str, object] = {"user": None}
-
-    import app.infrastructure.auth.dependencies as auth_deps
-
-    monkeypatch.setattr(auth_deps, "resolve_session_user", lambda request: state["user"])
-
+def attendance_client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
 
     backend_text = str(MOD_BACKEND)
@@ -50,9 +46,17 @@ def client(tmp_path, monkeypatch):
 
     app = FastAPI()
     bp.register_fastapi_routes(app, "attendance-industry")
-    test_client = TestClient(app)
-    test_client.att_state = state
-    return test_client
+    return TestClient(app)
+
+
+@pytest.fixture()
+def client(attendance_client, monkeypatch):
+    import app.infrastructure.auth.dependencies as auth_deps
+
+    state: dict[str, object] = {"user": None}
+    monkeypatch.setattr(auth_deps, "resolve_session_user", lambda request: state["user"])
+    attendance_client.att_state = state
+    return attendance_client
 
 
 def _login(client, username: str | None) -> None:
@@ -212,3 +216,68 @@ def test_module_surface_sanity():
     assert callable(mod.owner_from_request)
     assert callable(mod.migrate_owner_column)
     _ = types  # keep import used marker
+
+
+def test_restored_sync_mirrors_do_not_acquire_an_account_during_upgrade(
+    attendance_client, isolated_login_host_db, tmp_path
+):
+    from app.db.models.user import User
+    from app.db.session import get_host_db
+    from app.infrastructure.session.session_manager import SessionManager
+    from app.mod_sdk.attendance_roster import ensure_roster_schema
+
+    database = tmp_path / "mod_dbs" / "taiyangniao_pro.db"
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(database) as db:
+        ensure_roster_schema(db)
+        for marker, name in (("seed", "Delivery"), ("xcmax_sync", "Unverified")):
+            db.execute(
+                "INSERT INTO attendance_employees(source_file,employee_name,department) "
+                "VALUES (?,?,?)",
+                (marker, name, name),
+            )
+            db.execute(
+                "INSERT INTO attendance_departments(source_file,department) VALUES (?,?)",
+                (marker, name),
+            )
+    client = attendance_client
+    sessions = {}
+    with get_host_db() as db:
+        for username in ("SUNBIRD", "OTHER"):
+            user = User(username=username, password="unused", role="user", is_active=True)
+            db.add(user)
+            db.flush()
+            sessions[username] = SessionManager().create_session_with_db(db, user.id)["session_id"]
+        db.commit()
+    base = "/api/mods/attendance-industry"
+    for account in ("SUNBIRD", "OTHER", None):
+        if account is None:
+            client.headers.pop("X-Session-ID")
+        else:
+            client.headers["X-Session-ID"] = sessions[account]
+        names = {"Delivery"} if account == "SUNBIRD" else set()
+        assert _employees(client) == names
+        departments = client.get(f"{base}/departments").json()["data"]["items"]
+        assert {row["department"] for row in departments} == names
+        for resource, payload in (
+            ("employees", {"employee_name": "Changed"}),
+            ("departments", {"department": "Changed"}),
+        ):
+            response = client.put(f"{base}/{resource}/2", json=payload)
+            assert response.status_code == (404 if account else 401)
+            response = client.delete(f"{base}/{resource}/2")
+            assert response.status_code == (404 if account else 401)
+    client.headers["X-Session-ID"] = sessions["OTHER"]
+    assert client.post(f"{base}/employees", json={"employee_name": "New"}).status_code == 200
+    assert _employees(client) == {"New"}
+    with sqlite3.connect(database) as db:
+        for table, field in (
+            ("attendance_employees", "employee_name"),
+            ("attendance_departments", "department"),
+        ):
+            assert db.execute(
+                f"SELECT id, source_file, {field}, owner_user_id FROM {table} WHERE id=2"
+            ).fetchone() == (2, "xcmax_sync", "Unverified", "")
+        assert db.execute(
+            "SELECT owner_user_id FROM attendance_employees WHERE employee_name='New'"
+        ).fetchone() == ("OTHER",)

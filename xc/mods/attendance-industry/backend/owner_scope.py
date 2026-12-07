@@ -7,7 +7,7 @@
 调用方按「空结果 + 拒绝写入」处理（fail-closed），绝不回退到全量。
 
 存量兼容：首次访问执行幂等迁移，为三张表补 ``owner_user_id`` 列，并把历史行
-归属到太阳鸟账号（考勤侧库数据全部来自太阳鸟交付 seed）。
+按原交付约定归属到太阳鸟账号。旧同步镜像缺少账号凭据，保留原行等待对账。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ try:
 except ImportError:  # The Mod loader also supports top-level backend imports.
     from owner_schema import upgrade_unique_constraints
 
-# 历史存量数据的归属账号：考勤侧库的数据全部来自太阳鸟交付 seed。
+# 历史交付 seed 的归属账号。
 LEGACY_OWNER_USERNAME = "SUNBIRD"
 
 _TABLES = (
@@ -76,11 +76,16 @@ def migrate_owner_column(db_path: Path) -> None:
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT ''"
                     )
-                    # 列刚建时表内全是历史行：归属太阳鸟交付账号。
-                    conn.execute(
-                        f"UPDATE {table} SET owner_user_id = ? WHERE owner_user_id = ''",
-                        (LEGACY_OWNER_USERNAME,),
-                    )
+                    update_owner = f"UPDATE {table} SET owner_user_id = ? WHERE owner_user_id = ''"
+                    params = [LEGACY_OWNER_USERNAME]
+                    if (
+                        table in {"attendance_employees", "attendance_departments"}
+                        and "source_file" in cols
+                    ):
+                        # The retired XCmax writer supplied this marker without an authenticated owner.
+                        update_owner += " AND source_file != ?"
+                        params.append("xcmax_sync")
+                    conn.execute(update_owner, params)
                 upgrade_unique_constraints(conn, table)
             if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise sqlite3.IntegrityError("attendance owner upgrade: invalid foreign key")
