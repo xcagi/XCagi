@@ -132,6 +132,27 @@ def test_update_status_returns_false_for_missing():
     assert payment_orders.update_status(out_trade_no="GHOST", status="paid") is False
 
 
+def test_payment_retry_preserves_first_payment_time_and_trade_number():
+    number = "PERIOD-BOUNDARY"
+    payment_orders.create(out_trade_no=number, subject="x", total_amount="1.00", user_id=1)
+    paid_at = "2026-12-01T23:59:59+00:00"
+    retry_at = "2026-12-02T00:00:01+00:00"
+    assert payment_orders.update_status(
+        out_trade_no=number, status="paid", trade_no="TRADE-1", paid_at=paid_at
+    )
+    assert payment_orders.update_status(
+        out_trade_no=number, status="paid", trade_no="TRADE-1", paid_at=retry_at
+    )
+    recorded = payment_orders.find(number)
+    assert recorded["notify_count"] == 2
+    assert recorded["paid_at"] == paid_at
+    assert recorded["trade_no"] == "TRADE-1"
+    assert not payment_orders.update_status(
+        out_trade_no=number, status="paid", trade_no="TRADE-2", paid_at=retry_at
+    )
+    assert payment_orders.find(number) == recorded
+
+
 def test_list_orders_filters_by_user_and_status():
     for n in range(3):
         payment_orders.create(

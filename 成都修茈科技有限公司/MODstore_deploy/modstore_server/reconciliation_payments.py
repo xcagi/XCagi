@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
 from decimal import Decimal, DecimalException
 from typing import Any
@@ -10,7 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from modstore_server import payment_orders
-from modstore_server.models import RefundRequest
+from modstore_server.models import RefundRequest, Transaction
 
 
 def incomplete(reason: str) -> HTTPException:
@@ -96,13 +98,52 @@ def host_activity(envelope: Any, start: datetime, end: datetime) -> dict[str, An
     }
 
 
+def _account_refunds(session, orders, start: datetime, end: datetime):
+    """Read the receipt committed by the account refund route before its JSON update."""
+    by_number = {order["out_trade_no"]: order for order in orders}
+    confirmed_orders = set()
+    refunds = {}
+    rows = session.query(Transaction).filter(
+        Transaction.txn_type == "refund",
+        Transaction.status == "completed",
+        Transaction.idempotency_key.startswith("refund:"),
+    )
+    for row in rows.yield_per(500):
+        allocation = json.loads(row.allocation_json)
+        if not isinstance(allocation, dict):
+            raise TypeError("invalid account refund allocation")
+        number = _identity(allocation.get("source_order_id"))
+        cents = _cents(allocation.get("refund_amount"))
+        key = f"refund:{row.user_id}:" + hashlib.sha256(number.encode()).hexdigest()
+        order = by_number.get(number)
+        if (
+            not order
+            or order.get("status") != "paid"
+            or str(order.get("user_id")) != str(row.user_id)
+            or row.idempotency_key != key
+            or number in confirmed_orders
+        ):
+            raise ValueError("inconsistent account refund identity")
+        if (
+            cents > _cents(order.get("total_amount"))
+            or row.credit_source not in {"cash", "membership"}
+            or row.amount * 100 != (-cents if row.credit_source == "cash" else 0)
+        ):
+            raise ValueError("inconsistent account refund amount")
+        confirmed_orders.add(number)
+        if start <= utc_instant(row.created_at) < end:
+            # This internal ledger key is not a provider refund request number.
+            refunds[number, ("transaction", row.id)] = cents
+    return confirmed_orders, refunds
+
+
 def payment_totals(
     session, start: datetime, end: datetime, host: dict[str, Any]
 ) -> dict[str, Any]:
     try:
         orders, _ = payment_orders.list_orders(require_complete=True, limit=None)
         payments = {}
-        refunds = {}
+        account_orders, refunds = _account_refunds(session, orders, start, end)
         market_trades = {}
         confirmed = session.query(RefundRequest).filter(
             RefundRequest.status == "refunded"
@@ -111,9 +152,11 @@ def payment_totals(
             raise ValueError("confirmed market refund timestamp missing")
         # The market writes its SQL refund before setting the local JSON refund flag.
         flagged = {order["out_trade_no"] for order in orders if order.get("refunded")}
-        confirmed_orders = set()
-        if flagged:
+        confirmed_orders = set(account_orders)
+        if flagged or account_orders:
             for (number,) in confirmed.with_entities(RefundRequest.order_no).distinct():
+                if number in account_orders:
+                    raise ValueError("refund sources cannot be correlated")
                 if number in flagged:
                     confirmed_orders.add(number)
         for row in confirmed.filter(
@@ -138,9 +181,7 @@ def payment_totals(
             if (
                 order.get("refunded")
                 and number not in confirmed_orders
-                and start
-                <= utc_instant(order.get("refunded_at") or order.get("updated_at"))
-                < end
+                and start <= utc_instant(order.get("refunded_at")) < end
             ):
                 key = (number, _identity(order.get("out_request_no")))
                 refunds[key] = _cents(order.get("refund_amount"))

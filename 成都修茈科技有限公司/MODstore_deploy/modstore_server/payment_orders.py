@@ -269,13 +269,17 @@ def update_status(
         doc = find(out_trade_no)
         if not doc:
             return False
+        original_trade_no = doc.get("trade_no")
+        if trade_no and original_trade_no and trade_no != original_trade_no:
+            return False
         doc["status"] = status
         doc["updated_at"] = _now_iso()
         if trade_no:
             doc["trade_no"] = trade_no
         if buyer_id:
             doc["buyer_id"] = buyer_id
-        if paid_at:
+        # A repeated provider notification can arrive in a later reporting period.
+        if paid_at and _parse_iso(doc.get("paid_at")) is None:
             doc["paid_at"] = paid_at
         doc["notify_count"] = doc.get("notify_count", 0) + 1
         p = _existing_path(out_trade_no)

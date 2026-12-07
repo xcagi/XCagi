@@ -275,44 +275,33 @@ def api_internal_run_reconciliation_cycle(
             alipay_statement_total_cny=body.alipay_statement_total_cny,
             previous=prev,
         )
+        auto_confirmed = False
+        alert_message: Optional[str] = None
+        skill_status = skill["status"]
+        diff_abs = abs(skill["diff_amount_cny"])
+        if body.auto_confirm:
+            if skill_status == "ok" and diff_abs <= body.auto_confirm_max_diff_cny:
+                report.status = "confirmed"
+                report.confirmed_at = datetime.now(UTC).replace(tzinfo=None)
+                auto_confirmed = True
+            else:
+                alert_message = (
+                    f"自动确认跳过: status={skill_status} diff={diff_abs:.2f} "
+                    f"max={body.auto_confirm_max_diff_cny}"
+                )
+        elif skill_status != "ok":
+            alert_message = f"对账预警: status={skill_status} diff={diff_abs:.2f}"
+
         session.commit()
         session.refresh(report)
-
-    auto_confirmed = False
-    alert_message: Optional[str] = None
-    skill_status = str(skill.get("status") or "ok")
-    diff_abs = abs(float(skill.get("diff_amount_cny") or 0))
-
-    if body.auto_confirm:
-        if skill_status == "ok" and diff_abs <= float(body.auto_confirm_max_diff_cny):
-            now = datetime.now(UTC).replace(tzinfo=None)
-            with sf() as session:
-                row = (
-                    session.query(ReconciliationReport)
-                    .filter(ReconciliationReport.id == report.id)
-                    .first()
-                )
-                if row and row.status == "draft":
-                    row.status = "confirmed"
-                    row.confirmed_at = now
-                    session.commit()
-                    auto_confirmed = True
-        else:
-            alert_message = (
-                f"自动确认跳过: status={skill_status} diff={diff_abs:.2f} "
-                f"max={body.auto_confirm_max_diff_cny}"
-            )
-    elif skill_status != "ok":
-        alert_message = f"对账预警: status={skill_status} diff={diff_abs:.2f}"
-
-    return {
-        "ok": True,
-        "report_id": report.id,
-        "report": _report_row(report),
-        "payment_reconcile": skill,
-        "auto_confirmed": auto_confirmed,
-        "alert_message": alert_message,
-    }
+        return {
+            "ok": True,
+            "report_id": report.id,
+            "report": _report_row(report),
+            "payment_reconcile": skill,
+            "auto_confirmed": auto_confirmed,
+            "alert_message": alert_message,
+        }
 
 
 @router.post("/api/admin/reconciliation/generate")
