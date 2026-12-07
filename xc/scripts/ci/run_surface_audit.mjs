@@ -328,7 +328,7 @@ async function applySinglePrepare(page, prepare) {
     const label = AI_STORE_TAB_LABELS[tabId]
     if (!label) return
     try {
-      await page.locator('button.store-nav__item').filter({ hasText: label }).first().click({ timeout: 20000 })
+      await page.locator('button.store-tab').filter({ hasText: label }).first().click({ timeout: 20000 })
       await page.waitForTimeout(1200)
     } catch {
       /* Tab 未渲染时仍截当前屏 */

@@ -1017,7 +1017,7 @@ async def _apply_page_prepare_step(page: _facade().Any, prepare: str, timeout_ms
         label = _facade()._AI_STORE_TAB_LABELS.get(tab_id, "")
         if not label:
             return
-        btn = page.locator("button.store-nav__item").filter(has_text=label)
+        btn = page.locator("button.store-tab").filter(has_text=label)
         await btn.first.click(timeout=min(timeout_ms, 20000))
         await page.wait_for_timeout(1200)
         return

@@ -1,34 +1,23 @@
 <template>
-  <div class="mod-store store-page">
-    <header class="store-top">
-      <div class="store-topbar">
+  <MarketStoreSurface
+    :market-type="marketType" :current-tab="currentTab" :items="filteredMods"
+    v-model:search-query="searchQuery" :sort-by="sortBy"
+    :employee-nav-tabs="employeeNavTabs" :featured-packs="featuredPacks"
+    :main-list-title="mainListTitle" :loading="loading" :refreshing="refreshing"
+    :from-cache="fromCache" :load-error="loadError" :syncing-remote="isMarketCollectionTab(currentTab)"
+    :compact="isMobileViewport" :mod-icon-class="modIconClass"
+    :is-employee-pack-item="isEmployeePackItem" :collection-label="collectionLabel" :avatar-for="avatarFor"
+    @select-type="switchMarketType" @select-tab="switchTab" @search="searchMods"
+    @quick-search="applyQuickSearch" @update:sort-by="sortBy = $event; applyFilters()"
+  >
+    <template #back>
         <button type="button" class="store-back" @click="goBackFromStore">
           <i class="fa fa-arrow-left" aria-hidden="true"></i>
           <span>返回 AI 生态</span>
         </button>
-        <div class="store-brandline">
-          <h1 class="store-title">AI 市场</h1>
-          <p class="store-sub">发现业务模块，挑选 AI 员工</p>
-        </div>
-        <div class="store-hero__stats">
-          <span><strong>{{ filteredMods.length }}</strong> 个结果</span>
-          <span><strong>{{ installedCount }}</strong> 已安装</span>
-        </div>
-      </div>
-      <ElSegmented class="store-types" :model-value="marketType" :options="marketTypes" aria-label="市场类型" @change="switchMarketType" />
-      <form class="store-search store-search--hero" @submit.prevent="searchMods">
-        <i class="fa fa-search store-search__icon" aria-hidden="true"></i>
-        <input v-model="searchQuery" type="search" class="store-search__input" :placeholder="marketType === 'module' ? '搜索模块、行业或能力' : '搜索员工、岗位或包名'" />
-        <button type="submit" class="btn btn-primary store-search__btn">搜索</button>
-      </form>
-      <div v-if="marketType === 'employee'" class="store-hot">
-        <span class="store-hot__label">热门搜索</span>
-        <button v-for="kw in hotKeywords" :key="kw" type="button" class="store-hot__item" @click="applyQuickSearch(kw)">
-          {{ kw }}
-        </button>
-      </div>
-    </header>
-
+    </template>
+    <template #stats><span><strong>{{ installedCount }}</strong> 已安装</span></template>
+    <template #banner>
     <div v-if="marketType === 'employee' && onboardingBanner" class="onboarding-banner">
       <p>
         请先安装宿主基础员工包。
@@ -42,7 +31,8 @@
         完成引导，进入对话
       </button>
     </div>
-
+    </template>
+    <template #toolbar>
     <div class="store-toolbar">
       <button
         v-if="marketType === 'employee'"
@@ -72,153 +62,19 @@
         <i class="fa fa-refresh" :class="{ 'fa-spin': loading }"></i> 刷新目录
       </button>
     </div>
-
-    <nav v-if="marketType === 'employee'" class="store-tabs" aria-label="员工分类">
-      <button
-        v-for="tab in employeeNavTabs"
-        :key="tab.id"
-        type="button"
-        class="store-tab"
-        :data-tour="`store-nav-${tab.id}`"
-        :class="{ active: currentTab === tab.id }"
-        @click="switchTab(tab.id)"
-      >
-        <i :class="['fa', tab.icon]" aria-hidden="true"></i>
-        <span>{{ tab.label }}</span>
-      </button>
-    </nav>
-
-    <div v-if="marketType === 'employee'" class="store-hero-grid">
-      <section class="store-cats" aria-label="员工分类导航">
-        <header class="store-cats__head">
-          <h2>员工分类</h2>
-          <span>按岗位快速筛选</span>
-        </header>
-        <div class="store-cats__grid">
-          <button
-            v-for="tab in employeeNavTabs"
-            :key="tab.id"
-            type="button"
-            class="store-cat"
-            :class="{ active: currentTab === tab.id }"
-            @click="switchTab(tab.id)"
-          >
-            <i :class="['fa', tab.icon]" aria-hidden="true"></i>
-            <span>{{ tab.label }}</span>
-          </button>
-        </div>
-      </section>
-
-      <section v-if="featuredPacks.length" class="store-featured" aria-label="员工包">
-        <button
-          v-for="(pack, index) in featuredPacks"
-          :key="pack.tab"
-          type="button"
-          class="store-feature"
-          :class="`store-feature--${index + 1}`"
-          @click="switchTab(pack.tab)"
-        >
-          <span class="store-feature__tag">员工包</span>
-          <span class="store-feature__icon store-feature__icon--glyph">
-            <i :class="['fa', pack.icon]" aria-hidden="true"></i>
-          </span>
-          <strong class="store-feature__name">{{ pack.label }}</strong>
-          <span class="store-feature__desc">{{ pack.description }}</span>
-          <span class="store-feature__meta">
-            {{ pack.total }} 个员工<template v-if="pack.installed"> · 已装 {{ pack.installed }}</template>
-          </span>
-        </button>
-      </section>
-    </div>
-
-    <div class="store-shell" data-tour="store-shell">
-      <main class="store-main" aria-labelledby="store-results-heading">
-        <div class="store-filterbar">
-          <div class="store-filterbar__left">
-            <h2 id="store-results-heading" class="store-main__title">{{ mainListTitle }}</h2>
-            <p class="store-main__meta">
-              共 {{ filteredMods.length }} 个{{ marketType === 'module' ? '模块' : '员工' }}
-              <span v-if="refreshing" class="store-sync-hint"> <i class="fa fa-refresh fa-spin" aria-hidden="true"></i> 同步中… </span>
-              <span v-else-if="fromCache" class="store-cache-hint muted">已缓存</span>
-            </p>
-          </div>
-          <div class="store-filterbar__right">
+    </template>
+    <template #filter>
             <label class="store-filter-check">
               <input type="checkbox" v-model="filterInstalled" @change="applyFilters" />
               仅看已安装
             </label>
-            <select v-model="sortBy" class="store-sort" @change="applyFilters" aria-label="排序">
-              <option value="name">按名称</option>
-              <option value="downloads">按下载量</option>
-              <option value="rating">按评分</option>
-              <option value="created_at">最新上架</option>
-            </select>
-          </div>
-        </div>
-
-        <div v-if="loading && !filteredMods.length" class="state-msg">
-          <i class="fa fa-spinner fa-spin"></i> 加载中…
-          <span v-if="isMarketCollectionTab(currentTab)" class="store-load-hint muted">
-            正在同步修茈 AI 市场目录…
-          </span>
-        </div>
-
-        <div v-else-if="loadError && !filteredMods.length" class="state-msg store-load-error">
-          <i class="fa fa-exclamation-triangle"></i> {{ loadError }}
-        </div>
-
-        <div v-else-if="filteredMods.length === 0" class="state-msg muted">暂无符合条件的{{ marketType === 'module' ? '模块' : '员工' }}，请调整搜索条件或切换分类。</div>
-
-        <div v-if="loadError && filteredMods.length" class="state-msg store-load-warn">
-          <i class="fa fa-info-circle"></i> {{ loadError }}
-        </div>
-
-        <div v-if="filteredMods.length" class="store-grid">
-          <article
-            v-for="(mod, index) in filteredMods"
-            :key="(mod.pkg_id || mod.id || 'mod') + '-' + index"
-            class="store-card"
-            :class="{ 'store-card--installed': mod.is_installed }"
-          >
-            <template v-if="isMobileViewport">
-              <div class="mod-card-compact">
-                <div class="store-card__avatar">
-                  <i :class="modIconClass(mod)" aria-hidden="true"></i>
-                  <img v-if="isEmployeePackItem(mod)" :src="avatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
-                </div>
-                <div class="mod-compact-body">
-                  <h3 class="card-title">{{ mod.name }}</h3>
-                  <p class="card-desc">{{ mod.description || '暂无描述' }}</p>
-                </div>
+    </template>
+    <template #compact-actions="{ item: mod }">
                 <button type="button" class="btn btn-primary btn-sm" :disabled="mod.installationInProgress" @click="onMobileUse(mod)">
                   {{ mod.installationInProgress ? '处理中' : mod.is_installed ? '打开' : '安装' }}
                 </button>
-              </div>
-            </template>
-            <template v-else>
-              <header class="store-card__head">
-                <div class="store-card__avatar">
-                  <i :class="modIconClass(mod)" aria-hidden="true"></i>
-                  <img v-if="isEmployeePackItem(mod)" :src="avatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
-                </div>
-                <div class="store-card__titles">
-                  <div class="store-card__title-line">
-                    <h3 class="card-title">{{ mod.name }}</h3>
-                    <span v-if="mod.is_installed" class="tag tag-owned">已安装</span>
-                  </div>
-                  <p class="card-meta">
-                    <template v-if="mod.author && mod.author !== '—'">{{ mod.author }} · </template>v{{ mod.version }}
-                  </p>
-                </div>
-              </header>
-              <p class="card-desc">{{ mod.description || '暂无描述' }}</p>
-              <div class="card-badges">
-                <span v-if="isEmployeePackItem(mod)" class="tag tag-employee-pack">AI 员工</span>
-                <span v-else class="tag">模块</span>
-                <span v-if="collectionLabel(mod)" class="tag tag-industry">{{ collectionLabel(mod) }}</span>
-                <span class="tag tag-free">免费</span>
-              </div>
-              <footer class="card-footer">
+    </template>
+    <template #card-actions="{ item: mod }">
                 <div class="card-footer__actions">
                   <button
                     v-if="!mod.is_installed"
@@ -251,41 +107,28 @@
                     {{ mod.updateInProgress ? '更新中…' : '更新' }}
                   </button>
                 </div>
-              </footer>
-            </template>
-          </article>
-        </div>
-      </main>
-    </div>
-
+    </template>
+    <template #after>
     <Modal v-if="selectedMod" :model-value="true" :title="selectedMod.name" @close="selectedMod = null">
       <ModDetails :mod="selectedMod" @install="installMod" @uninstall="uninstallMod" @rolled-back="loadMods(true)" />
     </Modal>
-  </div>
+    </template>
+  </MarketStoreSurface>
 </template>
 
 <script>
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
-import { ElSegmented } from 'element-plus'
-import 'element-plus/theme-chalk/base.css'
-import 'element-plus/theme-chalk/el-segmented.css'
+import MarketStoreSurface from './mod-store/MarketStoreSurface.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useModsStore } from '@/stores/mods'
-import { MOD_STORE_MARKET_TYPES } from '@/constants/modStoreNavigation'
+import { MOD_STORE_MARKET_TYPES, MARKET_HOT_KEYWORDS, MARKET_FEATURED_PACKS } from '@/constants/modStoreNavigation'
 import Modal from '@/components/Modal.vue'
 import ModDetails from './ModDetails.vue'
 import { useTutorialCatalog } from '@/composables/useTutorialCatalog'
 import {
   HOST_FOUNDATION_EMPLOYEE_PACK_ID,
-  STORE_COLLECTION_OFFICE_AUX,
-  STORE_COLLECTION_OFFICE_EMPLOYEE,
-  STORE_COLLECTION_WORKFLOW_EMPLOYEE,
   catalogStoreCollection,
 } from '@/constants/genericModPack'
-import {
-  OFFICE_AUX_PACK_1_PKG_IDS,
-  OFFICE_EMPLOYEE_PKG_IDS,
-} from '@/constants/officeEmployeePack'
 import { useModStoreState } from './mod-store/useModStoreState'
 import { useModStoreMeta } from './mod-store/useModStoreMeta'
 import { useModStoreCatalog } from './mod-store/useModStoreCatalog'
@@ -298,7 +141,7 @@ export default {
   components: {
     Modal,
     ModDetails,
-    ElSegmented,
+    MarketStoreSurface,
   },
   setup() {
     const route = useRoute()
@@ -410,36 +253,10 @@ export default {
 
     const installedCount = computed(() => filteredMods.value.filter((mod) => mod.is_installed).length)
 
-    const hotKeywords = ['生产日报', 'BOM', '8D', 'SPC', 'OEE', '隐患', 'ISO9001', '供应商']
-    // 首页推荐位展示「员工包」，而不是把单个员工当整合包陈列。
-    const FEATURED_PACKS = [
-      {
-        tab: 'office',
-        label: '办公员工包',
-        description: 'Excel / CSV / PDF / PPT / Word 读取与生成',
-        icon: 'fa-file-text-o',
-        collection: STORE_COLLECTION_OFFICE_EMPLOYEE,
-        expected: OFFICE_EMPLOYEE_PKG_IDS.length,
-      },
-      {
-        tab: 'office_aux',
-        label: '办公员工附属包1',
-        description: '量化报告与可视化图表',
-        icon: 'fa-bar-chart',
-        collection: STORE_COLLECTION_OFFICE_AUX,
-        expected: OFFICE_AUX_PACK_1_PKG_IDS.length,
-      },
-      {
-        tab: 'workflow',
-        label: '工作流员工',
-        description: '按业务流程编排的执行员工',
-        icon: 'fa-users',
-        collection: STORE_COLLECTION_WORKFLOW_EMPLOYEE,
-      },
-    ]
+    const hotKeywords = MARKET_HOT_KEYWORDS
     const featuredPacks = computed(() => {
       const source = catalogSnapshot.value.length ? catalogSnapshot.value : allMods.value
-      return FEATURED_PACKS.map((pack) => {
+      return MARKET_FEATURED_PACKS.map((pack) => {
         const members = source.filter((mod) => isEmployeePackItem(mod) && catalogStoreCollection(mod) === pack.collection)
         return {
           ...pack,
@@ -544,4 +361,3 @@ export default {
 }
 </script>
 
-<style scoped src="./mod-store/mod-store.css"></style>

@@ -1,3 +1,4 @@
+import { MARKET_NAV_TABS } from '@/constants/modStoreNavigation'
 import { computed } from 'vue'
 import type { ComputedRef } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
@@ -56,16 +57,7 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     catalogSnapshot,
   } = state
 
-  const storeNavTabs = [
-    { id: 'all', label: '全部员工', icon: 'fa-th-large' },
-    { id: 'host_foundation', label: '宿主基础员工', icon: 'fa-cubes' },
-    { id: 'office', label: '办公员工包', icon: 'fa-file-text-o' },
-    { id: 'office_aux', label: '办公员工附属包1', icon: 'fa-bar-chart' },
-    { id: 'workflow', label: '工作流员工', icon: 'fa-users' },
-    { id: 'ai_employee', label: 'AI 员工', icon: 'fa-user-circle' },
-    { id: 'industry_mod', label: '行业扩展', icon: 'fa-industry' },
-    { id: 'installed', label: '已安装', icon: 'fa-check-circle' },
-  ]
+  const storeNavTabs = MARKET_NAV_TABS
 
   // 宿主基础员工是随包预装的本地包，市场没有该分类；留在本地目录查询，否则该页永远为空。
   const MARKET_TAB_QUERY: Record<string, { collection?: string; artifact?: string; material_category?: string }> = {

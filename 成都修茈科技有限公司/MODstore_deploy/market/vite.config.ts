@@ -56,6 +56,7 @@ export default defineConfig(({ command }) => {
     base,
     assetsInclude: ['**/*.wasm'],
     resolve: {
+      dedupe: ['vue', 'element-plus'],
       alias: {
         '@': path.resolve(__dirname, 'src'),
       },
@@ -102,7 +103,7 @@ export default defineConfig(({ command }) => {
       },
     },
     server: {
-      fs: { allow: [__dirname, path.resolve(__dirname, '../../../xc/frontend/src/constants'), path.resolve(__dirname, '../../../xc/frontend/src/domain/llm')] },
+      fs: { allow: [__dirname, path.resolve(__dirname, '../../../xc/frontend/src/constants'), path.resolve(__dirname, '../../../xc/frontend/src/domain/llm'), path.resolve(__dirname, '../../../xc/frontend/src/views/mod-store'), path.resolve(__dirname, '../../../xc/frontend/src/utils'), path.resolve(__dirname, '../../../xc/frontend/src/assets/avatars/employees'), path.resolve(__dirname, '../../../xc/frontend/src/styles'), path.resolve(__dirname, '../../../xc/frontend/public/font-awesome/fonts')] },
       port: 5176,
       proxy: {
         '/api': {
