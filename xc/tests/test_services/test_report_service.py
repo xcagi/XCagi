@@ -530,6 +530,7 @@ class TestGetInventoryTransactionReport:
 
         mock_db = MagicMock()
         mock_query = MagicMock()
+        mock_query.options.return_value = mock_query
         mock_query.filter.return_value = mock_query
         mock_query.order_by.return_value = mock_query
         mock_query.limit.return_value = mock_query
@@ -549,6 +550,7 @@ class TestGetInventoryTransactionReport:
         """带过滤条件"""
         mock_db = MagicMock()
         mock_query = MagicMock()
+        mock_query.options.return_value = mock_query
         mock_query.filter.return_value = mock_query
         mock_query.order_by.return_value = mock_query
         mock_query.limit.return_value = mock_query
@@ -585,6 +587,7 @@ class TestGetInventoryTransactionReport:
 
         mock_db = MagicMock()
         mock_query = MagicMock()
+        mock_query.options.return_value = mock_query
         mock_query.filter.return_value = mock_query
         mock_query.order_by.return_value = mock_query
         mock_query.limit.return_value = mock_query

@@ -19,6 +19,7 @@ from app.db.models import (
     SalesOrderItem,
     ShipmentRecord,
     Supplier,
+    Warehouse,
 )
 from app.db.models.sales import inclusive_order_bound, sales_status_predicate
 from app.db.session import get_db
@@ -411,7 +412,10 @@ class ReportService(NeuroEventPublisherMixin):
         product_id: int | None = None,
     ) -> dict[str, Any]:
         with get_db() as db:
-            query = db.query(InventoryTransaction)
+            query = db.query(InventoryTransaction).options(
+                joinedload(InventoryTransaction.product).load_only(Product.name),
+                joinedload(InventoryTransaction.warehouse).load_only(Warehouse.name),
+            )
 
             if start_date:
                 query = query.filter(InventoryTransaction.transaction_date >= start_date)
