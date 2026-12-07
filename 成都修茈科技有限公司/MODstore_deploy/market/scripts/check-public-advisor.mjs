@@ -42,15 +42,21 @@ try {
   }
   await page.getByRole('button', { name: /了解本地部署和收费/ }).click()
   assert.equal(await page.locator('#career-advisor-input').inputValue(), '了解本地部署和收费')
-  const { text: quick } = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
-  check(/3[,，]?000/.test(quick) && /999/.test(quick) && /部署|本地/.test(quick), 'deployment and both purchase prices via the actual quick button')
-  const question = '我们用两张 Excel 对订单，请以 Markdown 三级标题和项目列表分三节回答：1. 确认输入与规则，给出避免“同一字段不同表叫法不一致”的例子；2. 说明官网 999 元起定制和 3000 元买断分别包含什么，以及 AI 用量；3. 给出一条用虚构订单试跑的演示步骤。'
+  try {
+    const { text: quick } = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
+    check(/3[,，]?000/.test(quick) && /999/.test(quick) && /部署|本地/.test(quick), 'deployment and both purchase prices via the actual quick button')
+  } catch (error) {
+    check(false, 'quick consultation: ' + error.message)
+    await page.reload({ waitUntil: 'domcontentloaded' })
+  }
+  const question = '我们用两张 Excel 对订单，请以 Markdown 三级标题和项目列表分三节回答：1. 确认输入与规则，给出避免“同一字段不同表叫法不一致”的例子；2. 说明官网 999 元起定制和 3000 元买断分别包含什么，以及 AI 用量；3. 用虚构订单 X-017 试跑，订单表 12 件、出货表 10 件，请写出样例输入与具体差额。'
   await page.locator('#career-advisor-input').fill(question)
   const { text, reply } = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
   check(/字段|列名/.test(text) && /订单/.test(text), 'input rules in the returned answer')
   check(/999/.test(text) && /3[,，]?000/.test(text) && /验收/.test(text) && /出货/.test(text) && /AI/i.test(text), 'published terms and scope in the returned answer')
   check(!/(具体权益|买断.{0,8}定制).{0,30}(未.{0,8}确认|无法确认)/.test(text), 'no contradictory catalogue disclaimer')
   check(/试跑|试运行|演示/.test(text) && /样例|示例|虚构|样本|模拟|测试数据/.test(text), 'worked trial or demo with sample data')
+  check(/X[-－]017/i.test(text) && /(?:差|少|欠|缺|剩|未出|待出|短).{0,12}(?:2|两|二)\s*件|(?:12\s*[-−－]\s*10\s*[=＝]\s*2)/.test(text), 'order X-017 reconciles to two outstanding units')
   check(await reply.locator('h2,h3').count() > 0 && await reply.locator('li').count() > 0, 'real heading and list elements in the chat bubble')
   check(!/^\s*(?:#{2,3}\s+|[-*]\s+)/m.test(await reply.innerText()), 'no visible Markdown delimiters')
   check((text.match(/“/g) || []).length === (text.match(/”/g) || []).length, 'closed Chinese quotation marks')

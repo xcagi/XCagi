@@ -247,3 +247,32 @@ it('binds the published callback form through its single intake script and displ
     await browser.happyDOM.close()
   }
 })
+
+it('passes the full reviewed plan through the published questionnaire and preserves manual edits', async () => {
+  const siteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+  const browser = new Window({ url: 'https://official.example/solutions.html' })
+  try {
+    const html = readFileSync(resolve(siteRoot, 'solutions.html'), 'utf8')
+    const page = new browser.DOMParser().parseFromString(html, 'text/html')
+    browser.document.body.append(browser.document.importNode(page.getElementById('enterprise-intake')!, true))
+    const request = vi.spyOn(browser, 'fetch').mockResolvedValue(new browser.Response('{}'))
+    browser.eval(readFileSync(resolve(siteRoot, 'contact-intake.js'), 'utf8'))
+    browser.document.dispatchEvent(new browser.Event('DOMContentLoaded'))
+    const pageWindow = browser as unknown as { XcContactIntake?: XcContactIntake }
+    await vi.waitFor(() => expect(pageWindow.XcContactIntake).toBeDefined())
+    const bridge = pageWindow.XcContactIntake!
+    const plan = '核'.repeat(23988) + '🙂价格边界与试跑演示。'
+    expect(Array.from(plan).length).toBeLessThanOrEqual(24000)
+    expect(bridge.applyAdvisorSummary?.('核'.repeat(24001))).toBe(false)
+    const note = browser.document.querySelector('textarea[name="extraNote"]')! as unknown as HTMLTextAreaElement
+    expect(bridge.applyAdvisorSummary?.(plan)).toBe(true)
+    expect(note.value).toBe(plan)
+    expect(bridge.buildMessage()).toContain(plan)
+    note.value = '我核对后修改的说明'
+    expect(bridge.applyAdvisorSummary?.(plan)).toBe(false)
+    expect(note.value).toBe('我核对后修改的说明')
+    expect(request.mock.calls.every(([url]) => String(url) === '/api/health')).toBe(true)
+  } finally {
+    await browser.happyDOM.close()
+  }
+})

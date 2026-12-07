@@ -62,10 +62,13 @@
               <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderMarkdown(msg.content)" />
               <p v-else>{{ msg.content }}</p>
-              <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && msg.content"
+              <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
+              <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
                 type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg.content)">整理为需求草稿</button>
-              <button v-if="msg.isError && msg.id === advisorMessages[advisorMessages.length - 1]?.id"
-                type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorDraft">重新发送</button>
+              <div v-if="msg.isError && msg.id === failedAdvisorTurn?.reply.id" class="career-advisor-recovery">
+                <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorTurn">重新发送</button>
+                <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="editAdvisorQuestion">编辑问题</button>
+              </div>
             </div>
           </article>
         </div>
@@ -94,9 +97,9 @@
             <label for="advisor-plan-summary">核对需求草稿</label>
             <button type="button" class="career-advisor-text-action" @click="reviewingPlan = false">取消</button>
           </div>
-          <textarea id="advisor-plan-summary" ref="planInput" v-model="planSummary" maxlength="2000" rows="7"></textarea>
-          <small>{{ planSummary.trim().length }} / 2000 字 · 确认后带入原需求表，不会自动提交。</small>
-          <button type="submit" class="career-advisor-send" :disabled="!planSummary.trim() || planSummary.trim().length > 2000">确认并填写</button>
+          <textarea id="advisor-plan-summary" ref="planInput" v-model="planSummary" :maxlength="MAX_PUBLIC_REPLY_LENGTH * 2" rows="7"></textarea>
+          <small>{{ planLength }} / {{ MAX_PUBLIC_REPLY_LENGTH }} 字 · 确认后带入原需求表，不会自动提交。</small>
+          <button type="submit" class="career-advisor-send" :disabled="!planSummary.trim() || planLength > MAX_PUBLIC_REPLY_LENGTH">确认并填写</button>
           <p v-if="handoffError" role="alert">{{ handoffError }}</p>
         </form>
         <div v-else class="career-advisor-solution-body">
@@ -122,7 +125,7 @@ import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
 import { getBridge } from './contactIntakeBridge'
-import { claimCorpReceptionGreeting, takeCorpAdvisorDraft } from './corpReceptionSession'
+import { claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
 import { CORP_RECEPTION_GREETING } from '../content/siteKnowledge'
@@ -153,7 +156,7 @@ const advisorInput = ref<HTMLTextAreaElement | null>(null)
 const advisorLog = ref<HTMLElement | null>(null)
 const advisorMessages = computed(() => agentStore.messages.filter(m => m.role === 'user' || m.role === 'assistant'))
 const latestAdvisorReply = computed(() => [...advisorMessages.value].reverse().find(m =>
-  m.role === 'assistant' && !m.isLoading && !m.isError && m.content.trim()
+  m.role === 'assistant' && !m.isLoading && !m.isError && !m.publicHistoryUnverified && m.content.trim()
 ))
 const advisorStatus = computed(() => agentStore.isLoading ? '正在回复' : agentStore.mode === 'error' ? '可重试' : '文字咨询')
 
@@ -179,13 +182,26 @@ function prepareCallback() {
   if (field && !field.value && lastQuestion?.content) field.value = lastQuestion.content
 }
 
-async function retryAdvisorDraft() {
-  if (agentStore.isLoading) return
-  const last = advisorMessages.value.at(-1)
-  const previous = [...advisorMessages.value].reverse().find(m => m.role === 'user')
-  if (!last?.isError || !previous) return
-  agentStore.updateMessage(last.id, { content: '…', isLoading: true, isError: false })
-  await engineHandleInput(previous.content, { skipUserInsert: true })
+const failedAdvisorTurn = computed(() => {
+  const messages = agentStore.messages
+  const question = messages.at(-2)
+  const reply = messages.at(-1)
+  return question?.role === 'user' && reply?.role === 'assistant' && reply.isError ? { question, reply } : null
+})
+const editingFailureId = ref('')
+
+function editAdvisorQuestion() {
+  const failed = failedAdvisorTurn.value
+  if (!failed) return
+  editingFailureId.value = failed.reply.id
+  void chooseAdvisorPrompt(failed.question.content)
+}
+
+function retryAdvisorTurn() {
+  const failed = failedAdvisorTurn.value
+  if (!failed || agentStore.isLoading) return
+  if (advisorDraft.value.trim() === failed.question.content) advisorDraft.value = ''
+  void sendAdvisorQuestion(failed.question.content, failed.reply.id)
 }
 
 function onAdvisorKeydown(event: KeyboardEvent) {
@@ -209,11 +225,13 @@ watch(
 )
 const reviewingPlan = ref(false)
 const planSummary = ref('')
+const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
 const handoffError = ref('')
 
 function clearAdvisor() {
   agentStore.clearMessages()
+  editingFailureId.value = ''
   advisorDraft.value = ''
   reviewingPlan.value = false
   planSummary.value = ''
@@ -224,8 +242,8 @@ async function reviewAdvisorPlan(content: string) {
   planSummary.value = content
   reviewingPlan.value = true
   advisorPane.value = 'plan'
-  handoffError.value = content.trim().length > 2000
-    ? '完整方案已保留。需求表最多接收 2000 字，请保留关键目标、范围与验收条件后再确认。'
+  handoffError.value = planLength.value > MAX_PUBLIC_REPLY_LENGTH
+    ? `完整方案已保留。需求表最多接收 ${MAX_PUBLIC_REPLY_LENGTH} 字，请编辑后确认。`
     : ''
   await nextTick()
   planInput.value?.focus()
@@ -233,8 +251,8 @@ async function reviewAdvisorPlan(content: string) {
 
 function transferAdvisorPlan() {
   const summary = planSummary.value.trim()
-  if (!summary || summary.length > 2000) {
-    handoffError.value = '请将需求草稿精简为 1–2000 字；完整咨询方案仍保留在对话中。'
+  if (!summary || planLength.value > MAX_PUBLIC_REPLY_LENGTH) {
+    handoffError.value = `请将需求草稿调整为 1–${MAX_PUBLIC_REPLY_LENGTH} 字；完整咨询方案仍保留在对话中。`
     return
   }
   const form = getBridge()
@@ -254,7 +272,18 @@ async function submitAdvisor() {
   const message = advisorDraft.value.trim()
   if (!message || agentStore.isLoading) return
   advisorDraft.value = ''
-  const request = engineHandleInput(message)
+  await sendAdvisorQuestion(message, editingFailureId.value)
+}
+
+async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
+  const failed = failedAdvisorTurn.value
+  const retry = failed && (failed.reply.id === replacedFailureId || failed.question.content === message)
+  if (failed && retry) {
+    if (failed.question.content !== message) agentStore.updateMessage(failed.question.id, { content: message })
+    agentStore.updateMessage(failed.reply.id, { content: '…', isLoading: true, isError: false })
+  }
+  editingFailureId.value = ''
+  const request = engineHandleInput(message, retry ? { skipUserInsert: true } : undefined)
   await nextTick()
   scrollAdvisorLog()
   await request
@@ -437,6 +466,7 @@ onBeforeUnmount(() => {
 .career-advisor-quick button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; text-align: left; font: inherit; font-size: 12px; color: #334e67; background: #f7f9fb; border: 1px solid #e0e6ec; border-radius: 9px; cursor: pointer; }
 .career-advisor-quick button:hover { background: #e9f0f6; }
 .career-advisor-text-action { display: inline-block; border: 0; padding: 6px 0 0; color: #3d6080; background: transparent; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.career-advisor-recovery { display: flex; gap: 14px; }
 .career-advisor-typing span { animation: advisor-pulse 1.25s ease-in-out infinite; }
 @keyframes advisor-pulse { 50% { opacity: .3; } }
 .career-advisor-composer { min-width: 0; padding: 14px 20px 10px; border-top: 1px solid #e7e9ed; background: #fff; }
