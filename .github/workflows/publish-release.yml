@@ -50,15 +50,22 @@ jobs:
           [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
           run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
           echo "$run" | jq -e '.conclusion == "success"' >/dev/null
+          echo "$run" | jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo' >/dev/null
           if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
             echo "$run" | jq -e '.head_branch == "main"' >/dev/null
           fi
           sha=$(echo "$run" | jq -r .head_sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.identity.outputs.sha }}
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
+      - name: Require the build commit on main
+        env:
+          RELEASE_SHA: ${{ steps.identity.outputs.sha }}
+        run: git merge-base --is-ancestor "$RELEASE_SHA" origin/main
       - name: Resolve product version
         id: version
         run: |
