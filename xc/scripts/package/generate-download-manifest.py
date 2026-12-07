@@ -192,6 +192,9 @@ def main() -> int:
         "--release-subdir", required=True, help="Subdirectory name like xcagi-v1.0.0.0"
     )
     parser.add_argument("--git-sha", required=True)
+    parser.add_argument("--official-download-only", action="store_true",
+                        help="Publish website links without issuing OTA installer identities.")
+    parser.add_argument("--generated-at", help="Timestamp of the original completed build.")
     parser.add_argument("--build-workflow-run-id", default="")
     parser.add_argument("--frontend-workflow-run-id", default="")
     parser.add_argument(
@@ -269,7 +272,6 @@ def main() -> int:
         print(f"[error] release root not found: {release_root}", file=sys.stderr)
         return 1
 
-    auto_update = build_channel(args.auto_update_base, release_root, AUTO_UPDATE_PLATFORMS)
     official_download = build_channel(
         official_base, release_root, OFFICIAL_DOWNLOAD_PLATFORMS
     )
@@ -290,13 +292,16 @@ def main() -> int:
         "build_workflow_run_id": str(args.build_workflow_run_id or ""),
         "frontend_workflow_run_id": str(args.frontend_workflow_run_id or ""),
         "update_metadata_signatures": update_metadata_signatures(release_root),
-        "generated_at": datetime.datetime.now(datetime.UTC).isoformat(),
+        "generated_at": args.generated_at or datetime.datetime.now(datetime.UTC).isoformat(),
         "channels": {
-            "auto_update": auto_update,
             "official_download": official_download,
         },
     }
 
+    if not args.official_download_only:
+        manifest["channels"]["auto_update"] = build_channel(
+            args.auto_update_base, release_root, AUTO_UPDATE_PLATFORMS
+        )
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
@@ -321,9 +326,10 @@ def main() -> int:
         "cos_base_url": official_base,
         "release_root": official_base,
         "manifest_url": f"{official_base}/manifest.json",
-        "auto_update_base": args.auto_update_base,
         "linked_issues": linked_issues,
     }
+    if not args.official_download_only:
+        download_release["auto_update_base"] = args.auto_update_base
     if args.android_version:
         download_release["android_version"] = args.android_version
     if args.android_git_sha:

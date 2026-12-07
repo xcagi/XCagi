@@ -18,6 +18,8 @@ on:
       - "xc/scripts/package/xcagi_backend.spec"
       - "xc/scripts/package/build-backend.ps1"
       - "xc/scripts/package/verify-windows-installed-runtime.ps1"
+      - "xc/scripts/package/verify-windows-signature.ps1"
+      - "xc/scripts/package/test-windows-signature-policy.ps1"
       - "xc/scripts/package/build-installer.ps1"
       - "xc/scripts/package/product-version.ps1"
       - "xc/scripts/package/stage-bundled-mods.ps1"
@@ -56,6 +58,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify the Windows signature receipt policy
+        run: ./scripts/package/test-windows-signature-policy.ps1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"

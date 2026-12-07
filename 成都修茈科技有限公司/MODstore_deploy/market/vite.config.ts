@@ -102,7 +102,7 @@ export default defineConfig(({ command }) => {
       },
     },
     server: {
-      fs: { allow: [__dirname, path.resolve(__dirname, '../../../xc/frontend/src/constants')] },
+      fs: { allow: [__dirname, path.resolve(__dirname, '../../../xc/frontend/src/constants'), path.resolve(__dirname, '../../../xc/frontend/src/domain/llm')] },
       port: 5176,
       proxy: {
         '/api': {

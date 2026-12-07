@@ -34,15 +34,19 @@ def _empty_state() -> dict[str, Any]:
     return {"orders": {}, "entitlements": {}, "unmatched_notifications": {}}
 
 
-def _load() -> dict[str, Any]:
+def _load(*, require_source: bool = False) -> dict[str, Any]:
     p = order_store_path()
     if not p.is_file():
+        if require_source:
+            raise FileNotFoundError("payment ledger is not a readable file")
         return _empty_state()
     try:
         with open(p, encoding="utf-8") as f:
             data = json.load(f)
             if not isinstance(data, dict):
                 raise ValueError("payment ledger root must be a mapping")
+            if require_source and "orders" not in data:
+                raise ValueError("missing payment orders")
             data.setdefault("orders", {})
             if not isinstance(data["orders"], dict):
                 raise ValueError("payment orders must be a mapping")
@@ -360,10 +364,10 @@ def get_entitlement(plan_id: str) -> dict[str, Any] | None:
     return None
 
 
-def list_orders(*, require_complete: bool = False) -> list[dict[str, Any]]:
+def list_orders(*, require_complete: bool = False, require_source: bool = False) -> list[dict[str, Any]]:
     """本地订单记录快照（按创建时间升序）。"""
     with _lock:
-        data = _load()
+        data = _load(require_source=require_source)
     orders = data.get("orders")
     if require_complete and any(
         not isinstance(row, dict) or row.get("out_trade_no") != number or not number

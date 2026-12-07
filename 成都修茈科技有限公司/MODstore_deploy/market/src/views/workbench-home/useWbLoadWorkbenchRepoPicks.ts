@@ -1,5 +1,6 @@
 import { ref, computed } from 'vue'
 import { api } from '../../api'
+import { categoryLabel as sharedCategoryLabel, modelsForCategory, resolveCatalogPreference } from '../../composables/llmCatalogModelHelpers'
 import { computeOrchProgress } from '../../utils/orchestrationSteps'
 import type { OrchStepLike } from '../../utils/orchestrationSteps'
 import type { useWbLoadDirectEmployeeOptions } from './useWbLoadDirectEmployeeOptions'
@@ -465,33 +466,17 @@ const modelPickerEnabled = computed(() => {
   return Boolean(block && Array.isArray(block.models) && block.models.length)
 })
 function categoryLabel(cat: string): string {
-  return llmCatalog.value?.category_labels?.[cat] || cat
+  return sharedCategoryLabel(llmCatalog.value, cat)
 }
 function modelsForWorkbenchCategory(cat: string): WorkbenchStateRecord[] {
-  const block = currentLlmBlock.value
-  const detailed = block?.models_detailed
-  if (detailed && detailed.length) {
-    return detailed.filter((r: WorkbenchStateRecord) => r.category === cat)
-  }
-  if (cat === 'llm' && block?.models?.length) {
-    return block.models.map((id: string) => ({ id, category: 'llm' }))
-  }
-  return []
+  return modelsForCategory(currentLlmBlock.value, cat)
 }
 function syncManualSelectionFromPreferences() {
   const res = llmCatalog.value
   if (!res?.providers?.length) return
-  const pref = res.preferences || {}
-  let p = pref.provider || 'openai'
-  if (!res.providers.some((x: WorkbenchStateRecord) => x.provider === p)) {
-    p = res.providers[0]?.provider || 'openai'
-  }
-  selectedProvider.value = p
-  const block = res.providers.find((x: WorkbenchStateRecord) => x.provider === p)
-  const mids = block?.models || []
-  let m = pref.model || ''
-  if (!m || !mids.includes(m)) m = mids[0] || ''
-  selectedModel.value = m
+  const choice = resolveCatalogPreference(res)
+  selectedProvider.value = choice.provider
+  selectedModel.value = choice.model
 }
 async function loadLlmCatalogForWorkbench() {
   if (!localStorage.getItem('modstore_token')) return

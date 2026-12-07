@@ -1156,7 +1156,7 @@ def api_buy_item(
         )
         if not item:
             raise _facade().HTTPException(404, "商品不存在")
-        if _facade().is_planned_duty_employee_pack(item.pkg_id, item.artifact):
+        if _facade().is_restricted_market_package(item.pkg_id, item.artifact):
             raise _facade().HTTPException(404, "商品不存在")
         if not _facade()._market_item_public(item):
             raise _facade().HTTPException(404, "商品不存在")
@@ -1243,7 +1243,7 @@ def api_download_item(
         )
         if not item:
             raise _facade().HTTPException(404, "商品不存在")
-        if _facade().is_planned_duty_employee_pack(item.pkg_id, item.artifact):
+        if _facade().is_restricted_market_package(item.pkg_id, item.artifact):
             raise _facade().HTTPException(404, "商品不存在")
         purchased = (
             session.query(_facade().Purchase)
@@ -1435,6 +1435,13 @@ class CatalogItemAdminPatchDTO(_facade().BaseModel):
     is_public: bool
 
 
+def _reject_retired_employee(pkg_id: str) -> None:
+    from modstore_server.duty_roster import is_retired_duty_employee_id
+
+    if is_retired_duty_employee_id(pkg_id):
+        raise _facade().HTTPException(403, "员工岗位已退役")
+
+
 @_facade().router.post("/admin/catalog", summary="管理员上传 MOD 到市场（支持文件上传）")
 async def api_admin_upload_catalog(
     pkg_id: str = _facade().Form(..., min_length=1, max_length=128),
@@ -1448,6 +1455,7 @@ async def api_admin_upload_catalog(
     file: _facade().UploadFile = _facade().File(None),
     user: _facade().User = _facade().Depends(_facade()._require_admin),
 ):
+    _reject_retired_employee(pkg_id)
     sf = _facade().get_session_factory()
     with sf() as session:
         existing = (
@@ -1512,6 +1520,8 @@ def api_admin_patch_catalog_item(
         )
         if not item:
             raise _facade().HTTPException(404, "商品不存在")
+        if body.is_public:
+            _reject_retired_employee(item.pkg_id)
         item.is_public = bool(body.is_public)
         session.commit()
     from modstore_server.market_catalog_api import _invalidate_market_catalog_caches
@@ -1607,6 +1617,7 @@ def api_complete_upload(
     user: _facade().User = _facade().Depends(_facade()._require_admin),
 ):
     """完成分块上传并合并文件"""
+    _reject_retired_employee(pkg_id)
     session_dir = _facade()._existing_upload_session(session_id)
     if session_dir is None:
         raise _facade().HTTPException(404, "上传会话不存在")
@@ -1741,7 +1752,8 @@ def api_admin_delete_employee_pack(
     pid = catalog_store.norm_pkg_id(pkg_id)
     if not pid:
         raise _facade().HTTPException(400, "pkg_id 无效")
-    if pid in all_planned_employee_ids():
+    _reject_retired_employee(pid)
+    if pid.lower() in all_planned_employee_ids():
         raise _facade().HTTPException(
             403,
             "该员工包属于编制在岗岗位（duty_roster / 员工工作流管理矩阵），禁止删除。若确需移除，请先从 yuangon 编制与 duty_roster.py 中调整岗位列表后再操作。",
@@ -1837,7 +1849,7 @@ def api_admin_purge_all_employee_packs(
         for r in data.get("packages") or []:
             if str((r or {}).get("artifact") or "") == "employee_pack":
                 pid = str((r or {}).get("id") or (r or {}).get("pkg_id") or "").strip()
-                if _facade().is_planned_duty_employee_pack(pid, "employee_pack"):
+                if _facade().is_restricted_market_package(pid, "employee_pack"):
                     preserved_duty_packages += 1
                     kept.append(r)
                     continue
@@ -1865,7 +1877,7 @@ def api_admin_purge_all_employee_packs(
             .all()
         )
         for item in rows:
-            if _facade().is_planned_duty_employee_pack(item.pkg_id, item.artifact):
+            if _facade().is_restricted_market_package(item.pkg_id, item.artifact):
                 preserved_duty_db_rows += 1
                 continue
             stored = (item.stored_filename or "").strip()

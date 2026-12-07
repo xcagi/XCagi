@@ -18,6 +18,7 @@ from typing import Any, Dict, List
 from modstore_server import catalog_store
 from modstore_server.catalog_archive_integrity import archive_path as verified_archive
 from modstore_server.catalog_archive_integrity import sha256_file
+from modstore_server.duty_roster import is_retired_duty_employee_id
 from modstore_server.evolution_ledger import append_event
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
@@ -91,6 +92,8 @@ def validate_pack_schema(manifest: Dict[str, Any]) -> None:
     manifest_id = str(manifest.get("id") or name).strip()
     if not _PACK_NAME_RE.fullmatch(name) or manifest_id != name:
         raise PackSchemaError("manifest id/name must be the same safe package id")
+    if is_retired_duty_employee_id(name):
+        raise PackSchemaError("员工岗位已退役")
     if not _PACK_VERSION_RE.fullmatch(version):
         raise PackSchemaError("manifest version must be semantic version")
     if manifest["department"] not in VALID_DEPARTMENTS:

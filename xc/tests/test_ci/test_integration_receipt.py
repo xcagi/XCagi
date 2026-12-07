@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.public_site_contract import contract_workflow, controller_product_prefix
+
 from scripts.ci import integration_receipt as receipts
 from scripts.ci.para_pr_coordination import REPOSITORY, CoordinationBlocked
 
@@ -407,7 +409,9 @@ def test_tested_head_is_the_real_checkout_head(tmp_path):
 def test_workflow_uses_one_merge_candidate_and_isolates_write_permission():
     root = Path(__file__).resolve().parents[2]
     source = (root / ".github/workflows/independent-review.yml").read_text()
-    published = (root.parent / ".github/workflows/fhd-independent-review.yml").read_text()
+    published_path = contract_workflow(root.parent, ".github/workflows/fhd-independent-review.yml")
+    prefix = controller_product_prefix(published_path, "independent-review.yml")
+    published = published_path.read_text()
     for workflow in (source, published):
         assert "trusted selected tests are absent from the tested merge candidate" in workflow
         assert workflow.count("refs/pull/${{ inputs.pr }}/merge") >= 3
@@ -420,7 +424,7 @@ def test_workflow_uses_one_merge_candidate_and_isolates_write_permission():
         assert "independent-review-identity-" in workflow
         assert '--merge-sha "${{ needs.scope.outputs.merge_sha }}"' in workflow
         assert '--identity-digest "${{ needs.scope.outputs.identity_digest }}"' in workflow
-    assert published.startswith("# CI SSOT: generated from xc/.github/workflows/")
+    assert published.startswith(f"# CI SSOT: generated from {prefix}/.github/workflows/independent-review.yml")
     python_source = (root / "scripts/ci/integration_receipt.py").read_text()
     assert 'run.get("inputs")' not in python_source
 

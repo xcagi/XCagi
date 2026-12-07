@@ -42,6 +42,18 @@ def ci_contract_root() -> Path:
     return Path(value)
 
 
+def controller_product_prefix(published: Path, source_name: str) -> str:
+    """Resolve the generated workflow's header to a real product template in its export."""
+    header = published.read_text(encoding="utf-8").splitlines()[0].split(" — ", 1)[0]
+    controller = ci_contract_root()
+    for prefix in ("xc", "FHD"):
+        relative = Path(prefix) / ".github" / "workflows" / source_name
+        registered = f"# CI SSOT: generated from {relative.as_posix()}"
+        if header == registered and (controller / relative).is_file():
+            return prefix
+    raise AssertionError(f"{published.name} has no matching source workflow in the controller export")
+
+
 def contract_workflow(product_root: Path, path: str) -> Path:
     relative = Path(path)
     if relative.parts[0] == "market":

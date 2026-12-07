@@ -383,6 +383,10 @@ class _IntegResp:
         self.content = b"x"
         self.text = ""
 
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"fixture HTTP {self.status_code}")
+
     def json(self):
         return self._payload
 
@@ -663,3 +667,179 @@ def test_report_only_fallback_tries_each_distinct_cli_once(monkeypatch):
         "cursor",
     ]
     assert out["devices"][0]["tool_name"] == "trae"
+
+
+def test_pinned_target_with_contradictory_busy_report_never_creates_remote_task(
+    monkeypatch,
+):
+    _integ_env(monkeypatch)
+    for status, current in (
+        ("running", ""),
+        ("busy", ""),
+        ("idle", "original"),
+        ("running", "original"),
+    ):
+        remote = _IntegClient(
+            [
+                {
+                    "id": "pinned",
+                    "status": "online",
+                    "tools": [
+                        {"toolName": "codex", "status": status, "currentTask": current}
+                    ],
+                }
+            ]
+        )
+        monkeypatch.setattr(h.httpx, "Client", lambda *a, **k: remote)
+        result = h.dispatch_para_delegate(
+            task="inspect",
+            input_data={"device_id": "pinned", "request_id": "original-request"},
+            employee_id="x",
+        )
+        assert not remote.posted_tasks, (status, current)
+        assert result["ok"] is False and result["status"] == "waiting_for_device"
+        assert result["queued"] is False and result["accepted"] is False
+        assert result["request"]["request_id"] == "original-request"
+
+
+def test_maintenance_device_poll_preserves_other_original_tasks_and_tool_occupancy(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    from modstore_server.maintenance_loop import para_client
+
+    _integ_env(monkeypatch)
+    monkeypatch.setenv("MODSTORE_PARA_DEVICE_ID", "pinned")
+    monkeypatch.setenv("MODSTORE_SELF_MAINTENANCE_DEVICE_ONLINE_WAIT_SEC", "0")
+    monkeypatch.setenv("MODSTORE_SELF_MAINTENANCE_ALLOW_BUSY_DEVICE", "1")
+    db_path = tmp_path / "para.db"
+    with sqlite3.connect(db_path) as db:
+        db.executescript("""
+            CREATE TABLE tool_statuses(device_id, tool_name, current_task, status);
+            CREATE TABLE tasks(id, status, completed_at);
+            CREATE TABLE sub_tasks(id, task_id, device_id, tool_name, status, updated_at, created_at, completed_at, last_error);
+            INSERT INTO tool_statuses VALUES('pinned','codex','original','idle');
+            INSERT INTO tasks VALUES('original','running',NULL);
+            INSERT INTO sub_tasks VALUES('sub','original','pinned','codex','running','2020','2020',NULL,NULL);
+        """)
+    monkeypatch.setattr(para_client.para_auth, "_para_db_file", lambda: db_path)
+    monkeypatch.setattr(para_client.para_auth, "_guest_auth_headers", lambda *_: {})
+    restarts = []
+    monkeypatch.setattr(
+        para_client, "_kickstart_para_agent", lambda: restarts.append(True)
+    )
+    for status, current, expected in (
+        ("idle", "original", True),
+        ("running", "", True),
+        ("idle", "", False),
+    ):
+        remote = _IntegClient(
+            [
+                {
+                    "id": "pinned",
+                    "status": "online",
+                    "tools": [
+                        {"toolName": "codex", "status": status, "currentTask": current}
+                    ],
+                }
+            ]
+        )
+        monkeypatch.setattr(para_client.httpx, "Client", lambda *a, **k: remote)
+        observed = para_client._wait_for_para_device_online()
+        assert observed["online"]
+        assert bool(observed.get("busy")) is expected
+        assert observed["reason"] == (
+            "device_busy_wait_timeout" if expected else "online"
+        )
+        assert not remote.posted_tasks and not restarts
+    with sqlite3.connect(db_path) as db:
+        assert db.execute(
+            "SELECT current_task,status FROM tool_statuses"
+        ).fetchall() == [("original", "idle")]
+        assert db.execute("SELECT id,status FROM tasks").fetchall() == [
+            ("original", "running")
+        ]
+        assert db.execute("SELECT task_id,status FROM sub_tasks").fetchall() == [
+            ("original", "running")
+        ]
+
+
+def test_force_run_busy_observation_limits_only_fresh_remote_work(monkeypatch):
+    import asyncio
+    import os
+    from types import SimpleNamespace
+
+    from modstore_server import self_maintenance_loop_api
+    from modstore_server.maintenance_loop import dispatch
+
+    _integ_env(monkeypatch)
+    monkeypatch.setenv("MODSTORE_PARA_DEVICE_ID", "pinned")
+    monkeypatch.setenv("MODSTORE_SELF_MAINTENANCE_ALLOW_BUSY_DEVICE", "0")
+    monkeypatch.delenv(
+        "MODSTORE_SELF_MAINTENANCE_DEVICE_ONLINE_WAIT_SEC", raising=False
+    )
+    monkeypatch.setenv("MODSTORE_SELF_MAINTENANCE_STEP_RETRIES", "0")
+    monkeypatch.setattr(dispatch, "_loop_platform_bench_override", lambda: None)
+    observations = []
+
+    def read_device():
+        observations.append(True)
+        return {"busy": True, "online": True, "device_id": "pinned"}
+
+    monkeypatch.setattr(
+        dispatch.para_client, "_wait_for_para_device_online", read_device
+    )
+    transported = []
+
+    def transport(req):
+        transported.append((req.get("device_id"), req.get("para_task_id")))
+        return {"ok": True}
+
+    monkeypatch.setattr(h, "_post_webhook", transport)
+
+    def execute(employee, task, payload, **kwargs):
+        if payload.get("handler") == "direct_python":
+            return {"result": {"ok": True, "output": "local"}}
+        return h.dispatch_para_delegate(
+            task=task, input_data=payload, employee_id=employee
+        )
+
+    monkeypatch.setattr(dispatch.employee_executor, "execute_employee_task", execute)
+
+    def run(triggered_by, force, reason):
+        assert (triggered_by, force, reason) == ("admin:33", True, "operator")
+        assert os.environ["MODSTORE_SELF_MAINTENANCE_ALLOW_BUSY_DEVICE"] == "0"
+        assert "MODSTORE_SELF_MAINTENANCE_DEVICE_ONLINE_WAIT_SEC" not in os.environ
+        remote = dispatch._execute_employee_task_with_retries(
+            "x", "inspect", {"request_id": "original-request"}, user_id=33
+        )
+        assert remote["status"] == "waiting_for_device"
+        assert remote["request"]["request_id"] == "original-request"
+        assert remote["accepted"] is False and remote["queued"] is False
+        assert not transported
+        local = dispatch._execute_employee_task_with_retries(
+            "x", "local", {"handler": "direct_python"}, user_id=33
+        )
+        assert local["result"]["output"] == "local"
+        prior = dispatch._execute_employee_task_with_retries(
+            "x", "read", {"para_task_id": "original-task"}, user_id=33
+        )
+        assert prior["ok"] and transported == [("pinned", "original-task")]
+        legacy = dispatch._execute_employee_task_with_retries(
+            "x", "read", {"task_id": "original-legacy-task"}, user_id=33
+        )
+        assert legacy["ok"] and transported[-1] == ("pinned", "original-legacy-task")
+        return {"status": "waiting_for_device"}
+
+    monkeypatch.setattr(self_maintenance_loop_api, "run_self_maintenance_loop", run)
+    result = asyncio.run(
+        self_maintenance_loop_api.force_run_self_maintenance_loop(
+            {"reason": "operator"}, SimpleNamespace(id=33)
+        )
+    )
+    assert result["result"]["status"] == "waiting_for_device"
+    assert len(observations) == 2
+    # No invocation-scoped busy observation leaks to another dispatcher.
+    h.dispatch_para_delegate(task="next cycle", input_data={}, employee_id="x")
+    assert transported[-1] == ("pinned", "")

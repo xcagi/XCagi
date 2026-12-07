@@ -18,6 +18,8 @@ import {
   providerTileMinPriceHint,
 } from './useLlmPricingDisplay'
 import { providerHasImageCapability, providerHasVideoCapability } from '../llmMedia'
+import { buildProviderStatusMap } from '../domain/llm/providerCredential'
+import { categoryLabel as sharedCategoryLabel, modelOptionLabel as sharedModelOptionLabel, modelsForCategory as sharedModelsForCategory, resolveCatalogPreference } from './llmCatalogModelHelpers'
 import {
   errorMessage,
   LLM_CATEGORY_ORDER,
@@ -61,22 +63,12 @@ export function useWalletLlm() {
   })
 
   function categoryLabel(cat: string): string {
-    return catalog.value?.category_labels?.[cat] || cat
+    return sharedCategoryLabel(catalog.value, cat)
   }
 
   /** @param {{ id: string, category?: string, capability?: Record<string, unknown>, pricing?: Record<string, unknown> }} row */
   function modelOptionLabel(row: WalletLlmModelRow): string {
-    const id = row.id || ''
-    const c = row.capability
-    const tags: string[] = []
-    if (c && typeof c === 'object') {
-      if (c.l3_status === 'approved') tags.push('L3已通过')
-      else if (c.l3_status === 'pending') tags.push('L3审核中')
-      if (c.l1_status === 'ok') tags.push('L1探针通过')
-      else if (c.l1_status === 'pending') tags.push('L1待探针')
-      if (c.platform_billing_ok === false) tags.push('平台计费受限')
-    }
-    const base = tags.length ? `${id}（${tags.join('·')}）` : id
+    const base = sharedModelOptionLabel(row)
     return modelOptionLabelWithPricing(row, base)
   }
 
@@ -101,15 +93,7 @@ export function useWalletLlm() {
   }
 
   function modelsForCategory(cat: string): WalletLlmModelRow[] {
-    const block = currentProviderBlock.value
-    const detailed = block?.models_detailed
-    if (detailed && detailed.length) {
-      return detailed.filter((r) => r.category === cat)
-    }
-    if (cat === 'llm' && block?.models?.length) {
-      return (block.models as string[]).map((id: string) => ({ id, category: 'llm' }))
-    }
-    return []
+    return sharedModelsForCategory(currentProviderBlock.value, cat)
   }
 
   const byokConfiguredCount = computed(() => llmStatusList.value.filter((s) => s.has_user_override).length)
@@ -133,13 +117,7 @@ export function useWalletLlm() {
   })
 
   /** provider id -> /api/llm/status 行 */
-  const llmStatusByProvider = computed(() => {
-    const m: Record<string, LlmStatusRecord> = {}
-    for (const s of llmStatusList.value || []) {
-      if (s && s.provider) m[s.provider] = s
-    }
-    return m
-  })
+  const llmStatusByProvider = computed(() => buildProviderStatusMap(llmStatusList.value))
 
   /** 磁贴顺序：目录与健康检查均为 ok 的厂商靠前（密钥错误、降级列表靠后） */
   const catalogProvidersSorted = computed(() => {
@@ -269,18 +247,12 @@ export function useWalletLlm() {
 
   function syncSelectionFromServerPrefs() {
     if (!catalog.value) return
-    const pref = catalog.value.preferences || {}
-    const providers = catalogProviderBlocks.value
-    let prov = pref.provider || 'openai'
-    if (!providers.some((p) => p.provider === prov)) {
-      prov = providers[0]?.provider || 'openai'
-    }
-    selectedProvider.value = prov
-    const block = providers.find((p) => p.provider === prov)
-    const models = block?.models || []
-    let mod = pref.model || ''
-    if (!mod || !models.includes(mod)) mod = models[0] || ''
-    selectedModel.value = mod
+    const choice = resolveCatalogPreference({
+      providers: catalogProviderBlocks.value,
+      preferences: catalog.value.preferences,
+    })
+    selectedProvider.value = choice.provider
+    selectedModel.value = choice.model
   }
 
   function validateSelectionAfterRefresh() {

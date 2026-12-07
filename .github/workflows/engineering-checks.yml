@@ -780,6 +780,8 @@ jobs:
           cache-dependency-path: xc/frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - name: Verify product entries and enterprise chat permissions
         run: npm run test:product-entries
         working-directory: xc/frontend

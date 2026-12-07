@@ -28,7 +28,7 @@ def delivery(trusted_actor, monkeypatch, tmp_path, kellai_keyring):
     actor = trusted_actor(role="admin")
     params = {
         "customer_id": 17,
-        "contact_id": "conversation-28",
+        "contact_id": "chatwoot:ab01ab01ab01ab01:7:11:28",
         "channel_type": "chatwoot",
         "content": "已确认的私有客户回复",
     }
@@ -47,7 +47,10 @@ def delivery(trusted_actor, monkeypatch, tmp_path, kellai_keyring):
         authorized_by={"id": "synthetic-kellai-owner"},
     )
     request_id = delivery_request_id(case.run.run_id, case.step.step_id)
+    case.run.metadata["approval_receipt"] = {"approval_request_id": "workflow-approval-1"}
     receipt = {
+        "task_id": case.run.run_id,
+        "approval_id": "workflow-approval-1",
         "success": True,
         "request_id": request_id,
         "status": "accepted",
@@ -61,6 +64,8 @@ def delivery(trusted_actor, monkeypatch, tmp_path, kellai_keyring):
         "id": receipt["message_id"],
         "direction": "outbound",
         "metadata": {
+            "host_task_id": case.run.run_id,
+            "host_approval_id": "workflow-approval-1",
             "delivery_request_id": request_id,
             "provider_message_id": receipt["provider_message_id"],
         },
@@ -72,6 +77,24 @@ def delivery(trusted_actor, monkeypatch, tmp_path, kellai_keyring):
         calls.append(path)
         if path == f"messages/requests/{request_id}":
             return {"success": True, "data": copy.deepcopy(receipt)}
+        if path == f"messages/requests/{request_id}/provider-message":
+            return {
+                "success": True,
+                "data": {
+                    "source": "chatwoot_api",
+                    "request_id": request_id,
+                    "channel_type": "chatwoot",
+                    "provider_message_id": receipt["provider_message_id"],
+                    "provider_state": receipt["provider_state"],
+                    "contact_id": params["contact_id"],
+                    "content": params["content"],
+                    "direction": "outbound",
+                    "gateway_id": "ab01ab01ab01ab01",
+                    "account_id": 7,
+                    "inbox_id": 11,
+                    "conversation_id": 28,
+                },
+            }
         assert path == "customers/17/conversations?message_id=delivery-original&limit=1"
         return {"success": True, "data": {"customer_id": 17, "messages": [copy.deepcopy(message)]}}
 
@@ -114,8 +137,11 @@ def test_accepted_waits_for_original_delivery_then_recovers_without_resending(de
     assert case.step.params["content"] not in json.dumps(report, ensure_ascii=False)
     assert calls == [
         f"messages/requests/{receipt['request_id']}",
+        "customers/17/conversations?message_id=delivery-original&limit=1",
+        f"messages/requests/{receipt['request_id']}/provider-message",
         f"messages/requests/{receipt['request_id']}",
         "customers/17/conversations?message_id=delivery-original&limit=1",
+        f"messages/requests/{receipt['request_id']}/provider-message",
     ]
 
 
@@ -124,7 +150,7 @@ def test_unconfirmed_or_failed_delivery_never_passes(delivery, state):
     delivery[1]["provider_state"] = state
     report = verify(delivery)
     assert report["accepted"] is False
-    assert len(delivery[3]) == 1
+    assert len(delivery[3]) == (1 if state == "failed" else 3)
 
 
 @pytest.mark.parametrize("field", ["content", "contact_id", "channel_type", "customer_id"])
@@ -267,4 +293,60 @@ def test_lost_ack_can_observe_delivery_without_accepting_or_replaying_unknown(
     assert case.call.output == case.step.output == original
     assert case.run.metadata["non_retryable"] is True
     assert not verification_can_finalize(case.run)
-    assert len(calls) == 2 and all("send" not in path for path in calls)
+    assert len(calls) == 3 and all("send" not in path for path in calls)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "request_id",
+        "provider_message_id",
+        "channel_type",
+        "contact_id",
+        "content",
+        "account_id",
+        "inbox_id",
+        "conversation_id",
+        "direction",
+        "gateway_id",
+    ],
+)
+def test_local_delivered_cannot_override_other_platform_message(delivery, monkeypatch, field):
+    from app.infrastructure import kellai_client
+
+    delivery[1]["provider_state"] = "delivered"
+    original = kellai_client.request_kellai
+
+    def mismatched(path, *args):
+        response = original(path, *args)
+        if path.endswith("/provider-message"):
+            response["data"][field] = "different"
+        return response
+
+    monkeypatch.setattr(kellai_client, "request_kellai", mismatched)
+    assert verify(delivery)["code"] == "result_provider_message_mismatch"
+
+
+@pytest.mark.parametrize("field", ["task_id", "approval_id"])
+def test_another_host_origin_cannot_complete_this_delivery(delivery, field):
+    delivery[1][field] = "another-origin"
+    assert verify(delivery)["code"] == "result_delivery_origin_mismatch"
+    assert len(delivery[3]) == 1
+
+
+@pytest.mark.parametrize("status", [403, 404, 409, 502])
+def test_platform_read_unavailable_stays_pending(delivery, monkeypatch, status):
+    from app.infrastructure import kellai_client
+
+    delivery[1]["provider_state"] = "delivered"
+    original = kellai_client.request_kellai
+
+    def unavailable(path, *args):
+        if path.endswith("/provider-message"):
+            raise kellai_client.KellaiRequestError("unavailable", status)
+        return original(path, *args)
+
+    monkeypatch.setattr(kellai_client, "request_kellai", unavailable)
+    report = verify(delivery)
+    assert report["accepted"] is False
+    assert report["code"] == "result_provider_message_unavailable"

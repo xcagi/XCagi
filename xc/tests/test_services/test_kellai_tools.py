@@ -14,7 +14,7 @@ from tests.fixtures.kellai_credentials import kellai_keyring as kellai_keyring
 PARAMS = {
     "customer_id": 7,
     "channel_type": "chatwoot",
-    "contact_id": "conversation-28",
+    "contact_id": "chatwoot:ab01ab01ab01ab01:7:11:28",
     "content": "已确认的回复",
 }
 
@@ -211,9 +211,12 @@ def test_send_requires_original_durable_approval_consumption(approved, monkeypat
     from app.db.models.agent_approval import AgentApprovalConsumption
 
     actor, run, step, context = approved
-    original_id = kellai._approved_request_id(PARAMS, context)
-    assert original_id == kellai._approved_request_id(PARAMS, context)
-    assert original_id == kellai.delivery_request_id(run.run_id, step.step_id)
+    identity = kellai._approved_delivery(PARAMS, context)
+    assert identity == {
+        "client_request_id": kellai.delivery_request_id(run.run_id, step.step_id),
+        "task_id": run.run_id,
+        "approval_id": run.metadata["approval_receipt"]["grant_id"],
+    }
     with actor.factory.begin() as db:
         consumption = db.get(AgentApprovalConsumption, run.metadata["approval_receipt"]["grant_id"])
         assert consumption is not None
@@ -222,9 +225,10 @@ def test_send_requires_original_durable_approval_consumption(approved, monkeypat
     assert kellai.execute_kellai("send", PARAMS, context)["error_code"] == "approval_required"
 
 
-def _provider(context, state, calls, *, message_change=None):
+def _provider(run, context, state, calls, *, message_change=None):
     request_id = kellai.delivery_request_id(context["run_id"], context["step_id"])
     receipt = {
+        **kellai.delivery_origin(run),
         "request_id": request_id,
         "message_id": "delivery-1",
         "provider_message_id": "provider-1",
@@ -235,12 +239,32 @@ def _provider(context, state, calls, *, message_change=None):
 
     def request(path, connection, body=None):
         calls.append((path, body))
+        if path.endswith("/provider-message"):
+            assert body is None
+            return {
+                "success": True,
+                "data": {
+                    "source": "chatwoot_api",
+                    "request_id": request_id,
+                    "channel_type": "chatwoot",
+                    "provider_message_id": "provider-1",
+                    "provider_state": state,
+                    "contact_id": PARAMS["contact_id"],
+                    "content": PARAMS["content"],
+                    "direction": "outbound",
+                    "gateway_id": "ab01ab01ab01ab01",
+                    "account_id": 7,
+                    "inbox_id": 11,
+                    "conversation_id": 28,
+                },
+            }
         if "/conversations?message_id=delivery-1&limit=1" in path:
             message = {
                 "id": "delivery-1",
                 **PARAMS,
                 "direction": "outbound",
                 "metadata": {
+                    **{f"host_{key}": value for key, value in kellai.delivery_origin(run).items()},
                     "delivery_request_id": request_id,
                     "provider_message_id": "provider-1",
                 },
@@ -284,19 +308,21 @@ def _observe(run, step, context, output):
 def test_only_independently_matched_delivery_completes(approved, monkeypatch, state):
     _, run, step, context = approved
     calls = []
-    _mock_transport(monkeypatch, _provider(context, state, calls))
+    _mock_transport(monkeypatch, _provider(run, context, state, calls))
     result = kellai.execute_kellai("send", PARAMS, context)
     assert result["success"] is False and result["execution_state"] == "pending"
     assert result["provider_receipt"]["status"] == "accepted"
     assert result["data"]["delivery_receipt"] == result["provider_receipt"]
     assert result["request_id"] == calls[0][1]["client_request_id"]
+    assert calls[0][1]["task_id"] == run.run_id
+    assert calls[0][1]["approval_id"] == run.metadata["approval_receipt"]["grant_id"]
     assert [path for path, body in calls if body is not None] == ["messages/send"]
     calls.clear()
     evidence = _observe(run, step, context, result)
     assert evidence["accepted"] is (state in {"delivered", "read"})
     if evidence["accepted"]:
         assert evidence["checks"][0]["evidence"]["message_id"] == "delivery-1"
-        assert len(calls) == 2
+        assert len(calls) == 3
     assert calls and all(body is None for _, body in calls)
     assert result["success"] is False  # Independent evidence never rewrites the original receipt.
 
@@ -308,7 +334,7 @@ def test_only_independently_matched_delivery_completes(approved, monkeypatch, st
 def test_delivery_claim_without_original_message_is_not_success(approved, monkeypatch, change):
     _, run, step, context = approved
     calls = []
-    _mock_transport(monkeypatch, _provider(context, "delivered", calls, message_change=change))
+    _mock_transport(monkeypatch, _provider(run, context, "delivered", calls, message_change=change))
     result = kellai.execute_kellai("send", PARAMS, context)
     assert result["success"] is False and result["execution_state"] == "pending"
     evidence = _observe(run, step, context, result)
@@ -428,9 +454,10 @@ def test_pending_send_converges_on_original_run_without_resending(approved, monk
     freeze_verification_contract(run, step, call, get_tool_action_spec("kellai", "send"), context)
     repository.save(run)
     calls = []
-    _mock_transport(monkeypatch, _provider(context, "accepted", calls))
+    _mock_transport(monkeypatch, _provider(run, context, "accepted", calls))
     original = kellai.execute_kellai("send", PARAMS, context)
     assert original["success"] is False and original["execution_state"] == "pending"
+    assert calls[0][1]["task_id"] == "original-kellai-task"
     step.output, call.output = deepcopy(original), deepcopy(original)
     step.status = call.status = "completed"
     bind_execution_receipt(call)
@@ -466,7 +493,7 @@ def test_pending_send_converges_on_original_run_without_resending(approved, monk
     )
     assert queue.get(run.run_id).state == "unknown"
 
-    _mock_transport(monkeypatch, _provider(context, "delivered", calls))
+    _mock_transport(monkeypatch, _provider(run, context, "delivered", calls))
     observed = reverify_run(repository, run.run_id, runtime_context=actor.context)
     assert observed.run_id == run.run_id
     assert verification_report(observed)["accepted"] is True

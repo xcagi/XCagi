@@ -526,3 +526,40 @@ def test_full_git_diff_is_applied_from_the_requested_workspace(tmp_path, nested_
         )
     )
     assert undo["ok"] and target.read_bytes() == b"old\n" and target.stat().st_mode & 0o777 == 0o660
+
+
+@pytest.mark.parametrize("damage", ["missing", "different", "oversized", "unexpected-content"])
+def test_snapshot_status_checks_original_before_reporting_it_retained(tmp_path, damage):
+    target = tmp_path / "notes.txt"
+    if damage != "unexpected-content":
+        target.write_text("original")
+    context = {"workspace_root": str(tmp_path), "user_id": "owner", "tenant_id": "isolated"}
+    result = run(
+        write_file(None, {"path": target.name, "content": "new", "confirm": True}, context)
+    )
+    snap = result["snapshot_id"]
+    root = preview.snapshot_root(target, context)
+    backup = root / f"{snap}.bak"
+    metadata = root / f"{snap}.json"
+    original_metadata = metadata.read_bytes()
+    original_backup = backup.read_bytes()
+    assert (
+        preview.read_snapshot(snap, target=target, context=context)["snapshot_status"] == "retained"
+    )
+    if damage == "missing":
+        backup.unlink()
+    elif damage == "oversized":
+        with backup.open("wb") as stream:
+            stream.truncate(2 * 1024 * 1024 + 1)
+    else:
+        backup.write_bytes(b"changed evidence")
+    status = preview.read_snapshot(snap, target=target, context=context)
+    assert status["snapshot_status"] == "blocked"
+    assert status["snapshot_reason"] == "unverifiable_snapshot_backup"
+    assert not preview.restore_snapshot(snap, target, context=context)["ok"]
+    assert target.read_text() == "new" and metadata.read_bytes() == original_metadata
+    backup.write_bytes(original_backup)
+    assert (
+        preview.read_snapshot(snap, target=target, context=context)["snapshot_status"] == "retained"
+    )
+    assert preview.restore_snapshot(snap, target, context=context)["ok"]

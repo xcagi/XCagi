@@ -38,6 +38,14 @@ def load_duty_roster_document() -> dict[str, Any]:
     return {"schema_version": 1, "areas": {}}
 
 
+def retired_duty_employee_ids() -> frozenset[str]:
+    return frozenset(load_duty_roster_document().get("retired_employee_ids", ()))
+
+
+def is_retired_duty_employee_id(pkg_id: str) -> bool:
+    return str(pkg_id or "").strip().lower() in retired_duty_employee_ids()
+
+
 def all_planned_duty_employee_ids() -> frozenset[str]:
     doc = load_duty_roster_document()
     ids: list[str] = []

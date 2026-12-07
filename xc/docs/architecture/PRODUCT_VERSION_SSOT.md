@@ -44,6 +44,8 @@
 
 当前 `deliveries` 校验是目录录入门禁，尚未强制所有桌面发布器消费它。后续须以同一纯生成器输出 OTA/GitHub notes，并让现有晋级入口共用逐制品验收门禁；不新增平行台账。服务器 fresh/reuse/activation/rollback 已增加当前公开指针字节与缺省集合校验，stale immutable 目标必须显式对账，不能偷偷改写；网站复制/激活与 Windows interim 指针晋级共用服务器 publication 锁；interim 另以归档原字节作 CAS、失败只恢复自身替换。其他 stable/OTA 晋级与跨作业回滚仍有独立入口，未宣称全部发布器已收敛。
 
+根级 `.github/workflows/publish-release.yml` 由 main 手动派发，输入原 Build All Packages 的 `run_id` 与 `run_attempt`。构建完成只保留原 Actions 制品。官网发布读取当前受审目录中同版本、同源码、同运行、同尝试、同 SHA-256 的 `official-download` 交付，要求每个原包均有独立 `evidence.acceptance` 与 `evidence.authorization`，以及已签名状态。Windows x64、macOS arm64/x64、Android universal、iOS arm64、HarmonyOS arm64 均须到齐，Mac 同时要求公证。原目录记录上的尝试字段为 `build_run_attempt`。对已存在的同名安装包仅允许复用相同字节。每个网站指针沿用快照和条件恢复。此入口只更新官网下载，设备安装和商店、OTA 的晋级仍由各自原件验收。
+
 ## 当前版本证据与恢复验收
 
 每轮证据先绑定完整源码 SHA、原构建 run/attempt、原安装器 SHA256、平台/架构/渠道和实际运行身份；未解风险也绑定同一对象。源码合并后须在最终 head 重跑相关验证；原包改变则重新验收。复用[实机协议](../e2e/desktop-real-machine-acceptance-protocol.md)和[空白模板](../e2e/templates/desktop-acceptance-template.md)，不从历史报告复制 PASS，不以未执行项“无 FAIL”放行。

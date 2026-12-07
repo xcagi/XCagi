@@ -54,7 +54,7 @@ from modstore_server.catalog_store import (
     sha256_file,
 )
 from modstore_server.catalog_sync import upsert_catalog_item_from_xc_package_dict
-from modstore_server.duty_roster import is_planned_duty_employee_pack
+from modstore_server.duty_roster import is_planned_duty_employee_pack, is_retired_duty_employee_id
 from modstore_server.employee_config_v2 import (
     extract_or_upgrade_v2_config,
     validate_v2_config,
@@ -212,6 +212,8 @@ async def api_upload_package(
         raise HTTPException(400, "metadata.id 格式无效")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,31}", version):
         raise HTTPException(400, "metadata.version 格式无效")
+    if is_retired_duty_employee_id(pkg_id):
+        raise HTTPException(403, "岗位已退役，不能重新登记")
     if public_listing and is_planned_duty_employee_pack(pkg_id, artifact):
         raise HTTPException(403, "编制内运维员工禁止公开上架")
     has_explicit_v2 = isinstance(rec.get("employee_config_v2"), dict)

@@ -1,5 +1,6 @@
 {
   "schema_version": 3,
+  "retired_employee_ids": [],
   "management_professions": {
     "产品与需求": [
       "intake-dispatcher",

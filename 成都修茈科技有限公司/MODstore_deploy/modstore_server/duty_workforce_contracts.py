@@ -12,9 +12,6 @@ from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 
 def _candidate_paths() -> Iterable[Path]:
-    configured = str(os.environ.get("MODSTORE_DUTY_WORK_CONTRACTS_PATH") or "").strip()
-    if configured:
-        yield Path(configured).expanduser()
     monorepo = str(os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
     roots = ([Path(monorepo).expanduser()] if monorepo else []) + list(Path(__file__).resolve().parents)
     for root in roots:
@@ -25,6 +22,9 @@ def _candidate_paths() -> Iterable[Path]:
 def resolve_work_contracts_path(path: Optional[Path] = None) -> Path:
     if path is not None:
         return Path(path).expanduser().resolve()
+    configured = str(os.environ.get("MODSTORE_DUTY_WORK_CONTRACTS_PATH") or "").strip()
+    if configured:
+        return Path(configured).expanduser().resolve()
     for candidate in _candidate_paths():
         if candidate.is_file() or (
             candidate.parent.parent.name == "xc" and candidate.parent.is_dir()
@@ -82,6 +82,7 @@ def _duty_manifest_roots() -> Iterable[Path]:
     configured = str(os.environ.get("MODSTORE_DUTY_EMPLOYEE_MANIFEST_ROOT") or "").strip()
     if configured:
         yield Path(configured).expanduser()
+        return
     # Keep source identity bound to the same installation as the contract.
     # An archived/missing employee in xc must not be resurrected from FHD.
     config_path = resolve_work_contracts_path()

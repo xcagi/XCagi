@@ -40,6 +40,7 @@ from modstore_server import payment_orders as _po
 from modstore_server.api.auth_deps import require_user
 from modstore_server.models import ReconciliationReport, User, get_session_factory
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.reconciliation_payments import host_activity, incomplete, utc_instant
 from modstore_server.reconciliation_snapshot import build_skill_payload as _build_skill_payload
 from modstore_server.reconciliation_snapshot import (
     compute_period_snapshot as _compute_period_snapshot,
@@ -108,37 +109,22 @@ def _fetch_fhd_host_snapshot(
         or ""
     ).strip()
     if not base or not key:
-        return {"included": False, "reason": "fhd_internal_not_configured"}
+        raise incomplete("fhd_internal_not_configured")
     try:
         resp = httpx.get(
             f"{base}/api/internal/payment/reconciliation-period",
             params={
                 "period_start": period_start.isoformat(),
                 "period_end": period_end.isoformat(),
+                "include_activity": "true",
             },
             headers={"X-Internal-Api-Key": key},
             timeout=30.0,
         )
-        if resp.status_code >= 400:
-            return {
-                "included": False,
-                "reason": f"fhd_http_{resp.status_code}",
-                "detail": "宿主对账服务拒绝请求",
-            }
-        data = resp.json()
-        if not isinstance(data, dict):
-            return {"included": False, "reason": "invalid_fhd_response"}
-        snap = data.get("fhd_host_snapshot")
-        if not isinstance(snap, dict):
-            return {"included": False, "reason": "missing_fhd_host_snapshot"}
-        return {"included": True, **snap}
-    except RECOVERABLE_ERRORS as exc:
-        logger.warning("fetch fhd reconciliation snapshot failed: %s", exc)
-        return {
-            "included": False,
-            "reason": "fhd_fetch_error",
-            "detail": "宿主对账数据暂时不可用",
-        }
+        resp.raise_for_status()
+        return host_activity(resp.json(), period_start, period_end)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError, OSError, ImportError) as exc:
+        raise incomplete("fhd_host_activity_unavailable") from exc
 
 
 # ---------------------------------------------------------------- 内部工具
@@ -146,8 +132,7 @@ def _fetch_fhd_host_snapshot(
 
 def _parse_dt(s: str) -> datetime:
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        return dt.replace(tzinfo=None) if dt.tzinfo else dt
+        return utc_instant(s)
     except ValueError as exc:
         raise HTTPException(400, f"日期格式错误（期望 ISO 8601）：{s}") from exc
 
@@ -175,9 +160,9 @@ def _generate_report(
     session,
     period_start: datetime,
     period_end: datetime,
+    snap: dict[str, Any],
 ) -> ReconciliationReport:
-    """按时间段汇总并写入 ReconciliationReport 快照。"""
-    snap = _compute_period_snapshot(session, period_start, period_end)
+    """持久化本次已完整核验的同一份快照。"""
     now = datetime.now(UTC).replace(tzinfo=None)
     report = ReconciliationReport(
         period_start=period_start,
@@ -282,52 +267,41 @@ def api_internal_run_reconciliation_cycle(
 
     sf = get_session_factory()
     with sf() as session:
-        report = _generate_report(session, period_start, period_end)
         snap = _compute_period_snapshot(session, period_start, period_end)
+        report = _generate_report(session, period_start, period_end, snap)
         prev = _previous_confirmed_snapshot(session, period_start)
         skill = _build_skill_payload(
             snap,
             alipay_statement_total_cny=body.alipay_statement_total_cny,
             previous=prev,
         )
+        auto_confirmed = False
+        alert_message: Optional[str] = None
+        skill_status = skill["status"]
+        diff_abs = abs(skill["diff_amount_cny"])
+        if body.auto_confirm:
+            if skill_status == "ok" and diff_abs <= body.auto_confirm_max_diff_cny:
+                report.status = "confirmed"
+                report.confirmed_at = datetime.now(UTC).replace(tzinfo=None)
+                auto_confirmed = True
+            else:
+                alert_message = (
+                    f"自动确认跳过: status={skill_status} diff={diff_abs:.2f} "
+                    f"max={body.auto_confirm_max_diff_cny}"
+                )
+        elif skill_status != "ok":
+            alert_message = f"对账预警: status={skill_status} diff={diff_abs:.2f}"
+
         session.commit()
         session.refresh(report)
-
-    auto_confirmed = False
-    alert_message: Optional[str] = None
-    skill_status = str(skill.get("status") or "ok")
-    diff_abs = abs(float(skill.get("diff_amount_cny") or 0))
-
-    if body.auto_confirm:
-        if skill_status == "ok" and diff_abs <= float(body.auto_confirm_max_diff_cny):
-            now = datetime.now(UTC).replace(tzinfo=None)
-            with sf() as session:
-                row = (
-                    session.query(ReconciliationReport)
-                    .filter(ReconciliationReport.id == report.id)
-                    .first()
-                )
-                if row and row.status == "draft":
-                    row.status = "confirmed"
-                    row.confirmed_at = now
-                    session.commit()
-                    auto_confirmed = True
-        else:
-            alert_message = (
-                f"自动确认跳过: status={skill_status} diff={diff_abs:.2f} "
-                f"max={body.auto_confirm_max_diff_cny}"
-            )
-    elif skill_status != "ok":
-        alert_message = f"对账预警: status={skill_status} diff={diff_abs:.2f}"
-
-    return {
-        "ok": True,
-        "report_id": report.id,
-        "report": _report_row(report),
-        "payment_reconcile": skill,
-        "auto_confirmed": auto_confirmed,
-        "alert_message": alert_message,
-    }
+        return {
+            "ok": True,
+            "report_id": report.id,
+            "report": _report_row(report),
+            "payment_reconcile": skill,
+            "auto_confirmed": auto_confirmed,
+            "alert_message": alert_message,
+        }
 
 
 @router.post("/api/admin/reconciliation/generate")
@@ -345,7 +319,8 @@ def api_generate_report(
 
     sf = get_session_factory()
     with sf() as session:
-        report = _generate_report(session, period_start, period_end)
+        snap = _compute_period_snapshot(session, period_start, period_end)
+        report = _generate_report(session, period_start, period_end, snap)
         session.commit()
         session.refresh(report)
         return {"ok": True, "report": _report_row(report)}
