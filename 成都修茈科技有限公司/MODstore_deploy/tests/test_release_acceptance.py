@@ -11,10 +11,10 @@
 from __future__ import annotations
 
 import uuid
-
-import pytest
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from modstore_server.release_acceptance import (
     judge_release_acceptance,
@@ -175,7 +175,6 @@ class TestAcceptanceEndpoint:
             assert verdict["verdict"] == "accepted"
             assert verdict["version"] == version
 
-            import pytest
             from fastapi import HTTPException
 
             with pytest.raises(HTTPException) as excinfo:
@@ -257,7 +256,9 @@ class TestAcceptanceEndpoint:
 
 @pytest.mark.parametrize("count", [1999, 2000, 3000])
 @pytest.mark.parametrize("failure_status", ["failed", "rolled_back", "revoked"])
-def test_acceptance_keeps_old_device_failure_beyond_global_limit(client, count, failure_status):
+def test_acceptance_keeps_old_device_failure_beyond_global_limit(
+    client, count, failure_status
+):
     from modstore_server.db.delivery_commerce import UpdateInstallationReceipt
     from modstore_server.models import User, get_session_factory
     from modstore_server.update_installation_api import get_release_acceptance
@@ -276,7 +277,9 @@ def test_acceptance_keeps_old_device_failure_beyond_global_limit(client, count, 
         sha = "a" * 40
         timestamp = datetime(2026, 1, 1)
 
-        def receipt(device, platform, status, offset, *, build=sha, channel="stable", target=version):
+        def receipt(
+            device, platform, status, offset, *, build=sha, channel="stable", target=version
+        ):
             return UpdateInstallationReceipt(
                 user_id=admin.id,
                 installation_id=f"{suffix}-{device}",
@@ -297,11 +300,13 @@ def test_acceptance_keeps_old_device_failure_beyond_global_limit(client, count, 
             for i in range(count)
         )
         # These later receipts do not belong to the requested release.
-        db.add_all([
-            receipt("old", "win32", "installed", count + 1, build="b" * 40),
-            receipt("old", "win32", "installed", count + 2, channel="staging"),
-            receipt("old", "win32", "installed", count + 3, target=version + "-other"),
-        ])
+        db.add_all(
+            [
+                receipt("old", "win32", "installed", count + 1, build="b" * 40),
+                receipt("old", "win32", "installed", count + 2, channel="staging"),
+                receipt("old", "win32", "installed", count + 3, target=version + "-other"),
+            ]
+        )
         db.commit()
 
         def verdict():
