@@ -69,7 +69,6 @@ function formatTime(value: string | undefined): string {
 }
 
 async function openWorkspace(task: AgentTaskSummary): Promise<void> {
-  if (taskUnreadCount(task) > 0) await store.markTaskRead(task.task_id)
   const conversationId = String(task.conversation_id || task.workspace_id || task.task_id).trim()
   await router.push({
     name: 'task-workspace',

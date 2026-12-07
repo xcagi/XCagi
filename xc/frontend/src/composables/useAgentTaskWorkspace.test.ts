@@ -113,7 +113,7 @@ describe('useAgentTaskWorkspace', () => {
     expect(state.activeTaskId.value).toBe(task.id)
     expect(state.expandedTaskIds.value).toContain(task.id)
     expect(state.onOpenConversation).toHaveBeenCalledWith('conversation-monthly')
-    expect(apiMock.markTaskRead).toHaveBeenCalledWith('conversation-monthly')
+    expect(apiMock.markTaskRead).not.toHaveBeenCalled()
   })
 
   it('controls the exact active run and refreshes the durable snapshot', async () => {

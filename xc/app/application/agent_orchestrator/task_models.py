@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
@@ -103,6 +105,17 @@ class AgentTask:
     def touch(self) -> None:
         self.updated_at = utc_now_iso()
 
+    def result_read_version(self) -> str:
+        """Bind clients to the same result and revision as the repository CAS."""
+        if self.status != "completed":
+            return ""
+        identity = [
+            self.tenant_id, self.user_id, self.task_id, self.active_run_id, self.attempt,
+            self.updated_at, self.metadata.get("business_result"), self.metadata.get("artifacts"),
+        ]
+        encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
     def to_dict(self) -> dict[str, Any]:
         from app.application.agent_orchestrator.run_state_dimensions import STATE_DIMENSION_FIELDS
 
@@ -137,6 +150,7 @@ class AgentTask:
             "state_protocol": STATE_DIMENSION_PROTOCOL,
             **dimensions,
             "attention_state": attention,
+            "result_read_version": self.result_read_version(),
             "unread_count": int(attention == "result_unread"),
             "approval_required": dimensions["approval_status"] == "pending",
             "active_run_id": self.active_run_id,
@@ -338,6 +352,9 @@ def acknowledge_task_projection(
         candidate.attempt,
         candidate.updated_at,
     ):
+        return copy.deepcopy(current)
+    observed = candidate.metadata.get("observed_read_version")
+    if observed is not None and current.result_read_version() != observed:
         return copy.deepcopy(current)
     saved = copy.deepcopy(current)
     if run is not None:

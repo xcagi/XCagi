@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import AgentTaskRuntimePanel from './AgentTaskRuntimePanel.vue'
@@ -490,6 +491,26 @@ describe('AgentTaskRuntimePanel', () => {
       goal_digest: 'g', verification_report_digest: 'v', evidence_digest: 'e', response_digest: 'r',
       result_digest: 'result-1', generation: 1, artifacts: [], manifest_sha256: 'a'.repeat(64),
     }, acceptance: null,
+  })
+
+  it.each([true, false])('confirms only the displayed result with its authoritative receipt (matching %s)', async (matches) => {
+    setActivePinia(createPinia())
+    const source = deliveryTask()
+    const wrapper = mountTask({ ...source, payload: { ...source.payload,
+      attentionState: 'result_unread', resultReadVersion: 'seen-a', finalOutput: { message: '核对完毕' } } })
+    const markRead = vi.spyOn(agentRunsApi, 'markTaskRead').mockResolvedValue({
+      success: true, data: { task_id: 'task-1', active_run_id: 'run-1', result_read_version: matches ? 'seen-a' : 'new-b',
+        attention_state: '' } as AgentTaskSummary,
+    })
+    const button = wrapper.get('[data-read-version]')
+    expect(markRead).not.toHaveBeenCalled()
+    await button.trigger('click')
+    await flushPromises()
+    expect(markRead).toHaveBeenCalledExactlyOnceWith('task-1', 'seen-a')
+    expect(Boolean(wrapper.emitted('refresh'))).toBe(matches)
+    expect(button.text()).toBe(matches ? '已读' : '标记此成果已读')
+    expect(wrapper.text().includes('已读状态未确认')).toBe(!matches)
+    wrapper.unmount()
   })
 
   it('requires explicit version review and a separate customer decision, without marking read as acceptance', async () => {

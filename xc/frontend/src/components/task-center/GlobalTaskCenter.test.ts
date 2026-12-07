@@ -168,7 +168,7 @@ describe('GlobalTaskCenter', () => {
 
     await wrapper.get('.task-center-item').trigger('click')
     await flushPromises()
-    expect(apiMock.markTaskRead).toHaveBeenCalledWith('task-result')
+    expect(apiMock.markTaskRead).not.toHaveBeenCalled()
     expect(router.currentRoute.value.name).toBe('task-workspace')
     expect(router.currentRoute.value.params.taskId).toBe('task-result')
     expect(router.currentRoute.value.query.conversation).toBe('chat-result')

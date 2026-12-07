@@ -90,7 +90,7 @@ describe('agentRunsApi', () => {
   it('reads and archives durable tasks', async () => {
     await agentRunsApi.listTasks({ limit: 25, include_archived: false })
     await agentRunsApi.getTask('task-1')
-    await agentRunsApi.markTaskRead('task/1')
+    await agentRunsApi.markTaskRead('task/1', 'observed-1')
     await agentRunsApi.getTaskRuntime()
     await agentRunsApi.archiveTask('task-1')
 
@@ -99,7 +99,7 @@ describe('agentRunsApi', () => {
       include_archived: false,
     }, { timeoutMs: 30000, quiet: true })
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/tasks/task-1')
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', {})
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' })
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/task-runtime')
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task-1/archive', {})
     expect(agentRunsApi.taskEventStreamPath()).toBe('/api/agent/tasks/events/stream')
@@ -201,14 +201,14 @@ describe('agentRunsApi', () => {
   it('covers artifact url download, task creation, read marking, and clarification submission', async () => {
     await agentRunsApi.downloadArtifactUrl('/api/agent/runs/r1/artifacts/a1')
     await agentRunsApi.createTask({ title: 't', tool_id: 'orders', action: 'create', params: {} })
-    await agentRunsApi.markTaskRead('task/1')
+    await agentRunsApi.markTaskRead('task/1', 'observed-1')
     await agentRunsApi.answerClarification('run/1', { step_id: 's1', parameters: { ok: true } })
 
     expect(apiMock.download).toHaveBeenCalledWith('/api/agent/runs/r1/artifacts/a1')
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks', {
       title: 't', tool_id: 'orders', action: 'create', params: {},
     })
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', {})
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' })
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/clarification', {
       step_id: 's1', parameters: { ok: true },
     })

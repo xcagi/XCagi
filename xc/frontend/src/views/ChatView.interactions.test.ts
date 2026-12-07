@@ -624,11 +624,11 @@ describe('ChatView interactions', () => {
     expect(voiceChatBridge.value?.messages).toBeNull()
   })
 
-  it('任务工作区显示任务标题并登记已读', async () => {
+  it('任务工作区显示任务标题并保留未读', async () => {
     taskCenterStoreMock.tasks.value = [{ task_id: 'task-42', title: '发货任务', status: 'running' }]
     const wrapper = await mountChatView({ workspaceTaskId: 'task-42' })
     expect(wrapper.get('.workspace-title').text()).toBe('发货任务')
-    expect(taskCenterStoreMock.markTaskRead).toHaveBeenCalledWith('task-42')
+    expect(taskCenterStoreMock.markTaskRead).not.toHaveBeenCalled()
   })
 
   it('工作区控制条把动作透传给任务中心', async () => {

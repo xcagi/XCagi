@@ -19,7 +19,6 @@ interface RoutedTaskWorkspaceOptions {
   activeTaskId: Ref<string>
   taskSummaries?: Ref<AgentTaskSummary[]>
   loadSession: (conversationId: string) => Promise<void>
-  markTaskRead?: (taskId: string) => Promise<void>
 }
 
 export function resolveWorkspaceSessionId(props: RoutedTaskWorkspaceProps): string {
@@ -76,15 +75,6 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
         void options.loadSession(conversationId)
       }
     },
-  )
-  watch(
-    workspaceTaskId,
-    (taskId) => {
-      if (!taskId) return
-      const markRead = options.markTaskRead ? options.markTaskRead(taskId) : agentRunsApi.markTaskRead(taskId).then(() => undefined)
-      void markRead.catch(() => undefined)
-    },
-    { immediate: true },
   )
 
   return {

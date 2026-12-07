@@ -2055,12 +2055,18 @@ def test_completed_workspace_result_is_durably_marked_read_per_tenant(
     assert unread["attention_state"] == "result_unread"
     assert unread["unread_count"] == 1
 
-    marked = client.post(f"/api/agent/tasks/{body['task_id']}/read")
+    path = f"/api/agent/tasks/{body['task_id']}/read"
+    for stale in ({}, {"observed_version": "0" * 64}):
+        conflict = client.post(path, json=stale)
+        assert conflict.status_code == 409
+        assert conflict.json()["data"]["attention_state"] == "result_unread"
+    observed = {"observed_version": unread["result_read_version"]}
+    marked = client.post(path, json=observed)
     assert marked.status_code == 200
     assert marked.json()["data"]["attention_state"] == ""
     assert marked.json()["data"]["unread_count"] == 0
     assert marked.json()["data"]["metadata"]["read_at"]
-    assert client.post(f"/api/agent/tasks/{body['task_id']}/read").status_code == 200
+    assert client.post(path, json=observed).json()["data"]["metadata"]["read_at"] == marked.json()["data"]["metadata"]["read_at"]
     persisted = client.get("/api/agent/tasks").json()["data"][0]
     assert persisted["attention_state"] == ""
     assert persisted["unread_count"] == 0

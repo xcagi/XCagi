@@ -571,7 +571,6 @@ const { workspaceTaskId, workspaceMode, visibleTaskList, visibleFilteredTaskList
     activeTaskId,
     loadSession,
     taskSummaries: storeToRefs(taskCenterStore).tasks,
-    markTaskRead: taskCenterStore.markTaskRead,
   })
 
 // Workspace commands are UI intents, not agent or business execution routes.

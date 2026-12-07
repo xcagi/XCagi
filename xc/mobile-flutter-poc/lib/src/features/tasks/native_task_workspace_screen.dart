@@ -31,6 +31,7 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
     with WidgetsBindingObserver {
   late final NativeWorkspaceSession _session;
   Timer? _timer;
+  String? _unconfirmedReadVersion;
   bool _foreground = true;
   int _lifecycleEpoch = 0;
 
@@ -127,7 +128,9 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
         _stale = !_foreground;
         _error = null;
       });
-      if (task['attention_state'] == 'result_unread' && !_reading) {
+      if (task['attention_state'] == 'result_unread' && !_reading &&
+          task['result_read_version'] is String && (task['result_read_version'] as String).isNotEmpty &&
+          task['result_read_version'] != _unconfirmedReadVersion) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (_isCurrent(epoch) &&
               identical(_task, task) &&
@@ -174,6 +177,11 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
     }
   }
 
+  Future<void> _refreshTask() async {
+    _unconfirmedReadVersion = null;
+    await _load();
+  }
+
   Future<void> _markRead() async {
     if (_reading || _stale || !_foreground || !_session.active ||
         _task?['attention_state'] != 'result_unread') {
@@ -181,17 +189,25 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
     }
     _reading = true;
     final epoch = _lifecycleEpoch;
-    final displayed = _task;
+    final displayed = _task!;
+    final version = displayed['result_read_version'];
     try {
-      await _session.request('$_path/read', method: 'POST', body: {});
+      final response = await _session.request('$_path/read', method: 'POST',
+          body: {'observed_version': version});
+      final updated = _map(response['data']);
+      if (response['success'] != true || updated['task_id'] != widget.taskId ||
+          updated['result_read_version'] != version || updated['attention_state'] != '') {
+        throw StateError('未确认当前成果版本');
+      }
       if (_isCurrent(epoch) && identical(_task, displayed)) {
         setState(() {
-          _task = {...?_task, 'attention_state': ''};
+          _task = {...displayed, 'attention_state': updated['attention_state'], 'unread_count': updated['unread_count']};
           if (_message?.startsWith('已读状态未同步') == true) _message = null;
         });
       }
     } catch (error) {
-      if (_isCurrent(epoch)) {
+      if (_isCurrent(epoch) && identical(_task, displayed)) {
+        _unconfirmedReadVersion = version as String;
         setState(() {
           _message = '已读状态未同步，请刷新重试：${mobileErrorText(error)}';
         });
@@ -510,16 +526,14 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
               actions: [
                 IconButton(
                     onPressed:
-                        _loading || _busy || !_session.active ? null : _load,
+                        _loading || _busy || !_session.active ? null : _refreshTask,
                     tooltip: '刷新任务',
                     icon: const Icon(Icons.refresh))
               ]),
           if (_loading || _busy) const LinearProgressIndicator(),
           Expanded(
               child: RefreshIndicator(
-                  onRefresh: () async {
-                    await _load();
-                  },
+                  onRefresh: _refreshTask,
                   child: ListView(
                       padding: const EdgeInsets.all(20),
                       physics: const AlwaysScrollableScrollPhysics(),

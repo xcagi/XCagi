@@ -196,22 +196,24 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     await refreshDetail()
   }
 
-  async function markTaskRead(taskId: string): Promise<void> {
+  async function markTaskRead(taskId: string, observedVersion: string): Promise<AgentTaskSummary | undefined> {
     const id = String(taskId || '').trim()
-    if (!id) return
+    if (!id || !observedVersion) return
     const requestedScopeVersion = scopeVersion
     try {
-      const response = await agentRunsApi.markTaskRead(id)
+      const response = await agentRunsApi.markTaskRead(id, observedVersion)
       if (requestedScopeVersion !== scopeVersion) return
       const updated = response.data
-      if (updated) {
-        const summary = tasks.value.find((task) => task.task_id === id)
-        if (summary?.active_run_id && summary.active_run_id !== updated.active_run_id) return
-        const task = mergeTaskSnapshot(mergeTaskSnapshot(updated, summary), selectedTask.value)
-        tasks.value = tasks.value.map((current) => (current.task_id === id ? { ...current, ...task } : current))
-        if (selectedTaskId.value === id) selectedTask.value = task
-      }
+      if (!response.success || updated?.task_id !== id || updated.result_read_version !== observedVersion ||
+          updated.attention_state !== '') return
+      const summary = tasks.value.find((task) => task.task_id === id)
+      if (summary?.result_read_version && summary.result_read_version !== observedVersion) return
+      if (summary?.active_run_id && summary.active_run_id !== updated.active_run_id) return
+      const task = mergeTaskSnapshot(mergeTaskSnapshot(updated, summary), selectedTask.value)
+      tasks.value = tasks.value.map((current) => (current.task_id === id ? { ...current, ...task } : current))
+      if (selectedTaskId.value === id) selectedTask.value = task
       error.value = ''
+      return updated
     } catch (reason) {
       if (requestedScopeVersion !== scopeVersion) return
       error.value = errorMessage(reason)

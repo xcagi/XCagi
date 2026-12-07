@@ -52,6 +52,13 @@
       <p>{{ resultSummary }}</p>
     </div>
     <AgentArtifactDownloadList :files="downloadableArtifacts" :scope="task.id" />
+    <div v-if="(resultSummary || downloadableArtifacts.length) && payload.attentionState === 'result_unread' && payload.resultReadVersion" class="task-actions">
+      <button type="button" class="btn btn-secondary btn-sm" :disabled="readPending || readReceipt === payload.resultReadVersion"
+        :data-read-version="payload.resultReadVersion" :data-read-task="payload.taskId" @click="markObservedResult">
+        {{ readReceipt === payload.resultReadVersion ? '已读' : '标记此成果已读' }}
+      </button>
+      <span v-if="readError" role="status">{{ readError }}</span>
+    </div>
     <section v-if="canReviewDelivery" class="agent-result-verification agent-delivery-review" aria-label="交付签收">
       <strong>交付签收</strong>
       <button type="button" class="btn btn-secondary btn-sm" :disabled="deliveryPending" @click="loadDelivery">
@@ -118,6 +125,7 @@ import AgentClarificationForm, { type ClarificationQuestion } from './AgentClari
 import { activeRunIdOfTask } from '@/utils/agentTaskWorkspaceModel'
 import type { AgentArtifact, AgentDeliveryReview, AgentRunStep, AgentToolCall, AgentVerificationReport, AgentVerificationStatus } from '@/api/agentRuns'
 import agentRunsApi from '@/api/agentRuns'
+import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { readActiveModIdFromStorage } from '@/utils/chatStorageKeys'
 import { productReadScopeKey } from '@/utils/productReadAccountScope'
@@ -127,6 +135,8 @@ import type { TaskItem } from '@/composables/useChatPersistence'
 
 type AgentTaskPayload = {
   taskId?: string
+  attentionState?: string
+  resultReadVersion?: string
   runCount?: number
   attempt?: number
   workspaceId?: string
@@ -183,6 +193,30 @@ const deliveryNeedsRefresh = ref(false)
 let deliveryEpoch = 0
 let deliveryReviewScope = ''
 const deliveryScope = () => JSON.stringify([props.task.id, runId.value, getAuthSessionEpoch(), productReadScopeKey(readActiveModIdFromStorage()), payload.value.taskId, rawRunStatus.value, props.task.updatedAt])
+const readPending = ref(false)
+const readReceipt = ref('')
+const readError = ref('')
+watch(deliveryScope, () => { readReceipt.value = ''; readError.value = '' }, { flush: 'sync' })
+async function markObservedResult(event: MouseEvent): Promise<void> {
+  const { readVersion, readTask } = (event.currentTarget as HTMLButtonElement).dataset
+  if (!readTask || !readVersion || readPending.value || document.hidden ||
+      readTask !== payload.value.taskId || readVersion !== payload.value.resultReadVersion) return
+  const scope = deliveryScope()
+  readPending.value = true
+  readError.value = ''
+  try {
+    const updated = await useAgentTaskCenterStore().markTaskRead(readTask, readVersion)
+    if (scope !== deliveryScope()) return
+    if (updated?.task_id !== readTask || updated.result_read_version !== readVersion ||
+        updated.attention_state !== '') throw new Error('unconfirmed')
+    readReceipt.value = readVersion
+    emit('refresh')
+  } catch {
+    if (scope === deliveryScope()) readError.value = '已读状态未确认，请刷新并查看当前成果。'
+  } finally {
+    readPending.value = false
+  }
+}
 function retireDelivery(): void {
   deliveryEpoch++
   delivery.value = null
