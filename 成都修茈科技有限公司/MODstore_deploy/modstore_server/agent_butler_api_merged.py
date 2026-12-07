@@ -920,6 +920,32 @@ def _looks_like_public_draft(text: str) -> bool:
     return bool(_PUBLIC_DRAFT_MARKER.search(text))
 
 
+def _public_reply_looks_cut_off(text: Any) -> bool:
+    if not isinstance(text, str):
+        return False
+    # Code examples can contain literal quotes. A Markdown fence closes only
+    # with the same delimiter and at least the opening width.
+    fence = ""
+    tail = ""
+    for line in text.splitlines():
+        match = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
+        if fence:
+            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+                fence = ""
+                tail = ""
+        elif match and not (match[1][0] == "\x60" and "\x60" in match[2]):
+            fence = match[1]
+        elif line.strip():
+            tail = line
+    if fence:
+        return True
+    tail = re.sub(r"\x60+[^\x60\n]*\x60+", "", tail)
+    if tail.rstrip().endswith(("。", "！", "？", ".", "!", "?")):
+        return False
+    quotes = (("“", "”"), ("「", "」"), ("『", "』"))
+    return any(tail.rfind(left) > tail.rfind(right) for left, right in quotes)
+
+
 def _public_final_answer(response: dict[str, Any]) -> str:
     """Only a completed, public-facing answer may cross the anonymous API boundary."""
     if not response.get("ok"):
@@ -934,9 +960,8 @@ def _public_final_answer(response: dict[str, Any]) -> str:
         )
     ) or _looks_like_public_draft(text):
         raise RuntimeError("模型返回非正式答复")
-    # A provider may claim stop despite an unfinished Markdown fence.
-    if len(re.findall(r"(?m)^\s*```", text)) % 2:
-        raise RuntimeError("模型回复包含未结束的代码块")
+    if _public_reply_looks_cut_off(text):
+        raise RuntimeError("模型回复在段落中途结束")
     return text
 
 
@@ -944,14 +969,18 @@ def _validate_public_corp_messages(body: CorpChatDTO) -> None:
     """Bound untrusted content before shortcuts, RAG or inference."""
     if not any(message.role == "user" for message in body.messages):
         raise _facade().HTTPException(400, "messages 须包含至少一条 user 消息")
+    if body.messages[-1].role != "user":
+        raise _facade().HTTPException(422, "最后一条消息须为访客提问")
     text_size = 0
     image_size = 0
     image_count = 0
     for message in body.messages:
         if message.role not in {"user", "assistant"}:
-            continue
+            raise _facade().HTTPException(422, "咨询消息角色不正确")
         content = message.content
         if isinstance(content, str):
+            if not content.strip():
+                raise _facade().HTTPException(422, "消息内容不能为空")
             if len(content) > (24000 if message.role == "assistant" else 16000):
                 raise _facade().HTTPException(413, "单条咨询内容过长")
             text_size += len(content)
@@ -1091,8 +1120,9 @@ async def butler_corp_chat(
         msgs[0]["content"] += "\n\n服务端将在正式答复前展示当前软件收费事实。请重点回答其余实际业务问题，不重复报价，不承诺未知服务。"
     try:
         async with asyncio.timeout(90):
-            # Bounded public budget, with at most one retry for an explicit length stop.
-            token_budget = max(2048, body.max_tokens or 2048)
+            advisor = body.page_id == "solutions"
+            token_budget = max(3072 if advisor else 2048, body.max_tokens or 2048)
+            retry_budget = 8192 if advisor else 4096
             raw_response = await _facade().chat_dispatch(
                 provider,
                 api_key=api_key,
@@ -1102,21 +1132,28 @@ async def butler_corp_chat(
                 max_tokens=token_budget,
                 forbid_reasoning_fallback=True,
             )
-            # Do not retry arbitrary upstream failures or double-charge on a timeout.
-            # A known incomplete completion can be retried once at the existing ceiling.
-            if (
-                str(raw_response.get("finish_reason") or "").lower() in {"length", "max_tokens"}
-                and token_budget < 4096
-            ):
+            finish = str(raw_response.get("finish_reason") or "").lower()
+            cut_off = finish in {"length", "max_tokens"} or (
+                advisor and finish in {"stop", "end_turn", "stop_sequence"}
+                and _public_reply_looks_cut_off(raw_response.get("content"))
+            )
+            if cut_off and token_budget < retry_budget:
+                # Restart from the question and trusted inputs. Omit the partial text and trace.
+                retry_messages = [
+                    {**msgs[0], "content": msgs[0]["content"] + "\n请精简篇幅，一次完整答完本轮所有问题。"},
+                    *msgs[1:],
+                ]
                 raw_response = await _facade().chat_dispatch(
                     provider,
                     api_key=api_key,
                     base_url=base_url,
                     model=model,
-                    messages=msgs,
-                    max_tokens=4096,
+                    messages=retry_messages,
+                    max_tokens=retry_budget,
                     forbid_reasoning_fallback=True,
                 )
+            if not raw_response.get("ok") and not raw_response.get("finish_reason") and not raw_response.get("reasoning_trace"):
+                raise _facade().HTTPException(503, "官网咨询助手暂不可用，请稍后重试。")
             text = _public_final_answer(raw_response)
             if asks_software_or_service:
                 _reject_conflicting_software_quote(text)
