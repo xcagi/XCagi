@@ -10,11 +10,18 @@
 
 from __future__ import annotations
 
+import json
+import logging
+from dataclasses import replace
+from unittest.mock import Mock
+
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.application.dataset_rag.models import DatasetAccessContext
 from app.application.dataset_rag_app_service import DatasetRagApplicationService
+from app.fastapi_routes.knowledge.access import _dataset_read_tenant_scope
+from app.fastapi_routes.knowledge.read_views import DatasetViews
 from app.fastapi_routes.knowledge.view_routes import DatasetViewRoutes
 
 
@@ -70,7 +77,11 @@ def test_feedback_records_and_summarizes(tmp_path) -> None:
     assert summary["up"] == 2
     assert summary["down"] == 1
     assert summary["satisfaction"] == round(2 / 3, 4)
-    assert summary["latest"][0]["comment"] == "答非所问"
+    assert summary["latest"] == []  # Source names alone cannot establish document authorization.
+    review = service.feedback_summary(
+        "kb-refund", access_context=_ctx(permissions=frozenset({"dataset.admin"}))
+    )
+    assert review["latest"][0]["comment"] == "答非所问"
 
 
 def test_feedback_is_tenant_scoped(tmp_path) -> None:
@@ -156,3 +167,89 @@ def test_full_feedback_store_only_replaces_the_current_tenants_oldest(tmp_path, 
     assert service.feedback_summary("kb-refund", access_context=_ctx("a"))["up"] == 1
     assert service.feedback_summary("kb-refund", access_context=_ctx("b"))["down"] == 1
     assert service.feedback_summary("kb-refund", access_context=_ctx("c"))["total"] == 0
+
+
+def test_feedback_details_require_current_sources_after_restart(tmp_path):
+    service = _service(tmp_path)
+    reader = _ctx()
+    editor = _ctx(permissions=frozenset({"dataset.read", "dataset.write"}))
+    reviewer = _ctx(permissions=frozenset({"dataset.admin"}))
+    principals = {
+        "author": reader,
+        "peer": replace(reader, actor_id="bob"),
+        "reviewer": reviewer,
+        "outside": _ctx("other"),
+        "outside-reviewer": replace(reviewer, tenant_id="other"),
+    }
+    view = DatasetViews(
+        service=lambda: service,
+        access=lambda request: principals[request.headers["subject"]],
+        tenant_scope=_dataset_read_tenant_scope,
+        memories=Mock(),
+        dataset_id="kb",
+        logger=logging.getLogger(__name__),
+    )
+    app = FastAPI()
+    app.include_router(DatasetViewRoutes(views=lambda: view).router)
+    documents = []
+    for source in ("first", "second"):
+        stored = service.ingest_document(
+            dataset_id="kb",
+            source=source,
+            text=source + " document",
+            access_context=editor,
+            metadata={"acl": {"allow_actors": ["alice"]}},
+        )
+        assert stored["success"]
+        documents.append(stored["document"]["document_id"])
+    with TestClient(app) as client:
+        path = "/datasets/kb/feedback"
+
+        def latest(subject):
+            response = client.get(path, headers={"subject": subject})
+            assert response.status_code == 200
+            return response.json()
+
+        saved = client.post(
+            path,
+            headers={"subject": "author"},
+            json={
+                "rating": "up",
+                "answer": "synthetic combined result",
+                "comment": "synthetic quality note",
+                "citations": [{"document_id": doc_id} for doc_id in documents],
+            },
+        )
+        assert saved.status_code == 200 and saved.json()["success"]
+        assert latest("author")["latest"][0]["answer"] == "synthetic combined result"
+        assert latest("peer")["latest"] == []
+        assert latest("outside")["total"] == latest("outside-reviewer")["total"] == 0
+        assert latest("reviewer")["up"] == 1
+        assert service.update_document_acl(
+            "kb",
+            documents[1],
+            acl={"deny_actors": ["alice"]},
+            access_context=reviewer,
+        )["success"]
+        service = _service(tmp_path)
+        denied = latest("author")
+        assert denied["up"] == 1 and denied["latest"] == []
+        assert "synthetic" not in json.dumps(denied)
+        assert latest("reviewer")["latest"][0]["answer"] == "synthetic combined result"
+        # Reopening the file proves the raw review survived the narrower read.
+        persisted = json.loads((tmp_path / "dataset_feedback.json").read_text())
+        assert persisted["datasets"]["kb"][0]["source_document_ids"] == documents
+
+
+def test_legacy_feedback_without_document_id_is_aggregate_only_for_its_author(tmp_path):
+    service = _service(tmp_path)
+    assert _record(service, "up", comment="private legacy note")["success"]
+    path = tmp_path / "dataset_feedback.json"
+    payload = json.loads(path.read_text())
+    del payload["datasets"]["kb-refund"][0]["source_document_ids"]
+    path.write_text(json.dumps(payload))
+    snapshot = path.read_bytes()
+    service = _service(tmp_path)
+    summary = service.feedback_summary("kb-refund", access_context=_ctx())
+    assert summary["up"] == 1 and summary["latest"] == []
+    assert path.read_bytes() == snapshot
