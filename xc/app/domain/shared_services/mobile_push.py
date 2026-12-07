@@ -146,6 +146,32 @@ def enqueue_outbox(
         return False
 
 
+def _exclusive_fcm_rows(db, user_id):
+    """Suppress ambiguous FCM destinations without changing any owner's binding."""
+    from sqlalchemy import func
+    from sqlalchemy.orm import aliased
+
+    from app.db.models.mobile_device import MobileDeviceToken
+
+    def token_for(model):
+        return func.trim(func.coalesce(func.nullif(model.push_token, ""), model.fcm_token, ""))
+
+    def is_fcm(model):
+        return func.lower(func.trim(func.coalesce(model.push_provider, "fcm"))).in_(("", "fcm"))
+
+    other = aliased(MobileDeviceToken)
+    token = token_for(MobileDeviceToken)
+    conflicting_owner = db.query(other.id).filter(
+        other.user_id != MobileDeviceToken.user_id,
+        is_fcm(other),
+        token_for(other) == token,
+    ).exists()
+    return db.query(MobileDeviceToken).filter(
+        MobileDeviceToken.user_id == user_id,
+        ~is_fcm(MobileDeviceToken) | ~conflicting_owner,
+    ).all()
+
+
 def notify_user(
     user_id: int, title: str, body: str, data: Optional[Dict[str, Any]] = None
 ) -> Dict[str, bool]:
@@ -156,7 +182,7 @@ def notify_user(
         bind = db.get_bind()
         if not sa_inspect(bind).has_table(MobileDeviceToken.__tablename__):
             cast("Table", MobileDeviceToken.__table__).create(bind, checkfirst=True)
-        rows = db.query(MobileDeviceToken).filter(MobileDeviceToken.user_id == user_id).all()
+        rows = _exclusive_fcm_rows(db, user_id)
         devices = [
             {
                 "push_provider": getattr(r, "push_provider", None) or "fcm",
