@@ -10,6 +10,17 @@ assert.ok(expectedAsset, 'solutions.html must reference the versioned widget')
 const browser = await chromium.launch({ channel: 'chrome' })
 try {
   const page = await browser.newPage()
+  const publicChat = request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/corp-chat')
+  page.on('request', request => {
+    if (publicChat(request)) console.log('Public chat request sent')
+  })
+  page.on('requestfailed', request => {
+    if (publicChat(request)) console.log('Public chat transport', request.failure()?.errorText)
+  })
+  page.on('response', response => {
+    if (publicChat(response.request())) console.log('Public chat HTTP', response.status())
+  })
+  page.on('pageerror', error => console.log('Page error', error.name))
   const failures = []
   function check(condition, label) {
     console.log((condition ? 'PASS ' : 'FAIL ') + label)

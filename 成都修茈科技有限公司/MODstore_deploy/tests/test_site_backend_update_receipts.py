@@ -87,6 +87,11 @@ case "$3" in
   *) exit 9 ;;
 esac
 """, True)
+    put(live / ".venv/bin/python", """#!/bin/sh
+test "$1:$2" = "-m:pip" || exit 9
+shift 2
+exec "$(dirname "$0")/pip" "$@"
+""", True)
     state = tmp_path / "state"
     state.mkdir()
     env = {
