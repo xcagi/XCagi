@@ -839,6 +839,41 @@ def test_dataset_version_diff_rollback_and_rebuild_job_persist(make_dataset_serv
     assert reloaded_job["job"]["status"] == "completed"
 
 
+@pytest.mark.parametrize("mirror_tenant", ["tenant-a", "tenant-b"])
+def test_rollback_restores_requested_source_with_duplicate_content(
+    make_dataset_service, mirror_tenant
+) -> None:
+    svc = make_dataset_service(embedder=_xcauto_embedding)
+    args = {"dataset_id": "versioned", "tenant_id": "tenant-a", "source": "policy.md"}
+    old_text = "Tenant A policy uses the local model."
+    new_text = "Tenant A policy uses the XCauto model."
+    assert svc.ingest_document(**args, text=old_text, chunk_strategy="fixed")["success"]
+    assert svc.ingest_document(**args, text=new_text, chunk_strategy="fixed")["success"]
+    mirror_args = {"dataset_id": "versioned", "tenant_id": mirror_tenant, "source": "mirror.md"}
+    mirror = svc.ingest_document(
+        **mirror_args, text=old_text, chunk_strategy="fixed", allow_duplicate=True
+    )
+    assert mirror["success"] and mirror["document"]["source"] == "mirror.md"
+
+    rollback = svc.rollback_document_version(**args, target_version=1)
+    assert rollback["success"] and rollback["document_persisted"]
+    assert not rollback.get("duplicate")
+    assert rollback["document"]["source"] == "policy.md"
+    assert rollback["document"]["tenant_id"] == "tenant-a"
+    assert rollback["document"]["version"] == 3
+    assert rollback["document"]["metadata"]["rollback_from_version"] == 1
+
+    reloaded = make_dataset_service(embedder=_xcauto_embedding)
+    restored = reloaded.diff_versions(**args, from_version=1, to_version="latest")
+    assert restored["success"] and restored["to_version"] == 3
+    assert restored["changed"] is False
+    mirror_readback = reloaded.diff_versions(
+        **mirror_args, from_version=1, to_version="latest"
+    )
+    assert mirror_readback["success"] and mirror_readback["to_version"] == 1
+    assert mirror_readback["to_document"]["document_id"] == mirror["document"]["document_id"]
+
+
 def test_dataset_rebuild_queue_governance_cancel_drain_and_reload(make_dataset_service) -> None:
     options = {
         "embedder": _xcauto_embedding,
