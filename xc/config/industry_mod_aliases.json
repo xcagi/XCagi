@@ -6,6 +6,10 @@
   },
   "retired_runtime_mod_ids": ["taiyangniao-pro"],
   "industry_to_canonical_mod_id": {
+    "医疗健康": "healthcare-service-industry",
+    "教育": "education-training-industry",
+    "养老护理": "eldercare-nursing-industry",
+    "社会服务": "social-work-service-industry",
     "通用": "xcagi-planner-bridge",
     "饰品包装": "accessories-packaging-industry",
     "考勤": "attendance-industry",

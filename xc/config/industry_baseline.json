@@ -8,6 +8,10 @@
   "system_mod_ids": ["attendance-industry"],
   "legacy_only_industry_ids": ["考勤"],
   "onboarding_open_industry_ids": [
+    "医疗健康",
+    "教育",
+    "养老护理",
+    "社会服务",
     "通用",
     "饰品包装",
     "涂料",
@@ -17,6 +21,30 @@
     "物流"
   ],
   "industry_packages": {
+    "医疗健康": {
+      "mod_id": "healthcare-service-industry",
+      "product_name": "医疗与健康服务行业包",
+      "note": "独立行业基础配置；专属模块尚未实现，按需安装并独立验收。",
+      "initialization_profile": true
+    },
+    "教育": {
+      "mod_id": "education-training-industry",
+      "product_name": "教育与培训行业包",
+      "note": "独立行业基础配置；专属模块尚未实现，按需安装并独立验收。",
+      "initialization_profile": true
+    },
+    "养老护理": {
+      "mod_id": "eldercare-nursing-industry",
+      "product_name": "养老与护理行业包",
+      "note": "独立行业基础配置；专属模块尚未实现，按需安装并独立验收。",
+      "initialization_profile": true
+    },
+    "社会服务": {
+      "mod_id": "social-work-service-industry",
+      "product_name": "社会工作与服务行业包",
+      "note": "独立行业基础配置；专属模块尚未实现，按需安装并独立验收。",
+      "initialization_profile": true
+    },
     "通用": {
       "mod_id": "xcagi-planner-bridge",
       "product_name": "通用基础行业包",
@@ -59,6 +87,10 @@
     }
   },
   "mod_labels": {
+    "healthcare-service-industry": "医疗与健康服务行业包",
+    "education-training-industry": "教育与培训行业包",
+    "eldercare-nursing-industry": "养老与护理行业包",
+    "social-work-service-industry": "社会工作与服务行业包",
     "xcagi-planner-bridge": "智能对话 / Planner 底座",
     "xcagi-neuro-bus-bridge": "智能生态事件总线",
     "accessories-packaging-industry": "饰品包装行业包",
@@ -73,6 +105,46 @@
     "lan-gate-ai-employee": "局域网网关侧栏入口"
   },
   "industries": {
+    "医疗健康": {
+      "summary": "医疗与健康服务：默认通用 ERP；行业专属业务在实际交付后按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge"
+      ]
+    },
+    "教育": {
+      "summary": "教育与培训：默认通用 ERP；行业专属业务在实际交付后按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge"
+      ]
+    },
+    "养老护理": {
+      "summary": "养老与护理：默认通用 ERP；行业专属业务在实际交付后按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge"
+      ]
+    },
+    "社会服务": {
+      "summary": "社会工作与服务：默认通用 ERP；行业专属业务在实际交付后按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge"
+      ]
+    },
     "通用": {
       "summary": "保持干净页面：对话与智能生态即可起步，其它能力按需再补。",
       "host_mod_ids": [],

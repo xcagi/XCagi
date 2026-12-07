@@ -1,0 +1,248 @@
+{
+  "id": "education-training-industry",
+  "name": "教育与培训行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "教育与培训独立行业配置；复用通用 ERP。专属模块需完成真实业务实现及独立验收后启用。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "教育",
+    "name": "教育与培训",
+    "description": "学员、课程、排课与教务",
+    "subsystems": {
+      "students": {
+        "label": "学员档案",
+        "entity": "学员档案",
+        "visible": false,
+        "fields": [
+          {
+            "key": "student_id",
+            "label": "学员编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "display_name",
+            "label": "姓名",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "guardian_reference",
+            "label": "监护人授权引用",
+            "type": "text"
+          },
+          {
+            "key": "enrolled_on",
+            "label": "登记日期",
+            "type": "date",
+            "required": true
+          },
+          {
+            "key": "status",
+            "label": "学员状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "登记、在读、结课、退学；未成年人信息依授权访问。"
+      },
+      "courses": {
+        "label": "课程管理",
+        "entity": "课程管理",
+        "visible": false,
+        "fields": [
+          {
+            "key": "course_id",
+            "label": "课程编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "title",
+            "label": "课程名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "planned_hours",
+            "label": "计划学时",
+            "type": "number",
+            "required": true
+          },
+          {
+            "key": "capacity",
+            "label": "班级容量",
+            "type": "number",
+            "required": true
+          },
+          {
+            "key": "status",
+            "label": "课程状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "草稿→发布→停用；学时和容量必须为正。"
+      },
+      "teachers": {
+        "label": "教师管理",
+        "entity": "教师管理",
+        "visible": false,
+        "fields": [
+          {
+            "key": "teacher_id",
+            "label": "教师编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "display_name",
+            "label": "姓名",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "qualification_reference",
+            "label": "资质引用",
+            "type": "text"
+          },
+          {
+            "key": "specialty",
+            "label": "授课专长",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "教师状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "复用既有组织人员身份；教师资质与课程授权独立，不另建人事系统。"
+      },
+      "class-schedules": {
+        "label": "排课管理",
+        "entity": "排课管理",
+        "visible": false,
+        "fields": [
+          {
+            "key": "session_id",
+            "label": "课次编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "course_id",
+            "label": "课程编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "teacher_id",
+            "label": "教师编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "classroom_id",
+            "label": "教室编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "starts_at",
+            "label": "开始时间",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "ends_at",
+            "label": "结束时间",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "status",
+            "label": "课次状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "待排→已排→完成/取消；校验教师与教室冲突、起止时间。"
+      },
+      "academic-affairs": {
+        "label": "教务管理",
+        "entity": "教务管理",
+        "visible": false,
+        "fields": [
+          {
+            "key": "academic_record_id",
+            "label": "教务编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "student_id",
+            "label": "学员编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "course_id",
+            "label": "课程编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "session_id",
+            "label": "课次编号",
+            "type": "text"
+          },
+          {
+            "key": "attendance_status",
+            "label": "出勤状态",
+            "type": "text"
+          },
+          {
+            "key": "assessment_reference",
+            "label": "考核结果引用",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "教务状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "报名、课次签到、考核、结课；报名容量与重复签到校验；成绩修改需留痕。"
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "商品",
+    "entity_plural": "商品",
+    "query_title": "商品查询",
+    "query_description": "查询通用 ERP 商品",
+    "query_placeholder": "输入商品名称或货号",
+    "records": "业务记录",
+    "entity_list": "商品管理"
+  },
+  "frontend": {
+    "menu": []
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

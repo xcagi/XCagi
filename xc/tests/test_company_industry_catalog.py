@@ -33,7 +33,14 @@ def test_company_identity_does_not_require_or_grant_industry_mod():
         assert filtered["open_industry_ids"] == catalog["open_industry_ids"]
         assert filtered["open_packages"] == catalog["open_packages"]
     rows = {row["industry_id"]: row for row in catalog["open_packages"]}
-    for iid in ("教育", "软件信息", "医疗健康", "酒店"):
+    for iid in ("软件信息", "酒店"):
         assert rows[iid]["mod_id"] == ""
         assert rows[iid]["product_name"] == ""
     assert rows["涂料"]["mod_id"] == "coating-industry"
+    for iid, mod_id in (
+        ("医疗健康", "healthcare-service-industry"),
+        ("教育", "education-training-industry"),
+        ("养老护理", "eldercare-nursing-industry"),
+        ("社会服务", "social-work-service-industry"),
+    ):
+        assert rows[iid]["mod_id"] == mod_id

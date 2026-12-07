@@ -1,6 +1,10 @@
 {
   "schema_version": 1,
   "preset_ids": [
+    "医疗健康",
+    "教育",
+    "养老护理",
+    "社会服务",
     "通用",
     "饰品包装",
     "涂料",
@@ -11,6 +15,118 @@
     "管理端"
   ],
   "presets": {
+    "医疗健康": {
+      "id": "医疗健康",
+      "name": "医疗与健康服务",
+      "scenario": "患者、预约、服务与合规",
+      "welcomeIntro": "你好，我是医疗与健康服务业务助手。",
+      "welcomeBullets": [
+        "管理通用 ERP 业务",
+        "按需安装经验证的行业专属模块"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看 ERP 库存预警",
+          "label": "库存预警"
+        },
+        {
+          "text": "查看通用 ERP 商品",
+          "label": "商品列表"
+        }
+      ],
+      "placeholderNormal": "输入已安装模块支持的业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "货号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
+    "教育": {
+      "id": "教育",
+      "name": "教育与培训",
+      "scenario": "学员、课程、排课与教务",
+      "welcomeIntro": "你好，我是教育与培训业务助手。",
+      "welcomeBullets": [
+        "管理通用 ERP 业务",
+        "按需安装经验证的行业专属模块"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看 ERP 库存预警",
+          "label": "库存预警"
+        },
+        {
+          "text": "查看通用 ERP 商品",
+          "label": "商品列表"
+        }
+      ],
+      "placeholderNormal": "输入已安装模块支持的业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "货号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
+    "养老护理": {
+      "id": "养老护理",
+      "name": "养老与护理",
+      "scenario": "长者、床位、照护与家属服务",
+      "welcomeIntro": "你好，我是养老与护理业务助手。",
+      "welcomeBullets": [
+        "管理通用 ERP 业务",
+        "按需安装经验证的行业专属模块"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看 ERP 库存预警",
+          "label": "库存预警"
+        },
+        {
+          "text": "查看通用 ERP 商品",
+          "label": "商品列表"
+        }
+      ],
+      "placeholderNormal": "输入已安装模块支持的业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "货号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
+    "社会服务": {
+      "id": "社会服务",
+      "name": "社会工作与服务",
+      "scenario": "服务对象、项目、活动与记录",
+      "welcomeIntro": "你好，我是社会工作与服务业务助手。",
+      "welcomeBullets": [
+        "管理通用 ERP 业务",
+        "按需安装经验证的行业专属模块"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看 ERP 库存预警",
+          "label": "库存预警"
+        },
+        {
+          "text": "查看通用 ERP 商品",
+          "label": "商品列表"
+        }
+      ],
+      "placeholderNormal": "输入已安装模块支持的业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "货号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
     "通用": {
       "id": "通用",
       "name": "通用",
