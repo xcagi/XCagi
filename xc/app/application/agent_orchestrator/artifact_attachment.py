@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import copy
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall, artifact_from_dict
+from app.application.agent_orchestrator.run_models import (
+    AgentRun,
+    AgentStep,
+    ToolCall,
+    artifact_from_dict,
+)
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.results import execution_result_envelopes
 
 
 class ArtifactAttachmentMixin:
     """Attach tool artifacts to a run and maintain its artifact metadata."""
-
-    if TYPE_CHECKING:
-        _can_auto_execute: Any
-        _ingest_artifact_to_dataset: Any
 
     def _attach_artifacts_from_payload(
         self,

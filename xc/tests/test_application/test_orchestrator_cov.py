@@ -134,12 +134,9 @@ def test_apply_plan_empty_nodes_sets_blocked():
     run = _make_run()
     plan = _make_plan(nodes=[])
 
-    with (
-        patch(
-            "app.application.agent_orchestrator.orchestrator.get_tool_action_spec",
-            return_value=None,
-        ),
-        patch("app.application.agent_orchestrator.orchestrator.ingest_artifact_to_dataset"),
+    with patch(
+        "app.application.agent_orchestrator.orchestrator.get_tool_action_spec",
+        return_value=None,
     ):
         orch._apply_plan(run, plan)
 
@@ -575,6 +572,7 @@ def test_auto_execution_respects_autonomy_policy(
     monkeypatch, policy_decision, allowed, requires_confirmation, expected
 ):
     from app.application.agent_orchestrator.run_repair import RunRepair
+    from app.domain.autonomy.autonomy_guard import get_autonomy_guard
     from app.domain.autonomy.risk_types import RiskDecision, RiskLevel
 
     decision = RiskDecision(
@@ -584,13 +582,31 @@ def test_auto_execution_respects_autonomy_policy(
         risk_level=RiskLevel.MEDIUM,
         decision=policy_decision,
     )
-    monkeypatch.setattr(
-        "app.domain.autonomy.autonomy_guard.evaluate_risk",
-        Mock(return_value=decision),
+    guard = get_autonomy_guard()
+    step = _make_step(
+        tool_id="dataset_rag", action="ingest_document", risk="medium", idempotent=False
     )
-    step = _make_step(risk="medium", idempotent=False)
     context = {"chat_approval_mode": "auto"}
+    assert guard.get_action_spec(step.tool_id, step.action)["risk"] == "medium"
+    evaluate = Mock(return_value=decision)
+    monkeypatch.setattr(guard, "evaluate", evaluate)
+
     assert RunRepair.can_auto_execute(step, context) is expected
+    evaluate.assert_called_once_with(
+        {"action": "dataset_rag.ingest_document", "tool_id": step.tool_id, "operation": step.action},
+        context,
+        action_id=f"auto_approval:{step.step_id}",
+        source="agent_orchestrator.chat_auto_approval",
+    )
+
+
+def test_auto_execution_rejects_an_unregistered_action():
+    from app.application.agent_orchestrator.run_repair import RunRepair
+
+    step = _make_step(
+        tool_id="unknown_tool", action="unknown_action", risk="medium", idempotent=False
+    )
+    assert RunRepair.can_auto_execute(step, {"chat_approval_mode": "auto"}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -661,8 +677,7 @@ def test_attach_artifacts_from_payload_dict_artifact():
         "artifacts": {"artifact_type": "image", "name": "photo.png", "uri": "s3://bucket/photo"}
     }
 
-    with patch("app.application.agent_orchestrator.orchestrator.ingest_artifact_to_dataset"):
-        orch._attach_artifacts_from_payload(run, payload, source="test")
+    orch._attach_artifacts_from_payload(run, payload, source="test")
 
     assert len(run.artifacts) == 1
     assert run.artifacts[0].artifact_type == "image"
@@ -685,8 +700,7 @@ def test_attach_artifacts_from_payload_empty_artifact_type_skipped():
         ]
     }
 
-    with patch("app.application.agent_orchestrator.orchestrator.ingest_artifact_to_dataset"):
-        orch._attach_artifacts_from_payload(run, payload, source="test")
+    orch._attach_artifacts_from_payload(run, payload, source="test")
 
     assert len(run.artifacts) == 1
     assert run.artifacts[0].artifact_type == "document"

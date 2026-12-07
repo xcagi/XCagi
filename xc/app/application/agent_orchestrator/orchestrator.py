@@ -8,7 +8,6 @@ from collections.abc import Callable
 from typing import Any, cast
 from uuid import UUID
 
-from app.application.agent_orchestrator.artifact_ingestion import ingest_artifact_to_dataset
 from app.application.agent_orchestrator.clarification import (
     apply_clarification_answer,
     apply_plan_confirmation,
@@ -311,10 +310,6 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         )
 
     _find_waiting_step = staticmethod(find_waiting_step)
-
-    @staticmethod
-    def _ingest_artifact_to_dataset(run: AgentRun, artifact: Any) -> None:
-        ingest_artifact_to_dataset(run, artifact)
 
     def start_run_from_plan(
         self,

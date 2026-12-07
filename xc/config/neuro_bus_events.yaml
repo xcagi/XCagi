@@ -24,7 +24,7 @@ streams:
     description: |
       Events appended via run.add_event(); exposed at GET /api/agent/runs/{id}/events.
       Producers: app/application/agent_orchestrator/*.py + enterprise_cognition/outcomes.py
-      + chat_trace.py + task_context.py + artifact_ingestion.py. Frontend: composables/useAgentRunEvents.ts.
+      + chat_trace.py + task_context.py + artifact_attachment.py. Frontend: composables/useAgentRunEvents.ts.
     categories:
       run:
         - { type: "run.created",           const: RUN_CREATED,           sla_tier: conscious }
