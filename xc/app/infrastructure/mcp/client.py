@@ -468,6 +468,25 @@ def call_tool(
                 retry_safe=safe_read,
             )
         error_code = _result_error(result, tool_name)
+        if not error_code and tool_name in {"mcp_read_resource", "mcp_get_prompt"}:
+            # This projection supports text only. Do not silently return a partial
+            # result or pass unreviewed binary payloads into durable tool receipts.
+            parts = (
+                result.contents
+                if tool_name == "mcp_read_resource"
+                else [getattr(item, "content", None) for item in result.messages]
+            )
+            if any(not isinstance(getattr(item, "text", None), str) for item in parts):
+                return {
+                    "success": False,
+                    "tool": tool_name,
+                    "server": config.name,
+                    "content": "",
+                    "error_code": "mcp_content_unsupported",
+                    "message": "MCP 资源或提示词包含暂不支持的非文本内容，结果未完整交付",
+                    "retryable": False,
+                    **({"session_id": session_id} if session_id else {}),
+                }
         text = _result_text(result)
         structured = _field(result, "structured_content", "structuredContent")
         if tool_name in {"mcp_list_resources", "mcp_list_prompts"}:
