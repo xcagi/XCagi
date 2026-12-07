@@ -272,6 +272,18 @@ jobs:
             ${{ runner.temp }}/retort-container-inputs.txt
             ${{ runner.temp }}/retort-container.xml
           if-no-files-found: warn
+      - name: Verify explicit empty browser observations without relaxing assertion admission
+        run: >-
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA"
+          --junitxml="$RUNNER_TEMP/browser-empty-assertion.xml"
+          tests/test_application/test_browser_empty_assertion_contract.py
+      - name: Retain browser assertion contract evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: browser-empty-assertion-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-empty-assertion.xml
+          if-no-files-found: warn
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
       - name: Verify authoritative product batch writes and receipts
