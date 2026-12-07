@@ -27,16 +27,35 @@ it('the consolidated solutions entry preserves legacy contact destinations and f
     expect(nav.querySelector(selector + ' [data-nav="solutions"]')?.getAttribute('href')).toBe('/solutions.html')
   }
 
+  const solutions = parse(readFileSync(join(site, 'solutions.html'), 'utf8'))
+  const chatHash = solutions.querySelector('#consultation-tab-chat')?.getAttribute('href')
+  expect(chatHash).toBe('#online-consultation')
+  const chatUrl = '/solutions.html' + chatHash
+  for (const [name, label] of [
+    ['index.html', '快速咨询'],
+    ['index.html', '咨询定制'],
+    ['pricing.html', '咨询定制'],
+  ]) {
+    const page = parse(readFileSync(join(site, name), 'utf8'))
+    const entries = Array.from(page.querySelectorAll('a')).filter((a) => a.textContent?.trim().startsWith(label))
+    expect(entries.length).toBeGreaterThan(0)
+    for (const entry of entries) expect(entry.getAttribute('href')).toBe(chatUrl)
+  }
+
   const legacy = parse(readFileSync(join(site, 'contact.html'), 'utf8'))
-  expect(legacy.querySelector('main a')?.getAttribute('href')).toBe('/solutions.html#quick-inquiry')
+  expect(legacy.querySelector('main a')?.getAttribute('href')).toBe(chatUrl)
   const script = legacy.querySelector('head script')?.textContent ?? ''
   expect(script.trim()).not.toBe('')
   for (const [search, hash, target] of [
-    ['', '', '/solutions.html#quick-inquiry'],
-    ['?source=legacy', '', '/solutions.html?source=legacy#quick-inquiry'],
+    ['', '', chatUrl],
+    ['', '#quick-inquiry', chatUrl],
+    ['?source=legacy', '#quick-inquiry', '/solutions.html?source=legacy#online-consultation'],
+    ['?source=legacy', '', '/solutions.html?source=legacy#online-consultation'],
     ['?cs_uid=example&cs_t=test', '', '/solutions.html?cs_uid=example&cs_t=test#full-inquiry'],
+    ['?cs_uid=example&cs_t=test', '#quick-inquiry', '/solutions.html?cs_uid=example&cs_t=test#online-consultation'],
+    ['', '#human-consultation', '/solutions.html#human-consultation'],
     ['?cs_uid=example&cs_t=test', '#contact-channels', '/solutions.html?cs_uid=example&cs_t=test#contact-channels'],
-    ['?cs_uid=example', '', '/solutions.html?cs_uid=example#quick-inquiry'],
+    ['?cs_uid=example', '', '/solutions.html?cs_uid=example#online-consultation'],
   ]) {
     const destinations: string[] = []
     runInNewContext(script, {
@@ -46,8 +65,7 @@ it('the consolidated solutions entry preserves legacy contact destinations and f
     expect(destinations).toEqual([target])
   }
 
-  const solutions = parse(readFileSync(join(site, 'solutions.html'), 'utf8'))
-  for (const id of ['quick-inquiry', 'full-inquiry', 'contact-channels']) {
+  for (const id of ['online-consultation', 'quick-inquiry', 'full-inquiry', 'contact-channels']) {
     expect(solutions.querySelectorAll('#' + id)).toHaveLength(1)
   }
   for (const id of ['quick-contact-form', 'contact-form']) {
