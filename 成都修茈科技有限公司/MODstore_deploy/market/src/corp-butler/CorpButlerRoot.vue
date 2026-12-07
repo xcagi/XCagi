@@ -60,6 +60,7 @@
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : '小X' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
               <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
+              <MessageBody v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" :content="msg.content" public-text />
               <p v-else>{{ msg.content }}</p>
               <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && msg.content"
                 type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg.content)">整理为需求草稿</button>
@@ -101,7 +102,7 @@
         <div v-else class="career-advisor-solution-body">
           <template v-if="latestAdvisorReply">
             <h3>最近咨询建议</h3>
-            <p class="career-advisor-suggestion">{{ latestAdvisorReply.content }}</p>
+            <MessageBody class="career-advisor-markdown career-advisor-suggestion" :content="latestAdvisorReply.content" public-text />
             <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply.content)">整理为需求草稿</button>
           </template>
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。你可以将咨询建议整理为需求草稿，确认后交给顾问跟进。</p>
@@ -134,6 +135,7 @@ import FloatingAgentBall from '../components/floating-agent/FloatingAgentBall.vu
 import FloatingAgentPanel from '../components/floating-agent/FloatingAgentPanel.vue'
 import CorpContactIntakeModal from '../components/floating-agent/CorpContactIntakeModal.vue'
 import TtsSubtitleOverlay from '../components/TtsSubtitleOverlay.vue'
+import MessageBody from '../components/workbench/MessageBody.vue'
 
 const props = defineProps<{ reception?: boolean }>()
 const agentStore = useAgentStore()
@@ -390,7 +392,7 @@ onBeforeUnmount(() => {
 .career-advisor-solution-body, .career-advisor-plan { flex: 1; min-height: 0; overflow-y: auto; padding: 20px; overflow-wrap: anywhere; }
 .career-advisor-solution-body h3 { margin: 0 0 10px; font-size: 14px; }
 .career-advisor-solution-body p { margin: 0 0 16px; font-size: 14px; line-height: 1.7; color: #45566c; }
-.career-advisor-suggestion { white-space: pre-wrap; }
+.career-advisor-suggestion { margin-bottom: 16px; }
 .career-advisor-solution-footer { border-top: 1px solid #e7e9ed; padding: 14px 20px; font-size: 13px; }
 .career-advisor-solution-footer a { color: #24558b; }
 .career-advisor-conversation { min-width: 0; height: clamp(480px, 65dvh, 600px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
@@ -411,9 +413,19 @@ onBeforeUnmount(() => {
 .career-advisor-message--user .career-advisor-bubble { border-color: #263e56; border-radius: 16px 4px 16px 16px; background: #263e56; color: #fff; }
 .career-advisor-message--user .career-advisor-bubble strong, .career-advisor-message--user .career-advisor-bubble time { color: #e2edf7; }
 .career-advisor-message--error .career-advisor-bubble { border-color: #d9b9a7; }
-.career-advisor-bubble strong { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #536274; }
+.career-advisor-bubble > strong { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #536274; }
 .career-advisor-bubble time { font-size: 11px; font-weight: 400; color: #7b8795; }
-.career-advisor-bubble p { white-space: pre-wrap; margin: 7px 0 0; line-height: 1.75; font-size: 14px; }
+.career-advisor-bubble > p { white-space: pre-wrap; margin: 7px 0 0; line-height: 1.75; font-size: 14px; }
+.career-advisor-chat .career-advisor-markdown { min-width: 0; max-width: 100%; color: #273344; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
+.career-advisor-chat .career-advisor-markdown .md-p { white-space: pre-wrap; margin: 0.45rem 0; color: inherit; }
+.career-advisor-chat .career-advisor-markdown .md-h { color: #172b43; line-height: 1.4; overflow-wrap: anywhere; }
+.career-advisor-chat .career-advisor-markdown strong { display: inline; color: inherit; font-size: inherit; font-weight: 700; }
+.career-advisor-chat .career-advisor-markdown ul.md-list { list-style: disc; }
+.career-advisor-chat .career-advisor-markdown ol.md-list { list-style: decimal; }
+.career-advisor-chat .career-advisor-markdown .md-link { color: #24558b; }
+.career-advisor-chat .career-advisor-markdown .md-table-wrap, .career-advisor-chat .career-advisor-markdown .md-code { max-width: 100%; overflow-x: auto; }
+.career-advisor-chat .career-advisor-markdown .md-table { min-width: max-content; }
+.career-advisor-chat .career-advisor-markdown .md-table th, .career-advisor-chat .career-advisor-markdown .md-table td { max-width: 18rem; white-space: normal; overflow-wrap: anywhere; }
 .career-advisor-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 15px; }
 .career-advisor-quick button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; text-align: left; font: inherit; font-size: 12px; color: #334e67; background: #f7f9fb; border: 1px solid #e0e6ec; border-radius: 9px; cursor: pointer; }
 .career-advisor-quick button:hover { background: #e9f0f6; }
