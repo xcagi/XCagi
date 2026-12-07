@@ -3,13 +3,13 @@
     <div class="auth-card">
       <h2>邮箱验证码登录</h2>
 
-      <div v-if="err" class="flash flash-err">{{ err }}</div>
-      <div v-if="sent" class="flash flash-ok">验证码已发送，请查收邮箱</div>
+      <div v-if="err" role="alert" class="flash flash-err">{{ err }}</div>
+      <div v-if="sent" class="flash flash-ok" role="status">验证码已发送，请查收邮箱</div>
 
       <form v-if="!codeSent" @submit.prevent="sendCode">
         <div class="form-group">
-          <label>邮箱地址</label>
-          <input v-model="email" type="email" class="input" required placeholder="your@email.com" />
+          <label for="login-email">邮箱地址</label>
+          <input id="login-email" v-model="email" type="email" autocomplete="email" class="input" required placeholder="your@email.com" />
         </div>
         <button type="submit" class="btn btn-primary-solid btn-block" :disabled="loading">
           {{ loading ? '发送中...' : '发送验证码' }}
@@ -18,12 +18,12 @@
 
       <form v-else @submit.prevent="doLogin">
         <div class="form-group">
-          <label>邮箱地址</label>
-          <input v-model="email" type="email" class="input" disabled />
+          <label for="login-email">邮箱地址</label>
+          <input id="login-email" v-model="email" type="email" class="input" disabled />
         </div>
         <div class="form-group">
-          <label>验证码</label>
-          <input v-model="code" type="text" class="input" required placeholder="6位验证码" maxlength="6" />
+          <label for="login-code">验证码</label>
+          <input id="login-code" v-model="code" type="text" autocomplete="one-time-code" class="input" required placeholder="6位验证码" maxlength="6" />
         </div>
         <div class="countdown" v-if="countdown > 0">{{ countdown }}s 后可重新发送</div>
         <button v-else class="btn btn-text" @click.prevent="resendCode">重新发送验证码</button>
@@ -114,93 +114,6 @@ async function doLogin() {
 </script>
 
 <style scoped>
-.auth-page {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: 0;
-  box-sizing: border-box;
-  padding: 0 var(--layout-pad-x, 16px) 1rem;
-}
-
-.auth-card {
-  background: var(--wb-surface-elevated, #ffffff);
-  border: 0.5px solid var(--wb-border-default, rgba(0, 0, 0, 0.08));
-  border-radius: 12px;
-  box-shadow: var(--wb-card-shadow, 0 8px 28px rgba(0, 0, 0, 0.06));
-  padding: 32px;
-  width: 100%;
-  max-width: min(400px, 100%);
-  box-sizing: border-box;
-}
-
-.auth-card h2 {
-  font-size: 20px;
-  margin-bottom: 24px;
-  text-align: center;
-  color: var(--wb-text-primary, #1d1d1f);
-}
-
-.form-group {
-  margin-bottom: 16px;
-}
-
-.form-group label {
-  display: block;
-  font-size: 13px;
-  color: var(--wb-text-muted, #86868b);
-  margin-bottom: 6px;
-}
-
-.input {
-  width: 100%;
-  padding: 10px 12px;
-  border: 0.5px solid var(--wb-border-default, rgba(0, 0, 0, 0.12));
-  border-radius: 8px;
-  font-size: 14px;
-  outline: none;
-  background: var(--wb-surface-sunken, #f5f5f7);
-  color: var(--wb-text-primary, #1d1d1f);
-  box-sizing: border-box;
-}
-
-.input:focus {
-  border-color: var(--wb-accent-primary, #0071e3);
-}
-
-.input:disabled {
-  opacity: 0.55;
-}
-
-.btn-block {
-  display: block;
-  width: 100%;
-  text-align: center;
-}
-
-.btn-primary-solid {
-  background: var(--site-blue);
-  color: var(--site-white);
-  border: none;
-  padding: 12px;
-  border-radius: 8px;
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
-  margin-top: 8px;
-}
-
-.btn-primary-solid:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.btn-primary-solid:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .btn-text {
   background: none;
   border: none;
@@ -220,38 +133,5 @@ async function doLogin() {
   color: var(--wb-text-muted, #86868b);
   text-align: center;
   margin-bottom: 8px;
-}
-
-.auth-footer {
-  text-align: center;
-  margin-top: 20px;
-  font-size: 14px;
-  color: var(--wb-text-muted, #86868b);
-}
-
-.link {
-  color: var(--wb-accent-primary, #0071e3);
-  text-decoration: none;
-}
-
-.link:hover {
-  text-decoration: underline;
-}
-
-.flash {
-  padding: 10px 14px;
-  border-radius: 8px;
-  margin-bottom: 16px;
-  font-size: 13px;
-}
-
-.flash-ok {
-  background: rgba(52, 211, 153, 0.12);
-  color: #059669;
-}
-
-.flash-err {
-  background: rgba(248, 113, 113, 0.12);
-  color: #dc2626;
 }
 </style>
