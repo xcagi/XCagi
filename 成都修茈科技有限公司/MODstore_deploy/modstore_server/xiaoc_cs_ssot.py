@@ -10,6 +10,8 @@ SSOT 口径（2026-07）：
 
 from __future__ import annotations
 
+import re
+
 import logging
 import os
 import sys
@@ -381,6 +383,23 @@ def knowledge_block_for_query(query: str, *, top_k: int = 5, mode: str = "extern
     chunks = retrieve_knowledge_for_mode(query, mode=mode, top_k=top_k)
     if not chunks:
         return ""
+    # Public commercial claims are owned by the active checkout catalog, not
+    # historical FAQ chunks. Retain historical records for their original scope;
+    # do not expose them as evidence for a new public offer.
+    public = permission_policy(mode=mode).get("mode") == "external"
+    if public:
+        def is_commercial_chunk(chunk: Dict[str, Any]) -> bool:
+            raw = " ".join(str(chunk.get(k) or "") for k in (
+                "text", "content", "snippet", "source", "filename",
+            ))
+            return bool(re.search(
+                r"[¥￥]\s*\d|(?:RMB|CNY)\s*\d|"
+                r"\d[\d,，.]*\s*(?:元|人民币)|"
+                r"\b(?:normal|pro|max|ultra)\b.{0,25}\d{3,}|"
+                r"(?:价格|报价|定价|售价|买断|收费|续费).{0,20}\d{3,}",
+                raw, re.I,
+            ))
+        chunks = [chunk for chunk in chunks if not is_commercial_chunk(chunk)]
     # 按库分组打标
     by_ds: Dict[str, List[Dict[str, Any]]] = {}
     for c in chunks:
@@ -389,7 +408,10 @@ def knowledge_block_for_query(query: str, *, top_k: int = 5, mode: str = "extern
     parts: List[str] = []
     for did, items in by_ds.items():
         label = _dataset_label(did)
-        title = f"【{label}·{did}】回答时优先依据以下摘录："
+        title = (
+            f"【{label}·{did}】公开参考资料（不作为现行价格或权益依据）："
+            if public else f"【{label}·{did}】回答时优先依据以下摘录："
+        )
         block = format_knowledge_block(items, limit=top_k, title=title)
         if block:
             parts.append(block)

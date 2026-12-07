@@ -115,6 +115,22 @@ class TestXiaocPersona:
         assert "内部库" not in block
 
 
+def test_public_knowledge_never_quotes_historical_prices():
+    from modstore_server.xiaoc_cs_ssot import knowledge_block_for_query
+
+    chunks = [
+        {"text": "Normal 9800，旧版报价", "source": "faq.md"},
+        {"text": "旧售价 ¥9800", "source": "faq.md"},
+        {"text": "支持在企业电脑上安装", "source": "deployment.md"},
+    ]
+    with patch("modstore_server.xiaoc_cs_ssot.retrieve_knowledge_for_mode", return_value=chunks):
+        public = knowledge_block_for_query("部署价格", mode="corp")
+        admin = knowledge_block_for_query("部署价格", mode="admin")
+    assert "9800" not in public and "企业电脑" in public
+    assert "不作为现行价格" in public
+    assert "9800" in admin  # Historical records remain available for authorized audit.
+
+
 class TestKnowledgeFormat:
     def test_format_knowledge_block(self):
         from modstore_server.xiaoc_cs_ssot import format_knowledge_block
