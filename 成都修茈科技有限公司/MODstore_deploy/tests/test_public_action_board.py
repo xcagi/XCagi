@@ -129,12 +129,82 @@ def test_write_public_action_board_corp_root(tmp_path, monkeypatch):
 
 def test_public_visuals_prefer_live_action_board_api():
     company_root = Path(__file__).resolve().parents[2]
-    for name in ("world-will-ticker.js", "world-will.js"):
-        script = (company_root / name).read_text(encoding="utf-8")
-        assert script.index("fetchBoard('/api/public/action-board'") < script.index(
-            "fetchBoard('/download-action-board.json'"
-        )
-        assert "payload.data" in script
+    script = (company_root / "world-will.js").read_text(encoding="utf-8")
+    assert script.index("fetchBoard('/api/public/action-board'") < script.index(
+        "fetchBoard('/download-action-board.json'"
+    )
+    assert "payload.data" in script
+
+
+def test_home_trajectory_uses_only_live_github_updates_and_refreshes():
+    company_root = Path(__file__).resolve().parents[2]
+    script = (company_root / "world-will-ticker.js").read_text(encoding="utf-8")
+    page = (company_root / "index.html").read_text(encoding="utf-8")
+    assert "/api/public/action-board?source=github" in script
+    assert "data.trajectory_source !== 'github_recent_updates'" in script
+    assert "download-action-board.json" not in script
+    assert "GitHub 工作轨迹暂不可用" in script
+    assert "最近已验证数据" in script
+    assert "window.setTimeout(refresh, delay)" in script
+    assert "existing.outerHTML = html" in script
+    assert "world-will-ticker.js?v=20261207github" in page
+
+
+def test_recent_trajectory_uses_real_update_times_and_explicit_merge_evidence():
+    from modstore_server.public_action_board import _github_issue_projection
+
+    def row(number, updated_at, **extra):
+        return {
+            "number": number, "title": f"Work {number}", "state": "open",
+            "updated_at": updated_at, "labels": [], **extra,
+        }
+
+    rows = [
+        row(1, "2026-12-07T09:00:00Z"),
+        row(2, "2026-12-07T10:00:00Z", pull_request={}) | {"state": "closed"},
+        row(3, "2026-12-07T12:00:00Z", pull_request={"merged_at": "2026-12-07T11:00:00Z"})
+        | {"state": "closed"},
+        row(3, "2026-12-07T08:00:00Z", pull_request={}),
+        row(4, "invalid"),
+        row(5, "2026-12-07T20:30:00+08:00") | {"state": "closed"},
+        row(6, "2026-12-07T13:00:00Z", pull_request={}),
+    ]
+    data = _github_issue_projection([rows[0]], recent_rows=rows)
+    assert data["source"] == "github_issues"
+    assert data["trajectory_source"] == "github_recent_updates"
+    assert [item["number"] for item in data["trajectory"]] == [6, 5, 3, 2, 1]
+    assert [item["status"] for item in data["trajectory"]] == [
+        "open", "closed", "merged", "closed", "open",
+    ]
+    assert data["trajectory"][2]["href"].endswith("/pull/3")
+    assert data["trajectory"][1]["href"].endswith("/issues/5")
+    assert data["trajectory"][1]["ts"] == "12-07 12:30 UTC"
+    assert data["goals"]["summary"]["total"] == 1
+    assert _github_issue_projection([], recent_rows=[])["trajectory"] == []
+
+
+def test_recent_github_fetch_is_anonymous_and_bounded():
+    import asyncio
+    import httpx
+    from modstore_server.public_action_board import _fetch_public_github_recent_updates
+
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        assert dict(request.url.params) == {
+            "state": "all", "sort": "updated", "direction": "desc",
+            "per_page": "100", "page": "1",
+        }
+        assert request.headers.get("Authorization") is None
+        return httpx.Response(200, json=[{"number": 1, "pull_request": {}}])
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            return await _fetch_public_github_recent_updates(client)
+
+    assert asyncio.run(run()) == [{"number": 1, "pull_request": {}}]
+    assert len(calls) == 1
 
 
 def test_public_github_issue_board_partitions_only_open_issues():
@@ -220,20 +290,28 @@ def test_public_github_board_stale_then_recover(monkeypatch):
             return [{"number": len(calls), "state": "open",
                      "title": "public issue", "labels": [{"name": "bug"}]}]
 
+        async def fetch_recent(client):
+            return [{"number": len(calls), "state": "open", "title": "public update",
+                     "updated_at": "2026-12-07T12:00:00Z"}]
+
         monkeypatch.setattr(board, "_fetch_public_github_issues", fetch)
+        monkeypatch.setattr(board, "_fetch_public_github_recent_updates", fetch_recent)
         first = await board.build_public_github_issue_board()
+        assert first["trajectory"][0]["number"] == 1
         assert first["stale"] is False
         monkeypatch.setattr(board, "_github_issue_expires", time.monotonic() - 1)
         stale = await board.build_public_github_issue_board()
         assert stale["stale"] is True
         assert stale["generated_at"] == first["generated_at"]
         assert stale["breakpoints"]["items"] == first["breakpoints"]["items"]
+        assert stale["trajectory"] == first["trajectory"]
         assert (await board.build_public_github_issue_board())["stale"] is True
         assert len(calls) == 2
         monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
         recovered = await board.build_public_github_issue_board()
         assert recovered["stale"] is False
         assert recovered["breakpoints"]["items"][0]["number"] == 3
+        assert recovered["trajectory"][0]["number"] == 3
 
     asyncio.run(run())
 
@@ -255,6 +333,10 @@ def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(mon
             return [{"number": 1, "state": "open", "title": "public",
                      "labels": []}]
 
+        async def fetch_recent(client):
+            return []
+
+        monkeypatch.setattr(board, "_fetch_public_github_recent_updates", fetch_recent)
         for status in (401, 403, 404, 410, 503):
             monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_ok)
             await board.build_public_github_issue_board()
