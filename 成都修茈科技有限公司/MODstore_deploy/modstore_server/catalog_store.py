@@ -26,12 +26,12 @@ class PackageConflictError(ValueError):
 
 
 @contextmanager
-def catalog_write_lock():
+def catalog_write_lock(directory: Path | None = None):
     """Serialize catalog mutations across workers, not only one Python process."""
     import fcntl
 
     with _lock:
-        root = default_catalog_dir()
+        root = default_catalog_dir() if directory is None else directory
         root.mkdir(parents=True, exist_ok=True)
         with (root / ".catalog-write.lock").open("a+b") as lock_file:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
@@ -130,8 +130,8 @@ def load_store() -> Dict[str, Any]:
     return {"packages": []}
 
 
-def save_store(data: Dict[str, Any]) -> None:
-    p = packages_path()
+def save_store(data: Dict[str, Any], *, path: Path | None = None) -> None:
+    p = packages_path() if path is None else path
     p.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=p.parent, delete=False) as f:
         tmp = Path(f.name)
