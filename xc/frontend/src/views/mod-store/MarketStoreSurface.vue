@@ -1,0 +1,249 @@
+<template>
+  <div class="mod-store store-page">
+    <header class="store-top">
+      <div class="store-topbar">
+        <slot name="back" />
+        <div class="store-brandline">
+          <h1 class="store-title">AI 市场</h1>
+          <p class="store-sub">发现业务模块，挑选 AI 员工</p>
+        </div>
+        <div class="store-hero__stats">
+          <span><strong>{{ items.length }}</strong> 个结果</span>
+          <slot name="stats" />
+        </div>
+      </div>
+      <ElSegmented class="store-types" :model-value="marketType" :options="marketTypes" v-bind="{ ariaLabel: '市场类型' }" @change="changeType" />
+      <form class="store-search store-search--hero" @submit.prevent="$emit('search')">
+        <i class="fa fa-search store-search__icon" aria-hidden="true"></i>
+        <input  :value="searchQuery" @input="onSearchInput" type="search" class="store-search__input" :placeholder="marketType === 'module' ? '搜索模块、行业或能力' : '搜索员工、岗位或包名'" />
+        <button type="submit" class="btn btn-primary store-search__btn">搜索</button>
+      </form>
+      <div v-if="marketType === 'employee'" class="store-hot">
+        <span class="store-hot__label">热门搜索</span>
+        <button v-for="kw in hotKeywords" :key="kw" type="button" class="store-hot__item" @click="$emit('quick-search', kw)">
+          {{ kw }}
+        </button>
+      </div>
+    </header>
+
+    <slot name="banner" />
+    <slot name="toolbar" />
+    <nav v-if="marketType === 'employee'" class="store-tabs" aria-label="员工分类">
+      <button
+        v-for="tab in employeeNavTabs"
+        :key="tab.id"
+        type="button"
+        class="store-tab"
+        :data-tour="`store-nav-${tab.id}`"
+        :class="{ active: currentTab === tab.id }"
+        @click="$emit('select-tab', tab.id)"
+      >
+        <i :class="['fa', tab.icon]" aria-hidden="true"></i>
+        <span>{{ tab.label }}</span>
+      </button>
+    </nav>
+
+    <div v-if="marketType === 'employee'" class="store-hero-grid">
+      <section class="store-cats" aria-label="员工分类导航">
+        <header class="store-cats__head">
+          <h2>员工分类</h2>
+          <span>按岗位快速筛选</span>
+        </header>
+        <div class="store-cats__grid">
+          <button
+            v-for="tab in employeeNavTabs"
+            :key="tab.id"
+            type="button"
+            class="store-cat"
+            :class="{ active: currentTab === tab.id }"
+            @click="$emit('select-tab', tab.id)"
+          >
+            <i :class="['fa', tab.icon]" aria-hidden="true"></i>
+            <span>{{ tab.label }}</span>
+          </button>
+        </div>
+      </section>
+
+      <section v-if="featuredPacks.length" class="store-featured" aria-label="员工包">
+        <button
+          v-for="(pack, index) in featuredPacks"
+          :key="pack.tab"
+          type="button"
+          class="store-feature"
+          :class="`store-feature--${index + 1}`"
+          @click="$emit('select-tab', pack.tab)"
+        >
+          <span class="store-feature__tag">员工包</span>
+          <span class="store-feature__icon store-feature__icon--glyph">
+            <i :class="['fa', pack.icon]" aria-hidden="true"></i>
+          </span>
+          <strong class="store-feature__name">{{ pack.label }}</strong>
+          <span class="store-feature__desc">{{ pack.description }}</span>
+          <span class="store-feature__meta">
+            <template v-if="pack.total !== undefined">{{ pack.total }} 个员工</template><template v-if="pack.installed"> · 已装 {{ pack.installed }}</template>
+          </span>
+        </button>
+      </section>
+    </div>
+
+    <div class="store-shell" data-tour="store-shell">
+      <main class="store-main" aria-labelledby="store-results-heading">
+        <div class="store-filterbar">
+          <div class="store-filterbar__left">
+            <h2 id="store-results-heading" class="store-main__title">{{ mainListTitle }}</h2>
+            <p class="store-main__meta">
+              共 {{ items.length }} 个{{ marketType === 'module' ? '模块' : '员工' }}
+              <span v-if="refreshing" class="store-sync-hint"> <i class="fa fa-refresh fa-spin" aria-hidden="true"></i> 同步中… </span>
+              <span v-else-if="fromCache" class="store-cache-hint muted">已缓存</span>
+            </p>
+          </div>
+          <div class="store-filterbar__right">
+            <slot name="filter" />
+            <select  :value="sortBy" class="store-sort" @change="onSortChange" aria-label="排序">
+              <option value="name">按名称</option>
+              <option value="downloads">按下载量</option>
+              <option value="rating">按评分</option>
+              <option value="created_at">最新上架</option>
+            </select>
+          </div>
+        </div>
+
+        <div v-if="loading && !items.length" class="state-msg">
+          <i class="fa fa-spinner fa-spin"></i> 加载中…
+          <span v-if="syncingRemote" class="store-load-hint muted">
+            正在同步 AI 市场目录…
+          </span>
+        </div>
+
+        <div v-else-if="loadError && !items.length" class="state-msg store-load-error">
+          <i class="fa fa-exclamation-triangle"></i> {{ loadError }}
+        </div>
+
+        <div v-else-if="items.length === 0" class="state-msg muted">暂无符合条件的{{ marketType === 'module' ? '模块' : '员工' }}，请调整搜索条件或切换分类。</div>
+
+        <div v-if="loadError && items.length" class="state-msg store-load-warn">
+          <i class="fa fa-info-circle"></i> {{ loadError }}
+        </div>
+
+        <div v-if="items.length" class="store-grid">
+          <article
+            v-for="(mod, index) in items"
+            :key="(mod.pkg_id || mod.id || 'mod') + '-' + index"
+            class="store-card"
+            :class="{ 'store-card--installed': mod.is_installed }"
+          >
+            <template v-if="compact && $slots['compact-actions']">
+              <div class="mod-card-compact">
+                <div class="store-card__avatar">
+                  <i :class="modIconClass(mod)" aria-hidden="true"></i>
+                  <img v-if="isEmployeePackItem(mod)" :src="avatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
+                </div>
+                <div class="mod-compact-body">
+                  <h3 class="card-title">{{ mod.name }}</h3>
+                  <p class="card-desc">{{ mod.description || '暂无描述' }}</p>
+                </div>
+                <slot name="compact-actions" :item="mod" />
+              </div>
+            </template>
+            <template v-else>
+              <header class="store-card__head">
+                <div class="store-card__avatar">
+                  <i :class="modIconClass(mod)" aria-hidden="true"></i>
+                  <img v-if="isEmployeePackItem(mod)" :src="avatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
+                </div>
+                <div class="store-card__titles">
+                  <div class="store-card__title-line">
+                    <h3 class="card-title">{{ mod.name }}</h3>
+                    <slot name="status" :item="mod"><span v-if="mod.is_installed" class="tag tag-owned">已安装</span></slot>
+                  </div>
+                  <p class="card-meta">
+                    <template v-if="mod.author && mod.author !== '—'">{{ mod.author }} · </template>v{{ mod.version }}
+                  </p>
+                </div>
+              </header>
+              <p class="card-desc">{{ mod.description || '暂无描述' }}</p>
+              <div class="card-badges">
+                <span v-if="isEmployeePackItem(mod)" class="tag tag-employee-pack">AI 员工</span>
+                <span v-else class="tag">模块</span>
+                <span v-if="collectionLabel(mod)" class="tag tag-industry">{{ collectionLabel(mod) }}</span>
+                <slot name="price" :item="mod"><span class="tag tag-free">免费</span></slot>
+                <slot name="badges" :item="mod" />
+              </div>
+              <footer class="card-footer">
+                <slot name="card-actions" :item="mod" />
+              </footer>
+            </template>
+          </article>
+        </div>
+      </main>
+    </div>
+
+    <slot name="after" />
+  </div>
+</template>
+
+<script setup lang="ts" generic="T extends { id?: string | number; pkg_id?: string; name?: string; description?: string; author?: string; version?: string; is_installed?: boolean }">
+import { ElSegmented } from 'element-plus'
+import 'element-plus/theme-chalk/base.css'
+import 'element-plus/theme-chalk/el-segmented.css'
+import { MOD_STORE_MARKET_TYPES, MARKET_HOT_KEYWORDS, type MarketNavTab, type MarketFeaturedPack } from '../../constants/modStoreNavigation'
+import type { MarketType } from '../../constants/marketCatalogClassification'
+
+const marketTypes = [...MOD_STORE_MARKET_TYPES]
+const hotKeywords = MARKET_HOT_KEYWORDS
+defineProps<{
+  marketType: MarketType
+  currentTab: string
+  searchQuery: string
+  sortBy: string
+  items: T[]
+  employeeNavTabs: readonly MarketNavTab[]
+  featuredPacks: readonly MarketFeaturedPack[]
+  mainListTitle: string
+  loading: boolean
+  refreshing?: boolean
+  fromCache?: boolean
+  loadError?: string
+  syncingRemote?: boolean
+  compact?: boolean
+  modIconClass: (item: T) => string
+  isEmployeePackItem: (item: T) => boolean
+  collectionLabel: (item: T) => string
+  avatarFor: (item: T) => string
+}>()
+const emit = defineEmits<{
+  'select-type': [type: MarketType]
+  'select-tab': [tab: string]
+  'update:searchQuery': [query: string]
+  'update:sortBy': [sort: string]
+  'search': []
+  'quick-search': [query: string]
+}>()
+defineSlots<{
+  back?: () => unknown
+  stats?: () => unknown
+  banner?: () => unknown
+  toolbar?: () => unknown
+  filter?: () => unknown
+  status?: (props: { item: T }) => unknown
+  price?: (props: { item: T }) => unknown
+  badges?: (props: { item: T }) => unknown
+  'card-actions': (props: { item: T }) => unknown
+  'compact-actions'?: (props: { item: T }) => unknown
+  after?: () => unknown
+}>()
+function changeType(value: unknown) {
+  if (value === 'module' || value === 'employee') emit('select-type', value)
+}
+function onSearchInput(event: Event) {
+  emit('update:searchQuery', (event.target as HTMLInputElement).value)
+}
+function onSortChange(event: Event) {
+  emit('update:sortBy', (event.target as HTMLSelectElement).value)
+}
+function hideAvatar(event: Event) {
+  if (event.target instanceof HTMLImageElement) event.target.style.display = 'none'
+}
+</script>
+
+<style src="./mod-store.css"></style>

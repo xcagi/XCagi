@@ -92,3 +92,21 @@ it('developer center exposes real market routes and runnable examples without sc
   expect(main.textContent).toContain('仅在专用计费服务明确启用时可用')
   expect(main.textContent).not.toContain('写操作走 PAT')
 })
+
+it('desktop and website mount the same market presentation rather than maintaining two market pages', () => {
+  const desktop = readFileSync(join(process.cwd(), 'src/views/ModStore.vue'), 'utf8')
+  const web = readFileSync(join(site, 'MODstore_deploy/market/src/views/AiStoreView.vue'), 'utf8')
+  const surface = readFileSync(join(process.cwd(), 'src/views/mod-store/MarketStoreSurface.vue'), 'utf8')
+  for (const source of [desktop, web]) {
+    expect(source).toContain('MarketStoreSurface.vue')
+    expect(source).toContain('<MarketStoreSurface')
+    expect(source).not.toContain('class="store-grid"')
+    expect(source).not.toContain('class="store-card"')
+  }
+  for (const cls of ['store-search--hero', 'store-tabs', 'store-featured', 'store-grid', 'store-card']) expect(surface).toContain(cls)
+  expect(surface).toContain('style src="./mod-store.css"')
+  expect(web).toContain('AiStoreCardActions')
+  expect(web).not.toContain('AiStoreSidebar')
+  expect(web).not.toContain('AiStoreResults')
+  expect(web).not.toContain('ai-store.css')
+})

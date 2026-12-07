@@ -1,34 +1,26 @@
 <template>
-  <div class="store-page">
-    <header class="store-top">
-      <div class="store-top__brand">
-        <p class="store-eyebrow"><a class="store-home-link" href="/index.html">修茈科技官网</a> / XCAGI · AI 市场</p>
-        <h1 class="store-title">AI 市场</h1>
-        <p class="store-sub">发现业务模块，挑选 AI 员工</p>
+  <MarketStoreSurface
+    :market-type="marketType" :current-tab="storeNav" :items="sortedItems"
+    v-model:search-query="searchQ" v-model:sort-by="sortBy"
+    :employee-nav-tabs="employeeNavTabs" :featured-packs="featuredPacks"
+    :main-list-title="mainListTitle" :loading="loading" :load-error="err" syncing-remote
+    :mod-icon-class="modIconClass" :is-employee-pack-item="isEmployeePackItem"
+    :collection-label="collectionLabel" :avatar-for="avatarFor"
+    @select-type="setMarketType" @select-tab="selectNav" @search="applyFilters" @quick-search="quickSearch"
+  >
+    <template #back><a href="/index.html" class="store-back"><i class="fa fa-arrow-left" aria-hidden="true"></i><span>返回官网</span></a></template>
+    <template #stats><span><strong>{{ purchasedCount }}</strong> 已购</span></template>
+    <template #banner>
+      <div v-if="attachModId" class="onboarding-banner" role="status"><p>为 Mod {{ attachModId }} 选择 AI 员工包。</p></div>
+    </template>
+    <template #toolbar>
+      <div class="store-toolbar">
+        <span class="store-toolbar__spacer"></span>
+        <router-link to="/workbench/unified" class="btn btn-ghost btn-sm"><i class="fa fa-external-link"></i> 打开工作台</router-link>
+        <button type="button" class="btn btn-ghost btn-sm" :disabled="loading" @click="loadItems(true)"><i class="fa fa-refresh" aria-hidden="true"></i> 刷新目录</button>
       </div>
-      <ElSegmented class="store-types" :model-value="marketType" :options="marketTypes" v-bind="{ ariaLabel: '市场类型' }" @change="setMarketType" />
-      <form class="store-search" @submit.prevent="applyFilters">
-        <label class="sr-only" for="store-search">搜索</label>
-        <input
-          id="store-search"
-          v-model="searchQ"
-          class="input store-search__input"
-          type="search"
-          :placeholder="marketType === 'module' ? '搜索模块、行业或能力' : '搜索员工、岗位或包名'"
-        />
-        <button type="submit" class="btn btn-ghost">搜索</button>
-      </form>
-    </header>
-
-    <div v-if="err" class="flash flash-err">{{ err }}</div>
-    <div v-if="attachModId" class="flash flash-ok store-attach-banner" role="status">
-      正在为 Mod <code class="mono">{{ attachModId }}</code> 选择 AI 员工包。选好后点「添加到 Mod」即可返回制作页。
-    </div>
-
-    <div class="store-shell">
-      <AiStoreSidebar
+      <AiStoreFilters
         :store-nav="storeNav"
-        :tabs="storeNavTabsDisplay"
         :show-advanced-filters="showAdvancedFilters"
         :advanced-filter-count="advancedFilterCount"
         :is-pack-collection-nav="isPackCollectionNav"
@@ -39,7 +31,6 @@
         :facet-license-scopes="facetLicenseScopes"
         :applied-q="appliedQ"
         :bundle-downloading="bundleDownloading"
-        @select-nav="setStoreNav"
         @toggle-advanced="showAdvancedFilters = !showAdvancedFilters"
         @set-material-category="setMaterialCategory"
         @set-artifact="setArtifact"
@@ -51,24 +42,18 @@
         @download-host-foundation-pack="downloadHostFoundationPack"
         @download-workflow-bundle="downloadWorkflowBundle"
       />
-
-      <main class="store-main" aria-labelledby="store-results-heading">
-        <div class="store-main__bar">
-          <div>
-            <h2 id="store-results-heading" class="store-main__title">{{ mainListTitle }}</h2>
-            <p v-if="!loading" class="store-main__meta">共 {{ total }} 件 · 展示 {{ items.length }} 件</p>
-          </div>
-        </div>
-
-        <div v-if="loading" class="state-msg">加载中…</div>
-        <div v-else-if="!items.length" class="state-msg muted">
-          <template v-if="storeNav === 'office_aux'">暂无商品。JSON 量化报告员与 chart-* 可视化员上架后将显示在此。</template>
-          <template v-else>暂无符合条件的{{ marketType === 'module' ? '模块' : '员工' }}，请调整搜索条件或切换分类。</template>
-        </div>
-
-        <AiStoreResults
-          v-else
-          :groups="displayGroups"
+    </template>
+    <template #filter><label class="store-filter-check"><input type="checkbox" v-model="filterPurchased" /> 仅看已购</label></template>
+    <template #status="{ item: mod }"><span v-if="mod.purchased" class="tag tag-owned">已购</span></template>
+    <template #price="{ item: mod }"><span class="tag" :class="{ 'tag-free': mod.price <= 0 }">{{ mod.price <= 0 ? '免费' : '¥' + mod.price.toFixed(2) }}</span></template>
+    <template #badges="{ item: mod }">
+      <span v-if="employeeRoleLabel(mod.pkg_id)" class="tag">{{ employeeRoleLabel(mod.pkg_id) === 'read' ? '读取' : '生成' }}</span>
+      <span v-if="mod.license_scope === 'enterprise' && mod.security_level === 'enterprise'" class="tag">企业级</span>
+      <span v-if="mod.compliance_status && mod.compliance_status !== 'approved'" class="tag">{{ complianceStatusLabel(mod.compliance_status) }}</span>
+    </template>
+    <template #card-actions="{ item: mod }">
+        <AiStoreCardActions
+          :item="mod"
           :attach-mod-id="attachModId"
           :attaching-id="attachingId"
           :downloading-id="downloadingId"
@@ -82,11 +67,8 @@
           @save="toggleSaved"
           @delist="delistItem"
         />
-
-        <p v-if="!loading && total > items.length" class="pager-hint">共 {{ total }} 条，当前展示前 {{ items.length }} 条。</p>
-      </main>
-    </div>
-
+    </template>
+    <template #after>
     <AdminDigestUnlockModal
       v-if="digestOpen"
       :open="digestOpen"
@@ -101,19 +83,22 @@
       @submit="submitDigestVerify()"
       @cancel="closeDigestModal()"
     />
-  </div>
+    </template>
+  </MarketStoreSurface>
 </template>
 
 <script setup lang="ts">
-// 拆分后本文件为组装入口（façade）：逻辑在 ./ai-store/，模板子组件在 ./ai-store/，样式在 ./ai-store/ai-store.css。
-import { ElSegmented } from 'element-plus'
-import 'element-plus/theme-chalk/base.css'
-import 'element-plus/theme-chalk/el-segmented.css'
-import { MOD_STORE_MARKET_TYPES } from '../../../../../xc/frontend/src/constants/modStoreNavigation'
+// The desktop owns presentation; this route adapts the public catalog and existing commerce actions.
+import { computed, ref } from 'vue'
+import MarketStoreSurface from '../../../../../xc/frontend/src/views/mod-store/MarketStoreSurface.vue'
+import { MARKET_NAV_TABS, MARKET_FEATURED_PACKS, marketCollectionIcon, marketCollectionLabel, MOD_STORE_MARKET_TYPES } from '../../../../../xc/frontend/src/constants/modStoreNavigation'
+import { classifyMarketItem, resolveMarketCollection } from '../../../../../xc/frontend/src/constants/marketCatalogClassification'
+import { employeeAvatarUrl } from '../../../../../xc/frontend/src/utils/employeeAvatar'
+import type { AiStoreItem, StoreNavId } from './ai-store/aiStoreTypes'
 import AdminDigestUnlockModal from '../components/admin/AdminDigestUnlockModal.vue'
 import { useAdminDigestUnlock } from '../composables/useAdminDigestUnlock'
-import AiStoreSidebar from './ai-store/AiStoreSidebar.vue'
-import AiStoreResults from './ai-store/AiStoreResults.vue'
+import AiStoreFilters from './ai-store/AiStoreFilters.vue'
+import AiStoreCardActions from './ai-store/AiStoreCardActions.vue'
 import { useAiStoreCatalog } from './ai-store/useAiStoreCatalog'
 import { useAiStoreActions } from './ai-store/useAiStoreActions'
 import { securityLabel, securityLevelClass } from './ai-store/aiStoreTypes'
@@ -163,7 +148,35 @@ const {
   err, attachModId, router, bundleDownloading, loadItems, loadFacets, ensureAdminDigestUnlocked,
 })
 
-defineExpose({ securityLabel, securityLevelClass })
-</script>
 
-<style scoped src="./ai-store/ai-store.css"></style>
+const employeeRoleLabel = aiStoreTypes.employeeRoleLabel
+const employeeNavTabs = MARKET_NAV_TABS.filter(tab => tab.id !== 'industry_mod' && tab.id !== 'installed')
+const sortBy = ref('name')
+const filterPurchased = ref(false)
+const purchasedCount = computed(() => items.value.filter(item => item.purchased).length)
+const sortedItems = computed(() => {
+  const list = items.value.filter(item => !filterPurchased.value || item.purchased)
+  if (sortBy.value === 'downloads') return list.sort((a,b) => (b.total_downloads || b.download_count || 0) - (a.total_downloads || a.download_count || 0))
+  if (sortBy.value === 'rating') return list.sort((a,b) => (b.avg_rating || 0) - (a.avg_rating || 0))
+  if (sortBy.value === 'created_at') return list.sort((a,b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
+  return list.sort((a,b) => (a.name || '').localeCompare(b.name || ''))
+})
+const featuredPacks = computed(() => MARKET_FEATURED_PACKS.map(pack => ({
+  ...pack,
+  total: pack.expected || (storeNav.value === 'all' && !appliedQ.value && !advancedFilterCount.value ? items.value.filter(item => resolveMarketCollection(item) === pack.collection).length : undefined),
+})))
+function selectNav(id: string) {
+  if (id === 'industry_mod' || employeeNavTabs.some(tab => tab.id === id)) setStoreNav(id as StoreNavId)
+}
+function quickSearch(query: string) { searchQ.value = query; applyFilters() }
+function modIconClass(item: AiStoreItem) { return marketCollectionIcon(resolveMarketCollection(item)) }
+function collectionLabel(item: AiStoreItem) { return marketCollectionLabel(resolveMarketCollection(item)) || item.industry || '' }
+function isEmployeePackItem(item: AiStoreItem) { return classifyMarketItem(item) === 'employee' }
+function avatarFor(item: AiStoreItem) { return employeeAvatarUrl(String(item.pkg_id || item.id || item.name || '')) }
+defineExpose({ securityLabel, securityLevelClass })
+
+</script>
+<style src="../../../../../xc/frontend/src/styles/font-awesome.bundle.css"></style>
+<style scoped>
+@font-face { font-family: 'FontAwesome'; font-style: normal; font-weight: 400; font-display: swap; src: url('../../../../../xc/frontend/public/font-awesome/fonts/fontawesome-webfont.woff2') format('woff2'); }
+</style>

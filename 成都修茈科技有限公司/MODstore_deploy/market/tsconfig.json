@@ -16,7 +16,9 @@
     "ignoreDeprecations": "6.0",
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "vue": ["./node_modules/vue"],
+      "element-plus": ["./node_modules/element-plus"]
     },
     "types": ["vite/client", "node", "vitest/globals"]
   },

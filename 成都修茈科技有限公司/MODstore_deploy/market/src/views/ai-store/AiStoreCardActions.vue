@@ -1,20 +1,14 @@
 <script setup lang="ts">
-// 拆分自 AiStoreView.vue 模板（原第 198–318 行）；模板逐字迁移，事件改为 emits，行为不变。
-import EmployeePackTypeIcon from '../../components/store/EmployeePackTypeIcon.vue'
-import { classifyMarketItem } from '../../../../../../xc/frontend/src/constants/marketCatalogClassification'
+// Only web commerce actions remain; desktop owns the card structure.
 import { isCatalogSaved } from '../../utils/catalogSaved'
 import {
-  complianceStatusLabel,
   customerServiceLink,
-  employeeRoleLabel,
   formatSocialCount,
-  truncate,
-  type AiStoreDisplayGroup,
   type AiStoreItem,
 } from './aiStoreTypes'
 
 const props = defineProps<{
-  groups: AiStoreDisplayGroup[]
+  item: AiStoreItem
   attachModId: string
   attachingId: number | string | null
   downloadingId: number | string | null
@@ -37,51 +31,9 @@ function isItemSaved(id: number | string | undefined) {
   return isCatalogSaved(id)
 }
 </script>
-
 <template>
-  <section
-    v-for="group in groups"
-    :key="group.key"
-    class="store-group"
-    :class="{ 'store-group--flat': !group.title }"
-  >
-    <header v-if="group.title" class="store-group__hd">
-      <EmployeePackTypeIcon :kind="group.kind" />
-      <h3 class="store-group__title">{{ group.title }}</h3>
-      <span class="store-group__count">{{ group.items.length }} 个</span>
-    </header>
-    <div class="store-grid">
-      <article v-for="item in group.items" :key="item.id" class="store-card">
-        <header class="store-card__head">
-          <EmployeePackTypeIcon :pkg-id="item.pkg_id" class="store-card__avatar" />
-          <div class="store-card__titles">
-            <div class="store-card__title-line">
-              <h3 class="card-title">{{ item.name }}</h3>
-              <span v-if="employeeRoleLabel(item.pkg_id)" class="card-role" :class="'card-role--' + employeeRoleLabel(item.pkg_id)">
-                {{ employeeRoleLabel(item.pkg_id) === 'read' ? '读取' : '生成' }}
-              </span>
-            </div>
-            <p class="card-meta">{{ item.pkg_id }} · v{{ item.version }}</p>
-          </div>
-        </header>
-        <p class="card-desc">{{ truncate(item.description, 88) }}</p>
-        <div class="card-badges">
-          <span class="tag tag-industry">{{ classifyMarketItem(item) === 'employee' ? 'AI 员工' : '模块' }}</span>
-          <span class="tag tag-industry">{{ item.industry || '通用' }}</span>
-          <span
-            v-if="item.license_scope === 'enterprise' && item.security_level === 'enterprise'"
-            class="tag tag-enterprise"
-          >企业级</span>
-          <span v-if="item.purchased" class="tag tag-owned">已购</span>
-          <span v-if="item.compliance_status && item.compliance_status !== 'approved'" class="tag tag-review">
-            {{ complianceStatusLabel(item.compliance_status) }}
-          </span>
-        </div>
-        <footer class="card-footer">
+  <div class="card-footer__actions web-market-actions">
           <div class="card-footer__left">
-            <span class="price" :class="{ free: item.price <= 0 }">
-              {{ item.price <= 0 ? '免费' : '¥' + item.price.toFixed(2) }}
-            </span>
             <button
               v-if="attachModId && item.artifact === 'employee_pack'"
               type="button"
@@ -94,7 +46,7 @@ function isItemSaved(id: number | string | undefined) {
             <button
               v-else
               type="button"
-              class="btn btn-download btn-sm"
+              class="btn btn-primary btn-sm"
               :disabled="downloadingId === item.id"
               @click="$emit('download', item)"
             >
@@ -144,21 +96,26 @@ function isItemSaved(id: number | string | undefined) {
             <button
               v-if="isAdmin"
               type="button"
-              class="btn btn-danger btn-sm"
+              class="btn btn-secondary btn-sm"
               :disabled="delistingId === item.id"
               @click="$emit('delist', item)"
             >
               {{ delistingId === item.id ? '下架中' : '下架' }}
             </button>
-            <router-link :to="{ name: 'catalog-detail', params: { id: item.id } }" class="btn btn-detail btn-sm">
+            <router-link :to="{ name: 'catalog-detail', params: { id: item.id } }" class="btn btn-ghost btn-sm">
               详情
             </router-link>
             <router-link :to="customerServiceLink(item, 'complaint')" class="card-link-muted">申诉</router-link>
           </div>
-        </footer>
-      </article>
-    </div>
-  </section>
+  </div>
 </template>
-
-<style scoped src="./ai-store.css"></style>
+<style scoped>
+.web-market-actions { flex-wrap: wrap; }
+.card-footer__left { display: flex; flex: 1 1 auto; }
+.card-footer__social, .card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.card-social { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; color: #64748b; cursor: pointer; font-size: 12px; }
+.card-social--on { color: #0f766e; }
+.card-social__svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.card-social--on .card-social__svg { fill: currentColor; }
+.card-link-muted { color: #64748b; font-size: 12px; }
+</style>

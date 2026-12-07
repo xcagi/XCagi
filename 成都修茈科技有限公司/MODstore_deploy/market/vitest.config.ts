@@ -8,6 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export default defineConfig({
   plugins: [vue()],
   resolve: {
+    dedupe: ['vue', 'element-plus'],
     alias: {
       '@': path.resolve(__dirname, 'src'),
     },

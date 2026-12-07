@@ -63,6 +63,11 @@ export interface AiStoreItem {
   favorite_count?: number
   description?: string
   price: number
+  author?: string
+  total_downloads?: number
+  download_count?: number
+  avg_rating?: number
+  created_at?: string
 }
 
 export interface CatalogFacets {
