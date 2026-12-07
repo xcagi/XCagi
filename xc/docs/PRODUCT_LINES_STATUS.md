@@ -4,7 +4,7 @@
      声明式输入：xc/config/product_lines.yaml；本域登记在 xc/config/ssot.yaml。
      数字漂移由 CI（ssot_cli.py gate → product-lines 域）阻断。 -->
 
-> 生成时间：2026-12-06 19:16 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
+> 生成时间：2026-12-07 06:11 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
 
 > 本文件是 XCAGI 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
 
@@ -44,7 +44,7 @@
 | 产品线 | 优先级 | 定位 | 平台门禁 | 入口可达 |
 |--------|--------|------|----------|----------|
 | **XCAGI 桌面宿主** | P0 | 主交付 | macos: GREEN 0 / YELLOW 8 / RED 0 / 未复测 5；windows: GREEN 0 / YELLOW 6 / RED 3 / 未复测 4 | 是 |
-| **统一商店与平台服务** | P1 | 商业化线 | — | **否** |
+| **统一商店与平台服务** | P1 | 商业化线 | — | 是 |
 | **XCAGI 移动客户端** | P2 | 移动交互交付 | — | 是 |
 
 ### 3.2 各线明细
@@ -60,7 +60,7 @@
 #### 统一商店与平台服务（`ai-store` · P1 · 商业化线）
 
 - 代码路径：`成都修茈科技有限公司/MODstore_deploy/`（存在：是）
-- 日常入口：`成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md`（存在：否）
+- 日常入口：`成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md`（存在：是）
 - 本仓 CI 工作流：无登记
 - 外部验收来源：统一商店的 CI 和部署回执由部署方核对。
 
