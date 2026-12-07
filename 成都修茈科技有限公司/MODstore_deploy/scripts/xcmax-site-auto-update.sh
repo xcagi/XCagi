@@ -13,6 +13,14 @@
 #   XCMAX_AUTO_UPDATE_LOCK   默认 /tmp/xcmax-site-auto-update.lock
 set -euo pipefail
 
+# cron 的 PATH 很精简，nvm 安装的 node/npm 不在其中；补上以便构建官网。
+if [[ -d /root/.nvm/versions/node ]]; then
+  for node_bin in /root/.nvm/versions/node/*/bin; do
+    [[ -x "$node_bin/node" ]] && PATH="$node_bin:$PATH"
+  done
+  export PATH
+fi
+
 XCMAX_ROOT="${XCMAX_ROOT:-/root/XCagi}"
 SITE_SUBDIR="成都修茈科技有限公司"
 SITE_ROOT="${XCMAX_SITE_ROOT:-/root/${SITE_SUBDIR}}"
