@@ -773,7 +773,9 @@ def _build_corp_messages(
         xiaoc_system_prompt,
     )
 
-    system_content = xiaoc_system_prompt(mode="corp")
+    system_content = xiaoc_system_prompt(
+        mode="corp_advisor" if body.page_id == "solutions" else "corp"
+    )
     if user is not None:
         identity = resolve_user_identity(
             user, db=db, source="corp", visitor_id=body.visitor_id or ""
