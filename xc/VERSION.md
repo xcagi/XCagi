@@ -37,8 +37,8 @@ Windows 五模式必须同候选全部通过；五模式是隔离安装链检查
 | **Windows 桌面** | 签约级 | 主交付面 |
 | **macOS 桌面** | 签约级 | arm64 + x64 dmg |
 | **Web / 后端** | 签约级 | FastAPI + Vue SPA |
-| **Android** | **实验骨架·非签约级** | Flutter 主线已具备登录、SSE 对话、4 Tab、审批和通知；真机二维码/深链、真实审批与签名发布证据未闭环 |
-| **HarmonyOS** | **候选·非签约级** | Flutter ARM64 未签名构建；main 原包冻结、签名及真机安装和业务验收待完成 |
+| **Android** | **待发布验收** | Flutter 主线已具备登录、SSE 对话、4 Tab、审批和通知；真机二维码/深链、真实审批与签名发布证据未闭环 |
+| **HarmonyOS** | **待发布验收** | Flutter ARM64 未签名构建；main 原包冻结、签名及真机安装和业务验收待完成 |
 
 声称 vs 实测差距见 [`docs/CLAIMED_VS_ACTUAL.md`](docs/CLAIMED_VS_ACTUAL.md)。
 

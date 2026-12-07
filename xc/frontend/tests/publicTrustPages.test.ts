@@ -62,3 +62,12 @@ it('keeps machine evidence readable when the live verification request fails', a
   expect(document.getElementById('verified-history')?.textContent).toBe(historyText)
   expect(document.getElementById('retry-evidence')?.hidden).toBe(false)
 })
+
+
+it('uses platform names without obsolete mobile product labels on public pages and AI reference text', () => {
+  for (const name of ['index.html', 'download.html', 'services.html', 'solutions.html', 'release-data.js', 'llms.txt']) {
+    expect(read(name)).not.toMatch(/实验版|实验骨架|非签约级/)
+  }
+  expect(read('llms.txt')).toContain('Android、iOS 和 HarmonyOS')
+  expect(read('index.html')).toContain('各平台实际可用功能、版本与交付状态')
+})
