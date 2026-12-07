@@ -2,42 +2,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const year = document.getElementById('year')
   if (year) year.textContent = String(new Date().getFullYear())
 
-  const toggle = document.getElementById('mobile-menu-toggle')
-  const menu = document.getElementById('mobile-menu')
-  const overlay = document.getElementById('mobile-menu-overlay')
-  const links = document.querySelectorAll('.mobile-menu-link')
-
-  function closeMenu() {
-    if (!toggle || !menu || !overlay) return
-    menu.classList.remove('active')
-    overlay.classList.remove('active')
-    toggle.classList.remove('active')
-    toggle.setAttribute('aria-expanded', 'false')
-    toggle.setAttribute('aria-label', '打开菜单')
-    menu.setAttribute('aria-hidden', 'true')
-    menu.setAttribute('inert', '')
-    document.body.classList.remove('nav-open')
-  }
-
-  if (toggle && menu && overlay) {
-    toggle.addEventListener('click', () => {
-      const open = menu.classList.toggle('active')
-      overlay.classList.toggle('active', open)
-      toggle.classList.toggle('active', open)
-      toggle.setAttribute('aria-expanded', String(open))
-      toggle.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单')
-      menu.setAttribute('aria-hidden', String(!open))
-      if (open) menu.removeAttribute('inert')
-      else menu.setAttribute('inert', '')
-      document.body.classList.toggle('nav-open', open)
-    })
-    overlay.addEventListener('click', closeMenu)
-    links.forEach((link) => link.addEventListener('click', closeMenu))
-    document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') closeMenu()
-    })
-  }
-
   const revealItems = document.querySelectorAll('.reveal')
   if ('IntersectionObserver' in window && revealItems.length) {
     const observer = new IntersectionObserver(
