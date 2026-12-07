@@ -41,7 +41,7 @@ export function useCorpAgentEngine() {
   const agentStore = useAgentStore()
 
   async function finishWithReply(thinkingMsgId: string, text: string, mode: 'idle' | 'error' = 'idle') {
-    agentStore.updateLastMessage({ content: text, isLoading: false })
+    agentStore.updateLastMessage({ content: text, isLoading: false, isError: mode === 'error' })
     agentStore.setMode(mode)
     agentStore.isLoading = false
   }
@@ -107,7 +107,7 @@ export function useCorpAgentEngine() {
         imageDataUrl || null,
       )
       const reply = llmReply || (pageId === 'solutions' ? '咨询暂不可用，请稍后重试，或在本页提交需求。' : fallbackReply(location.origin))
-      await finishWithReply('', reply)
+      await finishWithReply('', reply, !llmReply && pageId === 'solutions' ? 'error' : 'idle')
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
       await finishWithReply('', `暂时无法处理：${msg}`, 'error')
@@ -174,7 +174,7 @@ async function tryCorpLlmChat(
     } catch {
       // ignore
     }
-    const visitorLabel = getCorpVisitorLabel()
+    const visitorLabel = pageId === 'solutions' ? '' : getCorpVisitorLabel()
     const userContent = buildUserMultimodalContent(userText, imageDataUrl ? [imageDataUrl] : [])
 
     const res = (await api.agentCorpChat({

@@ -7,7 +7,7 @@ import { rbacApi, type RbacRole } from '@/api/rbac'
 
 vi.mock('@/api/rbac', () => ({ rbacApi: {
   listRoles: vi.fn(), listPermissions: vi.fn(), listUsers: vi.fn(), createRole: vi.fn(),
-  updateRole: vi.fn(), assignRole: vi.fn(), inviteMember: vi.fn(),
+  updateRole: vi.fn(), assignRole: vi.fn(), inviteMember: vi.fn(), revokeInvitation: vi.fn(),
 } }))
 const permission = { id: 1, code: 'sales.read', name: '查看销售', description: '', module: 'sales' }
 const system: RbacRole = { id: 1, key: 'admin', name: '管理员', description: '系统权限', is_system: true, permissions: [permission] }
@@ -134,7 +134,7 @@ describe('Tenant role management through its visible controls', () => {
     vi.stubGlobal('navigator', { clipboard: { writeText: copy } })
     const view = await open()
     await view.get('input[autocomplete=off]').setValue('  NEW-MEMBER  ')
-    vi.mocked(rbacApi.inviteMember).mockResolvedValue({ code: 'test-one-time-code', target_username: 'NEW-MEMBER', expires_at: '2026-10-08T12:00:00Z' })
+    vi.mocked(rbacApi.inviteMember).mockResolvedValue({ invitation_id: 41, code: 'test-one-time-code', target_username: 'NEW-MEMBER', expires_at: '2026-10-08T12:00:00Z' })
     await click('生成邀请码')
     expect(rbacApi.inviteMember).toHaveBeenCalledExactlyOnceWith('NEW-MEMBER')
     expect(view.text()).toContain('24 小时内有效')
@@ -142,6 +142,14 @@ describe('Tenant role management through its visible controls', () => {
     await click('复制邀请码')
     expect(copy).toHaveBeenCalledExactlyOnceWith('test-one-time-code')
     expect(view.findAll('[role=status]')[0].text()).toBe('邀请码已复制。')
+    vi.mocked(rbacApi.revokeInvitation).mockRejectedValueOnce(new Error('暂时无法撤销'))
+    await click('撤销邀请码')
+    expect(view.get('code').text()).toBe('test-one-time-code')
+    vi.mocked(rbacApi.revokeInvitation).mockResolvedValueOnce({ invitation_id: 41, revoked_at: '2026-10-07T12:00:00' })
+    await click('撤销邀请码')
+    expect(rbacApi.revokeInvitation).toHaveBeenLastCalledWith(41)
+    expect(view.find('code').exists()).toBe(false)
+    expect(view.get('[role=status]').text()).toBe('邀请码已撤销。')
   })
 
   it('recovers from a failed refresh and selects the first available role when the selection was removed', async () => {
