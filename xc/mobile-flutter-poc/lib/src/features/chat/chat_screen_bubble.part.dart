@@ -32,24 +32,50 @@ class _ChatRichBody extends StatelessWidget {
     required this.text,
     required this.style,
     required this.codeBackground,
+    this.formatProse = false,
   });
 
   final String text;
   final TextStyle style;
   final Color codeBackground;
+  final bool formatProse;
 
   static final RegExp _fencedCode = RegExp(r'```[^\r\n`]*\r?\n([\s\S]*?)```');
+
+  Widget _prose(String value) {
+    if (!formatProse) return Text(value, style: style);
+    final spans = <TextSpan>[];
+    final bold = RegExp(r'\*\*([^*\n]+)\*\*');
+    for (final line in value.split('\n').asMap().entries) {
+      final raw = line.value;
+      final heading = RegExp(r'^(#{1,6})\s+(.+)$').firstMatch(raw);
+      final bullet = RegExp(r'^(\s*)[-*+]\s+(.+)$').firstMatch(raw);
+      final content = heading?.group(2) ??
+          (bullet == null ? raw : '• ${bullet.group(2) ?? ''}');
+      if (line.key != 0) spans.add(const TextSpan(text: '\n'));
+      final lineStyle = heading == null ? style :
+          style.copyWith(fontWeight: FontWeight.w600, fontSize: (style.fontSize ?? 15) + (heading.group(1)!.length <= 2 ? 3 : 1));
+      var offset = 0;
+      for (final match in bold.allMatches(content)) {
+        if (match.start > offset) spans.add(TextSpan(text: content.substring(offset, match.start), style: lineStyle));
+        spans.add(TextSpan(text: match.group(1), style: lineStyle.copyWith(fontWeight: FontWeight.w600)));
+        offset = match.end;
+      }
+      if (offset < content.length) spans.add(TextSpan(text: content.substring(offset), style: lineStyle));
+    }
+    return Text.rich(TextSpan(children: spans), style: style);
+  }
 
   @override
   Widget build(BuildContext context) {
     final matches = _fencedCode.allMatches(text).toList();
-    if (matches.isEmpty) return Text(text, style: style);
+    if (matches.isEmpty) return _prose(text);
 
     final blocks = <Widget>[];
     var cursor = 0;
     for (final match in matches) {
       if (match.start > cursor) {
-        blocks.add(Text(text.substring(cursor, match.start), style: style));
+        blocks.add(_prose(text.substring(cursor, match.start)));
       }
       final source = match.group(1) ?? '';
       blocks.add(
@@ -79,7 +105,7 @@ class _ChatRichBody extends StatelessWidget {
       cursor = match.end;
     }
     if (cursor < text.length) {
-      blocks.add(Text(text.substring(cursor), style: style));
+      blocks.add(_prose(text.substring(cursor)));
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -108,6 +134,7 @@ class MessageBubble extends StatelessWidget {
     this.onCancelRelay,
     this.toolCalls = const <Map<String, Object?>>[],
     this.onShowTimeline,
+    this.onOpenOriginalTask,
   });
 
   final ChatMessage message;
@@ -126,6 +153,7 @@ class MessageBubble extends StatelessWidget {
   final VoidCallback? onCancelRelay;
   final List<Map<String, Object?>> toolCalls;
   final VoidCallback? onShowTimeline;
+  final VoidCallback? onOpenOriginalTask;
 
   @override
   Widget build(BuildContext context) {
@@ -143,6 +171,7 @@ class MessageBubble extends StatelessWidget {
     }
 
     final isUser = message.role == ChatRole.user;
+    final openReply = !isUser && _isCoreAssistantChat(conversation);
     final fallback = isUser
         ? AppAvatarFallback.user
         : chatAvatarFallback(
@@ -161,7 +190,11 @@ class MessageBubble extends StatelessWidget {
       borderRadius: MessageAvatarLayout.bubbleAvatarRadius,
       contentDescription: isUser ? '我' : aiContentDescription,
     );
-    final bubbleColor = isUser ? colors.chatUserBubble : colors.surface;
+    final bubbleColor = isUser
+        ? colors.chatUserBubble
+        : openReply
+            ? Colors.transparent
+            : colors.surface;
     final textColor = isUser ? colors.chatUserBubbleText : colors.textPrimary;
     final visibleBody = message.status == ChatDeliveryStatus.sending
         ? '${message.body}\u200B▌'
@@ -219,9 +252,9 @@ class MessageBubble extends StatelessWidget {
                         bottomRight: const Radius.circular(12),
                       ),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: openReply ? 4 : 12,
+                          vertical: openReply ? 8 : 10,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -279,27 +312,35 @@ class MessageBubble extends StatelessWidget {
                                 style: TextStyle(
                                   color: textColor,
                                   fontSize: 15,
-                                  height: 1.4,
+                                  height: openReply ? 1.6 : 1.4,
                                   letterSpacing: 0,
                                 ),
                               )
                             else _ChatRichBody(
                               text: visibleBody,
+                              formatProse: openReply && message.status != ChatDeliveryStatus.sending && message.body.length <= 32768,
                               codeBackground: colors.surfaceHigh,
                               style: TextStyle(
                                 color: textColor,
                                 fontSize: 15,
-                                height: 1.4,
+                                height: openReply ? 1.6 : 1.4,
                                 letterSpacing: 0,
                               ),
                             ),
                             if (toolCalls.isNotEmpty &&
                                 onShowTimeline != null) ...[
                               const SizedBox(height: 10),
-                              _MiniTimeline(
-                                calls: toolCalls,
-                                onTap: onShowTimeline!,
-                              ),
+                              if (openReply)
+                                TextButton.icon(
+                                  onPressed: onShowTimeline,
+                                  icon: const Icon(Icons.timeline, size: 18),
+                                  label: const Text('查看执行记录'),
+                                )
+                              else
+                                _MiniTimeline(
+                                  calls: toolCalls,
+                                  onTap: onShowTimeline!,
+                                ),
                             ],
                           ],
                         ),
@@ -307,6 +348,10 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (onOpenOriginalTask != null)
+                  TextButton.icon(onPressed: onOpenOriginalTask,
+                      icon: const Icon(Icons.assignment_outlined, size: 18),
+                      label: const Text('核对关联任务')),
                 if (feedback != null) feedback!,
                 if ([ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(message.status) ||
                     showTimestamp)

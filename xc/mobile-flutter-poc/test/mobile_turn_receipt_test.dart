@@ -9,12 +9,14 @@ void main() {
   late HttpClient http;
   late MobileApiClient api;
   final methods = <String>[];
+  final approvalModes = <Object?>[];
   Map<String, Object?> receipt = {};
   String? doneState;
   String expectedReadPath = '/api/conversations/session-1';
   bool losePostResponse = false;
   setUp(() async {
     methods.clear();
+    approvalModes.clear();
     doneState = null;
     expectedReadPath = '/api/conversations/session-1';
     losePostResponse = false;
@@ -30,6 +32,7 @@ void main() {
       if (request.method == 'POST') {
         final body = jsonDecode(await utf8.decodeStream(request)) as Map;
         final context = body['context'] ?? body;
+        approvalModes.add(context['chat_approval_mode']);
         expect(context['turn_id'], 'original-turn');
         expect(context['idempotency_key'], 'original-turn');
         if (losePostResponse) {
@@ -63,6 +66,39 @@ void main() {
     expect(await api.streamChat('写入订单', sessionId: 'session-1',
         idempotencyKey: 'original-turn'), '已核对原结果');
     expect(methods, ['POST', 'GET']);
+  });
+
+  for (final mode in ['auto', 'full']) {
+    test('canonical assistant forwards $mode only on a new turn', () async {
+      expectedReadPath = '/api/conversations/pinned%3Aassistant';
+      final base = await api.resolveSessionBaseUrl();
+      final approval = (mode: mode, generation: api.authGeneration, base: base);
+      // HttpServer URI path may decode the colon; the expected path uses the
+      // same Uri parser as the request.
+      expectedReadPath = Uri.parse(expectedReadPath).path;
+      expect(await api.streamChat('执行任务', sessionId: 'pinned:assistant',
+          idempotencyKey: 'original-turn', approval: approval), '已核对原结果');
+      expect(approvalModes, [mode]);
+      expect(methods, ['POST', 'GET']);
+      methods.clear();
+      approvalModes.clear();
+      expect(await api.streamChat('', sessionId: 'pinned:assistant',
+          idempotencyKey: 'original-turn', resumeOnly: true, approval: approval), '已核对原结果');
+      expect(methods, ['GET']);
+      expect(approvalModes, isEmpty);
+    });
+  }
+
+  test('approval selection cannot cross connection or conversation', () async {
+    final base = await api.resolveSessionBaseUrl();
+    final approval = (mode: 'auto', generation: api.authGeneration, base: base);
+    await expectLater(api.streamChat('执行', sessionId: 'session-1',
+        idempotencyKey: 'original-turn', approval: approval), throwsA(isA<MobileApiException>()));
+    await expectLater(api.streamChat('执行', sessionId: 'pinned:assistant',
+        idempotencyKey: 'original-turn',
+        approval: (mode: 'auto', generation: api.authGeneration - 1, base: base)),
+        throwsA(isA<MobileApiException>()));
+    expect(methods, isEmpty);
   });
 
   test('manual reconciliation only reads the original turn', () async {

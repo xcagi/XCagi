@@ -140,6 +140,7 @@ class _ReplyApi extends MobileApiClient {
   @override
   Future<String> streamChat(String message,
       {
+    ({String mode, int generation, String base})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
       String? sessionId,
@@ -154,6 +155,7 @@ class _ReplyApi extends MobileApiClient {
   @override
   Future<String> streamAttachmentChat(String message,
           {
+    ({String mode, int generation, String base})? approval,
     bool resumeOnly = false,
           required String conversationId,
           required List<MobileChatAttachment> attachments,

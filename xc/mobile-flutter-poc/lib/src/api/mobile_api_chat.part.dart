@@ -85,6 +85,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     String message, {
     required String conversationId,
     required List<MobileChatAttachment> attachments,
+    ({String mode, int generation, String base})? approval,
     required String idempotencyKey,
     bool resumeOnly = false,
     List<Map<String, String>> recentMessages = const [],
@@ -111,6 +112,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         baseUrl: base,
         idempotencyKey: idempotencyKey,
         resumeOnly: resumeOnly,
+        approval: approval,
         attachmentUploadIds:
             attachments.map((a) => a.uploadId).toSet().toList());
   }
@@ -139,6 +141,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     int userId = 0,
     String idempotencyKey = '',
     bool resumeOnly = false,
+    ({String mode, int generation, String base})? approval,
     List<Map<String, String>> recentMessages = const [],
     void Function(String token)? onToken,
   }) =>
@@ -147,6 +150,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
           userId: userId,
           idempotencyKey: idempotencyKey,
           resumeOnly: resumeOnly,
+          approval: approval,
           recentMessages: recentMessages,
           onToken: onToken);
 
@@ -158,6 +162,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     void Function(String)? onToken,
     String? baseUrl,
     List<String> attachmentUploadIds = const [],
+    ({String mode, int generation, String base})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
   }) async {
@@ -186,6 +191,13 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     };
 
     final streamBase = baseUrl ?? await resolveSessionBaseUrl();
+    if (!resumeOnly && approval != null) {
+      if (sessionId != 'pinned:assistant' || approval.generation != generation ||
+          approval.base != streamBase || !const {'auto', 'full'}.contains(approval.mode)) {
+        throw const MobileApiException(statusCode: 409, message: '审批授权范围已变化，请重新选择', body: {});
+      }
+      context['chat_approval_mode'] = approval.mode;
+    }
     if (resumeOnly) {
       return _readChatTurn(sessionId ?? '', turnId, generation, streamBase);
     }

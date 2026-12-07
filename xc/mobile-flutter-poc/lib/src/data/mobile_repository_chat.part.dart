@@ -125,6 +125,7 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     required ConversationItem conversation,
     required String body,
     required List<MobileChatAttachment> attachments,
+    ({String mode, int generation, String base})? approval,
     required String idempotencyKey,
     bool resumeOnly = false,
     List<ChatMessage> recentMessages = const [],
@@ -146,6 +147,7 @@ abstract class _RepoChatBase extends _RepoRelayBase {
       reply = await _client.streamAttachmentChat(body,
           conversationId: conversation.id,
           attachments: attachments,
+          approval: conversation.id == 'pinned:assistant' && !resumeOnly ? approval : null,
           idempotencyKey: idempotencyKey,
           resumeOnly: resumeOnly,
           recentMessages: _recentChatContext(recentMessages),
@@ -215,6 +217,7 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     required ConversationItem conversation,
     required String body,
     int userId = 0,
+    ({String mode, int generation, String base})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
     List<ChatMessage> recentMessages = const [],
@@ -384,6 +387,7 @@ abstract class _RepoChatBase extends _RepoRelayBase {
               conversationId: conversation.id, userId: effectiveUserId,
               idempotencyKey: idempotencyKey, resumeOnly: resumeOnly, onToken: onToken)
           : await _client.streamChat(text, sessionId: conversation.id,
+              approval: conversation.type == ConversationType.pinnedAssistant && conversation.id == 'pinned:assistant' && !resumeOnly ? approval : null,
               userId: effectiveUserId, idempotencyKey: idempotencyKey,
               resumeOnly: resumeOnly, recentMessages: _recentChatContext(recentMessages),
               onToken: onToken);
