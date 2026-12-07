@@ -764,6 +764,14 @@ class TestMarketPostJson:
 # ---------------------------------------------------------------------------
 
 
+def _test_hold(number, key, status="held"):
+    return {"ok": True, "hold": {
+        "hold_no": number, "request_id": key, "status": status,
+        "amount": "0.10", "settled_amount": "0.10" if status == "settled" else "0.00",
+        "preauth_transaction_id": 7,
+    }}
+
+
 class TestApplyMarketWalletDebit:
     def test_cost_zero_unmetered(self):
         status, info = mu._apply_market_wallet_debit(
@@ -791,7 +799,7 @@ class TestApplyMarketWalletDebit:
     def test_settle_error(self):
         with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
             mock_post.side_effect = [
-                ({"hold": {"hold_no": "H123"}}, None),
+                (_test_hold("H123", "k1"), None),
                 (None, {"status": "market_debit_failed", "message": "settle fail"}),
             ]
             status, info = mu._apply_market_wallet_debit(
@@ -800,11 +808,16 @@ class TestApplyMarketWalletDebit:
         assert status == "market_debit_failed"
         assert info["hold_no"] == "H123"
 
-    def test_settle_success(self):
+    def test_settle_success(self, monkeypatch):
+        monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "test-owner")
+        monkeypatch.setattr(
+            "app.infrastructure.billing.model_usage_market._market_request_json",
+            lambda *_args, **_kwargs: (_test_hold("H123", "k1", "settled"), None),
+        )
         with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
             mock_post.side_effect = [
-                ({"hold": {"hold_no": "H123"}}, None),
-                ({"balance": "90.00"}, None),
+                (_test_hold("H123", "k1"), None),
+                ({"ok": True, "hold": {"hold_no": "H123", "request_id": "k1", "settled_amount": "0.10", "status": "settled"}, "balance": "90.00"}, None),
             ]
             status, info = mu._apply_market_wallet_debit(
                 user_id="u1", provider="p", model="m", cost_units=10, usage_key="k1"
@@ -813,11 +826,16 @@ class TestApplyMarketWalletDebit:
         assert info["hold_no"] == "H123"
         assert info["balance_after_yuan"] == "90.00"
 
-    def test_settle_success_balance_none(self):
+    def test_settle_success_balance_none(self, monkeypatch):
+        monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "test-owner")
+        monkeypatch.setattr(
+            "app.infrastructure.billing.model_usage_market._market_request_json",
+            lambda *_args, **_kwargs: (_test_hold("H123", "k1", "settled"), None),
+        )
         with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
             mock_post.side_effect = [
-                ({"hold": {"hold_no": "H123"}}, None),
-                ({}, None),
+                (_test_hold("H123", "k1"), None),
+                ({"ok": True, "hold": {"hold_no": "H123", "request_id": "k1", "settled_amount": "0.10", "status": "settled"}}, None),
             ]
             status, info = mu._apply_market_wallet_debit(
                 user_id="u1", provider="p", model="m", cost_units=10, usage_key="k1"
@@ -1046,10 +1064,15 @@ class TestRefundToolUsage:
 
     def test_market_wallet_refund(self, monkeypatch):
         monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "market")
+        monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "test-owner")
+        monkeypatch.setattr(
+            "app.infrastructure.billing.model_usage_market._market_request_json",
+            lambda *_args, **_kwargs: (_test_hold("H1", "market-test", "settled"), None),
+        )
         with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
             mock_post.side_effect = [
-                ({"hold": {"hold_no": "H1"}}, None),
-                ({"balance": "100.00"}, None),
+                (_test_hold("H1", "market-test"), None),
+                ({"ok": True, "balance": "100.00", "hold": {"hold_no": "H1", "request_id": "market-test", "status": "settled", "settled_amount": "0.10"}}, None),
                 ({"ok": True, "balance": "110.00", "refund": {"hold_no": "H1", "amount": "0.10", "status": "refunded", "refund_transaction_id": 1}}, None),
             ]
             mu.record_model_usage(usage_key="market-test", cost_units=10, user_id="u1")
@@ -1140,10 +1163,15 @@ class TestRecordUsageEntryBackends:
 
     def test_market_backend_debited(self, monkeypatch):
         monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "market")
+        monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "test-owner")
+        monkeypatch.setattr(
+            "app.infrastructure.billing.model_usage_market._market_request_json",
+            lambda *_args, **_kwargs: (_test_hold("H1", "test-market", "settled"), None),
+        )
         with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
             mock_post.side_effect = [
-                ({"hold": {"hold_no": "H1"}}, None),
-                ({"balance": "90.00"}, None),
+                (_test_hold("H1", "test-market"), None),
+                ({"ok": True, "balance": "90.00", "hold": {"hold_no": "H1", "request_id": "test-market", "status": "settled", "settled_amount": "0.10"}}, None),
             ]
             entry = _shared_setup_case_0(
                 case_value_1="test-market", case_value_2="test-market", case_value_3=10

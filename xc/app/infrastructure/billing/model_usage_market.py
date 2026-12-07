@@ -7,6 +7,7 @@ import os
 import uuid
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, cast
+from urllib.parse import quote
 
 from app.infrastructure.billing import model_usage as _model_usage
 
@@ -109,6 +110,12 @@ def _bound_market_token(user_id: str, request: dict[str, Any]) -> str | None:
 def _market_post_json(
     path: str, *, token: str, payload: dict[str, Any], base_url: str | None = None
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    return _market_request_json(path, token=token, payload=payload, base_url=base_url)
+
+
+def _market_request_json(
+    path: str, *, token: str, payload: dict[str, Any] | None, base_url: str | None
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     base = _facade()._market_base_url() if base_url is None else base_url
     if not base:
         return (None, {"status": "market_debit_failed", "message": "market_base_url_missing"})
@@ -117,15 +124,15 @@ def _market_post_json(
     url = f"{base}{path}"
     try:
         with _facade().httpx.Client(timeout=_facade()._market_timeout(), trust_env=False) as client:
-            response = client.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            }
+            if payload is None:
+                response = client.get(url, headers=headers)
+            else:
+                response = client.post(url, headers=headers, json=payload)
     except _facade().httpx.HTTPError as exc:
         return (
             None,
@@ -182,6 +189,88 @@ def _market_post_json(
     return (data, None)
 
 
+def _same_market_amount(value: Any, expected: Decimal) -> bool:
+    try:
+        received = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return False
+    return received.is_finite() and received == expected
+
+
+def _matches_settlement_receipt(
+    data: dict[str, Any] | None, hold_no: str, request_id: str, amount: Decimal
+) -> bool:
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        return False
+    hold = data.get("hold")
+    if not isinstance(hold, dict):
+        return False
+    return (
+        _same_market_amount(hold.get("settled_amount"), amount)
+        and hold.get("hold_no") == hold_no
+        and hold.get("request_id") == request_id
+        and hold.get("status") == "settled"
+    )
+
+
+def _verify_market_debit(
+    debit: dict[str, Any],
+    *,
+    user_id: str,
+    request_id: str,
+    request: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Read the original account's committed hold through a separate, read-only request."""
+    pending = {
+        **debit,
+        "status": "market_debit_failed",
+        "outcome_unknown": True,
+        "message": "market_settlement_readback_unconfirmed",
+    }
+    hold_no = debit.get("hold_no")
+    if not isinstance(hold_no, str) or not hold_no.strip() or not request.get("auth_fingerprint"):
+        return "market_debit_failed", pending
+    token = _bound_market_token(user_id, request)
+    if not token or not request.get("market_base_url") or not request.get("amount_yuan"):
+        return "market_debit_failed", pending
+    receipt, err = _market_request_json(
+        f"/api/wallet/ai/holds/{quote(hold_no, safe='')}",
+        payload=None,
+        token=token,
+        base_url=request["market_base_url"],
+    )
+    if err or not _matches_settlement_receipt(
+        receipt, hold_no, request_id, _money(request["amount_yuan"])
+    ):
+        return "market_debit_failed", pending
+    assert receipt is not None
+    hold = receipt["hold"]
+    preauth_id = hold.get("preauth_transaction_id")
+    if (
+        type(preauth_id) is not int
+        or preauth_id <= 0
+        or not _same_market_amount(hold.get("amount"), _money(request["amount_yuan"]))
+    ):
+        return "market_debit_failed", pending
+    for source in (debit.get("preauthorize"), debit.get("settle")):
+        original = source.get("hold") if isinstance(source, dict) else None
+        if isinstance(original, dict):
+            for field in ("preauth_transaction_id", "settlement_transaction_id"):
+                previous_id = original.get(field)
+                if previous_id is not None and (
+                    type(previous_id) is not int or previous_id != hold.get(field)
+                ):
+                    return "market_debit_failed", pending
+    # Java settles an equal-valued reservation via its original preauthorization transaction.
+    tx_id = hold.get("settlement_transaction_id")
+    if tx_id is not None and (type(tx_id) is not int or tx_id <= 0):
+        return "market_debit_failed", pending
+    confirmed = {**debit, "status": "debited", "settlement_readback": hold}
+    for field in ("outcome_unknown", "reconciliation_required", "message", "legacy_readback_only"):
+        confirmed.pop(field, None)
+    return "debited", confirmed
+
+
 def _apply_market_wallet_debit(
     *,
     user_id: str,
@@ -228,8 +317,8 @@ def _apply_market_wallet_debit(
     if err:
         return (str(err.get("status") or "market_debit_failed"), {**base_payload, **err})
     hold = preauth.get("hold") if isinstance(preauth, dict) else {}
-    hold_no = str((hold or {}).get("hold_no") or "")
-    if not hold_no:
+    hold_no = hold.get("hold_no") if isinstance(hold, dict) else None
+    if not isinstance(hold_no, str) or not hold_no.strip():
         return (
             "market_debit_failed",
             {
@@ -240,6 +329,20 @@ def _apply_market_wallet_debit(
                 "preauthorize": preauth,
             },
         )
+    if (
+        preauth.get("ok") is not True
+        or hold.get("request_id") != request_id
+        or not _same_market_amount(hold.get("amount"), amount)
+        or hold.get("status") not in ("held", "settled")
+        or type(hold.get("preauth_transaction_id")) is not int
+        or hold["preauth_transaction_id"] <= 0
+    ):
+        return "market_debit_failed", {
+            **base_payload,
+            "status": "market_debit_failed",
+            "outcome_unknown": True,
+            "message": "market_preauthorize_receipt_unconfirmed",
+        }
     settle_payload = {
         "hold_no": hold_no,
         "actual_amount": _money_str(amount),
@@ -263,17 +366,28 @@ def _apply_market_wallet_debit(
                 "preauthorize": preauth,
             },
         )
+    if not _matches_settlement_receipt(settled, hold_no, request_id, amount):
+        return "market_debit_failed", {
+            **base_payload,
+            "status": "market_debit_failed",
+            "message": "market_settlement_receipt_unconfirmed",
+            "hold_no": hold_no,
+            "preauthorized": True,
+            "outcome_unknown": True,
+            "preauthorize": preauth,
+        }
     balance = settled.get("balance") if isinstance(settled, dict) else None
-    return (
-        "debited",
+    return _verify_market_debit(
         {
             **base_payload,
-            "status": "debited",
             "hold_no": hold_no,
-            "balance_after_yuan": None if balance is None else _money_str(balance),
             "preauthorize": preauth,
             "settle": settled,
+            "balance_after_yuan": None if balance is None else _money_str(balance),
         },
+        user_id=user_id,
+        request_id=request_id,
+        request=request,
     )
 
 
