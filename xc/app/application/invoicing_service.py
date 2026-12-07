@@ -18,10 +18,11 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
-from app.db.models import JournalEntry, SalesOrder
+from app.application.sales.order_lock import lock_sales_order
+from app.db.models import JournalEntry
 from app.db.session import get_db
 from app.domain.shared_services.accounting_services import (
     create_credit_note_entry,
@@ -52,12 +53,6 @@ def find_sale_invoice_entry(db, order_id: int, *, posted_only: bool = True) -> J
     return cast("JournalEntry | None", query.order_by(JournalEntry.id.asc()).first())
 
 
-def _get_order(db, order_id: int) -> SalesOrder | None:
-    return cast(
-        "SalesOrder | None", db.query(SalesOrder).filter(SalesOrder.id == int(order_id)).first()
-    )
-
-
 def invoice(
     order_id: int,
     *,
@@ -82,8 +77,46 @@ def invoice(
     owned = db is None
     cm = nullcontext(db) if not owned else get_db()
     with cm as ctx:
+        # Lock the original order before looking for a prior posting. The same
+        # transaction lock serializes receipts, invoices and sales credit notes.
+        order = lock_sales_order(ctx, order_id)
+        if order is None:
+            return {"success": False, "message": f"销售订单不存在: id={order_id}"}
+
         existing = find_sale_invoice_entry(ctx, order_id)
         if existing is not None:
+            # A previous posting is a successful replay only if the original
+            # ledger still agrees with the order and the requested parameters.
+            from app.application.agent_orchestrator.verification_transactions import _journal
+
+            try:
+                expected = Decimal(str(amount if amount is not None else order.total_amount))
+                matching = (
+                    expected.is_finite()
+                    and expected > 0
+                    and order.tenant_id is not None
+                    and order.invoice_status == "invoiced"
+                    and (partner_id is None or partner_id == order.customer_id)
+                    and (journal_date is None or journal_date == existing.journal_date)
+                    and (not description or description == existing.description)
+                    and (
+                        partner_name is None
+                        or any(
+                            line.account_code == "1122" and line.partner_name == partner_name
+                            for line in existing.lines
+                        )
+                    )
+                    and _journal(ctx, order.tenant_id, existing.id, order.id, "sale", expected)
+                    is not None
+                )
+            except (InvalidOperation, TypeError, ValueError):
+                matching = False
+            if not matching:
+                return {
+                    "success": False,
+                    "error_code": "invoice_reconciliation_required",
+                    "message": "原开票凭证与订单或请求不一致，须核对，禁止重复开票",
+                }
             return {
                 "success": True,
                 "message": f"订单 {order_id} 已开票，跳过重复开票",
@@ -97,10 +130,6 @@ def invoice(
                 "success": False,
                 "message": f"订单 {order_id} 存在未过账销售凭证，请核对后再开票",
             }
-
-        order = _get_order(ctx, order_id)
-        if order is None:
-            return {"success": False, "message": f"销售订单不存在: id={order_id}"}
 
         result = create_sale_invoice_entry(
             order_id,
@@ -131,6 +160,9 @@ def credit_note(
       **同一调用方事务**内提交，任一失败整体回滚。
     """
     with get_db() as db:
+        order = lock_sales_order(db, order_id)
+        if order is None:
+            return {"success": False, "message": f"销售订单不存在: id={order_id}"}
         original = find_sale_invoice_entry(db, order_id)
         if original is None:
             return {
@@ -146,8 +178,6 @@ def credit_note(
             db=db,
         )
         if result["success"]:
-            order = _get_order(db, order_id)
-            if order is not None:
-                order.invoice_status = "credit_note"
+            order.invoice_status = "credit_note"
         # get_db 退出时统一提交；失败整体回滚
         return result
