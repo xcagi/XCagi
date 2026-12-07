@@ -38,6 +38,9 @@ def _valid_finance_amount(value: Any) -> Decimal:
         amount = Decimal(str(value))
         if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
             raise ValueError("财务金额必须是大于零的两位小数")
+        # Match the FinancialTransaction Numeric(12, 2) storage contract on both engines.
+        if amount > Decimal("9999999999.99"):
+            raise ValueError("财务金额不得超过 9999999999.99")
         return amount
     except (TypeError, InvalidOperation) as exc:
         raise ValueError("财务金额必须是大于零的两位小数") from exc
