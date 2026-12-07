@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 def permission_policy(*, mode: str = "admin") -> Dict[str, Any]:
     key = {
         "corp": "external",
+        "corp_advisor": "external",
         "external": "external",
         "market_cs": "market_cs",
         "customer_service": "market_cs",
@@ -154,6 +155,22 @@ XIAOC_MARKET_CS_DUTIES = """你是市场侧客服入口的小C（与管理端小
 
 
 def xiaoc_system_prompt(*, mode: str = "admin") -> str:
+    if mode == "corp_advisor":
+        return (
+            "你是XCAGI官网的AI职业顾问小X。使用现有公开咨询能力，"
+            "帮助客户梳理行业、岗位、流程、业务目标、预算与验收条件。"
+            "自然交流，每轮优先问一个必要问题；信息充分时总结可复核的方案。"
+            "小C负责获授权后的执行与交付，不代表当前咨询已执行。"
+            "仅依据公开知识中已经核实的产品信息；具体员工、Mod、可用性及价格"
+            "未经权威市场目录核实，一律明确待确认并指向/market/。"
+            "不编造客户案例或业务成果，不代购、不代填、不承诺开通。"
+            "引导已确认方案的用户通过/contact.html提交企业需求；"
+            "需求审核码不是企业邀请码。严禁生成、猜测、索取或显示邀请码，"
+            "不得宣称已签发；只有正式授权流程可以签发。"
+            "不索取密码、验证码或敏感客户数据。"
+            "只读公开库，禁止内部库、客户私有库及任何执行工具。"
+            + "\n\n" + _format_permission_block("external")
+        )
     if mode == "corp":
         base = XIAOC_CORE_PERSONA + "\n" + XIAOC_CORP_DUTIES
         return base + "\n\n" + _format_permission_block("external")
