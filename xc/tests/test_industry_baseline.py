@@ -120,15 +120,48 @@ def test_onboarding_industry_catalog_neutral_names():
 
 
 def test_industry_baseline_generic_minimal():
+    core = ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"]
+    data = build_industry_baseline_plan("通用", installed_mod_ids=core)
+    assert data["baseline_ready"] is False
+    assert data["missing_required_mod_ids"] == ["xcagi-erp-domain-bridge"]
     data = build_industry_baseline_plan(
-        "通用",
-        installed_mod_ids=[
-            "xcagi-planner-bridge",
-            "xcagi-neuro-bus-bridge",
-        ],
+        "通用", installed_mod_ids=[*core, "xcagi-erp-domain-bridge"]
     )
     assert data["baseline_ready"] is True
     assert data["industry_mod_ids"] == ["xcagi-planner-bridge"]
+    assert data["missing_initialization_profile_mod_ids"] == []
+
+
+@pytest.mark.parametrize(
+    "industry,profile",
+    [
+        ("通用", None),
+        ("饰品包装", "accessories-packaging-industry"),
+        ("涂料", "coating-industry"),
+        ("批发", None),
+        ("电商", None),
+        ("餐饮", None),
+        ("物流", None),
+        ("自定义行业", None),
+    ],
+)
+def test_fresh_workspace_default_erp_and_only_neutral_profile(industry, profile):
+    core = ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"]
+    erp = "xcagi-erp-domain-bridge"
+    data = build_industry_baseline_plan(
+        industry, installed_mod_ids=core, entitled_mod_ids=set()
+    )
+    assert data["missing_required_mod_ids"] == [erp]
+    assert data["missing_initialization_profile_mod_ids"] == ([profile] if profile else [])
+    installed = [*core, erp, *([profile] if profile else [])]
+    data = build_industry_baseline_plan(
+        industry, installed_mod_ids=installed, entitled_mod_ids=set()
+    )
+    assert data["baseline_ready"]
+    assert not data["missing_initialization_profile_mod_ids"]
+    if industry == "饰品包装":
+        assert "attendance-industry" in data["missing_optional_mod_ids"]
+        assert "attendance-industry" not in data["missing_required_mod_ids"]
 
 
 def test_industry_baseline_industry_package_installed():
