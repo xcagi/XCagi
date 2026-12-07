@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from pathlib import Path
 
@@ -182,3 +183,105 @@ def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, 
     )
     assert restored["ok"] is True
     assert target.read_bytes() == b"old\n"
+
+
+def test_host_budget_blocks_write_and_retains_undo_after_reopen(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"original")
+    ctx = {"workspace_root": str(tmp_path), "user_id": "one", "tenant_id": "t", "mod_id": "mod"}
+    root = preview.snapshot_root(target, ctx)
+    limits = {root.name: {"max_count": 1, "max_age_seconds": 10, "max_bytes": 2000}}
+    monkeypatch.setenv("XCAGI_WRITE_SNAPSHOT_LIMITS", json.dumps(limits))
+    params = {"confirm": True, "path": target.name, "content": "next"}
+    first = run(write_file(None, params, ctx))
+    assert first["ok"] and first["snapshot_status"] == "retained"
+    meta = root / (first["snapshot_id"] + ".json")
+    data = json.loads(meta.read_bytes())
+    data["created_at"] = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    meta.write_text(json.dumps(data), encoding="utf-8")
+    foreign = root / "customer-note.txt"
+    foreign.write_text("leave intact")
+    status = preview.read_snapshot(first["snapshot_id"], target=target, context=ctx)
+    assert status["snapshot_status"] == "retained" and status["retention_window_elapsed"]
+    expected = sum(p.stat().st_size for p in root.glob(first["snapshot_id"] + ".*"))
+    fake = {"XCAGI_WRITE_SNAPSHOT_LIMITS": "{}", "max_count": 999, "delete_expired": True}
+    blocked = run(write_file(None, {**params, "content": "lost", **fake}, {**ctx, **fake}))
+    assert not blocked["ok"] and blocked["snapshot_status"] == "blocked"
+    assert (
+        blocked["snapshot_count"],
+        blocked["snapshot_bytes"],
+        blocked["past_retention_window"],
+    ) == (1, expected, 1)
+    assert target.read_bytes() == b"next" and foreign.read_text() == "leave intact"
+    undo = run(write_file(None, {**params, "undo_snapshot_id": first["snapshot_id"]}, ctx))
+    assert undo["ok"] and target.read_bytes() == b"original"
+    assert len(list(root.glob("*.bak"))) == 1
+    assert run(write_file(None, params, {**ctx, "tenant_id": "other"}))["ok"]
+
+
+@pytest.mark.parametrize("damage", ["pending", "orphan", "invalid", "bytes", "busy"])
+def test_budget_is_fail_closed_for_held_or_unverifiable_snapshots(tmp_path, monkeypatch, damage):
+    target = tmp_path / "file.txt"
+    target.write_bytes(b"original")
+    ctx = {"workspace_root": str(tmp_path), "user_id": "owner"}
+    root = preview.snapshot_root(target, ctx)
+    monkeypatch.setenv("XCAGI_WRITE_SNAPSHOT_LIMITS", json.dumps({root.name: {"max_count": 1}}))
+    params = {"confirm": True, "path": target.name, "content": "changed"}
+    if damage == "pending":
+        preview.save_snapshot(
+            target.name, b"original", None, target=target, context=ctx, pending=True
+        )
+    if damage in {"orphan", "invalid"}:
+        root.mkdir(parents=True)
+        (root / ("0" * 32 + ".bak")).write_bytes(b"preserved")
+        if damage == "invalid":
+            (root / ("0" * 32 + ".json")).write_text("{}")
+    if damage == "bytes":
+        monkeypatch.setenv("XCAGI_WRITE_SNAPSHOT_LIMITS", json.dumps({root.name: {"max_bytes": 1}}))
+    if damage == "busy":
+        with preview.snapshot_write_lock(target, ctx):
+            result = run(write_file(None, params, ctx))
+    else:
+        result = run(write_file(None, params, ctx))
+    assert result["snapshot_status"] == "blocked" and target.read_bytes() == b"original"
+    if damage == "pending":
+        assert result["pending_count"] == 1 and len(list(root.glob("*.bak"))) == 1
+    if damage in {"orphan", "invalid"}:
+        assert result["snapshot_reason"] == "unverifiable_snapshot_scope"
+        assert (root / ("0" * 32 + ".bak")).read_bytes() == b"preserved"
+
+
+def test_prepared_real_patch_blocks_a_concurrent_undo(tmp_path, monkeypatch):
+    target = tmp_path / "doc.txt"
+    target.write_bytes(b"old\n")
+    ctx = {"workspace_root": str(tmp_path)}
+    root = preview.snapshot_root(target, ctx)
+    monkeypatch.setenv("XCAGI_WRITE_SNAPSHOT_LIMITS", json.dumps({root.name: {"max_count": 3}}))
+    prior = run(write_file(None, {"confirm": True, "path": target.name, "content": "old\n"}, ctx))
+
+    async def git_run(args, *, cwd, timeout):
+        if "--check" not in args:
+            attempt = await write_file(
+                None,
+                {"confirm": True, "path": target.name, "undo_snapshot_id": prior["snapshot_id"]},
+                ctx,
+            )
+            assert not attempt["ok"] and attempt["snapshot_reason"] == "snapshot_busy"
+        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    result = run(
+        patch_file(
+            WorkspacePorts(root=tmp_path, run=git_run),
+            {
+                "confirm": True,
+                "path": target.name,
+                "patch": "--- a/doc.txt\n+++ b/doc.txt\n@@ -1 +1 @@\n-old\n+new\n",
+            },
+            ctx,
+        )
+    )
+    assert result["ok"] and target.read_bytes() == b"new\n"
+    assert result["prior_snapshot_usage"]["snapshot_count"] == 1
