@@ -15,8 +15,6 @@ vi.mock('./api', () => ({
   api: {
     me: vi.fn(),
     balance: vi.fn(),
-    walletAdminSelfCredit: vi.fn(),
-    verifyAdminDigestCode: vi.fn(),
     notificationsList: vi.fn(),
     paymentMyPlan: vi.fn(),
     listButlerSkills: vi.fn().mockResolvedValue([]),
@@ -65,12 +63,6 @@ function createTestRouter() {
       { path: '/account', name: 'account', component: Stub },
       { path: '/login', name: 'login', component: Stub },
       { path: '/register', name: 'register', component: Stub },
-      { path: '/admin/database', name: 'admin-database', component: Stub },
-      { path: '/admin/overview', name: 'admin-overview', component: Stub },
-      { path: '/admin/customer-service', name: 'admin-customer-service', component: Stub },
-      { path: '/admin/butler-skills', name: 'admin-butler-skills', component: Stub },
-      { path: '/admin/duty-employees', name: 'admin-duty-employees', component: Stub },
-      { path: '/admin/employee-autonomy', name: 'admin-employee-autonomy', component: Stub },
       {
         path: '/ai-test',
         component: Stub,
@@ -135,19 +127,20 @@ describe('App shell', () => {
     await router.push('/plans')
     await flushPromises()
 
-    const nav = wrapper.get('.navbar')
+    const nav = wrapper.get('#wb-sidebar')
     expect(nav.attributes('role')).toBe('navigation')
-    expect(nav.attributes('aria-label')).toBe('主导航')
+    expect(nav.attributes('aria-label')).toBe('工作台侧边栏')
     expect(wrapper.text()).toContain('工作台')
     expect(wrapper.text()).toContain('会员')
     expect(wrapper.text()).toContain('AI 客服')
     expect(wrapper.text()).toContain('我的交付')
     expect(wrapper.text()).toContain('AI 测试')
+    await wrapper.get('.wb-user-menu__trigger').trigger('click')
     expect(wrapper.text()).toContain('¥10.00')
-    expect(wrapper.find('.nav-self-credit-btn').exists()).toBe(true)
+    expect(wrapper.find('.app-legacy-nav-compat').exists()).toBe(false)
   })
 
-  it('switches to admin mode and shows admin customer service link', async () => {
+  it('keeps deliveries customer-only even for a previously unlocked administrator', async () => {
     const router = createTestRouter()
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -166,22 +159,19 @@ describe('App shell', () => {
     useAuthStore(pinia).setAdminDigestUnlock(new Date(Date.now() + 60_000).toISOString())
     await flushPromises()
 
-    const adminTab = wrapper.findAll('button.mode-tab').find((w) => w.text() === '管理端')
-    expect(adminTab).toBeTruthy()
-    await adminTab!.trigger('click')
+    await router.push('/deliveries')
     await flushPromises()
-
-    expect(router.currentRoute.value.name).toBe('admin-overview')
-    expect(wrapper.text()).toContain('AI 客服后台')
+    expect(useAuthStore(pinia).isAdmin).toBe(true)
+    await wrapper.get('.wb-user-menu__trigger').trigger('click')
+    expect(wrapper.text()).toContain('我的交付')
+    expect(wrapper.text()).not.toContain('管理端')
+    expect(wrapper.find('.wb-sidebar-admin-nav').exists()).toBe(false)
+    expect(document.body.querySelector('[aria-label="管理端解锁"]')).toBeNull()
+    expect(wrapper.find('.nav-self-credit-btn').exists()).toBe(false)
+    expect(router.currentRoute.value.name).toBe('customer-deliveries')
   })
 
-  it('drives shell modals, admin unlock, sidebar mode, and conversation gestures', async () => {
-    vi.mocked(api.walletAdminSelfCredit).mockResolvedValue({ ok: true })
-    vi.mocked(api.verifyAdminDigestCode).mockResolvedValue({
-      ok: true,
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
-    })
-
+  it('drives sidebar mode and conversation gestures', async () => {
     const router = createTestRouter()
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -226,40 +216,8 @@ describe('App shell', () => {
     expect(vm.formatConvTime(Date.now() - 86_400_000 * 2)).toContain('天前')
     expect(vm.formatConvTime(Date.now() - 8 * 86_400_000)).toContain('/')
 
-    vm.openSelfCreditModal()
-    expect(vm.selfCreditOpen).toBe(true)
-    vm.selfCreditAmount = '0'
-    await vm.submitSelfCredit()
-    expect(vm.selfCreditErr).toBeTruthy()
-    vm.selfCreditBusy = true
-    vm.closeSelfCreditModal()
-    expect(vm.selfCreditOpen).toBe(true)
-    vm.selfCreditBusy = false
-    vm.selfCreditAmount = '12.50'
-    vm.selfCreditNote = '测试补额'
-    await vm.submitSelfCredit()
-    expect(api.walletAdminSelfCredit).toHaveBeenCalledWith(12.5, '测试补额')
-    expect(vm.selfCreditOpen).toBe(false)
-
-    vm.enterAdminRoute('admin-customer-service')
-    expect(vm.adminUnlockOpen).toBe(true)
-    vm.adminUnlockCode = 'bad'
-    await vm.submitAdminUnlock()
-    expect(vm.adminUnlockErr).toContain('6 位')
-    vi.mocked(api.verifyAdminDigestCode).mockResolvedValueOnce({ ok: false })
-    vm.adminUnlockCode = 'a 5 0 6 e 7'
-    vm.onAdminUnlockInputBlur()
-    expect(vm.adminUnlockCode).toBe('A506E7')
-    await vm.submitAdminUnlock()
-    expect(vm.adminUnlockErr).toContain('校验失败')
-    vi.mocked(api.verifyAdminDigestCode).mockResolvedValueOnce({
-      ok: true,
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
-    })
-    vm.adminUnlockCode = 'A506E7'
-    await vm.submitAdminUnlock()
+    await router.push('/deliveries')
     await flushPromises()
-    expect(router.currentRoute.value.name).toBe('admin-customer-service')
 
     vm.handleModeClick('voice')
     await flushPromises()
@@ -292,7 +250,7 @@ describe('App shell', () => {
     expect(router.currentRoute.value.name).toBe('login')
   })
 
-  it('covers mobile shell controls, client switching, and conversation deletion boundaries', async () => {
+  it('covers mobile shell controls and conversation deletion boundaries', async () => {
     vi.mocked(window.matchMedia).mockImplementation(() => ({
       matches: true,
       media: '(max-width: 768px)',
@@ -318,12 +276,9 @@ describe('App shell', () => {
     await router.push('/workbench/home')
     await flushPromises()
 
-    const { useAuthStore } = await import('./stores/auth')
     const { useWorkbenchSidebarStore } = await import('./stores/workbenchSidebar')
     setActivePinia(createPinia()) // Another mounted app may refresh during an awaited step.
-    const authStore = useAuthStore(pinia)
     const wbSidebar = useWorkbenchSidebarStore(pinia)
-    authStore.setAdminDigestUnlock(new Date(Date.now() + 60_000).toISOString())
     wbSidebar.setConversations([
       {
         id: 'c1',
@@ -355,12 +310,6 @@ describe('App shell', () => {
     await wrapper.vm.$nextTick()
     await wrapper.get('.wb-sidebar-toggle').trigger('click')
     expect(wbSidebar.mobileOpen).toBe(false)
-
-    vm.currentMode = 'admin'
-    vm.switchMode('client')
-    await flushPromises()
-    expect(router.currentRoute.value.name).toBe('workbench-home')
-    expect(vm.currentMode).toBe('client')
 
     await wrapper.get('.wb-sidebar-conv-item').trigger('click')
     await wrapper.get('.wb-sidebar-conv-item').trigger('touchstart', { touches: [{ clientX: 100 }] })
@@ -438,8 +387,6 @@ describe('App shell', () => {
   it('covers async error branches and off-home workbench shell actions', async () => {
     const { confirmDanger } = await import('./composables/useDangerConfirm')
     const { connectRealtime } = await import('./realtimeClient')
-    vi.mocked(api.walletAdminSelfCredit).mockRejectedValueOnce(new Error('credit failed'))
-    vi.mocked(api.verifyAdminDigestCode).mockRejectedValueOnce(new Error('身份码无效'))
 
     const router = createTestRouter()
     const pinia = createPinia()
@@ -456,21 +403,6 @@ describe('App shell', () => {
     await flushPromises()
 
     const vm = wrapper.vm as UnsafeTestValue
-    vm.openSelfCreditModal()
-    vm.selfCreditAmount = '6'
-    await vm.submitSelfCredit()
-    expect(vm.selfCreditErr).toBe('credit failed')
-
-    vm.openAdminUnlockModal()
-    vm.adminUnlockCode = 'A506E7'
-    await vm.submitAdminUnlock()
-    expect(vm.adminUnlockErr).toContain('API 源一致')
-    vm.adminUnlockBusy = true
-    vm.pendingAdminRouteName = 'admin-database'
-    vm.closeAdminUnlockModal()
-    expect(vm.adminUnlockOpen).toBe(false)
-    expect(vm.pendingAdminRouteName).toBeNull()
-
     const dispatchSpy = vi.spyOn(window, 'dispatchEvent')
     vm.handleSidebarSettings()
     await flushPromises()
