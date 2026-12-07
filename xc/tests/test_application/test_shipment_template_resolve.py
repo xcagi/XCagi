@@ -186,6 +186,16 @@ def test_resolve_explicit_path(tmp_path: Path):
     store.resolve_template_file.assert_not_called()
 
 
+def test_recent_products_keep_customer_branch_when_normalizing_names():
+    service = MagicMock(spec=["get_orders"])
+    service.get_orders.return_value = [
+        {"customer_name": "星光（南区）贸易有限公司", "products": [{"name": "南区货品"}]},
+        {"customer_name": "星光（北区）贸易有限公司", "products": [{"name": "北区货品"}]},
+    ]
+    with patch("app.bootstrap.get_shipment_app_service", return_value=service):
+        assert resolve_products_for_unit("星光-北区") == [{"name": "北区货品"}]
+
+
 def test_resolve_products_for_unit_from_orders():
     svc = MagicMock(spec=["get_orders"])
     svc.get_orders.return_value = [

@@ -980,6 +980,7 @@ class TestShipmentPreviewFallback:
             shipment_preview_fallback._normalize_customer_name("星光家具（华南）有限公司") == "星光"
         )
         assert shipment_preview_fallback._normalize_customer_name("  甲  ") == "甲"
+        assert shipment_preview_fallback._normalize_customer_name("ΑΣ（北）Α") == "αςα"
 
     def test_normalize_product_name(self):
         assert shipment_preview_fallback._normalize_product_name(None) == ""
