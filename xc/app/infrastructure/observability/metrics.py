@@ -160,6 +160,7 @@ _RECOVERY_KINDS = frozenset(
     {
         "cancel_propagation",
         "goal_verification",
+        "owner_reply",
         "handoff",
         "verification",
         "outcome",

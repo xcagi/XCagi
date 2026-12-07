@@ -35,6 +35,7 @@ def main():
                 "account_id": 7,
                 "inbox_id": 11,
                 "api_access_token": "isolated-provider",
+                "webhook_secret": os.environ["TEST_WEBHOOK_SECRET"],
             },
             enabled=True,
         )
@@ -71,6 +72,7 @@ def main():
         sock.listen()
         descriptor = {
             "port": sock.getsockname()[1],
+            "team_id": team,
             "customer_id": customer["customer_id"],
             "contact_id": target,
         }
