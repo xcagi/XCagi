@@ -232,3 +232,61 @@ def test_key_capacity_returns_structured_failure(tmp_path, monkeypatch):
     assert denied["success"] is False
     assert denied["error_code"] == "dataset_api_key_capacity_reached"
     assert service._api_keys.resolve(first["key"])
+
+
+def test_public_query_returns_only_query_diagnostics_and_authorized_hits(tmp_path, monkeypatch):
+    service = _service(tmp_path)
+    dataset = "shared"
+    for tenant, answer in (("t1", "first tenant answer"), ("t2", "other tenant answer")):
+        saved = service.set_qa_pairs(
+            dataset,
+            [{"question": "sample policy", "answer": answer}],
+            tenant_id=tenant,
+            access_context=_ctx(tenant=tenant),
+        )
+        assert saved["success"]
+    assert service.ingest_document(
+        dataset_id=dataset,
+        source="sample.txt",
+        text="sample policy document",
+        tenant_id="t1",
+        metadata={"category": "policy"},
+        access_context=_ctx(),
+    )["success"]
+    key = service.create_api_key(dataset, access_context=_ctx())
+    monkeypatch.setattr(knowledge_public, "_service", lambda: service)
+    app = FastAPI()
+    app.include_router(knowledge_public.router)
+
+    with TestClient(app) as client:
+
+        def query(filters):
+            return client.post(
+                "/api/knowledge/v1/public/query",
+                headers={"X-KB-Key": key["key"]},
+                json={
+                    "query": "sample policy",
+                    "metadata_filter": filters,
+                    "retrieval_mode": "keyword",
+                },
+            )
+
+        for filters, expected in (
+            ({}, "first tenant answer"),
+            ({"category": "policy"}, "sample policy document"),
+            ({"category": "missing"}, None),
+        ):
+            response = query(filters)
+            assert response.status_code == 200
+            body = response.json()
+            assert body["index"] == {"query_backend": "bm25s"}
+            assert "other tenant answer" not in response.text
+            if expected is None:
+                assert body["chunks"] == []
+            else:
+                assert any(expected in chunk["text"] for chunk in body["chunks"])
+
+        assert service.revoke_api_key(dataset, key["token_id"], access_context=_ctx())["revoked"]
+        denied = query({})
+        assert denied.status_code == 401
+        assert "other tenant answer" not in denied.text

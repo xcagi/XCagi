@@ -46,7 +46,7 @@ from app.application.dataset_rag.document_lifecycle import (
 )
 from app.application.dataset_rag.document_lifecycle import DocumentLifecycle
 from app.application.dataset_rag.document_parser import DocumentParser
-from app.application.dataset_rag.feedback import DatasetFeedbackStore
+from app.application.dataset_rag.feedback import DatasetFeedbackStore, feedback_tenant
 from app.application.dataset_rag.knowledge_graph import (
     _GRAPH_TOPIC_METADATA_KEYS as _GRAPH_TOPIC_METADATA_KEYS,
 )
@@ -1032,13 +1032,7 @@ class DatasetRagApplicationService:
         """Record whether an answer was useful (thumb up/down) for quality review."""
         dataset_key = _clean_key(dataset_id, default="default")
         context = _coerce_access_context(access_context)
-        tenant_key, denied = _resolve_tenant_for_access(
-            context,
-            tenant_id,
-            required_permission=DATASET_READ_PERMISSION,
-            default_without_context="",
-            dataset_id=dataset_key,
-        )
+        tenant_key, denied = feedback_tenant(context, tenant_id, dataset_id=dataset_key)
         if denied is not None:
             return denied
         try:
@@ -1066,16 +1060,16 @@ class DatasetRagApplicationService:
     ) -> dict[str, Any]:
         dataset_key = _clean_key(dataset_id, default="default")
         context = _coerce_access_context(access_context)
-        tenant_key, denied = _resolve_tenant_for_access(
-            context,
-            tenant_id,
-            required_permission=DATASET_READ_PERMISSION,
-            default_without_context="",
-            dataset_id=dataset_key,
-        )
+        tenant_key, denied = feedback_tenant(context, tenant_id, dataset_id=dataset_key)
         if denied is not None:
             return denied
-        summary = self._feedback.summary(dataset_id=dataset_key, tenant_id=tenant_key, limit=limit)
+        summary = self._feedback.summary(
+            dataset_id=dataset_key,
+            tenant_id=tenant_key,
+            limit=limit,
+            repository=self._repository,
+            context=context,
+        )
         return {"success": True, "dataset_id": dataset_key, **summary}
 
     def query_gaps(
