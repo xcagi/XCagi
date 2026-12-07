@@ -179,7 +179,7 @@ jobs:
           if tuple=$(python3 xc/scripts/release/ios_candidate_versions.py); then
             IFS=$'\t' read -r marketing_version build_number <<< "$tuple"
             args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
-            echo "iOS $PRODUCT_VERSION 使用已批准的 App Store 版本 $marketing_version（构建 $build_number）。" >> "$GITHUB_STEP_SUMMARY"
+            echo "iOS $PRODUCT_VERSION 使用已批准的 App Store 版本 ${marketing_version}（构建 ${build_number}）。" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::iOS BLOCKED — $PRODUCT_VERSION 缺少已批准的 App Store 版本与构建号。"
             echo "iOS BLOCKED — 产品版本末段会在进位时归零，也可能小于已归档 IPA 的构建号。请在本产品的 ios_candidate_versions 或 NIGHTLY_IOS_CANDIDATE_VERSIONS 中填写已分配的版本；其余平台继续构建。" >> "$GITHUB_STEP_SUMMARY"

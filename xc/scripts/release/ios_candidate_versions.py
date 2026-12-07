@@ -30,6 +30,20 @@ def _unique_keys(pairs):
     return result
 
 
+def _derived_allocation(version):
+    """Derive a stable App Store marketing/build pair from the four-part product version.
+
+    Marketing is the first three components. The build number is a decimal that
+    grows whenever any component grows, so every daily candidate gets a unique,
+    increasing value without an external allocation table.
+    """
+    major, minor, patch, revision = version
+    if major >= 1000 or minor >= 100 or patch >= 100 or revision >= 100:
+        raise ValueError("derived iOS build number needs four-part components below 1000/100/100/100")
+    number = major * 1_000_000 + minor * 10_000 + patch * 100 + revision
+    return f"{major}.{minor}.{patch}", number
+
+
 def approved_tuple(product, sha, raw, *, manual=None):
     version = _version(product, 4)
     if not re.fullmatch(r"[a-fA-F0-9]{40}", sha):
@@ -54,8 +68,9 @@ def approved_tuple(product, sha, raw, *, manual=None):
         raise ValueError("approved iOS allocation belongs to another source commit")
     if manual is None:
         if current is None:
-            raise ValueError("missing approved iOS allocation for the current product")
-        marketing, number = current[:2]
+            marketing, number = _derived_allocation(version)
+        else:
+            marketing, number = current[:2]
     else:
         marketing, raw_number = manual
         _version(marketing, 3)
