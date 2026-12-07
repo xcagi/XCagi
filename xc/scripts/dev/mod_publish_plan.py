@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 ROOTS = ("xc/mods/_employees", "xc/mods_admin/_employees", "xc/mods", "xc/XCAGI/mods")
 LAYERS = ("industry", "bridge", "employees", "tools")
@@ -75,13 +75,24 @@ def source_rank(source: str) -> int:
     return 999
 
 
-def discover(root: Path, source_sha: str, mod_id: str = "") -> list[dict[str, str]]:
+def discover(
+    root: Path,
+    source_sha: str,
+    mod_id: str = "",
+    *,
+    eligible: Callable[[str, dict[str, Any]], bool] | None = None,
+    base_sha: str = "",
+) -> list[dict[str, str]]:
     if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
         raise ValueError("source_sha must be an exact 40-character lowercase SHA")
     if run(root, "git", "rev-parse", "HEAD") != source_sha:
         raise ValueError("checkout HEAD does not match source_sha")
     run(root, "git", "merge-base", "--is-ancestor", source_sha, "refs/remotes/origin/main")
-    parent = run(root, "git", "rev-parse", f"{source_sha}^1")
+    if base_sha:
+        if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+            raise ValueError("base_sha must be an exact 40-character lowercase SHA")
+        run(root, "git", "merge-base", "--is-ancestor", base_sha, source_sha)
+    parent = base_sha or run(root, "git", "rev-parse", f"{source_sha}^1")
     paths = run(root, "git", "diff", "--name-only", parent, source_sha).splitlines()
     sources = {candidate for path in paths if (candidate := source_root(path))}
     if mod_id:
@@ -103,6 +114,8 @@ def discover(root: Path, source_sha: str, mod_id: str = "") -> list[dict[str, st
         pkg_id = manifest.get("id")
         if pkg_id != Path(source).name:
             raise ValueError(f"manifest.id does not match source directory: {source}")
+        if eligible is not None and not eligible(source, manifest):
+            continue
         current = version(manifest.get("version"))
         previous = subprocess.run(
             ["git", "show", f"{parent}:{source}/manifest.json"],
@@ -199,18 +212,59 @@ def verify_required_checks(
             raise ValueError(f"required check is not successful at source_sha: {name}")
 
 
+def public_source_filter(root: Path) -> Callable[[str, dict[str, Any]], bool]:
+    """Use the publication policy before building or uploading any source archive."""
+    # Both direct CLI execution and imports from the host test suite use this module.
+    if __package__:
+        from .publish_modstore import _duty_employee_ids, public_manifest_allowed
+    else:
+        from publish_modstore import _duty_employee_ids, public_manifest_allowed
+
+    duty_ids = _duty_employee_ids(root / "xc/config/duty_roster.json")
+
+    def eligible(source: str, manifest: dict[str, Any]) -> bool:
+        return (
+            source.startswith("xc/mods/")
+            and str(manifest.get("id") or "") not in duty_ids
+            and str(manifest.get("artifact") or "mod").strip().lower() in {"mod", "employee_pack"}
+            and public_manifest_allowed(manifest)
+        )
+
+    return eligible
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--mod-id", default="")
+    parser.add_argument("--base-sha", default="", help="Exact prior main SHA for push planning")
+    parser.add_argument("--public-only", action="store_true")
+    parser.add_argument("--plan-only", action="store_true", help="Discovery only; not release authorization")
     parser.add_argument("--wait-seconds", type=int, default=0)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     root = Path(run(Path.cwd(), "git", "rev-parse", "--show-toplevel"))
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository):
         raise ValueError("invalid repository")
-    rows = discover(root, args.source_sha, args.mod_id)
+    rows = discover(
+        root,
+        args.source_sha,
+        args.mod_id,
+        eligible=public_source_filter(root) if args.public_only else None,
+        base_sha=args.base_sha,
+    )
+    if args.public_only and args.mod_id and not rows:
+        raise ValueError("requested package has no eligible public canonical release")
+    if args.plan_only:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(
+            json.dumps({"source_sha": args.source_sha, "plan_only": True, "include": rows}, indent=2) + "\n"
+        )
+        print(json.dumps({"include": rows}, separators=(",", ":")))
+        return 0
+    if args.base_sha:
+        raise ValueError("base_sha is only allowed for discovery without publication authorization")
     prefix = f"repos/{args.repository}"
     protection = json.loads(
         run(root, "gh", "api", f"{prefix}/branches/main/protection/required_status_checks")
