@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { runInThisContext } from 'node:vm'
+import { runInNewContext, runInThisContext } from 'node:vm'
 import { expect, it } from 'vitest'
 
 const site = join(process.cwd(), '../../成都修茈科技有限公司')
@@ -17,7 +17,42 @@ it('all official pages are exact static projections of the one canonical navigat
   const page = parse(sharedHeader)
   const navLinks = (selector: string) => Array.from(page.querySelectorAll<HTMLAnchorElement>(selector)).map((link) => [link.dataset.nav, link.getAttribute('href'), link.textContent?.trim()])
   expect(navLinks('#main-nav [data-nav]')).toEqual(navLinks('#mobile-menu [data-nav]'))
-  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','evolution','market','verify','contact','developer','world-will','download-breakpoints','download-goals'])
+  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','evolution','market','verify','developer','world-will','download-breakpoints','download-goals'])
+})
+
+it('the consolidated solutions entry preserves legacy contact destinations and forms', () => {
+  const nav = parse(sharedHeader)
+  for (const selector of ['#main-nav', '#mobile-menu']) {
+    expect(nav.querySelectorAll(selector + ' [data-nav="contact"]')).toHaveLength(0)
+    expect(nav.querySelector(selector + ' [data-nav="solutions"]')?.getAttribute('href')).toBe('/solutions.html')
+  }
+
+  const legacy = parse(readFileSync(join(site, 'contact.html'), 'utf8'))
+  expect(legacy.querySelector('main a')?.getAttribute('href')).toBe('/solutions.html#quick-inquiry')
+  const script = legacy.querySelector('head script')?.textContent ?? ''
+  expect(script.trim()).not.toBe('')
+  for (const [search, hash, target] of [
+    ['', '', '/solutions.html#quick-inquiry'],
+    ['?source=legacy', '', '/solutions.html?source=legacy#quick-inquiry'],
+    ['?cs_uid=example&cs_t=test', '', '/solutions.html?cs_uid=example&cs_t=test#full-inquiry'],
+    ['?cs_uid=example&cs_t=test', '#contact-channels', '/solutions.html?cs_uid=example&cs_t=test#contact-channels'],
+    ['?cs_uid=example', '', '/solutions.html?cs_uid=example#quick-inquiry'],
+  ]) {
+    const destinations: string[] = []
+    runInNewContext(script, {
+      URLSearchParams,
+      location: { search, hash, replace: (destination: string) => destinations.push(destination) },
+    })
+    expect(destinations).toEqual([target])
+  }
+
+  const solutions = parse(readFileSync(join(site, 'solutions.html'), 'utf8'))
+  for (const id of ['quick-inquiry', 'full-inquiry', 'contact-channels']) {
+    expect(solutions.querySelectorAll('#' + id)).toHaveLength(1)
+  }
+  for (const id of ['quick-contact-form', 'contact-form']) {
+    expect(solutions.querySelectorAll('form#' + id)).toHaveLength(1)
+  }
 })
 
 it('native homepage destinations match the shared header and expose a no-script footer fallback', () => {
