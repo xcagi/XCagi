@@ -15,6 +15,8 @@
 
 ## 2026-12-07 局部收敛
 
+- 客服页 Mod 门面 `app/mod_sdk/customer_service_pages_compat.py` 清退私有 `_truthy_env` 的重复实现，两处开关复用 `app.utils.deployment.env_flag`（保留私有别名）；公开门面及安装清单读取不变。隔离摘录对照 1183 组通过，新增正式回归 12 场景待原仓执行。
+
 - NeuroBus 诊断与处理器注册门面删除两处私有 `_truthy_env` 重复实现，四个开关调用统一至 `app.utils.deployment.env_flag`；保留公开门面、禁用优先及安装清单回退。候选新增 22 个回归参数场景；实际完整工程验收以对应 PR 回执为准。
 
 ## 历史清理计划
