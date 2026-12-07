@@ -479,6 +479,8 @@ def rollback_document_version_impl(
         tenant_id=tenant_key,
         metadata=rollback_metadata,
         chunk_strategy="fixed",
+        # An explicit rollback must restore this source, not reuse a different document.
+        allow_duplicate=True,
         access_context=access_context,
     )
     result["rolled_back_from"] = target_doc.to_dict()
