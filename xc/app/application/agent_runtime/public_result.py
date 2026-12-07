@@ -6,6 +6,7 @@ from typing import Any
 from app.application.agent_orchestrator.tool_permission import redact
 from app.application.agent_runtime.goal_admission import RUNTIME_PRIVATE_KEYS as _PRIVATE_KEYS
 from app.domain.office_draft import DRAFT
+from app.domain.task_lifecycle.agent_runtime_results import base_runtime_result
 
 
 def public_runtime_result(value: Any) -> Any:
@@ -37,22 +38,8 @@ def public_runtime_result(value: Any) -> Any:
 
 
 def _failure(code: str, message: str, *, run_id: str = "") -> dict[str, Any]:
-    return {
-        "handler": "agent",
-        "runtime": "xiaox",
-        "run_id": run_id,
-        "ok": False,
-        "business_completed": False,
-        "verified_operations": False,
-        "retryable": False,
-        "legacy_fallback_allowed": False,
-        "output": "",
-        "rounds": 0,
-        "tool_calls": [],
-        "trajectory": [],
-        "session_messages": [],
-        "run_events": [],
-        "error_code": code,
-        "exit_status": code,
-        "error": message,
-    }
+    result = base_runtime_result(run_id)
+    # Admission failures have not entered a runtime; preserve the public shape.
+    result.pop("runtime_completed")
+    result.update(error_code=code, exit_status=code, error=message)
+    return result
