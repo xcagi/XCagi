@@ -8,17 +8,12 @@ import logging
 from functools import lru_cache
 from typing import Any
 
+from app.utils.deployment import env_flag as _truthy_env
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
 PLANNER_EXCEL_TOOLS_MOD_ID = "xcagi-planner-excel-tools"
-
-
-def _truthy_env(name: str) -> bool:
-    import os
-
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def is_planner_native_tools_enabled() -> bool:

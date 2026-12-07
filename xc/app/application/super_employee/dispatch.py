@@ -118,6 +118,13 @@ class EmployeeDispatcher:
             return self._outbox(
                 request, status="queued", accepted=False, reason="dispatch_mode_outbox"
             )
+        if mode not in {"auto", "webhook"}:
+            # No transport was selected. Preserve the original intent and any prior
+            # receipt so corrected configuration can resume the same request.
+            blocked = self._outbox(
+                request, status="blocked", accepted=False, reason="invalid_dispatch_mode"
+            )
+            return {**blocked, "queued": False, "safe_to_fallback": False}
         webhook = (
             os.environ.get(f"{self._p.env_super_prefix}_WEBHOOK")
             or os.environ.get("MODSTORE_PARA_DELEGATE_WEBHOOK")
@@ -144,10 +151,11 @@ class EmployeeDispatcher:
                 body = {"raw": resp.text[:1000]}
             if not isinstance(body, dict):
                 body = {"raw": body}
-            accepted = resp.status_code < 400 and (
-                body.get("ok") is True
-                or body.get("success") is True
-                or body.get("accepted") is True
+            flags = [body.get(key) for key in ("ok", "success", "accepted")]
+            accepted = (
+                200 <= resp.status_code < 300
+                and any(flag is True for flag in flags)
+                and not any(flag is False for flag in flags)
             )
             if accepted:
                 return self._persist_receipt(
@@ -736,6 +744,8 @@ class EmployeeDispatcher:
         return f"{label}：{title[:60]}"
 
     def dispatch_reply(self, dispatch: dict[str, Any]) -> str:
+        if dispatch.get("reason") == "invalid_dispatch_mode":
+            return "派工模式配置无效，尚未派发。请修正配置后使用原请求继续。"
         if dispatch.get("status") == "dispatch_pending":
             return "已核对原任务；部分设备尚未派发，等待原任务继续执行。"
         if dispatch.get("status") in {"dispatching", "dispatch_unknown"}:

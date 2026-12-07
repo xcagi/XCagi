@@ -1099,6 +1099,7 @@ def list_employees() -> _facade().List[_facade().Dict[str, _facade().Any]]:
                 "industry": e.industry,
                 "created_at": e.created_at.isoformat() if e.created_at else "",
                 "source": "catalog",
+                "compliance_status": e.compliance_status,
             }
     try:
         pending_norm_raw: _facade().Dict[str, str] = {}

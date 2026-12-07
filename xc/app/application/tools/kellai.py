@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from typing import Any
+from urllib.parse import quote
 
 from app.application import kellai_binding_app_service as binding
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
@@ -52,43 +53,11 @@ def delivery_origin(run) -> dict[str, str]:
     }
 
 
-def _approved_delivery(
-    params: dict[str, Any],
-    context: dict[str, Any],
-    connection: dict[str, Any] | None = None,
-) -> dict[str, str]:
-    """Revalidate the persisted approved action, never model-supplied approval flags."""
-    from app.application.agent_orchestrator.approval_grant import (
-        _params_hash,
-        approval_scope_matches,
-        execution_scope_claims,
-    )
-    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+def require_original_send_approval(run, step) -> None:
+    """Recheck the durable consumption or original approved plan, including for readback."""
+    from app.application.agent_orchestrator.approval_grant import _params_hash
 
-    run = get_agent_run_repository().get(str(context.get("run_id") or ""))
-    if run is None or run.user_id != str(context.get("user_id") or ""):
-        raise PermissionError("发送需要当前账号的已批准任务")
-    stored_context = run.metadata.get("runtime_context") or {}
-    step = next((item for item in run.steps if item.step_id == context.get("step_id")), None)
     receipt = run.metadata.get("approval_receipt") or {}
-    connection_digest = binding.connection_identity_sha256(connection)
-    if (
-        run.status not in {"running", "queued", "retrying"}
-        or str(stored_context.get("tenant_id") or "") != str(context.get("tenant_id") or "")
-        or step is None
-        or (step.tool_id, step.action, step.params) != ("kellai", "send", params)
-        or (receipt.get("step_id"), receipt.get("tool_id"), receipt.get("action"))
-        != (step.step_id, "kellai", "send")
-        or not receipt.get("approved_by")
-        or not connection_digest
-        or receipt.get("kellai_connection_sha256") != connection_digest
-        or not approval_scope_matches(run, step)
-        or any(
-            receipt.get(key) != value
-            for key, value in execution_scope_claims(context, "kellai", "send").items()
-        )
-    ):
-        raise PermissionError("发送内容或收件人与已批准任务不一致")
     if receipt.get("grant_id"):
         from app.db import HostSessionLocal
         from app.db.models.agent_approval import AgentApprovalConsumption
@@ -125,14 +94,81 @@ def _approved_delivery(
             or plan_fingerprint(approved) != plan_fingerprint(plan)
             or receipt.get("plan_sha256") != plan_fingerprint(plan)
             or node is None
-            or (node.tool_id, node.action, node.params) != ("kellai", "send", params)
+            or (node.tool_id, node.action, node.params) != ("kellai", "send", step.params)
         ):
             raise PermissionError("发送审批计划已变化")
     else:
         raise PermissionError("缺少发送审批凭据")
+
+
+def _approved_delivery(
+    params: dict[str, Any],
+    context: dict[str, Any],
+    connection: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Revalidate the persisted approved action, never model-supplied approval flags."""
+    from app.application.agent_orchestrator.approval_grant import (
+        approval_scope_matches,
+        execution_scope_claims,
+    )
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+
+    run = get_agent_run_repository().get(str(context.get("run_id") or ""))
+    if run is None or run.user_id != str(context.get("user_id") or ""):
+        raise PermissionError("发送需要当前账号的已批准任务")
+    stored_context = run.metadata.get("runtime_context") or {}
+    step = next((item for item in run.steps if item.step_id == context.get("step_id")), None)
+    receipt = run.metadata.get("approval_receipt") or {}
+    connection_digest = binding.connection_identity_sha256(connection)
+    if (
+        run.status not in {"running", "queued", "retrying"}
+        or str(stored_context.get("tenant_id") or "") != str(context.get("tenant_id") or "")
+        or step is None
+        or (step.tool_id, step.action, step.params) != ("kellai", "send", params)
+        or (receipt.get("step_id"), receipt.get("tool_id"), receipt.get("action"))
+        != (step.step_id, "kellai", "send")
+        or not receipt.get("approved_by")
+        or not connection_digest
+        or receipt.get("kellai_connection_sha256") != connection_digest
+        or not approval_scope_matches(run, step)
+        or any(
+            receipt.get(key) != value
+            for key, value in execution_scope_claims(context, "kellai", "send").items()
+        )
+    ):
+        raise PermissionError("发送内容或收件人与已批准任务不一致")
+    require_original_send_approval(run, step)
     return {
         "client_request_id": delivery_request_id(run.run_id, step.step_id),
         **delivery_origin(run),
+    }
+
+
+def _inbound_message(customer_id: int, original: dict, connection: dict) -> dict:
+    path = (
+        f"customers/{customer_id}/conversations?message_id={quote(original['id'], safe='')}&limit=1"
+    )
+    result = request_kellai(path, connection, None)
+    data = result.get("data")
+    if isinstance(data, dict) and result.get("success") is True:
+        rows = data.get("messages")
+        if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict):
+            message = rows[0]
+            if (
+                type(data.get("customer_id")) is int
+                and type(message.get("customer_id")) is int
+                and data["customer_id"] == message["customer_id"] == customer_id
+                and message.get("direction") == "inbound"
+                and all(
+                    message.get(key) == original[key]
+                    for key in ("id", "channel_type", "contact_id")
+                )
+            ):
+                return result
+    return {
+        "success": False,
+        "error_code": "kellai_inbound_message_unconfirmed",
+        "message": "未核实指定客户、渠道、联系人和入站消息编号",
     }
 
 
@@ -154,10 +190,21 @@ def execute_kellai(action: str, params: dict[str, Any], context: dict[str, Any])
             origin = _approved_delivery(params, context, connection)
             request_id = origin["client_request_id"]
             body = {**params, **origin}
+            if "owner_question" in params:
+                from app.application.agent_orchestrator.kellai_owner_question import (
+                    register_owner_question,
+                )
+
+                register_owner_question(params, context, request_id)
+                body.pop("owner_question")
             path = "messages/send"
         elif action == "receipt":
             path = f"messages/requests/{params['client_request_id']}"
         elif action == "conversations":
+            if "inbound_message" in params:
+                return _inbound_message(
+                    params["customer_id"], params["inbound_message"], connection
+                )
             path = (
                 f"customers/{params['customer_id']}/conversations?limit={params.get('limit', 30)}"
             )

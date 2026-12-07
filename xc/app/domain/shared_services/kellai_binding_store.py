@@ -381,7 +381,33 @@ def connection_credentials() -> dict[str, Any] | None:
         connection = state.get("connection")
         if not isinstance(connection, dict):
             return None
-        return {k: v for k, v in connection.items() if k not in {"access_token", "credential_ref"}}
+        return {
+            k: v
+            for k, v in connection.items()
+            if k not in {"access_token", "credential_ref", "owner_contact"}
+        }
+
+
+@contextmanager
+def owner_contact_state(ticket, *, mutation=None):
+    """Serialize owner-contact changes, consumption and revocation on the original pairing."""
+    with _locked():
+        state = _read()
+        connection = state.get("connection") or {}
+        if (
+            not connection
+            or any(
+                ticket.get(key) != connection.get(key)
+                for key in ("connection_id", "xcmax_user_id", "xcmax_tenant_id")
+            )
+            or "customer_conversations.read" not in connection.get("authorized_scopes", [])
+        ):
+            raise credentials.KellaiCredentialError("客来来连接授权已失效")
+        record = connection.setdefault("owner_contact", {})
+        yield record
+        if mutation:
+            _audit_required(connection, mutation, "decision_allowed")
+            _write(state)
 
 
 def binding_owners() -> set[int]:

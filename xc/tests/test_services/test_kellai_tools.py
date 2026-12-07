@@ -20,8 +20,8 @@ PARAMS = {
 
 
 @pytest.fixture
-def authorized(trusted_actor, monkeypatch, tmp_path, kellai_keyring):
-    actor = trusted_actor(permissions=[])
+def authorized(trusted_actor, monkeypatch, tmp_path, kellai_keyring, request):
+    actor = trusted_actor(permissions=getattr(request, "param", []))
     monkeypatch.setattr(store, "_store_path", lambda: tmp_path / "binding.json")
 
     def pair(scopes=None):
@@ -44,8 +44,57 @@ def authorized(trusted_actor, monkeypatch, tmp_path, kellai_keyring):
     return actor
 
 
-@pytest.fixture
-def approved(authorized, monkeypatch):
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "unknown",
+        "two",
+        "envelope",
+        "customer",
+        "boolean",
+        "channel",
+        "contact",
+        "id",
+        "direction",
+    ],
+)
+def test_read_inbound_by_original_identity(authorized, monkeypatch, change):
+    lookup = {"id": "抖:42/&", "channel_type": "douyin", "contact_id": "contact-A"}
+    row = {**lookup, "customer_id": 7, "direction": "inbound", "content": "fixture reply"}
+    payload = {"customer_id": 7, "messages": [row]}
+    if change in {"unknown", "two"}:
+        payload["messages"] = [] if change == "unknown" else [row, row]
+    elif change == "envelope":
+        payload["customer_id"] = 8
+    elif change == "boolean":
+        row["customer_id"] = True
+    elif change != "none":
+        field = {"customer": "customer_id", "channel": "channel_type", "contact": "contact_id"}.get(
+            change, change
+        )
+        row[field] = (
+            8 if field == "customer_id" else "outbound" if field == "direction" else "other"
+        )
+
+    def provider(path, connection, body):
+        assert path == "customers/7/conversations?message_id=%E6%8A%96%3A42%2F%26&limit=1"
+        assert connection["authorized_scope"] == "customer_conversations.read"
+        assert body is None
+        return {"success": True, "data": payload}
+
+    monkeypatch.setattr(kellai, "request_kellai", provider)
+    output = kellai.execute_kellai(
+        "conversations", {"customer_id": 7, "inbound_message": lookup}, authorized.context
+    )
+    if change == "none":
+        assert output["success"] and output["data"] == payload
+    else:
+        assert output["error_code"] == "kellai_inbound_message_unconfirmed"
+        assert not output["success"] and "fixture reply" not in str(output)
+
+
+def approved_send(authorized, monkeypatch, params, repository=None):
     from app.application.agent_orchestrator import InMemoryAgentRunRepository
     from app.application.agent_orchestrator.approval_grant import (
         consume_approval_grant,
@@ -57,7 +106,7 @@ def approved(authorized, monkeypatch):
     step = AgentStep(
         tool_id="kellai",
         action="send",
-        params=deepcopy(PARAMS),
+        params=deepcopy(params),
         risk="high",
         status="waiting_user",
         node_id="send",
@@ -79,7 +128,7 @@ def approved(authorized, monkeypatch):
                     node_id=step.node_id,
                     tool_id="kellai",
                     action="send",
-                    params=deepcopy(PARAMS),
+                    params=deepcopy(params),
                     risk="high",
                     idempotent=False,
                 )
@@ -95,7 +144,7 @@ def approved(authorized, monkeypatch):
     }
     run.status = "running"
     step.status = "running"
-    repository = InMemoryAgentRunRepository()
+    repository = repository if repository is not None else InMemoryAgentRunRepository()
     repository.save(run)
     monkeypatch.setattr(
         "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
@@ -107,6 +156,11 @@ def approved(authorized, monkeypatch):
         step,
         {**authorized.context, "run_id": run.run_id, "step_id": step.step_id},
     )
+
+
+@pytest.fixture
+def approved(authorized, monkeypatch):
+    return approved_send(authorized, monkeypatch, PARAMS)
 
 
 def test_registry_and_live_binding_are_the_only_available_grant(authorized):

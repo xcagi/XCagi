@@ -6,6 +6,15 @@ import hashlib
 import json
 from typing import Any
 
+from app.application.kellai_owner_contact import (
+    current_owner_contact as current_owner_contact,
+)
+from app.application.kellai_owner_contact import (
+    owner_contact_for as owner_contact_for,
+)
+from app.application.kellai_owner_contact import (
+    read_owner_reply as read_owner_reply,
+)
 from app.domain.shared_services import kellai_binding_store, kellai_customer_copilot
 
 KellaiCopilotError = kellai_customer_copilot.KellaiCopilotError

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
+from app.utils.deployment import env_flag as _truthy_env
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .mod_source_paths import mod_source_dir
@@ -15,10 +15,6 @@ CUSTOMER_SERVICE_BRIDGE_MOD_ID = "xcagi-customer-service-bridge"
 MOD_PAGE_PREFIX = f"/mod/{CUSTOMER_SERVICE_BRIDGE_MOD_ID}"
 
 HOST_PAGES = ["/enterprise-customer-service", "/internal-customer-service"]
-
-
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_mod_dir() -> Path | None:

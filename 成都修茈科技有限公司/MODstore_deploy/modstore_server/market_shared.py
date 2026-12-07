@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any, Dict, Optional
 
 from fastapi import Header, HTTPException, Request
+from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import get_current_user, require_admin
 from modstore_server.duty_roster import (
@@ -29,6 +30,22 @@ def market_item_public(item: Any) -> bool:
         and item.compliance_status == "approved"
         and not is_restricted_market_package(item.pkg_id, item.artifact)
     )
+
+
+def purchase_is_current(session: Session, user_id: int, catalog_id: int) -> bool:
+    """An inactive entitlement proves a gateway purchase was refunded/revoked.
+
+    Legacy wallet purchases predate entitlements and remain valid when no entitlement row exists.
+    """
+    rows = (
+        session.query(Entitlement)
+        .filter(
+            Entitlement.user_id == int(user_id),
+            Entitlement.catalog_id == int(catalog_id),
+        )
+        .all()
+    )
+    return not rows or any(bool(row.is_active) for row in rows)
 
 
 def market_item_visible_to_user(item: Any, user: User | None, *, purchased: bool = False) -> bool:

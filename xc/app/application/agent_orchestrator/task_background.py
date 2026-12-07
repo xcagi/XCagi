@@ -133,13 +133,15 @@ class BackgroundTaskExecutionMixin:
         requested_by: str,
         queue: Any = None,
         parent_snapshot: AgentRun | None = None,
+        expected_run: AgentRun | None = None,
+        owner_reply_evidence: dict[str, Any] | None = None,
     ) -> AgentRun | None:
         from app.application.agent_orchestrator.clarification import (
             apply_clarification_answer,
         )
 
         run = self._repo.get(run_id)
-        if run is None:
+        if run is None or (expected_run is not None and run.to_dict() != expected_run.to_dict()):
             return None
         if str(requested_by or "") != run.user_id:
             return None
@@ -147,6 +149,11 @@ class BackgroundTaskExecutionMixin:
         apply_clarification_answer(
             run, step_id=step_id, parameters=parameters, answered_by=requested_by
         )
+        external_answer = owner_reply_evidence is not None
+        run.metadata.pop("kellai_owner_question", None)
+        run.metadata.pop("kellai_owner_reply_cursor", None)
+        if owner_reply_evidence is not None:
+            run.add_event("step.owner_reply_verified", "已核实主人对原提问的回复", owner_reply_evidence)
         run.status = "queued"
         run.metadata["dispatch"] = {
             "state": "queued",
@@ -165,7 +172,9 @@ class BackgroundTaskExecutionMixin:
                 if (
                     parent_snapshot is not None
                     or not isinstance(queue, InMemoryTaskExecutionRepository)
-                    or not self._repo.save_if_unchanged(run, previous, queue=queue)
+                    or not self._repo.save_if_unchanged(
+                        run, previous, queue=queue, require_uncontrolled=external_answer
+                    )
                 ):
                     return None
                 return self._repo.get(run_id)
@@ -203,11 +212,13 @@ class BackgroundTaskExecutionMixin:
                     )
                 ):
                     return None
-                if not self._repo.save_if_unchanged_in_session(db, run, previous):
+                if not self._repo.save_if_unchanged_in_session(
+                    db, run, previous, require_uncontrolled=external_answer
+                ):
                     return None
                 queue.enqueue_in_session(db, run, requested_by=requested_by)
             return cast("AgentRun", self._repo.get(run_id))
-        if not self._repo.save_if_unchanged(run, previous):
+        if not self._repo.save_if_unchanged(run, previous, require_uncontrolled=external_answer):
             return None
         return cast("AgentRun", self._repo.get(run_id))
 
