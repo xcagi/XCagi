@@ -146,6 +146,32 @@ def read_occurrence(
     return receipt(run, replay=True)
 
 
+def _occurrence_records(db, series, tenant, owner, slot):
+    """Read the SQL task, execution and run for a single original UTC occurrence."""
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord, AgentTaskRecord
+
+    plan_id = f"employee-cron-{canonical_hash([series, slot])}"
+    return (
+        db.query(AgentRunRecord, AgentTaskExecutionRecord)
+        .join(
+            AgentTaskExecutionRecord, AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id
+        )
+        .join(AgentTaskRecord, AgentTaskRecord.task_id == AgentTaskExecutionRecord.task_id)
+        .filter(
+            AgentTaskRecord.task_id == series,
+            AgentTaskRecord.user_id == owner,
+            AgentTaskRecord.tenant_id == tenant,
+            AgentTaskRecord.source == SOURCE,
+            AgentTaskExecutionRecord.user_id == owner,
+            AgentTaskExecutionRecord.tenant_id == tenant,
+            AgentRunRecord.user_id == owner,
+            AgentRunRecord.plan_id == plan_id,
+        )
+        .limit(2)
+        .all()
+    )
+
+
 def dependency_succeeded(
     job: EmployeeCronJob,
     context: dict[str, Any],
@@ -154,7 +180,6 @@ def dependency_succeeded(
 ) -> bool:
     """Verify the original settled run for this series and UTC slot, including past runs."""
     from app.application.workflow.workflow_types import plan_from_dict
-    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord, AgentTaskRecord
     from app.domain.task_lifecycle.control import SessionBook
 
     _assert_context(context)
@@ -162,28 +187,9 @@ def dependency_succeeded(
         return False
     series = task_id(job, context)
     slot = scheduled_for.astimezone(UTC).isoformat()
-    plan_id = f"employee-cron-{canonical_hash([series, slot])}"
     tenant, owner = str(context["tenant_id"]), str(context["user_id"])
     with repository.transaction(read_only=True) as db:
-        candidates = (
-            db.query(AgentRunRecord, AgentTaskExecutionRecord)
-            .join(
-                AgentTaskExecutionRecord, AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id
-            )
-            .join(AgentTaskRecord, AgentTaskRecord.task_id == AgentTaskExecutionRecord.task_id)
-            .filter(
-                AgentTaskRecord.task_id == series,
-                AgentTaskRecord.user_id == owner,
-                AgentTaskRecord.tenant_id == tenant,
-                AgentTaskRecord.source == SOURCE,
-                AgentTaskExecutionRecord.user_id == owner,
-                AgentTaskExecutionRecord.tenant_id == tenant,
-                AgentRunRecord.user_id == owner,
-                AgentRunRecord.plan_id == plan_id,
-            )
-            .limit(2)
-            .all()
-        )
+        candidates = _occurrence_records(db, series, tenant, owner, slot)
         if len(candidates) != 1:
             return False
         record, execution = candidates[0]

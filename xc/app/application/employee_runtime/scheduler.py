@@ -315,6 +315,7 @@ def get_employee_cron_jobs(
     from app.application.employee_runtime.scheduler_canonical import (
         occurrence_stats, read_occurrence, registration_enabled,
     )
+    from app.application.employee_runtime.scheduler_scoped_admission import scoped_status
     from app.domain.task_lifecycle.results import execution_result_pending_state
 
     repository = get_agent_run_repository()
@@ -349,6 +350,13 @@ def get_employee_cron_jobs(
             "registration_enabled": registered if registered is not None else original is not None,
             **({"result": original} if original is not None else {}),
         })
+        if registered:
+            try:
+                incident = scoped_status(job, runtime_context, repository, include_history=True)
+            except BOUNDARY_ERRORS:
+                incident = {"status": "unknown"}
+            if incident:
+                result[-1]["admission_observation"] = incident
     return result
 
 
