@@ -29,7 +29,7 @@ def test_real_mod_handlers_preserve_validation_and_service_tenant(monkeypatch, t
 
     def execute(**kwargs):
         scopes.append(current_tenant_id())
-        return {"success": True, "action": kwargs["action"]}
+        return {"success": True, "action": kwargs["action"]}, 200
 
     monkeypatch.setattr(shipment_orders, "_svc", scoped_service)
     records = Mock(side_effect=execute)

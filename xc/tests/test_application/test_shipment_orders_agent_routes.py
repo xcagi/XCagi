@@ -153,3 +153,94 @@ def test_shipment_global_routes_fail_closed_without_approval_scope(
         assert receipt["execution_status"] == "not_started"
         assert not receipt.get("run_id")
     assert service.mock_calls == []
+
+
+@pytest.fixture
+def receipt_client(monkeypatch):
+    # Route/admission permissions have separate real-session coverage above.
+    app = FastAPI()
+    app.include_router(shipment_orders.router)
+    app.dependency_overrides[shipment_orders.router.dependencies[0].dependency] = lambda: None
+    monkeypatch.setattr(
+        "app.fastapi_routes.domains.agent.route_support.request_runtime_context",
+        lambda _request: {"user_id": "17", "tenant_id": "7"},
+    )
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    "method,path,body",
+    [
+        ("POST", "/api/orders", {"unit_name": "Unit", "products": [{"name": "Part"}]}),
+        ("DELETE", "/api/orders", None),
+        ("POST", "/api/orders/set-sequence", {"sequence": 3}),
+        ("POST", "/api/orders/reset-sequence", {}),
+        ("POST", "/api/orders/clear-shipment", {"purchase_unit": "Unit"}),
+        ("DELETE", "/api/orders/clear-all", None),
+        ("PATCH", "/api/orders/7", {"status": "printed"}),
+        ("DELETE", "/api/shipment/orders/7", None),
+        ("POST", "/api/shipment/generate-batch", {"shipments": [{"unit_name": "Unit"}]}),
+        ("POST", "/api/shipment/generate", {"unit_name": "Unit", "products": [{"name": "Part"}]}),
+        ("POST", "/api/shipment/print", {"file_path": "receipt.xlsx"}),
+        ("POST", "/api/shipment/orders/clear-shipment", {"purchase_unit": "Unit"}),
+        ("POST", "/api/shipment/orders/set-sequence", {"sequence": 3}),
+        ("POST", "/api/shipment/orders/reset-sequence", {}),
+        ("DELETE", "/api/shipment/orders/clear-all", None),
+        ("POST", "/api/shipment/shipment-records/record", {"unit_name": "Unit"}),
+        ("PATCH", "/api/shipment/shipment-records/record", {"id": 7}),
+        ("DELETE", "/api/shipment/shipment-records/record", {"id": 7}),
+    ],
+)
+def test_shipment_routes_preserve_runtime_failure_status(
+    tmp_path, monkeypatch, receipt_client, method, path, body
+):
+    import json
+
+    from app.application.tools import registered_capabilities
+    from app.utils.path_io.path_utils import get_shipment_output_dir
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    if path == "/api/shipment/print":
+        shipment_file = Path(get_shipment_output_dir()) / "receipt.xlsx"
+        shipment_file.parent.mkdir(parents=True, exist_ok=True)
+        shipment_file.touch()
+        body = {"file_path": str(shipment_file)}
+    execute = MagicMock(
+        return_value=json.dumps(
+            {
+                "success": False,
+                "run_id": "shipment-run",
+                "http_status_code": 422,
+                "result": {"error": "internal shipment diagnostic"},
+            }
+        )
+    )
+    monkeypatch.setattr(registered_capabilities, "execute_registered_capability", execute)
+    response = receipt_client.request(method, path, json=body)
+    execute.assert_called_once()
+    assert response.status_code == 422, response.text
+    assert response.json()["success"] is False
+    assert response.json()["run_id"] == "shipment-run"
+    assert "http_status_code" not in response.json()
+    assert "internal shipment diagnostic" not in response.text
+
+
+def test_orders_create_preserves_created_fields_and_admission_message(monkeypatch, receipt_client):
+    from app.application.tools import registered_capabilities
+
+    execute = MagicMock(return_value='{"success":true,"result":{"shipment":{"id":7}}}')
+    monkeypatch.setattr(registered_capabilities, "execute_registered_capability", execute)
+    body = {"unit_name": "Unit", "products": [{"name": "Part"}]}
+    created = receipt_client.post("/api/orders", json=body)
+    refused = receipt_client.post("/api/orders", json=body, headers={"Idempotency-Key": "x" * 161})
+    assert created.status_code == 201, created.text
+    assert created.json()["shipment"] == {"id": 7}
+    assert refused.status_code == 400
+    assert refused.json() == {
+        "success": False,
+        "error_code": "invalid_idempotency_key",
+        "message": "请求标识必须一致且不能超过 160 字符",
+        "execution_status": "not_started",
+    }
+    execute.assert_called_once()

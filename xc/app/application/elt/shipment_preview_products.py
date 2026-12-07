@@ -9,6 +9,7 @@ from typing import Any, Callable, cast
 
 from app.application.elt.service_support import load_json
 from app.db.models.elt import EltRun, EltRunRow
+from app.domain.customer.shipment_matching import shipment_customer_match_key
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 PREVIEW_READY = "preview_ready"
@@ -21,13 +22,9 @@ PRODUCT_PREVIEW_WARNING = (
 
 
 def normalize_customer_name(value: Any) -> str:
-    """Normalize the conservative customer aliases accepted by shipment mode."""
+    """Match preview customer aliases after removing their parenthesized qualifiers."""
     text = str(value or "").strip().lower()
-    if not text:
-        return ""
-    text = PARENTHETICAL_CUSTOMER_ALIAS_RE.sub("", text)
-    text = re.sub(r"(有限责任公司|有限公司|公司|家私|家具|商贸|贸易|建材|装饰)", "", text)
-    return re.sub(r"[\s\-_()（）【】\[\]·,，.。/\\]+", "", text)
+    return shipment_customer_match_key(PARENTHETICAL_CUSTOMER_ALIAS_RE.sub("", text))
 
 
 def normalize_product_name(value: Any) -> str:

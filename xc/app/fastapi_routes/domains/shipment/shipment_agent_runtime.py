@@ -16,8 +16,7 @@ def _run_shipment_agent(
     action: str,
     params: dict[str, Any],
     route_path: str,
-    default_risk: str,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], int]:
     from app.fastapi_routes.tools_execute import run_tools_execute_agent
 
     # Compatibility bodies may carry ownership aliases, but only the authenticated
@@ -27,35 +26,32 @@ def _run_shipment_agent(
         for key, value in params.items()
         if key not in {"tenant_id", "tenantId", "user_id", "userId"}
     }
-    payload, _ = run_tools_execute_agent(
+    return run_tools_execute_agent(
         request=request,
         body={"tool_id": tool_id, "action": action, "params": dict(params)},
         route_path=route_path,
     )
-    return payload
 
 
 def run_shipment_records_agent(
     *, request: Request, action: str, params: dict[str, Any], route_path: str
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], int]:
     return _run_shipment_agent(
         request=request,
         tool_id="shipment_records",
         action=action,
         params=params,
         route_path=route_path,
-        default_risk="medium",
     )
 
 
 def run_shipment_orders_agent(
     *, request: Request, action: str, params: dict[str, Any], route_path: str
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], int]:
     return _run_shipment_agent(
         request=request,
         tool_id="shipment_orders",
         action=action,
         params=params,
         route_path=route_path,
-        default_risk="high",
     )

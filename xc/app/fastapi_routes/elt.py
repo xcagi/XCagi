@@ -2,49 +2,31 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from mimetypes import guess_type
 from typing import IO, Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.types import Receive, Scope, Send
 
-from app.application.elt.errors import EltError
 from app.application.elt.service import get_elt_service
 from app.db.session import get_db_dependency
+from app.fastapi_routes.elt_dependencies import elt_error_boundary, require_elt_center
+from app.fastapi_routes.elt_dependencies import elt_user_id as _user_id
 from app.infrastructure.auth.dependencies import require_permission
 from app.mod_sdk.product_skus import resolve_product_sku
 
 
+# Keep distinct FastAPI override keys for the separately mounted routers.
 def _feature_gate() -> None:
-    flag = str(os.environ.get("FHD_ELT_CENTER_ENABLED") or "").strip().lower()
-    if flag not in {"1", "true", "yes", "on"}:
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "ELT_CENTER_DISABLED", "message": "数据对接中心尚未启用"},
-        )
-    if resolve_product_sku() != "enterprise":
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "code": "ELT_ENTERPRISE_REQUIRED",
-                "message": "数据对接中心仅在企业版中提供",
-            },
-        )
+    require_elt_center(resolve_product_sku)
 
 
 def _error_boundary() -> Iterator[None]:
-    try:
-        yield
-    except EltError as exc:
-        raise HTTPException(
-            status_code=exc.status_code,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+    yield from elt_error_boundary()
 
 
 router = APIRouter(
@@ -55,18 +37,6 @@ router = APIRouter(
 
 _read = require_permission("elt.read")
 _execute = require_permission("elt.execute")
-
-
-def _user_id(user: Any) -> int:
-    value = getattr(user, "id", None)
-    if value is None:
-        value = getattr(user, "user_id", None)
-    if value is None:
-        raise HTTPException(
-            status_code=401,
-            detail={"code": "ELT_USER_REQUIRED", "message": "请先登录"},
-        )
-    return int(value)
 
 
 @router.get("/capabilities")

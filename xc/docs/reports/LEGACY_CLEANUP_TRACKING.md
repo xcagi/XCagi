@@ -2,11 +2,11 @@
 
 ## 当前状态
 
-按提交 `40840387` 的历史代码树核对，`app/fastapi_routes/`、`app/routes/`、`app/services/` 下的 `archive_*.py` 已清退。当时 `app/legacy/` 有 20 个 Python 模块（不含 `__init__.py`）；下表保留未重新盘点目录的历史数量，并标明后续已删除的包。
+2026-12-07 按 `f2fa43ce9` 的 Git 树复核，`app/legacy/` 剩 5 个 Python 业务模块，均在 `routes/`，不含两个 `__init__.py`。此前记录的 17 个路由模块属于历史快照。`app/fastapi_routes/`、`app/routes/`、`app/services/` 下的 `archive_*.py` 数量为 0。
 
 | 目录 | 模块数 | 当前调用或用途 |
 | --- | ---: | --- |
-| `routes/` | 17 | FastAPI 的 `register_deferred_routes` 默认注册兼容路由，Mod 宿主服务也引用其中的商品接口。 |
+| `routes/` | 5 | `mounts/__init__.py` 导出 `legacy_compat.register_legacy_compat_routes`。该函数注册 `xcagi_compat` 域路由聚合、`sidebar_capability_compat` 侧栏别名和 `xcmax_personnel_compat` 管理端人员入口。`mounts/business.py` 在客户 Mod 未提供考勤接口时选用 `taiyangniao_attendance_compat`。 |
 | `lan/` | 0 | 旧包退役；LAN 门面登记由 `app/application/lan_app_service.py` 提供，Mod 宿主 SDK 与解耦状态共用该实现。 |
 | `documents/` | 0 | 宿主直接使用原生发货单生成器。旧资源入口供兼容调用，工作簿实现与正式入口共用。 |
 | `chat/`、`workflow/` | 0 | 空子包初始化文件已清退；保留禁止旧工作流执行器的负控检查。 |
@@ -17,11 +17,17 @@
 
 - Planner 工具与原生工具门面复用 `app.utils.deployment.env_flag`，两个旧私有导入别名和公开门面继续可用。禁用优先、显式开启和安装／清单回退经两个选择器的 20 组参数用例核对。七个完整 Planner、后端和部署模块 197 项通过、0 跳过（#1050）。
 
+- 基线 `f2fa43ce9` 有 16,997 个跟踪文件。按 Git blob 比较其中 10,977 个 `.py`、`.js`、`.jsx`、`.ts`、`.tsx`、`.vue` 文件，发现 19 组逐字相同的内容，涉及 194 个路径。包初始化文件、已生成的名录投影、可单独安装的员工包和历史商品版本均计入此数。单文件内部及不同文件中的相同函数需另行核对。
+- 数据对接中心的两个 HTTP 路由模块和工作流工具共用部署开关及企业版资格判断。HTTP 路由共用登录用户 ID 提取和业务错误转换，同时保留各自的 FastAPI 依赖覆盖入口，方便分别挂载和测试。
+- 交付状态和行业配置通过同一个 `installed_mod_ids` 读取本地库存。先读加载列表再扫描磁盘，输出按磁盘顺序追加仅已加载的 ID。首启流程的「已加载列表为空才扫描」和按账号可见的模块目录有各自的调用契约。
+- 发货模板选择、最近发货商品回查和内部编号模式共用客户名称匹配规则，保留括号内的分支名称。导入预览先移除括注，再调用同一规则处理公司词和标点。
 - NeuroBus 诊断与处理器注册门面删除两处私有 `_truthy_env` 重复实现，四个开关调用统一至 `app.utils.deployment.env_flag`；保留公开门面、禁用优先及安装清单回退。候选新增 22 个回归参数场景；实际完整工程验收以对应 PR 回执为准。
 
 - NeuroBus 领域处理器注册门面直接复用诊断门面既有 `_read_manifest`，清退重复 JSON 读取实现，保留公开入口、动态目录、原异常合同；新增 10 个文件与异常回归场景，正式结果以 PR 原件为准。
 
 - 客服页 Mod 门面 `app/mod_sdk/customer_service_pages_compat.py` 清退私有 `_truthy_env` 的重复实现，两处开关复用 `app.utils.deployment.env_flag`（保留私有别名）；公开门面及安装清单读取不变。隔离摘录对照 1183 组通过，新增正式回归 12 场景待原仓执行。
+
+- Excel、商品、发货和订单兼容路由移除 26 处回执重复判定，直接传递统一执行器的公开正文与 HTTP 状态。订单创建成功沿用 201，批量发货沿用原序列化规则。
 
 ## 历史清理计划
 

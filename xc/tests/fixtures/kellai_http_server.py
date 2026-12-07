@@ -18,9 +18,7 @@ from app.services.pipeline import create_customer, save_pipeline
 from app.services.tenant_context import tenant_scope
 
 
-def main():
-    provider = sys.argv[1]
-    assert urlsplit(provider).hostname == "127.0.0.1"
+def seed_account(provider):
     account = auth.register_user(
         email="contract@example.test", password=os.urandom(32).hex(), display_name="Contract"
     )
@@ -31,7 +29,7 @@ def main():
         config_store.save(
             "chatwoot",
             {
-                "base_url": sys.argv[1],
+                "base_url": provider,
                 "account_id": 7,
                 "inbox_id": 11,
                 "api_access_token": "isolated-provider",
@@ -67,16 +65,25 @@ def main():
                 }
             }
         )
+    return {"team_id": team, "customer_id": customer["customer_id"], "contact_id": target}
+
+
+def main():
+    provider = sys.argv[1]
+    assert urlsplit(provider).hostname == "127.0.0.1"
+    ready = Path(sys.argv[2])
+    if len(sys.argv) == 4:
+        original = json.loads(Path(sys.argv[3]).read_text())
+        identity = {key: original[key] for key in ("team_id", "customer_id", "contact_id")}
+    else:
+        identity = seed_account(provider)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen()
-        descriptor = {
-            "port": sock.getsockname()[1],
-            "team_id": team,
-            "customer_id": customer["customer_id"],
-            "contact_id": target,
-        }
-        Path(sys.argv[2]).write_text(json.dumps(descriptor))
+        descriptor = {"port": sock.getsockname()[1], **identity}
+        staging = ready.with_suffix(".tmp")
+        staging.write_text(json.dumps(descriptor))
+        staging.replace(ready)
         uvicorn.Server(uvicorn.Config(create_app(), log_level="error")).run(sockets=[sock])
 
 
