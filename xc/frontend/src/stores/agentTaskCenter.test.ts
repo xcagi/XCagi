@@ -263,15 +263,15 @@ describe('agent task center store', () => {
     })
     apiMock.markTaskRead.mockResolvedValueOnce({
       success: true,
-      data: { ...task, attention_state: '', unread_count: 0, progress: stepProgress },
+      data: { ...task, result_read_version: 'observed-1', attention_state: '', unread_count: 0, progress: stepProgress },
     })
     await store.refresh()
     await store.openTask('task-1')
     expect(store.unreadCount).toBe(1)
 
-    await store.markTaskRead('task-1')
+    await store.markTaskRead('task-1', 'observed-1')
 
-    expect(apiMock.markTaskRead).toHaveBeenCalledWith('task-1')
+    expect(apiMock.markTaskRead).toHaveBeenCalledWith('task-1', 'observed-1')
     expect(store.tasks[0].attention_state).toBe('')
     expect(store.tasks[0].progress).toEqual(fileProgress)
     expect(store.selectedTask?.progress).toEqual(fileProgress)
@@ -543,7 +543,7 @@ it.each(['scope', 'run'])('does not apply an old read receipt after the %s chang
     }),
   )
   const store = useAgentTaskCenterStore()
-  const pending = store.markTaskRead('task-1')
+  const pending = store.markTaskRead('task-1', 'observed-1')
   if (change === 'scope') store.restartForScope()
   store.tasks = [
     { ...task, ...(change === 'run' ? { active_run_id: 'run-2' } : {}), title: 'new snapshot', attention_state: 'result_unread' },

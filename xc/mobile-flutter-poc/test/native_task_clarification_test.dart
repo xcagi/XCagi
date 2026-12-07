@@ -12,6 +12,8 @@ class ClarificationApi extends ApprovalApi {
   Object? answerFailure;
   String targetCustomer = 'original';
   String attention = '';
+  String observedVersion = 'original-version';
+  bool mismatchReadReceipt = false;
   bool clarification = true, failRead = false;
   int reads = 0;
   final answers = <Map<String, Object?>>[];
@@ -32,12 +34,16 @@ class ClarificationApi extends ApprovalApi {
     }
     if (path.endsWith('/read')) {
       reads++;
+      expect(body?['observed_version'], observedVersion);
       if (failRead) {
         throw const MobileApiException(
             statusCode: 503, message: '暂不可用', body: {});
       }
-      attention = '';
-      return {'success': true};
+      if (!mismatchReadReceipt) attention = '';
+      return {'success': true, 'data': {
+        'task_id': 'task-1', 'result_read_version': mismatchReadReceipt ? 'new-version' : observedVersion,
+        'attention_state': attention, 'unread_count': attention.isEmpty ? 0 : 1,
+      }};
     }
     await gate?.future;
     final result = await super.workspaceRequest(path,
@@ -48,6 +54,7 @@ class ClarificationApi extends ApprovalApi {
         expectedBase: expectedBase);
     final task = result['data'] as Map<String, Object?>;
     task['attention_state'] = attention;
+    task['result_read_version'] = observedVersion;
     if (clarification) {
       final active = task['active_run'] as Map<String, Object?>;
       active['final_output'] = {
@@ -250,6 +257,25 @@ void main() {
     expect(api.answers, isEmpty);
     await tester.pumpWidget(const SizedBox());
   });
+  testWidgets('retains unread on a version-mismatched acknowledgement or an unversioned host', (tester) async {
+    final api = ClarificationApi()
+      ..clarification = false
+      ..attention = 'result_unread'
+      ..mismatchReadReceipt = true;
+    await openTask(tester, api);
+    expect(api.reads, 1);
+    expect(find.textContaining('已读状态未同步'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 16));
+    await tester.pumpAndSettle();
+    expect(api.reads, 1);
+    api.observedVersion = '';
+    await tester.tap(find.byTooltip('刷新任务'));
+    await tester.pumpAndSettle();
+    expect(api.reads, 1);
+    expect(api.attention, 'result_unread');
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('opening unread result acknowledges once, not approval attention',
       (tester) async {
     final api = ClarificationApi()

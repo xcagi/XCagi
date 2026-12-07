@@ -357,7 +357,8 @@ def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monk
             assert summary["attention_state"] == "result_unread"
             assert summary["approval_required"] is False
         assert client.get(f"/api/agent/runs/{run_id}").json()["data"]["execution_status"] == phase
-        read = client.post(paths[1] + "/read", json={})
+        assert client.post(paths[1] + "/read", json={}).status_code == 409
+        read = client.post(paths[1] + "/read", json={"observed_version": task["result_read_version"]})
         assert read.status_code == 200
         assert read.json()["data"]["approval_status"] == "approved"
         assert client.get(paths[0]).json()["data"]["attention_state"] == ""

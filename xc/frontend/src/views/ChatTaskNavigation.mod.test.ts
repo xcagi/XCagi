@@ -270,7 +270,7 @@ describe('shipped chat Mod task navigation', () => {
     const { router } = await mountView()
     await wrapper!.get('.task-list-main').trigger('click'); await flushPromises()
     expect(loadConversation).toHaveBeenCalledExactlyOnceWith('conversation-order')
-    expect(api.markTaskRead).toHaveBeenCalledExactlyOnceWith('task-durable-order')
+    expect(api.markTaskRead).not.toHaveBeenCalled()
     expect(wrapper!.get('.task-list-main').attributes('aria-expanded')).toBe('true')
     expect(wrapper!.get('.task-list-item').classes()).toContain('task-list-item-active')
     expect(wrapper!.get('.task-list-detail').text()).toContain('审批并执行')

@@ -255,6 +255,7 @@ export interface AgentTaskSummary extends AgentStateDimensions {
   source: string
   task_type: string
   status: string
+  result_read_version?: string
   attention_state?: string
   unread_count?: number
   approval_required?: boolean
@@ -359,8 +360,8 @@ export const agentRunsApi = {
     return api.get<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}`)
   },
 
-  markTaskRead(taskId: string): Promise<AgentTaskResponse> {
-    return api.post<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}/read`, {})
+  markTaskRead(taskId: string, observedVersion: string): Promise<AgentTaskResponse> {
+    return api.post<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}/read`, { observed_version: observedVersion })
   },
 
   getTaskDelivery(taskId: string): Promise<ApiResponse<AgentDeliveryReview>> {

@@ -777,9 +777,15 @@ def get_agent_task(
         return internal_error_response("get agent task")
 
 
+class TaskReadBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observed_version: str = Field(default="", max_length=64)
+
+
 @router.post("/api/agent/tasks/{task_id}/read", response_model=None)
 def mark_agent_task_read(
     task_id: str,
+    body: TaskReadBody | None = None,
     principal: AgentPrincipal = Depends(require_agent_principal),
 ) -> dict[str, Any] | JSONResponse:
     """Acknowledge a completed workspace result without clearing approval attention."""
@@ -793,13 +799,26 @@ def mark_agent_task_read(
         if task is None or not task_scope_matches(orchestrator, task, principal):
             return JSONResponse({"success": False, "message": "工作区不存在"}, status_code=404)
         task = project_task_dimensions(task, orchestrator.get_run, principal)
-        if task.attention_state == "result_unread":
+        observed = body.observed_version if body else ""
+        current = task.result_read_version()
+        if observed and current == observed and task.attention_state == "result_unread":
             task.attention_state = ""
-            task.metadata = {**dict(task.metadata or {}), "read_at": utc_now_iso()}
-            task = orchestrator.save_task(task)
-        return _read_task_envelope(
+            task.metadata = {**dict(task.metadata or {}), "read_at": utc_now_iso(),
+                             "observed_read_version": observed}
+            orchestrator.save_task(task)
+        receipt = _read_task_envelope(
             get_agent_run_repository(), task_id, principal, include_runs=False
         )
+        if isinstance(receipt, JSONResponse):
+            return receipt
+        latest = receipt["data"]
+        if (not observed or latest["result_read_version"] != observed or
+                latest["attention_state"] == "result_unread"):
+            return JSONResponse(
+                {**receipt, "success": False, "code": "task_result_changed",
+                 "message": "请重新查看当前版本的任务成果后确认已读。"}, status_code=409
+            )
+        return receipt
     except RECOVERABLE_ERRORS:
         return internal_error_response("mark agent task read")
 

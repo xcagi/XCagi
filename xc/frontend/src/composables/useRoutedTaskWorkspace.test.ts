@@ -88,7 +88,6 @@ describe('useRoutedTaskWorkspace', () => {
         activeTaskId,
         taskSummaries,
         loadSession,
-        markTaskRead,
       }),
     )!
     await nextTick()
@@ -99,7 +98,7 @@ describe('useRoutedTaskWorkspace', () => {
     expect(workspace.visibleFilteredTaskList.value).toEqual([firstTask])
     expect(workspace.visibleActiveTaskId.value).toBe('local-1')
     expect(workspace.activeWorkspaceTask.value?.title).toBe('客户B销售开票')
-    expect(markTaskRead).toHaveBeenCalledWith('task-approval')
+    expect(markTaskRead).not.toHaveBeenCalled()
     expect(workspace.activeWorkspaceSummary.value?.task_id).toBe('task-approval')
     expect(workspace.workspaceHeader.value).toMatchObject({
       title: '客户B销售开票（服务端）',
@@ -126,7 +125,7 @@ describe('useRoutedTaskWorkspace', () => {
     await nextTick()
 
     expect(loadSession).toHaveBeenCalledWith('chat-result')
-    expect(markTaskRead).toHaveBeenCalledWith('task-result')
+    expect(markTaskRead).not.toHaveBeenCalled()
     expect(workspace.visibleTaskList.value).toEqual([secondTask])
     expect(workspace.visibleActiveTaskId.value).toBe('local-2')
     scope.stop()
@@ -174,7 +173,7 @@ describe('useRoutedTaskWorkspace', () => {
     await nextTick()
 
     expect(loadSession).toHaveBeenCalledWith('server-only-task')
-    expect(apiMock.markTaskRead).toHaveBeenCalledWith('server-only-task')
+    expect(apiMock.markTaskRead).not.toHaveBeenCalled()
     expect(workspace.activeWorkspaceTask.value).toBeNull()
     expect(workspace.activeWorkspaceSummary.value).toBeNull()
     expect(workspace.workspaceHeader.value).toEqual({

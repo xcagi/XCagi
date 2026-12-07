@@ -459,6 +459,21 @@ def test_planning_generation_requires_cas_and_rejects_late_saves(tmp_path, durab
         engine.dispose()
 
 
+def test_task_read_version_distinguishes_a_changed_result_at_the_same_timestamp():
+    from dataclasses import replace
+
+    from app.application.agent_orchestrator.task_models import AgentTask, acknowledge_task_projection
+
+    current = AgentTask(task_id="original", user_id="owner", tenant_id="tenant",
+                        title="库存核对", status="completed", attention_state="result_unread",
+                        metadata={"business_result": {"quantity": 2}})
+    stale = replace(current, attention_state="",
+                    metadata={"business_result": {"quantity": 1}, "read_at": "later"})
+    stale.metadata["observed_read_version"] = stale.result_read_version()
+    assert current.result_read_version() != stale.result_read_version()
+    assert acknowledge_task_projection(current, stale, None).attention_state == "result_unread"
+
+
 @pytest.mark.parametrize("durable", [False, True])
 def test_task_read_acknowledgement_cannot_replace_a_new_attempt(tmp_path, durable):
     from app.application.agent_orchestrator import InMemoryAgentRunRepository
