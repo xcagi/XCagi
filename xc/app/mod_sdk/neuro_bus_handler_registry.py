@@ -2,27 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from functools import lru_cache
 from typing import Any
 
-from app.mod_sdk.neuro_bus_compat import NEURO_BUS_BRIDGE_MOD_ID, _resolve_mod_dir
+from app.mod_sdk.neuro_bus_compat import (
+    NEURO_BUS_BRIDGE_MOD_ID,
+    _read_manifest,
+    _resolve_mod_dir,
+)
 from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-
-def _read_manifest() -> dict[str, Any]:
-    mod_dir = _resolve_mod_dir()
-    if not mod_dir:
-        return {}
-    try:
-        data = json.loads((mod_dir / "manifest.json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except RECOVERABLE_ERRORS:
-        return {}
 
 
 def is_neuro_bus_handlers_via_mod_enabled() -> bool:
