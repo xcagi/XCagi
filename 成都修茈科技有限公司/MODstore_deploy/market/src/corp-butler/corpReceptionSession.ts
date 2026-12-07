@@ -113,7 +113,7 @@ export function bindCorpReceptionSession(store: ReturnType<typeof useAgentStore>
   let owner: string
   try {
     owner = getOwner()
-    if (store.consentGiven) store.messages = read()[channel]
+    if (store.canOpenPanel) store.messages = read()[channel]
     else sessionStorage.removeItem(RECEPTION_SESSION_KEY)
   } catch {
     return
@@ -122,7 +122,7 @@ export function bindCorpReceptionSession(store: ReturnType<typeof useAgentStore>
   const update = (clear: boolean) => {
     try {
       const record = read()
-      if (record.owner !== owner || !store.consentGiven) return
+      if (record.owner !== owner || !store.canOpenPanel) return
       record[channel] = clear ? [] : publicMessages(store.messages)
       if (clear) record.handoff = ''
       write(record)
@@ -147,7 +147,7 @@ export function bindCorpReceptionSession(store: ReturnType<typeof useAgentStore>
     verifyOwner()
     try {
       const record = read()
-      if (record.owner === owner && store.consentGiven) store.messages = record[channel]
+      if (record.owner === owner && store.canOpenPanel) store.messages = record[channel]
     } catch { /* Keep this page usable without storage. */ }
   }
   window.addEventListener(RECEPTION_OWNER_KEY, verifyOwner)
