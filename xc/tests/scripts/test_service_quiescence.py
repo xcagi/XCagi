@@ -40,7 +40,7 @@ if fhd_stop_service_for_release fixture.service release:test; then exit 2; fi
 
 
 @pytest.mark.parametrize(
-    "mode,status", [("ok", 0), ("deny_rollback", 77), ("deny_restart", 78), ("stop_fails", 79)]
+    "mode,status", [("ok", 0), ("deny_rollback", 77), ("deny_restart", 78), ("stop_fails", 79), ("health_blocked", 81)]
 )
 def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, status):
     deploy = Path(__file__).resolve().parents[2] / "scripts/deploy"
@@ -62,6 +62,8 @@ def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, 
     identity = root / ".deploy-git-sha"
     identity.write_text("b" * 40)
     (backup / identity.name).write_text("a" * 40)
+    (backup / ".deploy-sha256").write_text("b" * 64)
+    (backup / ".deploy-admin-console-sha256").write_text("c" * 64)
     script = "\n".join(
         [
             "set -euo pipefail",
@@ -70,7 +72,13 @@ def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, 
             f"DEPLOY_ROOT={shlex.quote(str(root))} BACKUP={shlex.quote(str(backup))}",
             f"TRACE={shlex.quote(str(trace))} MODE={shlex.quote(mode)}",
             f"MODS_UPDATE_STATE={shlex.quote(str(tmp_path / 'no-mod-transaction'))}",
-            "SERVICE=fixture.service TARBALL_SHA256=" + "a" * 64,
+            "SERVICE=fixture.service HEALTH_PORT=5100 TARBALL_SHA256=" + "a" * 64,
+            "verify_restored_release_health() {",
+            "  [[ $1 == 'http://127.0.0.1:5100/api/health?lite=true' && -z $3 ]] || return 93",
+            f"  [[ $2 == {'a' * 40} && $4 == {'b' * 64} && $5 == {'c' * 64} ]] || return 94",
+            "  echo health-readback >> \"$TRACE\"",
+            '  [[ "$MODE" != health_blocked ]] || return 81',
+            "}",
             f"DROPIN_DIR={shlex.quote(str(dropins))}",
             "ADMIN_BACKUP_PRESENT=0 ADMIN_MODS_APPLIED=0 MOCK_STATE=active",
             "log() { :; }",
@@ -107,7 +115,7 @@ def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, 
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
     assert result.returncode == status, result.stderr
     events = trace.read_text().splitlines()
-    if status:
+    if status and mode != "health_blocked":
         assert not {"mutate", "daemon-reload", "restart"}.intersection(events)
         assert override.read_text() == "candidate config"
         assert identity.read_text() == "b" * 40 and pending.is_file()
@@ -115,7 +123,7 @@ def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, 
         assert events.index("gate:rollback_release") < events.index("gate:restart_service")
         assert events.index("gate:restart_service") < events.index("stop") < events.index("mutate")
         assert events.index("mutate") < events.index("daemon-reload") < events.index("restart")
-        assert events[-1] == "is-active"
+        assert events[-2:] == ["is-active", "health-readback"]
         assert override.read_text() == "original config"
         assert identity.read_text() == "a" * 40 and not pending.exists()
 
