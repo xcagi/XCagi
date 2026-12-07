@@ -53,6 +53,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       _activeAssistantId = null;
       _lastSentAttachments = const [];
       _attachmentScope = null;
+      _nextApproval = null;
       _replyTo = null;
       _activeRelayProgress = null;
       _employeeProfile = null;
@@ -253,6 +254,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     }
     _lastSentAttachments = List.of(_attachments);
     final quoted = _replyTo;
+    final approval = _isCoreAssistantChat(widget.conversation) ? _nextApproval : null;
     _replyTo = null;
     final now = DateTime.now().microsecondsSinceEpoch;
     final assistantId = 'assistant-$now';
@@ -262,6 +264,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     late List<ChatMessage> recentMessages;
     setState(() {
       _sending = true;
+      _nextApproval = null;
       _showToolPanel = false;
       _activeAssistantId = assistantId;
       _stopRequested = false;
@@ -309,6 +312,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       outgoing: outgoing,
       recentMessages: recentMessages,
       attachments: _lastSentAttachments,
+      approval: approval,
       idempotencyKey: turnId,
     );
   }
@@ -318,6 +322,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     required String outgoing,
     required List<ChatMessage> recentMessages,
     List<MobileChatAttachment> attachments = const [],
+    ({String mode, int generation, String base})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
   }) async {
@@ -341,6 +346,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
               conversation: widget.conversation,
               body: outgoing,
               attachments: attachments,
+              approval: resumeOnly ? null : approval,
               idempotencyKey: idempotencyKey,
               resumeOnly: resumeOnly,
               recentMessages: recentMessages,
@@ -355,6 +361,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
               conversation: widget.conversation,
               body: outgoing,
               userId: _userId,
+              approval: resumeOnly ? null : approval,
               idempotencyKey: idempotencyKey,
               resumeOnly: resumeOnly,
               cacheUserMessage: !resumeOnly,
@@ -442,6 +449,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       _failedAttachments.clear();
       _recoveredAttachmentNames.clear();
       _lastSentAttachments = const [];
+      _nextApproval = null;
       _showToolPanel = false;
       _replyTo = null;
     });

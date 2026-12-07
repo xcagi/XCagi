@@ -4,6 +4,10 @@ part of 'chat_screen.dart';
 class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
+    this.coreAssistant = false,
+    this.onIntelligence,
+    this.onApproval,
+    this.approvalLabel = '审批',
     required this.onSend,
     required this.onStop,
     required this.busy,
@@ -14,6 +18,10 @@ class _Composer extends StatelessWidget {
   });
 
   final TextEditingController controller;
+  final bool coreAssistant;
+  final VoidCallback? onIntelligence;
+  final VoidCallback? onApproval;
+  final String approvalLabel;
   final VoidCallback onSend;
   final VoidCallback onStop;
   final bool busy;
@@ -28,98 +36,136 @@ class _Composer extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final textTheme = theme.textTheme;
+    final input = TextField(
+      controller: controller,
+      minLines: 1,
+      maxLines: 4,
+      keyboardType: TextInputType.multiline,
+      textInputAction: TextInputAction.newline,
+      style: textTheme.bodyMedium?.copyWith(
+        color: colors.textPrimary,
+        fontSize: 15,
+      ),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: coreAssistant ? '发消息或安排工作' : '发消息',
+        hintStyle: textTheme.bodyMedium?.copyWith(
+          color: colors.textSecondary,
+          fontSize: 15,
+        ),
+        border: InputBorder.none,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: XcagiSpacing.md,
+          vertical: XcagiSpacing.sm,
+        ),
+      ),
+    );
+    final voice = _ComposerIconButton(
+      icon: AppIcons.mic,
+      onPressed: onVoice,
+      tooltip: '语音',
+    );
+    final tools = _ComposerIconButton(
+      icon: AppIcons.add,
+      iconSize: 22,
+      selected: showTools,
+      onPressed: onToggleTools,
+      tooltip: '更多工具',
+    );
+    final send = ValueListenableBuilder<TextEditingValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        final canSend = value.text.trim().isNotEmpty && !busy;
+        if (!canSend && !busy) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(left: 6),
+          child: _SendPill(
+            canStop: busy,
+            onSend: onSend,
+            onStop: onStop,
+          ),
+        );
+      },
+    );
     return SafeArea(
       top: false,
       child: Container(
         key: const ValueKey('chat_composer_surface'),
         decoration: BoxDecoration(
           color: colors.surface,
-          border: Border(
-            top: BorderSide(color: colorScheme.outlineVariant, width: 0.5),
-          ),
+          border: coreAssistant
+              ? null
+              : Border(
+                  top: BorderSide(
+                    color: colorScheme.outlineVariant,
+                    width: 0.5,
+                  ),
+                ),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (topContent != null) topContent!,
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: XcagiSpacing.sm,
-                vertical: XcagiSpacing.sm,
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  _ComposerIconButton(
-                    icon: AppIcons.mic,
-                    onPressed: onVoice,
-                    tooltip: '语音',
+            if (coreAssistant)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: Container(
+                  key: const ValueKey('core_assistant_composer'),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(XcagiShapeTokens.extraLarge),
+                    border: Border.all(color: colors.divider, width: 0.5),
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Container(
-                      key: const ValueKey('chat_composer_input_surface'),
-                      constraints: const BoxConstraints(minHeight: 44),
-                      decoration: BoxDecoration(
-                        color: colors.surfaceHigh,
-                        borderRadius: BorderRadius.circular(
-                          XcagiShapeTokens.extraLarge,
-                        ),
-                        border: Border.all(color: colors.divider, width: 0.5),
+                  padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      input,
+                      Row(
+                        children: [
+                          tools,
+                          voice,
+                          if (onIntelligence != null)
+                            IconButton(onPressed: onIntelligence, tooltip: '智能等级', icon: const Icon(Icons.tune)),
+                          if (onApproval != null)
+                            IconButton(onPressed: onApproval, tooltip: '下一轮：$approvalLabel',
+                              icon: Icon(Icons.verified_user_outlined, color: approvalLabel == '审批' ? colors.textPrimary : colors.brand)),
+                          const Spacer(),
+                          send,
+                        ],
                       ),
-                      alignment: Alignment.center,
-                      child: TextField(
-                        controller: controller,
-                        minLines: 1,
-                        maxLines: 4,
-                        keyboardType: TextInputType.multiline,
-                        textInputAction: TextInputAction.newline,
-                        style: textTheme.bodyMedium?.copyWith(
-                          color: colors.textPrimary,
-                          fontSize: 15,
+                    ],
+                  ),
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: XcagiSpacing.sm, vertical: XcagiSpacing.sm),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    voice,
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Container(
+                        key: const ValueKey('chat_composer_input_surface'),
+                        constraints: const BoxConstraints(minHeight: 44),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceHigh,
+                          borderRadius: BorderRadius.circular(XcagiShapeTokens.extraLarge),
+                          border: Border.all(color: colors.divider, width: 0.5),
                         ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: '发消息',
-                          hintStyle: textTheme.bodyMedium?.copyWith(
-                            color: colors.textSecondary,
-                            fontSize: 15,
-                          ),
-                          border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: XcagiSpacing.md,
-                            vertical: XcagiSpacing.sm,
-                          ),
-                        ),
+                        alignment: Alignment.center,
+                        child: input,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  _ComposerIconButton(
-                    icon: AppIcons.add,
-                    iconSize: 22,
-                    selected: showTools,
-                    onPressed: onToggleTools,
-                    tooltip: '更多工具',
-                  ),
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: controller,
-                    builder: (context, value, _) {
-                      final canSend = value.text.trim().isNotEmpty && !busy;
-                      if (!canSend && !busy) return const SizedBox.shrink();
-                      return Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: _SendPill(
-                          canStop: busy,
-                          onSend: onSend,
-                          onStop: onStop,
-                        ),
-                      );
-                    },
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    tools,
+                    send,
+                  ],
+                ),
               ),
-            ),
           ],
         ),
       ),

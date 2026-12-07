@@ -14,6 +14,7 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
   final _controller = TextEditingController();
   var _showToolPanel = false;
   var _sending = false;
+  ({String mode, int generation, String base})? _nextApproval;
   var _uploading = false;
   String? _attachmentScope;
   StreamSubscription<MobileSessionData>? _attachmentSessionSubscription;
