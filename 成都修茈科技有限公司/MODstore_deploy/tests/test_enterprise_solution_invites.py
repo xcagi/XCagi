@@ -98,6 +98,109 @@ def approval(owner):
     }
 
 
+def test_offer_checks_original_accepted_quote_and_invalidates_stale_display(business):
+    from modstore_server.models_cs import CustomerServiceSession, CustomerServiceTicket
+    from modstore_server.production_line_business import bind_prospect_to_customer
+
+    client, sid, auth, sf, receive = business
+    receive()
+    owner_id, owner = auth["owner"]
+    admin = auth["admin"][1]
+    base = f"{ROOT}/admin/{sid}"
+    with sf.begin() as db:
+        session = CustomerServiceSession(user_id=owner_id)
+        db.add(session)
+        db.flush()
+        binding = bind_prospect_to_customer(db, db.get(User, owner_id), sid)
+        quote = {"status": "draft", "quote_no": "Q-FIXTURE", "currency": "CNY", "amount": 123.45}
+        evidence = {"prospect_binding": binding, "crm": {"quote": quote}}
+        ticket = CustomerServiceTicket(user_id=owner_id, intent="custom_delivery", ticket_no="T-FIXTURE",
+                                       session_id=session.id, evidence_json=json.dumps(evidence))
+        db.add(ticket)
+        db.flush()
+        ticket_id = ticket.id
+    unpriced = client.post(base + "/approve", headers=admin, json=approval(owner_id)).json()["plan"]
+    assert unpriced["pricing_status"] == "pending_quote"
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    claim = f"{ROOT}/{sid}/accept"
+    initial_code = client.post(claim, headers=owner, json={"accepted": True, "approval_digest": unpriced["approval_digest"]}).json()["code"]
+    body = {**approval(owner_id), "quote_ticket_id": ticket_id}
+    assert client.post(base + "/approve", headers=admin, json=body).status_code == 409
+    quote["status"] = "accepted"
+    with sf.begin() as db:
+        db.get(CustomerServiceTicket, ticket_id).evidence_json = json.dumps(
+            {**evidence, "prospect_binding": {**binding, "landing_contact_id": sid + 1}}
+        )
+    assert client.post(base + "/approve", headers=admin, json=body).status_code == 409
+    with sf.begin() as db:
+        db.get(CustomerServiceTicket, ticket_id).evidence_json = json.dumps(evidence)
+    assert client.post(base + "/approve", headers=admin, json={**body, "delivery_scope": "改了范围"}).status_code == 409
+    original = client.post(base + "/approve", headers=admin, json=body).json()["plan"]
+    assert original["status"] == "approved"
+    assert client.post(ROOT + "/redeem", headers=owner, json={"code": initial_code, "workspace_life_id": str(uuid4())}).status_code == 409
+    assert original["pricing_summary"] == "Q-FIXTURE · CNY 123.45"
+    assert original["pricing_status"] == "verified_quote"
+    assert original["acceptance_criteria"] == "主管验收"
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    assert client.get(ROOT + "/offers", headers=owner).json()["plans"][0]["pricing_summary"] == original["pricing_summary"]
+    claim = f"{ROOT}/{sid}/accept"
+    old_code = client.post(claim, headers=owner, json={"accepted": True, "approval_digest": original["approval_digest"]}).json()["code"]
+    for broken in ('historical-invalid-json', '[]', json.dumps({**evidence, "crm": {"quote": {**quote, "amount": "NaN"}}})):
+        with sf.begin() as db:
+            db.get(CustomerServiceTicket, ticket_id).evidence_json = broken
+        unreadable = client.get(ROOT + "/offers", headers=owner).json()["plans"][0]
+        assert unreadable["status"] == "awaiting_quote_review" and "pricing_summary" not in unreadable
+    with sf.begin() as db:
+        quote["amount"] = 200
+        db.get(CustomerServiceTicket, ticket_id).evidence_json = json.dumps(evidence)
+    current = client.get(ROOT + "/offers", headers=owner).json()["plans"][0]
+    assert current["status"] == "awaiting_quote_review" and "pricing_summary" not in current
+    assert client.get(ROOT + "/queue/0", headers=admin).json()["items"] == [
+        {"audit_code": f"XC-{sid:06d}", "stage": "awaiting_quote_review"}
+    ]
+    assert client.post(claim, headers=owner, json={"accepted": True, "approval_digest": original["approval_digest"], "replace_code": True}).status_code == 409
+    redeem = {"code": old_code, "workspace_life_id": str(uuid4())}
+    assert client.post(ROOT + "/redeem", headers=owner, json=redeem).status_code == 409
+    assert client.post(base + "/invite", headers=admin).status_code == 409
+    pending = client.post(base + "/approve", headers=admin, json=approval(owner_id)).json()["plan"]
+    assert pending["pricing_status"] == "pending_quote" and pending["approval_digest"] != unpriced["approval_digest"]
+    assert client.post(base + "/approve", headers=admin, json=approval(owner_id)).json()["plan"] == pending
+    replacement = client.post(base + "/approve", headers=admin, json=body).json()["plan"]
+    assert replacement["status"] == "approved" and replacement["pricing_summary"] == "Q-FIXTURE · CNY 200.00"
+    assert replacement["approval_digest"] != original["approval_digest"]
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    assert client.post(claim, headers=owner, json={"accepted": True, "approval_digest": original["approval_digest"]}).status_code == 409
+    assert client.post(ROOT + "/redeem", headers=owner, json=redeem).status_code == 409
+    redeem["code"] = client.post(claim, headers=owner, json={"accepted": True, "approval_digest": replacement["approval_digest"]}).json()["code"]
+    assert client.post(ROOT + "/redeem", headers=owner, json=redeem).status_code == 200
+    with sf() as db:
+        from modstore_server.db.work_orders import WorkOrderEvent
+
+        revisions = db.query(WorkOrderEvent).filter_by(wo_id=replacement["work_order_no"], event="quote_revised").order_by(WorkOrderEvent.id).all()
+        assert len(revisions) == 3
+        assert json.loads(revisions[0].ref)["previous_digest"] == unpriced["approval_digest"]
+        audit = json.loads(revisions[1].ref)
+        assert audit["previous_digest"] == original["approval_digest"] and audit["new_digest"] == pending["approval_digest"]
+        assert json.loads(revisions[2].ref)["new_digest"] == replacement["approval_digest"]
+        assert old_code not in str(audit) and "Q-FIXTURE" not in str(audit)
+
+def test_legacy_offer_with_incomplete_reception_needs_fresh_review(business):
+    client, sid, auth, sf, receive = business
+    receive()
+    owner_id, owner = auth["owner"]
+    admin = auth["admin"][1]
+    base = f"{ROOT}/admin/{sid}"
+    unpriced = client.post(base + "/approve", headers=admin, json=approval(owner_id)).json()["plan"]
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    with sf.begin() as db:
+        db.get(EnterpriseSolution, sid).reception_evidence = '{"review": {"acceptance": []}}'
+    broken = client.get(ROOT + "/offers", headers=owner).json()["plans"][0]
+    assert broken["status"] == "awaiting_quote_review" and broken["acceptance_criteria"] == ""
+    replacement = client.post(base + "/approve", headers=admin, json=approval(owner_id)).json()["plan"]
+    assert replacement["approval_digest"] != unpriced["approval_digest"]
+    assert replacement["status"] == "approved" and replacement["acceptance_criteria"] == "主管验收"
+
+
 def test_operator_queue_tracks_the_original_case_without_returning_contact_details(business):
     client, sid, auth, _, receive = business
     _, admin = auth["admin"]

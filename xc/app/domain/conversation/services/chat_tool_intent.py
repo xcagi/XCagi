@@ -36,6 +36,14 @@ _UNAMBIGUOUS_BUSINESS_DB_MUTATION_KEYWORDS = _BUSINESS_DB_MUTATION_KEYWORDS - {
 
 _MAX_CHAT_INTENT_CHARS = 4096
 
+# Match the entire lookup so a second instruction to change stock still requires a write receipt.
+_STOCK_RECEIPT_LOOKUP = re.compile(
+    r"(?:请\s*)?(?:帮我\s*)?(?:按企业方案\s+WO-[0-9a-f]{12}\s+)?"
+    r"(?:查询|查看|核对)\s*入库(?:记录|明细|样品的(?:产品)?型号)"
+    r"(?:[，,]?并(?:给出|列出|返回)(?:(?:样品|产品)\s*[A-Za-z0-9._-]{0,64}\s*的)?"
+    r"(?:产品记录|型号|数量|结果))?[。？?]?"
+)
+
 # 输入先去空白；只认否定词紧邻动作，避免「特别好用」「别的客户」假阳性。
 _NEGATED_ACTION_RE = re.compile(
     r"(?:不要|不用|不需要|不必|不想|不想再|不允许|不准|别再|禁止|千万别|别|不)"
@@ -149,6 +157,8 @@ def looks_like_business_db_write(message: str, lower: str | None = None) -> bool
     if is_negated_action_request(value):
         return False
     normalized = str(lower if lower is not None else value.lower())
+    if _STOCK_RECEIPT_LOOKUP.fullmatch(value.strip()):
+        return False
     if not any(k in value for k in _BUSINESS_DB_MUTATION_KEYWORDS) and not any(
         k in normalized for k in ("add", "create", "insert", "upsert", "update", "delete", "remove")
     ):

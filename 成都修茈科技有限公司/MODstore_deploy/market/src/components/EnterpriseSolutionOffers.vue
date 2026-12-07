@@ -33,7 +33,7 @@ type Plan = {
   landing_contact_id: number; work_order_no: string; enterprise_subject_id: string
   summary: string; delivery_scope: string; approval_digest: string; status: string; expires_at?: string
 }
-const statusLabels: Record<string, string> = { approved: '等待授权领取', expired: '开通码已过期，请联系顾问重新授权。', revoked: '本次开通授权已撤销。', redeemed: '企业开通码已核销，可在桌面小C查看方案。' }
+const statusLabels: Record<string, string> = { awaiting_quote_review: '原报价已变更。顾问重新审批后，请重新确认并领取开通码。', approved: '等待授权领取', expired: '开通码已过期，请联系顾问重新授权。', revoked: '本次开通授权已撤销。', redeemed: '企业开通码已核销，可在桌面小C查看方案。' }
 const auth = useAuthStore()
 const plans = ref<Plan[]>([])
 const issued = ref<{id: number; code: string} | null>(null)

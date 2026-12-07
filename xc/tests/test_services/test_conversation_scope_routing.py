@@ -20,6 +20,29 @@ def test_describing_a_previous_write_does_not_request_another_write(action):
     assert looks_like_business_db_write(f"把刚才{action}的客户，联系人改为测试员")
 
 
+@pytest.mark.parametrize(
+    ("message", "requires_write"),
+    [
+        ("请按企业方案 WO-012345abcdef 查询入库样品的产品型号并给出样品 LEAD-X17 的产品记录", False),
+        ("查看入库明细", False),
+        ("核对入库记录。", False),
+        ("将样品入库", True),
+        ("先查看库存，再入库", True),
+        ("查询入库样品的产品型号后入库", True),
+        ("查询入库样品的产品型号，再登记数量", True),
+        ("将样品入库，再查询入库样品的产品型号", True),
+        ("新增产品后查看入库记录", True),
+        ("登记库存，再查看入库记录", True),
+    ],
+)
+def test_stock_receipt_lookup_preserves_write_receipt_requirement(message, requires_write):
+    from app.application.agent_orchestrator.business_harness import business_write_requested
+    from app.domain.conversation.services.chat_tool_intent import looks_like_business_db_write
+
+    assert looks_like_business_db_write(message) is requires_write
+    assert business_write_requested(message) is requires_write
+
+
 def test_state_scope_binds_owner_tenant_mod_and_conversation():
     base = {"local_user_id": 1, "tenant_id": 1, "mod_id": "a", "conversation_id": "same"}
     key = scoped_conversation_user_id("caller", base)

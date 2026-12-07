@@ -212,6 +212,25 @@ describe('FloatingChatAssistant', () => {
     expect(wrapper.find('.floating-chat-input').attributes('disabled')).toBeDefined()
   })
 
+  it('sends the selected enterprise plan on the normal chat path only after explicit submission', async () => {
+    const plan = { work_order_no: 'WO-consult', summary: '核对收货单',
+      delivery_scope: '对照样例', acceptance_criteria: '查出一条差异', pricing_status: 'pending_quote' }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ plans: [plan] }))))
+    const panel = mountAssistant({ enterpriseSolutions: true })
+    await panel.get('.floating-chat-toggle').trigger('click')
+    const details = panel.get('.enterprise-handoff')
+    Object.defineProperty(details.element, 'open', { value: true })
+    await details.trigger('toggle')
+    await flushPromises()
+    await panel.get('.enterprise-handoff article button:last-child').trigger('click')
+    const draft = (panel.get('.floating-chat-input').element as HTMLTextAreaElement).value
+    expect(draft).toContain(plan.work_order_no)
+    expect(draft).toContain(plan.acceptance_criteria)
+    expect(sendMessageMock).not.toHaveBeenCalled()
+    await panel.get('form.floating-chat-input-row').trigger('submit')
+    expect(sendMessageMock).toHaveBeenCalledWith(draft)
+  })
+
   it('submitMessage sends message and clears draft', async () => {
     sendMessageMock.mockResolvedValue(undefined)
     const wrapper = await openAssistant()

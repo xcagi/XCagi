@@ -105,8 +105,8 @@ def create_prospect_requirement(db, landing_contact_id: int, *, commit: bool = T
     return {**fact, "work_order_id": candidate["wo_id"], "work_order_status": candidate["status"]}
 
 
-def _ticket(db, scope):
-    ticket = db.get(CustomerServiceTicket, scope.ticket_id) if scope.ticket_id else None
+def _ticket(db, scope, *, for_update=False):
+    ticket = db.get(CustomerServiceTicket, scope.ticket_id, with_for_update=for_update) if scope.ticket_id else None
     _require(
         not scope.landing_contact_id or ticket is not None, "prospect_customer_binding_missing"
     )
@@ -375,6 +375,37 @@ def _native_delivery(step_id, ticket):
     }
 
 
+def _accepted_quote_cents(quote):
+    try:
+        cents = payment_amount_cents({"total_amount": quote.get("amount")})
+    except (ValueError, ArithmeticError, TypeError) as exc:
+        raise MissingEvidence("accepted_original_quote_missing") from exc
+    _require(quote.get("status") == "accepted" and quote.get("quote_no") and cents > 0,
+             "accepted_original_quote_missing")
+    return cents
+
+
+def accepted_prospect_quote(db, scope: BusinessScope, *, for_update=False) -> dict[str, Any]:
+    """Read the accepted CRM quote on the customer's original bound delivery ticket."""
+    from modstore_server.customer_service_delivery_models import custom_delivery_crm
+
+    try:
+        ticket, _ = _ticket(db, scope, for_update=for_update)
+        _require(ticket is not None and ticket.intent == "custom_delivery", "custom_delivery_required")
+        evidence = json.loads(ticket.evidence_json or "{}")
+        _require(isinstance(evidence, dict), "quote_evidence_invalid")
+        quote = custom_delivery_crm(evidence)["quote"]
+        cents = _accepted_quote_cents(quote)
+        number = quote.get("quote_no")
+        _require(isinstance(number, str) and 0 < len(number.strip()) <= 128 and number.isprintable(), "quote_number_invalid")
+        currency = str(quote.get("currency") or "").strip()
+        _require(re.fullmatch(r"[A-Z]{3}", currency), "quote_currency_missing")
+    except (TypeError, AttributeError, KeyError, ArithmeticError, json.JSONDecodeError) as exc:
+        raise MissingEvidence("quote_evidence_invalid") from exc
+    return {"ticket_id": ticket.id, "quote_sha256": _digest(quote),
+            "summary": f"{quote['quote_no']} · {currency} {cents // 100}.{cents % 100:02d}"}
+
+
 def _observe(db, step_id, scope):
     if scope.landing_contact_id and step_id in {"O1", "O2"}:
         lead, fact = _lead(db, scope)
@@ -408,12 +439,7 @@ def _observe(db, step_id, scope):
         crm = custom_delivery_crm(evidence)
         quote, contract = crm["quote"], crm["contract"]
         if (evidence.get("delivery_terms") or {}).get("pricing_mode") != "initial_included":
-            _require(
-                quote.get("status") == "accepted"
-                and quote.get("quote_no")
-                and payment_amount_cents({"total_amount": quote.get("amount")}) > 0,
-                "accepted_original_quote_missing",
-            )
+            _accepted_quote_cents(quote)
             if (evidence.get("delivery_terms") or {}).get("pricing_mode") == "legacy":
                 _require(
                     contract.get("status") == "signed" and contract.get("reference"),

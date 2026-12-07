@@ -6,7 +6,7 @@
     <ul v-if="items.length">
       <li v-for="item in items" :key="item.audit_code">
         {{ item.audit_code }} · {{ labels[item.stage] }}
-        <RouterLink v-if="item.stage === 'assessed' || item.stage === 'approved'"
+        <RouterLink v-if="item.stage === 'assessed' || item.stage === 'approved' || item.stage === 'awaiting_quote_review'"
           :to="{ name: 'delivery-center', query: { solution: item.audit_code } }">查看并审批</RouterLink>
         <button v-else type="button" @click="$emit('select', item.audit_code)">选中此需求</button>
       </li>
@@ -19,11 +19,11 @@
 import { ref } from 'vue'
 import api from '@/api/core'
 
-type Stage = 'received' | 'assigned' | 'service_reviewed' | 'assessed' | 'approved'
+type Stage = 'received' | 'assigned' | 'service_reviewed' | 'assessed' | 'approved' | 'awaiting_quote_review'
 type Item = { audit_code: string; stage: Stage }
 defineEmits<{ select: [code: string] }>()
 const labels: Record<Stage, string> = {
-  received: '待小X接单', assigned: '接待处理中', service_reviewed: '客服已核对', assessed: '生态伙伴已评估', approved: '方案已批准，待授权',
+  received: '待小X接单', assigned: '接待处理中', service_reviewed: '客服已核对', assessed: '生态伙伴已评估', approved: '方案已批准，待授权', awaiting_quote_review: '原报价已变更，待复核',
 }
 const items = ref<Item[]>([])
 const next = ref(0)
