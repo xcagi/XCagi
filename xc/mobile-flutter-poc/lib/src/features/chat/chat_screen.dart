@@ -88,6 +88,7 @@ class _ChatScreenState extends _ChatStateActions
       if (_repository?.client.authGeneration != _chatGeneration) {
         _revokeChatView();
       } else {
+        if (mounted && _nextApproval != null) setState(() => _nextApproval = null);
         unawaited(_checkAttachmentScope());
       }
     });
@@ -104,6 +105,9 @@ class _ChatScreenState extends _ChatStateActions
     if (_chatForeground == foreground) return;
     // Paint the last received bytes before hiding the screen; later packets
     // remain fenced by the existing lifecycle/receipt recovery policy.
+    if (!foreground && mounted && _nextApproval != null) {
+      setState(() => _nextApproval = null);
+    }
     if (!foreground && mounted && _activeAssistantId != null) {
       _streamTokenBatcher.flushFor(_activeAssistantId!);
     }
@@ -216,6 +220,41 @@ class _ChatScreenState extends _ChatStateActions
         builder: (_) => TaskListScreen(repository: repository),
       ),
     );
+  }
+
+  Future<void> _chooseApprovalMode() async {
+    final client = _repository?.client;
+    if (client == null || !_chatScopeCurrent || _sending) return;
+    final generation = client.authGeneration;
+    try {
+      final base = await client.resolveSessionBaseUrl();
+      final scope = await _currentToolScope();
+      if (!mounted || !_chatScopeCurrent || generation != client.authGeneration) return;
+      final mode = await showDialog<String>(context: context, builder: (dialog) => SimpleDialog(
+        title: const Text('下一轮审批方式'),
+        children: [
+          for (final item in const {'manual': '人工确认', 'auto': '自动审批（仍受服务端授权）', 'full': '全权限自动（仍受服务端安全约束）'}.entries)
+            SimpleDialogOption(onPressed: () => Navigator.pop(dialog, item.key), child: Text(item.value)),
+        ],
+      ));
+      if (mode == null || !mounted || _sending || !_chatScopeCurrent || scope != await _currentToolScope()) return;
+      if (mode == 'full') {
+        if (!mounted) return;
+        final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+          title: const Text('确认本轮全权限自动？'),
+          content: const Text('可能自动执行获授权的高风险写入。仅本次发送有效，不保存或续用。服务端仍独立核验权限与风险。'),
+          actions: [TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('确认'))],
+        ));
+        if (confirmed != true) return;
+      }
+      if (!mounted || _sending || !_chatScopeCurrent || scope != await _currentToolScope() ||
+          generation != client.authGeneration || base != await client.resolveSessionBaseUrl()) return;
+      if (!mounted) return;
+      setState(() => _nextApproval = mode == 'manual' ? null : (mode: mode, generation: generation, base: base));
+    } catch (_) {
+      if (mounted && _chatScopeCurrent) _showMessage('未确认当前连接，审批方式未改变');
+    }
   }
 
   Future<void> _openIntelligence() async {
@@ -470,6 +509,8 @@ class _ChatScreenState extends _ChatStateActions
               ),
             _Composer(
               coreAssistant: coreAssistant,
+              onApproval: coreAssistant && _repository != null && _chatScopeCurrent && !_sending ? _chooseApprovalMode : null,
+              approvalLabel: _nextApproval?.mode == 'full' ? '全自动' : _nextApproval?.mode == 'auto' ? '自动' : '审批',
               onIntelligence: coreAssistant && _repository != null && _chatScopeCurrent && !_sending ? _openIntelligence : null,
               controller: _controller,
               onSend:

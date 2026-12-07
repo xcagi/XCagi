@@ -6,6 +6,8 @@ class _Composer extends StatelessWidget {
     required this.controller,
     this.coreAssistant = false,
     this.onIntelligence,
+    this.onApproval,
+    this.approvalLabel = '审批',
     required this.onSend,
     required this.onStop,
     required this.busy,
@@ -18,6 +20,8 @@ class _Composer extends StatelessWidget {
   final TextEditingController controller;
   final bool coreAssistant;
   final VoidCallback? onIntelligence;
+  final VoidCallback? onApproval;
+  final String approvalLabel;
   final VoidCallback onSend;
   final VoidCallback onStop;
   final bool busy;
@@ -124,6 +128,9 @@ class _Composer extends StatelessWidget {
                           voice,
                           if (onIntelligence != null)
                             IconButton(onPressed: onIntelligence, tooltip: '智能等级', icon: const Icon(Icons.tune)),
+                          if (onApproval != null)
+                            IconButton(onPressed: onApproval, tooltip: '下一轮：$approvalLabel',
+                              icon: Icon(Icons.verified_user_outlined, color: approvalLabel == '审批' ? colors.textPrimary : colors.brand)),
                           const Spacer(),
                           send,
                         ],

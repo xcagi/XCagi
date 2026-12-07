@@ -66,6 +66,7 @@ class _Repository extends MobileRepository {
   final plainBodies = <String>[];
   @override
   Future<String> streamMessage({
+    ({String mode, int generation, String base})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
     required ConversationItem conversation,
@@ -88,6 +89,7 @@ class _Repository extends MobileRepository {
 
   @override
   Future<String> streamAttachedMessage({
+    ({String mode, int generation, String base})? approval,
     bool resumeOnly = false,
     required ConversationItem conversation,
     required String body,
