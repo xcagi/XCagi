@@ -76,7 +76,7 @@
           <label class="admin-user-profile__field">
             <span class="admin-user-profile__label">行业</span>
             <select v-model="newAccount.industry_id" class="admin-user-profile__select">
-              <option v-for="id in INDUSTRY_PRESET_IDS" :key="id" :value="id">{{ id }}</option>
+              <option v-for="id in newIndustryIds" :key="id" :value="id">{{ id }}</option>
             </select>
           </label>
           <label class="admin-flag admin-create-account__flag">
@@ -100,7 +100,7 @@
           </select>
           <select v-model="industryFilter" class="admin-user-filter-select" aria-label="按行业筛选">
             <option value="">全部行业</option>
-            <option v-for="id in INDUSTRY_PRESET_IDS" :key="id" :value="id">{{ id }}</option>
+            <option v-for="id in filterIndustryIds" :key="id" :value="id">{{ id === '考勤' ? '历史考勤绑定' : id }}</option>
           </select>
           <span class="admin-user-toolbar__count muted"> 共 {{ filteredUsers.length }} / {{ users.length }} 人 </span>
         </div>
@@ -182,7 +182,7 @@
             <label class="admin-user-profile__field">
               <span class="admin-user-profile__label">行业</span>
               <select v-model="profileEditing.industry_id" class="admin-user-profile__select">
-                <option v-for="id in INDUSTRY_PRESET_IDS" :key="id" :value="id">{{ id }}</option>
+                <option v-for="id in editIndustryIds" :key="id" :value="id" :disabled="id === '考勤'">{{ id === '考勤' ? '历史考勤绑定（请选择实际行业）' : id }}</option>
               </select>
             </label>
             <label v-if="isEnterpriseProfile" class="admin-user-profile__field">
@@ -207,7 +207,7 @@
           </div>
           <div class="admin-user-profile__row admin-user-profile__entitled">
             <span class="admin-user-profile__label">已授权行业</span>
-            <label v-for="id in INDUSTRY_PRESET_IDS" :key="id" class="admin-user-profile__chip">
+            <label v-for="id in editIndustryIds.filter(id => id !== '考勤')" :key="id" class="admin-user-profile__chip">
               <input type="checkbox" :value="id" v-model="profileEditing.entitled_industries" />
               <span>{{ id }}</span>
             </label>
@@ -327,9 +327,9 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import AdminPrivateDeliveryPanel from '@/components/privateMod/AdminPrivateDeliveryPanel.vue'
-import { INDUSTRY_PRESET_IDS } from '@/constants/industryPresets'
+import { isCompanyIndustryChoice, listOnboardingIndustryOptions } from '@/constants/onboardingIndustryCatalog'
 import {
   ACCOUNT_TIER_OPTIONS,
   BUDGET_RANGE_OPTIONS,
@@ -383,6 +383,28 @@ const {
   walletBalance,
   normalizeLocalCatalogRows,
 } = state
+
+const companyIndustryIds = listOnboardingIndustryOptions().map(item => item.id)
+const newIndustryIds = computed(() => newAccount.value.tier === 'admin' ? ['管理端'] : newAccount.value.tier === 'personal' ? ['通用'] : companyIndustryIds)
+const filterIndustryIds = computed(() => [...new Set([
+  ...companyIndustryIds, '管理端',
+  ...users.value.map(user => user.industry_id || '通用').filter(id => isCompanyIndustryChoice(id) || id === '考勤'),
+])])
+const editIndustryIds = computed(() => {
+  const p = profileEditing.value
+  if (p.tier === 'admin') return ['管理端']
+  if (p.tier === 'personal') return ['通用']
+  const historical = selectedUser.value?.industry_id === '考勤' && p.industry_id === '考勤' ? ['考勤'] : []
+  return [...new Set([...companyIndustryIds, ...historical, ...[p.industry_id, ...p.entitled_industries].filter(isCompanyIndustryChoice)])]
+})
+watch(() => newAccount.value.tier, tier => {
+  if (tier === 'admin') newAccount.value.industry_id = '管理端'
+  else if (tier === 'personal' || !isCompanyIndustryChoice(newAccount.value.industry_id)) newAccount.value.industry_id = '通用'
+})
+watch(() => profileEditing.value.tier, tier => {
+  if (tier === 'admin') profileEditing.value.industry_id = '管理端'
+  else if (tier === 'personal' || (!isCompanyIndustryChoice(profileEditing.value.industry_id) && profileEditing.value.industry_id !== '考勤')) profileEditing.value.industry_id = '通用'
+})
 
 const {
   loadUsers,
