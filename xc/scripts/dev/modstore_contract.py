@@ -24,7 +24,7 @@ def contract_root() -> Path:
 # complete server tree tested with the host and keep the modman pin independent.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    "modstore_server": "fe8d1cf62b1bcfbe16a8f35a7604a25129021760",
+    "modstore_server": "58c844c4f1088e05d5ce440d98b468c0499cd266",
     "modman": "661aba25303d1a1b964ddb7931fd2cf0ce8632de",
 }
 

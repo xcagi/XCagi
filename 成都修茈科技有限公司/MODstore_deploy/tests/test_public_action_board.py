@@ -129,9 +129,146 @@ def test_write_public_action_board_corp_root(tmp_path, monkeypatch):
 
 def test_public_visuals_prefer_live_action_board_api():
     company_root = Path(__file__).resolve().parents[2]
-    for name in ("download-action-board.js", "world-will-ticker.js", "world-will.js"):
+    for name in ("world-will-ticker.js", "world-will.js"):
         script = (company_root / name).read_text(encoding="utf-8")
         assert script.index("fetchBoard('/api/public/action-board'") < script.index(
             "fetchBoard('/download-action-board.json'"
         )
         assert "payload.data" in script
+
+
+def test_public_github_issue_board_partitions_only_open_issues():
+    from modstore_server.public_action_board import _github_issue_projection
+
+    def issue(number, labels, **extra):
+        return {
+            "number": number, "title": f"Issue {number}", "state": "open",
+            "labels": [{"name": name} for name in labels], **extra,
+        }
+
+    data = _github_issue_projection([
+        issue(1, ["bug", "enhancement"]),
+        issue(2, ["enhancement"]),
+        issue(3, []),
+        issue(4, ["BUG"]),
+        issue(5, ["bug"], state_override=True) | {"state": "closed"},
+        issue(6, ["bug"], pull_request={}),
+        issue(7, ["bugfix"], assignees=[{"login": "worker"}]),
+        issue(1, ["bug"]),
+    ])
+    assert [item["number"] for item in data["breakpoints"]["items"]] == [1, 4]
+    assert [item["number"] for item in data["goals"]["items"]] == [2, 3, 7]
+    assert data["breakpoints"]["summary"]["total"] == 2
+    assert data["goals"]["summary"] == {"total": 3, "assigned": 1, "unassigned": 2}
+    assert data["source"] == "github_issues"
+    assert data["goals"]["items"][2]["href"].endswith("/issues/7")
+
+
+def test_public_github_issue_fetch_paginates():
+    import asyncio
+    import httpx
+    from modstore_server.public_action_board import _fetch_public_github_issues
+
+    pages = []
+
+    def handle(request):
+        page = int(request.url.params["page"])
+        pages.append(page)
+        assert request.url.params["state"] == "open"
+        assert request.headers.get("Authorization") is None
+        return httpx.Response(200, json=[{"number": n} for n in (
+            range(1, 101) if page == 1 else range(101, 103)
+        )])
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            return await _fetch_public_github_issues(client)
+
+    assert len(asyncio.run(run())) == 102
+    assert pages == [1, 2]
+
+
+def test_download_issue_pages_do_not_fallback_to_digest():
+    company_root = Path(__file__).resolve().parents[2]
+    script = (company_root / "download-action-board.js").read_text(encoding="utf-8")
+    assert "/api/public/action-board?source=github" in script
+    assert "payload.data.source !== 'github_issues'" in script
+    assert "download-action-board.json" not in script
+    for name, board in (("download-goals.html", "goals"), ("download-breakpoints.html", "breakpoints")):
+        page = (company_root / name).read_text(encoding="utf-8")
+        assert f'data-board="{board}"' in page
+        assert "download-action-board.js?v=20261207issues" in page
+
+
+def test_public_github_board_stale_then_recover(monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    from modstore_server import public_action_board as board
+
+    async def run():
+        monkeypatch.setattr(board, "_github_issue_lock", asyncio.Lock())
+        monkeypatch.setattr(board, "_github_issue_cache", None)
+        monkeypatch.setattr(board, "_github_issue_expires", 0.0)
+        monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
+        calls = []
+
+        async def fetch(client):
+            calls.append(1)
+            if len(calls) == 2:
+                raise httpx.ConnectError("offline")
+            return [{"number": len(calls), "state": "open",
+                     "title": "public issue", "labels": [{"name": "bug"}]}]
+
+        monkeypatch.setattr(board, "_fetch_public_github_issues", fetch)
+        first = await board.build_public_github_issue_board()
+        assert first["stale"] is False
+        monkeypatch.setattr(board, "_github_issue_expires", time.monotonic() - 1)
+        stale = await board.build_public_github_issue_board()
+        assert stale["stale"] is True
+        assert stale["generated_at"] == first["generated_at"]
+        assert stale["breakpoints"]["items"] == first["breakpoints"]["items"]
+        assert (await board.build_public_github_issue_board())["stale"] is True
+        assert len(calls) == 2
+        monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
+        recovered = await board.build_public_github_issue_board()
+        assert recovered["stale"] is False
+        assert recovered["breakpoints"]["items"][0]["number"] == 3
+
+    asyncio.run(run())
+
+
+def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    import pytest
+    from modstore_server import public_action_board as board
+
+    async def run():
+        monkeypatch.setattr(board, "_github_issue_lock", asyncio.Lock())
+        monkeypatch.setattr(board, "_github_issue_cache", None)
+        monkeypatch.setattr(board, "_github_issue_expires", 0.0)
+        monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
+
+        async def fetch_ok(client):
+            return [{"number": 1, "state": "open", "title": "public",
+                     "labels": []}]
+
+        for status in (401, 403, 404, 410, 503):
+            monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_ok)
+            await board.build_public_github_issue_board()
+            expiry = time.monotonic() - (1000 if status == 503 else 1)
+            monkeypatch.setattr(board, "_github_issue_expires", expiry)
+
+            async def fetch_failed(client):
+                response = httpx.Response(status, request=httpx.Request(
+                    "GET", board._GITHUB_ISSUES_URL))
+                response.raise_for_status()
+
+            monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_failed)
+            with pytest.raises(httpx.HTTPStatusError):
+                await board.build_public_github_issue_board()
+            assert board._github_issue_cache is None
+
+    asyncio.run(run())

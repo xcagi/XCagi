@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -23,6 +22,7 @@ from sqlalchemy import Select, func, or_, select
 
 from app.db.models.customer import Customer
 from app.db.models.wechat_sync import WechatContact, WechatMessage
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -196,14 +196,7 @@ def ingest_wechat_payload(payload: dict[str, Any], *, session: Any = None) -> di
         tenant_id = int(tenant_raw) if tenant_raw not in (None, "") else None
     except (TypeError, ValueError):
         return {"success": False, "message": "tenant_id must be int", "error_code": "bad_tenant"}
-    allow_unscoped = (
-        os.environ.get("XCAGI_TENANT_ALLOW_UNSCOPED_WRITE") or ""
-    ).strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    allow_unscoped = env_flag("XCAGI_TENANT_ALLOW_UNSCOPED_WRITE")
     raw_contacts = payload.get("contacts") or []
     raw_messages = payload.get("messages") or []
     if not isinstance(raw_contacts, list) or not isinstance(raw_messages, list):

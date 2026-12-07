@@ -989,15 +989,9 @@ async def _apply_page_prepare(page: _facade().Any, prepare: str, timeout_ms: int
 
 async def _apply_page_prepare_step(page: _facade().Any, prepare: str, timeout_ms: int) -> None:
     if prepare == "admin_digest":
+        # 市场旧管理端入口已清退，身份校验仍由 _prepare_admin_digest 完成。
         try:
-            unlock_btn = page.get_by_role("button", name=_facade().re.compile("解锁管理端"))
-            if await unlock_btn.is_visible(timeout=2500):
-                await unlock_btn.click(timeout=5000)
-                await page.wait_for_timeout(1000)
-        except RECOVERABLE_ERRORS:
-            pass
-        try:
-            await page.wait_for_selector(".wb-sidebar-admin-nav, #app .app-shell", timeout=12000)
+            await page.wait_for_selector("#app .app-shell", timeout=12000)
         except RECOVERABLE_ERRORS:
             pass
         return

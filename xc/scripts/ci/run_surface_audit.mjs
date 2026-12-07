@@ -439,13 +439,13 @@ async function prepareAuditPage(page, pageDef, auditAuth) {
   }
   if (isMarketAdminPage(pageDef)) {
     try {
-      await page.waitForSelector('.wb-sidebar-admin-nav', { timeout: 12000 })
+      await page.waitForSelector('#app .app-shell', { timeout: 12000 })
       const shortName = String(pageDef.name || '').replace(/^管理端·/, '')
       if (shortName) {
         await page.getByRole('heading', { name: shortName }).waitFor({ timeout: 8000 })
       }
     } catch {
-      /* 侧栏已就绪即可截图 */
+      /* 市场壳层已就绪即可截图 */
     }
     await page.waitForTimeout(600)
     return
@@ -685,18 +685,21 @@ async function unlockAdminDigestOnPage(page, apiBase, auditAuth, opts = {}) {
       /* ignore */
     }
   }, code)
-  try {
-    const unlockBtn = page.getByRole('button', { name: /解锁管理端/ })
-    if (await unlockBtn.isVisible({ timeout: 2500 })) {
-      await unlockBtn.click()
-      await page.waitForTimeout(1000)
+  // 市场旧管理入口已退役；保留服务端身份校验与官方管理端独立解锁。
+  if (!marketAdmin) {
+    try {
+      const unlockBtn = page.getByRole('button', { name: /解锁管理端/ })
+      if (await unlockBtn.isVisible({ timeout: 2500 })) {
+        await unlockBtn.click()
+        await page.waitForTimeout(1000)
+      }
+    } catch {
+      /* 已解锁或无弹层 */
     }
-  } catch {
-    /* 已解锁或无弹层 */
   }
   try {
     const adminReady = marketAdmin
-      ? '.wb-sidebar-admin-nav, #app .app-shell'
+      ? '#app .app-shell'
       : '#view-xcmax-admin, #view-server-functions, #view-automation-policy, #view-duty-roster-graph, .xcmax-admin-view, .server-functions-view'
     await page.waitForSelector(adminReady, { timeout: 8000 })
     return true

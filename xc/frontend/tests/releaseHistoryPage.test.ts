@@ -54,7 +54,9 @@ it('highlights product changes and architecture, keeps build-only version nodes 
   expect(history().textContent).toContain('核心架构')
   expect(history().textContent).toContain('统一执行与记忆入口')
   expect(history().textContent).toContain('桌面与移动端共享任务状态')
-  expect(history().textContent).toContain('研发进展 · 尚未正式发布')
+  expect(history().textContent).not.toContain('研发进展 · 尚未正式发布')
+  expect(history().querySelector('.featured .history-meta .version-state')).toBeNull()
+  expect(Array.from(history().querySelectorAll('.history-meta .version-state'), el => el.textContent)).toEqual(['正式发布'])
   expect(history().textContent).toContain('正式发布')
   for (const hidden of ['1.0.0.7', 'SHA-256', 'CI 门禁', '签名回执', '候选构建入口', 'private.example', 'onerror']) {
     expect(history().textContent).not.toContain(hidden)

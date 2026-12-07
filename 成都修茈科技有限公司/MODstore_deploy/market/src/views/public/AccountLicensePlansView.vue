@@ -302,42 +302,63 @@ async function buy(plan: AccountLicensePlan, verification?: PersonalPlanVerifica
 </script>
 
 <style scoped>
-.license-page { min-height: 100vh; padding: 72px 24px; color: #f7f7f8; background: #090a0c; }
-.license-header { max-width: 820px; margin: 0 auto 38px; text-align: center; }
-.eyebrow { color: #74a7ff; font-weight: 700; letter-spacing: .08em; }
-h1 { margin: 8px 0 14px; font-size: clamp(30px, 5vw, 48px); }
-.license-header > p:last-child { color: #aeb2bb; line-height: 1.8; }
-.license-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; max-width: 1280px; margin: auto; }
-.license-card { display: flex; flex-direction: column; padding: 24px; border: 1px solid #292d35; border-radius: 18px; background: #111318; }
-.license-card--standard { border-color: #74a7ff; }
-.license-card:not(.license-card--standard) button { background: #273447; }
-.other-options { max-width: 900px; margin: 24px auto; text-align: center; }
-a { color: #9ec1ff; }
+/* Public purchase surface: use the same site tokens as the market landing page.
+   Explicit scoped foregrounds prevent the workbench theme from overriding text
+   on this public light surface, including after sign-in. */
+.license-page {
+  min-height: 100vh;
+  padding: clamp(32px, 6vw, 64px) var(--site-container-gutter);
+  color-scheme: light;
+  color: var(--site-text);
+  background: var(--site-bg);
+  font-family: var(--site-font);
+}
+.license-header { max-width: 760px; margin: 0 auto 28px; text-align: center; }
+.eyebrow { margin: 0; color: var(--site-blue); font-weight: 650; font-size: 14px; }
+.license-page .license-header h1 { margin: 8px 0 12px; color: var(--site-text); font-size: clamp(28px, 4vw, 42px); line-height: 1.2; letter-spacing: -.025em; }
+.license-header > p:last-child { color: var(--site-text-soft); line-height: 1.7; }
+.license-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 18px; max-width: 900px; margin: auto; }
+.license-card { display: flex; flex-direction: column; min-width: 0; padding: clamp(20px, 4vw, 30px); border: 1px solid var(--site-line); border-radius: var(--site-radius-md); background: var(--site-panel); color: var(--site-text); }
+.license-card:only-child { width: 100%; max-width: 680px; justify-self: center; }
+.license-card--standard, .license-card--requested { border-color: var(--site-blue); }
+.license-card--requested { box-shadow: 0 0 0 1px var(--site-blue); }
+.other-options { max-width: 680px; margin: 20px auto; text-align: center; }
+.license-page a { color: var(--site-blue); text-decoration: underline; text-underline-offset: 3px; }
+.license-page a:hover { color: var(--site-blue); }
 .trial-entry { display: block; }
-.trial-entry summary { cursor: pointer; }
-.trial-entry button { max-width: 260px; background: #273447; }
-.license-card--requested { outline: 2px solid #74a7ff; outline-offset: 3px; }
-.badge { display: inline-block; padding: 4px 9px; color: #9ec1ff; background: #17243a; border-radius: 999px; font-size: 12px; }
-h2 { min-height: 56px; margin: 14px 0 4px; font-size: 20px; }
-.price { margin: 8px 0 16px; font-size: 34px; font-weight: 750; }
-.price small { margin-right: 3px; font-size: 16px; }
-.description, li { color: #b8bbc2; line-height: 1.65; }
+.trial-entry summary { cursor: pointer; font-weight: 600; color: var(--site-text); }
+.trial-entry button { max-width: 260px; }
+.badge { display: inline-block; padding: 4px 10px; color: var(--site-blue); background: var(--site-bg-soft); border-radius: var(--site-radius-pill); font-size: 13px; font-weight: 600; }
+.license-page .license-card h2 { margin: 12px 0 4px; color: var(--site-text); font-size: 20px; line-height: 1.35; }
+.price { margin: 8px 0 16px; color: var(--site-text); font-size: clamp(30px, 4vw, 36px); font-weight: 750; letter-spacing: -.02em; }
+.price small { margin-right: 3px; color: var(--site-text-soft); font-size: 15px; font-weight: 500; letter-spacing: 0; }
+.description, li { color: var(--site-text-soft); font-size: 15px; line-height: 1.7; }
 ul { flex: 1; padding-left: 20px; }
-button { width: 100%; padding: 12px; color: #fff; background: #246ee9; border: 0; border-radius: 10px; font-weight: 700; cursor: pointer; }
-button:disabled { opacity: .55; cursor: wait; }
-.flow-note, .error, .loading { max-width: 900px; margin: 26px auto 0; padding: 16px 18px; border-radius: 12px; }
-.flow-note { display: grid; gap: 6px; color: #cbd0d8; background: #121820; border: 1px solid #273447; }
-.allowance-panel { margin-bottom: 26px; }
+.license-page button { width: 100%; min-height: 44px; padding: 12px 16px; color: var(--site-white); background: var(--site-blue); border: 1px solid transparent; border-radius: var(--site-radius-sm); font: inherit; font-weight: 650; cursor: pointer; }
+.license-card:not(.license-card--standard) button, .trial-entry button { color: var(--site-text); background: var(--site-panel); border-color: var(--site-line); }
+.license-page button:hover:not(:disabled) { filter: brightness(.96); }
+.license-page button:disabled { color: var(--site-text-soft); background: var(--site-bg); border-color: var(--site-line); cursor: not-allowed; }
+.license-page :is(button, a, input, summary):focus-visible { outline: 2px solid var(--site-blue); outline-offset: 3px; }
+.flow-note, .error, .loading { max-width: 680px; margin: 20px auto 0; padding: 16px 18px; border-radius: var(--site-radius-sm); }
+.flow-note { display: grid; gap: 6px; color: var(--site-text-soft); background: var(--site-panel); border: 1px solid var(--site-line); line-height: 1.7; }
+.flow-note strong { color: var(--site-text); }
+.allowance-panel { margin-bottom: 20px; }
 .allowance-panel p { margin: 4px 0; line-height: 1.65; }
 .allowance-panel form { display: grid; gap: 10px; max-width: 480px; }
-.allowance-panel input { padding: 12px; border: 1px solid #485263; border-radius: 8px; color: #f7f7f8; background: #111318; }
-.allowance-panel input[readonly] { color: #b8bbc2; }
+.license-page .allowance-panel input { min-width: 0; width: 100%; padding: 12px; border: 1px solid var(--site-line); border-radius: var(--site-radius-sm); color: var(--site-text); background: var(--site-panel); font: inherit; }
+.license-page .allowance-panel input[readonly] { color: var(--site-text-soft); background: var(--site-bg); }
 .allowance-panel > button { max-width: 480px; }
-.error { color: #ffd3d3; background: #391a1a; }
-.loading { text-align: center; color: #aeb2bb; }
+.error { color: var(--site-text); background: var(--site-panel); border: 1px solid var(--site-red); border-inline-start-width: 4px; }
+.loading { text-align: center; color: var(--site-text-soft); }
+@media (max-width: 480px) {
+  .license-page { padding-block: 28px; }
+  .license-header { margin-bottom: 20px; }
+  .price small:last-child { display: inline-block; }
+  .flow-note, .error, .loading { padding: 14px; }
+}
 
 /* Launch benefits are separate from permanent pricing; inherit existing theme colors. */
-.launch-campaign { margin: 16px 0; padding: 14px 18px; border: 1px solid var(--line, currentColor); border-radius: var(--radius-md, 12px); color: inherit; }
+.launch-campaign { margin: 16px 0; padding: 14px 18px; border: 1px solid var(--site-line); border-radius: var(--site-radius-sm); color: inherit; }
 .launch-campaign[hidden] { display: none !important; }
 .launch-campaign strong { letter-spacing: .04em; }
 .launch-campaign p { margin: 4px 0; }

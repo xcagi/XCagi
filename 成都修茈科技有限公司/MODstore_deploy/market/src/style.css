@@ -286,11 +286,6 @@ html[data-workbench-theme='light'] .wb-sidebar-back-btn {
   color: var(--xc-token-market-global-light-text);
 }
 
-html[data-workbench-theme='light'] .wb-sidebar-admin-nav-title,
-html[data-workbench-theme='light'] .wb-sidebar-admin-label {
-  color: var(--xc-token-market-global-light-primary);
-}
-
 html[data-workbench-theme='light'] .wb-sidebar-divider,
 html[data-workbench-theme='light'] .wb-sidebar-bottom {
   border-color: var(--xc-token-market-global-black-alpha-06);
