@@ -1,0 +1,95 @@
+name: Kellai two-service loopback acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/kellai-loopback-contract.yml"
+      - "xc/app/**/*kellai*.py"
+      - "xc/app/application/agent_orchestrator/task_background.py"
+      - "xc/app/application/agent_orchestrator/task_dispatcher.py"
+      - "xc/app/fastapi_routes/domains/agent/agent_routes.py"
+      - "xc/mods/tools/kellai/**"
+      - "xc/tests/fixtures/kellai*.py"
+      - "xc/tests/test_services/test_kellai_tools.py"
+      - "xc/tests/acceptance/kellai_http_contract.py"
+      - "xc/pyproject.toml"
+      - "xc/uv.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kellai-loopback-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KELLAI_SHA: dc71170d709e8d6b7769e6bfcb7a32670160c71c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: 42433422/kellai
+          ref: ${{ env.KELLAI_SHA }}
+          path: peer/kellai
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install both locked environments
+        run: |
+          uv sync --project xc --locked --python 3.12 --extra server-api --extra dev
+          uv sync --project peer/kellai/backend --locked --python 3.12 --no-install-project
+      - name: Run the real service pair with only a loopback network interface
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C ../peer/kellai rev-parse HEAD)" = "$KELLAI_SHA"
+          report="$RUNNER_TEMP/kellai-contract"
+          mkdir -p "$report" "$RUNNER_TEMP/kellai-home"
+          printf 'XCAGI=%s\nKELLAI=%s\nRUN=%s/%s/actions/runs/%s\n' \
+            "$GITHUB_SHA" "$KELLAI_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+            > "$report/sources.txt"
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test "$(ip -o link show | wc -l)" -eq 1
+            exec runuser -u "$1" -- "${@:2}"
+          ' -- "$(id -un)" env -i \
+            PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/kellai-home" PYTHONPATH="$PWD" \
+            KELLAI_BACKEND="$GITHUB_WORKSPACE/peer/kellai/backend" \
+            KELLAI_PYTHON="$GITHUB_WORKSPACE/peer/kellai/backend/.venv/bin/python" \
+            "$PWD/.venv/bin/python" -m pytest -q -o addopts= \
+            --junitxml="$report/results.xml" tests/acceptance/kellai_http_contract.py
+      - name: Check that each messaging scenario actually ran
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          path = Path(os.environ["RUNNER_TEMP"]) / "kellai-contract/results.xml"
+          cases = ET.parse(path).findall(".//testcase")
+          required = {
+              "test_two_services_confirm_original_delivery_once",
+              "test_douyin_official_adapter_waits_for_independent_delivery",
+              "test_life_owner_proves_original_reply_sender_and_can_revoke",
+              "test_bound_owner_replies_to_second_approved_question_on_original_sql_run[authorized0-manual]",
+              "test_bound_owner_replies_to_second_approved_question_on_original_sql_run[authorized0-signed-inbox]",
+          }
+          missing = required - {case.attrib["name"] for case in cases}
+          assert not missing, f"Missing scenarios: {sorted(missing)}"
+          assert all(not any(case.find(tag) is not None for tag in ("failure", "error", "skipped")) for case in cases)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kellai-contract-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kellai-contract/
+          if-no-files-found: error
+          retention-days: 14
