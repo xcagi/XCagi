@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.domain.shared_services.mobile_relay_utils import GIT_OP_KINDS
-
 _BRANCH_TOKEN_RE = re.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,179}")
 
 _MERGE_TEXT_MARKERS = ("合并", "merge")
@@ -101,45 +99,63 @@ _BLOCKED_STATUSES = {"blocked", "timeout"}
 _COMPLETED_STATUSES = {"completed", "done", "merged"}
 
 
+READ_ONLY_GIT_KINDS = frozenset({"git.diff", "git.diff.structured", "git.log"})
+
+
+class GitOperationNeedsConfirmation(ValueError):
+    """The desktop has no unambiguous structured write request for this action."""
+
+
 def _git_op_from_message(
     payload: dict[str, Any], message: str
 ) -> tuple[str, dict[str, Any]] | None:
+    """Legacy chat shortcuts can only select a read operation."""
     text = str(message or "").strip()
     lowered = text.lower()
-    explicit = str(payload.get("git_op") or payload.get("op") or "").strip()
-    explicit_git_op = explicit in GIT_OP_KINDS
-    if explicit in GIT_OP_KINDS:
-        git_kind = explicit
-    elif any(marker in lowered for marker in _MERGE_TEXT_MARKERS):
-        git_kind = "git.merge"
-    elif any(marker in lowered for marker in _DIFF_TEXT_MARKERS):
-        git_kind = "git.diff"
-    elif any(marker in lowered for marker in _DISCARD_TEXT_MARKERS):
-        git_kind = "git.discard"
-    else:
-        return None
-    context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
-    text_source = _extract_branch_after(text, "SOURCE_", "_TARGET") or _extract_merge_source(text)
-    allow_selected_branch = explicit_git_op or _text_mentions_branch_op(text, lowered)
-    if not isinstance(context, dict):
-        context = {}
-    source = (
-        str(payload.get("source_branch") or "").strip()
-        or text_source
-        or (str(payload.get("branch") or "").strip() if allow_selected_branch else "")
-        or (str(context.get("branch") or "").strip() if allow_selected_branch else "")
+    aliases = {str(payload[k]).strip() for k in ("git_op", "op") if payload.get(k)}
+    if not any(alias.startswith("git.") for alias in aliases):
+        aliases = set()
+    if aliases and (len(aliases) != 1 or not aliases <= READ_ONLY_GIT_KINDS):
+        raise GitOperationNeedsConfirmation
+    context = payload.get("context")
+    selected = payload.get("branch") or (context.get("branch") if isinstance(context, dict) else "")
+    source = str(payload.get("source_branch") or "").strip()
+    if aliases or any(marker in lowered for marker in _DIFF_TEXT_MARKERS):
+        # Read only from a structured branch selection or the original legacy
+        # SOURCE_..._TARGET marker. Never derive a write target from prose.
+        branch = source or _extract_branch_after(text, "SOURCE_", "_TARGET")
+        if aliases or _text_mentions_branch_op(text, lowered):
+            branch = branch or str(selected or "").strip()
+        if branch:
+            return (next(iter(aliases), "git.diff"), {**payload, "branch": branch, "message": text})
+    mentions_write = any(
+        marker in lowered for marker in (*_MERGE_TEXT_MARKERS, *_DISCARD_TEXT_MARKERS)
     )
-    target = str(
-        payload.get("target_branch") or payload.get("target") or payload.get("base") or ""
-    ).strip() or _extract_target_branch(text)
-    if git_kind == "git.merge" and (not target):
-        target = _extract_merge_target(text)
-    if not source:
-        return None
-    git_payload = {**payload, "branch": source, "message": text}
-    if target:
-        git_payload["target_branch"] = target
-    return (git_kind, git_payload)
+    if mentions_write and (
+        source
+        or selected
+        or _text_mentions_branch_op(text, lowered)
+        or "git" in lowered
+        or "/" in text
+        or "_target" in lowered
+    ):
+        raise GitOperationNeedsConfirmation
+    return None
+
+
+def _confirmed_git_payload(kind: str, payload: dict[str, Any]) -> bool:
+    if kind in READ_ONLY_GIT_KINDS:
+        return True
+    # The phone's explicit Git controls send the action in the queue kind and
+    # the selected branch in the sealed payload. Chat text cannot confirm one.
+    branch = payload.get("branch")
+    return (
+        isinstance(branch, str)
+        and bool(branch.strip())
+        and all(not payload.get(key) for key in ("message", "body", "prompt", "task"))
+        and all(payload.get(key) in (None, "", kind) for key in ("git_op", "op"))
+        and payload.get("source_branch") in (None, "", branch)
+    )
 
 
 def _text_mentions_branch_op(text: str, lowered: str) -> bool:

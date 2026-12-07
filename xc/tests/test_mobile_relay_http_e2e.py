@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.utils.operational_errors import BOUNDARY_ERRORS
+from tests.test_services.test_mobile_relay_e2ee_enforcement import relay_e2ee as relay_e2ee
 
 
 def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path):
@@ -235,3 +236,145 @@ def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path
     assert final_task["status"] == "completed"
     assert final_task["result"] == sealed_result
     assert "Synthetic completion" not in status_response.text
+
+
+def test_paired_relay_git_writes_require_a_typed_request_and_original_branch(
+    tmp_path, monkeypatch, relay_e2ee
+):
+    import subprocess
+
+    from app.application import relay_workspace
+    from app.application.desktop_relay import e2ee
+    from app.domain.shared_services import mobile_relay_desktop_client as host
+    from app.fastapi_routes import mobile_api_extensions as routes
+    from tests.test_services.test_mobile_relay_e2ee_enforcement import _paired_with_public_key
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *map(str, args)], capture_output=True, check=True, text=True
+        ).stdout.strip()
+
+    origin, work = tmp_path / "bare.git", tmp_path / "checkout"
+    git("init", "--bare", origin)
+    git("init", "--initial-branch=main", work)
+    git("-C", work, "config", "user.name", "Relay fixture")
+    git("-C", work, "config", "user.email", "fixture@example.test")
+    git("-C", work, "commit", "--allow-empty", "-m", "base")
+    git("-C", work, "remote", "add", "origin", origin)
+    git("-C", work, "push", "origin", "main")
+    branch = "feature/topic"
+    git("-C", work, "switch", "-c", branch)
+    (work / "feature.py").write_text("value = 42\n", encoding="utf-8")
+    git("-C", work, "add", "feature.py")
+    git("-C", work, "commit", "-m", "feature")
+    git("-C", work, "push", "origin", branch)
+    git("-C", work, "switch", "main")
+    monkeypatch.setattr(relay_workspace, "_inferred_xcmax_repo_root", lambda: str(work))
+    monkeypatch.setenv("XCMAX_GIT_MERGE_BASE", "main")
+    monkeypatch.delenv("XCMAX_CLAUDE_VERIFY_CMD", raising=False)
+
+    desktop = _paired_with_public_key(relay_e2ee, user_id=7)
+    worker = {"relay_id": desktop["relay_id"], "desktop_token": desktop["desktop_token"]}
+    app = FastAPI()
+    app.include_router(routes.extension_router, prefix="/api/mobile/v1")
+    actor = SimpleNamespace(
+        id=7, username="fixture", role="admin", is_active=True, account_id="test", tenant_id="test"
+    )
+    app.dependency_overrides[routes.get_mobile_user] = lambda: actor
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    endpoint = "/api/mobile/v1/relay"
+    dispatch = Mock(wraps=host.handle_git_op)
+    monkeypatch.setattr(host, "handle_git_op", dispatch)
+
+    def post(path, payload):
+        response = client.post(endpoint + path, json=payload)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    def run(key, kind, fields, expected_status, expected_op=None):
+        fields = {"context": {"source": "mobile_chat", "client_surface": "mobile"}, **fields}
+        envelope, phone_key, _ = e2ee.seal_payload(fields, desktop["public_key"])
+        request = {
+            "kind": kind,
+            "payload": envelope,
+            "relay_id": desktop["relay_id"],
+            "client_request_id": key,
+        }
+        original = post("/tasks", request)["task"]
+        [claim] = post("/desktop/poll", worker)["tasks"]
+        assert claim["task_id"] == original["task_id"]
+        payload, shared = e2ee.open_envelope(claim["payload"], desktop["private_key"])
+        dispatch.reset_mock()
+        result = host._execute_task({**claim, "payload": payload})
+        if expected_op:
+            assert dispatch.call_count == 1
+            assert dispatch.call_args.args[0] == expected_op
+        else:
+            dispatch.assert_not_called()
+        status = result.pop("_relay_status", "completed" if result.get("ok") else "failed")
+        assert status == expected_status, result
+        sealed = e2ee.seal_result(result, shared, ref=envelope["ref"])
+        post(
+            f"/desktop/tasks/{claim['task_id']}/complete",
+            {**worker, "status": status, "result": sealed},
+        )
+        readback = client.get(f"{endpoint}/tasks/{claim['task_id']}").json()["data"]["task"]
+        assert readback["status"] == expected_status
+        assert e2ee.open_result(readback["result"], phone_key, desktop["public_key"]) == result
+        assert post("/tasks", request)["task"]["task_id"] == claim["task_id"]
+        assert post("/desktop/poll", worker)["tasks"] == []
+        return result
+
+    def remote_refs():
+        return git("--git-dir", origin, "show-ref", "--heads")
+
+    before = remote_refs()
+    for idx, (kind, fields, status, op) in enumerate(
+        [
+            (
+                "codex.invoke",
+                {"message": "不要合并分支 feature/topic，只查看改动", "branch": branch},
+                "completed",
+                "git.diff",
+            ),
+            (
+                "codex.invoke",
+                {"message": 'Explain "git merge feature/topic" without running it'},
+                "blocked",
+                None,
+            ),
+            (
+                "trae.invoke",
+                {"message": "假设丢弃当前分支会怎样？", "branch": branch},
+                "blocked",
+                None,
+            ),
+            (
+                "claude.invoke",
+                {"message": "read only", "op": "git.merge", "branch": branch},
+                "blocked",
+                None,
+            ),
+            ("git.merge", {"branch": branch, "message": "do not merge"}, "blocked", None),
+            ("git.discard", {"branch": branch, "op": "git.diff"}, "blocked", None),
+            ("git.merge", {"source_branch": branch}, "blocked", None),
+            (
+                "git.diff",
+                {"branch": branch, "message": "merge or discard?"},
+                "completed",
+                "git.diff",
+            ),
+            ("git.merge", {"branch": branch, "target_branch": "not-main"}, "blocked", "git.merge"),
+        ]
+    ):
+        run(f"intent-read-{idx}", kind, fields, status, op)
+        assert remote_refs() == before
+        assert git("-C", work, "rev-parse", branch) in before
+    run("intent-confirmed-merge", "git.merge", {"branch": branch}, "completed", "git.merge")
+    assert git("--git-dir", origin, "show", "main:feature.py") == "value = 42"
+    assert remote_refs() != before
+    run("intent-confirmed-discard", "git.discard", {"branch": branch}, "completed", "git.discard")
+    assert (
+        git("--git-dir", origin, "for-each-ref", "--format=%(refname)", "refs/heads")
+        == "refs/heads/main"
+    )

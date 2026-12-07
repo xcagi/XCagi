@@ -293,6 +293,12 @@ def git_merge(payload: dict[str, Any], repo: str | None = None) -> dict[str, Any
     if not branch:
         return {"ok": False, "_relay_status": "failed", "reply": "缺少分支名"}
     base = _merge_base_branch(repo)
+    if any(payload.get(key) not in (None, "", base) for key in ("target_branch", "target", "base")):
+        return {
+            "ok": False,
+            "_relay_status": "blocked",
+            "reply": "确认的目标分支与当前宿主合并目标不一致，请重新核对。",
+        }
     _git(repo, "fetch", "origin", timeout=180)
     uniq = f"{os.getpid()}-{int.from_bytes(os.urandom(3), 'big'):x}"
     wt = str(Path(tempfile.gettempdir()) / f"xcagi-merge-{uniq}")

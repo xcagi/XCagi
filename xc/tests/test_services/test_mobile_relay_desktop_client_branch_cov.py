@@ -414,129 +414,43 @@ class TestTextMentionsBranchOp:
 
 
 class TestGitOpFromMessage:
-    def test_explicit_git_op_merge(self) -> None:
-        payload = {"git_op": "git.merge", "source_branch": "feature/x"}
-        result = _git_op_from_message(payload, "合并分支")
-        assert result is not None
-        kind, git_payload = result
-        assert kind == "git.merge"
-        assert git_payload["branch"] == "feature/x"
+    @pytest.mark.parametrize("op", ["git.diff", "git.diff.structured", "git.log"])
+    def test_explicit_read_shortcuts_use_the_selected_branch(self, op):
+        result = _git_op_from_message({"op": op, "branch": "feature/y"}, "不要合并")
+        assert result[0] == op
+        assert result[1]["branch"] == "feature/y"
 
-    def test_explicit_op_field(self) -> None:
-        payload = {"op": "git.diff", "branch": "feature/y"}
-        result = _git_op_from_message(payload, "查看改动")
-        assert result is not None
-        kind, git_payload = result
-        assert kind == "git.diff"
-        assert git_payload["branch"] == "feature/y"
+    @pytest.mark.parametrize("text", ["查看改动", "请勿合并，只查看改动", "diff, do not merge"])
+    def test_structured_source_remains_read_only(self, text):
+        result = _git_op_from_message({"source_branch": "feature/x"}, text)
+        assert result == (
+            "git.diff",
+            {"source_branch": "feature/x", "branch": "feature/x", "message": text},
+        )
 
-    def test_merge_text_marker(self) -> None:
-        payload = {"branch": "feature/merge"}
-        result = _git_op_from_message(payload, "合并 feature/test")
-        assert result is not None
-        kind, _ = result
-        assert kind == "git.merge"
+    @pytest.mark.parametrize(
+        "payload,text",
+        [
+            ({"git_op": "git.merge", "source_branch": "feature/x"}, "合并分支"),
+            ({"branch": "feature/x"}, "合并 feature/x"),
+            ({"source_branch": "feature/x"}, "丢弃分支"),
+            ({"context": {"branch": "feature/x"}}, "解释如何合并分支"),
+            ({}, "合并 SOURCE_feature_x_TARGET"),
+            ({}, "What if we merge feature/example?"),
+            ({"git_op": "git.merge", "op": "git.diff", "branch": "feature/x"}, "只读"),
+            ({"op": "git.discard", "branch": "feature/x"}, "read only"),
+            ({"op": "git.cancel", "branch": "feature/x"}, "do not cancel"),
+        ],
+    )
+    def test_prose_and_payload_aliases_cannot_authorize_writes(self, payload, text):
+        from app.application.desktop_relay.messages import GitOperationNeedsConfirmation
 
-    def test_diff_text_marker(self) -> None:
-        payload = {"source_branch": "feature/diff"}
-        result = _git_op_from_message(payload, "查看改动")
-        assert result is not None
-        kind, _ = result
-        assert kind == "git.diff"
+        with pytest.raises(GitOperationNeedsConfirmation):
+            _git_op_from_message(payload, text)
 
-    def test_discard_text_marker(self) -> None:
-        payload = {"source_branch": "feature/discard"}
-        result = _git_op_from_message(payload, "丢弃分支")
-        assert result is not None
-        kind, _ = result
-        assert kind == "git.discard"
-
-    def test_no_match_returns_none(self) -> None:
-        payload = {}
-        result = _git_op_from_message(payload, "just a regular message")
-        assert result is None
-
-    def test_source_from_text_source(self) -> None:
-        payload = {}
-        result = _git_op_from_message(payload, "合并 SOURCE_feature_x_TARGET")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["branch"] == "feature_x"
-
-    def test_source_from_merge_source_text(self) -> None:
-        payload = {}
-        result = _git_op_from_message(payload, "合并 feature/from-text")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["branch"] == "feature/from-text"
-
-    def test_source_from_branch_when_allowed(self) -> None:
-        payload = {"branch": "feature/from-payload"}
-        result = _git_op_from_message(payload, "合并分支")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["branch"] == "feature/from-payload"
-
-    def test_source_from_context_branch_when_allowed(self) -> None:
-        payload = {"context": {"branch": "feature/from-context"}}
-        result = _git_op_from_message(payload, "合并分支")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["branch"] == "feature/from-context"
-
-    def test_source_not_from_branch_when_not_allowed(self) -> None:
-        # No branch-op mention, so allow_selected_branch is False
-        payload = {"branch": "feature/should-not-use"}
-        # Use explicit git_op to trigger allow_selected_branch=True
-        payload["git_op"] = "git.merge"
-        result = _git_op_from_message(payload, "regular message")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["branch"] == "feature/should-not-use"
-
-    def test_target_from_payload(self) -> None:
-        payload = {
-            "git_op": "git.merge",
-            "source_branch": "feature/src",
-            "target_branch": "main",
-        }
-        result = _git_op_from_message(payload, "merge")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["target_branch"] == "main"
-
-    def test_target_from_text(self) -> None:
-        payload = {"git_op": "git.merge", "source_branch": "feature/src"}
-        result = _git_op_from_message(payload, "合并到 TARGET_main")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["target_branch"] == "main"
-
-    def test_target_from_merge_text_for_merge_kind(self) -> None:
-        payload = {"git_op": "git.merge", "source_branch": "feature/src"}
-        result = _git_op_from_message(payload, "合并到 develop")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["target_branch"] == "develop"
-
-    def test_no_source_returns_none(self) -> None:
-        payload = {"git_op": "git.merge"}
-        result = _git_op_from_message(payload, "合并")
-        assert result is None
-
-    def test_target_branch_included_only_when_present(self) -> None:
-        payload = {"git_op": "git.diff", "source_branch": "feature/src"}
-        result = _git_op_from_message(payload, "查看改动")
-        assert result is not None
-        _, git_payload = result
-        assert "target_branch" not in git_payload
-
-    def test_message_included_in_payload(self) -> None:
-        payload = {"git_op": "git.merge", "source_branch": "feature/src"}
-        result = _git_op_from_message(payload, "合并分支 message here")
-        assert result is not None
-        _, git_payload = result
-        assert git_payload["message"] == "合并分支 message here"
+    def test_no_match_returns_none(self):
+        assert _git_op_from_message({}, "just a regular message") is None
+        assert _git_op_from_message({"op": "summarize"}, "hello") is None
 
 
 # ---------------------------------------------------------------------------
@@ -1101,7 +1015,7 @@ class TestExecuteTaskAdditional:
         assert result == {"ok": True}
         mock_handle.assert_called_once_with("git.merge", {"branch": "feature/x"})
 
-    def test_git_op_from_message_dispatched(self) -> None:
+    def test_git_write_from_message_requires_structured_confirmation(self) -> None:
         task = {
             "kind": "codex.invoke",
             "payload": {
@@ -1115,8 +1029,8 @@ class TestExecuteTaskAdditional:
             return_value={"ok": True, "merged": True},
         ) as mock_handle:
             result = _execute_task(task)
-        assert result == {"ok": True, "merged": True}
-        mock_handle.assert_called_once()
+        assert result["ok"] is False and result["_relay_status"] == "blocked"
+        mock_handle.assert_not_called()
 
     def test_default_kind_codex_invoke(self) -> None:
         task = {
