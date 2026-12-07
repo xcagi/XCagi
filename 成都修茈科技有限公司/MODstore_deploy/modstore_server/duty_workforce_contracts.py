@@ -16,20 +16,19 @@ def _candidate_paths() -> Iterable[Path]:
     if configured:
         yield Path(configured).expanduser()
     monorepo = str(os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
-    if monorepo:
-        yield (Path(monorepo).expanduser() / "FHD" / "config" / "duty_employee_work_contracts.json")
-    # Source checkout contains an extra company-site directory while the local
-    # autonomy runtime mounts MODstore_deploy directly under its runtime root.
-    # Search ancestors instead of baking in either layout.
-    for parent in Path(__file__).resolve().parents:
-        yield parent / "FHD" / "config" / "duty_employee_work_contracts.json"
+    roots = ([Path(monorepo).expanduser()] if monorepo else []) + list(Path(__file__).resolve().parents)
+    for root in roots:
+        for host in ("xc", "FHD"):
+            yield root / host / "config" / "duty_employee_work_contracts.json"
 
 
 def resolve_work_contracts_path(path: Optional[Path] = None) -> Path:
     if path is not None:
         return Path(path).expanduser().resolve()
     for candidate in _candidate_paths():
-        if candidate.is_file():
+        if candidate.is_file() or (
+            candidate.parent.parent.name == "xc" and candidate.parent.is_dir()
+        ):
             return candidate.resolve()
     return next(iter(_candidate_paths())).resolve()
 
@@ -83,16 +82,21 @@ def _duty_manifest_roots() -> Iterable[Path]:
     configured = str(os.environ.get("MODSTORE_DUTY_EMPLOYEE_MANIFEST_ROOT") or "").strip()
     if configured:
         yield Path(configured).expanduser()
+    # Keep source identity bound to the same installation as the contract.
+    # An archived/missing employee in xc must not be resurrected from FHD.
+    config_path = resolve_work_contracts_path()
+    host = config_path.parent.parent
+    if config_path.is_file() and host.name in {"xc", "FHD"}:
+        yield host / "mods_admin" / "_employees"
+        yield host / "mods" / "_employees"
+        return
+    # Standalone deployments may mount just the contract file separately.
     monorepo = str(os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
     if monorepo:
-        yield Path(monorepo).expanduser() / "FHD" / "mods" / "_employees"
-        yield Path(monorepo).expanduser() / "FHD" / "mods_admin" / "_employees"
-    try:
-        fhd_root = resolve_work_contracts_path().parent.parent
-        yield fhd_root / "mods" / "_employees"
-        yield fhd_root / "mods_admin" / "_employees"
-    except RECOVERABLE_ERRORS:
-        pass
+        root = Path(monorepo).expanduser()
+        host = root / ("xc" if (root / "xc").is_dir() else "FHD")
+    yield host / "mods_admin" / "_employees"
+    yield host / "mods" / "_employees"
 
 
 def resolve_reviewed_duty_employee_root(employee_id: str) -> Path:

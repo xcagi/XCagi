@@ -55,6 +55,12 @@ _SECTION_RE = re.compile(r"(?ms)^## \[(?P<eid>[^\]]+)\][^\n]*\n(?P<body>.*?)(?=^
 
 
 def _six_line_map_path() -> Path:
+    from modstore_server.duty_workforce_contracts import resolve_work_contracts_path
+
+    contract = resolve_work_contracts_path()
+    sibling = contract.with_name("six_line_employee_map.json")
+    if sibling.is_file() or (contract.is_file() and contract.parent.parent.name == "xc"):
+        return sibling
     try:
         from modstore_server.integrations.ops_action_handlers import repo_root
 

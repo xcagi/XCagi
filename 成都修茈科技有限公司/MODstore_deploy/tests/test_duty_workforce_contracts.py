@@ -50,7 +50,7 @@ def test_work_contracts_cover_the_roster_exactly() -> None:
     payload = load_workforce_contracts()
     contracts = workforce_contract_map()
     root = Path(__file__).resolve().parents[3]
-    roster = json.loads((root / "FHD" / "config" / "duty_roster.json").read_text())
+    roster = json.loads((root / "xc" / "config" / "duty_roster.json").read_text())
     roster_ids = {employee_id for area in roster["areas"].values() for employee_id in area["ids"]}
 
     assert payload["schema_version"] == "xcagi.duty_employee_work_contracts/v1"
@@ -280,8 +280,8 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
                 next(
                     p
                     for p in (
-                        root / "FHD" / "mods" / "_employees" / employee_id / "manifest.json",
-                        root / "FHD" / "mods_admin" / "_employees" / employee_id / "manifest.json",
+                        root / "xc" / "mods" / "_employees" / employee_id / "manifest.json",
+                        root / "xc" / "mods_admin" / "_employees" / employee_id / "manifest.json",
                     )
                     if p.exists()
                 ).read_text()
@@ -412,3 +412,48 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
     payment_job["fn"]()
 
     assert tracked_outcomes == [("employee_cron:payment-billing-reconciler", "failed")]
+
+
+def test_monorepo_resolves_every_reviewed_duty_and_its_dispatch_map(monkeypatch):
+    from modstore_server.digest_vibe_line_dispatch import load_six_line_employee_map
+    from modstore_server.duty_workforce_contracts import resolve_reviewed_duty_employee_root
+
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(root))
+    monkeypatch.delenv("MODSTORE_DUTY_WORK_CONTRACTS_PATH", raising=False)
+    monkeypatch.delenv("MODSTORE_DUTY_EMPLOYEE_MANIFEST_ROOT", raising=False)
+    contracts = workforce_contract_map()
+    raw = json.loads((root / "xc/config/duty_employee_work_contracts.json").read_text())
+    assert set(contracts) == {row["employee_id"] for row in raw["contracts"]}
+    for employee_id in contracts:
+        employee_root = resolve_reviewed_duty_employee_root(employee_id)
+        assert employee_root.is_relative_to(root / "xc")
+        assert load_reviewed_duty_manifest(employee_id)["id"] == employee_id
+    expected = json.loads((root / "xc/config/six_line_employee_map.json").read_text())
+    assert load_six_line_employee_map() == expected
+
+
+def test_missing_canonical_duty_never_falls_back_to_old_pack(tmp_path, monkeypatch):
+    import pytest
+    from modstore_server.duty_workforce_contracts import resolve_reviewed_duty_employee_root
+
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(tmp_path))
+    monkeypatch.delenv("MODSTORE_DUTY_WORK_CONTRACTS_PATH", raising=False)
+    monkeypatch.delenv("MODSTORE_DUTY_EMPLOYEE_MANIFEST_ROOT", raising=False)
+    legacy = tmp_path / "FHD/mods_admin/_employees/self-checker"
+    legacy.mkdir(parents=True)
+    (legacy / "manifest.json").write_text('{"id":"self-checker"}')
+    config = tmp_path / "xc/config"
+    config.mkdir(parents=True)
+    source = Path(__file__).resolve().parents[3] / "xc/config/duty_employee_work_contracts.json"
+    (config / source.name).write_bytes(source.read_bytes())
+    with pytest.raises(RuntimeError):
+        resolve_reviewed_duty_employee_root("self-checker")
+
+    # A missing authoritative contract also fails closed when a complete old
+    # contract still exists next to the installed legacy packs.
+    archived_config = tmp_path / "FHD/config"
+    archived_config.mkdir()
+    (config / source.name).rename(archived_config / source.name)
+    with pytest.raises(RuntimeError, match="work contracts unavailable"):
+        workforce_contract_map()
