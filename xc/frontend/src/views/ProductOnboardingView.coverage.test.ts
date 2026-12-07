@@ -40,7 +40,6 @@ const mockContainer = vi.hoisted(() => ({
   patchWorkspacePrefs: vi.fn(),
   queueWorkspacePrefsSync: vi.fn(),
   // productFlow 工具
-  setRuntimeOnboardingOpenIndustryIds: vi.fn(),
   readProductFlowCompleted: vi.fn(),
 }))
 
@@ -121,7 +120,6 @@ vi.mock('@/constants/productFlow', async () => {
   const actual = await vi.importActual<typeof import('@/constants/productFlow')>('@/constants/productFlow')
   return {
     ...actual,
-    setRuntimeOnboardingOpenIndustryIds: mockContainer.setRuntimeOnboardingOpenIndustryIds,
     readProductFlowCompleted: mockContainer.readProductFlowCompleted,
   }
 })
