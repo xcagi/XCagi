@@ -50,6 +50,13 @@ def apply_account_profile_on_register(
                 return
             if user.tier not in {"enterprise", "admin"}:
                 user.tier = t
+            # Registration must not restore a retired system-module industry.
+            from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
+
+            if user.tier in {"personal", "admin"}:
+                iid = "管理端" if user.tier == "admin" else "通用"
+            elif iid and (iid == "管理端" or not is_new_industry_choice_allowed(iid, None)):
+                iid = ""
             if iid:
                 user.industry_id = iid
             if budget:
