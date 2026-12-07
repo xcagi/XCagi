@@ -450,3 +450,89 @@ def test_real_admin_login_creates_revocable_mobile_authority(
         ).status_code
         == 401
     )
+
+
+@pytest.mark.parametrize(
+    "role,kind", [("admin", "admin"), ("super_admin", "admin"), ("owner", "enterprise")]
+)
+@pytest.mark.parametrize("origin", ["local", "cloud"])
+def test_device_pairing_retains_the_verified_login(admin_session, monkeypatch, role, kind, origin):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.domain.shared_services.mobile_relay_service import MobileRelayService
+    from app.fastapi_routes import mobile_api, mobile_api_extensions
+    from app.security.mobile_jwt import verify_mobile_jwt
+    from app.security.mobile_pairing import issue_pairing_nonce, lookup_by_shortcode
+
+    with admin_session.begin() as db:
+        user = db.get(User, 71)
+        user.role = role
+        original = db.query(Session).filter_by(session_id="synthetic-admin-session").one()
+        original.account_kind = kind
+        original.created_at = utc_now_naive()
+    app = FastAPI()
+    app.include_router(mobile_api.router)
+    app.include_router(mobile_api_extensions.extension_router, prefix="/api/mobile/v1")
+    monkeypatch.setattr(mobile_api_extensions, "_pairing_rate_allowed", lambda *_: True)
+    monkeypatch.setattr(
+        mobile_api_extensions, "_cached_desktop_relay_for_account_binding", lambda: None
+    )
+    relay = MobileRelayService()
+
+    def prepare():
+        if origin == "local":
+            pair = issue_pairing_nonce("127.0.0.1", 17500)
+            return "/pairing/exchange", {"code": pair["shortCode"]}
+        desktop = relay.register_desktop(label="test", device_id="test-desktop")
+        return "/relay/mobile/bind-account", {
+            "relay_id": desktop["relay_id"],
+            "pairing_code": desktop["pairing_code"],
+        }
+
+    access = _tokens(kind)
+    headers = {"Authorization": "Bearer " + access["access_token"]}
+    prefix = "/api/mobile/v1"
+    with TestClient(app) as client:
+        path, body = prepare()
+        paired = client.post(prefix + path, headers=headers, json=body)
+        assert paired.status_code == 200, paired.text
+        binding = paired.json()["data"]
+        assert binding["auth_mode"] == "retain_active_session"
+        assert not {"access_token", "refresh_token", "session_id", "account_kind"}.intersection(
+            binding
+        )
+        if origin == "local":
+            assert lookup_by_shortcode(body["code"]) is None
+        else:
+            assert body["relay_id"] in {d["relay_id"] for d in relay.list_desktops(user_id=71)}
+            assert not relay.list_desktops(user_id=72)
+        valid = client.get(prefix + "/relay/mobile/desktops", headers=headers)
+        assert valid.status_code == 200, valid.text
+        refresh = client.post(
+            prefix + "/auth/refresh", json={"refresh_token": access["refresh_token"]}
+        )
+        assert refresh.status_code == 200, refresh.text
+        rotated = refresh.json()["data"]
+        claims = verify_mobile_jwt(rotated["access_token"])
+        assert claims["account_kind"] == kind and claims["session_id"] == "synthetic-admin-session"
+        if kind == "admin":
+            _revoke(admin_session, "expired")
+        else:
+            _revoke(admin_session, "disabled")
+        path, body = prepare()
+        denied = client.post(
+            prefix + path, headers={"Authorization": "Bearer " + rotated["access_token"]}, json=body
+        )
+        assert denied.status_code == 401, denied.text
+        if origin == "local":
+            assert lookup_by_shortcode(body["code"]) is not None
+        else:
+            assert body["relay_id"] not in {d["relay_id"] for d in relay.list_desktops(user_id=71)}
+        if kind == "admin":
+            assert (
+                client.post(
+                    prefix + "/auth/refresh", json={"refresh_token": rotated["refresh_token"]}
+                ).status_code
+                == 401
+            )
