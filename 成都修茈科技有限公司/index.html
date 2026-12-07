@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>修茈科技 XCAGI｜数字企业操作系统</title>
     <link rel="stylesheet" href="./styles.css?v=20261207studio" />
-    <link rel="stylesheet" href="/world-will-ticker.css?v=20260729a" />
+    <link rel="stylesheet" href="/world-will-ticker.css?v=20261208customer" />
     <meta name="description" content="成都修茈科技有限公司官方站点。XCAGI 的目标是以数字生命体小C为核心的数字企业操作系统；现有统一宿主承载行业 Mod 与 AI 员工，覆盖考勤、销售、客服、ERP、Excel 单据与企业流程自动化。下载与版本信息见官网。" />
     <meta name="keywords" content="成都修茈科技有限公司,修茈科技,XCAGI,企业业务自动化,AI员工,行业Mod,考勤,销售,客服,ERP,Excel单据,企业流程" />
     <meta name="author" content="成都修茈科技有限公司" />
@@ -234,7 +234,7 @@
       <div class="home-hero-copy">
         <p class="home-kicker"><span lang="en">XCAGI</span> 数字企业操作系统</p>
         <h1 id="home-title">把重复的工作，<br><span>交给小C。</span></h1>
-        <p class="home-lead">让小C协助处理考勤、单据与企业日常工作。</p>
+        <p class="home-lead">让小C协助整理考勤、处理业务单据与日常工作。实际能力以已开通模块、权限和交付范围为准。</p>
         <div class="home-actions">
           <a class="home-button home-button--primary" href="/market/account-plans?plan=saas-permanent-standard&amp;source=official-site">立即购买 <span data-ssot-price="saas-permanent-standard">¥3,000</span></a>
           <a class="home-button home-button--quiet" href="/market/account-plans?plan=saas-personal-free&amp;source=official-site">免费体验</a>
@@ -274,10 +274,10 @@
         <div class="home-platform-info">
           <p id="home-release-status" aria-live="polite">正在核对官方下载版本…</p>
           <ul class="home-platforms" aria-label="正式平台状态">
-            <li>Windows <span data-platform-status="Windows 桌面">签约级</span></li>
-            <li>macOS <span data-platform-status="macOS 桌面">签约级</span></li>
-            <li>Android <span data-platform-status="Android">实验骨架·非签约级</span></li>
-            <li>Web <span data-platform-status="Web / 后端">签约级</span></li>
+            <li>Windows <span data-platform-status="Windows 桌面">企业合同支持</span></li>
+            <li>macOS <span data-platform-status="macOS 桌面">企业合同支持</span></li>
+            <li>Android <span data-platform-status="Android">测试版（不用于正式交付）</span></li>
+            <li>Web <span data-platform-status="Web / 后端">企业合同支持</span></li>
           </ul>
         </div>
       </details>
@@ -290,7 +290,7 @@
       <div class="home-section-head reveal"><p class="home-kicker">工作方式</p><h2 id="product-title">从安装到交付，三步开始。</h2></div>
       <ol class="home-steps reveal">
         <li><h3>安装 XCAGI</h3><p>安装桌面端。</p></li>
-        <li><h3>选择行业 Mod</h3><p>选择需要的业务模块。</p></li>
+        <li><h3>选择业务模块</h3><p>选择需要的业务模块。</p></li>
         <li><h3>把任务交给小C</h3><p>描述任务，复核结果。</p></li>
       </ol>
     </div>
@@ -322,9 +322,9 @@
 
   <section class="home-section home-section--soft" id="transparency" aria-labelledby="work-title">
     <div class="home-wrap">
-      <div class="home-section-head reveal"><p class="home-kicker">技术与透明度</p><h2 id="work-title">公开工作轨迹</h2></div>
+      <div class="home-section-head reveal"><p class="home-kicker">产品成长</p><h2 id="work-title">持续改进，让企业工作更省心。</h2><p>了解近期产品改进方向，以及哪些能力仍在开发和验证。</p></div>
       <div class="home-world-will" data-world-will-mount></div>
-      <a class="home-text-link" href="/world-will">进入世界意志 <span aria-hidden="true">→</span></a>
+      <a class="home-text-link" href="/world-will">了解 AI 团队与产品成长 <span aria-hidden="true">→</span></a>
     </div>
   </section>
   <section class="home-final-cta">
@@ -375,7 +375,7 @@
       ;(data.platforms || []).forEach(function (p) { levels[p.label] = p.level })
       document.querySelectorAll('[data-platform-status]').forEach(function (el) {
         var lv = levels[el.getAttribute('data-platform-status')]
-        if (lv) el.textContent = lv
+        if (lv) el.textContent = /实验|非签约|未验收|待验证/.test(lv) ? '测试或待验证（以下载说明为准）' : lv === '签约级' ? '企业合同支持' : '查看平台支持说明'
       })
       var stamp = document.querySelector('[data-ssot="home-updated"]')
       if (stamp) {
@@ -414,7 +414,7 @@
 <div id="xc-corp-butler-root"></div>
 <link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261207reception1" data-xc-corp-butler-css="1" />
 <script type="module" src="/corp-butler/corp-butler.js?v=20261207reception1" data-xc-corp-butler-js="1"></script>
-<script src="/world-will-ticker.js?v=20261207github" defer></script>
+<script src="/world-will-ticker.js?v=20261208customer" defer></script>
 
 </body>
 </html>

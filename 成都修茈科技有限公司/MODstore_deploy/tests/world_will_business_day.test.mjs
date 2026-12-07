@@ -105,3 +105,53 @@ test('missing projections show the current business day and an unavailable feed'
   assert.match(page['hall-feed'].innerHTML, /公开行动记录待同步/)
   assert.doesNotMatch(page['hall-feed'].innerHTML, /今日（—）/)
 })
+
+const customerScript=readFileSync(new URL('../../world-will-ticker.js',import.meta.url),'utf8')
+function customerApi(){
+  const window={}
+  vm.runInNewContext(customerScript,{window,document:{querySelector:()=>({})}})
+  return window.XCAGICustomerValue
+}
+function valueRec(number,kind,status,title){
+  return {number,kind,status,title,source:'github_recent_updates',href:'https://github.com/xcagi/XCagi/'+(kind==='PR'?'pull/':'issues/')+number,updated_at:'2026-12-07T15:00:00Z'}
+}
+function customerBoard(){
+  const r=valueRec
+  return {source:'github_issues',trajectory_source:'github_recent_updates',trajectory:[
+    r(1,'PR','merged','fix: 任务恢复 #123 <script>raw</script>'),
+    r(2,'PR','closed','库存'),r(3,'PR','open','支付'),r(4,'PR','merged','unknownXYZ'),
+    r(5,'PR','merged','咨询接待'),r(5,'PR','merged','咨询接待'),
+    {...r(9,'PR','merged','权限'),href:'javascript:alert(1)'}],
+    goals:{items:[r(6,'update','open','企业知识库 RAG')]},
+    breakpoints:{items:[r(7,'patch','open','越权权限')]}}
+}
+test('customer value projection uses bounded factual topics, not raw titles or unproven completion',()=>{
+  const api=customerApi(),data=customerBoard(),p=api.project(data),root={}
+  assert.equal(p.updates.items.length,2)
+  assert.equal(p.updates.omitted,1)
+  assert.equal(p.updates.items[0].count,1)
+  assert.equal(p.plans.items[0].key,'knowledge')
+  assert.equal(p.issues.items[0].key,'privacy')
+  assert.equal(api.project({source:'digest'}),null)
+  assert.match(api.renderHome(data),/研发更新，尚不代表正式上线/)
+  assert.doesNotMatch(api.renderHome(data),/#123|<script>|unknownXYZ|javascript:|支付/)
+  api.renderHall(data,root)
+  assert.match(root.innerHTML,/计划方向，交付时间未确定/)
+  assert.match(root.innerHTML,/待改进，尚未确认解决/)
+  assert.match(root.innerHTML,/查看完整已知问题/)
+  assert.doesNotMatch(root.innerHTML,/#123|<script>|javascript:|RAG/)
+})
+test('customer summaries disclose stale or absent evidence and team fallback never invents live work',()=>{
+  const api=customerApi(),root={}
+  assert.match(api.renderHome(null),/产品进展暂未同步/)
+  assert.match(api.renderHome({...customerBoard(),stale:true}),/数据暂未刷新/)
+  api.renderHall(null,root)
+  assert.match(root.innerHTML,/产品进展暂未同步/)
+  const team={counts:{roster:1,working:1},departments:[{employees:[{employee_id:'user-customer-service-officer',activity:'PR #999'}]}]}
+  api.renderTeam(team,false,root)
+  assert.match(root.innerHTML,/已登记 1 名正式 AI 员工/)
+  assert.match(root.innerHTML,/工作状态待同步/)
+  assert.doesNotMatch(root.innerHTML,/PR #999|user-customer-service-officer/)
+  api.renderTeam(team,true,root)
+  assert.match(root.innerHTML,/1 名员工正在工作/)
+})
