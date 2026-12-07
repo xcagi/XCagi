@@ -160,18 +160,39 @@
           </li>
         </ul>
         <QueuedTaskFeedback
-          v-if="sessionId && sessionKey && msg.role === 'ai' && !msg.streamingShell && msg.turnId
-            && msg.runtimeContinuation?.sessionId === sessionId && ['queued', 'running'].includes(msg.runtimeContinuation.status)
-            && msg.runtimeContinuation.runId && (!msg.workflowAction || ['queued', 'running'].includes(msg.workflowAction))"
-          :key="JSON.stringify([sessionKey, msg.turnId, msg.runtimeContinuation.runId])"
-          :run-id="msg.runtimeContinuation.runId" :turn-id="msg.turnId" :scope-key="sessionKey"
+          v-if="feedbackTarget(msg)"
+          :key="JSON.stringify(feedbackTarget(msg))"
+          v-bind="feedbackTarget(msg)!"
         />
+        <section v-if="msg.role === 'ai' && msg.draftArtifacts?.length" aria-label="待验收草稿">
+          <p>待验收草稿</p>
+          <div v-for="file in msg.draftArtifacts" :key="file.uri">
+            <span>第 {{ file.version }} 版</span>
+            <AgentArtifactDownloadList :files="[file]" :scope="presentation(msg).key + ':draft:' + file.uri">
+              <QueuedTaskFeedback
+                v-if="feedbackTarget(msg)"
+                :key="JSON.stringify([feedbackTarget(msg), file.uri, file.metadata.sha256])"
+                v-bind="feedbackTarget(msg)!"
+                :artifact-version="{ run_id: file.run_id, artifact_id: file.artifact_id, sha256: file.metadata.sha256 }"
+              />
+            </AgentArtifactDownloadList>
+          </div>
+        </section>
         <template v-if="msg.role === 'ai' && msg.intermediateArtifacts?.some(file => !msg.outputArtifacts?.some(final => final.uri === file.uri))">
           <p>已核验中间成果（不代表整项任务已完成）</p>
           <AgentArtifactDownloadList
             :files="msg.intermediateArtifacts.filter(file => !msg.outputArtifacts?.some(final => final.uri === file.uri))"
             :scope="presentation(msg).key + ':intermediate'"
-          />
+          >
+            <template #default="{ file }">
+              <QueuedTaskFeedback
+                v-if="feedbackTarget(msg) && file.metadata?.sha256"
+                :key="JSON.stringify([feedbackTarget(msg), file.uri, file.metadata.sha256])"
+                v-bind="feedbackTarget(msg)!"
+                :artifact-version="{ run_id: file.run_id, artifact_id: file.artifact_id, sha256: file.metadata.sha256 }"
+              />
+            </template>
+          </AgentArtifactDownloadList>
         </template>
         <template v-if="msg.role === 'ai' && !msg.streamingShell && msg.outputArtifacts?.length">
           <p v-if="msg.workflowAction === 'unknown'">已核验文件可下载供核对。</p>
@@ -371,6 +392,15 @@ const props = defineProps<{
   /** 默认不向普通用户暴露内部上下文计数；诊断界面可显式开启。 */
   showDiagnosticMetadata?: boolean
 }>()
+
+function feedbackTarget(msg: ChatMessage) {
+  const run = msg.runtimeContinuation
+  if (props.sessionKey && props.sessionId && msg.role === 'ai' && !msg.streamingShell && msg.turnId
+    && run?.sessionId === props.sessionId && ['queued', 'running'].includes(run.status)
+    && run.runId && (!msg.workflowAction || ['queued', 'running'].includes(msg.workflowAction))) {
+    return { runId: run.runId, turnId: msg.turnId, scopeKey: props.sessionKey }
+  }
+}
 
 const emit = defineEmits<{
   'expand-message': [idx: number]

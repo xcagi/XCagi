@@ -395,13 +395,31 @@ class TestPerformanceMetricsPrometheus:
 
     def test_success(self, client: TestClient):
         mock_opt = MagicMock()
-        mock_opt.performance_monitor.get_prometheus_metrics.return_value = "# metrics"
+        from prometheus_client.parser import text_string_to_metric_families
+
+        from app.utils.performance.performance_monitor import PerformanceMonitor
+
+        mock_opt.performance_monitor = PerformanceMonitor()
+        mock_opt.performance_monitor.record_metric("read", 100)
+        mock_opt.performance_monitor.record_metric("read", 200)
+        mock_opt.performance_monitor.record_api_call("/a/b", "GET", 200, 1)
         with patch(
             "app.utils.performance.performance_initializer.get_performance_optimizer",
             return_value=mock_opt,
         ):
             r = client.get("/api/performance/metrics/prometheus")
-            assert r.status_code == 200
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/plain")
+        samples = [
+            (sample.name, sample.labels, sample.value)
+            for family in text_string_to_metric_families(r.text)
+            for sample in family.samples
+        ]
+        assert samples == [
+            ("xcagi_request_duration_seconds_count", {"name": "read", "success": "true"}, 2),
+            ("xcagi_request_duration_seconds_sum", {"name": "read", "success": "true"}, pytest.approx(0.3)),
+            ("xcagi_api_requests_total", {"method": "GET", "endpoint": "/a/b"}, 1),
+        ]
 
 
 class TestPerformanceCacheStats:

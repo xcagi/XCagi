@@ -256,6 +256,15 @@ def candidate_checkout(tmp_path, monkeypatch):
         target = product / name
         target.parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(release.FHD / name, target)
+    # Successful allocation cases start without an outstanding nightly reservation.
+    # Preserve the real schema and version projections but isolate the mutable ledger.
+    catalog_file = product / "config/download_release.json"
+    catalog = json.loads(catalog_file.read_bytes())
+    catalog["release_history"] = [
+        {"version": "0.0.0.0", "date": "2025-01-01", "publication_state": "withdrawn",
+         "publication_scope": "para-nightly", "notes": ["prior candidate"]}
+    ]
+    catalog_file.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")
     (product / "CHANGELOG.md").write_text(
         "## Unreleased\n- Existing entry.\n\n## Unreleased\n- Historical note.\n"
     )

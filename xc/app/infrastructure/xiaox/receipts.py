@@ -6,12 +6,13 @@ import copy
 import hashlib
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from typing import Any
 
 from app.application.agent_orchestrator import run_lifecycle
 from app.application.agent_orchestrator.run_models import (
+    AgentArtifact,
     AgentRun,
     active_plan_steps,
     tool_call_from_dict,
@@ -951,6 +952,18 @@ def attach_verified_child_artifacts(
         if not child_id or child_id in seen:
             continue
         seen.add(child_id)
+        for draft in verified_receipt_artifacts([row], drafts=True):
+            event_data = {
+                "artifact_id": draft["artifact_id"],
+                "child_run_id": child_id,
+                "publication_status": "draft",
+            }
+            if not any(
+                event.event_type == "artifact.attached"
+                and all(event.data.get(k) == v for k, v in event_data.items())
+                for event in run.events
+            ):
+                run.add_event("artifact.attached", "草稿已发布，待验收", event_data)
         proven = {
             (item["artifact_id"], item["uri"]): item["metadata"]["sha256"]
             for item in verified_receipt_artifacts([row])
@@ -989,21 +1002,48 @@ def attach_verified_child_artifacts(
 
 def intermediate_artifacts(run: AgentRun, read_run: Any) -> list[dict[str, Any]]:
     """Read current scoped child receipts, independent of parent completion."""
+    return [item for item, _, _ in intermediate_artifact_records(run, read_run)]
+
+
+def published_drafts(
+    run: AgentRun, read_run: Any, *, source_key: str | None = None
+) -> list[dict[str, Any]]:
+    key = source_key or run.metadata.get("runtime_current_request_key")
+    if not key:
+        return []
+    return [
+        item
+        for item, _, _ in intermediate_artifact_records(
+            run, read_run, drafts=True, source_key=key
+        )
+    ]
+
+
+def intermediate_artifact_records(
+    run: AgentRun, read_run: Any, *, version: dict[str, str] | None = None, drafts: bool = False, source_key: str | None = None, locked_db: Any = None, credential_current: bool | None = None
+) -> Iterator[tuple[dict[str, Any], AgentRun, AgentArtifact]]:
+    """Resolve the current released projection and its owned SQL file record together."""
     from app.domain.task_lifecycle.agent_runtime_results import verified_receipt_artifacts
 
     native = run.metadata.get("xiaox_runtime") or {}
     calls = native.get("calls") or {}
     if not isinstance(calls, dict):
-        return []
-    files = []
+        return
     children: dict[str, AgentRun | None] = {}
-    for item in verified_receipt_artifacts(list(calls.values())):
+    for item in verified_receipt_artifacts(list(calls.values()),drafts=drafts):
         child_id = item["run_id"]
+        if version is not None and (
+            child_id != version["run_id"]
+            or item["artifact_id"] != version["artifact_id"]
+            or item["metadata"]["sha256"] != version["sha256"]
+        ):
+            continue
         if child_id not in children:
             children[child_id] = read_run(child_id)
         child = children[child_id]
         if (
             child is None
+            or child.run_id != child_id
             or child.run_id == run.run_id
             or child.user_id != run.user_id
             or tenant_id_of_run(child) != tenant_id_of_run(run)
@@ -1012,15 +1052,27 @@ def intermediate_artifacts(run: AgentRun, read_run: Any) -> list[dict[str, Any]]
             != run.run_id
         ):
             continue
-        if any(
-            artifact.artifact_id == item["artifact_id"]
-            and artifact.uri == item["uri"]
-            and artifact.artifact_type == item["artifact_type"]
-            and artifact.metadata.get("sha256") == item["metadata"]["sha256"]
-            for artifact in child.artifacts
-        ):
-            files.append(item)
-    return files
+        for artifact in child.artifacts:
+            if (
+                artifact.artifact_id == item["artifact_id"]
+                and artifact.uri == item["uri"]
+                and artifact.artifact_type == item["artifact_type"]
+                and artifact.metadata.get("sha256") == item["metadata"]["sha256"]
+            ):
+                if drafts:
+                    from app.infrastructure.xiaox.office_drafts import draft_readable
+
+                    if not draft_readable(
+                        run,
+                        child,
+                        artifact,
+                        source_key,
+                        locked_db=locked_db,
+                        credential_current=credential_current,
+                    ):
+                        break
+                yield item, child, artifact
+                break
 
 
 def sync_child_artifacts(store: XiaoxBindingStore, run_id: str, child_run_id: str) -> None:
@@ -1060,6 +1112,7 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
         "hierarchy_plan_version",
         "hierarchy_parent_node_id",
         "narrowed_allowed_actions",
+        "draft_scope",
         "context_keys",
     )
     observed: dict[str, dict[str, Any]] = {}

@@ -39,13 +39,23 @@ def candidate_identity() -> dict[str, str | int]:
         )
     ):
         raise ValueError("HarmonyOS candidate version differs from VERSION.md/release catalog")
-    if not any(
-        row["version"] == version
-        and row.get("publication_scope") == "harmonyos-arm64-unsigned-candidate"
-        and row.get("publication_state") == "candidate"
-        for row in catalog["release_history"]
-    ):
+    registrations = [row for row in catalog["release_history"] if row.get("version") == version]
+    if len(registrations) != 1 or registrations[0].get("publication_state") != "candidate":
         raise ValueError("HarmonyOS candidate is not registered in the release catalog")
+    row = registrations[0]
+    if row.get("publication_scope") == "para-nightly":
+        origin = row.get("provenance") or {}
+        if not (
+            row.get("kind") == "release"
+            and isinstance(row.get("platforms"), list)
+            and "HarmonyOS" in row["platforms"]
+            and isinstance(origin, dict)
+            and origin.get("repository") == "xcagi/XCagi"
+            and re.fullmatch(r"[0-9a-f]{40}", str(origin.get("integrated_main", "")))
+        ):
+            raise ValueError("daily candidate has no registered HarmonyOS source")
+    elif row.get("publication_scope") != "harmonyos-arm64-unsigned-candidate":
+        raise ValueError("unknown HarmonyOS candidate publication scope")
     code = application["versionCode"]
     if application["bundleName"] != BUNDLE_ID or type(code) is not int or code <= 0:
         raise ValueError(

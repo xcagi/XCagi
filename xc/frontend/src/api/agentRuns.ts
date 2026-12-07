@@ -1,6 +1,13 @@
 import { api } from './core'
 import type { ApiResponse } from '@/types/api'
+import type { DraftArtifactDownload } from '@/utils/agentArtifactDownloads'
 import { getActiveExtensionModHeaders } from '@/utils/apiBase'
+
+export interface FeedbackArtifactVersion {
+  run_id: string
+  artifact_id: string
+  sha256: string
+}
 
 /** Shared observation fields; identifiers are diagnostic, never authorization. */
 export interface ExecutionObservation {
@@ -95,6 +102,7 @@ export interface AgentRun extends AgentStateDimensions {
   tool_calls?: AgentToolCall[]
   artifacts?: AgentArtifact[]
   intermediate_artifacts?: AgentArtifact[]
+  draft_artifacts?: DraftArtifactDownload[]
   events?: AgentRunEvent[]
   final_output?: Record<string, unknown>
   error?: string
@@ -406,10 +414,10 @@ export const agentRunsApi = {
     }, { timeoutMs: 15000 })
   },
 
-  sendQueuedFeedback(runId: string, turnId: string, message: string, requestId: string) {
+  sendQueuedFeedback(runId: string, turnId: string, message: string, requestId: string, artifactVersion?: FeedbackArtifactVersion) {
     const url = `/api/agent/runs/${encodeURIComponent(runId)}/resume`
-    return api.post<AgentRunResponse & { feedback_receipt?: { request_id: string; event_id: string } }>(
-      url, { request_id: requestId, message, runtime_context: { queued_feedback_for_turn: turnId } },
+    return api.post<AgentRunResponse & { feedback_receipt?: { request_id: string; event_id: string; artifact_version?: FeedbackArtifactVersion } }>(
+      url, { request_id: requestId, message, runtime_context: { queued_feedback_for_turn: turnId, ...(artifactVersion ? { artifact_version: artifactVersion } : {}) } },
       { timeoutMs: 15_000, quiet: true, headers: getActiveExtensionModHeaders(url) },
     )
   },

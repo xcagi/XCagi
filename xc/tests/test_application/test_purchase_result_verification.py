@@ -154,10 +154,54 @@ def effect(actor, case):
     from app.domain.shared_services.tools_workflow_erp import _registered_router_purchase
     from app.infrastructure.tenant_scope import owned_tenant_scope
 
+    context = case.context
+    if case.step.action == "approve_order":
+        # The separate HTTP-to-SQL test below consumes the real bound grant.
+        context = {
+            **context,
+            "_tool_approval_scope": {
+                "tool_id": "purchase",
+                "action": "approve_order",
+                "approved_by": str(actor.user_id),
+            },
+        }
     with owned_tenant_scope(actor.tenant_id):
         return _registered_router_purchase(
-            case.step.action, case.step.params, case.context, "", "isolated local procurement test"
+            case.step.action, case.step.params, context, "", "isolated local procurement test"
         )
+
+
+def test_granted_purchase_records_the_deciding_actor_in_sql(procurement, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
+    from app.db.models import PurchaseOrder
+    from app.fastapi_routes.purchase import router
+    from app.infrastructure.tenant_scope import owned_tenant_scope
+    from tests.test_application.test_agent_user_decision_pause import _approve_and_execute
+
+    repository = InMemoryAgentRunRepository()
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
+        lambda: repository,
+    )
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, headers=procurement.headers) as client:
+        response = client.post(
+            "/api/purchase/orders/1/approve",
+            headers={"Idempotency-Key": "purchase-approval-readback"},
+        )
+    assert response.status_code == 202, response.text
+    run = repository.get(response.json()["run_id"])
+    completed = _approve_and_execute(AgentOrchestrator(repository=repository), run, procurement)
+    assert completed.status == "completed", completed.error
+    with owned_tenant_scope(procurement.tenant_id), procurement.factory() as db:
+        order = db.get(PurchaseOrder, 1)
+        assert order.status == "approved"
+        assert order.approver == completed.metadata["approval_receipt"]["approved_by"]
+        assert order.approver == str(procurement.user_id)
 
 
 def verify(case, output):

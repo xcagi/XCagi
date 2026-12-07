@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
-function resolveApiKeyPath() {
+function resolveApiKeyPath(tempDir) {
   const explicit = (process.env.APP_STORE_CONNECT_API_KEY_PATH || '').trim()
   if (explicit && fs.existsSync(explicit)) return explicit
   const keyId = (process.env.APP_STORE_CONNECT_API_KEY_ID || '').trim()
@@ -17,9 +17,7 @@ function resolveApiKeyPath() {
   if (keyId && fs.existsSync(homeP8)) return homeP8
   const b64 = (process.env.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 || '').trim()
   if (b64 && keyId) {
-    const dir = path.join(os.homedir(), '.config/xcagi')
-    fs.mkdirSync(dir, { recursive: true })
-    const target = path.join(dir, `AuthKey_${keyId}.p8`)
+    const target = path.join(tempDir, 'AuthKey.p8')
     fs.writeFileSync(target, Buffer.from(b64, 'base64'), { mode: 0o600 })
     return target
   }
@@ -35,7 +33,6 @@ exports.default = async function afterSign(context) {
 
   const appName = context.packager.appInfo.productFilename
   const appPath = `${context.appOutDir}/${appName}.app`
-  const apiKeyPath = resolveApiKeyPath()
   const apiKeyId = (process.env.APP_STORE_CONNECT_API_KEY_ID || '').trim()
   const apiIssuer = (process.env.APP_STORE_CONNECT_API_ISSUER_ID || '').trim()
   const appleId = (process.env.APPLE_ID || '').trim()
@@ -71,19 +68,27 @@ exports.default = async function afterSign(context) {
     throw lastErr
   }
 
-  if (apiKeyPath && apiKeyId && apiIssuer) {
-    console.log(`[notarize] notarytool via API key for ${appPath}`)
-    await withRetry('api-key', () =>
-      notarize({
-        tool: 'notarytool',
-        appPath,
-        appleApiKey: apiKeyPath,
-        appleApiKeyId: apiKeyId,
-        appleApiIssuer: apiIssuer,
-      }),
-    )
-    console.log('[notarize] done (API key)')
-    return
+  if (apiKeyId && apiIssuer) {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-notary-'))
+    try {
+      const apiKeyPath = resolveApiKeyPath(tempDir)
+      if (apiKeyPath) {
+        console.log(`[notarize] notarytool via API key for ${appPath}`)
+        await withRetry('api-key', () =>
+          notarize({
+            tool: 'notarytool',
+            appPath,
+            appleApiKey: apiKeyPath,
+            appleApiKeyId: apiKeyId,
+            appleApiIssuer: apiIssuer,
+          }),
+        )
+        console.log('[notarize] done (API key)')
+        return
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
   }
 
   if (appleId && appleIdPassword && teamId) {

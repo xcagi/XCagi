@@ -2,6 +2,9 @@
 # macOS：产品版本用于发布路径/制品名，三段工具链版本用于 npm/Electron。
 set -euo pipefail
 
+# Dependency installation and resource generation have no use for the notary key.
+mac_notary_private_key="${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:-}"
+unset APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64
 . "$(dirname "${BASH_SOURCE[0]}")/../deploy/lib/version.sh"
 VERSION="${1:-$(product_version)}"
 if [[ "${2:-enterprise}" != enterprise ]]; then
@@ -41,6 +44,7 @@ if [ -f "${MAC_SIGNING_ENV}" ]; then
     key="${key%%[[:space:]]*}"
     case "${key}" in
       "" | \#*) continue ;;
+      APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64) mac_notary_private_key="${value}"; continue ;;
     esac
     export "${key}=${value}"
   done < "${MAC_SIGNING_ENV}"
@@ -127,7 +131,8 @@ PY
   local package_attempt
   local package_ok=0
   for package_attempt in 1 2 3; do
-    if (cd desktop && PATH="${ROOT}/scripts/package/codesign-retry-bin:${PATH}" npx electron-builder --config .electron-builder.release.yml --mac zip --publish never \
+    if (cd desktop && APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64="${mac_notary_private_key}" \
+      PATH="${ROOT}/scripts/package/codesign-retry-bin:${PATH}" ./node_modules/.bin/electron-builder --config .electron-builder.release.yml --mac zip --publish never \
       "--config.electronDist=node_modules/electron/dist" \
       "--config.directories.output=${package_stage}" \
       "--config.artifactName=${artifact_name}" \
@@ -170,7 +175,7 @@ PY
   if [ -n "${XCAGI_DMG_VOLUME_SUFFIX:-}" ]; then
     dmg_volume_name="${dmg_volume_name}-${XCAGI_DMG_VOLUME_SUFFIX}"
   fi
-  scripts/package/create-mac-dmg.sh \
+  APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64="${mac_notary_private_key}" scripts/package/create-mac-dmg.sh \
     "${app_path}" \
     "${package_stage}/XCAGI-${label}-${VERSION}-mac-${artifact_arch}.dmg" \
     "${dmg_volume_name}"

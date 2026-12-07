@@ -629,6 +629,37 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(reply.content).not.toContain('执行进展')
   })
 
+  it('reads draft versions from the original snapshot and removes them on lost access', async () => {
+    const originalFetch = fetchMock.getMockImplementation()!
+    const draft = {
+      run_id: 'draft-child', artifact_id: 'doc1', name: '工作稿.docx', artifact_type: 'office_document',
+      uri: '/api/agent/runs/draft-child/artifacts/doc1', metadata: { sha256: 'd'.repeat(64) },
+      publication_status: 'draft', version: 1, previous_version: null,
+    }
+    let available = true
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin)
+      if (url.pathname !== '/api/agent/runs/original-run') return originalFetch(input, init)
+      return new Response(JSON.stringify(available
+        ? { success: true, data: { run_id: 'original-run', status: 'running', draft_artifacts: [draft] } }
+        : { detail: 'Not found' }), { status: available ? 200 : 404,
+        headers: { 'Content-Type': 'application/json' } })
+    })
+    const reply = originalReply()
+    const emit = (id: string) => runStreams[0].emit({
+      run_id: 'original-run', event_id: id, event_type: 'artifact.attached', data: {},
+    }, 'artifact.attached', id)
+    emit('draft-available')
+    await flushPromises()
+    expect(reply.draftArtifacts).toEqual([draft])
+    expect(reply.intermediateArtifacts).toEqual([])
+    expect(reply.workflowAction).toBe('running')
+    available = false
+    emit('access-retired')
+    await flushPromises()
+    expect(reply.draftArtifacts).toBeUndefined()
+  })
+
   it('keeps interrupted model receipts on the original message across a reconnect', async () => {
     const reply = originalReply()
     const emit = (stream: number, type: string, data: Record<string, unknown>, id: string) =>

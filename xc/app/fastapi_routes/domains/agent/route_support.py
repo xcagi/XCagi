@@ -65,6 +65,7 @@ PUBLIC_AGENT_ERROR = "Agent 执行失败，详细信息已记录"
 PUBLIC_AGENT_SERVICE_ERROR = "Agent 服务暂时不可用，请稍后重试"
 PUBLIC_APPROVAL_ERROR = "approval_grant 无效、过期或与当前步骤不匹配"
 _XIAOX_CONTROL_MESSAGES = {
+    "artifact_version_unavailable": "原任务的该文件版本已不可用，请刷新文件回执",
     "reconciliation_required": "原任务执行结果尚需核对，暂不能恢复或重试",
     "owner_changed": "任务身份或授权已变化，请确认当前账号与原任务的业务范围",
     "identity_override": "续跑不能修改原任务的运行范围，请从原任务继续操作",
@@ -72,6 +73,7 @@ _XIAOX_CONTROL_MESSAGES = {
 }
 _INTERNAL_ERROR_KEYS = frozenset({"error", "exception", "stack_trace", "traceback"})
 _XIAOX_PUBLIC_CONTROL_CODES = {
+    "artifact_version_unavailable": "artifact_version_unavailable",
     "autonomy_level_denied": "autonomy_level_denied",
     "binding_conflict": "binding_conflict",
     "binding_missing": "binding_missing",
@@ -214,7 +216,12 @@ def redact_internal_errors(value: Any) -> Any:
     return value
 
 
-def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -> dict[str, Any]:
+def public_run_dict(
+    run: Any,
+    *,
+    read_run: Callable[[str], Any] | None = None,
+    principal: AgentPrincipal | None = None,
+) -> dict[str, Any]:
     from app.application.agent_orchestrator.run_state_dimensions import run_requires_input
     from app.application.agent_orchestrator.task_models import (
         attention_for_status,
@@ -243,11 +250,12 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
         or (metadata.get("runtime_context") or {}).get("source") == "xiaox_runtime"
     )
     if native_runtime:
-        from app.infrastructure.xiaox.receipts import intermediate_artifacts
+        from app.infrastructure.xiaox.receipts import intermediate_artifacts, published_drafts
         # The original download endpoint rechecks authorization and file bytes.
         data["intermediate_artifacts"] = intermediate_artifacts(
             run, read_run or get_agent_run_repository().get
         )
+        data["draft_artifacts"] = published_drafts(run, read_run or get_agent_run_repository().get)
     if isinstance(data.get("metadata"), dict):
         data["metadata"].pop("_tool_approval_grants", None)
         context = data["metadata"].get("runtime_context")
@@ -266,6 +274,16 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
 
         # Apply the public boundary after all fresh child and artifact readbacks.
         data = public_runtime_result(data)
+        if principal is not None and run.status == "waiting_user":
+            from app.infrastructure.xiaox.office_drafts import pending_approval_preview
+
+            review = pending_approval_preview(
+                run, principal, read_run or get_agent_run_repository().get
+            )
+            if review is not None:
+                for step in data.get("steps") or []:
+                    if step.get("step_id") == review[0]:
+                        step["description"] = review[1]
     return data
 
 
@@ -344,7 +362,25 @@ def run_response(
             read_run = repository.get
         execution = queue.get(run.run_id)
         run = project_execution_failure(run, execution)
-        approval = issue_approval_grant(run, principal_id=principal.user_id)
+        from app.application.agent_orchestrator.approval_grant import waiting_step
+        from app.domain.office_draft import DRAFT, OFFICE_ACTION
+
+        data = public_run_dict(run, read_run=read_run, principal=principal)
+        waiting = waiting_step(run)
+        draft_wait = (
+            waiting
+            and (waiting.tool_id, waiting.action) == OFFICE_ACTION
+            and DRAFT in waiting.params
+        )
+        review_visible = not draft_wait or any(
+            step.get("step_id") == waiting.step_id and step.get("description")
+            for step in data.get("steps", [])
+        )
+        approval = (
+            issue_approval_grant(run, principal_id=principal.user_id)
+            if review_visible
+            else None
+        )
         extra: dict[str, Any] = {"capabilities": task_capabilities(run)}
         if target := _feedback_target(run):
             extra["feedback_target"] = target
@@ -355,7 +391,7 @@ def run_response(
             extra["approval"] = approval
         if execution is not None:
             extra["execution"] = execution.to_dict()
-        return success(public_run_dict(run, read_run=read_run), **extra)
+        return success(data, **extra)
 
 
 def run_reference_response(run: Any) -> dict[str, Any]:
@@ -520,7 +556,7 @@ def control_xiaox_run(
         scoped_feedback = (
             action == "resume"
             and isinstance(feedback_context, dict)
-            and "queued_feedback_for_turn" in feedback_context
+            and bool({"queued_feedback_for_turn", "artifact_version"} & feedback_context.keys())
         )
         if not scoped_feedback:
             # A resume can start execution. An explicitly scoped correction only
@@ -559,7 +595,7 @@ def control_xiaox_run(
                 raise XiaoxBindingError("owner_changed", "原员工能力目录已变化，请重新发起任务")
         raw_context = data.get("runtime_context") or {}
         context_fields = (
-            {"turn_id", "queued_feedback_for_turn"} if action == "resume" else {"turn_id"}
+            {"turn_id", "queued_feedback_for_turn", "artifact_version"} if action == "resume" else {"turn_id"}
         )
         if not isinstance(raw_context, dict) or set(raw_context) - context_fields:
             raise XiaoxBindingError("identity_override", "续跑不能修改原任务的运行范围")
@@ -615,11 +651,17 @@ def control_xiaox_run(
                 or len(source_turn) > 160
             ):
                 raise XiaoxBindingError("invalid_request", "原排队轮次或文字反馈无效")
+            version = raw_context.get("artifact_version")
+            if "artifact_version" in raw_context and not isinstance(version, dict):
+                raise XiaoxBindingError("invalid_request", "文件版本引用无效")
             event_id = accept_queue_feedback(
-                store, run, request_id=request_id, message=message, source_turn=source_turn
+                store, run, request_id=request_id, message=message, source_turn=source_turn,
+                artifact_version=version,
             )
             response = run_response(run, principal=principal)
             response["feedback_receipt"] = {"event_id": event_id, "request_id": request_id}
+            if version is not None:
+                response["feedback_receipt"]["artifact_version"] = version
             return JSONResponse(response, status_code=202)
         duplicate = request_key in (run.metadata.get("runtime_requests") or {})
         if not duplicate:

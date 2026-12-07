@@ -89,7 +89,7 @@ def purchase_entry(tmp_path, monkeypatch, trusted_actor, local_tools):
             "approve_order",
             {"order_id": 9, "approver": "manager-p54"},
             "approve_purchase_order",
-            (9, "manager-p54"),
+            (9,),
         ),
         ("cancel_order", {"order_id": 9}, "cancel_purchase_order", (9,)),
         (
@@ -133,7 +133,7 @@ def test_purchase_mutations_keep_original_approval_and_reject_unverified_effects
     assert run is not None and run.status == "waiting_user"
     assert run.user_id == str(actor.user_id)
     assert run.metadata["runtime_context"]["tenant_id"] == str(actor.tenant_id)
-    assert run.steps[0].params == params
+    assert run.steps[0].params == {key: value for key, value in params.items() if key != "approver"}
     assert not run.tool_calls
     business_call.assert_not_called()
 
@@ -152,4 +152,6 @@ def test_purchase_mutations_keep_original_approval_and_reject_unverified_effects
         )
         key = "inbound_no" if action == "create_inbound" else "order_no"
         args = ({**args[0], key: number},)
+    elif action == "approve_order":
+        args = (*args, str(actor.user_id))
     business_call.assert_called_once_with(*args)

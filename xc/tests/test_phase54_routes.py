@@ -943,7 +943,7 @@ def test_purchase_inbounds_order_filter(
     assert kwargs["supplier_id"] == 2
 
 
-def test_purchase_approve_custom_approver(
+def test_purchase_approval_waits_for_a_verified_approver(
     purchase_client: TestClient,
     mock_purchase_svc: MagicMock,
     local_tools,
@@ -958,7 +958,9 @@ def test_purchase_approve_custom_approver(
     )
     assert r.status_code == 202, r.text
     assert r.json()["success"] is False and r.json()["approval_request_id"]
-    assert capability_runs.get(r.json()["run_id"]).steps[0].params["approver"] == "manager-p54"
+    run = capability_runs.get(r.json()["run_id"])
+    assert run.status == "waiting_user" and run.user_id == str(actor.user_id)
+    assert run.steps[0].params == {"order_id": 5}
     mock_purchase_svc.approve_purchase_order.assert_not_called()
 
 

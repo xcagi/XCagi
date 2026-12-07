@@ -11,6 +11,10 @@ on:
         required: false
         default: ""
         type: string
+      source_sha:
+        description: "Expected full source commit for this candidate"
+        required: false
+        type: string
       ios_signing_mode:
         description: "iOS signing mode. Choose xcode-managed only when authorized to update Apple provisioning assets."
         required: true
@@ -53,9 +57,14 @@ jobs:
         shell: bash
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ -n "${REQUESTED_SOURCE_SHA:-}" && "$REQUESTED_SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Requested source SHA does not match this workflow checkout"
+            exit 1
+          fi
           python3 scripts/dev/verify_version_anchors.py
           . scripts/deploy/lib/version.sh
           version="$(product_version)"
@@ -87,9 +96,48 @@ jobs:
           path: xc/templates/vue-dist
           retention-days: 7
 
+  server:
+    name: Linux amd64 production server
+    needs: [candidate-version, frontend, admin-console]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-admin-console
+          path: xc/templates/admin-vue-dist
+      - name: Build and verify the server archive locally
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          ADMIN_ARCHIVE_ID: ${{ needs.admin-console.outputs.archive_id }}
+          ADMIN_ARCHIVE_SHA256: ${{ needs.admin-console.outputs.archive_sha256 }}
+        run: bash scripts/package/build-server-candidate.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-server-linux-amd64-receipt
+          path: ${{ runner.temp }}/xcagi-server-receipt/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-server-linux-amd64
+          path: ${{ runner.temp }}/xcagi-server-package/
+          if-no-files-found: error
+          retention-days: 7
+
   admin-console:
     needs: candidate-version
     name: 管理端
+    outputs:
+      archive_id: ${{ steps.archive.outputs.artifact-id }}
+      archive_sha256: ${{ steps.archive.outputs.artifact-digest }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -103,10 +151,22 @@ jobs:
         run: npm ci --prefix frontend
       - name: Build admin console
         run: npm run build --prefix admin-console
-      - uses: actions/upload-artifact@v4
+      - name: Stamp the built admin console with its original release identity
+        run: |
+          set -euo pipefail
+          root=templates/admin-vue-dist
+          test -s "$root/index.html"
+          python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --stamp-git-sha "$GITHUB_SHA"
+          # Only the reviewed release identity needs to be included as a hidden file.
+          test -z "$(find "$root" -name '.*' ! -path "$root/.release-identity.json" -print -quit)"
+          test -z "$(find "$root" -type l -print -quit)"
+      - id: archive
+        uses: actions/upload-artifact@v4
         with:
           name: xcagi-admin-console
-          path: xc/admin-console/dist
+          path: xc/templates/admin-vue-dist
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7
 
   mobile-android:
@@ -128,9 +188,11 @@ jobs:
           channel: stable
           cache: true
       - name: Build and verify candidate APK
+        id: assemble
         working-directory: xc/mobile-flutter-poc
         shell: bash
         env:
+          XCAGI_ANDROID_VERSION_NAME: ${{ needs.candidate-version.outputs.version }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           XCAGI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           XCAGI_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -156,20 +218,59 @@ jobs:
           fi
           unset ANDROID_KEYSTORE_BASE64
           flutter pub get
-          flutter build apk --release
+          XCAGI_ANDROID_VERSION_CODE=$(date +%s)
+          export XCAGI_ANDROID_VERSION_CODE
+          flutter build apk --release --build-number="$XCAGI_ANDROID_VERSION_CODE"
+          printf 'version_code=%s\n' "$XCAGI_ANDROID_VERSION_CODE" >> "$GITHUB_OUTPUT"
           apk=build/app/outputs/flutter-apk/app-release.apk
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
           "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/candidate-signer.txt"
           (cd android && ./gradlew -q :app:signingReport --console=plain) > "$RUNNER_TEMP/candidate-gradle.txt"
-          output="$RUNNER_TEMP/android-candidate"
-          mkdir "$output"
           python3 scripts/verify_android_candidate_signer.py \
             "$RUNNER_TEMP/candidate-gradle.txt" "$RUNNER_TEMP/candidate-signer.txt" "${certificate_args[@]}" \
-            > "$output/signing.json"
-          cp "$apk" "$output/app-release.apk"
-          cd "$output"
-          sha256sum app-release.apk > SHA256SUMS
-          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+            > "$RUNNER_TEMP/android-candidate-signing.json"
+      - name: Stage verified Android candidate for archival
+        working-directory: xc/mobile-flutter-poc
+        env:
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          source_apk=build/app/outputs/flutter-apk/app-release.apk
+          test -s "$source_apk"
+          output="$RUNNER_TEMP/android-candidate"
+          mkdir "$output"
+          cp "$RUNNER_TEMP/android-candidate-signing.json" "$output/signing.json"
+          signing="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["signing"])' "$output/signing.json")"
+          case "$signing" in
+            debug-signed) cp "$source_apk" "$output/app-release.apk" ;;
+            release-signed)
+              if [[ "$PRIVATE_REPOSITORY" == true ]]; then cp "$source_apk" "$output/app-release.apk"; fi ;;
+            *) echo "::error::Unknown verified Android signing type"; exit 1 ;;
+          esac
+          (cd "$(dirname "$source_apk")" && sha256sum app-release.apk) > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
+      - name: Verify the archived APK package and version
+        working-directory: xc/mobile-flutter-poc
+        env:
+          EXPECTED_VERSION_NAME: ${{ needs.candidate-version.outputs.version }}
+          EXPECTED_VERSION_CODE: ${{ steps.assemble.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          output="$RUNNER_TEMP/android-candidate"
+          grep -Fxq "version=$EXPECTED_VERSION_NAME" "$output/build-info.txt" || { echo "::error::Archived Android receipt version mismatch"; exit 1; }
+          (cd "$(dirname "$apk")" && sha256sum --check "$output/SHA256SUMS")
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          "$aapt" dump badging "$apk" > "$RUNNER_TEMP/android-candidate.badging"
+          IFS= read -r package < "$RUNNER_TEMP/android-candidate.badging"
+          [[ "$package" == "package: name='com.xiuci.xcagi.mobile.enterprise' "* ]] || { echo "::error::Archived Android application ID mismatch"; exit 1; }
+          grep -Fq " versionName='$EXPECTED_VERSION_NAME'" <<< "$package" || { echo "::error::APK versionName differs from the candidate"; exit 1; }
+          grep -Fq " versionCode='$EXPECTED_VERSION_CODE'" <<< "$package" || { echo "::error::APK versionCode differs from the build"; exit 1; }
+          printf 'application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=%s\n' "$EXPECTED_VERSION_CODE" >> "$output/build-info.txt"
+          cp "$apk" "$output/XCAGI-Android-$EXPECTED_VERSION_NAME.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
@@ -342,7 +443,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Preserve signed IPA in the private repository
-        if: github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
           name: xcagi-ios-ipa
@@ -496,7 +596,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Preserve signed HarmonyOS package in private candidate storage
-        if: github.event.repository.private == true && hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''
+        if: hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''
         uses: actions/upload-artifact@v4
         with:
           name: xcagi-harmony-signed-hap
@@ -573,28 +673,51 @@ jobs:
       - name: Build signed macOS installer
         env:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
           SKIP_FRONTEND: "1"
         run: |
+          : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
+          : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
+          : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
           export CSC_NAME
           PYTHON=python3 bash scripts/package/build-installer.sh "${{ needs.candidate-version.outputs.version }}" enterprise
-      - name: Notarize and staple DMG
-        env:
-          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
-          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+      - name: Verify the notarized DMG and embedded application
         run: |
           v="${{ needs.candidate-version.outputs.version }}"
-          tv="$(printf '%s' "$v" | cut -d. -f1-3)"
-          dmg="$(find "release/xcagi-v${v}/enterprise" -name '*.dmg' -print -quit)"
-          test -n "$dmg"
-          bash scripts/package/finalize-macos-dmg.sh "$dmg" "$v" "$tv"
+          dmg="release/xcagi-v${v}/enterprise/XCAGI-Enterprise-${v}-mac-arm64.dmg"
+          bash scripts/package/verify-macos-release-dmg.sh "$dmg" "$v" "$GITHUB_SHA" "${CSC_NAME:?Imported Developer ID required}"
+          node scripts/package/refresh-macos-dmg-blockmap.cjs "$dmg"
+      - name: Record the finalized macOS candidate
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          CANDIDATE_ARCH: arm64
+        run: |
+          set -euo pipefail
+          base="XCAGI-Enterprise-${PRODUCT_VERSION}-mac-${CANDIDATE_ARCH}"
+          output="$RUNNER_TEMP/macos-${CANDIDATE_ARCH}-receipt"
+          mkdir "$output"
+          cd "release/xcagi-v${PRODUCT_VERSION}/enterprise"
+          test -s "$base.dmg"
+          test -s "$base.zip"
+          shasum -a 256 "$base.dmg" "$base.zip" > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-desktop-macos-arm64-receipt
+          path: ${{ runner.temp }}/macos-arm64-receipt/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-desktop-macos-arm64
-          path: xc/release/xcagi-v*/enterprise/**
+          path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
+          if-no-files-found: error
           retention-days: 7
 
   desktop-macos-x64:
@@ -627,26 +750,49 @@ jobs:
       - name: Build signed macOS installer
         env:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
           SKIP_FRONTEND: "1"
         run: |
+          : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
+          : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
+          : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
           export CSC_NAME
           PYTHON=python3 bash scripts/package/build-installer.sh "${{ needs.candidate-version.outputs.version }}" enterprise
-      - name: Notarize and staple DMG
-        env:
-          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
-          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+      - name: Verify the notarized DMG and embedded application
         run: |
           v="${{ needs.candidate-version.outputs.version }}"
-          tv="$(printf '%s' "$v" | cut -d. -f1-3)"
-          dmg="$(find "release/xcagi-v${v}/enterprise" -name '*.dmg' -print -quit)"
-          test -n "$dmg"
-          bash scripts/package/finalize-macos-dmg.sh "$dmg" "$v" "$tv"
+          dmg="release/xcagi-v${v}/enterprise/XCAGI-Enterprise-${v}-mac-x64.dmg"
+          bash scripts/package/verify-macos-release-dmg.sh "$dmg" "$v" "$GITHUB_SHA" "${CSC_NAME:?Imported Developer ID required}"
+          node scripts/package/refresh-macos-dmg-blockmap.cjs "$dmg"
+      - name: Record the finalized macOS candidate
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          CANDIDATE_ARCH: x64
+        run: |
+          set -euo pipefail
+          base="XCAGI-Enterprise-${PRODUCT_VERSION}-mac-${CANDIDATE_ARCH}"
+          output="$RUNNER_TEMP/macos-${CANDIDATE_ARCH}-receipt"
+          mkdir "$output"
+          cd "release/xcagi-v${PRODUCT_VERSION}/enterprise"
+          test -s "$base.dmg"
+          test -s "$base.zip"
+          shasum -a 256 "$base.dmg" "$base.zip" > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-desktop-macos-x64-receipt
+          path: ${{ runner.temp }}/macos-x64-receipt/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-desktop-macos-x64
-          path: xc/release/xcagi-v*/enterprise/**
+          path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
+          if-no-files-found: error
           retention-days: 7

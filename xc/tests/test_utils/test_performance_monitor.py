@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -289,6 +290,82 @@ class TestGetMetricsSummary:
 
 
 class TestGetPrometheusMetrics:
+    @staticmethod
+    def scrape(monitor):
+        from prometheus_client.parser import text_string_to_metric_families
+
+        samples = {}
+        for family in text_string_to_metric_families(monitor.get_prometheus_metrics()):
+            for sample in family.samples:
+                identity = sample.name, tuple(sorted(sample.labels.items()))
+                assert identity not in samples
+                samples[identity] = sample.value
+        return samples
+
+    def test_duration_summary_preserves_labels_and_units(self):
+        monitor = PerformanceMonitor()
+        name = '产品"列表\\过滤\n查询'
+        monitor.record_metric(name, 100)
+        monitor.record_metric(name, 200)
+        monitor.record_metric(name, 10, success=False)
+        samples = self.scrape(monitor)
+        success = (("name", name), ("success", "true"))
+        failed = (("name", name), ("success", "false"))
+        assert samples == {
+            ("xcagi_request_duration_seconds_count", success): 2,
+            ("xcagi_request_duration_seconds_sum", success): pytest.approx(0.3),
+            ("xcagi_request_duration_seconds_count", failed): 1,
+            ("xcagi_request_duration_seconds_sum", failed): pytest.approx(0.01),
+        }
+
+    def test_counter_retains_evicted_events_and_distinguishes_paths_and_methods(self):
+        monitor = PerformanceMonitor(history_size=8)
+        counter = "xcagi_api_requests_total"
+        path = '/a/b"\\\n商品'
+        def key(method, endpoint):
+            return counter, (("endpoint", endpoint), ("method", method))
+
+        for _ in range(500):
+            monitor.record_api_call(path, "GET", 200, 1)
+        assert self.scrape(monitor)[key("GET", path)] == 500
+        alternate = path.replace("/a/b", "/a_b")
+        monitor.record_api_call(alternate, "GET", 200, 1)
+        monitor.record_api_call(path, "POST", 200, 1)
+        assert self.scrape(monitor) == {
+            key("GET", path): 500, key("GET", alternate): 1, key("POST", path): 1,
+        }
+
+    def test_high_cardinality_overflow_and_reset(self):
+        monitor = PerformanceMonitor(history_size=2)
+        for i in range(10):
+            monitor.record_metric(str(i), 100)
+            monitor.record_api_call(str(i), "GET", 200, 1)
+        samples = self.scrape(monitor)
+        overflow = (("overflow", "true"),)
+        assert len(samples) == 9
+        assert samples["xcagi_api_requests_total", overflow] == 8
+        assert samples["xcagi_request_duration_seconds_count", overflow] == 8
+        assert samples["xcagi_request_duration_seconds_sum", overflow] == pytest.approx(0.8)
+        monitor.clear_history()
+        assert self.scrape(monitor) == self.scrape(PerformanceMonitor()) == {}
+        monitor.record_api_call("overflow", "GET", 200, 1)
+        assert self.scrape(monitor) == {
+            ("xcagi_api_requests_total", (("endpoint", "overflow"), ("method", "GET"))): 1,
+        }
+
+    def test_concurrent_recorders_do_not_lose_increments(self):
+        monitor = PerformanceMonitor(history_size=2)
+        def record(_):
+            monitor.record_api_call("/a", "GET", 200, 1)
+            monitor.record_metric("read", 1)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(record, range(501)))
+        samples = self.scrape(monitor)
+        assert samples["xcagi_api_requests_total", (("endpoint", "/a"), ("method", "GET"))] == 501
+        labels = (("name", "read"), ("success", "true"))
+        assert samples["xcagi_request_duration_seconds_count", labels] == 501
+        assert samples["xcagi_request_duration_seconds_sum", labels] == pytest.approx(0.501)
+
     def test_empty_metrics(self):
         monitor = PerformanceMonitor()
         output = monitor.get_prometheus_metrics()

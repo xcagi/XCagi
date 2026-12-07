@@ -530,6 +530,12 @@ jobs:
           tests/test_dev/test_version_sync.py
           tests/test_dev/test_version_single_source.py
           tests/release_gate/test_para_nightly_release.py
+          tests/release_gate/test_nightly_prepare_isolation.py
+          tests/test_dev/test_nightly_push_preflight.py
+          tests/test_dev/test_ios_nightly_dispatch.py
+          tests/test_dev/test_ios_candidate_signing.py
+          tests/test_dev/test_harmony_hap_candidate.py
+          tests/test_dev/test_build_all_candidate_version.py
           tests/test_dev/test_release_inventory_contract.py
           tests/test_dev/test_signed_mod_build.py
           tests/test_application/test_xiaox_account_configuration.py

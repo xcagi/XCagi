@@ -108,6 +108,7 @@ jobs:
           echo "day=$day" >> "$GITHUB_OUTPUT"
 
       - name: Commit the nightly candidate to main
+        id: publish_candidate
         if: steps.changelog.outputs.skip != 'true' && steps.prepare.outputs.skipped != 'true'
         run: |
           set -euo pipefail
@@ -120,16 +121,28 @@ jobs:
           rm -f prepare.json
           git add -A
           git commit -m "chore(release): nightly candidate $version from daily changelog"
-          for _ in 1 2 3; do
-            if (cd xc && python scripts/dev/push_preflight.py --fix --base "$(git rev-parse origin/main)"); then break; fi
-            git diff --quiet && exit 1
-            git add -A
-            git commit --amend --no-edit
-          done
           for attempt in 1 2 3; do
             git fetch origin main
-            git rebase origin/main
-            if git push origin "HEAD:refs/heads/main"; then
+            base=$(git rev-parse refs/remotes/origin/main)
+            git rebase "$base"
+            for check in 1 2 3; do
+              candidate=$(git rev-parse HEAD)
+              if (cd xc && python scripts/dev/push_preflight.py --fix --base "$base"); then
+                test "$(git rev-parse HEAD)" = "$candidate"
+                changes=$(git status --porcelain --untracked-files=normal)
+                test -z "$changes"
+                break
+              fi
+              changes=$(git status --porcelain --untracked-files=normal)
+              if [[ "$check" == 3 || -z "$changes" ]]; then
+                echo "::error::Nightly preflight failed for candidate $candidate against $base"
+                exit 1
+              fi
+              git add -A
+              git commit --amend --no-edit
+            done
+            if git push origin "$candidate:refs/heads/main"; then
+              printf 'source_sha=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
               break
             fi
             [ "$attempt" = 3 ] && exit 1
@@ -140,11 +153,13 @@ jobs:
         if: steps.changelog.outputs.skip != 'true' && steps.prepare.outputs.skipped != 'true'
         env:
           PRODUCT_VERSION: ${{ steps.prepare.outputs.version }}
+          SOURCE_SHA: ${{ steps.publish_candidate.outputs.source_sha }}
           APPROVED_IOS_VERSIONS: ${{ inputs.ios_candidate_versions || vars.NIGHTLY_IOS_CANDIDATE_VERSIONS }}
         run: |
           set -euo pipefail
           : "${PRODUCT_VERSION:?Prepared product version is required}"
-          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f ios_signing_mode=offline)
+          : "${SOURCE_SHA:?The successfully pushed candidate SHA is required}"
+          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f "source_sha=$SOURCE_SHA" -f ios_signing_mode=xcode-managed)
           if tuple=$(jq -ers --arg v "$PRODUCT_VERSION" '
             select(length == 1) | .[0] | select(type == "object") | .[$v]
             | select(type == "object")
@@ -156,8 +171,11 @@ jobs:
             args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
             echo "iOS $PRODUCT_VERSION 使用已批准的 App Store 版本 $marketing_version（构建 $build_number）。" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::iOS BLOCKED — $PRODUCT_VERSION 缺少有效的已批准 App Store 版本与构建号。"
-            echo "iOS BLOCKED — 为 $PRODUCT_VERSION 提供准确的 App Store 版本及构建号后可重跑 Build All Packages。其余平台继续构建。" >> "$GITHUB_STEP_SUMMARY"
+            marketing_version=$(printf '%s' "$PRODUCT_VERSION" | cut -d. -f1-3)
+            build_number=$(printf '%s' "$PRODUCT_VERSION" | cut -d. -f4)
+            args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
+            echo "::warning::iOS $PRODUCT_VERSION 未配置已批准版本，使用推导值 $marketing_version（构建 $build_number）。"
+            echo "iOS $PRODUCT_VERSION 使用推导的 App Store 版本 $marketing_version（构建 $build_number）。" >> "$GITHUB_STEP_SUMMARY"
           fi
           gh workflow run build-all-packages.yml "${args[@]}"
           echo "已触发 Build All Packages：$PRODUCT_VERSION" >> "$GITHUB_STEP_SUMMARY"
