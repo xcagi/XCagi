@@ -3,6 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { CustomerServiceIssueDecision } from '../../api/workbench'
+import { useAuthStore } from '../../stores/auth'
+import { ACCESS_TOKEN_KEY } from '../../infrastructure/storage/tokenStore'
 import { ApiError } from '../../infrastructure/http/client'
 import CustomerServiceView from '../CustomerServiceView.vue'
 import { useCustomerServiceChat, type CustomerServiceChat } from './useCustomerServiceChat'
@@ -39,6 +41,8 @@ beforeEach(() => {
 })
 
 async function mountView() {
+  localStorage.setItem(ACCESS_TOKEN_KEY, 'test-session')
+  useAuthStore().user = { id: 5, username: 'customer' }
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: CustomerServiceView }],
@@ -612,5 +616,66 @@ describe('opening original customer-service conversations', () => {
     expect(state.messages.value).toEqual([])
     expect(state.loading.value).toBe(false)
     wrapper.unmount()
+  })
+})
+
+
+describe('customer ticket list receipts', () => {
+  const ticket = { id: 71, title: '仓库盘点申请中需要保留完整说明的超长中文工单标题', status: 'processing' }
+
+  it('separates loading, failures, stale data and confirmed empty results', async () => {
+    let resolve!: (value: unknown) => void
+    listTickets.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const view = await mountView()
+    expect(view.get('.cs-side').text()).toContain('正在读取')
+    expect(view.find('.cs-side-empty').exists()).toBe(false)
+    resolve({ items: [ticket] })
+    await flushPromises()
+    expect(view.get('.cs-ticket__main b').text()).toBe(ticket.title)
+    for (const result of [{ items: null }, { items: [null] }, { ok: false, items: [] }]) {
+      listTickets.mockResolvedValueOnce(result)
+      await view.get('.cs-side-card__actions button:last-child').trigger('click')
+      await flushPromises()
+      expect(view.get('.cs-side').text()).toContain('上次读取')
+      expect(view.findAll('.cs-ticket')).toHaveLength(1)
+    }
+    listTickets.mockRejectedValueOnce(new ApiError('upstream details', 502))
+    await view.get('.cs-side-card__actions button:last-child').trigger('click')
+    await flushPromises()
+    expect(view.get('.cs-side').text()).not.toContain('upstream details')
+    listTickets.mockResolvedValueOnce({ items: [] })
+    await view.get('.cs-side-card__actions button:last-child').trigger('click')
+    await flushPromises()
+    expect(view.get('.cs-side-empty').text()).toContain('还没有工单')
+    view.unmount()
+  })
+
+  it.each([401, 403])('clears stale rows when the server rejects access (%i)', async status => {
+    listTickets.mockResolvedValueOnce({ items: [ticket] }).mockRejectedValueOnce(new ApiError('private', status))
+    const view = await mountView()
+    await flushPromises()
+    expect(view.findAll('.cs-ticket')).toHaveLength(1)
+    await view.get('.cs-side-card__actions button:last-child').trigger('click')
+    await flushPromises()
+    expect(view.find('.cs-ticket').exists()).toBe(false)
+    expect(view.get('.cs-side').text()).toContain(status === 401 ? '请登录' : '无权')
+    view.unmount()
+  })
+
+  it('invalidates a pending response after an identity change and clears the panel on signout', async () => {
+    let resolve!: (value: unknown) => void
+    listTickets.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      .mockResolvedValueOnce({ items: [] })
+    const view = await mountView()
+    useAuthStore().user = { id: 7, username: 'next' }
+    resolve({ items: [ticket] })
+    await flushPromises()
+    expect(view.findAll('.cs-ticket')).toHaveLength(0)
+    expect(view.find('.cs-side-empty').exists()).toBe(true)
+    localStorage.removeItem(ACCESS_TOKEN_KEY)
+    window.dispatchEvent(new StorageEvent('storage', { key: ACCESS_TOKEN_KEY }))
+    await flushPromises()
+    expect(view.get('.cs-side').text()).toContain('请登录')
+    view.unmount()
   })
 })

@@ -23,6 +23,6 @@ export function shortLifeLabel(label: string) {
 export function friendlyTicketTitle(ticket: CustomerTicket) {
   const intent = ticketIntentLabel(ticket?.intent)
   const title = String(ticket?.title || '').trim()
-  if (title && !title.includes('CS') && title.length <= 18) return title
+  if (title && title !== ticket.ticket_no && !/^CS[-_\d]/i.test(title)) return title
   return intent === '咨询' ? '咨询跟进' : `${intent}跟进`
 }

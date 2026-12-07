@@ -134,6 +134,7 @@
 
       <CsTicketPanel
         :tickets="tickets"
+        :state="listState"
         :expanded-ids="expandedTicketIds"
         :all-tickets-expanded="allTicketsExpanded"
         @toggle-all="toggleAllTickets"
@@ -164,8 +165,8 @@ const {
   openImagePicker, clearPendingImage, onImagePicked,
 } = image
 
-const ticketStore = useCustomerServiceTickets()
-const { tickets, expandedTicketIds, allTicketsExpanded, toggleTicket, toggleAllTickets, loadTickets } = ticketStore
+const ticketStore = useCustomerServiceTickets((): void => newSession())
+const { tickets, listState, expandedTicketIds, allTicketsExpanded, toggleTicket, toggleAllTickets, loadTickets } = ticketStore
 
 const chat = useCustomerServiceChat({
   route,
