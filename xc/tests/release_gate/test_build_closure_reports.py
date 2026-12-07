@@ -200,6 +200,30 @@ def test_four_reports_are_redacted_hashed_and_fail_closed(tmp_path: Path) -> Non
     assert reliability["summary"]["upgrade_rollback_scope"] == "unverified"
 
 
+@pytest.mark.parametrize(("counts", "expected"), [
+    ({}, (None, None)),
+    ({"active_purchased_accounts": None, "reported_installations": 0}, (None, 0)),
+    ({"active_purchased_accounts": 0, "reported_installations": 7}, (0, 7)),
+    ({"active_purchased_accounts": -1, "reported_installations": "3"}, (None, None)),
+    ({"active_purchased_accounts": True, "reported_installations": 2.5}, (None, None)),
+])
+def test_convergence_report_preserves_unknown_counts(tmp_path, counts, expected):
+    mod = _module()
+    sha = "a" * 40
+    convergence = _write(tmp_path / "convergence.json", {"ok": True, "data": {
+        "release_id": f"xcagi-1.0.0.1-{sha}", "release_sha": sha,
+        "converged": True, "blockers": [], **counts,
+    }})
+    other = _write(tmp_path / "other.json", {})
+    mod.build_reports(convergence_path=convergence, security_path=other, slo_path=other,
+                      rollback_path=other, customer_path=other, output_dir=tmp_path / "reports",
+                      release_sha=sha, product_version="1.0.0.1")
+    report = json.loads((tmp_path / "reports/release-convergence-report.json").read_text())
+    assert report["passed"] is True
+    assert (report["summary"]["active_purchased_accounts"],
+            report["summary"]["reported_installations"]) == expected
+
+
 def _actions_fixture(mod, *, member="release-convergence.json"):
     """Use real ZIP bytes while replacing only the external GitHub transport."""
     repo, controller = "42433422/XCMAX", "b" * 40

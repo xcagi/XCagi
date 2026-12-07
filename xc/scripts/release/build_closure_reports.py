@@ -376,6 +376,13 @@ def _load(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else payload
 
 
+def _optional_count(value: Any) -> int | None:
+    # The anonymized readback records unavailable counts as JSON null.
+    if type(value) is int and value >= 0:
+        return value
+    return None
+
+
 def _source(label: str, path: Path, payload: dict[str, Any]) -> dict[str, str]:
     return {
         "label": label,
@@ -449,8 +456,8 @@ def build_reports(
         "passed": convergence_passed,
         "summary": {
             "converged": convergence.get("converged") is True,
-            "active_purchased_accounts": int(convergence.get("active_purchased_accounts") or 0),
-            "reported_installations": int(convergence.get("reported_installations") or 0),
+            "active_purchased_accounts": _optional_count(convergence.get("active_purchased_accounts")),
+            "reported_installations": _optional_count(convergence.get("reported_installations")),
             "source_status_counts": dict(sorted(source_states.items())),
             "blockers": convergence_blockers,
         },

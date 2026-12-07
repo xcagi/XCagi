@@ -270,7 +270,17 @@ jobs:
           grep -Fq " versionName='$EXPECTED_VERSION_NAME'" <<< "$package" || { echo "::error::APK versionName differs from the candidate"; exit 1; }
           grep -Fq " versionCode='$EXPECTED_VERSION_CODE'" <<< "$package" || { echo "::error::APK versionCode differs from the build"; exit 1; }
           printf 'application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=%s\n' "$EXPECTED_VERSION_CODE" >> "$output/build-info.txt"
-          cp "$apk" "$output/XCAGI-Android-$EXPECTED_VERSION_NAME.apk"
+          archived_apk="XCAGI-Android-$EXPECTED_VERSION_NAME.apk"
+          cp "$apk" "$output/$archived_apk"
+          read -r verified_digest _ < "$output/SHA256SUMS"
+          (
+            cd "$output"
+            printf '%s  %s\n' "$verified_digest" "$archived_apk" > SHA256SUMS
+            if [[ -f app-release.apk ]]; then
+              printf '%s  app-release.apk\n' "$verified_digest" >> SHA256SUMS
+            fi
+            sha256sum --strict --check SHA256SUMS
+          )
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
