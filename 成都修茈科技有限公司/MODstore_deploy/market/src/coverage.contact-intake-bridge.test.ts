@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Window } from 'happy-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   applyDraftSafe,
@@ -190,4 +194,55 @@ describe('contact intake bridge coverage', () => {
     scrollToIntake()
     expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' })
   })
+})
+
+it('binds the published callback form through its single intake script and displays its receipt', async () => {
+  const siteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+  const browser = new Window({ url: 'https://official.example/solutions.html' })
+  try {
+    const html = readFileSync(resolve(siteRoot, 'solutions.html'), 'utf8')
+    const page = new browser.DOMParser().parseFromString(html, 'text/html')
+    const scripts = Array.from(page.querySelectorAll('script[src]'), tag =>
+      new URL(tag.getAttribute('src')!, browser.location.href).pathname,
+    ).filter(path => /\/(contact-intake|quick-contact)\.js$/.test(path))
+    expect(scripts).toEqual(['/contact-intake.js'])
+    const panel = page.getElementById('quick-inquiry-panel')!
+    browser.document.body.append(browser.document.importNode(panel, true))
+    const form = browser.document.querySelector('form')!
+    const submit = form.querySelector('button')!
+    expect(submit.disabled).toBe(true)
+
+    const post = vi.spyOn(browser, 'fetch').mockResolvedValue(
+      new browser.Response(JSON.stringify({ ok: true, id: 17, audit_code: 'XC-000017' })),
+    )
+    browser.document.cookie = 'csrf_token=callback-test'
+    browser.eval(readFileSync(resolve(siteRoot, '.' + scripts[0]), 'utf8'))
+    browser.document.dispatchEvent(new browser.Event('DOMContentLoaded'))
+    expect(submit.disabled).toBe(false)
+    form.querySelector('input[name="name"]')!.setAttribute('value', 'Callback test')
+    form.querySelector('input[name="email"]')!.setAttribute('value', 'callback@example.com')
+    form.querySelector('textarea')!.value = 'Request a callback'
+    const send = () => form.dispatchEvent(new browser.Event('submit', { bubbles: true, cancelable: true }))
+    send()
+    expect(submit.disabled).toBe(false)
+    expect(post).not.toHaveBeenCalled()
+
+    const consent = Array.from(form.querySelectorAll('input')).find(input => input.type === 'checkbox')!
+    expect(consent.checked).toBe(false)
+    consent.click()
+    send()
+    const receipt = browser.document.getElementById('quick-contact-success')!
+    await vi.waitFor(() => expect(receipt.hidden).toBe(false))
+    expect(post).toHaveBeenCalledTimes(1)
+    const [url, request] = post.mock.calls[0]
+    expect(url).toBe('/api/public/contact')
+    expect(request?.method).toBe('POST')
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      email: 'callback@example.com', privacy_agreed: true, source: 'solutions',
+    })
+    expect(form.hidden).toBe(true)
+    expect(receipt.textContent).toContain('XC-000017')
+  } finally {
+    await browser.happyDOM.close()
+  }
 })

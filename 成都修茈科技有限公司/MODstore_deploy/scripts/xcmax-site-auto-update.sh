@@ -156,7 +156,7 @@ sync_corp_pages_to_dist_fallback() {
   fi
   local n=0
   publish_corp_navigation "$corp" "$dist" || return 1
-  for f in styles.css main.js contact-intake.js quick-contact.js contact-channels.js visualization.js release-data.js; do
+  for f in styles.css main.js contact-intake.js contact-channels.js visualization.js release-data.js; do
     if [[ -f "${corp}/${f}" ]]; then
       cp -af "${corp}/${f}" "${dist}/"
       n=$((n + 1))
@@ -358,7 +358,7 @@ sync_site_static() {
   # 注意：download-action-board.json / download-company-hall.json 由运行时 DB 投影写出，
   # 不要从 git 快照覆盖 live，否则官网会冻在旧业务日。
   local paths=(
-    '*.html' 'styles.css' 'main.js' 'contact-intake.js' 'quick-contact.js' 'contact-channels.js' 'visualization.js' 'release-data.js' 'world-will.js'
+    '*.html' 'styles.css' 'main.js' 'contact-intake.js' 'contact-channels.js' 'visualization.js' 'release-data.js' 'world-will.js'
     'world-will-ticker.js' 'world-will-ticker.css'
     'robots.txt' 'sitemap.xml' 'llms.txt' 'baidu_urls.txt' 'BingSiteAuth.xml' 'download-action-board.js'
     'images' 'site' 'assets' 'corp-butler' 'partials'
@@ -448,7 +448,7 @@ publish_site_static_to_live() {
   local f base
   shopt -s nullglob
   publish_corp_navigation "$git_site" "$live_site" || return 1
-  for f in "$git_site"/styles.css "$git_site"/main.js "$git_site"/contact-intake.js "$git_site"/quick-contact.js \
+  for f in "$git_site"/styles.css "$git_site"/main.js "$git_site"/contact-intake.js \
            "$git_site"/contact-channels.js "$git_site"/release-data.js \
            "$git_site"/visualization.js "$git_site"/world-will.js "$git_site"/world-will-ticker.js \
            "$git_site"/world-will-ticker.css \

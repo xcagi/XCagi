@@ -129,14 +129,14 @@
       <section id="human-consultation" class="consultation-human consultation-view" aria-label="预约人工回访">
         <div id="quick-inquiry-panel" class="consultation-callback">
           <h2 id="quick-inquiry">预约人工回访</h2>
-          <form class="contact-quick" id="quick-contact-form">
+          <form class="contact-quick" id="quick-contact-form" method="post">
             <div class="contact-quick-grid">
               <label>姓名 / 公司<input name="name" autocomplete="name" maxlength="128" placeholder="你的称呼或公司名称" required /></label>
               <label>联系邮箱<input name="email" type="email" autocomplete="email" maxlength="256" placeholder="方便顾问回复的邮箱" required /></label>
               <label>想解决什么问题<textarea name="message" maxlength="4000" rows="4" placeholder="例如：订单对账、客服自动化、企业本地部署" required></textarea></label>
             </div>
             <label class="quick-privacy"><input type="checkbox" required /> <span>我已阅读并同意<a href="/privacy.html">用户协议与隐私政策</a></span></label>
-            <button class="btn btn-accent" type="submit">提交咨询</button>
+            <button class="btn btn-accent" type="submit" disabled>提交咨询</button>
             <p id="quick-contact-error" class="form-error" role="alert"></p>
           </form>
           <div id="quick-contact-success" class="form-success" role="status" hidden></div>
@@ -612,8 +612,7 @@
 
 
 
-<script src="./contact-intake.js?v=20261207solutionreceipt"></script>
-<script src="./quick-contact.js?v=20261207solutionreceipt" defer></script>
+<script src="./contact-intake.js?v=20261207callback"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
   setTimeout(function () {
