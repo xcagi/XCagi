@@ -86,6 +86,10 @@ class ModPackages:
                 except ModPackageError as e:
                     return (False, f"MOD 包无效：{e}", None)
                 mod_id = manifest.get("id", "")
+                from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+                if is_retired_duty_employee_id(mod_id):
+                    return (False, "员工岗位已退役，拒绝安装", None)
                 if not mod_id:
                     return (False, "MOD 包缺少 id 字段", None)
                 try:

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .artifact_constants import ARTIFACT_EMPLOYEE_PACK, normalize_artifact
@@ -98,7 +99,7 @@ class EmployeeRegistry:
                 from app.mod_sdk.product_plane import employee_pack_allowed_in_runtime
 
                 pack_id = str(data.get("id") or name).strip() or name
-                if pack_id in seen:
+                if pack_id in seen or is_retired_duty_employee_id(pack_id) or is_retired_duty_employee_id(name):
                     continue
                 if not employee_pack_allowed_in_runtime(pack_id, data):
                     continue
@@ -212,6 +213,8 @@ class EmployeeRegistry:
                     return False, "缺少 id"
                 if not is_package_directory_name(pack_id):
                     return False, "非法 pack id"
+                if is_retired_duty_employee_id(pack_id):
+                    return False, "员工岗位已退役，拒绝安装"
                 with self._write_lock(pack_id):
                     if os.path.islink(self._root()):
                         return False, "员工包目录不能是符号链接"

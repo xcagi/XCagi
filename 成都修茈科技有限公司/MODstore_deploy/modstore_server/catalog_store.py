@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Tuple
 from modstore_server.catalog_archive_integrity import archive_path as _archive_path
 from modstore_server.catalog_archive_integrity import sha256_file
 from modstore_server.catalog_publication_policy import stable_version
+from modstore_server.duty_roster import is_retired_duty_employee_id
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 _lock = threading.Lock()
@@ -103,7 +104,7 @@ def employee_pack_records_from_store() -> Dict[str, Dict[str, Any]]:
         if not isinstance(r, dict):
             continue
         pid = norm_pkg_id(r.get("id"))
-        if not pid:
+        if not pid or is_retired_duty_employee_id(pid):
             continue
         art = str(r.get("artifact") or "").strip().lower()
         fn = str(r.get("stored_filename") or "").strip()
@@ -307,6 +308,8 @@ def promote_draft_to_stable(id_: str, from_version: str) -> Dict[str, Any]:
     src_ver = (from_version or "").strip()
     if not pid or not src_ver:
         raise ValueError("id 与 from_version 必填")
+    if is_retired_duty_employee_id(pid):
+        raise ValueError("员工岗位已退役")
     if not src_ver.startswith("draft-"):
         raise ValueError("from_version 必须以 draft- 开头")
     with catalog_write_lock():
@@ -347,6 +350,8 @@ def append_package(record: Dict[str, Any], src_file: Path | None) -> Dict[str, A
     ver = norm_version(record.get("version"))
     if not pid or not ver:
         raise ValueError("id 与 version 必填")
+    if is_retired_duty_employee_id(pid):
+        raise ValueError("员工岗位已退役")
     rec = dict(record, id=pid, version=ver)
     rec.setdefault("artifact", "mod")
     rec.setdefault("commerce", {"mode": "free", "product_id": None, "sku": None})
