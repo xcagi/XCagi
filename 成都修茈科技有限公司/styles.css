@@ -4178,11 +4178,12 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
 /* 扁平咨询工作区：全部视图同级，原接口不变。 */
 .page-solutions main { background: radial-gradient(ellipse at top, #eef4fc 0%, #f7f9fc 48%, #f7f9fc 100%); }
 .page-solutions .consultation-shell { padding: clamp(25px, 4vw, 46px) 0 24px; }
-.page-solutions .consultation-container, .page-solutions .contact-intake-section > .container, .page-solutions .contact-channels-section > .container { max-width: 940px; }
-.page-solutions .consultation-heading { position: relative; text-align: center; margin-bottom: 20px; padding-inline: 12px; }
+.page-solutions .consultation-container { max-width: 1240px; }
+.page-solutions .contact-intake-section > .container, .page-solutions .contact-channels-section > .container { max-width: 940px; }
+.page-solutions .consultation-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 16px; }
 .page-solutions .consultation-heading h1 { margin: 0; font-size: clamp(26px, 3.6vw, 38px); line-height: 1.2; letter-spacing: -.035em; color: #172b43; }
-.page-solutions .consultation-contact-link { display: inline-block; margin-top: 9px; font-size: 13px; color: #24558b; text-underline-offset: 3px; }
-.page-solutions .consultation-switch { display: flex; width: fit-content; max-width: 100%; margin: 0 auto 20px; gap: 4px; padding: 4px; border: 1px solid #dce4ee; border-radius: 14px; background: #e9eef5; }
+.page-solutions .consultation-contact-link { font-size: 13px; color: #24558b; text-underline-offset: 3px; }
+.page-solutions .consultation-switch { display: flex; width: fit-content; max-width: 100%; margin: 0 0 16px; gap: 4px; padding: 4px; border: 1px solid #dce4ee; border-radius: 10px; background: #e9eef5; }
 .page-solutions .consultation-switch a { text-align: center; color: #45566c; text-decoration: none; border-radius: 10px; padding: 10px 17px; font-size: 14px; font-weight: 650; white-space: nowrap; }
 .page-solutions .consultation-switch a[aria-current="true"] { background: #fff; color: #172b43; box-shadow: 0 1px 5px #16263f16; }
 .page-solutions .consultation-switch a:focus-visible, .page-solutions .consultation-callback a:focus-visible { outline: 2px solid #1763d5; outline-offset: 3px; }
