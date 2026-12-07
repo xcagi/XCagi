@@ -1,4 +1,4 @@
-"""Exercise the inventory movement report through its HTTP route using real tenant-filtered SQL."""
+"""Exercise the inventory reports through their HTTP routes using real tenant-filtered SQL."""
 
 from datetime import datetime, timedelta
 
@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateTable
 
 from app.db.db_base import Base
-from app.db.models import InventoryTransaction, Product, Warehouse
+from app.db.models import InventoryLedger, InventoryTransaction, Product, Warehouse
 from app.domain.shared_services import report_service
 from app.fastapi_routes.reports import router
 from app.infrastructure.tenant_scope import tenant_scope
@@ -59,11 +59,11 @@ def report_http(isolated_business_engine, trusted_actor, monkeypatch):
 
     with TestClient(app) as client:
 
-        def request_report(tenant=7, **params):
+        def request_report(tenant=7, *, path=ROUTE, **params):
             selects.clear()
             headers = actors[tenant].headers if tenant else {}
             with tenant_scope(None):
-                response = client.get(ROUTE, params=params, headers=headers)
+                response = client.get(path, params=params, headers=headers)
             assert response.status_code == 200
             assert len(selects) == 1
             return response.json()
@@ -185,3 +185,77 @@ def test_limit_and_round_trips_at_100_and_1000_distinct_products(report_http):
             (i, f"product-{i}", f"warehouse-{(i - 1) % 10 + 1}")
             for i in range(newest, newest - size, -1)
         ]
+
+
+def test_balance_report_loads_only_visible_warehouse_names_in_one_query(report_http):
+    engine, request = report_http
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            Product.__table__.insert(),
+            [
+                {
+                    "id": n,
+                    "name": f"p{n}",
+                    "model_number": f"M{n}",
+                    "category": category,
+                    "tenant_id": tenant,
+                }
+                for n, category, tenant in [(1, "A", 7), (2, "A", 7), (3, "B", 7), (4, "B", 8)]
+            ],
+        )
+        conn.execute(
+            Warehouse.__table__.insert(),
+            [
+                {"id": n, "code": str(n), "name": f"w{n}", "tenant_id": tenant}
+                for n, tenant in [(1, 7), (2, 7), (3, 8)]
+            ],
+        )
+        conn.execute(
+            InventoryLedger.__table__.insert(),
+            [
+                {
+                    "id": n,
+                    "product_id": product,
+                    "warehouse_id": warehouse,
+                    "batch_no": str(n),
+                    "quantity": 2,
+                    "available_quantity": 1.5,
+                    "reserved_quantity": 0.5,
+                    "tenant_id": tenant,
+                }
+                for n, product, warehouse, tenant in [
+                    (1, 1, 1, 7),
+                    (2, 1, 1, 7),
+                    (3, 1, 2, 7),
+                    (4, 2, 2, 7),
+                    (5, 3, 3, 7),
+                    (6, 4, 1, 7),
+                    (7, 4, 3, 8),
+                ]
+            ],
+        )
+
+    def balances(tenant=7, **params):
+        return request(tenant, path="/api/report/inventory", **params)
+
+    result = balances()
+    assert result["summary"] == {"total_products": 3, "total_quantity": 10, "total_available": 7.5}
+    rows = {row["product_id"]: row for row in result["data"]}
+    assert set(rows) == {1, 2, 3}
+    assert rows[1]["warehouse_name"] in {"w1", "w2"}  # Existing first-batch display rule.
+    assert (
+        rows[1]["total_quantity"],
+        rows[1]["available_quantity"],
+        rows[1]["reserved_quantity"],
+    ) == (6, 4.5, 1.5)
+    assert rows[2]["warehouse_name"] == "w2" and rows[3]["warehouse_name"] is None
+    assert balances(category="B")["data"] == [rows[3]]
+    assert balances(warehouse_id=2)["summary"]["total_quantity"] == 4
+    assert balances(warehouse_id=3)["data"] == [rows[3]]
+    assert balances(tenant=8)["data"][0]["warehouse_name"] == "w3"
+    assert balances(tenant=None)["data"] == []
+    assert balances(category="unknown")["data"] == []
+    with tenant_scope(7):
+        by_model = report_service.ReportService().get_inventory_report(model_number="M2")
+        assert by_model["data"] == [rows[2]]
