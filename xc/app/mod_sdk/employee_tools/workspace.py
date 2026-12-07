@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import stat
 import tempfile
 from pathlib import Path
 
+from filelock import Timeout
+
 from .employee_tool_ports import Payload, WorkspacePorts
 from .results import _err, _ok
-from .write_preview import _MAX_SNAPSHOT_BYTES, restore_snapshot, save_snapshot, snapshot_payload
+from .write_preview import (
+    SnapshotBudgetBlocked,
+    prepare_snapshot,
+    restore_snapshot,
+    snapshot_payload,
+    snapshot_write_lock,
+)
 
 
 async def tail_logs(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Payload:
@@ -111,21 +122,41 @@ async def write_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
         target.relative_to(root)
     except ValueError:
         return _err(f"路径 {rel_path} 越出 workspace_root")
-    undo_id = str(params.get("undo_snapshot_id") or "").strip()
+    try:
+        with snapshot_write_lock(target, ctx):
+            return _write_locked(
+                rel_path, content, target, ctx, str(params.get("undo_snapshot_id") or "").strip()
+            )
+    except SnapshotBudgetBlocked as exc:
+        return _err(str(exc), **exc.receipt)
+    except Timeout:
+        return _err(
+            "文件正在写入或撤销", snapshot_status="blocked", snapshot_reason="snapshot_busy"
+        )
+    except OSError as exc:
+        return _err(f"写入失败: {exc!r}")
+
+
+def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_id: str) -> Payload:
     if undo_id:
         restored = restore_snapshot(undo_id, target, context=ctx)
         if not restored.get("ok"):
             return _err(str(restored.get("error") or "撤销失败"))
-        return _ok(f"已撤销 {rel_path} 的本次写入", path=rel_path, undo_snapshot_id=undo_id)
-    try:
-        before = target.read_bytes() if target.is_file() else None
-        preview = snapshot_payload(
-            rel_path, before, content.encode("utf-8"), target=target, context=ctx
+        scope = restored["restored_scope"]
+        message = (
+            f"已撤销 {rel_path} 的本次写入"
+            if scope != "content_only"
+            else f"已恢复 {rel_path} 的内容，未核验原权限"
         )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content.encode("utf-8"))
-    except OSError as exc:
-        return _err(f"写入失败: {exc!r}")
+        return _ok(message, path=rel_path, undo_snapshot_id=undo_id, restored_scope=scope)
+    before = target.read_bytes() if target.is_file() else None
+    prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    after = content.encode("utf-8")
+    target.write_bytes(after)
+    preview = snapshot_payload(
+        rel_path, before, after, target=target, context=ctx, prepared=prepared
+    )
     return _ok(
         f"已写入 {rel_path}（{len(content)} 字符）",
         path=rel_path,
@@ -139,7 +170,6 @@ async def _development_file(
 ) -> Payload:
     from filelock import FileLock
 
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.business_write_guard import recheck_worker_claim
     from app.application.agent_orchestrator.verification_development import (
         development_observation,
@@ -150,6 +180,7 @@ async def _development_file(
     from app.application.employee_runtime.workspace_guard import build_employee_gate
     from app.application.shipment_excel_elt_security import _open_elt_output_under_root
     from app.application.tool_execution_deadline import check_invocation_deadline
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.utils.path_io.path_utils import get_app_data_dir
 
     attempted = False
@@ -180,16 +211,22 @@ async def _development_file(
             )
         lock_root = Path(get_app_data_dir()) / "development-file-locks"
         lock_root.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(lock_root / (canonical_hash([str(root), rel]) + ".lock")), timeout=5):
+        with (
+            FileLock(str(lock_root / (canonical_hash([str(root), rel]) + ".lock")), timeout=5),
+            snapshot_write_lock(target, bound),
+        ):
             bound = specialized_development_context(employee, payload, ctx)
             content = params["content"].encode()
             before = read_development_file(root, rel) if original["exists"] else None
-            preview = snapshot_payload(rel, before, content, target=target, context=bound)
+            prepared = prepare_snapshot(rel, before, target=target, context=bound)
             recheck_worker_claim()
             check_invocation_deadline()
             attempted = True
             with _open_elt_output_under_root(target, root) as stream:
                 stream.write(content)
+            preview = snapshot_payload(
+                rel, before, content, target=target, context=bound, prepared=prepared
+            )
             return _ok(
                 f"已写入 {rel}",
                 path=rel,
@@ -197,6 +234,8 @@ async def _development_file(
                 **preview,
                 development_evidence=development_observation(bound),
             )
+    except SnapshotBudgetBlocked as exc:
+        return _err(str(exc), **exc.receipt, retryable=False, outcome_unknown=False)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return _err(
             str(exc),
@@ -227,6 +266,24 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
         target.relative_to(root)
     except ValueError:
         return _err(f"路径 {rel_path} 越出 workspace_root")
+    try:
+        with snapshot_write_lock(target, ctx):
+            return await _patch_locked(ports, ctx, root, target, rel_path, patch)
+    except SnapshotBudgetBlocked as exc:
+        return _err(str(exc), **exc.receipt)
+    except Timeout:
+        return _err(
+            "文件正在写入或撤销", snapshot_status="blocked", snapshot_reason="snapshot_busy"
+        )
+    except OSError as exc:
+        return _err(f"patch 快照或文件操作失败: {exc}")
+
+
+async def _patch_locked(
+    ports: WorkspacePorts, ctx: Payload, root: Path, target: Path, rel_path: str, patch: str
+) -> Payload:
+    if re.search(r"^(?:old|new) mode[ \t]+[0-7]+[ \t]*\r?$", patch, re.MULTILINE):
+        return _err("可撤销补丁不支持修改文件权限")
     if not target.is_file():
         return _err(f"目标文件不存在: {rel_path}")
     try:
@@ -247,26 +304,31 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
             patch_tmp = Path(stream.name)
             stream.write(patch)
         check = await ports.run(
-            ["git", "apply", "--check", "--numstat", "-z", str(patch_tmp)], cwd=root, timeout=15
+            ["git", "apply", "--check", "--numstat", "-z", str(patch_tmp)],
+            cwd=root,
+            timeout=15,
+            env={"GIT_CEILING_DIRECTORIES": str(root.parent)},
         )
         if not check.get("ok"):
             return _err(f"patch 校验失败: {check.get('stderr', '')[:500]}")
         if not _patch_targets_requested_file(str(check.get("stdout") or ""), root, target):
             return _err("patch 只能修改 params.path 指定的单个文件")
-        prepared = (
-            save_snapshot(rel_path, before, None, target=target, context=ctx, pending=True)
-            if len(before) <= _MAX_SNAPSHOT_BYTES
-            else None
-        )
-        apply = await ports.run(["git", "apply", str(patch_tmp)], cwd=root, timeout=15)
+        prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
+        if os.name == "posix":
+            apply = await _apply_private_patch(ports, root, target, before, patch_tmp)
+        else:
+            apply = await ports.run(
+                ["git", "apply", str(patch_tmp)],
+                cwd=root,
+                timeout=15,
+                env={"GIT_CEILING_DIRECTORIES": str(root.parent)},
+            )
         if not apply.get("ok"):
             return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
         after = target.read_bytes() if target.is_file() else None
         preview = snapshot_payload(
             rel_path, before, after, target=target, context=ctx, prepared=prepared
         )
-    except OSError as exc:
-        return _err(f"patch 快照或文件操作失败: {exc}")
     finally:
         if patch_tmp is not None:
             try:
@@ -274,6 +336,58 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
             except OSError:
                 pass
     return _ok(f"已应用 patch 到 {rel_path}", path=rel_path, **preview)
+
+
+async def _apply_private_patch(
+    ports: WorkspacePorts, root: Path, target: Path, before: bytes, patch_file: Path
+) -> Payload:
+    """Apply in private on the same filesystem and publish only the approved file mode."""
+    original = target.stat()
+    if not stat.S_ISREG(original.st_mode) or stat.S_IMODE(original.st_mode) > 0o777:
+        return {"ok": False, "stderr": "不支持此类文件或特殊权限"}
+    with tempfile.TemporaryDirectory(prefix=".xc-patch-", dir=target.parent) as name:
+        directory = Path(name)
+        staged = directory / target.relative_to(root)
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(before)
+        staged.chmod(stat.S_IMODE(original.st_mode))
+        result = await ports.run(
+            ["git", "apply", str(patch_file)],
+            cwd=directory,
+            timeout=15,
+            env={"GIT_CEILING_DIRECTORIES": str(directory.parent)},
+        )
+        if not result.get("ok"):
+            return result
+        current = target.lstat()
+        if (original.st_dev, original.st_ino, original.st_ctime_ns) != (
+            current.st_dev,
+            current.st_ino,
+            current.st_ctime_ns,
+        ) or target.read_bytes() != before:
+            return {"ok": False, "stderr": "补丁准备期间原文件已更改"}
+        try:
+            replacement = staged.lstat()
+        except FileNotFoundError:
+            creator = directory.stat()
+            if (creator.st_uid, creator.st_gid) != (original.st_uid, original.st_gid):
+                return {"ok": False, "stderr": "无法保证还原原文件的所属用户和组"}
+            target.unlink()
+            return result
+        if not stat.S_ISREG(replacement.st_mode):
+            return {"ok": False, "stderr": "补丁产物必须是普通文件"}
+        if (replacement.st_uid, replacement.st_gid) != (original.st_uid, original.st_gid):
+            os.chown(staged, original.st_uid, original.st_gid)
+        # A directory default ACL can give a new file named entries absent from the original.
+        if hasattr(os, "listxattr") and "system.posix_acl_access" in os.listxattr(staged):
+            if "system.posix_acl_access" not in os.listxattr(target):
+                os.removexattr(staged, "system.posix_acl_access")
+        shutil.copystat(target, staged, follow_symlinks=False)
+        os.utime(staged, ns=(original.st_atime_ns, replacement.st_mtime_ns))
+        if stat.S_IMODE(staged.stat().st_mode) != stat.S_IMODE(original.st_mode):
+            return {"ok": False, "stderr": "补丁产物权限不匹配"}
+        os.replace(staged, target)
+        return result
 
 
 def _within(root: Path, name: str) -> Path | None:

@@ -12,6 +12,7 @@ from app.application.dataset_rag.models import (
     DatasetDocument,
     _dict_to_retrieved_chunk,
     _document_from_dict,
+    verify_disabled_chunks,
 )
 from app.application.dataset_rag.qa_pairs import normalize_qa_pairs
 from app.domain.app_pure.dataset_synonyms import normalize_synonyms
@@ -151,6 +152,7 @@ def parse_portable_backup(data: Any, *, dataset_key: str, actor_tenant: str) -> 
         document.metadata["tenant_id"] = actor_tenant
     for chunk in chunks:
         chunk.metadata["tenant_id"] = actor_tenant
+    verify_disabled_chunks(documents, chunks)
     if any(counts[key] != doc.chunk_count for key, doc in documents.items()):
         raise ValueError("document chunk count does not match its records")
     return PortableBackup(actor_tenant, documents, chunks, standalone_ids, synonyms, qa_pairs)

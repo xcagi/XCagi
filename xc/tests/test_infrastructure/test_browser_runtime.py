@@ -23,206 +23,15 @@ from pathlib import Path
 import pytest
 
 from app.infrastructure.browser.runtime import execute_browser_plan
-
-
-@pytest.fixture(scope="module", autouse=True)
-def playwright_runtime():
-    try:
-        return importlib.import_module("playwright.async_api")
-    except ImportError:
-        if os.getenv("XCMAX_BROWSER_REQUIRE_REAL") == "1":
-            pytest.fail("Required Playwright runtime is not installed")
-        pytest.skip("Real Playwright runtime not installed; not acceptance evidence")
-
-
-@pytest.fixture(scope="module")
-def browser_executable(playwright_runtime):
-    playwright = playwright_runtime
-    executable = os.getenv("XCMAX_BROWSER_TEST_EXECUTABLE") or shutil.which("chromium")
-
-    async def probe():
-        async with playwright.async_playwright() as driver:
-            browser = await driver.chromium.launch(
-                executable_path=executable,
-                headless=True,
-                chromium_sandbox=True,
-            )
-            await browser.close()
-
-    try:
-        asyncio.run(probe())
-    except playwright.Error:
-        if os.getenv("XCMAX_BROWSER_REQUIRE_REAL") == "1":
-            pytest.fail("Required real Chromium cannot start with its sandbox enabled")
-        pytest.skip("Real Chromium unavailable in this environment; not acceptance evidence")
-    return executable
-
-
-@pytest.fixture
-def website():
-    state = {"submissions": [], "requests": [], "other": "", "submitted": threading.Event()}
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass
-
-        def send(self, body, *, status=200, content_type="text/html", headers=None):
-            data = body if isinstance(body, bytes) else body.encode()
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            for key, value in (headers or {}).items():
-                self.send_header(key, value)
-            self.end_headers()
-            self.wfile.write(data)
-
-        def do_GET(self):
-            state["requests"].append(self.path)
-            if self.path == "/status-redirect":
-                return self.send("", status=302, headers={"Location": "/status-404"})
-            if self.path in {"/status-200", "/status-404", "/status-500"}:
-                return self.send(
-                    """<button onclick="fetch('/submit',{method:'POST',body:'{}'})">Save</button>""",
-                    status=int(self.path[-3:]),
-                )
-            if self.path == "/redirect":
-                return self.send(
-                    "", status=302, headers={"Location": state["other"] + "/forbidden"}
-                )
-            if self.path == "/tab-parent":
-                return self.send(
-                    '<a target="_blank" rel="opener" href="/tab-child">Open child</a>',
-                    headers={"Set-Cookie": "tenant=alice; Path=/"},
-                )
-            if self.path == "/tab-child":
-                return self.send(
-                    '<p id="child">child tab</p><p id="session">'
-                    + self.headers.get("Cookie", "empty")
-                    + '</p><label>Child value <input id="value"></label>'
-                )
-            if self.path == "/login/start":
-                return self.send(
-                    "",
-                    status=302,
-                    headers={"Location": "continue", "Set-Cookie": "tenant=alice; Path=/"},
-                )
-            if self.path == "/login/continue":
-                return self.send("", status=307, headers={"Location": "/cookies/read"})
-            if self.path == "/redirect-loop":
-                return self.send("", status=301, headers={"Location": "/redirect-loop"})
-            if self.path.startswith("/redirect-limit/"):
-                hop = int(self.path.rsplit("/", 1)[1])
-                return self.send("", status=302, headers={"Location": f"/redirect-limit/{hop + 1}"})
-            if self.path == "/post-navigation":
-                return self.send(
-                    '<form method="post" action="/redirect-after-write">'
-                    '<button type="submit">Save</button></form>'
-                )
-            if self.path == "/redirect-chain":
-                return self.send("", status=302, headers={"Location": "/redirect"})
-            if self.path == "/external":
-                return self.send(f'<script src="{state["other"]}/forbidden"></script><p>ready</p>')
-            if self.path == "/observe-post":
-                return self.send("""<p>ready</p><script>
-                fetch('/submit',{method:'POST',body:'{}'}).catch(()=>{});
-                </script>""")
-            if self.path == "/cookies/set":
-                return self.send(
-                    '<p id="state">stored</p>', headers={"Set-Cookie": "tenant=alice; Path=/"}
-                )
-            if self.path == "/cookies/read":
-                return self.send(f'<p id="state">{self.headers.get("Cookie", "empty")}</p>')
-            if self.path == "/report":
-                body = json.dumps(state["submissions"][-1]).encode()
-                return self.send(
-                    body,
-                    content_type="application/json",
-                    headers={
-                        "Content-Disposition": 'attachment; filename="../../report.json"',
-                    },
-                )
-            if self.path == "/named-downloads":
-                return self.send(
-                    '<p id="ready">ready</p><a href="/named-a" download>Report A</a>'
-                    '<a href="/named-b" download>Report B</a>'
-                )
-            if self.path in {"/named-a", "/named-b"}:
-                name = "report-a.txt" if self.path == "/named-a" else "report-b.txt"
-                return self.send(
-                    b"same report",
-                    content_type="text/plain",
-                    headers={"Content-Disposition": f'attachment; filename="{name}"'},
-                )
-            if self.path == "/duplicate":
-                return self.send("<button>Submit</button><button>Submit</button>")
-            if self.path == "/prefilled":
-                return self.send("""<label>API token <input value="token-secret-123"></label>
-                    <label>Notes <textarea>textarea-secret-one\ntextarea-secret-two</textarea></label>
-                    <div contenteditable="true" aria-label="Rich notes">
-                        <p>rich-secret-one</p><strong>rich-secret-two</strong>
-                    </div>
-                    <select aria-label="Profile"><option value="profile-secret" selected>
-                        private-profile-name</option></select>
-                    <p>public page description</p><button>Continue</button>""")
-            if self.path == "/privacy-limit":
-                return self.send('<input value="over-limit-secret">' * 501)
-            if self.path == "/embedded-private-form":
-                return self.send("""<!doctype html><body style="margin:0;background:white">
-                    <input value="top-level-secret" style="position:absolute;left:40px;top:20px;
-                        width:320px;height:24px;box-sizing:border-box;border:0">
-                    <iframe id="private-frame" title="Private form" src="/prefilled"
-                        style="position:absolute;left:40px;top:60px;width:320px;height:140px;
-                        border:0"></iframe></body>""")
-            self.send("""<!doctype html><html><body>
-                <label>Name <input id="name"></label>
-                <label for="plan">Plan</label><select id="plan">
-                    <option value="normal">Normal</option><option value="pro">Pro</option></select>
-                <label>Accept <input id="terms" type="checkbox"></label>
-                <label>Evidence <input id="upload" type="file"></label><p id="filename"></p>
-                <label>Command <input id="command"></label><p id="key"></p>
-                <button id="submit">Submit</button><p id="receipt"></p>
-                <a href="/report" download>Download report</a>
-                <script>
-                document.querySelector('#upload').onchange = e => {
-                    document.querySelector('#filename').textContent = e.target.files[0].name;
-                };
-                document.querySelector('#command').onkeydown = e => {
-                    document.querySelector('#key').textContent = e.key;
-                };
-                document.querySelector('#submit').onclick = async () => {
-                    const body = {name: document.querySelector('#name').value,
-                        plan: document.querySelector('#plan').value,
-                        accepted: document.querySelector('#terms').checked,
-                        filename: document.querySelector('#filename').textContent};
-                    const response = await fetch('/submit', {method:'POST', body:JSON.stringify(body)});
-                    const receipt = await response.json();
-                    document.querySelector('#receipt').textContent = receipt.id + ':' + body.name;
-                };
-                </script></body></html>""")
-
-        def do_POST(self):
-            state["requests"].append(self.path)
-            if self.path == "/redirect-after-write":
-                self.rfile.read(int(self.headers["Content-Length"]))
-                state["submissions"].append("saved")
-                return self.send("", status=307, headers={"Location": "/duplicate-write"})
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            state["submissions"].append(body)
-            state["submitted"].set()
-            self.send(
-                json.dumps({"id": f"receipt-{len(state['submissions'])}"}),
-                content_type="application/json",
-            )
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", state
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
+from tests.fixtures.browser_runtime import (
+    browser_executable as browser_executable,
+)
+from tests.fixtures.browser_runtime import (
+    playwright_runtime as playwright_runtime,
+)
+from tests.fixtures.browser_runtime import (
+    website as website,
+)
 
 
 def run(plan, tmp_path, origin, executable, seconds=10, *, additional_origins=()):
@@ -358,6 +167,36 @@ def test_download_events_keep_names_without_reusing_physical_paths(
     assert all(item["name"].startswith("download-") for item in (first, second))
     assert Path(first["path"]).read_bytes() == Path(second["path"]).read_bytes() == b"same report"
     assert first["sha256"] == second["sha256"]
+
+
+@pytest.mark.parametrize(
+    "kind,clear", [("value", True), ("value", False), ("text", True), ("text", False)]
+)
+def test_explicit_empty_requires_actual_browser_observation(
+    kind, clear, website, browser_executable, tmp_path
+):
+    from app.domain.browser_contract import BrowserExecute
+
+    origin, _ = website
+    selector = "#name" if kind == "value" else ("#receipt" if clear else "#submit")
+    steps = [{"action": "fill", "locator": {"selector": "#name"}, "value": "Before"}]
+    if clear and kind == "value":
+        steps.append({"action": "fill", "locator": {"selector": "#name"}, "value": ""})
+    plan = BrowserExecute.model_validate(
+        {
+            "url": origin,
+            "steps": steps,
+            "verify": [{"kind": kind, "locator": {"selector": selector}, "expected": ""}],
+        }
+    ).model_dump(exclude_none=True)
+    reply = run(plan, tmp_path, origin, browser_executable, seconds=5)
+    assert reply["success"] is clear
+    if clear:
+        check = reply["verification"][0]
+        assert check["status"] == "passed" and check["observed_sha256"] == check["expected_sha256"]
+    else:
+        assert not reply["verified"] and not reply["retryable"] and reply["reconciliation_required"]
+        assert reply["error_code"] in {"browser_timeout", "browser_verification_failed"}
 
 
 def test_failed_postcondition_is_uncertain_and_never_replays(website, browser_executable, tmp_path):
@@ -1030,3 +869,89 @@ def test_top_level_document_http_status(website, browser_executable, tmp_path, p
             assert result["steps"] == [] and result["error_code"] == "browser_execution_failed"
     assert result["success"] is good and result["verified"] is good
     assert final.removeprefix(origin) in state["requests"] and not state["submissions"]
+
+
+@pytest.mark.parametrize(
+    ("fixture_path", "decision", "expected", "revoke", "allowed"),
+    [
+        ("/confirm", "accept", "Record 42?", False, True),
+        ("/confirm", "dismiss", "Record 42?", False, True),
+        ("/confirm", "accept", "Other message", False, False),
+        ("/confirm", "omit", "", False, False),
+        ("/confirm", "accept", "Record 42?", True, False),
+        ("/confirm-twice", "accept", "Record 42?", False, False),
+        ("/alert", "accept", "Record 42?", False, False),
+        ("/no-confirm", "accept", "Record 42?", False, False),
+    ],
+)
+def test_scoped_native_confirm_requires_fresh_authority_and_exact_message(
+    website, browser_executable, tmp_path, fixture_path, decision, expected, revoke, allowed
+):
+    from app.domain.browser_contract import BrowserExecute
+
+    origin, state = website
+    step = {"action": "click", "locator": {"selector": "#submit"}}
+    if decision != "omit":
+        step["confirm"] = {
+            "origin": origin,
+            "decision": decision,
+            "message_sha256": hashlib.sha256(expected.encode()).hexdigest(),
+        }
+    plan = BrowserExecute.model_validate(
+        {
+            "url": origin + fixture_path,
+            "steps": [step],
+            "verify": [text_check("#state", "saved" if decision == "accept" else "dismissed")],
+        }
+    ).model_dump(exclude_none=True)
+    calls = 0
+
+    def recheck():
+        nonlocal calls
+        calls += 1
+        if revoke and calls == 2:
+            raise PermissionError("fixture lease revoked")
+
+    result = asyncio.run(
+        execute_browser_plan(
+            plan,
+            artifact_dir=tmp_path,
+            allowed_origins=frozenset({origin}),
+            executable_path=browser_executable,
+            deadline_monotonic=time.monotonic() + 6,
+            before_action=recheck,
+        )
+    )
+    assert result["success"] is allowed, result
+    assert len(state["submissions"]) == (1 if allowed and decision == "accept" else 0)
+    if allowed:
+        assert result["verified"] and result["steps"][0]["dialog"] == {
+            "type": "confirm",
+            "matched": True,
+            "decision": decision,
+        }
+        assert calls >= 2
+    else:
+        assert result["error_code"] == "browser_dialog_blocked", result
+        assert not result["retryable"] and not result["verified"]
+    assert "Record 42?" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("change", ["origin", "decision", "message"])
+def test_changing_native_confirm_invalidates_original_approval_hash(change):
+    from app.application.agent_orchestrator.approval_grant import _params_hash
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.domain.browser_contract import BrowserExecute
+
+    spec = {"origin": "https://a.test", "decision": "accept", "message_sha256": "a" * 64}
+    step = {"action": "click", "locator": {"selector": "#button"}, "confirm": spec}
+    plan = {"url": "https://a.test", "steps": [step], "verify": [text_check("#state", "ok")]}
+    def params_hash():
+        params = BrowserExecute.model_validate(plan).model_dump(exclude_none=True)
+        return _params_hash(AgentStep(node_id="review", tool_id="browser", action="execute", params=params))
+
+    expected = params_hash()
+    field, value = {"origin": ("origin", "https://b.test"), "decision": ("decision", "dismiss"),
+                    "message": ("message_sha256", "b" * 64)}[change]
+    spec[field] = value
+    assert params_hash() != expected

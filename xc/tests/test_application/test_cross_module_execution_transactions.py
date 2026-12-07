@@ -13,6 +13,9 @@ import pytest
 from sqlalchemy import create_engine
 
 from app.db.models.task_lifecycle import TaskLifecycleIdempotency, TaskLifecycleRecord
+from tests.fixtures.cross_module_business import (
+    _reset_agent_repositories as _reset_agent_repositories,
+)
 from tests.test_application.test_core_execution_reliability import (
     _client,
     _models,
@@ -20,24 +23,6 @@ from tests.test_application.test_core_execution_reliability import (
     _product_models,
     _task_body,
 )
-
-
-@pytest.fixture(autouse=True)
-def _reset_agent_repositories():
-    from app.application.agent_orchestrator.run_repository import (
-        set_agent_run_repository_for_tests,
-    )
-    from app.application.agent_orchestrator.task_dispatcher import (
-        set_agent_task_dispatcher_for_tests,
-    )
-    from app.application.agent_orchestrator.task_execution_repository import (
-        set_task_execution_repository_for_tests,
-    )
-
-    yield
-    set_agent_run_repository_for_tests(None)
-    set_task_execution_repository_for_tests(None)
-    set_agent_task_dispatcher_for_tests(None)
 
 
 def _dialects():

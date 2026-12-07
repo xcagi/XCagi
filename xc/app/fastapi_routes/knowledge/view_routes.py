@@ -16,6 +16,7 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 from .read_views import DatasetViews
 from .schemas import (
     DatasetApiKeyRequest,
+    DatasetChunkStateRequest,
     DatasetFeedbackRequest,
     DatasetImportRequest,
     DatasetQaPairsRequest,
@@ -99,6 +100,23 @@ class DatasetViewRoutes:
             )
 
         self.dataset_document_chunks = dataset_document_chunks
+
+        @router.patch("/datasets/{dataset_id}/documents/{document_id}/chunks/{chunk_key}")
+        def set_dataset_chunk_enabled(
+            dataset_id: str,
+            document_id: str,
+            chunk_key: str,
+            req: DatasetChunkStateRequest,
+            request: Request,
+        ) -> dict[str, Any]:
+            return views().set_chunk_enabled(
+                dataset_id,
+                document_id,
+                chunk_key,
+                request,
+                version=req.version,
+                enabled=req.enabled,
+            )
 
         @router.post("/datasets/{dataset_id}/feedback")
         def dataset_feedback(

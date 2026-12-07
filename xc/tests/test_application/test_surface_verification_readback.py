@@ -121,6 +121,7 @@ def native_browser(item, tmp_path, *, actual="Saved #42", binding=True):
             {
                 "name": download.name,
                 "path": str(download),
+                "size": len(content),
                 "sha256": hashlib.sha256(content).hexdigest(),
             }
         ],

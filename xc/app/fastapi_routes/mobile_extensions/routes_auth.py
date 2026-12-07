@@ -39,6 +39,12 @@ async def mobile_auth_qr_confirm(body: AuthQrConfirmBody, request: Request):
             status_code=400,
         )
 
+    if rec.get("status") != "pending":
+        return JSONResponse(
+            format_mobile_response(None, "二维码已确认", success=False, code=409),
+            status_code=409,
+        )
+
     username = (body.username or "").strip()
     password = body.password or ""
     auth_app_service = get_auth_app_service()
@@ -108,6 +114,9 @@ async def mobile_auth_qr_confirm(body: AuthQrConfirmBody, request: Request):
         )
     ok = confirm_auth_qr(body.qr_id.strip(), session_id=session_id, login_payload=result or {})
     if not ok:
+        # This request minted its own session. Revoke it if confirmation lost a race or expired.
+        if not auth_app_service.logout(session_id):
+            logger.warning("QR confirmation failed to revoke its unused session")
         return JSONResponse(
             format_mobile_response(None, "二维码无效", success=False, code=400),
             status_code=400,

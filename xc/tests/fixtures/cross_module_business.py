@@ -1,12 +1,19 @@
 """Synthetic business workbook shared by cross-module acceptance and HTTP tests."""
 
+
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from openpyxl import Workbook
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.elt.targets.products import ProductAdapter
+from app.db.db_base import Base
 from app.db.models.product import Product
 from app.domain.task_lifecycle.control import SessionBook
 from app.infrastructure.tenant_scope import current_tenant_id
@@ -141,3 +148,150 @@ def _save_delivery(db: Session, key: str, payload: dict[str, Any]) -> None:
         "cross_module_acceptance", str(current_tenant_id()), key, {"delivery": payload}
     )
     db.commit()
+
+
+@pytest.fixture(autouse=True)
+def _reset_agent_repositories():
+    from app.application.agent_orchestrator.run_repository import (
+        set_agent_run_repository_for_tests,
+    )
+    from app.application.agent_orchestrator.task_dispatcher import (
+        set_agent_task_dispatcher_for_tests,
+    )
+    from app.application.agent_orchestrator.task_execution_repository import (
+        set_task_execution_repository_for_tests,
+    )
+
+    yield
+    set_agent_run_repository_for_tests(None)
+    set_task_execution_repository_for_tests(None)
+    set_agent_task_dispatcher_for_tests(None)
+
+
+def _models(prefix: str) -> list[list[str]]:
+    return [
+        ["可靠性", f"{prefix}-1", "合格一", "1件", "11.00"],
+        ["可靠性", f"{prefix}-2", "合格二", "1件", "12.50"],
+        ["可靠性", f"{prefix}-BAD", "", "1件", "9"],
+    ]
+
+
+def _client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    engine=None,
+):
+    from app.application.agent_orchestrator.run_repository import (
+        set_agent_run_repository_for_tests,
+    )
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_repository import (
+        set_task_execution_repository_for_tests,
+    )
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+    from app.application.elt.service import EltService
+    from app.application.elt.service_uploads import UploadServiceMixin
+    from app.db.models.approval import ApprovalRequest
+    from app.db.models.permission import Permission, Role
+    from app.db.models.product import Product
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+    from app.db.models.user import Session as UserSession
+    from app.db.models.user import User
+    from app.fastapi_routes.approval import router as approval_router
+    from app.fastapi_routes.domains.agent.agent_routes import router as agent_router
+    from app.middleware.industry_context import IndustryContextMiddleware
+    from app.utils.time import utc_now_naive
+
+    if engine is None:
+        # Request, dispatcher and polling sessions must have independent transactions.
+        engine = create_engine(
+            f"sqlite:///{tmp_path / 'reliability.sqlite3'}",
+            connect_args={"check_same_thread": False},
+        )
+
+        @event.listens_for(engine, "connect")
+        def _fk_off(dbapi_connection, _record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=OFF")
+            cursor.close()
+
+    Base.metadata.create_all(engine)
+    TaskLifecycleRecord.__table__.create(bind=engine, checkfirst=True)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    monkeypatch.setattr("app.db.session.SessionLocal", factory)
+    monkeypatch.setattr("app.db.HostSessionLocal", factory)
+    monkeypatch.setattr("app.application.elt.service.SessionLocal", factory)
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.setenv("FHD_ELT_CENTER_ENABLED", "1")
+    monkeypatch.setenv("FHD_ELT_LLM", "off")
+    elt = EltService()
+    monkeypatch.setattr(
+        elt, "_submit_preview", lambda run_id, _tenant, owner: elt._preview_worker(run_id, owner)
+    )
+    runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+    set_agent_run_repository_for_tests(runs)
+    set_task_execution_repository_for_tests(queue)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(workspace / "app-data"))
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.delenv("XCAGI_TX_FAULT", raising=False)
+    source = workspace / "source.xlsx"
+    _build_source_workbook(source, rows=_models("REL"))
+    db = factory()
+    try:
+        role = Role(name="admin")
+        role.permissions = [
+            Permission(code=code, name=code) for code in ("elt.execute", "product.edit")
+        ]
+        db.add(role)
+        user = User(
+            username="reliability-owner",
+            password="not-a-secret",
+            display_name="reliability-owner",
+            role="admin",
+            is_active=True,
+            tenant_id=1,
+            tier="enterprise",
+        )
+        db.add(user)
+        db.flush()
+        db.add(
+            UserSession(
+                session_id="sid-reliability",
+                user_id=user.id,
+                expires_at=utc_now_naive() + timedelta(days=1),
+                tenant_id=1,
+                account_kind="enterprise",
+            )
+        )
+        db.commit()
+        user_id = int(user.id)
+    finally:
+        db.close()
+    app = FastAPI()
+    app.add_middleware(IndustryContextMiddleware)
+    app.include_router(agent_router)
+    app.include_router(approval_router)
+    client = TestClient(app)
+    client.cookies.set("session_id", "sid-reliability")
+    return {
+        "client": client,
+        "factory": factory,
+        "queue": queue,
+        "runs": runs,
+        "engine": engine,
+        "source": source,
+        "user_id": user_id,
+        "workspace": workspace,
+        "upload": UploadServiceMixin,
+        "approval_model": ApprovalRequest,
+        "product_model": Product,
+        "elt": elt,
+        "bodies": {},
+    }

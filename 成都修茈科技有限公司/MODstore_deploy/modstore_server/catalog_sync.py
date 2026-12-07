@@ -4,21 +4,23 @@
 **市场展示与购买**以 ``catalog_items`` 为准（``api.market_routes``）。**XC 包仓库**使用
 ``catalog_store`` 的 ``packages.json`` 与 ``catalog_data/files/``。
 
-管理员可调用 ``POST /api/admin/catalog/sync-from-xc-packages``，将 JSON 中的每条包
-**按 pkg_id upsert** 到 ``catalog_items``（与 ``/v1/packages`` 登记一致）。
-``stored_filename`` 保留 XC ``catalog_data/files/``
-下的 basename，以便 ``employee_runtime.load_employee_pack`` 能打开 zip。
-新建 ``catalog_items`` 行默认 ``is_public=False``（不上架 AI 市场）；已存在的 ``pkg_id``
-同步时**不再改写** ``is_public``，以免覆盖管理员上架状态。
-响应字段 ``inserted`` / ``skipped_existing`` 分别表示本次同步前是否已存在该 ``pkg_id``
-（后者包含对已存在行的更新）。
+管理员的历史补录入口按包 ID 插入尚未登记的商品，现有商品和购买关系由 SQL 保持权威。
+有多个历史版本时选择唯一最新稳定版，版本或制品身份有歧义时返回错误。新行默认不上架。
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from modstore_server.catalog_publication_policy import (
+    is_private_package,
+    stable_version,
+)
 from modstore_server.catalog_store import files_dir as xc_catalog_files_dir
 from modstore_server.catalog_store import load_store
 from modstore_server.models import CatalogItem
@@ -40,66 +42,104 @@ def _commerce_price(commerce: Any) -> float:
         return 0.0
 
 
-def upsert_catalog_item_from_xc_package_dict(
-    session,
-    r: Dict[str, Any],
-    *,
-    author_id: Optional[int] = None,
-) -> None:
-    """Upsert ``catalog_items`` from a ``catalog_store`` package record (e.g. ``append_package`` output).
+def _package_fields(r: Dict[str, Any]) -> dict[str, Any]:
+    return {
+        "version": str(r.get("version") or "").strip(),
+        "name": (str(r.get("name") or r["id"]).strip() or r["id"])[:256],
+        "description": str(r.get("description") or "")[:8000],
+        "price": _commerce_price(r.get("commerce")),
+        "artifact": str(r.get("artifact") or "mod").strip() or "mod",
+        "industry": str(r.get("industry") or "通用").strip() or "通用",
+        "stored_filename": str(r.get("stored_filename") or "").strip(),
+        "sha256": str(r.get("sha256") or "").strip(),
+    }
 
-    Uses **XC** ``catalog_data/files/`` basenames in ``stored_filename`` so
-    :func:`modstore_server.employee_runtime.load_employee_pack` resolves zip paths.
-    One row per ``pkg_id`` (matches :class:`SqlCatalogRepository`).
-    """
+
+def upsert_catalog_item_from_xc_package_dict(
+    session, r: Dict[str, Any], *, author_id: Optional[int] = None
+) -> None:
+    """Apply a normal publication to its one-row SQL listing."""
     pkg_id = str(r.get("id") or "").strip()
-    version = str(r.get("version") or "").strip()
-    if not pkg_id or not version:
+    if not pkg_id or not str(r.get("version") or "").strip():
         return
-    name = (str(r.get("name") or pkg_id).strip() or pkg_id)[:256]
-    description = str(r.get("description") or "")[:8000]
-    artifact = str(r.get("artifact") or "mod").strip() or "mod"
-    industry = str(r.get("industry") or "通用").strip() or "通用"
-    price = _commerce_price(r.get("commerce"))
-    stored = str(r.get("stored_filename") or "").strip()
-    sha256 = str(r.get("sha256") or "").strip()
     row = session.query(CatalogItem).filter(CatalogItem.pkg_id == pkg_id).first()
     if not row:
-        row = CatalogItem(pkg_id=pkg_id, author_id=author_id)
+        row = CatalogItem(pkg_id=pkg_id, author_id=author_id, is_public=False)
         session.add(row)
-        row.is_public = False
     elif author_id is not None:
         row.author_id = author_id
-    row.version = version
-    row.name = name
-    row.description = description
-    row.price = float(price)
-    row.artifact = artifact
-    row.industry = industry
-    row.stored_filename = stored
-    row.sha256 = sha256
+    for key, value in _package_fields(r).items():
+        setattr(row, key, value)
 
 
-def sync_packages_json_to_catalog_items(session, *, admin_user_id: int) -> Dict[str, Any]:
-    """将 ``catalog_store`` 中缺失的包插入 ``catalog_items``。"""
-    inserted = 0
-    skipped = 0
-    errors: List[str] = []
-    for r in load_store().get("packages") or []:
-        if not isinstance(r, dict):
-            continue
-        pkg_id = str(r.get("id") or "").strip()
-        version = str(r.get("version") or "").strip()
-        if not pkg_id or not version:
-            continue
-        had_row = (
-            session.query(CatalogItem).filter(CatalogItem.pkg_id == pkg_id).first() is not None
-        )
+def _historical_candidate(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    rows = [
+        row
+        for row in rows
+        if not is_private_package(row)
+        and not str(row["version"]).strip().startswith("draft-")
+        and str(row.get("release_channel") or "stable") == "stable"
+    ]
+    if not rows:
+        raise ValueError("缺少可补录的稳定版本")
+    if len(rows) == 1:
+        return rows[0]
+    # Existing single-version legacy identifiers can be preserved. Where
+    # versions compete, never elect the order of the JSON file as authority.
+    try:
+        versions = [stable_version(row["version"]) for row in rows]
+    except ValueError as exc:
+        raise ValueError("历史版本顺序不明确") from exc
+    newest = max(versions)
+    matches = [row for row, version in zip(rows, versions) if version == newest]
+    if any(row != matches[0] for row in matches[1:]):
+        raise ValueError("同版本存在不同商品记录")
+    return matches[0]
 
-        upsert_catalog_item_from_xc_package_dict(session, r, author_id=admin_user_id)
-        if had_row:
+
+def sync_packages_json_to_catalog_items(
+    session, *, admin_user_id: int
+) -> Dict[str, Any]:
+    """Backfill missing private SQL rows without rewriting an existing listing."""
+    inserted = skipped = 0
+    errors: list[str] = []
+    candidates: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in load_store().get("packages") or []:
+        if isinstance(row, dict) and row.get("version"):
+            pkg_id = str(row.get("id") or "").strip()
+            if pkg_id:
+                candidates[pkg_id].append(row)
+    for pkg_id, rows in sorted(candidates.items()):
+        existing = session.query(CatalogItem.id).filter_by(pkg_id=pkg_id)
+        if existing.first() is not None:
             skipped += 1
-        else:
+            continue
+        try:
+            candidate = _historical_candidate(rows)
+        except ValueError as exc:
+            errors.append(f"{pkg_id}: {exc}")
+            continue
+        # Both supported stores implement this as one insert guarded by the
+        # pkg_id unique index. Competing publications retain all their fields.
+        factory = (
+            pg_insert
+            if session.get_bind().dialect.name == "postgresql"
+            else sqlite_insert
+        )
+        statement = (
+            factory(CatalogItem)
+            .values(
+                pkg_id=pkg_id,
+                author_id=admin_user_id,
+                is_public=False,
+                **_package_fields(candidate),
+            )
+            .on_conflict_do_nothing(index_elements=["pkg_id"])
+            .returning(CatalogItem.id)
+        )
+        changed = session.execute(statement).scalar_one_or_none() is not None
+        if changed:
             inserted += 1
-
+        else:
+            skipped += 1
     return {"inserted": inserted, "skipped_existing": skipped, "errors": errors}

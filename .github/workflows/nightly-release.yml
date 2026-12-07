@@ -160,13 +160,7 @@ jobs:
           : "${PRODUCT_VERSION:?Prepared product version is required}"
           : "${SOURCE_SHA:?The successfully pushed candidate SHA is required}"
           args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f "source_sha=$SOURCE_SHA" -f ios_signing_mode=xcode-managed)
-          if tuple=$(jq -ers --arg v "$PRODUCT_VERSION" '
-            select(length == 1) | .[0] | select(type == "object") | .[$v]
-            | select(type == "object")
-            | select(.marketing_version | type == "string" and test("\\A[0-9]+\\.[0-9]+\\.[0-9]+\\z"))
-            | select(.build_number | type == "string" and test("\\A[0-9]+\\z"))
-            | [.marketing_version, .build_number] | @tsv
-          ' <<< "$APPROVED_IOS_VERSIONS"); then
+          if tuple=$(python3 xc/scripts/release/ios_candidate_versions.py); then
             IFS=$'\t' read -r marketing_version build_number <<< "$tuple"
             args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
             echo "iOS $PRODUCT_VERSION 使用已批准的 App Store 版本 $marketing_version（构建 $build_number）。" >> "$GITHUB_STEP_SUMMARY"

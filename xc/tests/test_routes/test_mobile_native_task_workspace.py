@@ -226,3 +226,60 @@ def test_passive_task_surface_reads_original_and_rejects_mutations(native, monke
     monkeypatch.setenv("XCAGI_PASSIVE_NODE", "0")
     assert client.post(f"{endpoint}/archive").status_code == 200
     assert repo.get_task(user_id="owner", tenant_id="tenant", task_id=task.task_id).archived_at
+
+
+def test_native_context_capacity_is_the_same_scoped_read_on_both_clients(native):
+    client, repo = native
+    run = AgentRun(
+        user_id="owner",
+        message="context",
+        metadata={
+            "runtime_type": "xiaox",
+            "runtime_context": {"tenant_id": "tenant", "task_id": "context-task"},
+            "xiaox_runtime": {
+                "model_requests": {
+                    "original": {
+                        "started_at": 1,
+                        "state": "completed",
+                        "attempt": 1,
+                        "route_identity": "a" * 64,
+                        "model_identity_verified": True,
+                        "gateway_kind": "responses",
+                        "_context_window": 12000,
+                        "_context_input_kind": "text",
+                        "_context_input_receipt": {
+                            "basis": "responses.usage.input_tokens",
+                            "count": 1234,
+                            "observed_at": 2,
+                        },
+                        "usage": {
+                            "prompt_tokens": 1234,
+                            "completion_tokens": 6,
+                            "total_tokens": 1240,
+                        },
+                    }
+                }
+            },
+        },
+    )
+    apply_task_context(run, run.metadata["runtime_context"])
+    repo.save(run)
+    endpoints = [
+        f"{prefix}/tasks/context-task"
+        for prefix in ("/api/agent", "/api/mobile/v1/workspace/agent")
+    ]
+    first, second = [
+        client.get(path).json()["data"]["active_run"]["context_capacity"] for path in endpoints
+    ]
+    assert first == second and first["recent_input"] == 1234 and first["current_remaining"] is None
+    assert len(repo.get(run.run_id).llm_calls) == 0
+    for principal in (
+        AgentPrincipal(user_id="other", tenant_id="tenant"),
+        AgentPrincipal(user_id="owner", tenant_id="other"),
+    ):
+        client.app.dependency_overrides[require_agent_principal] = lambda: principal
+        for path in endpoints:
+            denied = client.get(path)
+            assert denied.status_code in {403, 404} and "1234" not in denied.text
+    client.app.dependency_overrides.pop(require_agent_principal)
+    assert all(client.get(path).status_code == 401 for path in endpoints)

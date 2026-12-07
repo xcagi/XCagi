@@ -33,6 +33,16 @@ def test_root_engineering_checks_cover_every_pr_and_main_push():
         assert checkout["uses"].startswith("actions/checkout@")
         assert checkout["with"]["persist-credentials"] == "false"
 
+    # A structural or schema failure must fail its own required job while
+    # PostgreSQL, Redis and workbook tests still generate independent receipts.
+    authority = doc["jobs"]["source-of-truth"]
+    runtime = doc["jobs"]["runtime-contracts"]
+    assert not runtime.get("needs") and not authority.get("needs")
+    gate = "uv run --no-sync python scripts/dev/ssot_cli.py gate --product"
+    steps = [step for step in authority["steps"] if step.get("run") == gate]
+    assert len(steps) == 1 and not steps[0].get("if") and not steps[0].get("continue-on-error")
+    assert all(step.get("run") != gate for step in runtime["steps"])
+
 
 @pytest.mark.parametrize(
     "change",

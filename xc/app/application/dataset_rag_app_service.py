@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import multiprocessing
-import os
 import threading
 from collections.abc import AsyncIterator, Callable
-from copy import deepcopy
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Thread
 from typing import Any, cast
 
 from app.application.dataset_rag.access_policy import (
@@ -40,13 +35,18 @@ from app.application.dataset_rag.access_policy import (
 from app.application.dataset_rag.access_policy import (
     _resolve_tenant_for_access as _resolve_tenant_for_access,
 )
-from app.application.dataset_rag.api_keys import DatasetApiKeyCapacityError, DatasetApiKeyStore
+from app.application.dataset_rag.answers import DatasetAnswers
+from app.application.dataset_rag.answers import (
+    _resolve_max_context_chars as _resolve_max_context_chars,
+)
+from app.application.dataset_rag.api_keys import DatasetApiKeyStore
+from app.application.dataset_rag.dataset_transfer import DatasetTransfer
 from app.application.dataset_rag.document_lifecycle import (
     _DATASET_DOWNLOAD_ERRORS as _DATASET_DOWNLOAD_ERRORS,
 )
 from app.application.dataset_rag.document_lifecycle import DocumentLifecycle
 from app.application.dataset_rag.document_parser import DocumentParser
-from app.application.dataset_rag.feedback import DatasetFeedbackStore, feedback_tenant
+from app.application.dataset_rag.feedback import DatasetFeedbackStore
 from app.application.dataset_rag.knowledge_graph import (
     _GRAPH_TOPIC_METADATA_KEYS as _GRAPH_TOPIC_METADATA_KEYS,
 )
@@ -82,29 +82,21 @@ from app.application.dataset_rag.models import _clean_key as _clean_key
 from app.application.dataset_rag.models import _DatasetState as _DatasetState
 from app.application.dataset_rag.models import _dict_to_retrieved_chunk as _dict_to_retrieved_chunk
 from app.application.dataset_rag.models import _document_from_dict as _document_from_dict
-from app.application.dataset_rag.models import (
-    _document_text_locked,
-    _renumber_chunks,
-    _resolve_document_for_version,
-    _resolve_document_version,
-)
 from app.application.dataset_rag.models import _rebuild_job_from_dict as _rebuild_job_from_dict
 from app.application.dataset_rag.models import _source_synced_at as _source_synced_at
 from app.application.dataset_rag.models import _stable_document_id as _stable_document_id
 from app.application.dataset_rag.models import _utc_now_iso as _utc_now_iso
-from app.application.dataset_rag.qa_pairs import scoped_qa_pairs
+from app.application.dataset_rag.public_access import DatasetPublicAccess
+from app.application.dataset_rag.quality_review import DatasetQualityReview
 from app.application.dataset_rag.query_gaps import DatasetQueryGapStore
 from app.application.dataset_rag.rebuild_coordinator import (
     REBUILD_TERMINAL_STATUSES as REBUILD_TERMINAL_STATUSES,
 )
 from app.application.dataset_rag.rebuild_coordinator import (
-    RebuildCoordinator,
-    _rebuild_job_queue_position_locked,
-    _recover_rebuild_jobs_locked,
-    read_rebuild_job,
+    _empty_rebuild_queue_summary as _empty_rebuild_queue_summary,
 )
 from app.application.dataset_rag.rebuild_coordinator import (
-    _empty_rebuild_queue_summary as _empty_rebuild_queue_summary,
+    read_rebuild_job,
 )
 from app.application.dataset_rag.repository import DatasetRepository
 from app.application.dataset_rag.retrieval import DatasetRetrieval
@@ -123,18 +115,19 @@ from app.application.dataset_rag.retrieval_policy import (
 from app.application.dataset_rag.retrieval_policy import (
     resolve_min_relevance as resolve_min_relevance,
 )
+from app.application.dataset_rag.source_refresh import DatasetSourceRefresh
 from app.application.dataset_rag.status import DatasetStatus
-from app.application.dataset_rag.vector_index import VectorIndexService, _chunks_source_digest
+from app.application.dataset_rag.storage_runtime import (
+    DatasetStorageRuntime,
+    _default_storage_path,
+    _resolve_max_concurrent_rebuild_jobs,
+    build_vector_backend,
+)
+from app.application.dataset_rag.vector_index import VectorIndexService
 from app.application.dataset_rag.vector_index import _embedding_metadata as _embedding_metadata
 from app.application.dataset_rag.vector_index import (
     _semantic_embedding_available as _semantic_embedding_available,
 )
-from app.application.document_parsing.source_refresh import (
-    fetch_source_text,
-    source_coordinates,
-)
-from app.domain.app_pure.dataset_rag_queue import DatasetStateLock, configured_store_path
-from app.domain.app_pure.dataset_synonyms import normalize_synonyms
 from app.infrastructure.rag import (
     HybridRetriever,
     RetrievedChunk,
@@ -146,9 +139,7 @@ from app.infrastructure.rag.dataset_vector_index import (
     DatasetVectorIndexBackend,
     DatasetVectorPgIndex,
     DatasetVectorSQLiteIndex,
-    default_dataset_vector_index_path,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_app_data_dir, get_upload_dir
 
 
@@ -159,87 +150,19 @@ def get_agent_dataset_access_context(runtime_context: dict[str, Any]) -> Dataset
     return cast("DatasetAccessContext", agent_dataset_access_context(runtime_context))
 
 
-def _default_storage_path(configured: str | None = None) -> Path:
-    if configured is None:
-        configured = configured_store_path()
-    if configured:
-        return Path(configured).expanduser().resolve()
-    return Path(get_app_data_dir(create=False)).resolve() / "dataset_rag" / "datasets.json"
-
-
 def _build_dataset_vector_index_backend(
     *, backend_name: str | None, storage_path: Path, vector_index_path: str | Path | None
 ) -> DatasetVectorIndexBackend | None:
-    configured = (
-        backend_name
-        if backend_name is not None
-        else os.environ.get("DATASET_RAG_VECTOR_BACKEND")
-        or os.environ.get("XCAGI_DATASET_RAG_VECTOR_BACKEND")
-        or "sqlite"
+    return build_vector_backend(
+        backend_name=backend_name,
+        storage_path=storage_path,
+        vector_index_path=vector_index_path,
+        sqlite_index=DatasetVectorSQLiteIndex,
+        pg_index=DatasetVectorPgIndex,
     )
-    name = str(configured or "").strip().lower()
-    if name in {"", "none", "disabled", "off", "json", "memory"}:
-        return None
-    if name in {"sqlite", "sqlite_vector"}:
-        path = (
-            Path(vector_index_path).expanduser().resolve()
-            if vector_index_path is not None
-            else default_dataset_vector_index_path(storage_path)
-        )
-        return DatasetVectorSQLiteIndex(path)
-    if name in {"pgvector", "postgres", "postgresql"}:
-        database_url = (
-            os.environ.get("DATASET_RAG_PGVECTOR_DATABASE_URL")
-            or os.environ.get("XCAGI_DATASET_RAG_PGVECTOR_DATABASE_URL")
-            or os.environ.get("PGVECTOR_DATABASE_URL")
-            or os.environ.get("DATABASE_URL")
-            or ""
-        ).strip()
-        dimension_raw = (
-            os.environ.get("DATASET_RAG_PGVECTOR_DIMENSION")
-            or os.environ.get("XCAGI_DATASET_RAG_PGVECTOR_DIMENSION")
-            or "256"
-        )
-        try:
-            dimension = int(dimension_raw)
-        except (TypeError, ValueError):
-            dimension = 256
-        return DatasetVectorPgIndex(database_url, dimension=dimension)
-    raise ValueError(f"unsupported dataset vector backend: {configured}")
 
 
-_DEFAULT_MAX_CONTEXT_CHARS = 6000
-_MIN_CONTEXT_CHARS = 500
-_MAX_CONTEXT_CHARS = 200_000
-
-
-def _resolve_max_context_chars(requested: int | None) -> int:
-    def _clamp(value: int) -> int:
-        return max(_MIN_CONTEXT_CHARS, min(value, _MAX_CONTEXT_CHARS))
-
-    try:
-        if requested is not None and int(requested) > 0:
-            return _clamp(int(requested))
-    except (TypeError, ValueError):
-        pass
-    raw = os.environ.get("XCAGI_KB_MAX_CONTEXT_CHARS", "").strip()
-    if not raw.isdigit():
-        return _DEFAULT_MAX_CONTEXT_CHARS
-    return _clamp(int(raw))
-
-
-def _resolve_max_concurrent_rebuild_jobs(configured: int | None) -> int:
-    if configured is not None:
-        return max(1, min(int(configured), 8))
-    raw = os.environ.get("DATASET_RAG_REBUILD_MAX_CONCURRENT", "").strip()
-    if not raw:
-        raw = os.environ.get("XCAGI_DATASET_RAG_REBUILD_MAX_CONCURRENT", "").strip()
-    if raw.isdigit():
-        return max(1, min(int(raw), 8))
-    return 1
-
-
-class DatasetRagApplicationService:
+class DatasetRagApplicationService(DatasetStorageRuntime):
     """Compose dataset persistence, document lifecycle, retrieval, and rebuild workers."""
 
     def __init__(
@@ -266,8 +189,7 @@ class DatasetRagApplicationService:
                 vector_index_path=vector_index_path,
             )
         )
-        self._vector = VectorIndexService(backend=backend, embedder=chosen_embedder)
-        self._parser = DocumentParser(
+        parser = DocumentParser(
             chunker=SemanticChunker(embedder=chosen_embedder),
             allowed_roots=allowed_roots,
             default_roots=lambda: [
@@ -276,9 +198,13 @@ class DatasetRagApplicationService:
                 Path.cwd().resolve(),
             ],
         )
-        self._rebuild_queue_only = rebuild_queue_only
-        self._repository = DatasetRepository(
-            chosen_path, prepare_loaded_state=self._prepare_loaded_state
+        super().__init__(
+            storage_path=chosen_path,
+            parser=parser,
+            vector=VectorIndexService(backend=backend, embedder=chosen_embedder),
+            queue_only=rebuild_queue_only,
+            max_concurrent_jobs=_resolve_max_concurrent_rebuild_jobs(max_concurrent_rebuild_jobs),
+            workers_enabled=bool(rebuild_workers_enabled),
         )
         self._feedback = DatasetFeedbackStore(chosen_path.with_name("dataset_feedback.json"))
         self._query_gaps = DatasetQueryGapStore(chosen_path.with_name("dataset_query_gaps.json"))
@@ -289,58 +215,32 @@ class DatasetRagApplicationService:
             vector=self._vector,
             renumber=lambda state: self._renumber_chunks(state),
         )
-        self._rebuild = RebuildCoordinator(
-            repository=self._repository,
-            vector=self._vector,
-            renumber=lambda state: self._renumber_chunks(state),
-            max_concurrent_jobs=_resolve_max_concurrent_rebuild_jobs(max_concurrent_rebuild_jobs),
-            workers_enabled=bool(rebuild_workers_enabled),
-        )
         self._status = DatasetStatus(repository=self._repository, rebuild=self._rebuild)
         self._retrieval = DatasetRetrieval(
             repository=self._repository,
             vector=self._vector,
             retriever_factory=lambda **kwargs: HybridRetriever(**kwargs),
         )
+        self._sources = DatasetSourceRefresh(
+            self._repository,
+            self._documents,
+            lambda *args, **options: self.refresh_document(*args, **options),
+        )
+        self._quality = DatasetQualityReview(self._repository, self._feedback, self._query_gaps)
+        self._transfer = DatasetTransfer(self._repository, self._prepare_loaded_state)
+        self._public_access = DatasetPublicAccess(
+            self._api_keys, lambda **options: self.query(**options)
+        )
+        self._answers = DatasetAnswers(
+            self._vector,
+            lambda **options: self.query(**options),
+            lambda **options: self.multi_query(**options),
+            self._record_query_gap,
+        )
         with self._repository.lock:
             pass
         if self._rebuild.workers_enabled:
             self._schedule_rebuild_jobs()
-
-    def _prepare_loaded_state(self, state: _DatasetState) -> None:
-        from app.application.dataset_rag.vector_index import backfill_missing_embeddings
-
-        recovered_jobs = _recover_rebuild_jobs_locked(state)
-        if self._rebuild_queue_only:
-            if recovered_jobs:
-                state.index["_persist_after_load"] = True
-            return
-        # A queued rebuild must claim and persist ownership before model IO.
-        # Rehydration runs under the repository lock; probing the embedder here
-        # would block the host before the queued job can become running.
-        rebuilding = any(job.status in {"queued", "running"} for job in state.rebuild_jobs.values())
-        # Preserve the committed vectors until the owned rebuild validates a replacement.
-        dirty = False if rebuilding else backfill_missing_embeddings(self._vector.embedder, state)
-        self._renumber_chunks(state)
-        # Rewriting the whole vector store on every rehydration costs seconds for
-        # a few thousand chunks and blocks every knowledge reader. Only project it
-        # again when the chunk set actually changed since the last sync.
-        digest = _chunks_source_digest(state)
-        status = self._vector._vector_index_status(state.dataset_id)
-        expected_chunks = self._vector._expected_projection_chunks(state)
-        need_sync = self._vector.backend is not None and (
-            dirty
-            or self._vector.loaded_projections.get(state.dataset_id)
-            != (self._vector.backend, digest)
-            or state.index.get("vector_backend_sync_status") != "synced"
-            or not status.get("index_exists")
-            or int(status.get("chunk_count") or 0) != expected_chunks
-        )
-        if need_sync:
-            self._vector._sync_vector_index_locked(state)
-        self._vector._refresh_index_metadata(state)
-        if need_sync or dirty or recovered_jobs:
-            state.index["_persist_after_load"] = True
 
     def ingest_document(
         self,
@@ -422,176 +322,13 @@ class DatasetRagApplicationService:
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         automatic: bool = False,
     ) -> dict[str, Any]:
-        """Re-fetch one document from its recorded external source and version it.
-
-        Knowledge bases that sync Confluence / Notion / web pages keep the source
-        coordinates so a re-sync produces a new version instead of a duplicate
-        document. Unchanged content returns ``changed=false`` without a new version.
-        """
-        from app.application.dataset_rag.document_acl import document_visible_to
-
-        dataset_key = _clean_key(dataset_id, default="default")
-        doc_key = str(document_id or "").strip()
-        context = _coerce_access_context(access_context)
-        denied = _ensure_dataset_permission(
-            context, DATASET_WRITE_PERMISSION, dataset_id=dataset_key
-        )
-        if denied is not None:
-            return denied
-        tenant_key, denied = _resolve_tenant_for_access(
-            context,
-            tenant_id,
-            required_permission=DATASET_WRITE_PERMISSION,
-            default_without_context="",
-            dataset_id=dataset_key,
-        )
-        if denied is not None:
-            return denied
-        with self._repository.lock:
-            state = self._repository.datasets.get(dataset_key)
-            document = state.documents.get(doc_key) if state is not None else None
-            snapshot = deepcopy(document.to_dict()) if document is not None else None
-        if snapshot is None or not document_visible_to(snapshot.get("metadata"), context):
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "document_id": doc_key,
-                "error_code": "dataset_document_not_found",
-                "message": "document not found",
-            }
-        denied = _ensure_tenant_allowed(
-            context,
-            str(snapshot.get("tenant_id") or ""),
-            dataset_id=dataset_key,
-            operation="refresh_document",
-        )
-        if denied is not None:
-            denied["document_id"] = doc_key
-            return denied
-        if tenant_key and tenant_key != str(snapshot.get("tenant_id") or ""):
-            return {"success": False, "error_code": "dataset_source_scope_changed"}
-        tenant_key = str(snapshot.get("tenant_id") or "")
-        metadata = dict(snapshot.get("metadata") or {})
-        coordinates = source_coordinates(metadata)
-        if coordinates is None:
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "document_id": doc_key,
-                "error_code": "dataset_refresh_unsupported",
-                "message": "该文档没有可刷新的外部来源（支持 url / confluence / feishu / notion）",
-            }
-        kind, ref = coordinates
-        if automatic:
-            from app.application.dataset_rag.source_authority import source_access
-
-            context = source_access(
-                snapshot, storage_path=self._repository.storage_path, dataset_id=dataset_key
-            )
-            if context is None or not document_visible_to(metadata, context):
-                return {"success": False, "error_code": "dataset_source_authority_unavailable"}
-            access_context = context
-        try:
-            text, source_label, extra_metadata = fetch_source_text(kind, ref)
-        except ValueError as exc:
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "document_id": doc_key,
-                "error_code": "dataset_refresh_failed",
-                "message": str(exc),
-            }
-        if not str(text or "").strip():
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "document_id": doc_key,
-                "error_code": "dataset_refresh_failed",
-                "message": "来源返回空正文",
-            }
-        from app.infrastructure.document_parsing.request_budget import request_timeout
-
-        request_timeout(15)
-        if automatic:
-            context = source_access(
-                snapshot, storage_path=self._repository.storage_path, dataset_id=dataset_key
-            )
-            if context is None or not document_visible_to(metadata, context):
-                return {"success": False, "error_code": "dataset_source_authority_unavailable"}
-            access_context = context
-        fresh_hash = hashlib.sha256(str(text).strip().encode("utf-8")).hexdigest()
-        synced_at = _utc_now_iso()
-
-        def source_write_guard() -> None:
-            from app.infrastructure.document_parsing.errors import DocumentSourceError
-            from app.infrastructure.document_parsing.request_budget import (
-                assert_source_write_allowed,
-            )
-
-            assert_source_write_allowed()
-            if automatic:
-                latest_access = source_access(
-                    snapshot, storage_path=self._repository.storage_path, dataset_id=dataset_key
-                )
-                if latest_access is None or not document_visible_to(metadata, latest_access):
-                    raise DocumentSourceError("source authorization changed before commit")
-
-        if fresh_hash == str(metadata.get("document_content_hash") or ""):
-            if not self._mark_source_synced(
-                dataset_key,
-                doc_key,
-                synced_at,
-                expected=snapshot,
-                guard=source_write_guard if automatic else None,
-            ):
-                return {"success": False, "error_code": "dataset_source_changed_during_refresh"}
-            return {
-                "success": True,
-                "dataset_id": dataset_key,
-                "document_id": doc_key,
-                "changed": False,
-                "version": int(snapshot.get("version") or 1),
-                "document": snapshot,
-                "last_source_sync_at": synced_at,
-            }
-        chunk_strategy = str(metadata.pop("chunk_strategy", "") or "semantic")
-        chunk_size = int(metadata.pop("chunk_size", 500) or 500)
-        chunk_overlap = int(metadata.pop("chunk_overlap", 50) or 50)
-        for key in (
-            "document_content_hash",
-            "document_version",
-            "version_label",
-            "ingest_idempotency_key",
-            "ingest_fingerprint",
-        ):
-            metadata.pop(key, None)
-        metadata.update(extra_metadata)
-        metadata["last_source_sync_at"] = synced_at
-        result = self._documents.ingest_document(
-            dataset_id=dataset_key,
-            # 版本按 source 归属，刷新必须沿用原 source，否则会被当成新文档从 v1 开始。
-            source=str(snapshot.get("source") or source_label or ""),
-            text=str(text),
-            document_id=doc_key,
-            chunk_strategy=chunk_strategy,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            metadata=metadata,
-            tenant_id=tenant_key,
+        return self._sources.refresh_document(
+            dataset_id,
+            document_id,
+            tenant_id=tenant_id,
             access_context=access_context,
-            expected_document_snapshot=snapshot,
-            expected_source_version=int(snapshot.get("version") or 1),
-            source_write_guard=source_write_guard if automatic else None,
+            automatic=automatic,
         )
-        response = dict(result)
-        response.update(
-            {
-                "changed": bool(result.get("success")),
-                "previous_version": int(snapshot.get("version") or 1),
-                "source_kind": kind,
-            }
-        )
-        return response
 
     def _mark_source_synced(
         self,
@@ -602,17 +339,9 @@ class DatasetRagApplicationService:
         expected: dict,
         guard: Callable[[], None] | None = None,
     ) -> bool:
-        """内容未变时也记录同步时间，避免批量同步反复抓同一来源。"""
-        with self._repository.lock:
-            state = self._repository.datasets.get(dataset_id)
-            document = state.documents.get(document_id) if state is not None else None
-            if document is None or document.to_dict() != expected:
-                return False
-            if guard is not None:
-                guard()
-            document.metadata = {**(document.metadata or {}), "last_source_sync_at": synced_at}
-            self._repository._persist_locked()
-            return True
+        return self._sources._mark_source_synced(
+            dataset_id, document_id, synced_at, expected=expected, guard=guard
+        )
 
     def refresh_documents(
         self,
@@ -623,110 +352,13 @@ class DatasetRagApplicationService:
         limit: int = 50,
         max_age_hours: float | None = None,
     ) -> dict[str, Any]:
-        """Re-sync every document in the dataset that records external coordinates.
-
-        Mature knowledge bases offer a scheduled / bulk source sync; per-document
-        refresh alone cannot catch a whole Confluence space. Documents without a
-        recorded source are counted as skipped instead of failing the batch.
-        """
-        from app.application.dataset_rag.document_acl import document_visible_to
-
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        denied = _ensure_dataset_permission(
-            context, DATASET_WRITE_PERMISSION, dataset_id=dataset_key
+        return self._sources.refresh_documents(
+            dataset_id,
+            tenant_id=tenant_id,
+            access_context=access_context,
+            limit=limit,
+            max_age_hours=max_age_hours,
         )
-        if denied is not None:
-            return denied
-        tenant_key, denied = _resolve_tenant_for_access(
-            context,
-            tenant_id,
-            required_permission=DATASET_WRITE_PERMISSION,
-            default_without_context="",
-            dataset_id=dataset_key,
-        )
-        if denied is not None:
-            return denied
-        with self._repository.lock:
-            state = self._repository.datasets.get(dataset_key)
-            snapshots = (
-                [document.to_dict() for document in state.documents.values()]
-                if state is not None
-                else []
-            )
-        candidates: list[dict[str, Any]] = []
-        skipped = 0
-        fresh = 0
-        cutoff = (
-            datetime.now(UTC) - timedelta(hours=float(max_age_hours))
-            if max_age_hours is not None and float(max_age_hours) > 0
-            else None
-        )
-        for snapshot in sorted(snapshots, key=lambda item: str(item.get("document_id") or "")):
-            if tenant_key and str(snapshot.get("tenant_id") or "") != tenant_key:
-                continue
-            if not document_visible_to(snapshot.get("metadata"), context):
-                continue
-            if source_coordinates(snapshot.get("metadata")) is None:
-                skipped += 1
-                continue
-            if cutoff is not None:
-                synced_at = _source_synced_at(snapshot.get("metadata"))
-                if synced_at is not None and synced_at >= cutoff:
-                    fresh += 1
-                    continue
-            candidates.append(snapshot)
-        bounded = max(1, min(int(limit), 200))
-        results: list[dict[str, Any]] = []
-        changed = unchanged = failed = 0
-        for snapshot in candidates[:bounded]:
-            doc_id = str(snapshot.get("document_id") or "")
-            outcome = self.refresh_document(
-                dataset_key,
-                doc_id,
-                tenant_id=tenant_key,
-                access_context=access_context,
-            )
-            if not outcome.get("success"):
-                failed += 1
-                results.append(
-                    {
-                        "document_id": doc_id,
-                        "source": str(snapshot.get("source") or ""),
-                        "status": "failed",
-                        "error_code": str(outcome.get("error_code") or "dataset_refresh_failed"),
-                        "message": str(outcome.get("message") or ""),
-                    }
-                )
-                continue
-            is_changed = bool(outcome.get("changed"))
-            changed += int(is_changed)
-            unchanged += int(not is_changed)
-            raw_document = outcome.get("document")
-            document = raw_document if isinstance(raw_document, dict) else {}
-            results.append(
-                {
-                    "document_id": doc_id,
-                    "source": str(snapshot.get("source") or ""),
-                    "status": "changed" if is_changed else "unchanged",
-                    "version": int(document.get("version") or outcome.get("version") or 0),
-                }
-            )
-        return {
-            "success": True,
-            "dataset_id": dataset_key,
-            "tenant_id": tenant_key,
-            "total": len(candidates),
-            "processed": len(results),
-            "changed": changed,
-            "unchanged": unchanged,
-            "failed": failed,
-            "skipped": skipped,
-            "fresh": fresh,
-            "max_age_hours": float(max_age_hours) if max_age_hours is not None else 0.0,
-            "truncated": len(candidates) > bounded,
-            "documents": results,
-        }
 
     def refresh_all_due_sources(
         self,
@@ -869,32 +501,6 @@ class DatasetRagApplicationService:
     ) -> dict[str, Any]:
         return self._rebuild.get_rebuild_job(dataset_id, job_id, access_context=access_context)
 
-    def _schedule_rebuild_jobs(self) -> None:
-        self._rebuild._schedule_rebuild_jobs()
-
-    def _claim_next_rebuild_jobs_locked(self, *, limit: int | None = None) -> list[tuple[str, str]]:
-        return self._rebuild._claim_next_rebuild_jobs_locked(limit=limit)
-
-    def _start_rebuild_threads(self, starts: list[tuple[str, str]]) -> None:
-        self._rebuild._start_rebuild_threads(starts)
-
-    def _run_rebuild_job(
-        self, dataset_id: str, job_id: str, *, claimed: bool = False, schedule_next: bool = True
-    ) -> None:
-        self._rebuild._run_rebuild_job(
-            dataset_id, job_id, claimed=claimed, schedule_next=schedule_next
-        )
-
-    def _rebuild_job_to_dict_locked(
-        self, state: _DatasetState, job: DatasetRebuildJob
-    ) -> dict[str, Any]:
-        return self._rebuild._rebuild_job_to_dict_locked(state, job)
-
-    def _rebuild_queue_summary_locked(
-        self, state: _DatasetState, *, tenant_id_filter: str = ""
-    ) -> dict[str, Any]:
-        return self._rebuild._rebuild_queue_summary_locked(state, tenant_id_filter=tenant_id_filter)
-
     def status(
         self,
         dataset_id: str = "",
@@ -987,6 +593,25 @@ class DatasetRagApplicationService:
             )
         return result
 
+    def set_chunk_enabled(
+        self,
+        dataset_id: str,
+        document_id: str,
+        key: str,
+        *,
+        version: int,
+        enabled: bool,
+        access_context: DatasetAccessContext | dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        return self._documents.set_chunk_enabled(
+            dataset_id,
+            document_id,
+            key,
+            version=version,
+            enabled=enabled,
+            access_context=access_context,
+        )
+
     def document_chunks(
         self,
         dataset_id: str,
@@ -1030,26 +655,16 @@ class DatasetRagApplicationService:
         tenant_id: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Record whether an answer was useful (thumb up/down) for quality review."""
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        tenant_key, denied = feedback_tenant(context, tenant_id, dataset_id=dataset_key)
-        if denied is not None:
-            return denied
-        try:
-            record = self._feedback.record(
-                dataset_id=dataset_key,
-                tenant_id=tenant_key,
-                rating=str(rating or "").strip().lower(),
-                query=query,
-                answer=answer,
-                comment=comment,
-                citations=citations,
-                actor_id=str(getattr(context, "actor_id", "") or ""),
-            )
-        except ValueError as exc:
-            return {"success": False, "dataset_id": dataset_key, "message": str(exc)}
-        return {"success": True, "dataset_id": dataset_key, "feedback": record}
+        return self._quality.record_feedback(
+            dataset_id=dataset_id,
+            rating=rating,
+            query=query,
+            answer=answer,
+            comment=comment,
+            citations=citations,
+            tenant_id=tenant_id,
+            access_context=access_context,
+        )
 
     def feedback_summary(
         self,
@@ -1059,19 +674,9 @@ class DatasetRagApplicationService:
         limit: int = 20,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        tenant_key, denied = feedback_tenant(context, tenant_id, dataset_id=dataset_key)
-        if denied is not None:
-            return denied
-        summary = self._feedback.summary(
-            dataset_id=dataset_key,
-            tenant_id=tenant_key,
-            limit=limit,
-            repository=self._repository,
-            context=context,
+        return self._quality.feedback_summary(
+            dataset_id, tenant_id=tenant_id, limit=limit, access_context=access_context
         )
-        return {"success": True, "dataset_id": dataset_key, **summary}
 
     def query_gaps(
         self,
@@ -1081,25 +686,9 @@ class DatasetRagApplicationService:
         limit: int = 20,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Questions that retrieved no usable evidence, most frequent first."""
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        tenant_key, denied = _resolve_tenant_for_access(
-            context,
-            tenant_id,
-            required_permission=DATASET_READ_PERMISSION,
-            default_without_context="",
-            dataset_id=dataset_key,
+        return self._quality.query_gaps(
+            dataset_id, tenant_id=tenant_id, limit=limit, access_context=access_context
         )
-        if denied is not None:
-            return denied
-        rows = self._query_gaps.list(dataset_id=dataset_key, tenant_id=tenant_key, limit=limit)
-        return {
-            "success": True,
-            "dataset_id": dataset_key,
-            "gaps": rows,
-            "total": len(rows),
-        }
 
     def clear_query_gaps(
         self,
@@ -1108,29 +697,12 @@ class DatasetRagApplicationService:
         tenant_id: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        tenant_key, denied = _resolve_tenant_for_access(
-            context,
-            tenant_id,
-            required_permission=DATASET_WRITE_PERMISSION,
-            default_without_context="",
-            dataset_id=dataset_key,
+        return self._quality.clear_query_gaps(
+            dataset_id, tenant_id=tenant_id, access_context=access_context
         )
-        if denied is not None:
-            return denied
-        removed = self._query_gaps.clear(dataset_id=dataset_key, tenant_id=tenant_key)
-        return {"success": True, "dataset_id": dataset_key, "removed": removed}
 
     def _record_query_gap(self, dataset_id: str, query: str, tenant_id: str) -> None:
-        try:
-            self._query_gaps.record(
-                dataset_id=_clean_key(dataset_id, default="default"),
-                tenant_id=_clean_key(tenant_id, default="") if tenant_id else "",
-                query=query,
-            )
-        except RECOVERABLE_ERRORS:
-            pass
+        return self._quality._record_query_gap(dataset_id, query, tenant_id)
 
     def synonyms(
         self,
@@ -1195,95 +767,9 @@ class DatasetRagApplicationService:
         tenant_id: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Export a portable dataset snapshot (documents, chunks, synonyms)."""
-        from app.application.dataset_rag.document_acl import document_visible_to
-
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        tenant_key, denied = _resolve_tenant_for_access(
-            context,
-            tenant_id,
-            required_permission=DATASET_READ_PERMISSION,
-            default_without_context="",
-            dataset_id=dataset_key,
+        return self._transfer.export_dataset(
+            dataset_id, tenant_id=tenant_id, access_context=access_context
         )
-        if denied is not None:
-            return denied
-        with self._repository.lock:
-            state = self._repository.datasets.get(dataset_key)
-            if state is None:
-                return {
-                    "success": False,
-                    "dataset_id": dataset_key,
-                    "message": "dataset not found",
-                    "error_code": "dataset_not_found",
-                }
-            restricted = {
-                (chunk.metadata or {}).get("document_id")
-                for chunk in state.chunks
-                if not document_visible_to(chunk.metadata, context)
-            }
-            documents = [
-                doc.to_dict()
-                for doc in state.documents.values()
-                if (not tenant_key or doc.tenant_id == tenant_key)
-                and document_visible_to(doc.metadata, context)
-            ]
-            visible_ids = {row["document_id"] for row in documents}
-            if restricted.intersection(visible_ids):
-                return {
-                    "success": False,
-                    "dataset_id": dataset_key,
-                    "error_code": "dataset_export_partial_document",
-                    "message": "some chunks of an otherwise visible document are restricted",
-                }
-            for row in documents:
-                row["metadata"] = {
-                    k: v for k, v in row["metadata"].items() if not k.startswith("_")
-                }
-            chunks = []
-            for chunk in state.chunks:
-                metadata = chunk.metadata or {}
-                key = metadata.get("document_id")
-                if key in state.documents:
-                    if key in visible_ids:
-                        chunks.append(_chunk_to_dict(chunk, public=True))
-                    continue
-                owner = metadata.get("tenant_id")
-                if (tenant_key and tenant_key != owner) or not document_visible_to(
-                    metadata, context
-                ):
-                    continue
-                if not isinstance(owner, str) or not owner.strip():
-                    return {
-                        "success": False,
-                        "dataset_id": dataset_key,
-                        "error_code": "dataset_export_unbound_chunks",
-                        "message": "standalone chunk has no verifiable tenant",
-                    }
-                # Some early worksheet snapshots have only chunk rows, with a
-                # source document reference but no document record.
-                chunks.append({**_chunk_to_dict(chunk, public=True), "standalone": True})
-            synonyms = normalize_synonyms((state.index or {}).get("synonyms"))
-            qa_pairs = (
-                scoped_qa_pairs(state.index, tenant_key)
-                if tenant_key
-                else deepcopy(state.index.get("qa_pairs", []))
-            )
-        return {
-            "success": True,
-            "version": 1,
-            "dataset_id": dataset_key,
-            "exported_at": _utc_now_iso(),
-            "tenant_id": tenant_key,
-            "documents": documents,
-            "chunks": chunks,
-            "synonyms": synonyms,
-            "qa_pairs": qa_pairs,
-            "document_count": len(documents),
-            "chunk_count": len(chunks),
-            "qa_pair_count": len(qa_pairs),
-        }
 
     def import_dataset(
         self,
@@ -1293,125 +779,9 @@ class DatasetRagApplicationService:
         overwrite: bool = False,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Restore visible v1 records into the actor's tenant under one store lock.
-
-        Other tenants, ACL-hidden documents, and the rebuild queue retain their
-        original ownership. Shared synonyms must match for a partitioned restore.
-        """
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        denied = _ensure_dataset_permission(
-            context, DATASET_WRITE_PERMISSION, dataset_id=dataset_key
+        return self._transfer.import_dataset(
+            dataset_id, payload, overwrite=overwrite, access_context=access_context
         )
-        if denied is not None:
-            return denied
-        actor_tenant = _clean_key(str(getattr(context, "tenant_id", "") or ""), default="")
-        if not actor_tenant and context is not None and not context.is_admin:
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "message": "actor tenant context is required",
-                "error_code": "dataset_permission_denied",
-            }
-        from app.application.dataset_rag.document_acl import document_visible_to
-        from app.application.dataset_rag.portable_backup import parse_portable_backup
-        from app.application.dataset_rag.qa_pairs import MAX_QA_PAIRS
-
-        def invalid(message: str) -> dict[str, Any]:
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "error_code": "dataset_import_invalid",
-                "message": message,
-            }
-
-        try:
-            backup = parse_portable_backup(
-                payload, dataset_key=dataset_key, actor_tenant=actor_tenant
-            )
-        except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
-            return invalid(str(exc))
-
-        with self._repository.lock:
-            existing = self._repository.datasets.get(dataset_key)
-            state = deepcopy(existing) if existing is not None else _DatasetState(dataset_key)
-            protected = {
-                key
-                for key, doc in state.documents.items()
-                if doc.tenant_id != backup.actor_tenant
-                or not document_visible_to(doc.metadata, context)
-            }
-            retained_standalone = []
-            own_standalone = False
-            for chunk in state.chunks:
-                metadata = chunk.metadata or {}
-                key = metadata.get("document_id")
-                visible = document_visible_to(metadata, context)
-                if key not in state.documents:
-                    if metadata.get("tenant_id") == backup.actor_tenant and visible:
-                        own_standalone = True
-                    else:
-                        retained_standalone.append(chunk)
-                        if key:
-                            protected.add(key)
-                elif not visible:
-                    protected.add(key)
-            if protected.intersection(backup.documents.keys() | backup.standalone_ids):
-                return {
-                    "success": False,
-                    "dataset_id": dataset_key,
-                    "error_code": "dataset_document_conflict",
-                    "message": "backup document identity unavailable",
-                }
-            other_qa = [
-                pair
-                for pair in state.index.get("qa_pairs", [])
-                if pair.get("tenant_id") != backup.actor_tenant
-            ]
-            own_data = (
-                own_standalone
-                or (set(state.documents) - protected)
-                or scoped_qa_pairs(state.index, backup.actor_tenant)
-            )
-            if own_data and not overwrite:
-                return {
-                    "success": False,
-                    "dataset_id": dataset_key,
-                    "error_code": "dataset_not_empty",
-                    "message": "dataset already has records; pass overwrite=true",
-                }
-            if len(other_qa) + len(backup.qa_pairs) > MAX_QA_PAIRS:
-                return invalid("restored QA exceeds dataset limit")
-            if (
-                protected or retained_standalone or other_qa
-            ) and backup.synonyms != normalize_synonyms(state.index.get("synonyms")):
-                return invalid("restore would replace shared dataset synonyms")
-            state.documents = {key: doc for key, doc in state.documents.items() if key in protected}
-            state.chunks = [
-                chunk
-                for chunk in state.chunks
-                if (chunk.metadata or {}).get("document_id") in state.documents
-            ]
-            state.documents.update(backup.documents)
-            state.chunks.extend(retained_standalone)
-            state.chunks.extend(backup.chunks)
-            state.index["synonyms"] = backup.synonyms
-            state.index["qa_pairs"] = [
-                *other_qa,
-                *({**pair, "tenant_id": backup.actor_tenant} for pair in backup.qa_pairs),
-            ]
-            self._prepare_loaded_state(state)
-            state.index.pop("_persist_after_load", None)
-            self._repository.datasets[dataset_key] = state
-            self._repository._persist_locked()
-        return {
-            "success": True,
-            "dataset_id": dataset_key,
-            "document_count": len(backup.documents),
-            "chunk_count": len(backup.chunks),
-            "synonym_count": len(backup.synonyms),
-            "qa_pair_count": len(backup.qa_pairs),
-        }
 
     def create_api_key(
         self,
@@ -1420,32 +790,9 @@ class DatasetRagApplicationService:
         label: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Issue a read-only external key; the raw key is returned exactly once."""
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        denied = _ensure_dataset_permission(
-            context, DATASET_ADMIN_PERMISSION, dataset_id=dataset_key
+        return self._public_access.create_api_key(
+            dataset_id, label=label, access_context=access_context
         )
-        if denied is not None:
-            return denied
-        tenant = _clean_key(str(getattr(context, "tenant_id", "") or ""), default="")
-        if not tenant:
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "message": "actor tenant context is required for API keys",
-                "error_code": "dataset_permission_denied",
-            }
-        try:
-            row = self._api_keys.create(dataset_id=dataset_key, tenant_id=tenant, label=label)
-        except DatasetApiKeyCapacityError as exc:
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "error_code": "dataset_api_key_capacity_reached",
-                "message": str(exc),
-            }
-        return {"success": True, "dataset_id": dataset_key, **row}
 
     def list_api_keys(
         self,
@@ -1453,20 +800,7 @@ class DatasetRagApplicationService:
         *,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        denied = _ensure_dataset_permission(
-            context, DATASET_ADMIN_PERMISSION, dataset_id=dataset_key
-        )
-        if denied is not None:
-            return denied
-        rows = self._api_keys.list(dataset_id=dataset_key)
-        return {
-            "success": True,
-            "dataset_id": dataset_key,
-            "keys": rows,
-            "total": len(rows),
-        }
+        return self._public_access.list_api_keys(dataset_id, access_context=access_context)
 
     def revoke_api_key(
         self,
@@ -1475,15 +809,9 @@ class DatasetRagApplicationService:
         *,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        dataset_key = _clean_key(dataset_id, default="default")
-        context = _coerce_access_context(access_context)
-        denied = _ensure_dataset_permission(
-            context, DATASET_ADMIN_PERMISSION, dataset_id=dataset_key
+        return self._public_access.revoke_api_key(
+            dataset_id, token_id, access_context=access_context
         )
-        if denied is not None:
-            return denied
-        removed = self._api_keys.revoke(dataset_id=dataset_key, token_id=str(token_id or ""))
-        return {"success": True, "dataset_id": dataset_key, "revoked": removed}
 
     def public_query(
         self,
@@ -1496,111 +824,15 @@ class DatasetRagApplicationService:
         mmr_lambda: float = 0.0,
         expand_section: bool = False,
     ) -> dict[str, Any]:
-        """External read-only query authenticated by a dataset API key."""
-        resolved = self._api_keys.resolve(api_key)
-        if resolved is None:
-            return {
-                "success": False,
-                "error_code": "knowledge_api_key_invalid",
-                "message": "invalid, revoked or legacy API key; issue a new key",
-                "chunks": [],
-            }
-        context = DatasetAccessContext(
-            actor_id=f"api:{resolved['token_id']}",
-            tenant_id=resolved["tenant_id"],
-            permissions=frozenset({DATASET_READ_PERMISSION}),
-            is_admin=False,
-        )
-        result = self.query(
-            dataset_id=resolved["dataset_id"],
+        return self._public_access.public_query(
+            api_key=api_key,
             query=query,
-            top_k=max(1, min(int(top_k or 5), 20)),
-            tenant_id=resolved["tenant_id"],
-            metadata_filter=metadata_filter or {},
-            rerank=False,
-            access_context=context,
+            top_k=top_k,
+            metadata_filter=metadata_filter,
             retrieval_mode=retrieval_mode,
             mmr_lambda=mmr_lambda,
             expand_section=expand_section,
         )
-        for chunk in result.get("chunks") or []:
-            metadata = chunk.get("metadata")
-            if isinstance(metadata, dict):
-                metadata.pop("acl", None)
-                metadata.pop("tenant_id", None)
-        result.pop("citations", None)
-        result["answer"] = ""
-        result["dataset_id"] = resolved["dataset_id"]
-        return result
-
-    def _resolve_file_path(self, file_path: str) -> Path:
-        return self._parser._resolve_file_path(file_path)
-
-    def _allowed_file_roots(self) -> list[Path]:
-        return self._parser._allowed_file_roots()
-
-    def _extract_file_text(self, path: Path) -> tuple[str, str, dict[str, Any]]:
-        return self._parser._extract_file_text(path)
-
-    def _extract_pdf_text(self, path: Path) -> tuple[str, str, dict[str, Any]]:
-        return self._parser._extract_pdf_text(path)
-
-    def _extract_docx_text(self, path: Path) -> tuple[str, str, dict[str, Any]]:
-        return self._parser._extract_docx_text(path)
-
-    def _extract_pptx_text(self, path: Path) -> tuple[str, str, dict[str, Any]]:
-        return self._parser._extract_pptx_text(path)
-
-    def _extract_excel_text(self, path: Path) -> tuple[str, str, dict[str, Any]]:
-        return self._parser._extract_excel_text(path)
-
-    def _extract_xlsx_text(self, path: Path) -> tuple[str, str, dict[str, Any]]:
-        return self._parser._extract_xlsx_text(path)
-
-    def _extract_xls_text(self, path: Path) -> tuple[str, str, dict[str, Any]]:
-        return self._parser._extract_xls_text(path)
-
-    def _split_text(self, text: str, *, strategy: str, chunk_size: int, chunk_overlap: int):
-        return self._parser._split_text(
-            text, strategy=strategy, chunk_size=chunk_size, chunk_overlap=chunk_overlap
-        )
-
-    def _query_vector_index_candidates(
-        self,
-        *,
-        dataset_id: str,
-        query: str,
-        top_k: int,
-        tenant_id: str,
-        version: str | int,
-        metadata_filter: dict[str, Any],
-    ) -> list[RetrievedChunk] | None:
-        return self._vector._query_vector_index_candidates(
-            dataset_id=dataset_id,
-            query=query,
-            top_k=top_k,
-            tenant_id=tenant_id,
-            version=version,
-            metadata_filter=metadata_filter,
-        )
-
-    def _sync_vector_index_locked(self, state: _DatasetState) -> None:
-        self._vector._sync_vector_index_locked(state)
-
-    def _vector_index_backend_name(self) -> str:
-        return self._vector._vector_index_backend_name()
-
-    def _vector_index_status(self, dataset_id: str) -> dict[str, Any]:
-        return self._vector._vector_index_status(dataset_id)
-
-    def _refresh_index_metadata(self, state: _DatasetState) -> None:
-        self._vector._refresh_index_metadata(state)
-
-    def _load_persisted_state(self) -> None:
-        self._repository._load_persisted_state()
-
-    def _persist_locked(self) -> None:
-        self._repository._persist_locked()
 
     def answer(
         self,
@@ -1623,30 +855,25 @@ class DatasetRagApplicationService:
         keyword_weight: float = 1.0,
         expand_section: bool = False,
     ) -> dict[str, Any]:
-        result = self.query(
+        return self._answers.answer(
             dataset_id=dataset_id,
             query=query,
             top_k=top_k,
+            llm_call=llm_call,
             tenant_id=tenant_id,
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
             access_context=access_context,
-            context_window=1,
             history=history,
             min_relevance=min_relevance,
+            max_context_chars=max_context_chars,
             mmr_lambda=mmr_lambda,
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
             expand_section=expand_section,
         )
-        synthesized = self._synthesize_answer(
-            result, llm_call=llm_call, max_context_chars=max_context_chars
-        )
-        if synthesized.get("no_answer") and result.get("chunks"):
-            self._record_query_gap(dataset_id, query, str(result.get("tenant_id") or tenant_id))
-        return synthesized
 
     def multi_query(
         self,
@@ -1669,122 +896,25 @@ class DatasetRagApplicationService:
         expand_section: bool = False,
         _answer_gap_scopes: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
-        """Query several datasets and rank their pooled candidates on one scale.
-
-        Mature knowledge bases (Dify / FastGPT / RAGFlow) let one question span a
-        whole knowledge-base group; per-dataset query alone cannot answer that.
-        Per-dataset scores are rank-based and saturate at the same value, so fusion
-        pools each dataset's candidates and re-runs hybrid retrieval over the union
-        instead of comparing incomparable per-dataset scores. Each dataset keeps
-        its own tenant and ACL checks - pooling never widens visibility.
-        """
-        keys: list[str] = []
-        for raw in dataset_ids or []:
-            key = str(raw or "").strip()
-            if key and key not in keys:
-                keys.append(key)
-        if not keys:
-            return {
-                "success": False,
-                "message": "dataset_ids is required",
-                "dataset_ids": [],
-                "query": query,
-                "chunks": [],
-                "citations": [],
-                "answer": "",
-            }
-        original_query = query
-        rewritten = ""
-        if history:
-            from app.infrastructure.llm.query_rewrite import rewrite_query
-
-            rewritten = rewrite_query(query, history)
-            if rewritten:
-                query = rewritten
-        finals = max(1, min(int(top_k), 50))
-        candidate_k = max(finals * 4, 20)
-        results: list[tuple[str, dict[str, Any]]] = []
-        failures: list[dict[str, Any]] = []
-        pooled: list[dict[str, Any]] = []
-        for key in keys:
-            result = self.query(
-                dataset_id=key,
-                query=query,
-                top_k=candidate_k,
-                tenant_id=tenant_id,
-                version=version,
-                metadata_filter=metadata_filter,
-                rerank=False,
-                access_context=access_context,
-                context_window=context_window,
-                min_relevance=min_relevance,
-                retrieval_mode=retrieval_mode,
-                vector_weight=vector_weight,
-                keyword_weight=keyword_weight,
-                expand_section=expand_section,
-                # Retrieval uses the shared rewrite; gap accounting uses the user's text.
-                _gap_original_query=original_query,
-            )
-            if not result.get("success"):
-                failures.append(
-                    {"dataset_id": key, "message": str(result.get("message") or "query failed")}
-                )
-                continue
-            results.append((key, result))
-            if (_answer_gap_scopes is not None and result.get("chunks")
-                    and result.get("answer_grounded") is False):
-                _answer_gap_scopes.append((key, str(result.get("tenant_id") or tenant_id)))
-            for row in result.get("chunks") or []:
-                if not isinstance(row, dict):
-                    continue
-                raw_metadata = row.get("metadata")
-                metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
-                pooled.append(
-                    {
-                        **row,
-                        "dataset_id": key,
-                        "metadata": {**metadata, "_dataset_id": key},
-                    }
-                )
-        fused = self._pool_retrieve(
-            pooled,
-            query,
-            finals,
+        return self._answers.multi_query(
+            dataset_ids=dataset_ids,
+            query=query,
+            top_k=top_k,
+            tenant_id=tenant_id,
+            version=version,
+            metadata_filter=metadata_filter,
             rerank=rerank,
+            access_context=access_context,
+            context_window=context_window,
+            history=history,
+            min_relevance=min_relevance,
             mmr_lambda=mmr_lambda,
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
+            expand_section=expand_section,
+            _answer_gap_scopes=_answer_gap_scopes,
         )
-        grounding = evidence_grounding(query, [_dict_to_retrieved_chunk(row) for row in fused])
-        threshold = resolve_min_relevance(min_relevance)
-        payload: dict[str, Any] = {
-            "success": bool(results),
-            "dataset_ids": keys,
-            "query": query,
-            "chunks": fused,
-            "citations": [],
-            "answer": "",
-            "grounding": round(grounding, 4),
-            "min_relevance": round(threshold, 4),
-            "answer_grounded": grounding >= threshold,
-            "tenant_id": str(results[0][1].get("tenant_id") if results else ""),
-            "version": str(version or ""),
-            "datasets": [
-                {
-                    "dataset_id": key,
-                    "vector_backend_used": bool(result.get("vector_backend_used")),
-                    "index": result.get("index") or {},
-                }
-                for key, result in results
-            ],
-        }
-        if rewritten:
-            payload["original_query"] = original_query
-            payload["query_rewritten"] = True
-        if failures:
-            payload["failed_datasets"] = failures
-        return payload
 
     def _pool_retrieve(
         self,
@@ -1798,78 +928,16 @@ class DatasetRagApplicationService:
         vector_weight: float = 1.0,
         keyword_weight: float = 1.0,
     ) -> list[dict[str, Any]]:
-        """Rank pooled candidates from several datasets on a single scoring scale."""
-        if not pooled:
-            return []
-        rows: dict[tuple[str, str, int], dict[str, Any]] = {}
-        for row in pooled:
-            raw_metadata = row.get("metadata")
-            metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
-            key = (
-                str(metadata.get("_dataset_id") or ""),
-                str(metadata.get("document_id") or row.get("source") or ""),
-                int(row.get("chunk_index") or 0),
-            )
-            rows.setdefault(key, row)
-        chunks = [_dict_to_retrieved_chunk(row) for row in rows.values()]
-        # 向量/BM25 两条通道各自默认只取 10 条；候选池要做 MMR 时必须全量排序，
-        # 否则长尾里的独立文档根本进不了池子。
-        retriever = HybridRetriever(
-            embedder=self._vector.embedder,
-            top_k=len(chunks),
-            top_k_vector=len(chunks),
-            top_k_bm25=len(chunks),
-            mode=retrieval_mode,
+        return self._answers._pool_retrieve(
+            pooled,
+            query,
+            top_k,
+            rerank=rerank,
+            mmr_lambda=mmr_lambda,
+            retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
         )
-        retriever.index(chunks)
-        top = retriever.retrieve(query)
-        from app.application.dataset_rag.retrieval import (
-            _auto_rerank_available,
-            _rerank_chunks,
-            _semantic_rerank_chunks,
-        )
-        from app.application.dataset_rag.retrieval_policy import (
-            mmr_rerank,
-            resolve_mmr_lambda,
-        )
-
-        auto = False if rerank else _auto_rerank_available()
-        lambda_value = resolve_mmr_lambda(mmr_lambda)
-        # MMR 需要完整候选池才能在长尾里挑出「不同文档」；池子本身已按
-        # 每个库的候选上限收敛，不会无限膨胀。
-        retrieve_k = len(top) if lambda_value > 0 else top_k
-        if rerank or auto:
-            top = _semantic_rerank_chunks(
-                query, top, top_k=retrieve_k, auto=auto
-            ) or _rerank_chunks(query, top, top_k=retrieve_k)
-        else:
-            top = top[:retrieve_k]
-        if lambda_value > 0:
-            top = mmr_rerank(
-                query,
-                top,
-                lambda_=lambda_value,
-                top_k=top_k,
-                embedder=self._vector.embedder,
-            )
-        output: list[dict[str, Any]] = []
-        for chunk in top:
-            metadata = chunk.metadata or {}
-            key = (
-                str(metadata.get("_dataset_id") or ""),
-                str(metadata.get("document_id") or chunk.source or ""),
-                int(chunk.chunk_index or 0),
-            )
-            row = rows.get(key) or {}
-            output.append(
-                {
-                    **_chunk_to_dict(chunk, public=True),
-                    "dataset_id": str(row.get("dataset_id") or metadata.get("_dataset_id") or ""),
-                }
-            )
-        return output
 
     def multi_answer(
         self,
@@ -1892,33 +960,25 @@ class DatasetRagApplicationService:
         keyword_weight: float = 1.0,
         expand_section: bool = False,
     ) -> dict[str, Any]:
-        low_relevance_scopes: list[tuple[str, str]] = []
-        result = self.multi_query(
+        return self._answers.multi_answer(
             dataset_ids=dataset_ids,
             query=query,
             top_k=top_k,
+            llm_call=llm_call,
             tenant_id=tenant_id,
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
             access_context=access_context,
-            context_window=1,
             history=history,
             min_relevance=min_relevance,
+            max_context_chars=max_context_chars,
             mmr_lambda=mmr_lambda,
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
             expand_section=expand_section,
-            _answer_gap_scopes=low_relevance_scopes,
         )
-        answer = self._synthesize_answer(
-            result, llm_call=llm_call, max_context_chars=max_context_chars
-        )
-        if answer.get("no_answer"):
-            for dataset_id, resolved_tenant in low_relevance_scopes:
-                self._record_query_gap(dataset_id, query, resolved_tenant)
-        return answer
 
     def _prepare_answer_prompt(
         self,
@@ -1926,61 +986,7 @@ class DatasetRagApplicationService:
         *,
         max_context_chars: int | None = None,
     ) -> tuple[str, CitationTracker, list[RetrievedChunk]] | None:
-        """构造带引用编号与预算的证据提示词；拒答场景返回 None。"""
-        if not result.get("chunks") or result.get("answer_grounded") is False:
-            return None
-        retrieved = [_dict_to_retrieved_chunk(row) for row in result["chunks"]]
-        prompt_chunks: list[RetrievedChunk] = []
-        for row, chunk in zip(result["chunks"], retrieved, strict=True):
-            context = str((row.get("metadata") or {}).get("context") or "")
-            if not context or context == chunk.text:
-                prompt_chunks.append(chunk)
-                continue
-            prompt_chunks.append(
-                RetrievedChunk(
-                    text=context,
-                    score=chunk.score,
-                    source=chunk.source,
-                    chunk_index=chunk.chunk_index,
-                    char_start=chunk.char_start,
-                    char_end=chunk.char_end,
-                    metadata=chunk.metadata,
-                    source_url=chunk.source_url,
-                    page=chunk.page,
-                )
-            )
-        budget = _resolve_max_context_chars(max_context_chars)
-        budgeted: list[RetrievedChunk] = []
-        used = 0
-        truncated = False
-        for chunk in prompt_chunks:
-            remaining = budget - used
-            if remaining <= 0:
-                truncated = True
-                break
-            text = chunk.text
-            if len(text) > remaining:
-                text = text[: max(0, remaining - 1)] + "…"
-                truncated = True
-            budgeted.append(
-                RetrievedChunk(
-                    text=text,
-                    score=chunk.score,
-                    source=chunk.source,
-                    chunk_index=chunk.chunk_index,
-                    char_start=chunk.char_start,
-                    char_end=chunk.char_end,
-                    metadata=chunk.metadata,
-                    source_url=chunk.source_url,
-                    page=chunk.page,
-                )
-            )
-            used += len(text)
-        result["context_chars"] = used
-        prompt, visible_count = CitationTracker(retrieved_chunks=budgeted).format_for_prompt_with_count()
-        result["context_truncated"] = truncated or visible_count < len(budgeted)
-        tracker = CitationTracker(retrieved_chunks=retrieved[:visible_count])
-        return prompt, tracker, retrieved
+        return self._answers._prepare_answer_prompt(result, max_context_chars=max_context_chars)
 
     async def stream_answer(
         self,
@@ -2003,8 +1009,7 @@ class DatasetRagApplicationService:
         expand_section: bool = False,
         llm_stream: Callable[[str, str], Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """SSE 事件流：meta → 若干 delta → done（拒答时直接 delta+done）。"""
-        result = self.query(
+        async for event in self._answers.stream_answer(
             dataset_id=dataset_id,
             query=query,
             top_k=top_k,
@@ -2013,72 +1018,17 @@ class DatasetRagApplicationService:
             metadata_filter=metadata_filter,
             rerank=rerank,
             access_context=access_context,
-            context_window=1,
             history=history,
             min_relevance=min_relevance,
+            max_context_chars=max_context_chars,
             mmr_lambda=mmr_lambda,
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
             expand_section=expand_section,
-        )
-        # query() already records successful empty results. Record nonempty
-        # low-relevance refusals before emitting meta, even if SSE disconnects.
-        if result.get("success") and result.get("chunks") and result.get("answer_grounded") is False:
-            self._record_query_gap(dataset_id, query, str(result.get("tenant_id") or tenant_id))
-        yield {
-            "event": "meta",
-            "data": {
-                "success": bool(result.get("success")),
-                "dataset_id": result.get("dataset_id", dataset_id),
-                "query": result.get("query", query),
-                "grounding": result.get("grounding", 0.0),
-                "answer_grounded": result.get("answer_grounded", False),
-                "chunk_count": len(result.get("chunks") or []),
-                "chunks": result.get("chunks") or [],
-            },
-        }
-        prepared = self._prepare_answer_prompt(result, max_context_chars=max_context_chars)
-        query_text = str(result.get("query") or query)
-        if prepared is None:
-            refusal = (
-                "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
-                if result.get("success")
-                else str(result.get("message") or "知识库检索失败")
-            )
-            yield {"event": "delta", "data": {"text": refusal}}
-            yield {
-                "event": "done",
-                "data": {"answer": refusal, "citations": [], "no_answer": True},
-            }
-            return
-        prompt, tracker, retrieved = prepared
-        if llm_stream is None:
-            from app.infrastructure.llm.knowledge_answer import get_kb_answer_stream
-
-            llm_stream = get_kb_answer_stream()
-        pieces: list[str] = []
-        if llm_stream is not None:
-            async for piece in llm_stream(query_text, prompt):
-                if not piece:
-                    continue
-                pieces.append(str(piece))
-                yield {"event": "delta", "data": {"text": str(piece)}}
-        if not pieces:
-            tracker = CitationTracker(retrieved_chunks=retrieved)
-            fallback = _deterministic_answer(query_text, retrieved)
-            pieces.append(fallback)
-            yield {"event": "delta", "data": {"text": fallback}}
-        clean_answer, citations = tracker.attach_citations("".join(pieces))
-        yield {
-            "event": "done",
-            "data": {
-                "answer": clean_answer,
-                "citations": [_citation_to_dict(citation) for citation in citations],
-                "context_chars": result.get("context_chars", 0),
-                "context_truncated": bool(result.get("context_truncated")),
-            },
-        }
+            llm_stream=llm_stream,
+        ):
+            yield event
 
     def _synthesize_answer(
         self,
@@ -2087,129 +1037,9 @@ class DatasetRagApplicationService:
         llm_call: Callable[[str, str], str] | None = None,
         max_context_chars: int | None = None,
     ) -> dict[str, Any]:
-        if not result.get("success"):
-            result.setdefault("answer", "")
-            result.setdefault("citations", [])
-            result.setdefault("raw", "")
-            return result
-        prepared = self._prepare_answer_prompt(result, max_context_chars=max_context_chars)
-        if prepared is None:
-            # 没有候选或证据覆盖率低于门槛时明确拒答，避免模型用无关片段编造答案。
-            result["answer"] = "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
-            result["citations"] = []
-            result["raw"] = ""
-            result["no_answer"] = True
-            result.setdefault("answer_grounded", False)
-            return result
-        prompt, tracker, retrieved = prepared
-        if llm_call is None:
-            from app.infrastructure.llm.knowledge_answer import get_kb_answer_llm_call
-
-            llm_call = get_kb_answer_llm_call()
-        raw_answer = llm_call(str(result.get("query") or ""), prompt) if llm_call else ""
-        if not raw_answer:
-            tracker = CitationTracker(retrieved_chunks=retrieved)
-            raw_answer = _deterministic_answer(str(result.get("query") or ""), retrieved)
-        clean_answer, citations = tracker.attach_citations(raw_answer)
-        result["answer"] = clean_answer
-        result["raw"] = raw_answer
-        result["citations"] = [_citation_to_dict(c) for c in citations]
-        return result
-
-    _renumber_chunks = staticmethod(_renumber_chunks)
-    _resolve_document_version = staticmethod(_resolve_document_version)
-    _resolve_document_for_version = staticmethod(_resolve_document_for_version)
-    _document_text_locked = staticmethod(_document_text_locked)
-    _rebuild_job_queue_position_locked = staticmethod(_rebuild_job_queue_position_locked)
-    _recover_rebuild_jobs_locked = staticmethod(_recover_rebuild_jobs_locked)
-
-    @property
-    def _datasets(self) -> dict[str, _DatasetState]:
-        return self._repository.datasets
-
-    @_datasets.setter
-    def _datasets(self, value: dict[str, _DatasetState]) -> None:
-        self._repository.datasets = value
-
-    @property
-    def _lock(self) -> DatasetStateLock:
-        return self._repository.lock
-
-    @property
-    def _storage_path(self) -> Path:
-        return self._repository.storage_path
-
-    @property
-    def _allowed_roots(self) -> list[Path] | None:
-        return self._parser._allowed_roots
-
-    @_allowed_roots.setter
-    def _allowed_roots(self, value: list[Path] | None) -> None:
-        self._parser._allowed_roots = value
-
-    @property
-    def _chunker(self) -> SemanticChunker:
-        return self._parser._chunker
-
-    @_chunker.setter
-    def _chunker(self, value: SemanticChunker) -> None:
-        self._parser._chunker = value
-
-    @property
-    def _embedder(self) -> Callable[[str], list[float]] | None:
-        return self._vector.embedder
-
-    @_embedder.setter
-    def _embedder(self, value: Callable[[str], list[float]] | None) -> None:
-        self._vector.embedder = value
-
-    @property
-    def _vector_index_backend(self) -> DatasetVectorIndexBackend | None:
-        return self._vector.backend
-
-    @_vector_index_backend.setter
-    def _vector_index_backend(self, value: DatasetVectorIndexBackend | None) -> None:
-        self._vector.backend = value
-
-    @property
-    def _rebuild_owner(self) -> str:
-        return self._rebuild.owner
-
-    @_rebuild_owner.setter
-    def _rebuild_owner(self, value: str) -> None:
-        self._rebuild.owner = value
-
-    @property
-    def _rebuild_shutdown(self) -> bool:
-        return self._rebuild.shutdown
-
-    @_rebuild_shutdown.setter
-    def _rebuild_shutdown(self, value: bool) -> None:
-        self._rebuild.shutdown = value
-
-    @property
-    def _rebuild_threads(self) -> set[Thread]:
-        return self._rebuild.threads
-
-    @_rebuild_threads.setter
-    def _rebuild_threads(self, value: set[Thread]) -> None:
-        self._rebuild.threads = value
-
-    @property
-    def _max_concurrent_rebuild_jobs(self) -> int:
-        return self._rebuild.max_concurrent_jobs
-
-    @_max_concurrent_rebuild_jobs.setter
-    def _max_concurrent_rebuild_jobs(self, value: int) -> None:
-        self._rebuild.max_concurrent_jobs = value
-
-    @property
-    def _rebuild_workers_enabled(self) -> bool:
-        return self._rebuild.workers_enabled
-
-    @_rebuild_workers_enabled.setter
-    def _rebuild_workers_enabled(self, value: bool) -> None:
-        self._rebuild.workers_enabled = value
+        return self._answers._synthesize_answer(
+            result, llm_call=llm_call, max_context_chars=max_context_chars
+        )
 
 
 _dataset_rag_app_service: DatasetRagApplicationService | None = None

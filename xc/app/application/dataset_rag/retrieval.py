@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Protocol
 
+from app.domain.dataset_rag.metadata_condition import CONDITION, compile_condition
 from app.application.dataset_rag.access_policy import (
     DATASET_ADMIN_PERMISSION,
     DATASET_READ_PERMISSION,
@@ -29,6 +30,8 @@ from app.application.dataset_rag.models import (
     _chunk_to_dict,
     _clean_key,
     _DatasetState,
+    chunk_key,
+    enabled_chunks,
 )
 from app.application.dataset_rag.qa_pairs import (
     MAX_QA_PAIRS,
@@ -320,6 +323,10 @@ class DatasetRetrieval:
         if denied is not None:
             denied.update({"chunks": [], "citations": [], "answer": ""})
             return denied
+        try:
+            compile_condition(metadata_filter or {})
+        except ValueError as exc:
+            return {"success": False, "message": str(exc), "dataset_id": dataset_key, "chunks": []}
         query_text = query.strip()
         if not query_text:
             return {
@@ -330,7 +337,7 @@ class DatasetRetrieval:
             }
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
-            chunks = list(state.chunks) if state is not None else []
+            chunks = enabled_chunks(state) if state is not None else []
             documents_in_state = list(state.documents.values()) if state is not None else []
             index_snapshot = dict(state.index or {}) if state is not None else {}
         qa_pairs = [] if metadata_filter else scoped_qa_pairs(index_snapshot, tenant_key)
@@ -352,12 +359,21 @@ class DatasetRetrieval:
         candidate_k = max(50, max(1, min(int(top_k), 50)) * 4)
         if not can_bypass_acl and any(document_acl(doc.metadata) for doc in documents_in_state):
             candidate_k = min(500, candidate_k * 8)
+        # The remote index applies complex filters after its LIMIT. Rank the bounded
+        # authorized corpus locally when that backend cannot evaluate the predicate.
+        local_condition = CONDITION in (metadata_filter or {}) and (
+            self._vector._vector_index_backend_name() not in {"sqlite_vector", "none"}
+        )
+        if local_condition and len(scope_chunks) > 10000 and mode != "keyword":
+            return {"success": False, "dataset_id": dataset_key, "chunks": [],
+                    "message": "metadata condition exceeds local vector fallback limit of 10000 chunks"}
         vector_candidates = None
         # FAQ vectors are not persisted; rank their joint corpus in memory.
         # Keyword recall always uses the complete scoped corpus, independently
         # of the dense backend's top-k, availability, or embedding model.
         if (
             mode != "keyword"
+            and not local_condition
             and not qa_pairs
             and index_snapshot.get("vector_backend_sync_status") == "synced"
         ):
@@ -440,7 +456,7 @@ class DatasetRetrieval:
             current_state = self._repository.datasets.get(dataset_key)
             scope_chunks = filter_chunks_by_acl(
                 _filter_chunks(
-                    list(current_state.chunks) if current_state else [],
+                    enabled_chunks(current_state) if current_state else [],
                     tenant_id=tenant_key,
                     version=version,
                     metadata_filter=metadata_filter or {},
@@ -540,6 +556,15 @@ class DatasetRetrieval:
                 "chunks": [],
                 "total": 0,
             }
+        can_manage = (
+            (context := _coerce_access_context(access_context)) is not None
+            and bool(context.actor_id)
+            and not context.mod_id
+            and _ensure_dataset_permission(
+                context, DATASET_WRITE_PERMISSION, dataset_id=dataset_key
+            )
+            is None
+        )
         selected = sorted(
             (
                 chunk
@@ -551,13 +576,21 @@ class DatasetRetrieval:
         )
         start = max(0, int(offset))
         size = max(1, min(int(limit), 200))
+        preview = []
+        for chunk in selected[start : start + size]:
+            key = chunk_key(chunk)
+            preview.append({
+                **_chunk_to_dict(chunk, public=True),
+                "chunk_key": key,
+                "enabled": key not in document.disabled_chunk_keys,
+                "document_version": document.version,
+            })
         return {
             "success": True,
             "dataset_id": dataset_key,
             "document": document.to_dict(),
-            "chunks": [
-                _chunk_to_dict(chunk, public=True) for chunk in selected[start : start + size]
-            ],
+            "chunks": preview,
+            "can_manage_chunks": can_manage,
             "total": len(selected),
             "offset": start,
             "limit": size,
@@ -782,7 +815,7 @@ class DatasetRetrieval:
                 ]
                 chunks = filter_chunks_by_acl(
                     _filter_chunks(
-                        list(state.chunks), tenant_id=tenant_key, version="", metadata_filter={}
+                        enabled_chunks(state), tenant_id=tenant_key, version="", metadata_filter={}
                     ),
                     access_context,
                 )

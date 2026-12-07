@@ -9,8 +9,8 @@ import pytest
 from scripts.ci import para_pr_coordination as coordination
 from scripts.ci import para_pr_integration as integration
 from scripts.ci import para_pr_state as engineering_state
-from tests.test_ci.test_para_pr_integration import MAIN, NOW, SHA, LeaseFacts, MemoryStateStore
-from tests.test_ci.test_para_pr_integration import git_scope_repo as git_scope_repo
+from tests.test_ci.pr_integration_fixtures import MAIN, NOW, SHA, LeaseFacts, MemoryStateStore
+from tests.test_ci.pr_integration_fixtures import git_scope_repo as git_scope_repo
 
 
 def _claimed_cli():

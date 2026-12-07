@@ -15,37 +15,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator import AgentRun, SQLAlchemyAgentRunRepository
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-
-
-@pytest.fixture(params=["sqlite", "postgres"])
-def admission_sessions(request, tmp_path):
-    from app.application.agent_orchestrator import task_execution_repository as task_queues
-
-    with ExitStack() as resources, pytest.MonkeyPatch.context() as registry:
-        # Retained failure tracebacks can keep queues alive after their schema is
-        # dropped. Restore discovery before disposing this test's database.
-        registry.setattr(task_queues, "_OPEN_REPOSITORIES", weakref.WeakSet(), raising=False)
-        registry.setattr(task_queues, "_task_execution_repository", None)
-        if request.param == "postgres":
-            url = os.environ.get("XCAGI_TEST_AGENT_POSTGRES_URL")
-            if not url:
-                pytest.skip("requires CI PostgreSQL service")
-            admin = create_engine(url)
-            resources.callback(admin.dispose)
-            schema = "task_admission_" + uuid.uuid4().hex
-            with admin.begin() as db:
-                db.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
-
-            def drop_schema():
-                with admin.begin() as db:
-                    db.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
-
-            resources.callback(drop_schema)
-            engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
-        else:
-            engine = create_engine(f"sqlite:///{tmp_path / 'admission.db'}")
-        resources.callback(engine.dispose)
-        yield sessionmaker(bind=engine)
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 @pytest.mark.parametrize("already_enqueued", [False, True])
@@ -462,7 +432,10 @@ def test_planning_generation_requires_cas_and_rejects_late_saves(tmp_path, durab
 def test_task_read_version_distinguishes_a_changed_result_at_the_same_timestamp():
     from dataclasses import replace
 
-    from app.application.agent_orchestrator.task_models import AgentTask, acknowledge_task_projection
+    from app.application.agent_orchestrator.task_models import (
+        AgentTask,
+        acknowledge_task_projection,
+    )
 
     current = AgentTask(task_id="original", user_id="owner", tenant_id="tenant",
                         title="库存核对", status="completed", attention_state="result_unread",

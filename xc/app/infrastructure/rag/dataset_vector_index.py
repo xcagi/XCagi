@@ -8,6 +8,7 @@ from typing import Any, Protocol, runtime_checkable
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from app.domain.dataset_rag.metadata_condition import CONDITION
 from app.infrastructure.rag.dataset_vector_index_utils import (
     _chunk_row_id as _chunk_row_id,
 )
@@ -309,6 +310,8 @@ class DatasetVectorPgIndex:
         metadata_filter: dict[str, Any] | None = None,
     ) -> list[RetrievedChunk]:
         index_id = _index_id(dataset_id)
+        if CONDITION in (metadata_filter or {}):
+            raise ValueError("pgvector does not support versioned metadata conditions before ranking")
         clauses = ["index_id = :index_id"]
         params: dict[str, Any] = {
             "index_id": index_id,

@@ -145,6 +145,9 @@ export interface KnowledgeBaseIngestResponse {
 }
 
 export interface KnowledgeBaseChunk {
+  chunk_key?: string
+  enabled?: boolean
+  document_version?: number
   text?: string
   source?: string
   score?: number
@@ -334,6 +337,7 @@ export interface KnowledgeBaseQueryResponse {
 }
 
 export interface KnowledgeBaseChunkListResponse {
+  can_manage_chunks?: boolean
   success: boolean
   dataset_id?: string
   document_id?: string
@@ -778,6 +782,14 @@ export const knowledgeBaseApi = {
   async deleteDocument(datasetId: string, documentId: string): Promise<KnowledgeBaseStatus> {
     await primeCsrfCookie()
     return api.delete<KnowledgeBaseStatus>(datasetPath(datasetId, `/documents/${encodeURIComponent(documentId)}`))
+  },
+
+  async setChunkEnabled(datasetId: string, documentId: string, chunkKey: string, version: number, enabled: boolean) {
+    await primeCsrfCookie()
+    return api.patch<{ success: boolean; enabled?: boolean; error_code?: string }>(
+      datasetPath(datasetId, `/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkKey)}`),
+      { version, enabled },
+    )
   },
 
   documentChunks(

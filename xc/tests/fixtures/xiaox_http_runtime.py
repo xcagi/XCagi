@@ -47,7 +47,7 @@ from app.infrastructure.xiaox.policy import (
 )
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import response as goal_review_response
-from tests.fixtures.xiaox_qualification import synthetic_qualification
+from tests.fixtures.xiaox_qualification import qualified_local_route, synthetic_qualification
 
 
 def use_model_transport(app, handler):
@@ -267,17 +267,7 @@ def runtime_entry(trusted_actor, tmp_path, monkeypatch):
     from app.application.dataset_rag.auto_sync_scheduler import stop_auto_sync_scheduler
 
     stop_auto_sync_scheduler()
-    route = ModelRoute(
-        base_url="http://127.0.0.1:19112/v1",
-        model="test-fixture-model",
-        provider_id="fixture",
-        upstream_vendor="test-fixture",
-        context_window=32000,
-        max_output_tokens=4000,
-    )
-    # Synthetic receipt for contract tests, never evidence of real route qualification.
-    qualification = tmp_path / "fixture-qualification.json"
-    qualification.write_text(json.dumps(synthetic_qualification(route, qualification.parent)))
+    route, qualification = qualified_local_route(tmp_path)
     state = SimpleNamespace(
         actor=actor,
         repository=repository,

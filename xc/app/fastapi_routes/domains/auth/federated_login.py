@@ -125,6 +125,8 @@ class FederatedLogin:
         status = str(rec.get("status") or "pending")
         if status == "confirmed":
             confirmed = self.consume_qr(qr_id, poll_secret)
+            if confirmed and confirmed.get("status") == "expired":
+                return {"success": True, "data": {"status": "expired"}}
             if confirmed and confirmed.get("session_id"):
                 payload = confirmed.get("login_payload") or {}
                 resp = JSONResponse(

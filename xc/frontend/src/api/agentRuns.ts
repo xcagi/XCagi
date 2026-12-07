@@ -91,7 +91,21 @@ export interface AgentStateDimensions {
   delivery_status?: string
 }
 
+export interface NativeContextCapacity {
+  scope: 'last_execution_request'
+  status: 'observed' | 'unknown'
+  request_id: string
+  attempt: number | null
+  observed_at: number | null
+  window_capacity: number | null
+  auto_compact_at: number | null
+  recent_input: number | null
+  recent_input_ratio: number | null
+  current_remaining: null
+}
+
 export interface AgentRun extends AgentStateDimensions {
+  context_capacity?: NativeContextCapacity
   run_id: string
   user_id: string
   message: string

@@ -8,6 +8,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from app.application.dataset_rag import document_readback
 from app.application.dataset_rag.access_policy import (
     DATASET_READ_PERMISSION,
     DATASET_WRITE_PERMISSION,
@@ -23,21 +24,24 @@ from app.application.dataset_rag.document_acl import (
     normalize_document_acl,
 )
 from app.application.dataset_rag.document_parser import DocumentParser
+from app.application.dataset_rag.document_readback import (
+    document_content_mismatch as document_content_mismatch,
+)
 from app.application.dataset_rag.models import (
     DatasetAccessContext,
     DatasetDocument,
     _clean_key,
     _DatasetState,
-    _dict_to_retrieved_chunk,
-    _document_from_dict,
     _document_text_locked,
     _resolve_document_for_version,
     _resolve_document_version,
     _stable_document_id,
     _utc_now_iso,
+    chunk_key,
 )
 from app.application.dataset_rag.repository import DatasetRepository, DatasetSnapshotError
 from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
+from app.infrastructure.document_parsing.file_scan import FileScanBlocked, admit_file
 from app.infrastructure.rag import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.security.safe_download_path import UnsafeDownloadPathError
@@ -61,279 +65,15 @@ def agent_ingest_read_repository() -> DatasetRepository:
     )
 
 
-def _snapshot_document(snapshot: dict[str, Any], document_id: str) -> tuple[dict, list[dict]]:
-    document = snapshot.get("documents", {}).get(document_id)
-    chunks = snapshot.get("chunks")
-    if (
-        not isinstance(document, dict)
-        or document.get("document_id") != document_id
-        or type(document.get("version")) is not int
-        or document["version"] < 1
-        or not isinstance(chunks, list)
-        or any(
-            not isinstance(chunk, dict) or not isinstance(chunk.get("metadata"), dict)
-            for chunk in chunks
-        )
-    ):
-        raise ValueError("document snapshot unavailable")
-    return document, [
-        chunk for chunk in chunks if chunk["metadata"].get("document_id") == document_id
-    ]
-
-
 def capture_agent_rollback(step, context: dict[str, Any]) -> dict[str, Any]:
-    """Freeze the existing target version before the rollback can create a new one."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
-    from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
-
-    try:
-        access = agent_dataset_access_context(context)
-        dataset_id = _clean_key(str(step.params.get("dataset_id") or ""), default="default")
-        if _ensure_dataset_permission(access, DATASET_READ_PERMISSION, dataset_id=dataset_id):
-            return {}
-        snapshot = agent_ingest_read_repository().read_committed_dataset(dataset_id)
-        if snapshot is None:
-            return {}
-        state = _DatasetState(
-            dataset_id,
-            documents={
-                key: _document_from_dict(value)
-                for key, value in snapshot["documents"].items()
-                if isinstance(value, dict)
-                and value.get("tenant_id") == access.tenant_id
-                and value.get("source") == str(step.params.get("source") or "").strip()
-            },
-        )
-        target = _resolve_document_for_version(
-            state,
-            source=str(step.params.get("source") or "").strip(),
-            tenant_id=access.tenant_id,
-            version=step.params.get("target_version"),
-        )
-        if target is None or not document_visible_to(target.metadata, access):
-            return {}
-        document, chunks = _snapshot_document(snapshot, target.document_id)
-        if len(chunks) != target.chunk_count or any(
-            chunk["metadata"].get("tenant_id") != access.tenant_id
-            or type(chunk["metadata"].get("document_version")) is not int
-            or chunk["metadata"].get("document_version") != target.version
-            or not document_visible_to(chunk["metadata"], access)
-            for chunk in chunks
-        ):
-            return {}
-        return {
-            "document_id": target.document_id,
-            "version": target.version,
-            "document_sha256": canonical_hash(document),
-            "chunks_sha256": canonical_hash(chunks),
-        }
-    except RECOVERABLE_ERRORS:
-        return {}
-
-
-def document_content_mismatch(
-    document: dict[str, Any],
-    chunks: list[dict[str, Any]],
-    *,
-    text: str,
-    access: DatasetAccessContext,
-    dataset_id: str,
-) -> str | None:
-    """Check one committed document and its chunks against normalized source text.
-
-    Callers retain authorization, receipt and source binding. This shared check
-    only reads the supplied snapshot; ``chunks`` must belong to this document.
-    """
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    tenant = access.tenant_id
-    metadata = document.get("metadata")
-    if (
-        not tenant
-        or document.get("tenant_id") != tenant
-        or not isinstance(metadata, dict)
-        or metadata.get("tenant_id") != tenant
-        or metadata.get("document_content_hash") != digest
-        or document.get("parser") != "inline_text"
-        or document.get("text_length") != len(text)
-        or type(document.get("version")) is not int
-        or document["version"] < 1
-        or type(metadata.get("document_version")) is not int
-        or metadata.get("document_version") != document["version"]
-        or type(document.get("chunk_count")) is not int
-        or document["chunk_count"] < 1
-        or not document_visible_to(metadata, access)
-    ):
-        return "result_document_mismatch"
-    if len(chunks) != document["chunk_count"] or any(
-        not isinstance(chunk, dict)
-        or not isinstance(chunk.get("metadata"), dict)
-        or type(chunk.get("char_start")) is not int
-        or type(chunk.get("char_end")) is not int
-        for chunk in chunks
-    ):
-        return "result_document_chunks_changed"
-    coverage = 0
-    for chunk in sorted(chunks, key=lambda chunk: chunk["char_start"]):
-        start, end, chunk_meta = chunk["char_start"], chunk["char_end"], chunk["metadata"]
-        if (
-            not (0 <= start < end <= len(text))
-            or (start > coverage and text[coverage:start].strip())
-            or str(chunk.get("text") or "").strip() != text[start:end].strip()
-            or chunk.get("source") != document.get("source")
-            or chunk.get("source_url") != document.get("source")
-            or chunk_meta.get("document_id") != document.get("document_id")
-            or chunk_meta.get("dataset_id") != dataset_id
-            or chunk_meta.get("tenant_id") != tenant
-            or type(chunk_meta.get("document_version")) is not int
-            or chunk_meta.get("document_version") != document["version"]
-            or chunk_meta.get("version_label") != document.get("version_label")
-            or chunk_meta.get("document_content_hash") != digest
-            or not document_visible_to(chunk_meta, access)
-        ):
-            return "result_document_chunks_changed"
-        coverage = max(coverage, end)
-    return "result_document_chunks_changed" if text[coverage:].strip() else None
+    return document_readback.capture_agent_rollback(step, context, agent_ingest_read_repository)
 
 
 def verify_agent_document(
     step, call, output: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
-    """Read the approved inline document and chunks, never rerun ingestion or indexing."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
-    from app.application.agent_orchestrator.tool_permission import (
-        _fingerprint,
-        _reread_claim,
-        idempotency_scope_key,
-    )
-    from app.application.agent_orchestrator.verification_readback import _report
-    from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
-
-    source = "dataset_document_store"
-    access = agent_dataset_access_context(context)
-    dataset_id = _clean_key(str(step.params.get("dataset_id") or ""), default="default")
-    if _ensure_dataset_permission(access, DATASET_READ_PERMISSION, dataset_id=dataset_id):
-        return _report("inconclusive", "result_read_permission_unavailable", source)
-    rollback = step.action == "rollback_version"
-    text = str(step.params.get("text") or "").strip()
-    if (not rollback and not text) or step.params.get("file_path"):
-        return _report("inconclusive", "result_source_verification_unavailable", source)
-    key = idempotency_scope_key(context, step.tool_id, step.action, step.params)
-    receipt = _reread_claim(key, durable_read_only=True)
-    if receipt is None or receipt.get("inflight") or not isinstance(receipt.get("output"), dict):
-        return _report("inconclusive", "result_receipt_unavailable", source)
-    if receipt.get("fingerprint") != _fingerprint(step.params, context) or canonical_hash(
-        receipt["output"]
-    ) != canonical_hash(output):
-        return _report("failed", "result_receipt_mismatch", source)
-    repository = agent_ingest_read_repository()
-    if canonical_hash(str(repository.storage_path)) != (
-        call.metadata.get("verification_contract") or {}
-    ).get("dataset_store_sha256"):
-        return _report("failed", "result_scope_mismatch", source)
-    snapshot = repository.read_committed_dataset(dataset_id)
-    returned = output.get("document")
-    if (
-        snapshot is None
-        or not isinstance(snapshot.get("documents"), dict)
-        or not isinstance(snapshot.get("chunks"), list)
-        or not isinstance(returned, dict)
-        or not isinstance(returned.get("document_id"), str)
-    ):
-        return _report("inconclusive", "result_document_unavailable", source)
-    target_evidence = {}
-    if rollback:
-        baseline = (call.metadata.get("verification_contract") or {}).get("rollback_target") or {}
-        target_id = str(baseline.get("document_id") or "")
-        if not target_id:
-            return _report("inconclusive", "result_document_baseline_unavailable", source)
-        target, target_chunks = _snapshot_document(snapshot, target_id)
-        if (
-            canonical_hash(target) != baseline.get("document_sha256")
-            or canonical_hash(target_chunks) != baseline.get("chunks_sha256")
-            or output.get("rolled_back_from") != target
-            or target.get("tenant_id") != access.tenant_id
-            or target.get("version") != baseline.get("version")
-            or not document_visible_to(target.get("metadata"), access)
-        ):
-            return _report("failed", "result_rollback_target_changed", source)
-        state = _DatasetState(
-            dataset_id, chunks=[_dict_to_retrieved_chunk(chunk) for chunk in target_chunks]
-        )
-        text = _document_text_locked(state, target_id).strip()
-        target_evidence = {
-            "target_document_id": target_id,
-            "target_version": baseline["version"],
-            "target_document_sha256": baseline["document_sha256"],
-        }
-    document_id = returned["document_id"]
-    document = snapshot["documents"].get(document_id)
-    if not isinstance(document, dict) or canonical_hash(document) != canonical_hash(returned):
-        return _report("failed", "result_document_changed", source)
-    metadata = document.get("metadata")
-    if rollback and (
-        not isinstance(metadata, dict)
-        or metadata.get("rollback") is not True
-        or metadata.get("rollback_from_document_id") != target_evidence["target_document_id"]
-        or metadata.get("rollback_from_version") != target_evidence["target_version"]
-        or document_id == target_evidence["target_document_id"]
-        or type(document.get("version")) is not int
-        or document["version"] <= target_evidence["target_version"]
-    ):
-        return _report("failed", "result_rollback_mismatch", source)
-    tenant = str(context.get("tenant_id") or "")
-    if (
-        not tenant
-        or document.get("tenant_id") != tenant
-        or output.get("dataset_id") != dataset_id
-        or document.get("document_id") != document_id
-        or output.get("chunk_count") != document.get("chunk_count")
-        or (step.params.get("document_id") and step.params["document_id"] != document_id)
-    ):
-        return _report("failed", "result_document_mismatch", source)
-    chunks = snapshot["chunks"]
-    if any(
-        not isinstance(chunk, dict) or not isinstance(chunk.get("metadata"), dict)
-        for chunk in chunks
-    ):
-        return _report("inconclusive", "result_document_unavailable", source)
-    chunks = [chunk for chunk in chunks if chunk["metadata"].get("document_id") == document_id]
-    mismatch = document_content_mismatch(
-        document, chunks, text=text, access=access, dataset_id=dataset_id
-    )
-    if mismatch:
-        return _report("failed", mismatch, source)
-    if (
-        step.params.get("version")
-        and document["version"]
-        != _resolve_document_version(
-            _DatasetState(dataset_id),
-            source=document["source"],
-            tenant_id=tenant,
-            requested=step.params["version"],
-        )
-    ) or (
-        not output.get("duplicate")
-        and document.get("source") != (str(step.params.get("source") or "").strip() or "inline")
-    ):
-        return _report("failed", "result_document_mismatch", source)
-    return _report(
-        "verified",
-        "result_document_verified",
-        source,
-        dataset_id=dataset_id,
-        document_id=document_id,
-        tenant_id=tenant,
-        actor_id=access.actor_id,
-        document_version=document["version"],
-        text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        chunk_count=len(chunks),
-        chunks_sha256=canonical_hash(chunks),
-        receipt_sha256=canonical_hash(receipt["output"]),
-        scope="current_rollback_document_storage"
-        if rollback
-        else "current_inline_document_storage",
-        vector_index_verified=False,
-        **target_evidence,
+    return document_readback.verify_agent_document(
+        step, call, output, context, agent_ingest_read_repository
     )
 
 
@@ -377,6 +117,8 @@ class DocumentLifecycle:
     ) -> dict[str, Any]:
         dataset_key = _clean_key(dataset_id, default="default")
 
+        scan_receipt = None
+
         def document_output(
             document: DatasetDocument, state: _DatasetState, **extra: Any
         ) -> dict[str, Any]:
@@ -389,6 +131,7 @@ class DocumentLifecycle:
                 "vector_backend_sync_status": state.index.get(
                     "vector_backend_sync_status", "unverified"
                 ),
+                **({"file_scan": scan_receipt} if scan_receipt else {}),
                 **extra,
             }
 
@@ -396,6 +139,7 @@ class DocumentLifecycle:
         auto_version = version is None or str(version).strip() == ""
         source_label = source.strip() or file_path.strip() or "inline"
         base_metadata = dict(metadata or {})
+        base_metadata.pop("file_scan", None)
         try:
             normalized_acl = normalize_document_acl(base_metadata.get(ACL_METADATA_KEY))
         except ValueError as exc:
@@ -444,7 +188,13 @@ class DocumentLifecycle:
                 extract_metadata: dict[str, Any] = {}
             elif file_path.strip():
                 path = self._parser._resolve_file_path(file_path)
-                extracted_text, parser, extract_metadata = self._parser._extract_file_text(path)
+                with admit_file(path, tenant=tenant_key, dataset=dataset_key) as (
+                    admitted,
+                    scan_receipt,
+                ):
+                    extracted_text, parser, extract_metadata = self._parser._extract_file_text(
+                        admitted
+                    )
                 source_label = source.strip() or path.name
                 base_metadata.setdefault("file_path", str(path))
             else:
@@ -464,6 +214,9 @@ class DocumentLifecycle:
             # 同一来源的重复导入必须可识别：文档级内容哈希是唯一去重键，
             # 否则每次导入都会因版本自增而新增一条文档记录。
             document_content_hash = hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()
+            if scan_receipt and scan_receipt.get("status") == "clean":
+                # Distinguish different uploaded bytes even when parsers produce identical text.
+                base_metadata["file_scan"] = {k: scan_receipt[k] for k in ("sha256", "policy")}
             if idempotency_key:
                 fingerprint = hashlib.sha256(
                     json.dumps(
@@ -485,6 +238,8 @@ class DocumentLifecycle:
                 base_metadata["ingest_fingerprint"] = fingerprint
             # Keep the pre-hash fingerprint contract for durable idempotency receipts.
             base_metadata["document_content_hash"] = document_content_hash
+            if scan_receipt:
+                base_metadata["file_scan"] = scan_receipt
             with self._repository.lock:
                 state = self._repository.datasets.setdefault(
                     dataset_key, _DatasetState(dataset_key)
@@ -630,6 +385,15 @@ class DocumentLifecycle:
                             if doc.tenant_id == tenant_key
                             and doc.source == source_label
                             and doc.version == latest_version
+                            and (
+                                not scan_receipt
+                                or scan_receipt["status"] != "clean"
+                                or (
+                                    isinstance((doc.metadata or {}).get("file_scan"), dict)
+                                    and doc.metadata["file_scan"].get("sha256")
+                                    == scan_receipt["sha256"]
+                                )
+                            )
                             and str((doc.metadata or {}).get("document_content_hash") or "")
                             == document_content_hash
                         ),
@@ -648,6 +412,25 @@ class DocumentLifecycle:
                             "document_version": document.version,
                             "version_label": document.version_label,
                         }
+                previous_source = next(
+                    (
+                        old
+                        for old in state.documents.values()
+                        if old.tenant_id == tenant_key
+                        and old.source == source_label
+                        and old.version == latest_version
+                        and old.disabled_chunk_keys
+                    ),
+                    None,
+                )
+                if previous_source is not None and previous_source.document_id != doc_id:
+                    return {"success": False, "error_code": "dataset_chunk_review_required"}
+                if previous is not None and previous.disabled_chunk_keys:
+                    if not previous.disabled_chunk_keys.issubset(
+                        chunk_key(c) for c in retrieved_chunks
+                    ):
+                        return {"success": False, "error_code": "dataset_chunk_review_required"}
+                    document.disabled_chunk_keys = previous.disabled_chunk_keys
                 state.documents[doc_id] = document
                 state.chunks = [
                     c
@@ -662,6 +445,14 @@ class DocumentLifecycle:
                     source_write_guard()
                 self._repository._persist_locked()
                 return document_output(document, state)
+        except FileScanBlocked as exc:
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "error_code": "dataset_file_scan_blocked",
+                "message": str(exc),
+                "file_scan": exc.receipt,
+            }
         except DatasetSnapshotError:
             logger.exception("dataset snapshot failed during document ingestion")
             return {
@@ -761,6 +552,77 @@ class DocumentLifecycle:
             "document_id": doc_key,
             "deleted_chunks": before - len(state.chunks),
         }
+
+    def set_chunk_enabled(
+        self,
+        dataset_id: str,
+        document_id: str,
+        key: str,
+        *,
+        version: int,
+        enabled: bool,
+        access_context: DatasetAccessContext | dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        dataset_key = _clean_key(dataset_id, default="default")
+        context = _coerce_access_context(access_context)
+        if context is None or not context.actor_id or context.mod_id:
+            return {"success": False, "error_code": "dataset_permission_denied"}
+        denied = _ensure_dataset_permission(
+            context, DATASET_WRITE_PERMISSION, dataset_id=dataset_key
+        )
+        if denied is not None:
+            return denied
+        with self._repository.lock:
+            state = self._repository.datasets.get(dataset_key)
+            document = state.documents.get(document_id) if state else None
+            if (
+                state is None
+                or document is None
+                or not document_visible_to(document.metadata, context)
+            ):
+                return {"success": False, "error_code": "dataset_document_not_found"}
+            denied = _ensure_tenant_allowed(
+                context, document.tenant_id, dataset_id=dataset_key, operation="set_chunk_enabled"
+            )
+            if denied is not None:
+                return denied
+            if (
+                type(enabled) is not bool
+                or type(version) is not int
+                or version != document.version
+                or not any(
+                    (c.metadata or {}).get("document_id") == document_id
+                    and document_visible_to(c.metadata, context)
+                    and chunk_key(c) == key
+                    for c in state.chunks
+                )
+            ):
+                return {"success": False, "error_code": "dataset_chunk_conflict"}
+            changed = (key in document.disabled_chunk_keys) == enabled
+            if changed or state.index.get("vector_backend_sync_status") == "failed":
+                try:
+                    if enabled:
+                        document.disabled_chunk_keys = document.disabled_chunk_keys - {key}
+                    else:
+                        document.disabled_chunk_keys = document.disabled_chunk_keys | {key}
+                    self._vector._sync_vector_index_locked(state)
+                    self._vector._refresh_index_metadata(state)
+                    self._repository._persist_locked()
+                except (OSError, RuntimeError, ValueError):
+                    self._repository.lock.revision = None
+                    return {"success": False, "error_code": "dataset_storage_unavailable"}
+            status = state.index.get("vector_backend_sync_status")
+            return {
+                "success": status != "failed",
+                "document_id": document_id,
+                "version": version,
+                "chunk_key": key,
+                "enabled": enabled,
+                "changed": changed,
+                "persisted": True,
+                "vector_backend_sync_status": status,
+                **({"error_code": "dataset_vector_sync_failed"} if status == "failed" else {}),
+            }
 
     def update_document_acl(
         self,

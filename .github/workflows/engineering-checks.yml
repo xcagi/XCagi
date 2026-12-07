@@ -43,6 +43,7 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_application/test_independent_autonomy_certification.py
           tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_routes/test_workspace_prefs_writes.py
           tests/test_routes/test_enterprise_autonomy_concurrency.py
           tests/test_routes/test_enterprise_autonomy_grants.py
           tests/application/test_employee_runtime_triggers_unit.py
@@ -63,7 +64,7 @@ jobs:
           if-no-files-found: warn
   source-of-truth:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: xc
@@ -75,11 +76,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'PyYAML==6.0.3'
-      - run: python scripts/dev/ssot_cli.py check version product-lines mods ci-workflows deps registry-crosscheck employee-roster account-system
-      - run: python scripts/dev/docs_ssot_lint.py --strict
-      - run: python scripts/dev/check_layer_ratchet.py --check
-      - run: bash scripts/ci/check_repo_hygiene.sh
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - run: uv run --no-sync python scripts/dev/ssot_cli.py check version product-lines mods ci-workflows deps registry-crosscheck employee-roster account-system
+      - run: uv run --no-sync python scripts/dev/docs_ssot_lint.py --strict
+      - run: uv run --no-sync python scripts/dev/check_layer_ratchet.py --check
+      - run: uv run --no-sync bash scripts/ci/check_repo_hygiene.sh
+      - name: Verify every product-owned authority including SQLite schema parity
+        run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -286,8 +290,6 @@ jobs:
           name: browser-empty-assertion-${{ github.sha }}
           path: ${{ runner.temp }}/browser-empty-assertion.xml
           if-no-files-found: warn
-      - name: Verify every product-owned authority including SQLite schema parity
-        run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
       - name: Verify authoritative product batch writes and receipts
         run: >-
           uv run --no-sync pytest -q
@@ -523,6 +525,7 @@ jobs:
           tests/release_gate/test_release_identity_transaction.py
           tests/release_gate/test_build_closure_reports.py::test_scheduled_stability_discovery_preserves_blockers_without_originals
           tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_routes/test_workspace_prefs_writes.py
           tests/test_tenant_workspace_prefs.py::test_life_identity_is_atomic_and_survives_upgrade_and_real_backup
           tests/test_neuro_bus/test_cognitive_full_stack.py
           tests/test_scripts/test_autonomy_operating_gate.py
@@ -701,6 +704,9 @@ jobs:
           tests/test_routes/test_agent_routes.py
           tests/test_application/test_workflow_state_update.py
           tests/test_routes/test_admin_employee_admission.py
+          tests/test_routes/test_admin_employee_recovery.py
+          tests/test_routes/test_admin_employee_child_receipts.py
+          tests/test_routes/test_admin_employee_control.py
           tests/test_routes/test_private_employee_admission.py
           tests/test_application/test_memory_relation_policy.py
           tests/test_application/test_memory_v2_agent_routes.py::test_memory_readback_survives_service_restart_without_initializing_or_writing

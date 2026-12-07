@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from app.domain.dataset_rag.metadata_condition import legacy_metadata_matches
 from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
 from app.utils.path_io.path_utils import get_app_data_dir
 
@@ -165,20 +166,7 @@ def _filter_chunks(
 
 
 def _metadata_matches(metadata: dict[str, Any], metadata_filter: dict[str, Any]) -> bool:
-    for key, expected in metadata_filter.items():
-        actual = metadata.get(str(key))
-        if isinstance(expected, list):
-            if str(actual) not in {str(item) for item in expected}:
-                return False
-        elif isinstance(expected, dict):
-            if not isinstance(actual, dict):
-                return False
-            for nested_key, nested_expected in expected.items():
-                if str(actual.get(str(nested_key))) != str(nested_expected):
-                    return False
-        elif str(actual) != str(expected):
-            return False
-    return True
+    return legacy_metadata_matches(metadata, metadata_filter)
 
 
 def _lexical_score(text: str, query_terms: Iterable[str]) -> float:
