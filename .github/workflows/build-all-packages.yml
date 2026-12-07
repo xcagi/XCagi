@@ -15,6 +15,14 @@ on:
         description: "Expected full source commit for this candidate"
         required: false
         type: string
+      windows_signing_mode:
+        description: "Windows Authenticode candidate signing mode"
+        required: false
+        type: choice
+        default: unsigned
+        options:
+          - unsigned
+          - signed
       ios_signing_mode:
         description: "iOS signing mode. Choose xcode-managed only when authorized to update Apple provisioning assets."
         required: true
@@ -648,16 +656,77 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+      - name: Resolve Windows signing mode
+        id: windows_signing
+        env:
+          SIGNING_MODE: ${{ inputs.windows_signing_mode || 'unsigned' }}
+        run: |
+          switch ($env:SIGNING_MODE) {
+            'unsigned' { $required = '0' }
+            'signed' {
+              if ($env:GITHUB_REPOSITORY -ne 'xcagi/XCagi' -or $env:GITHUB_REF -ne 'refs/heads/main') {
+                throw 'Signed all-platform candidates require the main branch of xcagi/XCagi.'
+              }
+              $required = '1'
+            }
+            default { throw 'Unknown Windows signing mode.' }
+          }
+          "required=$required" >> $env:GITHUB_OUTPUT
+      - name: Install SSL.com CodeSignTool for the signed candidate
+        if: steps.windows_signing.outputs.required == '1'
+        uses: SSLcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b
+        with:
+          command: --version
+          environment_name: PROD
+          signing_method: v2
       - name: Build Windows installer
+        env:
+          XCAGI_BUILD_SHA: ${{ github.sha }}
+          XCAGI_REQUIRE_WINDOWS_SIGNING: ${{ steps.windows_signing.outputs.required }}
+          XCAGI_WINDOWS_PUBLISHER_NAME: ${{ vars.XCAGI_WINDOWS_PUBLISHER_NAME }}
+          ES_USERNAME: ${{ steps.windows_signing.outputs.required == '1' && secrets.ES_USERNAME || '' }}
+          ES_PASSWORD: ${{ steps.windows_signing.outputs.required == '1' && secrets.ES_PASSWORD || '' }}
+          CREDENTIAL_ID: ${{ steps.windows_signing.outputs.required == '1' && secrets.CREDENTIAL_ID || '' }}
+          ES_TOTP_SECRET: ${{ steps.windows_signing.outputs.required == '1' && secrets.ES_TOTP_SECRET || '' }}
         run: >-
           scripts/package/build-installer.ps1
           -Version '${{ needs.candidate-version.outputs.version }}'
           -ProductSku enterprise
           -SkipFrontend
+      - name: Verify Windows candidate signature and record original bytes
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          REQUIRE_SIGNATURE: ${{ steps.windows_signing.outputs.required }}
+          XCAGI_WINDOWS_PUBLISHER_NAME: ${{ vars.XCAGI_WINDOWS_PUBLISHER_NAME }}
+        run: |
+          $root = "release/xcagi-v$env:PRODUCT_VERSION/enterprise"
+          $filename = "XCAGI-Enterprise-Setup-$env:PRODUCT_VERSION-x64.exe"
+          $installer = Get-Item -LiteralPath "$root/$filename"
+          $build = Get-Content -Raw -LiteralPath "$root/win-unpacked/resources/build-info.json" | ConvertFrom-Json
+          if ($build.gitSha -cne $env:GITHUB_SHA -or $build.version -cne $env:PRODUCT_VERSION) {
+            throw 'Packaged Windows source or product version differs from the candidate.'
+          }
+          if ($installer.VersionInfo.ProductVersion -cne "$env:PRODUCT_VERSION+$env:GITHUB_SHA") {
+            throw 'Final WPF installer identity differs from the candidate.'
+          }
+          $unsigned = $env:REQUIRE_SIGNATURE -eq '0'
+          $signature = & ./scripts/package/verify-windows-signature.ps1 -Path $installer.FullName -AllowUnsigned:$unsigned -PassThru
+          if ($unsigned -and $signature.Status -ne 'NotSigned') { throw 'Expected an unsigned candidate.' }
+          $state = if ($signature.Status -eq 'Valid') { 'signed' } else { 'unsigned' }
+          [ordered]@{
+            version = $env:PRODUCT_VERSION; git_sha = $env:GITHUB_SHA
+            build_run_id = $env:GITHUB_RUN_ID; build_run_attempt = $env:GITHUB_RUN_ATTEMPT
+            filename = $installer.Name; size = $installer.Length
+            sha256 = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            signature_status = $state; authenticode_status = [string]$signature.Status
+            signer_thumbprint = $signature.SignerCertificate.Thumbprint
+            timestamp_thumbprint = $signature.TimeStamperCertificate.Thumbprint
+          } | ConvertTo-Json | Set-Content -LiteralPath "$root/windows-signing-receipt.json" -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-desktop-windows
-          path: xc/release/xcagi-v*/enterprise/**
+          path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
+          if-no-files-found: error
           retention-days: 7
 
   desktop-macos-arm64:
