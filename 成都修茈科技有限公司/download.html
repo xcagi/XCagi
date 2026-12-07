@@ -265,7 +265,7 @@
                 </table>
               </div>
               <p>发布清单：<a href="/download-release.json"><code>download-release.json</code></a></p>
-              <p class="download-platform-status"><span>Windows：<b data-platform-status="Windows 桌面">待核验</b></span><span>macOS：<b data-platform-status="macOS 桌面">待核验</b></span><span>Android：<b data-platform-status="Android">实验骨架·非签约级</b></span><span>iOS / 鸿蒙：<b>公开安装包待核实</b></span><span>Web：<b data-platform-status="Web / 后端">待核验</b></span></p>
+              <p class="download-platform-status"><span>Windows：<b data-platform-status="Windows 桌面">待核验</b></span><span>macOS：<b data-platform-status="macOS 桌面">待核验</b></span><span>Android：<b data-platform-status="Android">实验骨架·非签约级</b></span><span>iOS：<b data-platform-status="iOS">待核验</b></span><span>鸿蒙：<b data-platform-status="HarmonyOS">待核验</b></span><span>Web：<b data-platform-status="Web / 后端">待核验</b></span></p>
               <details><summary>Windows</summary><p>x64 安装包；未签名临时包仅供授权管理员使用。</p><p><code>Get-FileHash -Algorithm SHA256 "安装包路径"</code></p></details>
               <details><summary>macOS</summary><p>在「关于本机」确认芯片，选择 Apple Silicon 或 Intel。签名、公证及系统要求以制品为准。</p><p><code>shasum -a 256 "安装包路径"</code></p></details>
             </div>
@@ -344,9 +344,8 @@
           var status = releaseView().platform(platform, arch || state.macArch)
           var artifact = status.artifact
           return artifact ? 'v' + status.version + ' · ' + Math.max(1, Math.round(artifact.size / 1048576)) + ' MB' +
-            (status.temporary ? ' · ' + (status.temporary.signature_status === 'unsigned' ? '未签名' : '已签名') : rowChannel(platform)) : (state.loaded ? '暂未开放' : '核验中')
+            (status.temporary ? ' · ' + (status.temporary.signature_status === 'unsigned' ? '未签名' : '已签名') : ' · ' + status.channel) : (state.loaded ? '暂未开放' : '核验中')
         }
-        function rowChannel(platform) { return platform === 'android' ? ' · 实验版' : '' }
         function applyReleaseSnapshot(snapshot) {
           state.pointer = snapshot.pointer
           state.manifest = snapshot.manifest
@@ -363,7 +362,7 @@
         var androidTab = document.getElementById('android-tab')
 
         function rows() {
-          if (state.tab === 'android') return [{ platform: 'android', name: 'Android 企业版（实验版）' }, { name: 'iOS / iPadOS', unavailable: true }, { name: 'HarmonyOS 鸿蒙', unavailable: true }]
+          if (state.tab === 'android') return [{ platform: 'android', name: 'Android 企业版（实验版）' }, { platform: 'ios', name: 'iOS / iPadOS' }, { platform: 'harmony', name: 'HarmonyOS 鸿蒙' }]
           var hotfix = activeWindowsHotfix()
           var desktopRows = [
             {
@@ -390,7 +389,8 @@
           table.replaceChildren()
           var entries = [
             ['Windows x64', 'win', 'x64'], ['macOS Apple Silicon', 'mac', 'arm64'],
-            ['macOS Intel', 'mac', 'x64'], ['Android', 'android', '']
+            ['macOS Intel', 'mac', 'x64'], ['Android', 'android', ''],
+            ['iOS', 'ios', ''], ['HarmonyOS', 'harmony', '']
           ]
           entries.forEach(function (row) {
             var result = current.platform(row[1], row[2])
@@ -444,7 +444,7 @@
           noteEl.classList.toggle('is-warning', Boolean(hotfix) && hotfix.signature_status === 'unsigned' && state.tab === 'desktop')
           noteEl.hidden = state.tab === 'desktop' && !hotfix
           noteEl.textContent = state.tab === 'android'
-            ? 'Android 实验版 · 非签约级。'
+            ? 'Android 为实验版（非签约级）；iOS 与鸿蒙按各平台签名与上架通道分发。'
             : (hotfix ? 'Windows ' + (hotfix.release && hotfix.release.test_only ? '测试版' : '临时交付包') + ' · ' + (hotfix.signature_status === 'unsigned' ? '未签名，仅限授权管理员' : '已签名') + '；不进入稳定自动更新。' + (hotfix.release && hotfix.release.test_only ? ' 已知问题与范围：' + hotfix.release.notes.join('；') : '') : '')
           listEl.replaceChildren()
           rows().forEach(function (row, index) {

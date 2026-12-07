@@ -1,0 +1,212 @@
+name: Publish Release
+
+# 把 Build All Packages 的候选产物发布到官网下载中心，打通“构建 → 发布 → 下载页”闭环：
+# - /var/www/xcagi-v<version>/enterprise/* + manifest.json + download-release.json
+# - /var/www/update/releases/stable/download-release.json（官网 /download-release.json 的稳定指针）
+# - 公开站点根目录的 download-release.json（兼容旧发布路径）
+# 依赖仓库 secret SERVER_SSH_KEY（或 FHD_PUSH_SSH_KEY）与可选变量 FHD_PUSH_HOST。
+
+on:
+  workflow_run:
+    workflows: ["Build All Packages"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Build All Packages 的 run id"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'xcagi/XCagi' && (
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_branch == 'main') ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      HOST: ${{ vars.FHD_PUSH_HOST || '119.27.178.147' }}
+      SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY || secrets.FHD_PUSH_SSH_KEY }}
+      SITE_ROOT: ${{ vars.XCMAX_PUBLIC_SITE_LIVE_ROOTS }}
+    steps:
+      - name: Resolve build identity
+        id: identity
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
+          echo "$run" | jq -e '.conclusion == "success"' >/dev/null
+          echo "$run" | jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo' >/dev/null
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
+            echo "$run" | jq -e '.head_branch == "main"' >/dev/null
+          fi
+          sha=$(echo "$run" | jq -r .head_sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the build commit on main
+        env:
+          RELEASE_SHA: ${{ steps.identity.outputs.sha }}
+        run: git merge-base --is-ancestor "$RELEASE_SHA" origin/main
+      - name: Resolve product version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(cd xc && . scripts/deploy/lib/version.sh && product_version)
+          python3 - "$version" <<'PY'
+          import json, sys
+          version = sys.argv[1]
+          data = json.load(open("xc/config/download_release.json", encoding="utf-8"))
+          assert data["version_lock"] == version, data["version_lock"]
+          assert data["download_version"] == version, data["download_version"]
+          assert data["release_history"][0]["version"] == version
+          PY
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-desktop-windows
+          path: artifacts/windows
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-desktop-macos-arm64
+          path: artifacts/macos-arm64
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-desktop-macos-x64
+          path: artifacts/macos-x64
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-android-apk
+          path: artifacts/android
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-ios-ipa
+          path: artifacts/ios
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-harmony-signed-hap
+          path: artifacts/harmony
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+          continue-on-error: true
+      - name: Stage installers and generate manifests
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_SHA: ${{ steps.identity.outputs.sha }}
+        run: |
+          set -euo pipefail
+          stage="stage/xcagi-v${VERSION}/enterprise"
+          mkdir -p "$stage"
+          find artifacts/windows -type f -name 'XCAGI-Enterprise-Setup-*-x64.exe' -exec cp {} "$stage/" \;
+          find artifacts/macos-arm64 -type f -name '*-mac-arm64.dmg' -exec cp {} "$stage/" \;
+          find artifacts/macos-x64 -type f -name '*-mac-x64.dmg' -exec cp {} "$stage/" \;
+          apk=$(find artifacts/android -type f -name '*.apk' | head -n 1)
+          test -n "$apk"
+          cp "$apk" "$stage/XCAGI-Enterprise-Android-${VERSION}.apk"
+          ipa=$(find artifacts/ios -type f -name '*.ipa' | head -n 1)
+          test -n "$ipa"
+          cp "$ipa" "$stage/XCAGI-Enterprise-iOS-${VERSION}.ipa"
+          hap=$(find artifacts/harmony -type f -name '*signed.hap' | head -n 1)
+          if [ -n "$hap" ]; then
+            cp "$hap" "$stage/XCAGI-Enterprise-HarmonyOS-${VERSION}.hap"
+          else
+            echo "::warning::No signed HarmonyOS package in this build run; the download center keeps the last published HAP."
+          fi
+          python3 xc/scripts/package/generate-download-manifest.py \
+            --version "$VERSION" \
+            --release-dir stage \
+            --release-subdir "xcagi-v${VERSION}" \
+            --git-sha "$RELEASE_SHA" \
+            --build-workflow-run-id "$RUN_ID" \
+            --android-version "$VERSION" \
+            --android-git-sha "$RELEASE_SHA" \
+            --release-metadata-source xc/config/download_release.json \
+            --output "stage/xcagi-v${VERSION}/manifest.json" \
+            --download-release-output stage/download-release.json
+          jq -e '.release_ready == true' "stage/xcagi-v${VERSION}/manifest.json" >/dev/null
+          ls -lh "$stage"
+      - name: Publish to the server
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          : "${SERVER_SSH_KEY:?missing SERVER_SSH_KEY}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_ci
+          chmod 600 ~/.ssh/id_ci
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          SSH_OPTS=(-i "$HOME/.ssh/id_ci" -o StrictHostKeyChecking=no -o BatchMode=yes \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+          official="/var/www/xcagi-v${VERSION}"
+          stable="/var/www/update/releases/stable"
+          ssh "${SSH_OPTS[@]}" "root@${HOST}" "mkdir -p '$official/enterprise' '$stable'"
+          rsync -av --delay-updates --timeout=300 -e "ssh ${SSH_OPTS[*]}" \
+            "stage/xcagi-v${VERSION}/enterprise/" "root@${HOST}:$official/enterprise/"
+          publish_json() {
+            local source="$1" target="$2"
+            local remote_tmp="${target}.tmp.${GITHUB_RUN_ID}"
+            scp "${SSH_OPTS[@]}" "$source" "root@${HOST}:$remote_tmp"
+            ssh "${SSH_OPTS[@]}" "root@${HOST}" "chmod 0644 '$remote_tmp' && mv -f '$remote_tmp' '$target'"
+          }
+          publish_json "stage/xcagi-v${VERSION}/manifest.json" "$official/manifest.json"
+          publish_json "stage/download-release.json" "$official/download-release.json"
+          publish_json "stage/download-release.json" "$stable/download-release.json"
+          roots="${SITE_ROOT:-/opt/xcmax/current/成都修茈科技有限公司}"
+          IFS=',' read -ra targets <<< "$roots"
+          for root in "${targets[@]}"; do
+            root="$(echo "$root" | xargs)"
+            [ -z "$root" ] && continue
+            for target in \
+              "$root/download-release.json" \
+              "$root/MODstore_deploy/market/public/download-release.json" \
+              "$root/MODstore_deploy/market/dist/download-release.json"; do
+              if ssh "${SSH_OPTS[@]}" "root@${HOST}" "test -d '$(dirname "$target")'"; then
+                publish_json "stage/download-release.json" "$target"
+              fi
+            done
+          done
+      - name: Verify public download page data
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 5 --retry-delay 3 "https://xiu-ci.com/download-release.json" \
+            | jq -e --arg v "$VERSION" '.download_version == $v and .release_ready == true'
+          curl -fsS --retry 5 --retry-delay 3 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json" \
+            | jq -e '.release_ready == true'
+          for name in \
+            "XCAGI-Enterprise-Setup-${VERSION}-x64.exe" \
+            "XCAGI-Enterprise-${VERSION}-mac-arm64.dmg" \
+            "XCAGI-Enterprise-${VERSION}-mac-x64.dmg" \
+            "XCAGI-Enterprise-Android-${VERSION}.apk" \
+            "XCAGI-Enterprise-iOS-${VERSION}.ipa"; do
+            curl -fsSI --retry 3 --retry-delay 3 "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/${name}" >/dev/null
+          done

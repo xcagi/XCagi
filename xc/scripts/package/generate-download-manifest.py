@@ -63,7 +63,17 @@ def detect_platform(filename: str) -> str | None:
         return "mac"
     if name.endswith(".apk"):
         return "android"
+    if name.endswith(".ipa"):
+        return "ios"
+    if name.endswith(".hap"):
+        return "harmony"
     return None
+
+
+# electron-updater only consumes the desktop feeds; mobile packages are exposed
+# through the official download channel so the auto-update URLs stay valid.
+AUTO_UPDATE_PLATFORMS = ("win", "mac", "android")
+OFFICIAL_DOWNLOAD_PLATFORMS = ("win", "mac", "android", "ios", "harmony")
 
 
 def build_entry(base_url: str, sku: str, file_path: Path) -> dict:
@@ -96,7 +106,7 @@ def collect_sku_files(release_root: Path, sku: str) -> list[Path]:
     return files
 
 
-def build_channel(base_url: str, release_root: Path) -> dict:
+def build_channel(base_url: str, release_root: Path, platforms: tuple[str, ...]) -> dict:
     channel: dict = {"base_url": base_url}
     for sku in ACTIVE_RELEASE_SKUS:
         sku_files = collect_sku_files(release_root, sku)
@@ -105,7 +115,7 @@ def build_channel(base_url: str, release_root: Path) -> dict:
         sku_section: dict = {}
         for path in sku_files:
             platform = detect_platform(path.name)
-            if platform is None:
+            if platform is None or platform not in platforms:
                 continue
             entry = build_entry(base_url, sku, path)
             if platform == "mac":
@@ -259,8 +269,10 @@ def main() -> int:
         print(f"[error] release root not found: {release_root}", file=sys.stderr)
         return 1
 
-    auto_update = build_channel(args.auto_update_base, release_root)
-    official_download = build_channel(official_base, release_root)
+    auto_update = build_channel(args.auto_update_base, release_root, AUTO_UPDATE_PLATFORMS)
+    official_download = build_channel(
+        official_base, release_root, OFFICIAL_DOWNLOAD_PLATFORMS
+    )
     release_ready = all(
         official_download.get(sku, {}).get("win") and official_download.get(sku, {}).get("mac")
         for sku in ACTIVE_RELEASE_SKUS
