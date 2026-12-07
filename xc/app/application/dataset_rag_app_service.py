@@ -1667,6 +1667,7 @@ class DatasetRagApplicationService:
         vector_weight: float = 1.0,
         keyword_weight: float = 1.0,
         expand_section: bool = False,
+        _answer_gap_scopes: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Query several datasets and rank their pooled candidates on one scale.
 
@@ -1716,6 +1717,7 @@ class DatasetRagApplicationService:
                 rerank=False,
                 access_context=access_context,
                 context_window=context_window,
+                min_relevance=min_relevance,
                 retrieval_mode=retrieval_mode,
                 vector_weight=vector_weight,
                 keyword_weight=keyword_weight,
@@ -1729,6 +1731,9 @@ class DatasetRagApplicationService:
                 )
                 continue
             results.append((key, result))
+            if (_answer_gap_scopes is not None and result.get("chunks")
+                    and result.get("answer_grounded") is False):
+                _answer_gap_scopes.append((key, str(result.get("tenant_id") or tenant_id)))
             for row in result.get("chunks") or []:
                 if not isinstance(row, dict):
                     continue
@@ -1887,6 +1892,7 @@ class DatasetRagApplicationService:
         keyword_weight: float = 1.0,
         expand_section: bool = False,
     ) -> dict[str, Any]:
+        low_relevance_scopes: list[tuple[str, str]] = []
         result = self.multi_query(
             dataset_ids=dataset_ids,
             query=query,
@@ -1904,10 +1910,15 @@ class DatasetRagApplicationService:
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
             expand_section=expand_section,
+            _answer_gap_scopes=low_relevance_scopes,
         )
-        return self._synthesize_answer(
+        answer = self._synthesize_answer(
             result, llm_call=llm_call, max_context_chars=max_context_chars
         )
+        if answer.get("no_answer"):
+            for dataset_id, resolved_tenant in low_relevance_scopes:
+                self._record_query_gap(dataset_id, query, resolved_tenant)
+        return answer
 
     def _prepare_answer_prompt(
         self,
