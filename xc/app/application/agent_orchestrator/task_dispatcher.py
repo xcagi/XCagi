@@ -902,7 +902,7 @@ class AgentTaskDispatcher:
                 # Never send an old runtime request to the generic step executor.
                 # Preserve its signed output and ledger for explicit reconciliation.
                 xiaox_run = True
-                error_code = "needs_verification"
+                state, error_code = "unknown", "needs_verification"
                 return
             orchestrator = self._orchestrator_factory(repository)
             if preview is not None and preview.metadata.get("runtime_type") == "xiaox":

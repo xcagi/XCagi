@@ -791,7 +791,10 @@ def test_parent_queue_claim_does_not_authorize_forged_or_foreign_children(runtim
     "marker",
     ["intent", "runtime_type", "ledger", "queue", "result", "prompt", "input", "history"],
 )
-def test_legacy_queue_never_enters_generic_executor(runtime_entry, marker):
+@pytest.mark.parametrize("open_effect", [False, True])
+def test_legacy_queue_never_enters_generic_executor(runtime_entry, marker, open_effect):
+    from app.db.models.agent import AgentTaskExecutionRecord
+
     state = runtime_entry
     run_id = create(state)
     saved = state.repository.get(run_id)
@@ -816,6 +819,14 @@ def test_legacy_queue_never_enters_generic_executor(runtime_entry, marker):
     execution = state.queue.claim("legacy-worker", lease_seconds=120)
     assert execution is not None
 
+    if open_effect:
+        assert state.queue.mark_open_effect(
+            run_id,
+            "previous-call",
+            owner_id="legacy-worker",
+            execution_count=execution.execution_count,
+        )
+
     def forbidden(*_args, **_kwargs):
         pytest.fail("unreconciled legacy runtime entered generic executor")
 
@@ -825,8 +836,38 @@ def test_legacy_queue_never_enters_generic_executor(runtime_entry, marker):
     dispatcher._orchestrator_factory = forbidden
     dispatcher._execute_claim(execution, "legacy-worker")
     assert state.repository.get(run_id).to_dict() == original
-    assert state.queue.get(run_id).last_error_code == "needs_verification"
+    with state.actor.factory() as independent:
+        row = independent.query(AgentTaskExecutionRecord).filter_by(run_id=run_id).one()
+        assert (row.state, row.last_error_code, row.finished_at) == (
+            "unknown",
+            "needs_verification",
+            None,
+        )
+        assert row.lease_owner is None and row.execution_count == execution.execution_count
+    assert state.queue.claim("second-worker", lease_seconds=120) is None
     assert state.calls == state.servers == []
+
+
+def test_confirmed_queue_failure_remains_terminal(runtime_entry):
+    from app.db.models.agent import AgentTaskExecutionRecord
+
+    state = runtime_entry
+    run_id = create(state)
+    claim = state.queue.claim("worker", lease_seconds=120)
+    assert claim and claim.run_id == run_id
+    settled = state.queue.finish(
+        run_id,
+        "worker",
+        "failed",
+        execution_count=claim.execution_count,
+        error_code="worker_execution_failed",
+    )
+    assert settled is not None
+    with state.actor.factory() as independent:
+        row = independent.query(AgentTaskExecutionRecord).filter_by(run_id=run_id).one()
+        assert row.state == "failed" and row.last_error_code == "worker_execution_failed"
+        assert row.finished_at is not None
+    assert state.queue.claim("second-worker", lease_seconds=120) is None
 
 
 def test_legacy_source_cannot_skip_parent_receipt_validation():
