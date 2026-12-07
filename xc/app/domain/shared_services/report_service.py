@@ -289,7 +289,11 @@ class ReportService(NeuroEventPublisherMixin):
         model_number: str | None = None,
     ) -> dict[str, Any]:
         with get_db() as db:
-            query = db.query(InventoryLedger, Product).join(Product)
+            query = (
+                db.query(InventoryLedger, Product)
+                .join(Product)
+                .options(joinedload(InventoryLedger.warehouse).load_only(Warehouse.name))
+            )
 
             if warehouse_id is not None:
                 query = query.filter(InventoryLedger.warehouse_id == warehouse_id)
