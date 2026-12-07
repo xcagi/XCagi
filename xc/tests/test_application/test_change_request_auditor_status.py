@@ -1,7 +1,9 @@
 """Status contract: importable dependencies are not a strategic approval."""
 
 import asyncio
+import hashlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -11,10 +13,12 @@ import pytest
 
 @pytest.fixture
 def auditor():
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "mods_admin/_employees/change-request-auditor/backend/employees/change_request_auditor.py"
-    )
+    host = Path(__file__).resolve().parents[2]
+    owner = host / "mods_admin/_employees/test-qa-runner/management_skills/change-request-auditor"
+    contract = json.loads((owner / "contract.json").read_text(encoding="utf-8"))
+    path = host / "mods/employees/store-change-request-auditor/backend/employees" / (contract["module"] + ".py")
+    assert contract["id"] == "test-qa-runner"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == contract["module_sha256"]
     spec = importlib.util.spec_from_file_location("auditor_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
