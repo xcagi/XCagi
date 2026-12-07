@@ -62,7 +62,12 @@ def register_http_sli_middleware(app: FastAPI) -> None:
             from app.utils.metrics import record_business_http_request, record_http_request
 
             duration = time.perf_counter() - started
-            record_http_request(request.method, path, response.status_code, duration)
+            # Only registered route templates (never arbitrary request paths) may label HTTP SLIs.
+            route = request.scope.get("route")
+            route_template = getattr(route, "path_format", None) or getattr(route, "path", None)
+            if not route_template and path.startswith("/assets/"):
+                route_template = "/assets/{path}"
+            record_http_request(request.method, route_template, response.status_code, duration)
             record_business_http_request(request.method, path, response.status_code, duration)
             _instrument_first_byte(response, path=path, started=started)
         except RECOVERABLE_ERRORS:
