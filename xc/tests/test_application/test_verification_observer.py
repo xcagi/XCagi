@@ -776,6 +776,7 @@ def test_confirmed_receipt_does_not_clear_any_open_effect(pending_receipt, queue
     saved = runtime.repo.get(run.run_id)
     assert saved.metadata["verification"]["accepted"] is True
     assert saved.status == "blocked"
+    assert recover_stopped_verification(run.run_id, repository=runtime.repo, now=2000) is None
     assert runtime.queue.get(run.run_id).to_dict() == original_queue
     with runtime.actor.factory() as db:
         assert SessionBook(db).get("agent", "7", run.run_id) == original_effects

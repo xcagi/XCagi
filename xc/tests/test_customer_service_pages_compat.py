@@ -91,3 +91,70 @@ def test_customer_service_page_switch_precedence(
     monkeypatch.setattr(compat, "_resolve_mod_dir", resolve)
     assert compat.is_customer_service_pages_via_mod_enabled() is expected
     assert calls == (["resolve"] if reads_manifest else [])
+
+
+@pytest.mark.parametrize(
+    ("registered", "disk", "source", "failure", "expected", "trace"),
+    [
+        (True, True, True, None, "registered", ["manager", "registered"]),
+        (False, True, True, None, "disk", ["manager", "registered", "disk"]),
+        (False, False, True, None, "source", ["manager", "registered", "disk", "source"]),
+        (False, False, False, None, None, ["manager", "registered", "disk", "source"]),
+        (False, True, True, "missing_meta", "disk", ["manager", "registered", "disk"]),
+        (True, True, True, "manager", "source", ["manager", "source"]),
+        (False, True, True, "disk", "source", ["manager", "registered", "disk", "source"]),
+        (False, False, True, "programming", None, ["manager", "registered"]),
+    ],
+)
+def test_customer_service_mod_directory_precedence(
+    monkeypatch, tmp_path, registered, disk, source, failure, expected, trace
+):
+    from types import SimpleNamespace
+
+    from app.infrastructure.mods import mod_manager
+    from app.mod_sdk import customer_service_pages_compat as compat
+    from app.mod_sdk import mod_views_compat
+
+    paths = {name: tmp_path / name for name in ("registered", "disk", "source")}
+    for name, has_manifest in zip(paths, (registered, disk, source), strict=True):
+        paths[name].mkdir()
+        if has_manifest:
+            (paths[name] / "manifest.json").write_text("{}", encoding="utf-8")
+    calls = []
+    mod_id = compat.CUSTOMER_SERVICE_BRIDGE_MOD_ID
+
+    def get_mod(requested_id):
+        assert requested_id == mod_id
+        calls.append("registered")
+        if failure == "programming":
+            raise RuntimeError("unexpected")
+        if failure == "missing_meta":
+            return None
+        return SimpleNamespace(mod_path=str(paths["registered"]))
+
+    def scan(requested_id):
+        assert requested_id == mod_id
+        calls.append("disk")
+        if failure == "disk":
+            raise OSError("unavailable")
+        return str(paths["disk"])
+
+    def get_manager():
+        calls.append("manager")
+        if failure == "manager":
+            raise OSError("unavailable")
+        return SimpleNamespace(get_mod=get_mod, resolve_mod_directory=scan)
+
+    def source_dir(requested_id):
+        assert requested_id == mod_id
+        calls.append("source")
+        return paths["source"] if source else None
+
+    monkeypatch.setattr(mod_manager, "get_mod_manager", get_manager)
+    monkeypatch.setattr(mod_views_compat, "mod_source_dir", source_dir)
+    if failure == "programming":
+        with pytest.raises(RuntimeError, match="unexpected"):
+            compat._resolve_mod_dir()
+    else:
+        assert compat._resolve_mod_dir() == (paths[expected] if expected else None)
+    assert calls == trace
