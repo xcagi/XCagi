@@ -197,7 +197,7 @@ def test_download_issue_pages_do_not_fallback_to_digest():
     for name, board in (("download-goals.html", "goals"), ("download-breakpoints.html", "breakpoints")):
         page = (company_root / name).read_text(encoding="utf-8")
         assert f'data-board="{board}"' in page
-        assert "download-action-board.js?v=20261207issues" in page
+        assert "download-action-board.js?v=20261207goals" in page
 
 
 def test_public_github_board_stale_then_recover(monkeypatch):
@@ -272,3 +272,24 @@ def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(mon
             assert board._github_issue_cache is None
 
     asyncio.run(run())
+
+
+def test_world_will_goal_panel_and_count_share_github_issue_projection():
+    company_root = Path(__file__).resolve().parents[2]
+    script = (company_root / "world-will.js").read_text(encoding="utf-8")
+    board = (company_root / "download-action-board.js").read_text(encoding="utf-8")
+    page = (company_root / "world-will.html").read_text(encoding="utf-8")
+    assert "world-will.js?v=20261207goals" in page
+    assert "/api/public/action-board?source=github" in script
+    assert "/api/public/action-board?source=github" in board
+    assert "data.source !== 'github_issues'" in script
+    assert "STATE.goalBoard = null" in script
+    assert "GitHub Issue 暂不可用" in script
+    assert "最近已验证数据" in script
+    assert "STATE.goalBoard.goals.items.length" in script
+    assert "items.slice(0, 12)" in script
+    assert "https://github.com/xcagi/XCagi/issues/" in script
+    assert "board.goals" not in script
+    assert "goals_total" not in script
+    assert "window.setInterval(loadGoals, 60000)" in script
+    assert "window.setTimeout(refresh, data.stale ? 30000 : 60000)" in board

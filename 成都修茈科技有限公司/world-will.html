@@ -739,8 +739,7 @@
             </section>
           </div>
           <p class="ww-note">
-            数据接口：<code>/api/public/company-hall</code>（编制+状态+当前 AI 驾驶路由）与
-            <code>/download-action-board.json</code>（目标/行动轨迹）。大厅每 60 秒读取最新脱敏运行状态。
+            工作目标与官网工作目标页同步 GitHub 开放 Issue；员工活动与运行状态独立读取真实执行记录。每 60 秒刷新。
             编制待命 = 编制表已注册、当日无公开活跃任务，含按需触发岗位；空列表不造假填充。
           </p>
         </div>
@@ -766,7 +765,7 @@
 <script src="./main.js?v=20261207studio"></script>
 
 
-<script src="./world-will.js?v=20261207roster" defer></script>
+<script src="./world-will.js?v=20261207goals" defer></script>
 
 
 <div id="xc-corp-butler-root"></div>
