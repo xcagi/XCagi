@@ -1,4 +1,4 @@
-// 拆分自 App.vue：侧栏/工作台动作（切换模式、新对话、会话选择、设置、登出等，逻辑逐字迁移，行为不变）。
+// 市场侧栏与工作台动作：新对话、会话选择、设置及登出。
 import { nextTick } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
 import type { Router } from 'vue-router'
@@ -16,24 +16,13 @@ export interface ShellActionDeps {
   isWorkbenchHome: ComputedRef<boolean>
   convSwipeOffset: Record<string, number>
   convJustSwiped: Ref<boolean>
-  currentMode: Ref<'client' | 'admin'>
-  enterAdminRoute: (routeName: string) => void
 }
 
 export function useShellActions(deps: ShellActionDeps) {
-  const { router, wbSidebar, isWorkbenchHome, convSwipeOffset, convJustSwiped, currentMode, enterAdminRoute } = deps
+  const { router, wbSidebar, isWorkbenchHome, convSwipeOffset, convJustSwiped } = deps
   const authStore = useAuthStore()
   const walletStore = useWalletStore()
   const notificationStore = useNotificationStore()
-
-  function switchMode(mode: 'client' | 'admin') {
-    if (mode === 'admin') {
-      enterAdminRoute('admin-overview')
-      return
-    }
-    currentMode.value = 'client'
-    void router.push({ name: 'workbench-home' })
-  }
 
   function handleSidebarSettings() {
     const open = () => window.dispatchEvent(new CustomEvent('wb-open-settings'))
@@ -130,7 +119,6 @@ export function useShellActions(deps: ShellActionDeps) {
   }
 
   return {
-    switchMode,
     handleSidebarSettings,
     handleNewChat,
     handlePickConversation,
