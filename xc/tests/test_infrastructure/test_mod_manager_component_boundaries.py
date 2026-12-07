@@ -266,3 +266,53 @@ def test_discovery_uses_injected_parser_and_owned_cache_without_public_manager(
     assert first is not second
     assert cache._scan_cache_fp == "same-files"
     parser.assert_called_once_with(str(tmp_path / "selected"))
+
+
+def test_retired_employee_rejects_reinstall_and_bundled_replay(
+    isolated_library, tmp_path, monkeypatch
+):
+    from app.application.employee_runtime import loader
+    from app.infrastructure.mods.catalog_visibility import (
+        is_planned_duty_employee_pack,
+        is_public_catalog_row,
+    )
+    from app.mod_sdk import duty_roster
+
+    root, manager, _ = isolated_library
+    pid = "former-role-employee"
+    archive = tmp_path / "original.zip"
+    _employee_archive(archive, pid)
+    registry = EmployeeRegistry(str(root))
+    monkeypatch.setattr(registry, "_pack_roots", lambda: [str(root / "_employees")])
+    monkeypatch.setattr(loader, "_employee_roots", lambda: [root / "_employees"])
+    assert registry.install_from_package(str(archive), verify_signature=False)[0]
+    original = root / "_employees" / pid / "manifest.json"
+    assert loader.load_employee_pack_from_disk(pid)["manifest"]["id"] == pid
+    snapshot = original.read_bytes()
+    monkeypatch.setattr(
+        duty_roster,
+        "load_duty_roster_document",
+        lambda: {"areas": {}, "retired_employee_ids": [pid]},
+    )
+    assert not is_planned_duty_employee_pack(pid, "employee_pack")
+    assert not is_public_catalog_row(
+        {
+            "id": pid,
+            "version": "1",
+            "artifact": "mod",
+            "download_url": "/download",
+            "public_listing": True,
+        }
+    )
+    assert registry.list_packs() == []
+    assert manager.load_mod(pid) is False
+    for install in (registry.install_from_package, manager.install_mod_package):
+        result = install(str(archive), verify_signature=False)
+        assert result[0] is False and "退役" in result[1], result
+    for requested in (pid, "FORMER-ROLE-EMPLOYEE", "former_role", "former-role"):
+        with pytest.raises(ValueError):
+            loader.load_employee_pack_from_disk(requested)
+    # The shorter name is also a valid independent package ID.
+    _manifest(root / "_employees" / "former-role", "former-role")
+    assert loader.load_employee_pack_from_disk("former-role")["manifest"]["id"] == "former-role"
+    assert original.read_bytes() == snapshot

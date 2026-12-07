@@ -76,9 +76,13 @@ class ModLifecycle:
         self._ports = ports
 
     def load(self, mod_id: str) -> bool:
+        from app.mod_sdk.duty_roster import is_retired_duty_employee_id
         from app.mod_sdk.industry_mod_aliases import canonical_mod_id, is_retired_runtime_mod_id
 
         requested_mod_id = str(mod_id or "").strip()
+        if is_retired_duty_employee_id(requested_mod_id):
+            self._ports.record(requested_mod_id, "retired_employee", "员工岗位已退役，拒绝加载")
+            return False
         if is_retired_runtime_mod_id(requested_mod_id):
             mod_id = canonical_mod_id(requested_mod_id)
             self._ports.logger.info(

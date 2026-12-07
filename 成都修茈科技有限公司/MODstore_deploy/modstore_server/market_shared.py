@@ -15,7 +15,7 @@ from fastapi import Header, HTTPException, Request
 from modstore_server.api.deps import get_current_user, require_admin
 from modstore_server.duty_roster import (
     employee_partition_meta,
-    is_planned_duty_employee_pack,
+    is_restricted_market_package,
 )
 from modstore_server.models import CatalogItem, Entitlement, User
 
@@ -27,12 +27,12 @@ def market_item_public(item: Any) -> bool:
     return (
         bool(item.is_public)
         and item.compliance_status == "approved"
-        and not is_planned_duty_employee_pack(item.pkg_id, item.artifact)
+        and not is_restricted_market_package(item.pkg_id, item.artifact)
     )
 
 
 def market_item_visible_to_user(item: Any, user: User | None, *, purchased: bool = False) -> bool:
-    return not is_planned_duty_employee_pack(item.pkg_id, item.artifact) and (
+    return not is_restricted_market_package(item.pkg_id, item.artifact) and (
         market_item_public(item)
         or bool(user and (user.is_admin or item.author_id == user.id or purchased))
     )

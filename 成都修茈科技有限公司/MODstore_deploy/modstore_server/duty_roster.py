@@ -373,6 +373,19 @@ SIX_LINE_DEPARTMENTS: Dict[str, Dict[str, object]] = {
 # CI SSOT END
 
 
+# CI SSOT BEGIN
+RETIRED_DUTY_EMPLOYEE_IDS: List[str] = []
+# CI SSOT END
+
+
+def is_retired_duty_employee_id(pkg_id: Optional[str]) -> bool:
+    return normalize_employee_pack_id(pkg_id) in RETIRED_DUTY_EMPLOYEE_IDS
+
+
+def is_restricted_market_package(pkg_id: Optional[str], artifact: Optional[str]) -> bool:
+    return is_retired_duty_employee_id(pkg_id) or is_planned_duty_employee_pack(pkg_id, artifact)
+
+
 def all_planned_employee_ids() -> frozenset[str]:
     ids: List[str] = []
     for block in YUANGON_AREAS.values():
@@ -398,20 +411,20 @@ def is_planned_duty_employee_pack(pkg_id: Optional[str], artifact: Optional[str]
     if str(artifact or "").strip() != "employee_pack":
         return False
     pid = str(pkg_id or "").strip()
-    return bool(pid) and pid in all_planned_employee_ids()
+    return bool(pid) and pid.lower() in all_planned_employee_ids()
 
 
 def is_planned_duty_employee_id(pkg_id: Optional[str]) -> bool:
     """编制矩阵内的任意岗位 ID（含非 employee_pack 的内部岗）。"""
     pid = str(pkg_id or "").strip()
-    return bool(pid) and pid in all_planned_employee_ids()
+    return bool(pid) and pid.lower() in all_planned_employee_ids()
 
 
 def is_store_employee_pack(pkg_id: Optional[str], artifact: Optional[str]) -> bool:
     """商店员工包（非编制内）：公开市场可上架的 employee_pack。"""
     if str(artifact or "").strip() != "employee_pack":
         return False
-    return not is_planned_duty_employee_pack(pkg_id, artifact)
+    return bool(normalize_employee_pack_id(pkg_id)) and not is_restricted_market_package(pkg_id, artifact)
 
 
 def normalize_employee_pack_id(pkg_id: Optional[str]) -> str:

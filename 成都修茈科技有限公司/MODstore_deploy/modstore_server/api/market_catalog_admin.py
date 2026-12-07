@@ -126,6 +126,12 @@ def api_admin_review_catalog_item(
         item = session.query(CatalogItem).filter(CatalogItem.id == item_id).first()
         if not item:
             raise HTTPException(404, "商品不存在")
+        from modstore_server.duty_roster import is_retired_duty_employee_id
+
+        if action in {"approve", "restore"} and is_retired_duty_employee_id(
+            item.pkg_id
+        ):
+            raise HTTPException(403, "员工岗位已退役")
         note = (body.note or "").strip()
         updates: dict[str, str | bool | float]
         if action == "approve":
