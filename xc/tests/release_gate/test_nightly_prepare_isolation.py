@@ -94,3 +94,64 @@ def test_daily_candidate_leaves_original_bytes_on_failure(checkout, failure):
     assert git(root, "diff", "--binary") == original
     assert git(root, "diff", "--cached") == ""
     assert len(git(root, "worktree", "list").splitlines()) == 1
+
+
+@pytest.mark.parametrize(("subsequent", "skipped"), [
+    ("unchanged", True), ("empty-commit", True), ("daily-log", True), ("reverted", True),
+    ("source", False), ("other-doc", False), ("non-date-report", False),
+])
+def test_next_day_uses_actual_changes_since_committed_candidate(checkout, monkeypatch, capsys,
+                                                               subsequent, skipped):
+    root, project = checkout
+    head = git(root, "rev-parse", "HEAD")
+    nightly.prepare("2026-12-08", head)
+    # The ordinary version synchronizer updates the platform display version.
+    manifest = project / "mobile-flutter-poc/ohos/AppScope/app.json5"
+    data = json.loads(manifest.read_bytes())
+    data["app"]["versionName"] = "1.0.1.0"
+    manifest.write_text(json.dumps(data))
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "first candidate")
+    if subsequent in {"daily-log", "other-doc", "non-date-report", "source", "reverted"}:
+        name = {"daily-log": "docs/changelog/2026-12-08.md", "other-doc": "docs/manual.md",
+                "non-date-report": "docs/changelog/template.md"}.get(subsequent, "source.py")
+        changed = project / name
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text("changed input\n")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "later change")
+        if subsequent == "reverted":
+            git(root, "revert", "--no-edit", "HEAD")
+    elif subsequent == "empty-commit":
+        git(root, "commit", "--allow-empty", "-qm", "empty change")
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(nightly, "canonical_version", lambda: "1.0.1.0")
+    nightly.prepare("2026-12-09", git(root, "rev-parse", "HEAD"))
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result["skipped"] is skipped
+    assert result["version"] == ("1.0.1.0" if skipped else "1.0.1.1")
+    assert (git(root, "status", "--porcelain") == "") is skipped
+    assert json.loads(manifest.read_bytes())["app"]["versionCode"] == (100012 if skipped else 100013)
+
+
+@pytest.mark.parametrize("damage", ["missing-provenance", "ambiguous", "absent-source"])
+def test_unverifiable_previous_daily_candidate_never_reserves_another_number(checkout, monkeypatch, damage):
+    root, project = checkout
+    nightly.prepare("2026-12-08", git(root, "rev-parse", "HEAD"))
+    catalog = project / "config/download_release.json"
+    data = json.loads(catalog.read_bytes())
+    row = data["release_history"][0]
+    if damage == "missing-provenance":
+        del row["provenance"]
+    elif damage == "ambiguous":
+        data["release_history"].append(dict(row))
+    else:
+        row["provenance"]["integrated_main"] = "f" * 40
+    catalog.write_text(json.dumps(data))
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "invalid prior candidate")
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(nightly, "canonical_version", lambda: "1.0.1.0")
+    with pytest.raises((ValueError, subprocess.CalledProcessError)):
+        nightly.prepare("2026-12-09", git(root, "rev-parse", "HEAD"))
+    assert git(root, "status", "--porcelain") == ""

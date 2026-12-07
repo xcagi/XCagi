@@ -28,6 +28,52 @@ def prepared_today(catalog: dict, day: str) -> bool:
     )
 
 
+def _unchanged_since_daily_candidate(root: Path, catalog: dict, current: str, main_sha: str) -> bool:
+    """Compare against the commit that first recorded the current daily candidate."""
+    records = [
+        row for row in catalog.get("release_history", [])
+        if row.get("publication_scope") == SCOPE and row.get("version") == current
+    ]
+    if not records:
+        return False
+    if len(records) != 1:
+        raise ValueError("ambiguous previous daily candidate")
+    row = records[0]
+    provenance = row.get("provenance") or {}
+    source = provenance.get("integrated_main")
+    if (provenance.get("repository") != "xcagi/XCagi" or not isinstance(source, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", source)):
+        raise ValueError("previous daily candidate has no verifiable main source")
+    subprocess.run(["git", "merge-base", "--is-ancestor", source, main_sha], cwd=root, check=True)
+    path = f"{XC.name}/config/download_release.json"
+
+    def recorded(revision: str) -> bool:
+        data = json.loads(subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=root))
+        return any(
+            item.get("publication_scope") == SCOPE and item.get("version") == current
+            and item.get("date") == row["date"] and item.get("provenance") == provenance
+            for item in data.get("release_history", [])
+        )
+
+    if recorded(source):
+        raise ValueError("previous daily candidate already present at its recorded source")
+    commits = subprocess.check_output(
+        ["git", "rev-list", "--first-parent", "--reverse", f"{source}..{main_sha}", "--", path],
+        cwd=root, text=True,
+    ).splitlines()
+    candidate = next((commit for commit in commits if recorded(commit)), None)
+    if candidate is None:
+        raise ValueError("previous daily candidate commit could not be verified")
+    # The daily log PR is itself a trigger. Its dated Markdown report alone is
+    # not a new build input. Keep every other tracked change eligible.
+    digit = "[0-9]"
+    report = f":(exclude,glob){XC.name}/docs/changelog/{digit * 4}-{digit * 2}-{digit * 2}.md"
+    result = subprocess.run(["git", "diff", "--quiet", candidate, main_sha, "--", ".", report], cwd=root)
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.returncode == 0
+
+
 def _write_candidate(project: Path, current: str, day: str, main_sha: str) -> str:
     catalog_file = project / "config/download_release.json"
     version_file = project / "VERSION.md"
@@ -117,6 +163,10 @@ def prepare(day: str, main_sha: str) -> int:
         return 0
 
     current = canonical_version()
+    if _unchanged_since_daily_candidate(root, committed, current, main_sha):
+        print(json.dumps({"skipped": True, "reason": "no new build inputs since daily candidate",
+                          "version": current}))
+        return 0
     # Generators update multiple files. Keep their writes off the caller's checkout
     # until every projection and the existing version/product-line checks succeed.
     with tempfile.TemporaryDirectory(prefix="xcagi-nightly-") as directory:
