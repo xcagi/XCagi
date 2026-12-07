@@ -292,6 +292,68 @@ def test_stop_during_clipboard_write_prevents_paste_and_preserves_restore(
     assert clipboard.copied == (["测试"] if rich_change else ["测试", "private original clipboard"])
 
 
+def test_stop_after_drag_positioning_prevents_button_input(desktop, monkeypatch):
+    _computer, gui, _clipboard, _ = desktop
+    stopped = False
+    original = gui.moveTo
+
+    def position_and_stop(*args, **kwargs):
+        nonlocal stopped
+        original(*args, **kwargs)
+        stopped = True
+
+    monkeypatch.setattr(gui, "moveTo", position_and_stop)
+    result = run(
+        desktop,
+        [{"action": "drag", "x": 2, "y": 3, "to_x": 4, "to_y": 5}],
+        cancelled=lambda: stopped,
+    )
+    assert result["status"] == "cancelled" and result["steps_completed"] == 0
+    assert result["may_have_executed"] is True
+    assert [call[0] for call in gui.calls] == ["move"]
+
+
+@pytest.mark.parametrize("rich", [False, True])
+def test_clipboard_replacement_before_paste_preserves_human_input(desktop, monkeypatch, rich):
+    _computer, gui, clipboard, _ = desktop
+    original = clipboard.copy
+    formats = {13, 49153} if rich else {13}
+    other_text = "中文" if rich else "replacement from another app"
+
+    def replace_after_copy(value):
+        original(value)
+        clipboard.text = other_text
+        clipboard.formats = formats
+
+    monkeypatch.setattr(clipboard, "copy", replace_after_copy)
+    result = run(desktop, [{"action": "type", "text": "中文"}])
+    assert not gui.calls
+    assert clipboard.copied == ["中文"]
+    assert clipboard.text == other_text and clipboard.formats == formats
+    assert not result["success"] and not result["verified"] and result["steps_completed"] == 0
+    assert result["may_have_executed"] is True
+    assert other_text not in str(result)
+
+
+def test_stop_during_pre_paste_read_skips_keys_and_restores_clipboard(desktop, monkeypatch):
+    _computer, gui, clipboard, _ = desktop
+    stopped = False
+    original = clipboard.paste
+
+    def stop_when_verifying_copy():
+        nonlocal stopped
+        value = original()
+        if value == "中文":
+            stopped = True
+        return value
+
+    monkeypatch.setattr(clipboard, "paste", stop_when_verifying_copy)
+    result = run(desktop, [{"action": "type", "text": "中文"}], cancelled=lambda: stopped)
+    assert result["status"] == "cancelled" and result["steps_completed"] == 0
+    assert result["may_have_executed"] is True and result["clipboard_text_restored"] is True
+    assert not gui.calls and clipboard.copied == ["中文", "private original clipboard"]
+
+
 def test_unicode_paste_restores_text_without_returning_clipboard(desktop):
     result = run(desktop, [{"action": "type", "text": "中文输入"}])
     assert desktop[2].copied == ["中文输入", "private original clipboard"]

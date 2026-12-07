@@ -489,6 +489,8 @@ class PyAutoGuiComputer:
             gui.scroll(step["clicks"], x=step["x"], y=step["y"])
         elif action == "drag":
             gui.moveTo(step["x"], step["y"])
+            if cancelled():
+                return None, True
             button = step.get("button", "left")
             try:
                 gui.dragTo(
@@ -510,6 +512,10 @@ class PyAutoGuiComputer:
                 # Clipboard writes may block. Recheck the original stop authority
                 # before issuing the separate keyboard side effect.
                 stopped = cancelled()
+                if not stopped:
+                    if self._clipboard_text() != step["text"]:
+                        raise _DesktopError("clipboard_changed", "剪贴板已更改，已停止粘贴")
+                    stopped = cancelled()
                 if not stopped:
                     self._press(gui, keys)
                     time.sleep(0.15)
@@ -641,8 +647,8 @@ class PyAutoGuiComputer:
                         restored if clipboard_restored is None else clipboard_restored and restored
                     )
                 if stopped:
-                    # The clipboard write already started; preserve uncertainty and
-                    # restoration evidence, but do not count the unsent paste as a step.
+                    # Positioning or copying already happened. Do not count the
+                    # cancelled drag or paste as a completed step.
                     return {
                         **_failed(
                             "cancelled",
