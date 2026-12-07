@@ -2008,6 +2008,10 @@ class DatasetRagApplicationService:
             keyword_weight=keyword_weight,
             expand_section=expand_section,
         )
+        # query() already records successful empty results. Record nonempty
+        # low-relevance refusals before emitting meta, even if SSE disconnects.
+        if result.get("success") and result.get("chunks") and result.get("answer_grounded") is False:
+            self._record_query_gap(dataset_id, query, str(result.get("tenant_id") or tenant_id))
         yield {
             "event": "meta",
             "data": {
