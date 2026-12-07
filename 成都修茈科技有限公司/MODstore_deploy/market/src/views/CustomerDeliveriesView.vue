@@ -29,6 +29,8 @@
     <div v-if="message" class="notice is-ok">{{ message }}</div>
     <div v-if="error" class="notice is-error">{{ error }}</div>
 
+    <EnterpriseSolutionOffers />
+
     <section class="create-card">
       <header>
         <div>
@@ -158,6 +160,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
+import EnterpriseSolutionOffers from '../components/EnterpriseSolutionOffers.vue'
 import type { CustomerDeliveryArtifact, CustomerDeliveryTicket } from '../api/delivery'
 
 const tickets = ref<CustomerDeliveryTicket[]>([])

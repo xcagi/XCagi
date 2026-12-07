@@ -27,6 +27,7 @@ from modstore_server.db.db_base import (  # noqa: F401
 from modstore_server.db.delivery_commerce import *  # noqa: F403,F401
 from modstore_server.db.dev_platform import *  # noqa: F403,F401
 from modstore_server.db.employee_ops import *  # noqa: F403,F401
+from modstore_server.db.enterprise_solutions import EnterpriseSolution as EnterpriseSolution
 from modstore_server.db.eskill import *  # noqa: F403,F401
 from modstore_server.db.identity import *  # noqa: F403,F401
 from modstore_server.db.knowledge import *  # noqa: F403,F401

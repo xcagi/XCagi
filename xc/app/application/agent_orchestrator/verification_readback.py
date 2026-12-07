@@ -59,11 +59,14 @@ def _management_employee_scope(run: Any, step: Any, call: Any, context: dict[str
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
+    from app.application.admin_control.solution_reception import reception_action
+
     selection = step.params.get("input") or {}
     if (
         (step.tool_id, step.action) != ("employee", "execute")
         or not isinstance(selection, dict)
-        or (selection.get("handler"), selection.get("tool")) != ("specialized", "list_docs")
+        or not ((selection.get("handler"), selection.get("tool")) == ("specialized", "list_docs")
+                or reception_action(step.params.get("employee_id"), selection))
     ):
         return False
     repo = get_agent_run_repository()
@@ -709,6 +712,13 @@ def verify_independent_result(
             actor = _bound_actor(context)
         except AgentModAuthorizationError:
             return _report("inconclusive", "result_read_permission_unavailable", "task_scope")
+        from app.application.admin_control.solution_reception import checked_output, reception_action
+
+        if employee and not context.get("tenant_id") and reception_action(employee, step.params.get("input")):
+            if output == call.output and checked_output(step.params, output):
+                return _report("verified", "solution_employee_output_verified", "solution_employee_task",
+                               employee_id=employee, **step.params["input"]["solution_source"])
+            return _report("failed", "solution_employee_output_mismatch", "solution_employee_task")
         if (
             employee and not context.get("tenant_id") and isinstance(step.params.get("input"), dict)
             and step.params["input"].get("handler") == "specialized"

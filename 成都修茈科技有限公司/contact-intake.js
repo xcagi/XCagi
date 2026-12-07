@@ -10,6 +10,37 @@ async function ensureCsrfCookie() {
   }
 }
 
+// Retry the original submission after a connection failure without storing contact details.
+const solutionContactRequests = new Map()
+async function solutionContactRequestId(formName, payload) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(payload)))
+  const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+  const key = 'xc-solution-contact:' + formName
+  let previous = solutionContactRequests.get(key)
+  try {
+    previous ??= JSON.parse(sessionStorage.getItem(key) || 'null')
+  } catch { /* Tab storage is optional. */ }
+  if (previous?.digest === digest && previous.id) return previous.id
+  const record = { digest, id: crypto.randomUUID() }
+  solutionContactRequests.set(key, record)
+  try { sessionStorage.setItem(key, JSON.stringify(record)) } catch { /* In-memory retry still works. */ }
+  return record.id
+}
+
+function showSolutionContactReceipt(element, data) {
+  if (data?.ok !== true || !Number.isSafeInteger(data.id) || data.id <= 0 ||
+      data.audit_code !== 'XC-' + String(data.id).padStart(6, '0')) {
+    throw new Error('未能核对需求回执。请保留当前内容并重试。')
+  }
+  element.textContent = '已收到需求，审核码 ' + data.audit_code + '。请保存此码，方便与客服核对进度。'
+  const link = document.createElement('a')
+  link.href = '/market/deliveries'
+  link.textContent = '登录市场查看已获批的企业方案'
+  element.append(' ', link)
+  element.hidden = false
+  element.classList.add('visible')
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   const form = document.getElementById('contact-form')
   if (!form || form.dataset.intakeWizard !== 'true') return
@@ -391,32 +422,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function escapeHtml(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-  }
-
-  /** 与 Modstore `_format_contact_audit_code` 一致；API 未带 audit_code 时用 id 兜底 */
-  function formatContactAuditCode(submissionId) {
-    const sid = Math.max(0, parseInt(String(submissionId), 10) || 0)
-    if (!sid) return ''
-    return `XC-${String(sid).padStart(6, '0')}`
-  }
-
-  function auditCodeFromSubmitResponse(data) {
-    if (!data || typeof data !== 'object') return ''
-    const direct = String(data.audit_code || data.auditCode || '').trim()
-    if (direct) return direct
-    return formatContactAuditCode(data.id)
-  }
-
-  function showContactSubmitSuccess(auditCode) {
-    if (!success) return
-    success.removeAttribute('hidden')
-    if (auditCode) {
-      success.innerHTML = `提交成功。您的需求审核码为 <strong class="intake-audit-code">${escapeHtml(auditCode)}</strong>，请保存以便查询进度；顾问也会在 1 个工作日内通过邮箱或电话与您联系。`
-    } else {
-      success.textContent =
-        '提交成功。我们已收到您的需求，顾问会在 1 个工作日内通过邮箱或电话与您联系；若页面未显示审核码，请刷新后重试或联系客服。'
-    }
-    success.classList.add('visible')
   }
 
   function updateChecklist() {
@@ -1371,10 +1376,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
+    if (isSubmitted()) return
     if (stepIndex !== STEPS.length - 1) {
       goStep(1)
       return
     }
+    if (btnSubmit?.disabled) return
     if (apiError) apiError.textContent = ''
     if (success) success.classList.remove('visible')
 
@@ -1404,7 +1411,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         phone: state.phone,
         company: state.company,
         message: buildMessage(),
-        source: csIntake.active ? 'cs_intake' : lastAdvisorSummary ? 'solutions' : tracking.source || 'contact',
+        source: document.getElementById('xc-career-advisor') || lastAdvisorSummary ? 'solutions' : csIntake.active ? 'cs_intake' : tracking.source || 'contact',
         desktop_os: state.desktopOs,
         need_mobile: state.needMobile,
         privacy_agreed: true,
@@ -1419,6 +1426,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         payload.cs_t = csIntake.token
       }
 
+      payload.request_id = await solutionContactRequestId('questionnaire', payload)
       const res = await fetch('/api/public/contact', {
         method: 'POST',
         credentials: 'same-origin',
@@ -1430,14 +1438,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       })
 
       if (res.ok) {
-        let auditCode = ''
-        try {
-          const data = await res.json()
-          auditCode = auditCodeFromSubmitResponse(data)
-        } catch {
-          /* ignore */
-        }
-        showContactSubmitSuccess(auditCode)
+        const data = await res.json().catch(() => null)
+        showSolutionContactReceipt(success, data)
         form.querySelector('.intake-wizard-body')?.classList.add('is-submitted')
         form.querySelector('.intake-wizard-actions')?.setAttribute('hidden', '')
         syncAiAssistUi()
@@ -1458,8 +1460,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         /* ignore */
       }
       if (apiError) apiError.textContent = msg
-    } catch {
-      if (apiError) apiError.textContent = '网络错误，请检查连接后重试。'
+    } catch (cause) {
+      if (apiError) apiError.textContent = cause instanceof Error ? cause.message : '连接中断，请保留当前内容并重试。'
     } finally {
       if (btnSubmit) btnSubmit.disabled = false
     }

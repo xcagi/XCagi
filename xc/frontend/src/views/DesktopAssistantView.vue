@@ -1,5 +1,6 @@
 <template>
-  <FloatingChatAssistant v-if="identity" v-show="!checking" :key="identity" ref="assistant" desktop-window />
+  <FloatingChatAssistant v-if="identity" v-show="!checking" :key="identity" ref="assistant" desktop-window
+    :enterprise-solutions="profile.tenantIsOwner && profile.marketIsEnterprise && !profile.personalPlan && !profile.impersonatingMarketUserId" />
   <div v-if="!identity || checking" class="desktop-assistant-placeholder">
     <div class="desktop-assistant-grip" aria-hidden="true"></div>
     <button type="button" :disabled="checking" title="打开 XCAGI 主窗口" aria-label="打开 XCAGI 主窗口" @click="openMain">

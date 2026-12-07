@@ -54,7 +54,10 @@ from .admin_control.usage_summary import UsageSummary
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/xcmax", tags=["xcmax-admin"])
+from .admin_control.solution_reception import router as solution_reception_router
+
 router.include_router(mac_control_router)
+router.include_router(solution_reception_router)
 REMOTE_HOST = os.environ.get("XCMAX_REMOTE_HOST", "119.27.178.147")
 REMOTE_PORT = int(os.environ.get("XCMAX_REMOTE_PORT", "9999"))
 _DEFAULT_URLOPEN = urllib.request.urlopen

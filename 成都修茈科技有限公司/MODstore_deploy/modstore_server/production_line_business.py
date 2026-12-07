@@ -82,7 +82,7 @@ def _lead(db, scope):
     }
 
 
-def create_prospect_requirement(db, landing_contact_id: int) -> dict[str, Any]:
+def create_prospect_requirement(db, landing_contact_id: int, *, commit: bool = True) -> dict[str, Any]:
     """Reuse the original work-order writer in the intake transaction."""
     from modstore_server.work_order_api import CandidateBody, _create_candidate, _created_facts
 
@@ -95,6 +95,7 @@ def create_prospect_requirement(db, landing_contact_id: int) -> dict[str, Any]:
             reason="prospect_requirement",
             context={**fact, "requirements": lead.message, "customer_scoped": True},
         ),
+        commit=commit,
     )
     original = _created_facts(db, candidate["wo_id"])[2]
     _require(

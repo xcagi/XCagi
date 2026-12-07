@@ -160,6 +160,8 @@ def api_public_contact_submit(
         _verify_cs = None
     if body.cs_uid and body.cs_t and _verify_cs and _verify_cs(int(body.cs_uid), body.cs_t):
         market_user_id = int(body.cs_uid)
+        if source == "solutions":
+            meta["solution_origin"] = True
         source = "cs_intake"
         meta["market_user_id"] = market_user_id
     row = _facade().LandingContactSubmission(
@@ -171,15 +173,34 @@ def api_public_contact_submit(
         source=source,
         meta_json=_facade().json.dumps(meta, ensure_ascii=False),
     )
+    work_order_id = ""
+    request_digest = ""
+    if body.request_id:
+        from modstore_server.production_line_business import _digest
+
+        request_digest = _digest(body.model_dump(exclude={"request_id"}))
+        if not row.message:
+            raise _facade().HTTPException(400, "请填写本次咨询的需求。")
     sf = _facade().get_session_factory()
     try:
         with sf() as session:
+            if body.request_id:
+                from modstore_server.solution_reception import replay_contact
+
+                replay = replay_contact(session, body.request_id, request_digest)
+                if replay:
+                    return replay
             session.add(row)
             session.flush()
             if row.message:
                 from modstore_server.production_line_business import create_prospect_requirement
 
-                create_prospect_requirement(session, int(row.id))
+                fact = create_prospect_requirement(session, int(row.id), commit=False)
+                work_order_id = fact["work_order_id"]
+                if body.request_id:
+                    from modstore_server.solution_reception import record_request
+
+                    record_request(session, work_order_id, row.id, body.request_id, request_digest)
             session.commit()
             new_id = row.id
     except _facade().SQLAlchemyError as exc:
@@ -221,7 +242,7 @@ def api_public_contact_submit(
         "privacy_agreed_at": submitted_at,
     }
     background_tasks.add_task(_facade()._notify_cs_intake_webhook, webhook_payload)
-    return {"ok": True, "id": new_id, "audit_code": audit_code}
+    return {"ok": True, "id": new_id, "audit_code": audit_code, "work_order_id": work_order_id}
 
 
 @_facade().router.get(

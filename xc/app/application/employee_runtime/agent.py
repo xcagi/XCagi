@@ -267,6 +267,9 @@ class EmployeeAgent:
                 "error": str(exc),
             }
 
+        from app.application.admin_control.solution_reception import reception_action
+
+        solution_task = bool(management_input and reception_action(employee_id, management_input))
         if session_id:
             trusted_context.setdefault("session_id", session_id)
         for key in (
@@ -557,6 +560,7 @@ class EmployeeAgent:
             if (
                 not pack_entry
                 and not scoped_workbook
+                and not solution_task
                 and not is_interactive_chat_payload(payload)
                 and not is_collaboration_context_payload(payload)
             ):
@@ -659,6 +663,7 @@ class EmployeeAgent:
                 and handler_list == ["direct_python"]
                 and (
                     bool(pack_entry)
+                    or solution_task
                     or bool(skill_id)
                     or bool(file_path_fast)
                     or is_deterministic_office_worker(employee_id, handler_list)

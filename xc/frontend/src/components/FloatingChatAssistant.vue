@@ -120,6 +120,12 @@
         >×</button>
       </div>
 
+      <EnterpriseSolutionHandoff
+        v-if="props.enterpriseSolutions && !callOpen"
+        :composer-busy="Boolean(draft.trim()) || activeIsLoading"
+        @use="draft = $event"
+      />
+
       <div v-if="callOpen" class="floating-chat-call">
         <div class="floating-chat-call-stage" role="status" aria-live="polite">{{ callStatusText }}</div>
         <div class="floating-chat-call-captions">
@@ -250,12 +256,14 @@ import { aiMarkdownSourceFromContent } from '@/utils/chatBubbleDisplay'
 import { createChatComposerImeGuard } from '@/utils/chatComposerIme'
 import { messageToolSteps, stepStateLabel, type ToolStatus } from '@/utils/agentStepChain'
 import { executionActivityLabel, executionProgressDisplayText, isToolActivityLabel, toolDisplayName } from '@/utils/toolLabels'
+import EnterpriseSolutionHandoff from '@/components/EnterpriseSolutionHandoff.vue'
 import ToolStatusIcon from '@/components/chat/ToolStatusIcon.vue'
 import MessageBody from '@/components/chat/MessageBody.vue'
 import { readAiSessionIdFromStorage, writeAiSessionIdToStorage } from '@/utils/chatStorageKeys'
 
 const props = defineProps({
   desktopWindow: Boolean,
+  enterpriseSolutions: Boolean,
   visible: {
     type: Boolean,
     default: true,

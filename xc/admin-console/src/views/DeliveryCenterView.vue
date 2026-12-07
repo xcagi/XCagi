@@ -27,6 +27,7 @@
     <div class="admin-pane" tabindex="0" aria-label="交付内容">
     <KeepAlive><MacControlPanel v-if="activeTab === 'devices'" /></KeepAlive>
     <div v-show="activeTab !== 'devices'">
+    <EnterpriseSolutionReview v-if="activeTab === 'enterprise'" />
     <EnterpriseCustomerRoster id="delivery-enterprise-roster" v-show="activeTab === 'enterprise'"
       v-if="!errorMessage && (!loading || enterpriseUsers.length)"
       :users="enterpriseUsers"
@@ -73,8 +74,9 @@
 
 <script setup lang="ts">
 import MacControlPanel from '../components/admin/MacControlPanel.vue'
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import EnterpriseSolutionReview from '../components/admin/EnterpriseSolutionReview.vue'
 import EnterpriseCustomerRoster from '../components/admin/EnterpriseCustomerRoster.vue'
 import EnterpriseDeliveryRoster from '../components/admin/EnterpriseDeliveryRoster.vue'
 import {
@@ -93,8 +95,11 @@ const standardDeliveries = ref<StandardDeliveryRecord[]>([])
 const trialDeliveries = ref<StandardDeliveryRecord[]>([])
 const standardPolicy = ref<StandardDeliveryPolicy>({})
 const trialPolicy = ref<StandardDeliveryPolicy>({})
-const activeTab = ref('standard')
+const route = useRoute()
+const activeTab = ref(route.query.solution ? 'enterprise' : 'standard')
 const dataKnown = ref(false)
+watch(() => route.query.solution, code => { if (code) activeTab.value = 'enterprise' })
+
 const deliveryTabs = computed(() => [
   { key: 'standard', label: '购买交付', count: standardDeliveries.value.length },
   { key: 'trial', label: '体验交付', count: trialDeliveries.value.length },

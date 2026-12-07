@@ -316,3 +316,59 @@ def test_platform_event_revalidates_original_subscription_before_xiaox_dispatch(
         child.metadata["_xiaox_input_data"]["employee_call"]["input"]["management_skill_id"]
         == "seo-sitemap-curator"
     )
+
+
+def drain_original(state, run_id, monkeypatch):
+    # The first parent may also be ready to reconcile while its partner is executing.
+    # Select this real SQL queue entry using the worker's existing run_id filter.
+    claim = state.queue.claim
+    with monkeypatch.context() as patch:
+        patch.setattr(state.queue, "claim", lambda owner, *, lease_seconds: claim(
+            owner, run_id=run_id, lease_seconds=lease_seconds))
+        return state.drain(run_id)
+
+
+def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_runtime, monkeypatch):
+    from app.application.admin_control.solution_reception import dispatch_or_read, selected_task
+
+    state = dynamic_chat_runtime
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    context = _platform_account(state)
+    original = {"landing_contact_id": 8, "work_order_id": "WO-123456abcdef",
+                "requirements_sha256": "a" * 64, "requirements": "试点库存核对"}
+    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+    prior = None
+    for stage in ("service", "partner"):
+        params = selected_task({**original, "status": stage, "customer_service_run_id": prior,
+                                "review": {"scope": "核对库存", "acceptance": "十条相符", "dependencies": "业务数据"}})
+        state.receipts.clear()
+        state.actions = [{"tool_id": "employee", "action": "execute", "call_id": stage, "params": params}]
+        queued = dispatch_or_read(params, context)
+        parent_id = queued["parent_run_id"]
+        assert parent_id, queued
+        replay = dispatch_or_read(params, context)
+        assert replay["parent_run_id"] == parent_id and "child_run_id" not in replay
+        drain_original(state, parent_id, monkeypatch)
+        assert state.receipts, state.repository.get(parent_id).final_output
+        pending = state.receipts[0]
+        assert pending.get("pending_approval"), pending
+        child = state.repository.get(pending["run_id"])
+        waiting = dispatch_or_read(params, context)
+        assert waiting["status"] == "awaiting_employee_approval", waiting
+        assert waiting["approval_run_id"] == child.run_id
+        url = f"/api/agent/runs/{child.run_id}"
+        snapshot = state.client.get(url)
+        assert snapshot.status_code == 200, snapshot.text
+        approval = snapshot.json()["approval"]
+        assert approval["step_id"] == waiting["approval_step_id"]
+        decision = state.client.post(url + "/continue", json={"approval_grant": approval["grant"]})
+        assert decision.is_success, decision.text
+        observed = drain_original(state, child.run_id, monkeypatch)
+        assert observed.tool_calls[0].metadata["verification"]["accepted"], observed.tool_calls[0].metadata
+        read = dispatch_or_read(params, context)
+        assert read["status"] == "employee_read" and read["child_run_id"] == child.run_id, read
+        assert dispatch_or_read(params, context) == read
+        if stage == "service":
+            prior = child.run_id
+        else:
+            assert "十条相符" in read["assessment"]

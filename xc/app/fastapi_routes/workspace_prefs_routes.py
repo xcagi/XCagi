@@ -218,6 +218,25 @@ def _model_snapshot(owner: str, editable: bool, prefs: dict[str, Any]) -> dict[s
     }
 
 
+@router.get("/enterprise-solutions")
+async def get_enterprise_solutions(request: Request, response: Response):
+    from app.application.desktop_admin_gate import is_desktop_runtime
+    from app.application.enterprise_solution_handoff import enterprise_solution_plans
+    from app.application.tenant_rbac_app_service import TenantIdentityError
+
+    response.headers["Cache-Control"] = "private, no-store"
+    actor = get_logged_in_user(request)
+    if not is_desktop_runtime():
+        raise HTTPException(403, "请在企业桌面的小C中读取方案。")
+    try:
+        plans = await enterprise_solution_plans(actor.id, session_id_from_request(request))
+    except TenantIdentityError as exc:
+        raise HTTPException(403, str(exc)) from None
+    except RECOVERABLE_ERRORS:
+        raise HTTPException(503, "暂时无法核验小C工作区，请稍后重试。") from None
+    return {"plans": plans}
+
+
 @router.get("/model")
 def get_enterprise_model(request: Request, response: Response):
     _, owner, editable = _enterprise_scope(request)
