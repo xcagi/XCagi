@@ -25,8 +25,8 @@ async function serve(page: Page) {
   await page.route('**/*', async route => {
     const url = new URL(route.request().url())
     if (url.origin !== origin) return route.abort()
-    if (url.pathname === '/site/data/public-site.json' && evidenceAvailable) {
-      return route.fulfill({ json: { data_updated_at: '2026-01-01', platforms: [], cases: [], evidence: { features: [] } } })
+    if (/^\/capabilities\/assets\/evidence\/desktop-public-download-[\d.]+\.json$/.test(url.pathname) && evidenceAvailable) {
+      return route.fulfill({ body: readFileSync(join(site, url.pathname.slice(1))), contentType: 'application/json' })
     }
     if (url.pathname.endsWith('.json')) return route.fulfill({ status: 503, body: 'unavailable' })
     const file = files[url.pathname]
@@ -67,12 +67,17 @@ test.describe('anonymous first visit without scripts', () => {
 test('keeps the evidence and historical timeline usable during an outage', async ({ page }) => {
   const service = await serve(page)
   await page.goto(origin + '/verify.html')
+  await expect(page.locator('[data-ssot="updated-stamp"]')).toContainText('2026-10-15')
+  await expect(page.locator('#evidence-status')).toBeEmpty()
+  await page.locator('#download-evidence > summary').click()
   await expect(page.locator('#retry-evidence')).toBeVisible()
-  await expect(page.locator('[data-ssot="updated-stamp"]')).toContainText('暂时无法读取')
+  await expect(page.locator('#evidence-status')).toContainText('暂时无法读取')
   await expect(page.locator('#verified-history')).toContainText('18/18')
   service.restoreEvidence()
   await page.locator('#retry-evidence').click()
-  await expect(page.locator('[data-ssot="updated-stamp"]')).toContainText('2026-01-01')
+  await expect(page.locator('#evidence-files li')).toHaveCount(3)
+  await expect(page.locator('#evidence-files li').first()).toContainText('字节')
+  await expect(page.locator('#evidence-files code').first()).toHaveText(/^[a-f0-9]{64}$/)
   await expect(page.locator('#retry-evidence')).toBeHidden()
   await page.goto(origin + '/download/releases')
   await expect(page.locator('#history-summary')).toContainText('暂时无法刷新')

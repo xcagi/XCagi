@@ -37,6 +37,7 @@ function publicDownloads(report) {
 function renderHistory(receipt, runs, delivery) {
   if (!/^\d+(?:\.\d+){2,3}$/.test(receipt.version) || !/^[a-f0-9]{64}$/.test(receipt.sha256)) throw new Error('Invalid Windows acceptance receipt')
   const date = delivery.verified_at.slice(0, 10)
+  const dates = [...runs.map(run => run.finished_at.slice(0, 10)), date].sort()
   const labels = { Clean: 'Windows 全新安装', Upgrade: 'Windows 保留数据升级' }
   const windowsRows = runs.map(run => {
     if (!labels[run.mode] || run.candidate_sha256 !== receipt.sha256 || run.candidate_sha !== receipt.git_sha ||
@@ -48,7 +49,15 @@ function renderHistory(receipt, runs, delivery) {
   }).join('\n')
   return `<article id="verified-history" class="xc-plat-card">
 <h2>已公开的验证记录</h2>
-<p><strong>Windows x64、macOS Apple Silicon · v${delivery.version}</strong><br><time datetime="${date}">${date}</time> · 公开分发的安装包已完成匿名整包下载，字节数与 SHA-256 均与发布记录一致。<a href="/capabilities/assets/evidence/desktop-public-download-${delivery.version}.json">查看当次下载校验记录</a></p>
+<p class="xc2-updated" data-ssot="updated-stamp">记录日期：<time datetime="${dates[0]}">${dates[0]}</time> 至 <time datetime="${dates.at(-1)}">${dates.at(-1)}</time></p>
+<p><strong>Windows x64、macOS Apple Silicon · v${delivery.version}</strong><br><time datetime="${date}">${date}</time> · 公开分发的安装包已完成匿名整包下载，字节数与 SHA-256 均与发布记录一致。</p>
+<details id="download-evidence" data-version="${delivery.version}">
+<summary>查看文件大小与 SHA-256</summary>
+<p><a id="download-evidence-source" href="/capabilities/assets/evidence/desktop-public-download-${delivery.version}.json">打开当次下载校验原件</a></p>
+<p id="evidence-status" role="status"></p>
+<ul id="evidence-files"></ul>
+<button type="button" class="xc2-btn xc2-btn--ghost" id="retry-evidence" hidden>重新读取校验记录</button>
+</details>
 <ul>
 ${windowsRows}
 </ul>
