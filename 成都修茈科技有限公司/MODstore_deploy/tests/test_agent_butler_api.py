@@ -979,6 +979,23 @@ def test_advisor_compound_commercial_question_preserves_catalog_and_question(cli
     assert "999 元起" in response.json()["content"] and "3,000 元" in response.json()["content"]
 
 
+def test_public_consultation_rejects_conflicting_software_quote(client, monkeypatch):
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    captured = AsyncMock(return_value={
+        "ok": True, "content": "买断价格为 9800 元。", "finish_reason": "stop",
+    })
+    monkeypatch.setattr(butler, "chat_dispatch", captured)
+    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
+        response = client.post("/api/agent/butler/corp-chat", json={
+            "page_id": "home", "messages": [{"role": "user", "content": "买断多少钱，如何部署？"}],
+        })
+    assert response.status_code == 503
+    assert "9800" not in response.text
+
+
 def test_public_consultation_does_not_elevate_client_page_context(client, monkeypatch):
     from modstore_server import agent_butler_api as butler
 
