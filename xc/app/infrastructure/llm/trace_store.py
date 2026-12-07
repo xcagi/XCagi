@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import json
 import logging
@@ -14,6 +15,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import jwt
 from opentelemetry.attributes import BoundedAttributes
 from opentelemetry.sdk._logs import LoggerProvider, ReadableLogRecord
 from opentelemetry.sdk._logs.export import (
@@ -33,6 +35,14 @@ from app.infrastructure.llm.trace_delivery import BufferedSpanProcessor, deliver
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+class TraceSnapshotChanged(ValueError):
+    """Saved rows from the first page have been rotated or rewritten."""
+
+
+class InvalidTraceCursor(ValueError):
+    """The cursor is invalid for this authorized query."""
 
 
 class _JsonlExporter(LogRecordExporter):
@@ -296,7 +306,10 @@ class TraceStore:
 
     # ---- 查询 ----
 
-    def query(
+    def query(self, **filters: Any) -> list[dict[str, Any]]:
+        return self.query_page(**filters)["items"]
+
+    def query_page(
         self,
         *,
         trace_id: str | None = None,
@@ -307,35 +320,109 @@ class TraceStore:
         until: float | None = None,
         has_guardrail_block: bool | None = None,
         limit: int = 100,
-    ) -> list[dict[str, Any]]:
-        def records() -> Iterator[dict[str, Any]]:
-            for path in sorted(self._base_dir.glob("trace-*.jsonl"), reverse=True):
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        from app.security.jwt_signing_key import resolve_jwt_signing_key
+
+        filters = dict(
+            trace_id=trace_id,
+            model=model,
+            status=status,
+            tenant_id=tenant_id,
+            since=since,
+            until=until,
+            has_guardrail_block=has_guardrail_block,
+        )
+        scope = hashlib.sha256(json.dumps(filters, sort_keys=True).encode()).hexdigest()
+        snapshot = None
+        before = None
+        if cursor is not None:
+            try:
+                snapshot = jwt.decode(
+                    cursor,
+                    resolve_jwt_signing_key(),
+                    algorithms=["HS256"],
+                    audience="xcagi-trace-page-v1",
+                    options={"require": ["exp", "scope", "count", "digest", "before"]},
+                )
+                if snapshot["scope"] != scope:
+                    raise InvalidTraceCursor("filter or tenant changed")
+                before = tuple(snapshot["before"])
+            except jwt.PyJWTError as exc:
+                raise InvalidTraceCursor("invalid or expired trace cursor") from exc
+
+        count = 0
+        partial = bool(snapshot and snapshot.get("partial"))
+        digest = hashlib.sha256()
+
+        def records() -> Iterator[tuple[tuple[float, int], dict[str, Any]]]:
+            nonlocal count, partial
+            try:
+                files = sorted(
+                    path for path in self._base_dir.iterdir() if path.match("trace-*.jsonl")
+                )
+            except FileNotFoundError:
+                return
+            except OSError:
+                partial = True
+                return
+            for path in files:
                 try:
-                    with path.open(encoding="utf-8") as stream:
+                    with path.open("rb") as stream:
                         for line in stream:
+                            # Freeze the original matching prefix across appends and workers.
+                            if snapshot is not None and count >= snapshot["count"]:
+                                return
                             try:
                                 item = json.loads(line)
-                                if not isinstance(item, dict) or not self._matches(
-                                    item,
-                                    trace_id=trace_id,
-                                    model=model,
-                                    status=status,
-                                    tenant_id=tenant_id,
-                                    since=since,
-                                    until=until,
-                                    has_guardrail_block=has_guardrail_block,
-                                ):
+                                if not isinstance(item, dict):
+                                    raise ValueError("invalid trace record")
+                                if not self._matches(item, **filters):
                                     continue
-                            except (ValueError, TypeError):
+                            except (ValueError, TypeError, RecursionError):
+                                partial = True
                                 continue
-                            yield item
-                except RECOVERABLE_ERRORS:
-                    logger.warning("genai trace query failed", exc_info=True)
+                            count += 1
+                            digest.update(line)
+                            key = (item.get("start_time") or 0, count)
+                            if before is None or key < before:
+                                yield key, item
+                except OSError:
+                    partial = True
 
-        # Keep only the requested newest records even after weeks of continuous use.
-        return heapq.nlargest(
-            max(0, limit), records(), key=lambda item: item.get("start_time") or 0
-        )
+        limit = max(0, limit)
+        newest = heapq.nlargest(limit + 1, records(), key=lambda row: row[0])
+        fingerprint = digest.hexdigest()
+        if snapshot is not None and (
+            count != snapshot["count"] or fingerprint != snapshot["digest"]
+        ):
+            raise TraceSnapshotChanged("saved trace range changed; restart the query")
+        has_more = len(newest) > limit
+        page = newest[:limit]
+        next_cursor = None
+        if has_more and page:
+            next_cursor = jwt.encode(
+                {
+                    "aud": "xcagi-trace-page-v1",
+                    "exp": int(time.time()) + 3600,
+                    "scope": scope,
+                    "count": count,
+                    "digest": fingerprint,
+                    "before": page[-1][0],
+                    "partial": partial,
+                },
+                resolve_jwt_signing_key(),
+                algorithm="HS256",
+            )
+        return {
+            "items": [row[1] for row in page],
+            "total": len(page),
+            "returned_count": len(page),
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+            "local_read_status": "partial" if partial else "retained_records_only",
+            "execution_completeness": "unknown",
+        }
 
     @staticmethod
     def _matches(
@@ -351,7 +438,7 @@ class TraceStore:
     ) -> bool:
         attrs = item.get("attributes") or {}
         if not isinstance(attrs, dict):
-            return False
+            raise ValueError("invalid span attributes")
         if tenant_id is not None and str(attrs.get("xcagi.tenant_id") or "") != tenant_id:
             return False
         if trace_id and item.get("trace_id") != trace_id:
@@ -362,7 +449,7 @@ class TraceStore:
             return False
         start = item.get("start_time") or 0
         if not isinstance(start, (int, float)) or not math.isfinite(start):
-            return False
+            raise ValueError("invalid span start time")
         if since is not None and start < since:
             return False
         if until is not None and start > until:
