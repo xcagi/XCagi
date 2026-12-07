@@ -5,6 +5,7 @@ import { executeCorpIntakeMatch, matchCorpIntakeIntent, runCorpQuickTask } from 
 import { getCorpPageKnowledge, resolveCorpPageId } from '../../content/siteKnowledge'
 import { api } from '../../api'
 import { getOrCreateCorpVisitorId } from '../../corp-butler/corpVisitorId'
+import { isPublicAssistantDraft } from '../../corp-butler/corpReceptionSession'
 import { intakeFormPlacementHint } from '../../corp-butler/corpViewport'
 import { buildUserMultimodalContent } from '../../utils/visionMultimodal'
 import type { AgentHandleInputFn } from './agentEngineInjection'
@@ -123,7 +124,7 @@ async function tryCorpLlmChat(
 ): Promise<string | null> {
   try {
     const recent = history.filter((m) =>
-      (m.role === 'user' || m.role === 'assistant') && !m.isLoading && !m.isError,
+      (m.role === 'user' || (m.role === 'assistant' && !isPublicAssistantDraft(m.content))) && !m.isLoading && !m.isError,
     )
     // handleInput 已将本轮用户消息写入 store，最终请求末尾会再加入其多模态正文。
     if (recent[recent.length - 1]?.role === 'user') recent.pop()
@@ -141,7 +142,7 @@ async function tryCorpLlmChat(
     })) as { content?: string; message?: string; success?: boolean }
 
     const text = (res?.content || res?.message || '').trim()
-    return res?.success === false ? null : text || null
+    return res?.success === false || isPublicAssistantDraft(text) ? null : text || null
   } catch {
     return null
   }

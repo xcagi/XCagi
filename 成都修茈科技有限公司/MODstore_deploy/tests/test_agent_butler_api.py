@@ -907,6 +907,7 @@ def test_public_reception_keeps_business_question_intact(client, monkeypatch):
     {"ok": True, "content": "<think>private</think>您好", "finish_reason": "stop"},
     {"ok": True, "content": "private", "reasoning_trace": "private", "finish_reason": "stop"},
     {"ok": True, "content": "不完整", "finish_reason": "length"},
+    {"ok": False, "content": "", "finish_reason": "MAX_TOKENS", "reasoning_trace": "private"},
     {"ok": True, "content": "没有终止标记"},
 ])
 def test_public_consultation_rejects_draft_or_partial(client, monkeypatch, raw):
@@ -924,7 +925,8 @@ def test_public_consultation_rejects_draft_or_partial(client, monkeypatch, raw):
     assert "完整答复" in response.json()["detail"]
     assert "private" not in response.text and "We need" not in response.text
     assert all(call.kwargs["forbid_reasoning_fallback"] is True for call in captured.await_args_list)
-    assert captured.await_count == (2 if raw.get("finish_reason") == "length" else 1)
+    incomplete = str(raw.get("finish_reason") or "").lower() in {"length", "max_tokens"}
+    assert captured.await_count == (2 if incomplete else 1)
 
 
 def test_public_consultation_retries_truncated_and_discards_trace(client, monkeypatch):
@@ -933,7 +935,7 @@ def test_public_consultation_retries_truncated_and_discards_trace(client, monkey
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
     captured = AsyncMock(side_effect=[
-        {"ok": True, "content": "不完整", "finish_reason": "length"},
+        {"ok": False, "content": "", "reasoning_trace": "private", "finish_reason": "length"},
         {"ok": True, "content": "完整中文答复", "reasoning_trace": "private", "finish_reason": "stop"},
     ])
     monkeypatch.setattr(butler, "chat_dispatch", captured)

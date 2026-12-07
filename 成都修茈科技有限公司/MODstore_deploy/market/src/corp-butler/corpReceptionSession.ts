@@ -14,7 +14,14 @@ type Conversation = {
 }
 
 const MAX_MESSAGES = 30
+const MAX_PUBLIC_MESSAGE_LENGTH = 16000
 export const MAX_ADVISOR_DRAFT = 2000
+
+// Legacy browser caches may contain pre-fix assistant drafts. Do not restore
+// or resend those as conversation history, while retaining legitimate English replies.
+export function isPublicAssistantDraft(content: string): boolean {
+  return /<\s*\/?\s*(?:think|thinking|reasoning|analysis)\b|^\s*(?:we need (?:to )?(?:answer|respond|craft|provide)|let['’]s craft (?:a |the )?(?:reply|response|answer)|analysis\s*:|internal (?:reasoning|thoughts?)\s*:)/i.test(content)
+}
 
 function getOwner(): string {
   const account = Boolean(getAccessToken() || getRefreshToken())
@@ -34,8 +41,10 @@ function publicMessages(value: unknown): AgentMessage[] {
     m && typeof m.id === 'string' && m.id.startsWith('corp-msg-')
     && (m.role === 'user' || m.role === 'assistant') && !m.isLoading && !m.isError
     && typeof m.content === 'string' && m.content.trim() && Number.isFinite(m.timestamp)
+    && m.content.length <= MAX_PUBLIC_MESSAGE_LENGTH
+    && (m.role !== 'assistant' || !isPublicAssistantDraft(m.content))
   )).slice(-MAX_MESSAGES).map(({ id, role, content, timestamp }) =>
-    ({ id: id.slice(0, 100), role, content: content.slice(0, 4000), timestamp }))
+    ({ id: id.slice(0, 100), role, content, timestamp }))
 }
 
 function read(): Conversation {

@@ -10,10 +10,9 @@ SSOT 口径（2026-07）：
 
 from __future__ import annotations
 
-import re
-
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -388,6 +387,7 @@ def knowledge_block_for_query(query: str, *, top_k: int = 5, mode: str = "extern
     # do not expose them as evidence for a new public offer.
     public = permission_policy(mode=mode).get("mode") == "external"
     if public:
+
         def is_commercial_chunk(chunk: Dict[str, Any]) -> bool:
             raw = " ".join(str(chunk.get(k) or "") for k in (
                 "text", "content", "snippet", "source", "filename",
@@ -399,6 +399,7 @@ def knowledge_block_for_query(query: str, *, top_k: int = 5, mode: str = "extern
                 r"(?:价格|报价|定价|售价|买断|收费|续费).{0,20}\d{3,}",
                 raw, re.I,
             ))
+
         chunks = [chunk for chunk in chunks if not is_commercial_chunk(chunk)]
     # 按库分组打标
     by_ds: Dict[str, List[Dict[str, Any]]] = {}

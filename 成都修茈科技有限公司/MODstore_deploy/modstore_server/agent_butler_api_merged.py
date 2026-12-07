@@ -1010,7 +1010,10 @@ async def butler_corp_chat(
         )
         # Do not retry arbitrary upstream failures or double-charge on a timeout.
         # A known incomplete completion can be retried once at the existing ceiling.
-        if raw_response.get("finish_reason") == "length" and token_budget < 2000:
+        if (
+            str(raw_response.get("finish_reason") or "").lower() in {"length", "max_tokens"}
+            and token_budget < 2000
+        ):
             raw_response = await _facade().chat_dispatch(
                 provider,
                 api_key=api_key,

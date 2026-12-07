@@ -41,6 +41,33 @@ beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
 
 describe('public reception', () => {
+  it('renders advisor Markdown and keeps untrusted HTML inert', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.append(target)
+    history.replaceState({}, '', '/solutions.html')
+    try {
+      const { store, wrapper } = visit()
+      store.addMessage({
+        id: 'corp-msg-markdown', role: 'assistant',
+        content: '**买断**\n\n- 已购软件永久使用\n- [价格](/pricing.html)\n\n<script>alert(1)</script>',
+        timestamp: 1,
+      })
+      await nextTick()
+      const body = wrapper.get('.career-advisor-bubble .career-advisor-markdown')
+      expect(body.get('strong').text()).toBe('买断')
+      expect(body.findAll('li')).toHaveLength(2)
+      expect(body.get('a').attributes('href')).toBe('/pricing.html')
+      expect(body.find('script').exists()).toBe(false)
+      expect(wrapper.get('.career-advisor-suggestion').get('strong').text()).toBe('买断')
+      wrapper.unmount()
+    } finally {
+      history.replaceState({}, '', originalPath)
+      target.remove()
+    }
+  })
+
   it('opens immediately on engagement without consent, greets once in text, and restores the same conversation on another page', async () => {
     vi.useFakeTimers()
     const { store, wrapper } = visit()
