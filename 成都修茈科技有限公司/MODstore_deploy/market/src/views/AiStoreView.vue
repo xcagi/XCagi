@@ -6,7 +6,7 @@
         <h1 class="store-title">AI 市场</h1>
         <p class="store-sub">发现业务模块，挑选 AI 员工</p>
       </div>
-      <ElSegmented class="store-types" :model-value="marketType" :options="marketTypes" aria-label="市场类型" @change="setMarketType" />
+      <ElSegmented class="store-types" :model-value="marketType" :options="marketTypes" v-bind="{ ariaLabel: '市场类型' }" @change="setMarketType" />
       <form class="store-search" @submit.prevent="applyFilters">
         <label class="sr-only" for="store-search">搜索</label>
         <input
