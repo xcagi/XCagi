@@ -22,18 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from app.application.relay_workspace import resolve_verified_relay_workspace_root
+from app.domain.shared_services.mobile_relay_utils import GIT_OP_KINDS as GIT_OP_KINDS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-GIT_OP_KINDS = (
-    "git.merge",
-    "git.diff",
-    "git.diff.structured",
-    "git.discard",
-    "git.log",
-    "git.cancel",
-)
 
 
 def _git(cwd: str, *args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:

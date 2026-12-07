@@ -65,3 +65,13 @@ def _public_base_url(raw: str, *, default_base_url: str) -> str:
     if not value.startswith(("http://", "https://")):
         value = f"https://{value}"
     return value.rstrip("/") + "/"
+
+
+GIT_OP_KINDS = (
+    "git.merge",
+    "git.diff",
+    "git.diff.structured",
+    "git.discard",
+    "git.log",
+    "git.cancel",
+)
