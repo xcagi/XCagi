@@ -9,13 +9,17 @@ digest 落库后 / 部署状态回写后调用 ``write_public_action_board`` 刷
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import httpx
 
 from modstore_server.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from modstore_server.public_strategic_goals import verified_strategic_goal_items
@@ -339,3 +343,115 @@ def write_public_action_board(*, day: Optional[str] = None) -> Dict[str, Any]:
         "written": written,
         "payload": payload,
     }
+
+
+# The two public issue lists share one anonymous GitHub read. Never use a
+# privileged token here: the repository may later become private.
+_GITHUB_ISSUES_URL = "https://api.github.com/repos/xcagi/XCagi/issues"
+_GITHUB_ISSUE_URL = "https://github.com/xcagi/XCagi/issues/"
+_GITHUB_ISSUE_CACHE_TTL = 300.0
+_github_issue_lock = asyncio.Lock()
+_github_issue_cache: Optional[Dict[str, Any]] = None
+_github_issue_expires = 0.0
+
+
+def _github_issue_projection(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    patches: List[Dict[str, Any]] = []
+    goals: List[Dict[str, Any]] = []
+    seen: set[int] = set()
+    for row in rows:
+        if "pull_request" in row or row.get("state") != "open":
+            continue
+        number = row.get("number")
+        labels = row.get("labels")
+        if type(number) is not int or number <= 0 or not isinstance(labels, list):
+            raise ValueError("invalid GitHub issue metadata")
+        if number in seen:
+            continue
+        seen.add(number)
+        names = []
+        for label in labels:
+            if not isinstance(label, dict) or not isinstance(label.get("name"), str):
+                raise ValueError("invalid GitHub issue label")
+            names.append(label["name"])
+        normalized = {name.strip().casefold() for name in names}
+        is_bug = "bug" in normalized
+        owners = [
+            owner["login"] for owner in row.get("assignees") or []
+            if isinstance(owner, dict) and isinstance(owner.get("login"), str)
+        ]
+        item = {
+            "number": number,
+            "title": str(row.get("title") or ""),
+            "labels": names,
+            "priority": next((p.upper() for p in ("p0", "p1", "p2", "p3") if p in normalized), ""),
+            "kind": "patch" if is_bug else "update",
+            "status": "open",
+            "status_label": "开放",
+            "owner": "、".join(owners),
+            "updated_at": str(row.get("updated_at") or ""),
+            "href": _GITHUB_ISSUE_URL + str(number),
+        }
+        (patches if is_bug else goals).append(item)
+
+    def board(title: str, kind: str, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        assigned = sum(bool(item["owner"]) for item in items)
+        return {
+            "title": title,
+            "kind": kind,
+            "summary": {
+                "total": len(items),
+                "assigned": assigned,
+                "unassigned": len(items) - assigned,
+            },
+            "items": items,
+        }
+
+    return {
+        "schema": "xcagi.public_github_issue_board/v1",
+        "source": "github_issues",
+        "generated_at": datetime.now(UTC).isoformat(),
+        "readonly": True,
+        "breakpoints": board("断点清单", "patch", patches),
+        "goals": board("工作目标", "update", goals),
+    }
+
+
+async def _fetch_public_github_issues(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    # The REST issues collection also contains PRs; the projection removes
+    # those. Fetch every page before reporting totals or rendering either list.
+    for page in range(1, 101):
+        response = await client.get(
+            _GITHUB_ISSUES_URL,
+            params={"state": "open", "sort": "updated", "direction": "desc",
+                    "per_page": 100, "page": page},
+        )
+        response.raise_for_status()
+        batch = response.json()
+        if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
+            raise ValueError("invalid GitHub issue response")
+        rows.extend(batch)
+        if len(batch) < 100:
+            return rows
+    raise ValueError("GitHub issue pagination limit exceeded")
+
+
+async def build_public_github_issue_board() -> Dict[str, Any]:
+    """A bounded, shared cache of actual publicly accessible open issues."""
+    global _github_issue_cache, _github_issue_expires
+    async with _github_issue_lock:
+        if _github_issue_cache is not None and time.monotonic() < _github_issue_expires:
+            return _github_issue_cache
+        async with httpx.AsyncClient(
+            timeout=10.0,
+            follow_redirects=False,
+            headers={"Accept": "application/vnd.github+json",
+                     "User-Agent": "XCAGI-public-issue-board",
+                     "X-GitHub-Api-Version": "2022-11-28"},
+        ) as client:
+            rows = await _fetch_public_github_issues(client)
+        data = _github_issue_projection(rows)
+        _github_issue_cache = data
+        _github_issue_expires = time.monotonic() + _GITHUB_ISSUE_CACHE_TTL
+        return data
