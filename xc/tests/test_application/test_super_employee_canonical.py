@@ -615,6 +615,14 @@ def test_approved_envelope_round_trips_through_original_desktop_queue(
     assert completed["result"][canonical_relay.ORIGIN_KEY] == binding
     assert "answer" not in completed["result"]
 
+    with relay_e2ee.database() as db:
+        db.execute(text("UPDATE mobile_relay_desktops SET presence_scope = :scope"),
+                   {"scope": "enterprise:fixture"})
+    monkeypatch.setattr(
+        "app.fastapi_routes.mobile_extensions.routes_relay.mobile_presence_scope",
+        lambda request, principal: "enterprise:fixture",
+    )
+
     def client_for(user_id):
         app = FastAPI()
         app.include_router(

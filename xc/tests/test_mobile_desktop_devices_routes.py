@@ -170,6 +170,9 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
         return data["count"], data["online_count"], data["active_web_session_count"]
 
     assert observed() == (0, 0, 0)
+    from app.application.desktop_relay import e2ee
+
+    public_key = e2ee.public_key_b64(e2ee.generate_private_key_b64())
     desktop = post(
         "/relay/desktop/register",
         {
@@ -177,6 +180,7 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
             "device_id": "shared-name",
             "relay_base_url": "https://relay.example.test",
             "capabilities": {"platform": platform},
+            "public_key": public_key,
         },
     )
     creds = {field: desktop[field] for field in ("relay_id", "desktop_token")}
@@ -215,9 +219,29 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
     post("/relay/mobile/bind-account", binding)
     assert observed() == (1, 1, 1)
 
+    envelope, _, _ = e2ee.seal_payload({"message": "synthetic scope regression"}, public_key)
+    task_body = {
+        "relay_id": desktop["relay_id"], "kind": "codex.invoke",
+        "payload": envelope, "client_request_id": "presence-scope-task",
+    }
+    task = post("/relay/tasks", task_body)["task"]
+    task_path = prefix + "/relay/tasks/" + task["task_id"]
+    query = {key: task_body[key] for key in ("relay_id", "client_request_id")}
+
+    def assert_tasks_denied():
+        assert client.get(task_path).status_code == 404
+        assert client.get(prefix + "/relay/tasks", params=query).status_code == 404
+        assert client.post(task_path + "/cancel").status_code == 404
+        post("/relay/tasks", task_body, expected=404)
+        post("/relay/tasks", {**task_body, "client_request_id": "foreign"}, expected=404)
+        with database() as db:
+            assert db.execute(text("SELECT status FROM mobile_relay_tasks")).scalars().all() == ["queued"]
+
     client.headers.update(_bearer(40, "enterprise"))
+    assert_tasks_denied()
     assert observed() == (0, 0, 0)
     client.headers.update(_bearer(39, "admin"))
+    assert_tasks_denied()
     assert observed() == (0, 0, 0)
     assert client.get(prefix + "/relay/mobile/desktops").json()["data"]["items"] == []
     post("/relay/mobile/bind-account", binding, expected=404)
@@ -232,11 +256,17 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
     client.headers.update(_bearer(39, "enterprise"))
     with identities.begin() as db:
         db.get(User, 39).tenant_id = 18
+    assert_tasks_denied()
     assert observed() == (0, 0, 0)
     post("/relay/mobile/bind-account", binding, expected=404)
     with identities.begin() as db:
         db.get(User, 39).tenant_id = 17
     assert observed() == (1, 1, 1)
+    assert client.get(task_path).status_code == 200
+    assert client.get(prefix + "/relay/tasks", params=query).status_code == 200
+    assert post("/relay/tasks", task_body)["task"]["task_id"] == task["task_id"]
+    post(poll, {**creds, "max_tasks": 0})
+    assert client.post(task_path + "/cancel").json()["data"]["task"]["status"] == "cancelled"
     # A row predating scope persistence requires a valid pairing code and a fresh poll.
     with database() as db:
         db.execute(text("ALTER TABLE mobile_relay_desktops DROP COLUMN presence_scope"))

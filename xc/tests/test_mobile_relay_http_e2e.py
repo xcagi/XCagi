@@ -49,6 +49,10 @@ def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path
         tenant_id="tenant-a",
     )
     app.dependency_overrides[ext.get_mobile_user] = lambda: mobile_user
+    monkeypatch.setattr(
+        "app.fastapi_routes.mobile_extensions.routes_relay.mobile_presence_scope",
+        lambda request, user: f"admin:{user.tenant_id}",
+    )
     client = TestClient(app, client=("127.0.0.1", 50000))
 
     private_key = e2ee.generate_private_key_b64()
