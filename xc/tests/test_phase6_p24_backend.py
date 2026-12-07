@@ -1476,7 +1476,7 @@ class TestBundledIndustrySeedsDir:
 class TestDeactivateOtherOpenIndustryMods:
     def test_remove_files_false(self, tmp_path: Path, monkeypatch):
         keep = "coating-industry"
-        other = "attendance-industry"
+        other = "accessories-packaging-industry"
         mods_root_path = tmp_path / "mods"
         (mods_root_path / other).mkdir(parents=True)
         (mods_root_path / other / "manifest.json").write_text("{}")
@@ -1498,7 +1498,7 @@ class TestDeactivateOtherOpenIndustryMods:
 
     def test_unload_exception_continues(self, tmp_path: Path, monkeypatch):
         keep = "coating-industry"
-        other = "attendance-industry"
+        other = "accessories-packaging-industry"
 
         class FakeMM:
             mods_root = str(tmp_path)

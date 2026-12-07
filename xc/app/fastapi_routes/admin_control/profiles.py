@@ -80,6 +80,35 @@ class ProfileChange:
             if self.entitled_industries is not None
             else list(getattr(user, "entitled_industries", None) or [])
         )
+        from app.mod_sdk.industry_baseline import (
+            is_legacy_only_industry,
+            is_new_industry_choice_allowed,
+        )
+
+        explicit_tier = self.tier or str(getattr(user, "tier", "") or "").strip().lower()
+        fixed_industry = {"personal": "通用", "admin": "管理端"}.get(explicit_tier)
+        if fixed_industry:
+            if self.industry_id and self.industry_id != fixed_industry:
+                return _invalid("个人与管理账号的行业由账号身份决定")
+            if self.entitled_industries is not None and any(
+                iid != fixed_industry for iid in entitled
+            ):
+                return _invalid("个人与管理账号不可授予企业行业")
+        elif "管理端" in [self.industry_id, *(self.entitled_industries or [])]:
+            return _invalid("管理端是平台账号身份，不是企业行业")
+
+        if self.industry_id and not is_new_industry_choice_allowed(self.industry_id, user):
+            return _invalid("考勤是系统 Mod，不能新增为账号行业")
+        active_industry = self.industry_id or str(getattr(user, "industry_id", "") or "")
+        if self.entitled_industries is not None:
+            for industry_id in entitled:
+                if is_legacy_only_industry(industry_id) and industry_id != active_industry:
+                    return _invalid("考勤是系统 Mod，不能新增行业授权")
+                if not is_new_industry_choice_allowed(industry_id, user):
+                    return _invalid("系统 Mod 应通过模块授权")
+        elif self.industry_id and not is_legacy_only_industry(self.industry_id):
+            entitled = [iid for iid in entitled if not is_legacy_only_industry(iid)]
+
         if self.industry_id:
             if self.entitled_industries is not None:
                 if not validate_industry_in_entitled(self.industry_id, entitled):
@@ -97,6 +126,9 @@ class ProfileChange:
             values["account_tier"] = None
         if self.entitled_industries is not None or self.industry_id:
             values["entitled_industries"] = entitled
+        if fixed_industry and (self.tier or self.industry_id or self.entitled_industries is not None):
+            values["industry_id"] = fixed_industry
+            values["entitled_industries"] = [fixed_industry]
         return values
 
 

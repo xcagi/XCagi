@@ -1474,6 +1474,13 @@ class CatalogItemAdminPatchDTO(_facade().BaseModel):
     is_public: bool
 
 
+def _require_market_product_artifact(artifact: str) -> None:
+    from modstore_server.catalog_publication_policy import is_market_product_artifact
+
+    if not is_market_product_artifact(artifact):
+        raise _facade().HTTPException(400, "市场只接受模块和 AI 员工商品")
+
+
 def _reject_retired_employee(pkg_id: str) -> None:
     from modstore_server.duty_roster import is_retired_duty_employee_id
 
@@ -1495,6 +1502,7 @@ async def api_admin_upload_catalog(
     user: _facade().User = _facade().Depends(_facade()._require_admin),
 ):
     _reject_retired_employee(pkg_id)
+    _require_market_product_artifact(artifact)
     sf = _facade().get_session_factory()
     with sf() as session:
         existing = (
@@ -1561,6 +1569,7 @@ def api_admin_patch_catalog_item(
             raise _facade().HTTPException(404, "商品不存在")
         if body.is_public:
             _reject_retired_employee(item.pkg_id)
+            _require_market_product_artifact(item.artifact)
         item.is_public = bool(body.is_public)
         session.commit()
     from modstore_server.market_catalog_api import _invalidate_market_catalog_caches
@@ -1657,6 +1666,7 @@ def api_complete_upload(
 ):
     """完成分块上传并合并文件"""
     _reject_retired_employee(pkg_id)
+    _require_market_product_artifact(artifact)
     session_dir = _facade()._existing_upload_session(session_id)
     if session_dir is None:
         raise _facade().HTTPException(404, "上传会话不存在")

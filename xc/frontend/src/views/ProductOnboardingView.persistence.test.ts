@@ -158,7 +158,9 @@ describe('configuration resumes with the displayed persisted industry', () => {
     expect(router.currentRoute.value.path).toBe('/onboarding')
   })
 
-  it('binds attendance with its real package without creating or queuing demo data', async () => {
+  it('resumes a legacy attendance binding without creating or queuing demo data', async () => {
+    backend.industry = '考勤'
+    backend.modId = 'attendance-industry'
     const router = await configuration('考勤')
     await enterWorkspace()
     expect(backend.industry).toBe('考勤')

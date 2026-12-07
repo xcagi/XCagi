@@ -521,7 +521,6 @@ _workspace = WorkspaceRoutes(
         grant_entitlements=backends.grant_entitlements,
         install_foundation=backends.install_foundation,
         install_industry_seed=backends.install_industry_seed,
-        set_account_industry=backends.set_account_industry,
         install_mod=backends.install_mod,
         install_customer_seed=backends.install_customer_seed,
         sync_database=backends.sync_database,

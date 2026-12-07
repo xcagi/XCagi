@@ -283,11 +283,6 @@ def session_market_token(sid: str) -> str:
     return cast("str", operation(sid))
 
 
-def set_account_industry(username: str, industry_id: str) -> None:
-    from app.application.account_registration import set_account_industry as operation
-
-    operation(username, industry_id)
-
 
 async def sync_circle() -> object:
     from app.domain.app_pure.employee_circle_sync import sync_modstore_reports as operation

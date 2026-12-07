@@ -50,10 +50,14 @@ def test_resolve_industry_or_mod_id():
     assert mid2 == "coating-industry"
 
 
+def test_shared_attendance_seed_has_no_industry_identity():
+    assert resolve_industry_or_mod_id("attendance-industry") == (None, "attendance-industry")
+
+
 def test_other_open_industry_mod_ids_excludes_keep():
     others = other_open_industry_mod_ids("coating-industry")
     assert "coating-industry" not in others
-    assert "attendance-industry" in others
+    assert "attendance-industry" not in others
 
 
 def test_seed_industry_mod_from_pool(tmp_path, monkeypatch):
@@ -173,8 +177,9 @@ def test_refresh_installed_industry_mods_does_not_install_unselected(tmp_path, m
 
 def test_deactivate_other_open_industry_mods(tmp_path, monkeypatch):
     keep = "coating-industry"
-    other = "attendance-industry"
+    other = "accessories-packaging-industry"
     mods_root = tmp_path / "mods"
+    (mods_root / "attendance-industry").mkdir(parents=True)
     (mods_root / other).mkdir(parents=True)
     (mods_root / other / "manifest.json").write_text("{}", encoding="utf-8")
 
@@ -196,6 +201,8 @@ def test_deactivate_other_open_industry_mods(tmp_path, monkeypatch):
     assert other in unloaded
     assert not (mods_root / other).exists()
     assert any(r.get("mod_id") == other for r in rows)
+    assert "attendance-industry" not in unloaded
+    assert (mods_root / "attendance-industry").is_dir()
 
 
 @pytest.mark.asyncio

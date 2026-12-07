@@ -1156,3 +1156,24 @@ def test_public_consultation_rejects_invalid_turn(client, monkeypatch, messages)
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("invalid turn"))
     assert client.post("/api/agent/butler/corp-chat", json={"messages": messages}).status_code == 422
+
+
+
+@pytest.mark.parametrize("page", ["home", "solutions"])
+def test_public_automation_capability_does_not_require_market_or_model(client, monkeypatch, page):
+    from modstore_server import agent_butler_api as butler
+    from modstore_server.xiaoc_cs_ssot import PUBLIC_AUTOMATION_FACTS
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: pytest.fail("capability facts need no model")
+    )
+    response = client.post("/api/agent/butler/corp-chat", json={
+        "page_id": page,
+        "messages": [{
+            "role": "user",
+            "content": "能像 RPA 一样自动登录淘宝/拼多多/抖店后台点按钮抓数据吗？",
+        }],
+    })
+    assert response.status_code == 200
+    assert response.json()["content"] == PUBLIC_AUTOMATION_FACTS

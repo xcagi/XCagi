@@ -218,7 +218,8 @@
   font-weight: 600;
 }
 
-.kind-module { background: #eef2ff; color: #4338ca; }
+.kind-mod { background: #eef2ff; color: #4338ca; }
+.kind-core, .kind-other { background: #f3f4f6; color: #374151; }
 .kind-employee { background: #ecfdf5; color: #047857; }
 
 .source-local { background: #f0f5ff; color: #2563eb; }
