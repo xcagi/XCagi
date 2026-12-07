@@ -5,9 +5,65 @@
   var versionPattern = /^\d+(?:\.\d+){2,3}$/
   var commitPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
   function fetchJson(url) {
-    return fetch(url, { cache: 'no-store' }).then(function (response) {
+    var controller = new AbortController()
+    var timer
+    var timeout = new Promise(function (resolve) {
+      timer = root.setTimeout(function () {
+        resolve(null)
+        controller.abort()
+      }, 10000)
+    })
+    var request = Promise.resolve().then(function () {
+      return fetch(url, { cache: 'no-store', signal: controller.signal })
+    }).then(function (response) {
       return response.ok && (response.headers.get('content-type') || '').includes('json') ? response.json() : null
     }).catch(function () { return null })
+    return Promise.race([request, timeout]).finally(function () { root.clearTimeout(timer) })
+  }
+  // The existing public release pointers are the only source of download availability.
+  function readSnapshot() {
+    return Promise.all([
+      fetchJson('/download-release.json').then(function (pointer) {
+        var url = manifestUrl(pointer)
+        return Promise.resolve(url ? fetchJson(url) : null).then(function (manifest) {
+          return { pointer: pointer, manifest: manifest }
+        })
+      }),
+      fetchJson('/download-windows-hotfix.json')
+    ]).then(function (results) {
+      return { pointer: results[0].pointer, manifest: results[0].manifest, windowsHotfix: results[1] }
+    })
+  }
+  var stopWatching = function () {}
+  function watch(onSnapshot, reader) {
+    reader = reader || readSnapshot
+    stopWatching()
+    var stopped = false
+    var inFlight = false
+    function refresh() {
+      if (stopped || inFlight) return
+      inFlight = true
+      return reader().then(function (snapshot) {
+        if (!stopped) return onSnapshot(snapshot)
+      }).finally(function () { inFlight = false })
+    }
+    function visibleRefresh() {
+      if (!root.document.hidden) refresh()
+    }
+    var interval = root.setInterval(visibleRefresh, 60000)
+    root.addEventListener('focus', refresh)
+    root.addEventListener('online', refresh)
+    root.addEventListener('pageshow', refresh)
+    root.document.addEventListener('visibilitychange', visibleRefresh)
+    stopWatching = function () {
+      stopped = true
+      root.clearInterval(interval)
+      root.removeEventListener('focus', refresh)
+      root.removeEventListener('online', refresh)
+      root.removeEventListener('pageshow', refresh)
+      root.document.removeEventListener('visibilitychange', visibleRefresh)
+    }
+    return refresh()
   }
   function history(rows) {
     var seen = new Set()
@@ -74,5 +130,6 @@
     }
     return { version: version, androidVersion: androidVersion, filename: filename, entry: entry, interim: interim, platform: platform }
   }
-  root.XCReleaseData = { fetchJson: fetchJson, history: history, manifestUrl: manifestUrl, view: view }
+  root.XCReleaseData = { fetchJson: fetchJson, history: history, manifestUrl: manifestUrl, view: view,
+    readSnapshot: readSnapshot, watch: watch, stopWatching: function () { stopWatching() } }
 })(typeof window === 'undefined' ? globalThis : window)
