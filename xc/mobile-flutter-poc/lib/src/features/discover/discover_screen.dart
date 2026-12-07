@@ -10,6 +10,7 @@ import '../../data/mobile_repository_scope.dart';
 import '../../models/conversation.dart';
 import '../../policy/pinned_ids.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/design_tokens.generated.dart';
 import '../../widgets/we_ui.dart';
 import '../approval/native_approval_workspace.dart';
 import '../business/native_catalog_screen.dart';
@@ -219,15 +220,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       onRefresh: _refresh,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: const EdgeInsets.only(bottom: DesignTokens.spacingXxl),
         children: [
           if (!loading && nav.hasError)
-            _status(
-              '应用加载失败',
-              '任务与基础入口仍可使用',
-              () => setState(() {
-                _navMenuFuture = _loadScoped(_repository.loadNavMenu);
-              }),
+            Padding(
+              padding: const EdgeInsets.only(top: DesignTokens.spacingLg),
+              child: WeCellGroup(children: [
+                _status(
+                  '应用加载失败',
+                  '任务与基础入口仍可使用',
+                  () => setState(() {
+                    _navMenuFuture = _loadScoped(_repository.loadNavMenu);
+                  }),
+                ),
+              ]),
             ),
           for (final group in _groups.entries) ...[
             WeSectionCaption(group.value),
@@ -262,7 +268,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ],
           const WeSectionCaption('我的电脑'),
           _devicePanel(devices),
-          const SizedBox(height: 8),
+          const SizedBox(height: DesignTokens.spacingSm),
           WeCellGroup(
             children: [
               WeCell(
@@ -296,7 +302,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            padding: const EdgeInsets.fromLTRB(
+                DesignTokens.spacingXl, 0, DesignTokens.spacingXl,
+                DesignTokens.spacingSm),
             child: Text(label,
                 style: Theme.of(context)
                     .textTheme
@@ -336,11 +344,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     if (devices.isEmpty) {
       return WeCellGroup(children: [_status('尚未绑定电脑', '绑定后可在这里查看电脑状态', null)]);
     }
-    return Column(children: [
-      for (var index = 0; index < devices.length; index++)
-        Padding(
-            padding: EdgeInsets.only(top: index == 0 ? 0 : 8),
-            child: WeCellGroup(children: [_deviceCard(devices[index])])),
+    return WeCellGroup(children: [
+      for (var index = 0; index < devices.length; index++) ...[
+        if (index > 0)
+          const Divider(height: DesignTokens.mobileGeometryDividerThickness),
+        _deviceCard(devices[index]),
+      ],
     ]);
   }
 
@@ -362,51 +371,52 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     return MergeSemantics(
         child: Padding(
       key: ValueKey('workbench-device-${device?.deviceId ?? 'loading'}'),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(DesignTokens.spacingLg),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Container(
             width: 44,
             height: 44,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-                color: online ? colors.brandContainer : colors.surfaceHigh,
-                borderRadius: BorderRadius.circular(12)),
+                color: colors.surfaceHigh,
+                borderRadius: BorderRadius.circular(DesignTokens.radiusMedium)),
             child: Icon(
                 platform.toLowerCase().contains('mac')
                     ? Icons.laptop_mac
                     : Icons.computer_outlined,
-                color: online ? colors.brand : colors.textSecondary,
+                color: colors.textSecondary,
                 size: 24)),
-        const SizedBox(width: 12),
+        const SizedBox(width: DesignTokens.spacingMd),
         Expanded(
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(name,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: text.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600, color: colors.textPrimary)),
-          const SizedBox(height: 8),
+              style: text.titleSmall?.copyWith(color: colors.textPrimary)),
+          const SizedBox(height: DesignTokens.spacingSm),
           Wrap(
-              spacing: 8,
-              runSpacing: 6,
+              spacing: DesignTokens.spacingSm,
+              runSpacing: DesignTokens.spacingXs,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Container(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        const EdgeInsets.symmetric(
+                            horizontal: DesignTokens.spacingSm,
+                            vertical: DesignTokens.spacingXs),
                     decoration: BoxDecoration(
                         color: online
                             ? scheme.secondaryContainer
                             : colors.surfaceHigh,
-                        borderRadius: BorderRadius.circular(20)),
+                        borderRadius: BorderRadius.circular(DesignTokens.radiusExtraLarge)),
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
                       Container(
-                          width: 5,
-                          height: 5,
+                          width: DesignTokens.spacingXs,
+                          height: DesignTokens.spacingXs,
                           decoration: BoxDecoration(
                               color: statusColor, shape: BoxShape.circle)),
-                      const SizedBox(width: 5),
+                      const SizedBox(width: DesignTokens.spacingXs),
                       Text(
                           device == null
                               ? '连接状态'
@@ -414,14 +424,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                                   ? '在线'
                                   : '离线',
                           style: text.labelSmall?.copyWith(
-                              color: statusColor, fontWeight: FontWeight.w600)),
+                              color: statusColor)),
                     ])),
                 if (platform.isNotEmpty)
                   Text(platform,
                       style: text.bodySmall
                           ?.copyWith(color: colors.textSecondary)),
               ]),
-          const SizedBox(height: 8),
+          const SizedBox(height: DesignTokens.spacingSm),
           Text('最近在线：${device == null ? '正在获取' : _lastSeen(device.lastSeenAt)}',
               style: text.bodySmall?.copyWith(color: colors.textSecondary)),
         ])),
@@ -442,12 +452,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _WorkbenchItem item,
     AsyncSnapshot<List<MobileDesktopDevice>> devices,
   ) {
-    final color = switch (item.group) {
-      'tasks' => AppTheme.colors(context).success,
-      'data' => Theme.of(context).colorScheme.tertiary,
-      'computer' => AppTheme.colors(context).warning,
-      _ => AppTheme.colors(context).brand,
-    };
     final hint =
         devices.connectionState != ConnectionState.done || devices.hasError
             ? '电脑状态待确认'
@@ -459,8 +463,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       title: item.title,
       subtitle: item.requiresDesktop ? '需要电脑执行 · $hint' : item.subtitle,
       icon: item.icon,
-      iconColor: color,
-      iconBg: color.withValues(alpha: 0.12),
       onTap: () => _open(item),
       showDivider: false,
     );
