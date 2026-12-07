@@ -368,16 +368,18 @@ class TestGetInventory:
         mock_item.product = MagicMock(name="Product A", model_number="ABC-123")
         mock_item.warehouse = MagicMock(name="Main WH")
         mock_item.location = MagicMock(name="A-1")
-        mock_db.query.return_value.join.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
+        query = mock_db.query.return_value.join.return_value
+        query.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
             mock_item
         ]
-        mock_db.query.return_value.join.return_value.count.return_value = 1
+        query.count.return_value = 1
         mock_get_db.return_value = mock_db
 
         svc = InventoryService()
         result = svc.get_inventory()
         assert result["success"] is True
         assert result["total"] == 1
+        assert [row["product_code"] for row in result["data"]] == ["ABC-123"]
 
 
 # ---------------------------------------------------------------------------
