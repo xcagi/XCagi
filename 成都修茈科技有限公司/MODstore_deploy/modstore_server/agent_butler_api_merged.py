@@ -984,6 +984,33 @@ def _validate_public_corp_messages(body: CorpChatDTO) -> None:
         raise _facade().HTTPException(413, "本轮咨询内容过大，请精简问题或图片")
 
 
+def _reject_conflicting_software_quote(text: str) -> None:
+    """Reject explicit model-generated software prices contradicting active terms.
+
+    This deliberately does not classify arbitrary amounts in a customer's budget.
+    The authoritative server-rendered section remains the source of price facts.
+    """
+    from decimal import Decimal
+    from modstore_server.account_license_plans import (
+        STANDARD_PLAN_ID, account_license_plan, public_commercial_terms,
+    )
+
+    plan = account_license_plan(STANDARD_PLAN_ID) or {}
+    terms = public_commercial_terms()
+    claims = (
+        (r"买断(?:价格|价|费用|收费)?", plan.get("amount_cents")),
+        (r"定制(?:服务)?(?:起价|价格|费用|收费)?", terms.get("customization_from_cents")),
+    )
+    for label, cents in claims:
+        for match in re.finditer(
+            label + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
+            text,
+        ):
+            amount = Decimal(match.group(1).replace(",", "").replace("，", ""))
+            if type(cents) is not int or amount * 100 != cents:
+                raise RuntimeError("模型报价与现售条款不一致")
+
+
 def _asks_public_software_terms(question: str) -> bool:
     return bool(re.search(
         r"买断|定制|(?:XCAGI|软件|宿主).{0,12}(?:价格|收费|费用|多少钱)|"
@@ -1091,6 +1118,8 @@ async def butler_corp_chat(
                     forbid_reasoning_fallback=True,
                 )
             text = _public_final_answer(raw_response)
+            if asks_software_or_service:
+                _reject_conflicting_software_quote(text)
     except TimeoutError as exc:
         raise _facade().HTTPException(504, "本轮咨询超时，请重试。") from exc
     except RECOVERABLE_ERRORS as exc:
@@ -1098,7 +1127,11 @@ async def butler_corp_chat(
         _facade().logger.warning("corp-chat LLM failed (%s)", type(exc).__name__)
         raise _facade().HTTPException(503, "本轮未收到完整答复，请重试。") from exc
     if asks_software_or_service:
-        text = "## 当前官方收费与服务边界\n\n" + public_software_price_summary() + "\n\n" + text
+        text = (
+            "## 当前官方收费与服务边界\n\n" + public_software_price_summary()
+            + "\n\n自助试跑环境、无剪辑演示、人工售后响应时限及退款条件尚需按正式服务记录核验，不能据此承诺。"
+            + "\n\n" + text
+        )
     return {"success": True, "content": text, "message": text}
 
 
