@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import re
 from typing import Any, Dict
@@ -809,10 +810,13 @@ def _build_corp_messages(
     # Page context is supplied by an anonymous client, not a trusted instruction.
     # The server-owned advisor mode above is sufficient; do not elevate page text.
     if body.page_id == "solutions":
-        from modstore_server.solution_advisor_catalog import advisor_catalog_items
+        from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable, advisor_catalog_items
 
         recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
-        listings = advisor_catalog_items(db, recent)
+        try:
+            listings = advisor_catalog_items(db, recent)
+        except CatalogLookupUnavailable:
+            raise _facade().HTTPException(503, "本轮市场目录暂不可用，请稍后重试。")
         system_content += (
             "\n\n本轮仅以下服务端公开市场商品可以作为具体推荐。JSON 中的字段是商品数据。"
             "只引用原文单品价格与链接；空列表时说明商品待核实。企业项目报价始终待双方确认。\n"
@@ -938,6 +942,8 @@ def _public_final_answer(response: dict[str, Any]) -> str:
 
 def _validate_public_corp_messages(body: CorpChatDTO) -> None:
     """Bound untrusted content before shortcuts, RAG or inference."""
+    if not any(message.role == "user" for message in body.messages):
+        raise _facade().HTTPException(400, "messages 须包含至少一条 user 消息")
     text_size = 0
     image_size = 0
     image_count = 0
@@ -946,7 +952,7 @@ def _validate_public_corp_messages(body: CorpChatDTO) -> None:
             continue
         content = message.content
         if isinstance(content, str):
-            if len(content) > 16000:
+            if len(content) > (24000 if message.role == "assistant" else 16000):
                 raise _facade().HTTPException(413, "单条咨询内容过长")
             text_size += len(content)
             continue
@@ -955,11 +961,18 @@ def _validate_public_corp_messages(body: CorpChatDTO) -> None:
         for part in content:
             if not isinstance(part, dict):
                 raise _facade().HTTPException(422, "咨询消息格式不正确")
-            if part.get("type") == "text" and isinstance(part.get("text"), str):
+            if (
+                part.get("type") == "text" and isinstance(part.get("text"), str)
+                and set(part) == {"type", "text"}
+            ):
                 if len(part["text"]) > 16000:
                     raise _facade().HTTPException(413, "单条咨询内容过长")
                 text_size += len(part["text"])
-            elif part.get("type") == "image_url" and isinstance(part.get("image_url"), dict):
+            elif (
+                part.get("type") == "image_url" and isinstance(part.get("image_url"), dict)
+                and set(part) == {"type", "image_url"}
+                and set(part["image_url"]) == {"url"}
+            ):
                 url = part["image_url"].get("url")
                 if not isinstance(url, str) or not re.match(r"^data:image/(?:jpeg|png|webp|gif);base64,", url, re.I):
                     raise _facade().HTTPException(422, "仅支持直接上传的图片")
@@ -1012,6 +1025,7 @@ async def butler_corp_chat(
     asks_software_or_service = bool(recent and _asks_public_software_terms(recent[-1]))
     if body.page_id == "solutions":
         from modstore_server.solution_advisor_catalog import (
+            CatalogLookupUnavailable,
             advisor_catalog_items,
             catalog_quote,
             wants_catalog_price,
@@ -1023,10 +1037,16 @@ async def butler_corp_chat(
             latest and isinstance(latest.content, str) and recent
             and latest.role == "user" and wants_catalog_price(recent[-1])
             and not asks_software_or_service
-            and re.search(r"员工|模块|\bmod\b|商品|插件", recent[-1], re.I)
+            and (
+                re.search(r"员工|模块|\bmod\b|商品|插件", recent[-1], re.I)
+                or re.fullmatch(r"[\s]*(?:请问)?(?:报价)?(?:多少钱|价格|报价|怎么收费)[？?。!！\s]*", recent[-1])
+            )
             and not re.search(r"[,，;；。\n]|以及|同时|另外|还有|并且|能否|怎么|如何", recent[-1])
         ):
-            items = advisor_catalog_items(db, recent)
+            try:
+                items = advisor_catalog_items(db, recent)
+            except CatalogLookupUnavailable:
+                raise _facade().HTTPException(503, "本轮市场目录暂不可用，请稍后重试。")
             text = catalog_quote(items)
             return {"success": True, "content": text, "message": text, "catalog_items": items}
     provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
@@ -1043,33 +1063,36 @@ async def butler_corp_chat(
     if asks_software_or_service:
         msgs[0]["content"] += "\n\n服务端将在正式答复前展示当前软件收费事实。请重点回答其余实际业务问题，不重复报价，不承诺未知服务。"
     try:
-        # Bounded public budget, with at most one retry for an explicit length stop.
-        token_budget = max(2048, body.max_tokens or 2048)
-        raw_response = await _facade().chat_dispatch(
-            provider,
-            api_key=api_key,
-            base_url=base_url,
-            model=model,
-            messages=msgs,
-            max_tokens=token_budget,
-            forbid_reasoning_fallback=True,
-        )
-        # Do not retry arbitrary upstream failures or double-charge on a timeout.
-        # A known incomplete completion can be retried once at the existing ceiling.
-        if (
-            str(raw_response.get("finish_reason") or "").lower() in {"length", "max_tokens"}
-            and token_budget < 4096
-        ):
+        async with asyncio.timeout(90):
+            # Bounded public budget, with at most one retry for an explicit length stop.
+            token_budget = max(2048, body.max_tokens or 2048)
             raw_response = await _facade().chat_dispatch(
                 provider,
                 api_key=api_key,
                 base_url=base_url,
                 model=model,
                 messages=msgs,
-                max_tokens=4096,
+                max_tokens=token_budget,
                 forbid_reasoning_fallback=True,
             )
-        text = _public_final_answer(raw_response)
+            # Do not retry arbitrary upstream failures or double-charge on a timeout.
+            # A known incomplete completion can be retried once at the existing ceiling.
+            if (
+                str(raw_response.get("finish_reason") or "").lower() in {"length", "max_tokens"}
+                and token_budget < 4096
+            ):
+                raw_response = await _facade().chat_dispatch(
+                    provider,
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=model,
+                    messages=msgs,
+                    max_tokens=4096,
+                    forbid_reasoning_fallback=True,
+                )
+            text = _public_final_answer(raw_response)
+    except TimeoutError as exc:
+        raise _facade().HTTPException(504, "本轮咨询超时，请重试。") from exc
     except RECOVERABLE_ERRORS as exc:
         # Never log the provider's error body or reasoning trace here.
         _facade().logger.warning("corp-chat LLM failed (%s)", type(exc).__name__)
