@@ -14,14 +14,15 @@ logger = logging.getLogger(__name__)
 ALERT_INTERVAL = timedelta(minutes=5)
 
 
-def observe_discovery(job, slot: datetime, *, failed: bool) -> dict:
+def observe_discovery(job, slot: datetime, *, failed: bool, scope_routing: bool = False) -> dict:
     # An unknown registration set has no trusted tenant recipient.
     # Keep this phase in the host operator audit, separate from business runs.
     encoded = json.dumps([job.job_id, job.employee_id], ensure_ascii=False).encode()
-    action_id = "employee-cron-discovery:" + hashlib.sha256(encoded).hexdigest()
+    phase = "scope_routing" if scope_routing else "discovery"
+    action_id = "employee-cron-" + phase + ":" + hashlib.sha256(encoded).hexdigest()
     try:
         with locked_action_history(action_id) as previous:
-            was_open = bool(previous and previous["outcome"] == "discovery_unavailable")
+            was_open = bool(previous and previous["outcome"] == phase + "_unavailable")
             if not failed and not was_open:
                 return {"audit_status": "no_open_incident"}
             now = datetime.now(UTC)
@@ -36,16 +37,16 @@ def observe_discovery(job, slot: datetime, *, failed: bool) -> dict:
                 "last_seen_at": now.isoformat() if failed else history["last_seen_at"],
                 "last_notice_at": now.isoformat() if notify else last_notice,
             }
-            outcome = "discovery_unavailable" if failed else "discovery_restored"
+            outcome = phase + ("_unavailable" if failed else "_restored")
             row = append_autonomy_audit({
-                "action_id": action_id, "action": "employee_cron_scope_discovery",
+                "action_id": action_id, "action": "employee_cron_scope_routing" if scope_routing else "employee_cron_scope_discovery",
                 "event_type": "observation", "risk_level": "LOW", "decision": "observed",
                 "source": "employee_scheduler", "outcome": outcome,
                 "timestamp": now.isoformat(), "metadata": metadata,
             })
         if notify:
-            logger.warning("employee cron registration discovery unavailable job_id=%s audit_id=%s",
-                           job.job_id, row["id"])
+            logger.warning("employee cron %s unavailable job_id=%s audit_id=%s",
+                           phase, job.job_id, row["id"])
         return {"audit_status": "recorded", "audit_id": row["id"], "outcome": outcome}
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
         logger.warning("employee cron registration audit unavailable job_id=%s", job.job_id)
