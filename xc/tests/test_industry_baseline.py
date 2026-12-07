@@ -109,7 +109,8 @@ def test_onboarding_industry_catalog_neutral_names():
         p["industry_id"]: p["product_name"]
         for p in [*cat["open_packages"], *cat["preview_packages"]]
     }
-    assert all_names["考勤"] == "通用考勤模块"
+    assert "考勤" not in all_names
+    assert "考勤" not in cat["open_industry_ids"]
     assert all_names["饰品包装"] == "饰品包装行业包"
     # 开放引导行业全部可选(含通用清爽起步)；仅非引导项(如管理端)保留为预览不可选
     general = next(p for p in cat["open_packages"] if p["industry_id"] == "通用")
@@ -230,7 +231,7 @@ def test_public_attendance_or_other_customer_entitlement_does_not_grant_sunbird(
 
 def test_onboarding_catalog_open_industries_stay_selectable_unrelated_entitlement():
     # 新契约:开放引导行业(随产品分发的中性行业包)不再被"已购客户 Mod 权益"裁剪,
-    # 即使账号只持有无关的客户 Mod,涂料/考勤等开放行业仍须保持可选。
+    # 即使账号只持有无关的客户 Mod,涂料等开放行业仍须保持可选。
     from app.mod_sdk.industry_baseline import (
         build_onboarding_industry_catalog,
         filter_onboarding_catalog_for_entitlements,
@@ -240,7 +241,7 @@ def test_onboarding_catalog_open_industries_stay_selectable_unrelated_entitlemen
     filtered = filter_onboarding_catalog_for_entitlements(cat, {"taiyangniao-pro"})
     assert set(filtered["open_industry_ids"]) == set(cat["open_industry_ids"])
     assert "涂料" in filtered["open_industry_ids"]
-    assert "考勤" in filtered["open_industry_ids"]
+    assert "考勤" not in filtered["open_industry_ids"]
     assert all(p["selectable"] for p in filtered["open_packages"])
 
 
@@ -267,7 +268,8 @@ def test_onboarding_catalog_both_entitled():
     filtered = filter_onboarding_catalog_for_entitlements(
         cat, {"taiyangniao-pro", "sz-qsm-pro", "attendance-industry"}
     )
-    assert {"涂料", "考勤"}.issubset(set(filtered["open_industry_ids"]))
+    assert "涂料" in filtered["open_industry_ids"]
+    assert "考勤" not in filtered["open_industry_ids"]
 
 
 @pytest.mark.asyncio
@@ -308,8 +310,8 @@ async def test_onboarding_catalog_request_uses_authorization_session(monkeypatch
 
     assert called["sync"] is True
     assert catalog["enterprise_filter_applied"] is True
-    # 开放引导行业不再被客户 Mod 权益裁剪:涂料/考勤均保持可选
-    assert catalog["open_industry_ids"] == ["涂料", "考勤"]
+    # Legacy attendance rows must not reappear after entitlement filtering.
+    assert catalog["open_industry_ids"] == ["涂料"]
 
 
 @pytest.mark.asyncio
