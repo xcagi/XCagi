@@ -1,12 +1,19 @@
 {
   "schema_version": 2,
-  "core_mod_ids": ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"],
+  "core_mod_ids": [
+    "xcagi-planner-bridge",
+    "xcagi-neuro-bus-bridge"
+  ],
   "custom_employee_extension_mod_ids": [
     "xcagi-core-workflow-employees",
     "xcagi-office-employee-pack-bridge"
   ],
-  "system_mod_ids": ["attendance-industry"],
-  "legacy_only_industry_ids": ["考勤"],
+  "system_mod_ids": [
+    "attendance-industry"
+  ],
+  "legacy_only_industry_ids": [
+    "考勤"
+  ],
   "onboarding_open_industry_ids": [
     "通用",
     "饰品包装",
@@ -14,7 +21,13 @@
     "批发",
     "电商",
     "餐饮",
-    "物流"
+    "物流",
+    "建筑工程",
+    "工程安装",
+    "房地产",
+    "物业",
+    "装修设计",
+    "建材"
   ],
   "industry_packages": {
     "通用": {
@@ -56,6 +69,42 @@
       "mod_id": "xcagi-erp-domain-bridge",
       "product_name": "物流运单基础行业包",
       "note": "开放行业基础种子；正式运单专属行业包进入 pilot/ga 前可由扩展市场替换"
+    },
+    "建筑工程": {
+      "mod_id": "construction-engineering-industry",
+      "product_name": "建筑工程行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "工程安装": {
+      "mod_id": "installation-maintenance-industry",
+      "product_name": "工程安装维保行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "房地产": {
+      "mod_id": "real-estate-development-industry",
+      "product_name": "房地产开发行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "物业": {
+      "mod_id": "property-management-industry",
+      "product_name": "物业管理行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "装修设计": {
+      "mod_id": "interior-design-renovation-industry",
+      "product_name": "装修设计行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
+    },
+    "建材": {
+      "mod_id": "building-materials-distribution-industry",
+      "product_name": "建材家居流通行业包",
+      "note": "专属业务记录及工作区；ERP 事实仍由通用 ERP 管理。",
+      "initialization_profile": true
     }
   },
   "mod_labels": {
@@ -70,13 +119,22 @@
     "xcagi-office-employee-pack-bridge": "办公员工侧栏桥接",
     "xcagi-customer-service-bridge": "客服能力桥接",
     "xcagi-lan-license-bridge": "局域网许可",
-    "lan-gate-ai-employee": "局域网网关侧栏入口"
+    "lan-gate-ai-employee": "局域网网关侧栏入口",
+    "construction-engineering-industry": "建筑工程行业包",
+    "installation-maintenance-industry": "工程安装维保行业包",
+    "real-estate-development-industry": "房地产开发行业包",
+    "property-management-industry": "物业管理行业包",
+    "interior-design-renovation-industry": "装修设计行业包",
+    "building-materials-distribution-industry": "建材家居流通行业包"
   },
   "industries": {
     "通用": {
       "summary": "保持干净页面：对话与智能生态即可起步，其它能力按需再补。",
       "host_mod_ids": [],
-      "optional_host_mod_ids": ["xcagi-planner-excel-tools", "xcagi-erp-domain-bridge"]
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-erp-domain-bridge"
+      ]
     },
     "饰品包装": {
       "summary": "饰品包装：以产品、订单、库存与标签为行业主线，考勤作为通用业务模块独立加载。",
@@ -85,13 +143,22 @@
         "xcagi-planner-excel-tools",
         "xcagi-approval-bridge"
       ],
-      "optional_host_mod_ids": ["xcagi-customer-service-bridge"],
-      "capability_mod_ids": ["attendance-industry"]
+      "optional_host_mod_ids": [
+        "xcagi-customer-service-bridge"
+      ],
+      "capability_mod_ids": [
+        "attendance-industry"
+      ]
     },
     "考勤": {
       "summary": "考勤排班：先补 ERP 门面与表格工具侧栏，再装行业包；部门/人员与 AI 员工在账号定制 Mod。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge",
+        "xcagi-planner-excel-tools"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge"
+      ]
     },
     "涂料": {
       "summary": "涂料化工：先补 ERP、审批与表格工具侧栏，再装行业包；AI 员工在账号定制 Mod。",
@@ -105,8 +172,14 @@
     },
     "批发": {
       "summary": "批发分销：侧栏基础线装齐后，可从扩展市场按需选行业 Mod。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge", "xcagi-customer-service-bridge"]
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge",
+        "xcagi-planner-excel-tools"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
     },
     "电商": {
       "summary": "电商零售：侧栏基础线装齐后，订单类 Mod 可按需安装。",
@@ -115,17 +188,89 @@
         "xcagi-planner-excel-tools",
         "xcagi-customer-service-bridge"
       ],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge"
+      ]
     },
     "餐饮": {
       "summary": "餐饮门店：侧栏基础线装齐后，食材订货 Mod 可按需安装。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-customer-service-bridge"]
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge",
+        "xcagi-planner-excel-tools"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-customer-service-bridge"
+      ]
     },
     "物流": {
       "summary": "物流运单：侧栏基础线装齐后，运单类 Mod 可按需安装。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge",
+        "xcagi-planner-excel-tools"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge"
+      ]
+    },
+    "建筑工程": {
+      "summary": "建筑工程：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "工程安装": {
+      "summary": "工程安装维保：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "房地产": {
+      "summary": "房地产开发：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "物业": {
+      "summary": "物业管理：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "装修设计": {
+      "summary": "装修设计：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
+    },
+    "建材": {
+      "summary": "建材家居流通：通用 ERP 与专属业务工作区。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge",
+        "xcagi-planner-excel-tools"
+      ]
     }
   }
 }

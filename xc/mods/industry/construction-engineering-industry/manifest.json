@@ -1,0 +1,187 @@
+{
+  "id": "construction-engineering-industry",
+  "name": "建筑工程行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "建筑工程行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/construction-engineering-industry/workspace",
+    "menu": [
+      {
+        "id": "construction-engineering-industry-workspace",
+        "label": "建筑工程工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/construction-engineering-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "建筑工程",
+    "name": "建筑工程",
+    "description": "工程项目、工程进度、施工工单、工程成本记录",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "construction_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "projects",
+        "label": "工程项目",
+        "states": [
+          "拟立项",
+          "施工中",
+          "已验收"
+        ],
+        "fields": [
+          {
+            "key": "site",
+            "label": "施工地点",
+            "type": "text"
+          },
+          {
+            "key": "customer_ref",
+            "label": "ERP 客户编号",
+            "type": "text"
+          },
+          {
+            "key": "start",
+            "label": "计划开工",
+            "type": "date"
+          },
+          {
+            "key": "finish",
+            "label": "计划竣工",
+            "type": "date"
+          }
+        ]
+      },
+      {
+        "id": "progress",
+        "label": "工程进度",
+        "states": [
+          "计划",
+          "实施中",
+          "已确认"
+        ],
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目编号",
+            "type": "text",
+            "ref": "projects"
+          },
+          {
+            "key": "milestone",
+            "label": "节点名称",
+            "type": "text"
+          },
+          {
+            "key": "percent",
+            "label": "完成率 (%)",
+            "type": "percent"
+          },
+          {
+            "key": "due",
+            "label": "节点截止日",
+            "type": "date"
+          }
+        ]
+      },
+      {
+        "id": "construction",
+        "label": "施工工单",
+        "states": [
+          "待施工",
+          "施工中",
+          "验收完成"
+        ],
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目编号",
+            "type": "text",
+            "ref": "projects"
+          },
+          {
+            "key": "team",
+            "label": "施工班组",
+            "type": "text"
+          },
+          {
+            "key": "work",
+            "label": "施工内容",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "计划完成日",
+            "type": "date"
+          }
+        ]
+      },
+      {
+        "id": "costs",
+        "label": "工程成本记录",
+        "states": [
+          "草稿",
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目编号",
+            "type": "text",
+            "ref": "projects"
+          },
+          {
+            "key": "category",
+            "label": "费用类别",
+            "type": "text"
+          },
+          {
+            "key": "amount",
+            "label": "费用估算（元）",
+            "type": "money"
+          },
+          {
+            "key": "erp_ref",
+            "label": "ERP 凭证或采购单编号",
+            "type": "text"
+          }
+        ]
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

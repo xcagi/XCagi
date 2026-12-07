@@ -1,0 +1,182 @@
+{
+  "id": "interior-design-renovation-industry",
+  "name": "装修设计行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "装修设计行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/interior-design-renovation-industry/workspace",
+    "menu": [
+      {
+        "id": "interior-design-renovation-industry-workspace",
+        "label": "装修设计工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/interior-design-renovation-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "装修设计",
+    "name": "装修设计",
+    "description": "设计方案、装修预算（估算）、材料需求、装修施工",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "construction_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "designs",
+        "label": "设计方案",
+        "states": [
+          "草稿",
+          "评审中",
+          "已确认"
+        ],
+        "fields": [
+          {
+            "key": "customer_ref",
+            "label": "ERP 客户编号",
+            "type": "text"
+          },
+          {
+            "key": "site",
+            "label": "装修地址",
+            "type": "text"
+          },
+          {
+            "key": "scheme",
+            "label": "方案描述",
+            "type": "text"
+          },
+          {
+            "key": "revision",
+            "label": "方案版本",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "budgets",
+        "label": "装修预算（估算）",
+        "states": [
+          "草稿",
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "design",
+            "label": "设计方案编号",
+            "type": "text",
+            "ref": "designs"
+          },
+          {
+            "key": "category",
+            "label": "预算项目",
+            "type": "text"
+          },
+          {
+            "key": "amount",
+            "label": "估算金额（元）",
+            "type": "money"
+          }
+        ]
+      },
+      {
+        "id": "material-plans",
+        "label": "材料需求",
+        "states": [
+          "草稿",
+          "待采购核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "design",
+            "label": "设计方案编号",
+            "type": "text",
+            "ref": "designs"
+          },
+          {
+            "key": "product_ref",
+            "label": "ERP 物料编号",
+            "type": "text"
+          },
+          {
+            "key": "quantity",
+            "label": "需求数量",
+            "type": "positive"
+          },
+          {
+            "key": "erp_ref",
+            "label": "ERP 采购单编号",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "construction",
+        "label": "装修施工",
+        "states": [
+          "待施工",
+          "施工中",
+          "已验收"
+        ],
+        "fields": [
+          {
+            "key": "design",
+            "label": "设计方案编号",
+            "type": "text",
+            "ref": "designs"
+          },
+          {
+            "key": "phase",
+            "label": "施工阶段",
+            "type": "text"
+          },
+          {
+            "key": "team",
+            "label": "施工班组",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "计划完成日",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

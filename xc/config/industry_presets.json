@@ -8,7 +8,13 @@
     "电商",
     "餐饮",
     "物流",
-    "管理端"
+    "管理端",
+    "建筑工程",
+    "工程安装",
+    "房地产",
+    "物业",
+    "装修设计",
+    "建材"
   ],
   "presets": {
     "通用": {
@@ -408,6 +414,174 @@
         "model_label": "编号",
         "shipment_order": "任务",
         "records": "运维记录"
+      }
+    },
+    "建筑工程": {
+      "id": "建筑工程",
+      "name": "建筑工程",
+      "scenario": "工程项目、工程进度、施工工单、工程成本记录",
+      "welcomeIntro": "你好，我是建筑工程业务助手。",
+      "welcomeBullets": [
+        "通用 ERP 查询",
+        "行业专属记录在行业工作区维护"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看客户列表",
+          "label": "查客户"
+        },
+        {
+          "text": "查询库存",
+          "label": "查库存"
+        }
+      ],
+      "placeholderNormal": "输入业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "编号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
+    "工程安装": {
+      "id": "工程安装",
+      "name": "工程安装维保",
+      "scenario": "设备档案、安装工单、巡检记录、维修工单",
+      "welcomeIntro": "你好，我是工程安装维保业务助手。",
+      "welcomeBullets": [
+        "通用 ERP 查询",
+        "行业专属记录在行业工作区维护"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看客户列表",
+          "label": "查客户"
+        },
+        {
+          "text": "查询库存",
+          "label": "查库存"
+        }
+      ],
+      "placeholderNormal": "输入业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "编号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
+    "房地产": {
+      "id": "房地产",
+      "name": "房地产开发",
+      "scenario": "房源管理、销售跟进、合同登记（不签署）、回款计划（非入账）",
+      "welcomeIntro": "你好，我是房地产开发业务助手。",
+      "welcomeBullets": [
+        "通用 ERP 查询",
+        "行业专属记录在行业工作区维护"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看客户列表",
+          "label": "查客户"
+        },
+        {
+          "text": "查询库存",
+          "label": "查库存"
+        }
+      ],
+      "placeholderNormal": "输入业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "编号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
+    "物业": {
+      "id": "物业",
+      "name": "物业管理",
+      "scenario": "房产档案、业主关联、物业费计划（非收款）、物业报修",
+      "welcomeIntro": "你好，我是物业管理业务助手。",
+      "welcomeBullets": [
+        "通用 ERP 查询",
+        "行业专属记录在行业工作区维护"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看客户列表",
+          "label": "查客户"
+        },
+        {
+          "text": "查询库存",
+          "label": "查库存"
+        }
+      ],
+      "placeholderNormal": "输入业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "编号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
+    "装修设计": {
+      "id": "装修设计",
+      "name": "装修设计",
+      "scenario": "设计方案、装修预算（估算）、材料需求、装修施工",
+      "welcomeIntro": "你好，我是装修设计业务助手。",
+      "welcomeBullets": [
+        "通用 ERP 查询",
+        "行业专属记录在行业工作区维护"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看客户列表",
+          "label": "查客户"
+        },
+        {
+          "text": "查询库存",
+          "label": "查库存"
+        }
+      ],
+      "placeholderNormal": "输入业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "编号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
+      }
+    },
+    "建材": {
+      "id": "建材",
+      "name": "建材家居流通",
+      "scenario": "建材规格扩展、报价方案（草稿）、供货项目、配送跟踪（不生成出库）",
+      "welcomeIntro": "你好，我是建材家居流通业务助手。",
+      "welcomeBullets": [
+        "通用 ERP 查询",
+        "行业专属记录在行业工作区维护"
+      ],
+      "quickButtons": [
+        {
+          "text": "查看客户列表",
+          "label": "查客户"
+        },
+        {
+          "text": "查询库存",
+          "label": "查库存"
+        }
+      ],
+      "placeholderNormal": "输入业务需求",
+      "menuLabels": {},
+      "uiLabels": {
+        "entity": "商品",
+        "model_label": "编号",
+        "shipment_order": "业务单",
+        "records": "业务记录"
       }
     }
   },

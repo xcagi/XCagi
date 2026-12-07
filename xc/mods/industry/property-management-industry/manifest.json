@@ -1,0 +1,177 @@
+{
+  "id": "property-management-industry",
+  "name": "物业管理行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "物业管理行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/property-management-industry/workspace",
+    "menu": [
+      {
+        "id": "property-management-industry-workspace",
+        "label": "物业管理工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/property-management-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "物业",
+    "name": "物业管理",
+    "description": "房产档案、业主关联、物业费计划（非收款）、物业报修",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "construction_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "properties",
+        "label": "房产档案",
+        "states": [
+          "待核验",
+          "服务中",
+          "已停用"
+        ],
+        "fields": [
+          {
+            "key": "community",
+            "label": "小区或园区",
+            "type": "text"
+          },
+          {
+            "key": "building",
+            "label": "楼栋及房号",
+            "type": "text"
+          },
+          {
+            "key": "area",
+            "label": "计费面积（㎡）",
+            "type": "positive"
+          }
+        ]
+      },
+      {
+        "id": "owners",
+        "label": "业主关联",
+        "states": [
+          "待确认",
+          "有效",
+          "已解除"
+        ],
+        "fields": [
+          {
+            "key": "property",
+            "label": "房产编号",
+            "type": "text",
+            "ref": "properties"
+          },
+          {
+            "key": "customer_ref",
+            "label": "ERP 业主客户编号",
+            "type": "text"
+          },
+          {
+            "key": "start",
+            "label": "服务起始日",
+            "type": "date"
+          }
+        ]
+      },
+      {
+        "id": "fees",
+        "label": "物业费计划（非收款）",
+        "states": [
+          "草稿",
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "owner",
+            "label": "业主关联编号",
+            "type": "text",
+            "ref": "owners"
+          },
+          {
+            "key": "period",
+            "label": "计费期间",
+            "type": "text"
+          },
+          {
+            "key": "amount",
+            "label": "应收计划金额（元）",
+            "type": "money"
+          },
+          {
+            "key": "erp_ref",
+            "label": "ERP 应收单编号",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "repairs",
+        "label": "物业报修",
+        "states": [
+          "待派工",
+          "维修中",
+          "已验收"
+        ],
+        "fields": [
+          {
+            "key": "property",
+            "label": "房产编号",
+            "type": "text",
+            "ref": "properties"
+          },
+          {
+            "key": "fault",
+            "label": "报修事项",
+            "type": "text"
+          },
+          {
+            "key": "assignee",
+            "label": "维修负责人",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "计划完成日",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

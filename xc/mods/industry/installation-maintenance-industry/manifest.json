@@ -1,0 +1,177 @@
+{
+  "id": "installation-maintenance-industry",
+  "name": "工程安装维保行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "工程安装维保行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/installation-maintenance-industry/workspace",
+    "menu": [
+      {
+        "id": "installation-maintenance-industry-workspace",
+        "label": "工程安装维保工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/installation-maintenance-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "工程安装",
+    "name": "工程安装维保",
+    "description": "设备档案、安装工单、巡检记录、维修工单",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "construction_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "equipment",
+        "label": "设备档案",
+        "states": [
+          "待安装",
+          "在用",
+          "停用"
+        ],
+        "fields": [
+          {
+            "key": "serial",
+            "label": "设备序列号",
+            "type": "text"
+          },
+          {
+            "key": "location",
+            "label": "设备位置",
+            "type": "text"
+          },
+          {
+            "key": "customer_ref",
+            "label": "ERP 客户编号",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "install",
+        "label": "安装工单",
+        "states": [
+          "待安装",
+          "安装中",
+          "已验收"
+        ],
+        "fields": [
+          {
+            "key": "equipment",
+            "label": "设备编号",
+            "type": "text",
+            "ref": "equipment"
+          },
+          {
+            "key": "technician",
+            "label": "执行人员",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "计划安装日",
+            "type": "date"
+          }
+        ]
+      },
+      {
+        "id": "inspections",
+        "label": "巡检记录",
+        "states": [
+          "待巡检",
+          "巡检中",
+          "已完成"
+        ],
+        "fields": [
+          {
+            "key": "equipment",
+            "label": "设备编号",
+            "type": "text",
+            "ref": "equipment"
+          },
+          {
+            "key": "checklist",
+            "label": "检查内容",
+            "type": "text"
+          },
+          {
+            "key": "result",
+            "label": "检查结果",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "计划巡检日",
+            "type": "date"
+          }
+        ]
+      },
+      {
+        "id": "repairs",
+        "label": "维修工单",
+        "states": [
+          "待维修",
+          "维修中",
+          "已验收"
+        ],
+        "fields": [
+          {
+            "key": "equipment",
+            "label": "设备编号",
+            "type": "text",
+            "ref": "equipment"
+          },
+          {
+            "key": "fault",
+            "label": "故障描述",
+            "type": "text"
+          },
+          {
+            "key": "technician",
+            "label": "维修人员",
+            "type": "text"
+          },
+          {
+            "key": "result",
+            "label": "处理方案",
+            "type": "text"
+          }
+        ]
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

@@ -1,0 +1,172 @@
+{
+  "id": "real-estate-development-industry",
+  "name": "房地产开发行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "房地产开发行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/real-estate-development-industry/workspace",
+    "menu": [
+      {
+        "id": "real-estate-development-industry-workspace",
+        "label": "房地产开发工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/real-estate-development-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "房地产",
+    "name": "房地产开发",
+    "description": "房源管理、销售跟进、合同登记（不签署）、回款计划（非入账）",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "construction_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "units",
+        "label": "房源管理",
+        "states": [
+          "待核验",
+          "可销售",
+          "已退出销售"
+        ],
+        "fields": [
+          {
+            "key": "development",
+            "label": "楼盘",
+            "type": "text"
+          },
+          {
+            "key": "building",
+            "label": "楼栋及房号",
+            "type": "text"
+          },
+          {
+            "key": "area",
+            "label": "建筑面积（㎡）",
+            "type": "positive"
+          }
+        ]
+      },
+      {
+        "id": "sales",
+        "label": "销售跟进",
+        "states": [
+          "意向",
+          "跟进中",
+          "已完成跟进"
+        ],
+        "fields": [
+          {
+            "key": "unit",
+            "label": "房源编号",
+            "type": "text",
+            "ref": "units"
+          },
+          {
+            "key": "customer_ref",
+            "label": "ERP 客户编号",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "下次跟进日期",
+            "type": "date"
+          }
+        ]
+      },
+      {
+        "id": "contracts",
+        "label": "合同登记（不签署）",
+        "states": [
+          "草稿",
+          "待审核",
+          "登记完成"
+        ],
+        "fields": [
+          {
+            "key": "sale",
+            "label": "销售记录编号",
+            "type": "text",
+            "ref": "sales"
+          },
+          {
+            "key": "contract_ref",
+            "label": "外部合同编号",
+            "type": "text"
+          },
+          {
+            "key": "amount",
+            "label": "合同拟定金额（元）",
+            "type": "money"
+          }
+        ]
+      },
+      {
+        "id": "collections",
+        "label": "回款计划（非入账）",
+        "states": [
+          "计划",
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "contract",
+            "label": "合同登记编号",
+            "type": "text",
+            "ref": "contracts"
+          },
+          {
+            "key": "due",
+            "label": "计划回款日",
+            "type": "date"
+          },
+          {
+            "key": "amount",
+            "label": "计划回款额（元）",
+            "type": "money"
+          },
+          {
+            "key": "erp_ref",
+            "label": "ERP 回款凭证编号",
+            "type": "text"
+          }
+        ]
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}
