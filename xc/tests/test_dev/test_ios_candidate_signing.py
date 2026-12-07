@@ -129,20 +129,27 @@ def test_ios_candidate_reuses_runner_only_signing_and_checks_real_ipa():
     ("marketing", "build", "accepted"),
     [
         ("1.0.0", "10", True),
+        ("1.0.0", "0010", True),
+        ("1.0.0", "0", False),
+        ("1.0.0", "000", False),
         ("1.0.0.8", "10", False),
         ("1.0.0", "", False),
         ("", "10", False),
         ("1.0.0", "10.1", False),
     ],
 )
-def test_ios_store_tuple_is_explicit_and_consumed_by_build_and_readback(marketing, build, accepted):
+def test_ios_store_tuple_is_explicit_and_consumed_by_build_and_readback(marketing, build, accepted, tmp_path):
     root = Path(__file__).resolve().parents[3]
     wf = yaml.safe_load((root / ".github/workflows/build-all-packages.yml").read_text())
     job = wf["jobs"]["mobile-ios"]
     steps = {s["name"]: s["run"] for s in job["steps"] if "name" in s and "run" in s}
     env = {**os.environ, "IOS_MARKETING_VERSION": marketing, "IOS_BUILD_NUMBER": build}
-    checked = subprocess.run(["bash", "-c", steps["Verify iOS store version inputs"]], env=env)
+    output = tmp_path / "env"
+    env.update(PRODUCT_VERSION="1.0.0.9", SOURCE_SHA="c"*40, APPROVED_IOS_VERSIONS="", GITHUB_ENV=str(output))
+    checked = subprocess.run(["bash", "-c", steps["Verify iOS store version inputs"]], env=env, cwd=root / "xc")
     assert (checked.returncode == 0) == accepted
+    if accepted:
+        assert output.read_text() == "IOS_BUILD_NUMBER=10\n"
     unsigned = steps["Prepare Flutter release"]
     verify = steps["Verify signed IPA"]
     assert '--build-name "$IOS_MARKETING_VERSION" --build-number "$IOS_BUILD_NUMBER"' in unsigned
