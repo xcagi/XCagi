@@ -41,7 +41,15 @@ def main() -> None:
         if not m:
             raise SystemExit(f"preset block not found: {pid}")
         presets[pid] = _ts_object_to_json("{" + m.group(1) + "}")
-    payload = {"schema_version": 1, "preset_ids": ids, "presets": presets}
+    # Preserve the independently maintained company taxonomy. The TS catalog
+    # now imports it from this JSON, not the other way around.
+    existing = json.loads(OUT.read_text(encoding="utf-8"))
+    payload = {
+        "schema_version": 1,
+        "preset_ids": ids,
+        "presets": presets,
+        "company_industry_catalog": existing["company_industry_catalog"],
+    }
     OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"wrote {OUT} ({len(presets)} presets)")
 
