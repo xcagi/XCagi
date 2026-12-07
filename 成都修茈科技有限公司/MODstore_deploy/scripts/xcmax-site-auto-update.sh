@@ -515,6 +515,33 @@ publish_site_static_to_live() {
   log "live root 静态发布完成"
 }
 
+publish_backend_source_to_live() {
+  local git_deploy="${XCMAX_ROOT}/${MODSTORE_PREFIX}"
+  local live_deploy="${MODSTORE_ROOT}"
+  if [[ ! -d "${git_deploy}/modstore_server" ]]; then
+    return 0
+  fi
+  # 静态发布写入 live root，但后端一直跑 live release 自带的旧代码。
+  # 后端源码变化时同步过去，否则前端升级后调用的新接口在 live 上不存在。
+  if [[ "$(readlink -f "${git_deploy}")" == "$(readlink -f "${live_deploy}")" ]]; then
+    return 0
+  fi
+  if ! command -v rsync >/dev/null 2>&1; then
+    log "WARN: 未找到 rsync，无法同步后端源码"
+    return 1
+  fi
+  log "同步后端源码到 live release: ${live_deploy}"
+  rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' \
+    "${git_deploy}/modstore_server/" "${live_deploy}/modstore_server/" || return 1
+  local f
+  for f in pyproject.toml requirements.txt requirements-web.txt; do
+    if [[ -f "${git_deploy}/${f}" ]]; then
+      cp -f "${git_deploy}/${f}" "${live_deploy}/${f}" || return 1
+    fi
+  done
+  log "后端源码已同步"
+}
+
 pip_sync() {
   local venv="${MODSTORE_ROOT}/.venv"
   if [[ ! -x "${venv}/bin/pip" ]]; then
@@ -690,6 +717,7 @@ else
 fi
 
 if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/(modstore_server/|pyproject\\.toml|requirements)"; then
+  publish_backend_source_to_live || log "WARN: 后端源码同步失败"
   pip_sync || log "WARN: pip sync 失败"
 fi
 
@@ -703,6 +731,7 @@ fi
 
 # 首次迁移或空 old sha：确保依赖与服务就绪
 if [[ -z "$OLD_XCMAX_SHA" ]]; then
+  publish_backend_source_to_live || log "WARN: 后端源码同步失败"
   pip_sync || log "WARN: pip sync 失败"
   # The changed-path branch already built the market on first sync.
 fi
