@@ -264,7 +264,9 @@ def test_release_workflow_notarizes_outer_dmg_and_hard_fails_gatekeeper() -> Non
 
 def test_desktop_build_info_requires_and_preserves_full_git_identity(tmp_path: Path) -> None:
     output = tmp_path / "build-info.json"
-    git_sha = "a" * 40
+    git_sha = subprocess.check_output(
+        ["git", "-C", str(FHD_ROOT), "rev-parse", "HEAD"], text=True
+    ).strip()
     passed = subprocess.run(
         [
             sys.executable,
@@ -305,6 +307,18 @@ def test_desktop_build_info_requires_and_preserves_full_git_identity(tmp_path: P
     )
     assert rejected.returncode != 0
     assert "requires a full Git SHA" in rejected.stderr
+
+    original = output.read_bytes()
+    stale = "a" * 40 if git_sha != "a" * 40 else "b" * 40
+    rejected = subprocess.run(
+        [sys.executable, str(BUILD_INFO_SCRIPT), "--version", "1.0.0.0",
+         "--git-sha", stale, "--output", str(output)],
+        capture_output=True,
+        text=True,
+    )
+    assert rejected.returncode != 0
+    assert "differs from checked-out Git HEAD" in rejected.stderr
+    assert output.read_bytes() == original
 
 
 def test_release_workflow_hard_checks_packaged_git_sha_and_version() -> None:

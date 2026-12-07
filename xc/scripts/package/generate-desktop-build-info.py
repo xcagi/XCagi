@@ -17,20 +17,28 @@ GIT_SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
 def resolve_git_sha(explicit: str | None = None) -> str:
-    candidates = (
-        explicit,
-        os.environ.get("XCAGI_BUILD_SHA"),
-        os.environ.get("GITHUB_SHA"),
-    )
-    git_sha = next((str(value).strip() for value in candidates if str(value or "").strip()), "")
-    if not git_sha:
+    """Read the checkout itself; requested identities are assertions, not inputs."""
+    try:
         git_sha = subprocess.check_output(
-            ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
-        ).strip()
+            ["git", "-C", str(ROOT), "rev-parse", "--verify", "HEAD^{commit}"],
+            text=True,
+        ).strip().lower()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ValueError("desktop build identity requires a Git checkout") from exc
     if not GIT_SHA_PATTERN.fullmatch(git_sha):
         raise ValueError(f"desktop build identity requires a full Git SHA, got: {git_sha!r}")
-    return git_sha.lower()
 
+    # GITHUB_SHA describes the workflow event, not necessarily the checked-out
+    # release ref. Only explicit build declarations must agree with HEAD.
+    for declared in (explicit, os.environ.get("XCAGI_BUILD_SHA")):
+        expected = str(declared or "").strip()
+        if not expected:
+            continue
+        if not GIT_SHA_PATTERN.fullmatch(expected):
+            raise ValueError(f"desktop build identity requires a full Git SHA, got: {expected!r}")
+        if expected.lower() != git_sha:
+            raise ValueError("desktop build identity differs from checked-out Git HEAD")
+    return git_sha
 
 def write_build_info(*, version: str, git_sha: str, output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)

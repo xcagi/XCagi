@@ -23,3 +23,18 @@ spec.loader.exec_module(mod)
 print(mod.canonical_version())
 PY
 }
+
+# The supplied release SHA asserts the checked-out identity; it never relabels it.
+release_checkout_sha() {
+  local root="${1:?checkout root required}" expected="${2:-}" actual
+  actual="$(git -C "$root" rev-parse --verify 'HEAD^{commit}')" || return 1
+  if [[ ! "$actual" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "[err] FHD release requires an exact 40-character Git SHA" >&2
+    return 1
+  fi
+  if [[ -n "$expected" && "$expected" != local && "$expected" != "$actual" ]]; then
+    echo "[err] FHD release identity differs from checked-out Git HEAD" >&2
+    return 1
+  fi
+  printf '%s\n' "$actual"
+}
