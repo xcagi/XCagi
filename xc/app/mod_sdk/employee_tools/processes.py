@@ -9,10 +9,10 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Protocol
 
-from app.utils.host_interpreter import InterpreterIdentityError, checked_interpreter
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .employee_tool_ports import Payload
+from .host_interpreter import InterpreterIdentityError, checked_interpreter
 
 
 class SpawnProcess(Protocol):

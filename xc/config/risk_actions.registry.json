@@ -3425,6 +3425,30 @@
       "description": "客来来已授权渠道、客户与会话。send须指定真实客户、渠道、收件人与内容，经统一审批后执行；受理和发送不等于送达，未知结果须查询原回执，禁止重发。",
       "availability": "shared",
       "actions": {
+        "prepare_owner_notification": {
+          "description": "按原任务 run_id 与 event_id 生成主人通知待审任务。不会外发，也不会向模型提供审批凭据。",
+          "risk": "low",
+          "read_only": false,
+          "idempotent": true,
+          "required_params": ["run_id", "event_id"],
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["run_id", "event_id"],
+            "properties": {
+              "run_id": {"type": "string", "minLength": 1, "maxLength": 160},
+              "event_id": {"type": "string", "minLength": 1, "maxLength": 160}
+            }
+          },
+          "permission": "tool.kellai.send",
+          "provider_scope": "messages.send",
+          "retry": {"max_attempts": 0},
+          "contract_samples": [{
+            "name": "kellai_prepare_owner_notification",
+            "input": {"run_id": "run_original", "event_id": "evt_original"},
+            "output": {"success": true, "data": {"notification_run_id": "run_notice", "status": "waiting_user"}}
+          }]
+        },
         "channels": {
           "risk": "low",
           "read_only": true,

@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from app.mod_sdk.employee_tools.processes import CommandRunner
-from app.utils.host_interpreter import (
+from app.mod_sdk.employee_tools.host_interpreter import (
     InterpreterIdentityError,
     checked_interpreter,
     interpreter_identity,
 )
+from app.mod_sdk.employee_tools.processes import CommandRunner
 
 
 def test_approved_native_venv_starts_with_its_own_prefix(tmp_path):

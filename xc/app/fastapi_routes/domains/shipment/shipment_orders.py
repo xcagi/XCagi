@@ -18,7 +18,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -86,7 +86,10 @@ def _safe_shipment_export_path(result: dict[str, Any]) -> str | None:
     return str(candidate)
 
 
-def _next_order_number_payload(suffix: str = "A") -> dict[str, Any]:
+@router.get("/orders/next_number", name="orders_next_number_root")
+@router.get("/api/shipment/orders/next_number", name="orders_next_number_under_shipment")
+@router.get("/api/orders/next_number")
+def orders_next_number_under_api(suffix: str = Query(default="A")):
     try:
         return {"success": True, "data": _svc().reserve_order_number(suffix)}
     except RECOVERABLE_ERRORS as exc:
@@ -94,19 +97,7 @@ def _next_order_number_payload(suffix: str = "A") -> dict[str, Any]:
         raise HTTPException(status_code=503, detail="订单取号失败，请稍后重试") from exc
 
 
-@router.get("/orders/next_number")
-def orders_next_number_root(suffix: str = Query(default="A")):
-    return _next_order_number_payload(suffix)
-
-
-@router.get("/api/shipment/orders/next_number")
-def orders_next_number_under_shipment(suffix: str = Query(default="A")):
-    return _next_order_number_payload(suffix)
-
-
-@router.get("/api/orders/next_number")
-def orders_next_number_under_api(suffix: str = Query(default="A")):
-    return _next_order_number_payload(suffix)
+orders_next_number_root = orders_next_number_under_shipment = orders_next_number_under_api
 
 
 # ----- /api/shipment（归档 shipment 蓝图，与 /api/orders* 镜像）-----
@@ -212,12 +203,14 @@ def shipment_download(filename: str, request: Request):
     return FileResponse(file_path, filename=filename, media_type="application/octet-stream")
 
 
+@router.get("/api/orders/purchase-units", name="api_orders_purchase_units")
 @router.get("/api/shipment/orders/purchase-units")
 def shipment_orders_purchase_units():
     units = _svc().get_purchase_units()
     return {"success": True, "data": units, "count": len(units)}
 
 
+@router.post("/api/orders/clear-shipment", name="api_orders_clear_shipment")
 @router.post("/api/shipment/orders/clear-shipment")
 def shipment_orders_clear_shipment(
     request: Request, payload: dict[str, Any] = Body(default_factory=dict)
@@ -229,7 +222,7 @@ def shipment_orders_clear_shipment(
         request=request,
         action="clear_shipment",
         params={"purchase_unit": purchase_unit},
-        route_path="/api/shipment/orders/clear-shipment",
+        route_path=request.scope["route"].path,
     )
     return JSONResponse(receipt, status_code=status)
 
@@ -260,12 +253,11 @@ def shipment_creation_receipt(event_id: str, request: Request):
     return {"success": True, "data": receipt}
 
 
+@router.get("/api/orders/search", name="api_orders_search")
 @router.get("/api/shipment/orders/search")
 def shipment_orders_search(q: str = Query(default="")):
     qs = (q or "").strip()
-    if not qs:
-        return {"success": True, "data": [], "count": 0}
-    rows = _svc().search_orders(qs)
+    rows = _svc().search_orders(qs) if qs else []
     return {"success": True, "data": rows, "count": len(rows)}
 
 
@@ -275,6 +267,7 @@ def shipment_orders_latest():
     return {"success": True, "data": orders}
 
 
+@router.post("/api/orders/set-sequence", name="api_orders_set_sequence")
 @router.post("/api/shipment/orders/set-sequence")
 def shipment_orders_set_sequence(
     request: Request, payload: dict[str, Any] = Body(default_factory=dict)
@@ -284,18 +277,19 @@ def shipment_orders_set_sequence(
         request=request,
         action="set_sequence",
         params={"sequence": sequence},
-        route_path="/api/shipment/orders/set-sequence",
+        route_path=request.scope["route"].path,
     )
     return JSONResponse(receipt, status_code=status)
 
 
+@router.post("/api/orders/reset-sequence", name="api_orders_reset_sequence")
 @router.post("/api/shipment/orders/reset-sequence")
 def shipment_orders_reset_sequence(request: Request):
     receipt, status = _run_shipment_orders_agent(
         request=request,
         action="reset_sequence",
         params={},
-        route_path="/api/shipment/orders/reset-sequence",
+        route_path=request.scope["route"].path,
     )
     return JSONResponse(receipt, status_code=status)
 
@@ -360,6 +354,7 @@ def shipment_records_dashboard_alias(
 def shipment_records_list(
     unit: str | None = Query(default=None),
     unit_name: str | None = Query(default=None),
+    per_page: Annotated[int | None, Query(ge=1, le=100)] = None,
 ):
     try:
         from app.mod_sdk.erp_domain_dispatch import try_invoke_erp_domain_handler
@@ -371,11 +366,18 @@ def shipment_records_list(
             unit_name=unit_name,
         )
         if mod_out is not None:
+            # Keep installed providers on their original call contract.
+            if (
+                per_page is not None
+                and isinstance(mod_out, dict)
+                and isinstance(mod_out.get("data"), list)
+            ):
+                return {**mod_out, "data": mod_out["data"][:per_page]}
             return mod_out
     except RECOVERABLE_ERRORS:
         logger.debug("erp domain shipment.records_list dispatch skipped", exc_info=True)
     u = (unit or unit_name or "").strip() or None
-    records = _svc().get_shipment_records(u)
+    records = _svc().get_shipment_records(u, limit=per_page or 100)
     return {"success": True, "data": records}
 
 
@@ -437,22 +439,38 @@ def shipment_records_export(
     template_id: str | None = Query(default=None),
     status: str | None = Query(default=None),
 ):
+    return _shipment_export_response(
+        request, unit or unit_name, template_id, status, failure_status=500
+    )
+
+
+def _shipment_export_response(
+    request: Request,
+    unit: str | None,
+    template_id: str | None,
+    status: str | None,
+    *,
+    failure_status: int,
+):
     from app.infrastructure.auth.dependencies import resolve_session_user
 
     user = resolve_session_user(request)
-    u = (unit or unit_name or "").strip() or None
     result = _svc().export_shipment_records(
-        unit_name=u,
+        unit_name=(unit or "").strip() or None,
         template_id=template_id,
         status_filter=status,
-        layout_owner_user_id=getattr(user, "id", None) if user is not None else None,
-        layout_tenant_id=getattr(user, "tenant_id", None) if user is not None else None,
+        layout_owner_user_id=getattr(user, "id", None),
+        layout_tenant_id=getattr(user, "tenant_id", None),
     )
-    fp = _safe_shipment_export_path(result)
-    if result.get("success") and fp:
-        return FileResponse(
-            fp,
-            filename=os.path.basename(fp),
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    if not result.get("success"):
+        return JSONResponse(result, status_code=failure_status)
+    file_path = _safe_shipment_export_path(result)
+    if not file_path:
+        return JSONResponse(
+            {"success": False, "message": "未找到可下载的出货记录文件"}, status_code=500
         )
-    return JSONResponse(result, status_code=200 if result.get("success") else 500)
+    return FileResponse(
+        file_path,
+        filename=os.path.basename(file_path),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )

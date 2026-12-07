@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      KELLAI_SHA: dc71170d709e8d6b7769e6bfcb7a32670160c71c
+      KELLAI_SHA: a44a040a5f4823b1bd4fa3d454057e0e880ec8c4
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,6 +72,30 @@ jobs:
             KELLAI_PYTHON="$GITHUB_WORKSPACE/peer/kellai/backend/.venv/bin/python" \
             "$PWD/.venv/bin/python" -m pytest -q -o addopts= \
             --junitxml="$report/results.xml" tests/acceptance/kellai_http_contract.py
+      - name: Verify the archived send receipts and independent observations
+        run: |
+          python - <<'PYCODE'
+          import json
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "kellai-contract/results.xml")
+          for channel in ("chatwoot", "douyin"):
+              prop, = report.findall(f".//properties/property[@name='kellai.{channel}.delivery']")
+              facts = json.loads(prop.attrib["value"])
+              receipt, reads = facts["send_receipt"], facts["observations"]
+              assert all(receipt[key] for key in ("task_id", "approval_id", "request_id", "provider_message_id"))
+              assert receipt["provider_state"] == "accepted" and facts["upstream_writes"] == 1
+              assert len(reads) == 2 and all(r["request_id"] == receipt["request_id"] for r in reads)
+              assert all(r["observed_at"] and len(r["evidence_sha256"]) == 64 for r in reads)
+              assert reads[-1]["status"] == facts["expected_verification_status"]
+              if channel == "chatwoot":
+                  assert reads[0]["accepted"] is False and reads[-1]["accepted"] is True
+                  assert reads[-1]["provider_message_id"] == receipt["provider_message_id"]
+                  assert (reads[-1]["provider_source"], reads[-1]["delivery_state"]) == ("chatwoot_api", "delivered")
+              else:
+                  assert all(r["code"] == "result_provider_message_unavailable" and not r["accepted"] for r in reads)
+          PYCODE
       - name: Check that each messaging scenario actually ran
         run: |
           python - <<'PY'
@@ -81,6 +105,8 @@ jobs:
           path = Path(os.environ["RUNNER_TEMP"]) / "kellai-contract/results.xml"
           cases = ET.parse(path).findall(".//testcase")
           required = {
+              "test_notice_of_original_event_uses_one_approved_dispatch_and_independent_readback[authorized0]",
+              "test_completion_notice_requires_verified_original_and_has_its_own_receipt[authorized0]",
               "test_two_services_confirm_original_delivery_once",
               "test_douyin_official_adapter_waits_for_independent_delivery",
               "test_life_owner_proves_original_reply_sender_and_can_revoke",

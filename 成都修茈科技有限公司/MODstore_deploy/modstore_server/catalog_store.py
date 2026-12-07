@@ -150,6 +150,12 @@ def catalog_archive_available(filename: Any, expected_sha256: Any) -> bool:
     return _archive_path(filename, expected_sha256, (files_dir(),)) is not None
 
 
+def require_registered_archive(row: Dict[str, Any]) -> None:
+    filename = row.get("stored_filename")
+    if filename and not catalog_archive_available(filename, row.get("sha256")):
+        raise PackageConflictError("原登记制品缺失或摘要不一致，请核对原版本")
+
+
 def public_package_available(row: Dict[str, Any]) -> bool:
     if str(row.get("download_url") or "").strip():
         return True
@@ -393,6 +399,7 @@ def append_package(record: Dict[str, Any], src_file: Path | None) -> Dict[str, A
                     raise PackageConflictError(
                         "已发布 version 不可覆盖；源码变更须提升 manifest.version"
                     )
+                require_registered_archive(existing)
                 return dict(existing)  # Preserve the original source attestation.
             if rec.get("automation_provenance"):
                 candidate = stable_version(ver)

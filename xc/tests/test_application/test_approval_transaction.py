@@ -401,5 +401,28 @@ def test_committed_approval_event_reads_original_sql_run_and_life(tmp_path, monk
             assert negative["approval_request_no"] == "other-approval"
             assert not {"run_id", "task_id", "life_id"}.intersection(negative)
             assert negative["request_id"] != payload["request_id"]
+
+        from datetime import UTC, datetime, timedelta
+
+        from app.application.workflow.approval_service import process_approval_timeouts
+
+        with factory.begin() as db:
+            for row in db.query(ApprovalRequest):
+                row.status = "pending"
+                row.expired_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
+        monkeypatch.setattr("app.db.session.get_db", factory)
+        events.clear()
+        result = process_approval_timeouts()
+        assert result["success"] and result["processed"] == 2
+        timeouts = {event[1]["approval_request_no"]: event[1] for event in events}
+        matching = timeouts["approval-original"]
+        assert matching["action"] == "rejected"
+        assert matching["run_id"] == run.run_id
+        assert matching["task_id"] == "task-original"
+        assert matching["life_id"] == life
+        assert "actor_id" not in matching
+        assert not {"run_id", "task_id", "life_id"}.intersection(timeouts["other-approval"])
+        with factory() as db:
+            assert {r.status for r in db.query(ApprovalRequest)} == {"rejected"}
     finally:
         engine.dispose()

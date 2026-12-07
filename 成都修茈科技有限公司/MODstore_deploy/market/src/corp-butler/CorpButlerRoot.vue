@@ -7,12 +7,12 @@
         'butler-float-root--speaking': introSpeaking,
       }"
     >
-      <AgentPermissionDialog v-if="showPermissionDialog" corp-mode @agree="onConsentAgreed" @dismiss="agentStore.dismissLater()" />
+      <AgentPermissionDialog v-if="showPermissionDialog" corp-mode :advisor-mode="isAdvisorPage" @agree="onConsentAgreed" @dismiss="agentStore.dismissLater()" />
 
-      <FloatingAgentBall :is-speaking="introSpeaking" force-light corp-mode />
+      <FloatingAgentBall v-if="!isAdvisorPage" :is-speaking="introSpeaking" force-light corp-mode />
       <Transition name="panel-pop">
         <FloatingAgentPanel
-          v-if="isOpen"
+          v-if="isOpen && !isAdvisorPage"
           corp-mode
           :handle-input="handleInput"
           :run-intake-task="runIntakeTask"
@@ -25,13 +25,44 @@
       <TtsSubtitleOverlay />
     </div>
   </Teleport>
+  <Teleport v-if="isAdvisorPage" to="#xc-career-advisor">
+    <section class="career-advisor-chat" aria-label="小X职业顾问">
+      <div v-if="agentStore.messages.length" class="career-advisor-messages" role="log" aria-label="咨询记录" aria-live="polite">
+        <article v-for="msg in agentStore.messages" :key="msg.id" :class="['career-advisor-message', 'career-advisor-message--' + msg.role]">
+          <strong>{{ msg.role === 'user' ? '你' : '小X' }}</strong>
+          <p>{{ msg.isLoading ? '正在思考…' : msg.content }}</p>
+          <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && msg.content"
+            type="button" class="btn" @click="reviewAdvisorPlan(msg.content)">用这条回复整理需求</button>
+        </article>
+      </div>
+      <div v-else class="career-advisor-quick">
+        <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="advisorDraft = prompt">{{ prompt }}</button>
+      </div>
+      <form class="career-advisor-form" @submit.prevent="submitAdvisor">
+        <label for="career-advisor-input" class="career-advisor-label">你的行业、工作或业务难题</label>
+        <textarea id="career-advisor-input" v-model="advisorDraft" maxlength="2000" rows="3" placeholder="例如：我是电商卖家，想减少每天处理订单的时间。" :disabled="agentStore.isLoading"></textarea>
+        <button class="btn btn-primary" type="submit" :disabled="agentStore.isLoading || !advisorDraft.trim()">发送</button>
+      </form>
+      <p class="career-advisor-note">请勿提交密码、验证码或客户隐私。推荐以正式市场目录为准。</p>
+      <form v-if="reviewingPlan" class="career-advisor-form" @submit.prevent="transferAdvisorPlan">
+        <label for="advisor-plan-summary" class="career-advisor-label">要带入企业需求表的方案摘要</label>
+        <textarea id="advisor-plan-summary" ref="planInput" v-model="planSummary" maxlength="2000" rows="5"></textarea>
+        <button type="submit" class="btn btn-primary"
+          :disabled="!planSummary.trim() || planSummary.trim().length > 2000">确认并填写需求表</button>
+        <small class="career-advisor-label">{{ planSummary.trim().length }} / 2000 字</small>
+        <p v-if="handoffError" role="alert" class="career-advisor-label">{{ handoffError }}</p>
+      </form>
+      <a v-if="agentStore.messages.length" class="btn" href="#full-inquiry">直接填写需求表</a>
+    </section>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
+import { getBridge } from './contactIntakeBridge'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
 import { isContactPagePath } from '../content/siteKnowledge'
@@ -56,6 +87,48 @@ const { isOpen, showPermissionDialog, position } = storeToRefs(agentStore)
 const { handleInput: engineHandleInput, runIntakeTask: engineRunIntakeTask } = useCorpAgentEngine()
 const pendingIntakeAction = ref<QuickAction | null>(null)
 const introSpeaking = ref(false)
+const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
+const advisorDraft = ref('')
+const advisorPrompts = ['我是企业老板', '我是电商卖家', '我想降低经营成本', '我想招聘AI员工']
+const reviewingPlan = ref(false)
+const planSummary = ref('')
+const planInput = ref<HTMLTextAreaElement | null>(null)
+const handoffError = ref('')
+
+async function reviewAdvisorPlan(content: string) {
+  planSummary.value = content
+  reviewingPlan.value = true
+  handoffError.value = ''
+  await nextTick()
+  planInput.value?.focus()
+}
+
+function transferAdvisorPlan() {
+  const summary = planSummary.value.trim()
+  if (!summary || summary.length > 2000) return
+  const form = getBridge()
+  if (!form?.applyAdvisorSummary) {
+    handoffError.value = '需求表正在加载，请稍后重试。'
+    return
+  }
+  if (!form.applyAdvisorSummary(summary)) {
+    handoffError.value = '请在当前问卷中核对或编辑已有说明。'
+    return
+  }
+  handoffError.value = ''
+  reviewingPlan.value = false
+}
+
+async function submitAdvisor() {
+  const message = advisorDraft.value.trim()
+  if (!message || agentStore.isLoading) return
+  if (!agentStore.consentGiven) {
+    agentStore.openPanel()
+    return
+  }
+  advisorDraft.value = ''
+  await engineHandleInput(message)
+}
 let introTimer: number | null = null
 let introSeq = 0
 
@@ -160,7 +233,11 @@ function scheduleProactiveIntro(reason: 'consent' | 'page', delayMs = 600) {
 function onConsentAgreed() {
   agentStore.grantConsent()
   flushPendingIntakeFill()
-  scheduleProactiveIntro('consent', 480)
+  if (isAdvisorPage) {
+    void submitAdvisor()
+  } else {
+    scheduleProactiveIntro('consent', 480)
+  }
 }
 
 function onProactiveIntroChange(enabled: boolean) {
@@ -237,7 +314,7 @@ onMounted(() => {
   mq.addEventListener('change', onMobileMqChange)
   tryAutoOpenMobileContactButler()
   // 已同意且开启主动介绍：进页后自动讲一嘴（每页每会话一次）
-  if (agentStore.consentGiven && isCorpProactiveIntroEnabled()) {
+  if (!isAdvisorPage && agentStore.consentGiven && isCorpProactiveIntroEnabled()) {
     scheduleProactiveIntro('page', 900)
   }
 })
@@ -253,6 +330,21 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
+/* 仅官网解决方案页：沿用官网按钮、容器、字体及主题。 */
+.career-advisor-chat { max-width: 760px; margin: 32px auto; text-align: left; }
+.career-advisor-quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 20px 0; }
+.career-advisor-quick button { font: inherit; color: inherit; background: transparent; border: 1px solid #deddd9; border-radius: 999px; padding: 9px 15px; cursor: pointer; }
+.career-advisor-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; padding: 18px; border: 1px solid #deddd9; border-radius: 20px; }
+.career-advisor-label { grid-column: 1 / -1; font-size: 0.875rem; }
+.career-advisor-form textarea { min-width: 0; width: 100%; resize: vertical; background: transparent; border: 0; font: inherit; color: inherit; padding: 8px; }
+.career-advisor-form textarea:focus-visible, .career-advisor-quick button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.career-advisor-messages { max-height: 55vh; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 0 20px; }
+.career-advisor-message { padding: 14px 18px; border: 1px solid #deddd9; border-radius: 16px; max-width: 90%; overflow-wrap: anywhere; }
+.career-advisor-message--user { align-self: flex-end; }
+.career-advisor-message p { white-space: pre-wrap; margin: 6px 0 0; }
+.career-advisor-note { font-size: 0.8rem; opacity: .75; }
+.career-advisor-note { margin-top: 12px; }
+@media (max-width: 600px) { .career-advisor-form { grid-template-columns: 1fr; } .career-advisor-form button { justify-self: end; } }
 .panel-pop-enter-active {
   transition: all 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
 }

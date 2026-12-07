@@ -16,7 +16,7 @@ from app.application.tools.kellai import (
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
 
-def _same_owner(run, owner):
+def same_owner(run, owner):
     stored = run.metadata.get("runtime_context") or {}
     return (
         run.user_id == str(owner["user_id"])
@@ -33,7 +33,7 @@ def owner_question(run, step_id, owner):
     """The existing kellai.send approves the complete text, recipient and question reference."""
     step = next((s for s in run.steps if s.step_id == step_id), None)
     if (
-        not _same_owner(run, owner)
+        not same_owner(run, owner)
         or run.status != "waiting_user"
         or not step
         or (step.tool_id, step.action, step.status) != ("clarify", "ask", "waiting_user")
@@ -152,7 +152,7 @@ def resume_owner_reply(run, step_id, source, *, context, repository, orchestrato
     ):
         raise ClarificationAnswerError("入站通知没有关联这个原始提问的已批准发送")
     sent = repository.get(source["send_run_id"])
-    if sent is None or not _same_owner(sent, owner):
+    if sent is None or not same_owner(sent, owner):
         raise ClarificationAnswerError("原提问发送任务与当前主人不一致")
     step = next((s for s in sent.steps if s.step_id == source["send_step_id"]), None)
     grant = sent.metadata.get("approval_receipt") or {}

@@ -82,7 +82,8 @@ async def _development_pytest(ports: QualityPorts, params: Payload, ctx: Payload
         check_invocation_deadline,
         remaining_invocation_seconds,
     )
-    from app.utils.host_interpreter import InterpreterIdentityError
+
+    from .host_interpreter import InterpreterIdentityError
 
     attempted = False
     try:

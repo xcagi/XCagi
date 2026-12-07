@@ -311,6 +311,36 @@ class TestButlerUsesSsot:
         assert "小李" in msgs[0]["content"]
         assert "v_testguest01" in msgs[0]["content"]
 
+    def test_solutions_uses_public_xiaox_advisor_without_elevating_access(self):
+        from modstore_server.agent_butler_api import (
+            ButlerMessageDTO,
+            CorpChatDTO,
+            _build_corp_messages,
+        )
+        from modstore_server.xiaoc_cs_ssot import (
+            INTERNAL_DATASET_ID,
+            PUBLIC_DATASET_ID,
+            permission_policy,
+        )
+
+        with patch(
+            "modstore_server.xiaoc_cs_ssot.knowledge_block_for_query",
+            return_value="",
+        ) as knowledge:
+            msgs = _build_corp_messages(
+                CorpChatDTO(
+                    messages=[ButlerMessageDTO(role="user", content="帮我开通企业")],
+                    page_id="solutions",
+                )
+            )
+        assert "职业顾问小X" in msgs[0]["content"]
+        assert "严禁生成" in msgs[0]["content"]
+        assert "需求审核码不是企业邀请码" in msgs[0]["content"]
+        knowledge.assert_called_once_with("帮我开通企业", mode="corp")
+        policy = permission_policy(mode="corp_advisor")
+        assert policy["knowledge"]["datasets"]["read"] == [PUBLIC_DATASET_ID]
+        assert INTERNAL_DATASET_ID not in policy["knowledge"]["datasets"]["read"]
+
     def test_build_messages_injects_logged_in_user(self):
         from types import SimpleNamespace
 

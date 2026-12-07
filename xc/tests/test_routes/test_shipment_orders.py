@@ -383,6 +383,16 @@ class TestShipmentRecordsExport:
         r = client.get("/api/shipment/shipment-records/export")
         assert r.status_code == 500
 
+    def test_missing_export_artifact_fails(self, client, _mock_svc, trusted_actor):
+        client.headers.update(trusted_actor(tenant_id=7).headers)
+        _mock_svc.export_shipment_records.return_value = {
+            "success": True,
+            "filename": "missing.xlsx",
+        }
+        response = client.get("/api/shipment/shipment-records/export")
+        assert response.status_code == 500
+        assert response.json()["success"] is False
+
 
 def test_shipment_write_requires_session(client, _mock_svc):
     client.headers.pop("X-Session-ID")

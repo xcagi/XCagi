@@ -4,10 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>XCAGI 下载中心</title>
-    <meta name="description" content="查看 XCAGI Windows、macOS、Android 与 Web 平台状态、正式版本、安装包信息、校验说明和安装支持入口。" />
+    <meta name="description" content="下载 XCAGI，选择适合你的电脑或手机。" />
     <meta property="og:site_name" content="XCAGI" />
     <meta property="og:title" content="XCAGI 产品下载" />
-    <meta property="og:description" content="查看 XCAGI 官方平台状态、版本、安装包校验信息与安装支持。" />
+    <meta property="og:description" content="下载 XCAGI，选择适合你的设备。" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://xiu-ci.com/download" />
     <meta property="og:image" content="https://xiu-ci.com/assets/brand-logo.jpg" />
@@ -77,16 +77,9 @@
       summary { cursor: pointer; font-size: 14px; font-weight: 550; padding: 17px 0; }
       .technical[open] > summary { border-bottom: 1px solid var(--line); }
       .technical-content { padding: 14px 0 18px; color: var(--muted); font-size: 13px; }
-      .table-wrap { max-width: 100%; overflow-x: auto; }
-      table { width: 100%; border-collapse: collapse; text-align: left; }
-      th, td { padding: 12px 12px 12px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-      th { color: var(--ink); font-weight: 550; white-space: nowrap; }
-      td { min-width: 120px; overflow-wrap: anywhere; }
-      td:last-child { min-width: 250px; }
       code { font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; word-break: break-all; }
       .technical-content p { margin: 12px 0; }
       .technical-content details { border-top: 1px solid var(--line); }
-      .download-platform-status { display: flex; flex-wrap: wrap; gap: 8px 18px; }
       .assist-band { background: var(--soft); border-block: 1px solid var(--line); padding: 38px 0; }
       .assist-inner, .footer-inner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 18px; }
       .assist-inner h2 { margin: 0 0 4px; }
@@ -141,7 +134,7 @@
       "@id": "https://xiu-ci.com/download#webpage",
       "url": "https://xiu-ci.com/download",
       "name": "XCAGI 产品下载",
-      "description": "查看 XCAGI Windows、macOS、Android 与 Web 平台状态、正式版本、安装包信息、校验说明和安装支持入口。",
+      "description": "下载 XCAGI，选择适合你的电脑或手机。",
       "isPartOf": {
         "@id": "https://xiu-ci.com/#website"
       },
@@ -179,7 +172,6 @@
         <a href="/download/releases" data-nav="evolution">版本演进</a>
         <a href="/market/" data-nav="market">AI 市场</a>
         <a href="/verify.html" data-nav="verify">验证中心</a>
-        <a href="/contact.html" data-nav="contact">联系我们</a>
         <details class="nav-secondary">
           <summary>技术与透明度</summary>
           <div class="nav-secondary-panel">
@@ -202,7 +194,6 @@
   <a href="/download/releases" class="mobile-menu-link" data-nav="evolution">版本演进</a>
   <a href="/market/" class="mobile-menu-link" data-nav="market">AI 市场</a>
   <a href="/verify.html" class="mobile-menu-link" data-nav="verify">验证中心</a>
-  <a href="/contact.html" class="mobile-menu-link" data-nav="contact">联系我们</a>
   <details class="mobile-secondary"><summary>技术与透明度</summary>
     <a href="/developer.html" class="mobile-menu-link" data-nav="developer">开发者中心</a><a href="/world-will" class="mobile-menu-link" data-nav="world-will">世界意志</a>
     <a href="/download/breakpoints" class="mobile-menu-link" data-nav="download-breakpoints">断点清单</a><a href="/download/goals" class="mobile-menu-link" data-nav="download-goals">工作目标</a>
@@ -256,16 +247,9 @@
             <li><span>03</span><b>启用行业 Mod</b></li>
           </ol>
           <details class="technical" id="technical">
-            <summary>安装与制品校验</summary>
+            <summary>安装与校验</summary>
             <div class="technical-content">
-              <div class="table-wrap">
-                <table aria-label="已核验安装包">
-                  <thead><tr><th>平台</th><th>文件 / 版本</th><th>签名 / 构建</th><th>SHA-256</th></tr></thead>
-                  <tbody id="artifact-details"><tr><td colspan="4">正在获取发布信息…</td></tr></tbody>
-                </table>
-              </div>
-              <p>发布清单：<a href="/download-release.json"><code>download-release.json</code></a></p>
-              <p class="download-platform-status"><span>Windows：<b data-platform-status="Windows 桌面">待核验</b></span><span>macOS：<b data-platform-status="macOS 桌面">待核验</b></span><span>Android：<b data-platform-status="Android">实验骨架·非签约级</b></span><span>iOS：<b data-platform-status="iOS">待核验</b></span><span>鸿蒙：<b data-platform-status="HarmonyOS">待核验</b></span><span>Web：<b data-platform-status="Web / 后端">待核验</b></span></p>
+              <p><a href="/verify.html">验证中心</a> · <a href="/download-release.json">发布与校验清单</a></p>
               <details><summary>Windows</summary><p>x64 安装包；未签名临时包仅供授权管理员使用。</p><p><code>Get-FileHash -Algorithm SHA256 "安装包路径"</code></p></details>
               <details><summary>macOS</summary><p>在「关于本机」确认芯片，选择 Apple Silicon 或 Intel。签名、公证及系统要求以制品为准。</p><p><code>shasum -a 256 "安装包路径"</code></p></details>
             </div>
@@ -274,7 +258,7 @@
       </section>
       <section class="assist-band" aria-labelledby="assist-title">
         <div class="container assist-inner">
-          <div><h2 id="assist-title">需要安装帮助？</h2><p>联系修茈工程师。</p></div>
+          <div><h2 id="assist-title">安装帮助</h2></div>
           <a class="btn-outline" href="/contact.html">联系安装支持</a>
         </div>
       </section>
@@ -300,7 +284,6 @@
         if (!releases) {
           document.getElementById('version').textContent = '版本服务暂不可用，请刷新页面重试。'
           document.getElementById('pending').hidden = false
-          document.getElementById('artifact-details').querySelector('td').textContent = '发布信息暂不可用'
           return
         }
         var state = { pointer: null, manifest: null, windowsHotfix: null, loaded: false,
@@ -344,7 +327,7 @@
           var status = releaseView().platform(platform, arch || state.macArch)
           var artifact = status.artifact
           return artifact ? 'v' + status.version + ' · ' + Math.max(1, Math.round(artifact.size / 1048576)) + ' MB' +
-            (status.temporary ? ' · ' + (status.temporary.signature_status === 'unsigned' ? '未签名' : '已签名') : ' · ' + status.channel) : (state.loaded ? '暂未开放' : '核验中')
+            (status.temporary ? ' · ' + (status.temporary.signature_status === 'unsigned' ? '未签名' : '已签名') : (platform === 'ios' || platform === 'harmony' ? ' · ' + status.channel : '')) : (state.loaded ? '暂未开放' : '核验中')
         }
         function applyReleaseSnapshot(snapshot) {
           state.pointer = snapshot.pointer
@@ -362,7 +345,7 @@
         var androidTab = document.getElementById('android-tab')
 
         function rows() {
-          if (state.tab === 'android') return [{ platform: 'android', name: 'Android 企业版（实验版）' }, { platform: 'ios', name: 'iOS / iPadOS' }, { platform: 'harmony', name: 'HarmonyOS 鸿蒙' }]
+          if (state.tab === 'android') return [{ platform: 'android', name: 'Android 实验版' }, { platform: 'ios', name: 'iOS / iPadOS' }, { platform: 'harmony', name: 'HarmonyOS 鸿蒙' }]
           var hotfix = activeWindowsHotfix()
           var desktopRows = [
             {
@@ -382,33 +365,6 @@
 
         function textElement(tag, className, textContent) {
           return Object.assign(document.createElement(tag), { className: className, textContent: textContent })
-        }
-
-        function renderArtifacts(current) {
-          var table = document.getElementById('artifact-details')
-          table.replaceChildren()
-          var entries = [
-            ['Windows x64', 'win', 'x64'], ['macOS Apple Silicon', 'mac', 'arm64'],
-            ['macOS Intel', 'mac', 'x64'], ['Android', 'android', ''],
-            ['iOS', 'ios', ''], ['HarmonyOS', 'harmony', '']
-          ]
-          entries.forEach(function (row) {
-            var result = current.platform(row[1], row[2])
-            var artifact = result.artifact
-            var tr = document.createElement('tr')
-            var sha = result.temporary ? result.temporary.git_sha : state.pointer && state.pointer.git_sha
-            var signature = result.temporary ? (result.temporary.signature_status === 'signed' ? '已签名' : '未签名') : '签名 / 公证见制品证据'
-            tr.append(textElement('td', '', row[0]))
-            var file = document.createElement('td')
-            file.textContent = artifact ? 'v' + result.version + ' · ' + artifact.filename + ' · ' + artifact.size + ' B' : (state.loaded ? '暂未开放' : '核验中')
-            var identity = document.createElement('td')
-            if (artifact) { identity.append(textElement('span', '', signature + ' · '), textElement('code', '', sha || '')) }
-            else identity.textContent = '—'
-            var digest = document.createElement('td')
-            digest.append(textElement('code', '', artifact ? artifact.sha256 : '—'))
-            tr.append(file, identity, digest)
-            table.appendChild(tr)
-          })
         }
 
         function renderHero(current) {
@@ -444,7 +400,7 @@
           noteEl.classList.toggle('is-warning', Boolean(hotfix) && hotfix.signature_status === 'unsigned' && state.tab === 'desktop')
           noteEl.hidden = state.tab === 'desktop' && !hotfix
           noteEl.textContent = state.tab === 'android'
-            ? 'Android 为实验版（非签约级）；iOS 与鸿蒙按各平台签名与上架通道分发。'
+            ? 'Android 实验版，暂不作为正式交付。iOS 与鸿蒙按平台要求安装。'
             : (hotfix ? 'Windows ' + (hotfix.release && hotfix.release.test_only ? '测试版' : '临时交付包') + ' · ' + (hotfix.signature_status === 'unsigned' ? '未签名，仅限授权管理员' : '已签名') + '；不进入稳定自动更新。' + (hotfix.release && hotfix.release.test_only ? ' 已知问题与范围：' + hotfix.release.notes.join('；') : '') : '')
           listEl.replaceChildren()
           rows().forEach(function (row, index) {
@@ -470,7 +426,6 @@
               })
             listEl.appendChild(link)
           })
-          renderArtifacts(current)
           renderHero(current)
         }
 

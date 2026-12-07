@@ -84,4 +84,6 @@ def test_real_mod_handlers_preserve_validation_and_service_tenant(monkeypatch, t
         unit_name="Synthetic",
         template_id=None,
         status_filter=None,
+        layout_owner_user_id=actor.user_id,
+        layout_tenant_id=actor.tenant_id,
     )

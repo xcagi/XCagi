@@ -563,3 +563,39 @@ def test_snapshot_status_checks_original_before_reporting_it_retained(tmp_path, 
         preview.read_snapshot(snap, target=target, context=context)["snapshot_status"] == "retained"
     )
     assert preview.restore_snapshot(snap, target, context=context)["ok"]
+
+
+@pytest.mark.parametrize("damage", ["missing-backup", "damaged-backup", "changed-metadata"])
+def test_write_reports_committed_file_and_unavailable_undo(tmp_path, monkeypatch, damage):
+    target = tmp_path / "note"
+    target.write_bytes(b"original")
+    context = {"workspace_root": str(tmp_path), "user_id": "owner", "tenant_id": "isolated"}
+    root = preview.snapshot_root(target, context)
+    replace = os.replace
+
+    def interrupt_snapshot(source, destination):
+        replace(source, destination)
+        if destination.parent != root or destination.suffix != ".json":
+            return
+        backup = destination.with_suffix(".bak")
+        if damage == "missing-backup":
+            backup.unlink()
+        elif damage == "damaged-backup":
+            backup.write_bytes(b"incomplete")
+        else:
+            metadata = json.loads(destination.read_bytes())
+            metadata["after_sha256"] = "0" * 64
+            destination.write_text(json.dumps(metadata), encoding="utf-8")
+
+    monkeypatch.setattr(preview.os, "replace", interrupt_snapshot)
+    params = {"path": target.name, "confirm": True}
+    receipt = run(write_file(None, {**params, "content": "new"}, context))
+    assert receipt["ok"] and receipt["bytes_written"] == 3 and target.read_bytes() == b"new"
+    assert receipt["snapshot_status"] == "blocked"
+    assert receipt["snapshot_reason"] == (
+        "unverifiable_snapshot_metadata"
+        if damage == "changed-metadata"
+        else "unverifiable_snapshot_backup"
+    )
+    undo = run(write_file(None, {**params, "undo_snapshot_id": receipt["snapshot_id"]}, context))
+    assert not undo["ok"] and target.read_bytes() == b"new"

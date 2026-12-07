@@ -219,6 +219,9 @@ def test_shipment_routes_preserve_runtime_failure_status(
     monkeypatch.setattr(registered_capabilities, "execute_registered_capability", execute)
     response = receipt_client.request(method, path, json=body)
     execute.assert_called_once()
+    assert execute.call_args.kwargs["runtime_context"]["route"] == path.replace(
+        "/7", "/{order_number}"
+    )
     assert response.status_code == 422, response.text
     assert response.json()["success"] is False
     assert response.json()["run_id"] == "shipment-run"
