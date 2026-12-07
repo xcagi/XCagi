@@ -5,7 +5,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>解决方案 | 成都修茈科技有限公司 | XCAGI</title>
-    <link rel="stylesheet" href="./styles.css?v=20261207solutions" />
+    <link rel="stylesheet" href="./styles.css?v=20261207consultation" />
       <meta name="description" content="与小X职业顾问交流，梳理真实业务需求，探索适合企业的 AI 员工和业务模块。" />
     <meta property="og:site_name" content="XCAGI" />
     <meta property="og:title" content="解决方案 | 成都修茈科技有限公司 | XCAGI" />
@@ -111,18 +111,25 @@
 <!-- END GENERATED SITE NAVIGATION -->
 
 <main>
-  <section class="section">
-    <div class="container" style="max-width: 840px; text-align: center;">
-      <span class="eyebrow">XCAGI · 小X</span>
-      <h1>你好，我是你的职业顾问。</h1>
-      <p>聊聊你正在做的工作，一起找到适合你的 AI 员工与业务方案。</p>
-      <div id="xc-career-advisor"></div>
-      <noscript><p>开启 JavaScript 后即可与小X交流。</p></noscript>
-      <p><a href="/market/">探索 AI 市场</a> · <a href="#full-inquiry">提交企业方案需求</a></p>
+  <section class="consultation-shell" aria-labelledby="consultation-title">
+    <div class="container consultation-container">
+      <div class="consultation-heading">
+        <div>
+          <p class="consultation-kicker">XCAGI · 企业服务</p>
+          <h1 id="consultation-title">在线咨询</h1>
+          <p>和小X聊聊你的工作，找到适合企业的解决方案。</p>
+        </div>
+        <a href="/market/" class="consultation-market-link">浏览 AI 市场 <span aria-hidden="true">↗</span></a>
+      </div>
+      <div id="xc-career-advisor">
+        <noscript><p>启用 JavaScript 即可与小X交流，也可直接<a href="#quick-inquiry">提交咨询需求</a>。</p></noscript>
+      </div>
     </div>
   </section>
       <section class="section contact-intake-section" id="enterprise-intake" aria-label="企业方案落地">
         <div class="container">
+          <details class="consultation-secondary" id="quick-inquiry-panel">
+          <summary>留言咨询 <span>留下联系方式，便于后续沟通</span></summary>
           <form class="contact-quick" id="quick-contact-form">
             <p class="home-kicker">企业方案落地</p><h2 id="quick-inquiry">提交需求</h2>
             <p>填写姓名、邮箱和需求即可。</p>
@@ -136,9 +143,10 @@
             <p id="quick-contact-error" class="form-error" role="alert"></p>
             <div id="quick-contact-success" class="form-success" hidden>已收到咨询信息。如需补充业务细节，可继续填写<a href="#full-inquiry">完整六步问卷</a>。</div>
           </form>
+          </details>
         </div>
-        <details class="contact-deep-intake" id="full-inquiry">
-          <summary>详细需求问卷</summary>
+        <details class="contact-deep-intake consultation-secondary" id="full-inquiry">
+          <summary>企业方案落地 <span>核对业务需求与提交方案</span></summary>
           <div class="container contact-intake-layout">
           <p class="contact-mobile-tagline">填写项目需求 · 约 3 分钟</p>
           <div class="contact-intake-aside-column">
@@ -604,6 +612,8 @@
         aria-labelledby="contact-channels-title"
       >
         <div class="container">
+          <details class="consultation-secondary" id="contact-channels-panel">
+          <summary>人工联系 <span>企业微信、抖音、邮箱</span></summary>
           <div class="contact-channels reveal">
             <header class="contact-channels__head">
               <h2 id="contact-channels-title">更多联系渠道</h2>
@@ -710,6 +720,7 @@
               </ul>
             </div>
           </div>
+          </details>
         </div>
       </section>
 </main>
@@ -730,11 +741,11 @@
 </footer>
 
 <button id="back-to-top" class="back-to-top" aria-label="回到顶部"></button>
-<script src="./main.js?v=20261207solutions"></script>
+<script src="./main.js?v=20261207consultation"></script>
 
 
 
-<script src="./contact-intake.js?v=20261207solutions"></script>
+<script src="./contact-intake.js?v=20261207consultation"></script>
 <script src="./quick-contact.js?v=20260925a" defer></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
@@ -750,8 +761,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
 <div id="xc-corp-butler-root"></div>
-<link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261207solutions" data-xc-corp-butler-css="1" />
-<script type="module" src="/corp-butler/corp-butler.js?v=20261207solutions" data-xc-corp-butler-js="1"></script>
+<link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261207consultation" data-xc-corp-butler-css="1" />
+<script type="module" src="/corp-butler/corp-butler.js?v=20261207consultation" data-xc-corp-butler-js="1"></script>
 
 </body>
 </html>
