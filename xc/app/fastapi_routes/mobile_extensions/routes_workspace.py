@@ -27,7 +27,6 @@ from app.application.mobile_extensions.protocols import (
     MobileUnauthorizedResponseCall,
     PlatformShellCall,
     SelectIndustryCall,
-    SetAccountIndustryCall,
     SyncDatabaseCall,
     UserDependency,
 )
@@ -69,7 +68,6 @@ class WorkspaceRoutesPorts:
     grant_entitlements: GrantEntitlementsCall
     install_foundation: InstallFoundationCall
     install_industry_seed: InstallIndustrySeedCall
-    set_account_industry: SetAccountIndustryCall
     install_mod: InstallModCall
     install_customer_seed: InstallCustomerSeedCall
     sync_database: SyncDatabaseCall
@@ -350,14 +348,7 @@ class WorkspaceRoutes:
                 )
             try:
                 data = await ports.install_industry_seed(raw)
-                if data.get("success"):
-                    selected_industry = str(data.get("industry_id") or "").strip()
-                    from app.mod_sdk.industry_baseline import is_legacy_only_industry
-
-                    if selected_industry and not is_legacy_only_industry(selected_industry):
-                        ports.set_account_industry(
-                            str(getattr(user, "username", "") or ""), selected_industry
-                        )
+                # Installing a module must not change the account industry.
                 return format_mobile_response(
                     data=data,
                     message=str(data.get("message") or ""),
