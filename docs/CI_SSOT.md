@@ -4,6 +4,8 @@ XCagi 的 CI 调度入口以本仓根级 `.github/workflows/` 为准。`xc/.gith
 
 [原仓 CI SSOT](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/docs/CI_SSOT.md#共享工程状态与-pr-生命周期) 仅供历史追溯，不作为 XCagi 现行施工、部署或共享台账依据；现行工程事实以本仓 main、根级工作流及本仓工单和 PR 回执为准。
 
+根级 [Mod Auto Publish](../.github/workflows/fhd-mod-auto-publish.yml) 为官方公开模块/员工的唯一现行发布入口。main push 只依据前后 SHA 生成明确标识 `plan_only` 的候选回执，不读取发布凭据、不打包或上架；正式发布需要 main 上显式 `workflow_dispatch`、`publish_release=true`、固定源码 SHA 的必要检查、签名和 MODstore 独立审核。候选只从 `xc/mods/` 公开清单发现，禁止历史导出目录、内部编制、客户及未明确公开的包进入构建矩阵。现有 `build_mod.py`、`publish_modstore.py` 核验目录、市场及下载 SHA；不另建商店或交易系统。首次线上验收前须确认服务端 `MODSTORE_AUTO_PUBLISH_REPOSITORY=xcagi/XCagi` 与部署授权，仓库规则/签名/发布令牌仍独立核验。历史商品对账、版本化制品保全及 `packages.json` 兼容投影收敛由 #998 持续验收，候选计划不是生产发布。
+
 XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部署镜像由部署方维护和核对。跨产品线证据生成需要官网工程。
 
 员工编制从 `xc/config/duty_roster.json` 与员工清单生成桌面、移动及宿主目录投影。账号检查默认可对照宿主、商店和官网，在本仓通过 `--host-only` 核对宿主授权、注册跳转与价格契约。包含商店的联验需要其发布工件。
