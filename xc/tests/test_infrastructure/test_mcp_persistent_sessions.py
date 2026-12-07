@@ -295,6 +295,12 @@ def test_official_sdk_resource_and_prompt_documents_are_not_business_receipts(se
         result = _call(config, action, params, expected_session_id=generation)
         assert result["success"] is True, result
         assert result.get("session_id") == generation
+        if action == "mcp_list_resources":
+            resources = result["structured_content"]["resources"]
+            assert any(row["uri"] == "fixture://result" for row in resources)
+        if action == "mcp_list_prompts":
+            prompts = result["structured_content"]["prompts"]
+            assert any(row["name"] == "receipt_prompt" for row in prompts)
         if action in {"mcp_read_resource", "mcp_get_prompt"}:
             assert json.loads(result["content"]) == {"success": False, "accepted": True}
 

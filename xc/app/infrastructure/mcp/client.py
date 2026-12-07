@@ -15,7 +15,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextvars import copy_context
@@ -208,23 +208,32 @@ def _field(value: Any, python_name: str, wire_name: str, default: Any = None) ->
     return getattr(value, python_name, getattr(value, wire_name, default))
 
 
-async def _list_all_tools(session: Any, *, max_pages: int = 10) -> list[Any]:
+async def _catalog_pages(
+    fetch_page: Callable[..., Awaitable[Any]], max_pages: int
+) -> AsyncIterator[Any]:
     from mcp import types
 
-    collected: list[Any] = []
     cursor: str | None = None
-    seen_cursors: set[str] = set()
+    seen: set[str] = set()
     for _ in range(max_pages):
-        params = types.PaginatedRequestParams(cursor=cursor) if cursor else None
-        result = await session.list_tools(params=params) if params else await session.list_tools()
-        collected.extend(getattr(result, "tools", None) or [])
-        cursor = _field(result, "next_cursor", "nextCursor")
-        if not cursor:
+        if cursor is None:
+            page = await fetch_page()
+        else:
+            page = await fetch_page(params=types.PaginatedRequestParams(cursor=cursor))
+        yield page
+        cursor = _field(page, "next_cursor", "nextCursor")
+        if cursor is None or not isinstance(cursor, str) or cursor in seen:
+            return
+        seen.add(cursor)
+
+
+async def _list_all_tools(session: Any, *, max_pages: int = 10) -> list[Any]:
+    collected: list[Any] = []
+    async for page in _catalog_pages(session.list_tools, max_pages):
+        collected.extend(getattr(page, "tools", None) or [])
+        if not _field(page, "next_cursor", "nextCursor"):
             return collected
-        if cursor in seen_cursors:
-            raise McpClientError("MCP 工具发现分页游标重复，未发布不完整目录")
-        seen_cursors.add(cursor)
-    raise McpClientError("MCP 工具发现超过分页预算，未发布不完整目录")
+    raise McpClientError("MCP 工具发现游标重复或超过分页预算，未发布不完整目录")
 
 
 async def _list_discovered_tools(session: Any) -> tuple[list[Any], tuple[str, ...]]:
@@ -340,12 +349,20 @@ def _result_error(result: Any, tool_name: str) -> str:
 
 
 async def _run_synthetic(session: Any, action: str, arguments: dict[str, Any]) -> Any:
-    if action == "mcp_list_resources":
-        return await session.list_resources()
+    if action in {"mcp_list_resources", "mcp_list_prompts"}:
+        collection = "resources" if action == "mcp_list_resources" else "prompts"
+        fetch = session.list_resources if collection == "resources" else session.list_prompts
+        items = []
+        async for page in _catalog_pages(fetch, 10):
+            if _result_error(page, action):
+                return page
+            items.extend(getattr(page, collection))
+            if _field(page, "next_cursor", "nextCursor") is None:
+                return page.model_copy(update={collection: items})
+        # A remaining cursor means this read did not produce a complete catalog.
+        return page
     if action == "mcp_read_resource":
         return await session.read_resource(str(arguments.get("uri") or ""))
-    if action == "mcp_list_prompts":
-        return await session.list_prompts()
     return await session.get_prompt(
         str(arguments.get("name") or ""),
         (arguments.get("arguments") if isinstance(arguments.get("arguments"), dict) else None),
@@ -450,8 +467,20 @@ def call_tool(
                 config.timeout_seconds,
                 retry_safe=safe_read,
             )
+        error_code = _result_error(result, tool_name)
         text = _result_text(result)
         structured = _field(result, "structured_content", "structuredContent")
+        if tool_name in {"mcp_list_resources", "mcp_list_prompts"}:
+            collection = "resources" if tool_name == "mcp_list_resources" else "prompts"
+            if not error_code and _field(result, "next_cursor", "nextCursor") is not None:
+                error_code = "mcp_catalog_incomplete"
+            structured = None
+            text = ""
+            if not error_code:
+                entries = getattr(result, collection)
+                structured = {collection: entries}
+                if entries:
+                    text = _serialize(structured)
         result_type = _field(result, "result_type", "resultType", "complete")
         blocks = getattr(result, "content", None)
         evidence = {
@@ -467,7 +496,6 @@ def call_tool(
                 else {}
             ),
         }
-        error_code = _result_error(result, tool_name)
     except McpSessionError as exc:
         lost = exc.code == "mcp_session_lost"
         return {
@@ -505,7 +533,11 @@ def call_tool(
         "tool": tool_name,
         "server": config.name,
         "content": text,
-        "message": (text or "MCP 工具未返回有效的完成结果") if error_code else "",
+        "message": (
+            "目录分页未完成，游标重复或超过读取上限"
+            if error_code == "mcp_catalog_incomplete"
+            else (text or "MCP 工具未返回有效的完成结果") if error_code else ""
+        ),
         **evidence,
         # Keep the public wire aliases while retaining the session's normalized
         # JSON evidence and content blocks for durable browser receipts.
