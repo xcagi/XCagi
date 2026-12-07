@@ -98,7 +98,6 @@ def _execute_job_task(
     registration_generation = str(context.pop("_cron_registration_generation", "") or "")
     if source == "manual" and (
         str(context.get("user_id") or "") != str(user_id)
-        or not context.get("tenant_id")
         or not isinstance(context.get("_actor_authorization"), dict)
     ):
         context = _manual_session_context(session_id, user_id, context)
@@ -135,7 +134,10 @@ def _execute_job_task(
                 error_code="scheduled_actor_unavailable",
                 execution={"outcome": "not_executed", "committed": False},
             )
-    if str(context.get("user_id") or "") != str(user_id) or not context.get("tenant_id"):
+    from app.application.admin_control.duty_dispatch import management_dispatch_target, platform_employee_actor
+
+    platform_job = management_dispatch_target(job.employee_id) and platform_employee_actor(context)
+    if str(context.get("user_id") or "") != str(user_id) or (not context.get("tenant_id") and not platform_job):
         error = "定时任务缺少可信账号与租户绑定，任务尚未执行"
         return _admission_refusal(
             error,

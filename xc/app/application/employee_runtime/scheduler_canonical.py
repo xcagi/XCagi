@@ -82,9 +82,12 @@ def cron_task_correlation(run: AgentRun, context: dict[str, Any], plan: Any) -> 
         and original.get("task_id") == task.get("task_id") == identity
         and plan.plan_id == run.plan_id == f"employee-cron-{key}"
         and original.get("turn_id") == original.get("idempotency_key") == key
-        and all(
-            original.get(field) == context.get(field) == identity
-            for field in ("conversation_id", "session_id")
+        and (
+            all(original.get(field) == context.get(field) == identity for field in ("conversation_id", "session_id"))
+            or (
+                run.metadata.get("management_cron_dispatch") == canonical_hash(node.params)
+                and all(not original.get(field) and not context.get(field) for field in ("conversation_id", "session_id"))
+            )
         )
         and (node.node_id, node.tool_id, node.action) == ("employee", "employee", "execute")
         and node.params.get("employee_id") == occurrence["employee_id"]
@@ -304,6 +307,12 @@ def _candidate(
         "trigger",
     ):
         inputs.pop(reserved, None)
+    from app.application.admin_control.duty_dispatch import management_dispatch_target, platform_employee_actor
+
+    managed = management_dispatch_target(job.employee_id) and platform_employee_actor(context)
+    if managed:
+        context.pop("session_id", None)
+        context.pop("conversation_id", None)
     params = {"employee_id": job.employee_id, "task": task, "input": inputs}
     validation = validate_tool_call("employee", "execute", params)
     if not validation.ok or validation.spec is None:
@@ -334,6 +343,8 @@ def _candidate(
         runtime_context=context,
         persist=False,
     )
+    if managed:
+        run.metadata["management_cron_dispatch"] = canonical_hash(params)
     run.metadata["cron_occurrence"] = occurrence
     run.metadata["cron_weekdays"] = list(job.weekdays)
     run.metadata["task_request_fingerprint"] = canonical_hash(params)
@@ -671,6 +682,10 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
     from app.domain.shared_services.user_preference_service import _lock_preference_write
 
     _assert_context(context)
+    from app.application.admin_control.duty_dispatch import management_dispatch_target, platform_employee_actor
+
+    if management_dispatch_target(job.employee_id) and job.employee_id != "user-customer-service-officer" and not platform_employee_actor(context):
+        raise UnifiedTaskConflictError("管理定时作业需要当前平台管理员授权")
     if enabled and (not job.enabled or "_credential_authorization" in context):
         raise UnifiedTaskConflictError("定时登记需要已启用任务及非委托授权")
     if enabled and actor_tool_denial("employee", "execute", context, {

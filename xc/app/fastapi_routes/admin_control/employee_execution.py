@@ -46,11 +46,10 @@ def _trusted_context(request: Request, user_id: int, tenant_id: int | None) -> d
 
 def _platform_employee(principal: EmployeePrincipal, employee_id: str) -> bool:
     from app.application.admin_control.duty_dispatch import management_dispatch_target
+    from app.infrastructure.auth.tenant_context import is_platform_admin
 
     return (
-        principal.user.tenant_id is None
-        and principal.user.role == "admin"
-        and principal.user.tier == "admin"
+        is_platform_admin(principal.user)
         and str(principal.metadata.get("account_kind") or "") == "admin"
         and management_dispatch_target(employee_id)
     )

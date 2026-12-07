@@ -380,6 +380,32 @@ class EmployeeAgent:
 
                     if payload.get("tool") not in ["list_tools", *get_employee_tools(skill_id)]:
                         return {"success": False, "error_code": "management_skill_tool_denied"}
+            if (
+                employee_id in all_planned_duty_employee_ids()
+                and trusted_context.get("employee_collaboration_run") is True
+                and is_collaboration_context_payload(payload)
+                and payload.get("management_context_source") == "declared_duties"
+            ):
+                from app.application.employee_runtime.loader import verify_direct_python_pack_trust
+                from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+                if not verify_direct_python_pack_trust(owner_root)[0]:
+                    return {"success": False, "error_code": "management_context_untrusted"}
+                return {
+                    "success": True,
+                    "employee_id": employee_id,
+                    "management_skill_id": skill_id,
+                    "source": "management_contract_read",
+                    "read_only": True,
+                    "side_effects": [],
+                    "role_context": {
+                        "name": manifest.get("name"),
+                        "description": manifest.get("description"),
+                        "capabilities": (manifest.get("employee") or {}).get("capabilities", []),
+                        "declared_dependencies": manifest.get("management_skill_dependencies", []),
+                        "contract_sha256": canonical_digest(manifest),
+                    },
+                }
             config = parse_employee_config_v2(manifest)
             declared_config = deepcopy(config)
             actions_cfg = _ex._normalize_actions_cfg(config)
@@ -632,13 +658,18 @@ class EmployeeAgent:
             perceived = self._perceive(config, payload)
 
             context_reply = is_collaboration_context_payload(payload)
-            reply_only = (
-                context_reply
-                or is_interactive_chat_payload(payload)
-                or bool(handler_list)
-                and set(handler_list) <= {"echo", "llm_md"}
+            explicit_skill_tool = (
+                bool(skill_id) and payload.get("handler") == "specialized" and not context_reply
             )
-            defer_cognition = reply_only or "agent" in handler_list
+            reply_only = context_reply or (
+                not explicit_skill_tool
+                and (
+                    is_interactive_chat_payload(payload)
+                    or bool(handler_list)
+                    and set(handler_list) <= {"echo", "llm_md"}
+                )
+            )
+            defer_cognition = reply_only or ("agent" in handler_list and not explicit_skill_tool)
             file_path_fast = str(payload.get("file_path") or payload.get("path") or "").strip()
             direct_only = (
                 not reply_only
@@ -650,7 +681,7 @@ class EmployeeAgent:
                     or is_deterministic_office_worker(employee_id, handler_list)
                 )
             )
-            if direct_only:
+            if direct_only or explicit_skill_tool:
                 reasoning: dict[str, Any] = {
                     "input": dict(input_data or {}) if pack_entry else dict(payload),
                     "reasoning": "",

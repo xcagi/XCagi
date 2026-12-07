@@ -395,6 +395,12 @@ def _registered_router_employee(
         }
     if action not in {"execute", "context"}:
         return {"success": False, "message": f"未注册的 employee 动作: {action}"}
+    if action == "execute" and runtime_context.get("source") in {"employee_cron", "employee_trigger"}:
+        from app.application.admin_control.duty_dispatch import dispatch_automation
+
+        transferred = dispatch_automation(params, runtime_context)
+        if transferred is not None:
+            return transferred
     employee_id = str(
         params.get("employee_id")
         or params.get("pack_id")

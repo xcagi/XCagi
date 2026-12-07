@@ -154,7 +154,12 @@ def build_employee_directory(
         for row in list_installed_pack_records()
         if isinstance(row, dict) and row.get("pack_id")
     }
-    skills = _management_skills(records) if include_admin or include_management else {}
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+
+    management = (
+        all_planned_duty_employee_ids() if include_admin or include_management else frozenset()
+    )
+    skills = _management_skills(records) if management and include_admin else {}
     area_labels = _roster_area_labels()
     enterprise_roster = load_enterprise_employees()
 
@@ -196,7 +201,11 @@ def build_employee_directory(
                 "prompt_only": prompt_only,
                 "runtime_kind": "direct_python" if runtime_ok else "prompt_only",
                 "handlers": handlers,
-                **({"management_skills": skills[pack_id]} if pack_id in skills else {}),
+                **(
+                    {"management_employee": True, "management_skills": skills.get(pack_id, [])}
+                    if include_admin and pack_id in management
+                    else {}
+                ),
             }
         )
     employees.sort(key=lambda row: (row["label"], row["pack_id"]))

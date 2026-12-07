@@ -110,8 +110,14 @@ class AgentTask:
         if self.status != "completed":
             return ""
         identity = [
-            self.tenant_id, self.user_id, self.task_id, self.active_run_id, self.attempt,
-            self.updated_at, self.metadata.get("business_result"), self.metadata.get("artifacts"),
+            self.tenant_id,
+            self.user_id,
+            self.task_id,
+            self.active_run_id,
+            self.attempt,
+            self.updated_at,
+            self.metadata.get("business_result"),
+            self.metadata.get("artifacts"),
         ]
         encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
@@ -200,7 +206,8 @@ def run_outcome_uncertain(run: AgentRun) -> bool:
     if (
         run.status == "unknown"
         or run.metadata.get("reconciliation_required") is True
-        or isinstance(recovery, dict) and recovery.get("state") == "manual_reconciliation_required"
+        or isinstance(recovery, dict)
+        and recovery.get("state") == "manual_reconciliation_required"
     ):
         return True
     goal_review = run.metadata.get("runtime_goal_verification")
@@ -224,8 +231,7 @@ def run_outcome_uncertain(run: AgentRun) -> bool:
         or (
             run.status == "completed"
             and bool(
-                execution_result_error(output)
-                or execution_result_requires_reconciliation(output)
+                execution_result_error(output) or execution_result_requires_reconciliation(output)
             )
         )
         for output in [outcome, *(step.output for step in run.steps)]
@@ -292,6 +298,17 @@ def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentT
         if step.tool_id == "employee"
         and (step.params.get("employee_id") or step.params.get("pack_id"))
     ]
+    if not employee_assignments and run.metadata.get("management_dispatch_sha256"):
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+        selected = (run.metadata.get("_xiaox_input_data") or {}).get("employee_call") or {}
+        if (
+            selected.get("employee_id")
+            and canonical_digest(selected) == run.metadata["management_dispatch_sha256"]
+        ):
+            employee_assignments.append(
+                {"employee_id": selected["employee_id"], "step_id": "", "status": run.status}
+            )
     employee_ids = {row["employee_id"] for row in employee_assignments}
     active_employee_ids = {
         row["employee_id"]

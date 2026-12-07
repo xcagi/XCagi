@@ -847,3 +847,36 @@ def test_management_read_only_skill_requires_its_current_xiaox_call(development_
     assert child.steps[0].status == "completed", (child.steps[0].error, child.steps[0].output)
     result = child.steps[0].output
     assert "intent is testable and bounded" in str(result)
+
+
+def test_xiaox_reads_each_reciprocal_role_before_running_management_skill(development_runtime):
+    import json
+    from pathlib import Path
+
+    from app.application.employee_runtime.loader import load_employee_pack_from_disk
+    from app.mod_sdk.duty_roster import load_duty_roster_document
+
+    state = development_runtime
+    skill = "employee-pack-curator"
+    owner = load_duty_roster_document()["management_skill_owners"][skill]
+    root = Path(load_employee_pack_from_disk(owner)["pack_dir"])
+    contract = json.loads((root / "management_skills" / skill / "contract.json").read_text())
+    fixture = contract["employee_config_v2"]["actions"]["direct_python"]["burn_in_fixture"]
+    params = {
+        "employee_id": owner,
+        "task": "核对员工包能力",
+        "input": {**fixture, "management_skill_id": skill},
+    }
+    submitted = state.invoke("curator-original", params)
+    child = state.approve(submitted)
+    step = child.steps[0]
+    assert step.status == "completed", str(step.output)
+    employee = step.output["data"]
+    assert employee["result"]["outputs"][0]["output"]["read_only"] is True
+    collaboration = employee["collaboration_upstream"]
+    assert collaboration["success"] is True
+    assert sorted(item["employee_id"] for item in collaboration["node_results"]) == [
+        "doc-knowledge-curator",
+        "top-architect",
+    ]
+    assert all(item["success"] for item in collaboration["node_results"])

@@ -2844,8 +2844,8 @@ def test_enterprise_cannot_claim_admin_employee_workspace():
     assert error.value.status_code == 403
 
 
-@pytest.mark.parametrize("tenant_id, expected", [(7, 403), (None, 202)])
-def test_workspace_reuses_host_employee_authority_before_enqueue(
+@pytest.mark.parametrize("tenant_id, expected", [(7, 403), (None, 410)])
+def test_workspace_requires_host_authority_and_retires_old_employee_before_enqueue(
     trusted_actor, tenant_id, expected
 ):
     actor = trusted_actor(role="admin", tier="admin", tenant_id=tenant_id)

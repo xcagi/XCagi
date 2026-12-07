@@ -134,11 +134,10 @@ def _authorized_registry(
     if not trusted.get("tenant_id"):
         from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
 
-        platform_employee_dispatch = (
-            actor.role == "admin"
-            and actor.tier == "admin"
-            and actor.tenant_id is None
-            and not trusted.get("_mod_authorization")
+        from app.infrastructure.auth.tenant_context import is_platform_admin
+
+        platform_employee_dispatch = is_platform_admin(actor) and not trusted.get(
+            "_mod_authorization"
         )
         if platform_employee_dispatch and "execute" in visible.get("employee", {}).get(
             "actions", {}
@@ -237,11 +236,13 @@ def available_employees(
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
     from app.mod_sdk.employee_directory import build_employee_directory
 
-    _bound_actor(context)
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+
+    platform = is_platform_admin(_bound_actor(context)) and not context.get("_mod_authorization")
     employee_actions = (workflow_registry(context).get("employee") or {}).get("actions") or {}
     if "list" not in employee_actions or actor_tool_denial("employee", "list", context):
         return []
-    directory = build_employee_directory(include_management=True)
+    directory = build_employee_directory(include_management=True, include_admin=bool(platform))
     if "execute" not in employee_actions or actor_tool_denial("employee", "execute", context):
         return []
     employees = [

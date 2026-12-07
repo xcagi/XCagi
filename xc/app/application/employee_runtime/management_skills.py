@@ -96,7 +96,8 @@ def verify_management_call(
         step is None
         or active is None
         or (step.tool_id, step.action) not in {("employee", "execute"), ("employee", "context")}
-        or active.step_id != step.step_id
+        or (active.step_id, active.node_id, active.tool_id, active.action)
+        != (step.step_id, step.node_id, step.tool_id, step.action)
         or active.status != "running"
         or step.status != "running"
         or active.params != step.params
@@ -159,6 +160,11 @@ def verify_management_call(
             raise ValueError("管理端员工任务未绑定小X核准的当前计划")
 
     bound = child.steps[0]
+    if "management_dispatch_sha256" in parent.metadata and (
+        (bound.tool_id, bound.action) != ("employee", "execute")
+        or canonical_digest(bound.params) != parent.metadata["management_dispatch_sha256"]
+    ):
+        raise ValueError("管理端派工与小X登记的原始委托不一致")
     fingerprint = canonical_digest(
         {"tool_id": bound.tool_id, "action": bound.action, "params": bound.params}
     )

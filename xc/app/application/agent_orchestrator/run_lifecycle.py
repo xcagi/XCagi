@@ -5,7 +5,12 @@ import json
 from typing import TYPE_CHECKING, Any, cast
 
 from app.application.agent_orchestrator.execution_lease import DurableExecutionLeaseMixin
-from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, RunStatus, utc_now_iso
+from app.application.agent_orchestrator.run_models import (
+    AgentRun,
+    AgentStep,
+    RunStatus,
+    utc_now_iso,
+)
 from app.application.agent_orchestrator.runtime_context import merge_runtime_context
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, legacy_transition_allowed
 from app.domain.task_lifecycle.failure_protocol import recovery_decision
@@ -183,6 +188,42 @@ def continuation_conversation_error(
         and bool(task.get("task_id"))
         and str(task["task_id"]) == str(context.get("workspace_id") or "")
     )
+    # Employee context plans inherit their parent's task workspace alias. Its
+    # synthetic conversation_id has no conversation/history revision of its own.
+    if (
+        not task_workspace
+        and plan
+        and run.plan_id.startswith("emp-collab-")
+        and original.get("employee_collaboration_run") is True
+        and original.get("parent_run_id")
+        and conversation == context.get("workspace_id")
+        and not session
+        and not history_required
+        and "_conversation_revision" not in context
+        and all((node.tool_id, node.action) == ("employee", "context") for node in plan.nodes)
+    ):
+        from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+        from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
+
+        parent = get_agent_run_repository().get(str(original["parent_run_id"]))
+        if (
+            parent
+            and parent.user_id == run.user_id
+            and tenant_id_of_run(parent) == tenant_id_of_run(run)
+            and mod_id_of_run(parent) == mod_id_of_run(run)
+        ):
+            parent_plan = plan_from_dict(parent.metadata.get("plan"))
+            parent_task = parent.metadata.get("task_context") or {}
+            parent_context = parent.metadata.get("runtime_context") or {}
+            task_workspace = bool(
+                parent_plan
+                and parent_plan.metadata.get("source") == "unified_task_api"
+                and parent.metadata.get("task_request")
+                and conversation == parent_task.get("task_id") == parent_context.get("workspace_id")
+                and not parent_context.get("session_id")
+                and not parent_context.get("history")
+                and "_conversation_revision" not in parent_context
+            )
     if task_workspace and not (session or history_required or "_conversation_revision" in context):
         return ""
     from app.application.employee_runtime.scheduler_canonical import cron_task_correlation

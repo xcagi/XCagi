@@ -116,7 +116,10 @@ def _import_module_from_path(module_path: Path, module_label: str):
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # Keep the signed package directory byte-for-byte stable after each run.
+    exec(
+        compile(module_path.read_bytes(), str(module_path), "exec", dont_inherit=True), mod.__dict__
+    )
     return mod
 
 
@@ -422,7 +425,11 @@ def _actions_fhd(
     raw_input = reasoning.get("input") if isinstance(reasoning, dict) else None
     if (
         not pack_request
-        and ("agent" not in handlers or "_development_contract" in (runtime_context or {}))
+        and (
+            skill_id
+            or "agent" not in handlers
+            or "_development_contract" in (runtime_context or {})
+        )
         and isinstance(raw_input, dict)
         and str(raw_input.get("handler") or "").strip() == "specialized"
     ):

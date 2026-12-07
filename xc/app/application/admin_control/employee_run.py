@@ -657,7 +657,17 @@ def execute_admitted_employee(
             }
             selected = {"employee_id": work.employee_id, "task": work.task, "input": employee_input}
             context.update(turn_id=work.idempotency_key)
-            result = dispatch_management_employee(selected, context, task_id=task_id)
+            from app.application.agent_orchestrator.unified_task import UnifiedTaskError
+
+            try:
+                result = dispatch_management_employee(selected, context, task_id=task_id)
+            except UnifiedTaskError as exc:
+                return {
+                    "success": False,
+                    "error_code": "invalid_employee_dispatch",
+                    "execution_state": "not_started",
+                    "message": str(exc),
+                }
             if result.get("error_code") == "request_conflict":
                 raise UnifiedTaskConflictError("原请求绑定了不同的派工")
             if result.get("error_code"):

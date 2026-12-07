@@ -5,7 +5,7 @@
  */
 <script setup lang="ts">
 import { computed } from 'vue'
-import { management_professions } from '../../../../../config/duty_roster.json'
+import { management_professions, retired_employee_ids } from '../../../../../config/duty_roster.json'
 import { statusLabel } from '../../../utils/statusLabel'
 import type { Deref } from './dutyRosterTypes'
 import type { DutyRun } from './useDutyRun'
@@ -40,6 +40,7 @@ const professions = Object.entries(management_professions).map(([label, ids]) =>
   ids: new Set(ids),
 }))
 const assignedIds = new Set(Object.values(management_professions).flat())
+const retiredIds = new Set(retired_employee_ids)
 
 const targetGroups = computed(() => [
   ...professions.map(({ label, ids }) => ({
@@ -48,9 +49,15 @@ const targetGroups = computed(() => [
   })),
   {
     label: '其他员工',
-    employees: props.employees.filter(employee => !assignedIds.has(employee.id)),
+    employees: props.employees.filter(employee =>
+      !assignedIds.has(employee.id) && !retiredIds.has(employee.id.trim().toLowerCase().replace(/_/g, '-')),
+    ),
   },
 ].filter(group => group.employees.length > 0))
+
+const selectedTargetAvailable = computed(() =>
+  targetGroups.value.some(group => group.employees.some(employee => employee.id === props.runTargetId)),
+)
 
 const runTargetId = computed({
   get: () => props.runTargetId,
@@ -139,7 +146,7 @@ const runAllowHighRisk = computed({
                   <button
                     type="button"
                     class="dg-btn dg-btn--dispatch"
-                    :disabled="runBusy || !runTaskBrief.trim() || !runTargetId"
+                    :disabled="runBusy || !runTaskBrief.trim() || !selectedTargetAvailable"
                     @click="startGraphRun"
                   >
                     {{ runBusy ? '运行中…' : '开始运行' }}

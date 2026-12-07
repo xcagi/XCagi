@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import filecmp
 import hashlib
+import json
 import shutil
 import sys
 import tempfile
@@ -47,7 +48,12 @@ ON_DEMAND_EXPORT_MODS = frozenset(
         "xcagi-workflow-employee-shipment-mgmt",
     }
 )
-SOURCE_ONLY_MODS = frozenset({"sunbird-attendance-custom"})
+# Market employees ship as signed, entitlement-bound packages. The legacy
+# flat export becomes an installed mod without performing the purchase check.
+with (ROOT / "config" / "duty_roster.json").open(encoding="utf-8") as roster_file:
+    _market_duty_ids = json.load(roster_file).get("management_skill_owners", {})
+SOURCE_ONLY_MODS = frozenset({"sunbird-attendance-custom", *(f"store-{skill}" for skill in _market_duty_ids)})
+
 
 # debt19 (#2631): XCAGI dual-tree shrink — SSOT remains xc/mods; these mods intentionally
 # have no xc/XCAGI/mods export (avoids blueprints.py / dual-copy growth).
