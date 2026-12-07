@@ -28,6 +28,7 @@ from app.domain.shared_services.accounting_values import (
     to_float as _to_float,
 )
 from app.domain.value_objects.date_range import reporting_date_bounds
+from app.infrastructure.tenant_scope import owned_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -287,6 +288,24 @@ def seed_default_chart_of_accounts() -> dict[str, Any]:
     }
 
 
+def _claim_posted_reversal(db, entry: JournalEntry) -> bool:
+    owner = owned_tenant_id()
+    if owner is not None and entry.tenant_id != owner:
+        return False
+    return (
+        db.query(JournalEntry)
+        .filter(
+            JournalEntry.id == entry.id,
+            JournalEntry.tenant_id == entry.tenant_id,
+            JournalEntry.status == "posted",
+            JournalEntry.reversed_of_id.is_(None),
+            JournalEntry.reversed_at.is_(None),
+        )
+        .update({JournalEntry.reversed_at: datetime.now()}, synchronize_session=False)
+        == 1
+    )
+
+
 def journal_entry_reverse(entry_id: int, *, description: str | None = None) -> dict[str, Any]:
     """按指定凭证生成反向冲销分录。
 
@@ -308,17 +327,7 @@ def journal_entry_reverse(entry_id: int, *, description: str | None = None) -> d
 
         # Atomic claim: concurrent reversals must not each create a second
         # counter-entry. This fences SQLite writers and PostgreSQL row updates.
-        claimed = (
-            db.query(JournalEntry)
-            .filter(
-                JournalEntry.id == entry.id,
-                JournalEntry.status == "posted",
-                JournalEntry.reversed_of_id.is_(None),
-                JournalEntry.reversed_at.is_(None),
-            )
-            .update({JournalEntry.reversed_at: datetime.now()}, synchronize_session=False)
-        )
-        if claimed != 1:
+        if not _claim_posted_reversal(db, entry):
             db.rollback()
             return {"success": False, "message": "原凭证状态已变化或已被其他请求冲销，请核对原回执"}
         db.refresh(entry)
@@ -471,7 +480,7 @@ def create_credit_note_entry(
     """按原销售凭证生成贷项通知单反向凭证，经 ``reversed_of_id`` 关联原凭证。
 
     - 借贷方向全部反转（借↔贷），金额不变，天然借贷平衡。
-    - 复用通用平衡记账 API ``create_journal_entry``；原凭证不存在或已冲销则拒写。
+    - 复用通用平衡记账 API ``create_journal_entry``；原凭证不存在、未过账或已冲销则拒写。
     - 在**同一事务**内创建反向凭证并标记原凭证 ``reversed_at``：传入 ``db`` 时
       随调用方统一提交/回滚（原子）；缺省时自建会话并在退出时提交，保持旧行为。
     """
@@ -504,6 +513,8 @@ def _create_credit_note_entry(
     original = db.query(JournalEntry).filter(JournalEntry.id == int(original_entry_id)).first()
     if original is None:
         return {"success": False, "message": f"原销售凭证不存在: id={original_entry_id}"}
+    if original.status != "posted":
+        return {"success": False, "message": "仅已过账凭证可以生成贷项通知单"}
     if original.reversed_of_id is not None or original.reversed_at is not None:
         return {
             "success": False,
@@ -524,6 +535,10 @@ def _create_credit_note_entry(
             }
         )
 
+    # Share the general reversal's atomic claim, including the source tenant.
+    if not _claim_posted_reversal(db, original):
+        return {"success": False, "message": "原凭证状态已变化或已被其他请求冲销，请核对原回执"}
+    db.refresh(original)
     result = create_journal_entry(
         {
             "journal_date": journal_date or date.today(),
@@ -537,8 +552,11 @@ def _create_credit_note_entry(
         },
         db=db,
     )
-    if result["success"]:
-        original.reversed_at = datetime.now()
+    if not result["success"]:
+        # Validation failures in create_journal_entry occur before any insert.
+        # Release the claim in this transaction without rolling back caller work.
+        original.reversed_at = None
+        db.flush()
     return result
 
 

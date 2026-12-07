@@ -309,3 +309,66 @@ class TestAtomicRollback:
         assert original.reversed_at is None
         reloaded = db_session.query(SalesOrder).filter(SalesOrder.id == order.id).first()
         assert reloaded.invoice_status == "invoiced"
+
+
+@pytest.mark.parametrize("status", ["draft", "cancelled"])
+def test_nonposted_sale_cannot_be_credited_or_reported_as_invoiced(db_session, status):
+    svc.seed_default_chart_of_accounts()
+    order = _make_order(db_session)
+    original = svc.create_journal_entry(
+        {
+            "status": status,
+            "reference_type": "sale",
+            "reference_id": order.id,
+            "lines": [
+                {"account_code": "1122", "debit": 100},
+                {"account_code": "6001", "credit": 100},
+            ],
+        },
+        db=db_session,
+    )
+    assert original["success"] is True
+    original_id = original["data"]["id"]
+    order_id = order.id
+    db_session.commit()
+
+    assert invoicing_service.find_sale_invoice_entry(db_session, order_id) is None
+    assert invoicing_service.credit_note(order_id)["success"] is False
+    assert svc.create_credit_note_entry(original_id, db=db_session)["success"] is False
+    assert invoicing_service.invoice(order_id)["success"] is False
+    db_session.commit()
+    db_session.expire_all()
+
+    assert db_session.query(JournalEntry).count() == 1
+    assert db_session.query(JournalEntry).filter(JournalEntry.status == "posted").count() == 0
+    assert db_session.get(JournalEntry, original_id).reversed_at is None
+    assert db_session.get(SalesOrder, order_id).invoice_status == "not_invoiced"
+
+
+def test_credit_note_validation_failure_releases_original_claim(db_session, monkeypatch):
+    svc.seed_default_chart_of_accounts()
+    order = _make_order(db_session)
+    original = invoicing_service.invoice(order.id)
+    assert original["success"] is True
+    original_id = original["data"]["id"]
+    order_id = order.id
+    db_session.commit()
+
+    with monkeypatch.context() as patch:
+        from app.domain.shared_services import accounting_services
+
+        patch.setattr(
+            accounting_services,
+            "create_journal_entry",
+            lambda *args, **kwargs: {"success": False, "message": "validation failed"},
+        )
+        assert invoicing_service.credit_note(order_id)["success"] is False
+
+    db_session.commit()
+    db_session.expire_all()
+    assert db_session.query(JournalEntry).count() == 1
+    assert db_session.get(JournalEntry, original_id).reversed_at is None
+    assert db_session.get(SalesOrder, order_id).invoice_status == "invoiced"
+
+    assert invoicing_service.credit_note(order_id)["success"] is True
+    assert invoicing_service.credit_note(order_id)["success"] is False
