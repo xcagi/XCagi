@@ -9,10 +9,10 @@
     >
       <AgentPermissionDialog v-if="showPermissionDialog" corp-mode @agree="onConsentAgreed" @dismiss="agentStore.dismissLater()" />
 
-      <FloatingAgentBall :is-speaking="introSpeaking" force-light corp-mode />
+      <FloatingAgentBall v-if="!isAdvisorPage" :is-speaking="introSpeaking" force-light corp-mode />
       <Transition name="panel-pop">
         <FloatingAgentPanel
-          v-if="isOpen"
+          v-if="isOpen && !isAdvisorPage"
           corp-mode
           :handle-input="handleInput"
           :run-intake-task="runIntakeTask"
@@ -24,6 +24,29 @@
       <!-- 中文字幕仅官网小C；软件工作台/桌面不挂 -->
       <TtsSubtitleOverlay />
     </div>
+  </Teleport>
+  <Teleport v-if="isAdvisorPage" to="#xc-career-advisor">
+    <section class="career-advisor-chat" aria-label="小X职业顾问">
+      <div v-if="agentStore.messages.length" class="career-advisor-messages" role="log" aria-label="咨询记录" aria-live="polite">
+        <article v-for="msg in agentStore.messages" :key="msg.id" :class="['career-advisor-message', 'career-advisor-message--' + msg.role]">
+          <strong>{{ msg.role === 'user' ? '你' : '小X' }}</strong>
+          <p>{{ msg.isLoading ? '正在思考…' : msg.content }}</p>
+        </article>
+      </div>
+      <div v-else class="career-advisor-quick">
+        <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="advisorDraft = prompt">{{ prompt }}</button>
+      </div>
+      <form class="career-advisor-form" @submit.prevent="submitAdvisor">
+        <label for="career-advisor-input" class="career-advisor-label">你的行业、工作或业务难题</label>
+        <textarea id="career-advisor-input" v-model="advisorDraft" maxlength="2000" rows="3" placeholder="例如：我是电商卖家，想减少每天处理订单的时间。" :disabled="agentStore.isLoading"></textarea>
+        <button class="btn btn-primary" type="submit" :disabled="agentStore.isLoading || !advisorDraft.trim()">发送</button>
+      </form>
+      <p class="career-advisor-note">请勿提交密码、验证码或客户隐私。推荐以正式市场目录为准。</p>
+      <div v-if="agentStore.messages.some(m => m.role === 'assistant' && !m.isLoading)" class="career-advisor-handoff">
+        <a class="btn" href="/contact.html">提交企业方案需求</a>
+        <small>企业邀请码须经正式企业身份及授权核验；当前页面不会直接签发。</small>
+      </div>
+    </section>
   </Teleport>
 </template>
 
@@ -56,6 +79,19 @@ const { isOpen, showPermissionDialog, position } = storeToRefs(agentStore)
 const { handleInput: engineHandleInput, runIntakeTask: engineRunIntakeTask } = useCorpAgentEngine()
 const pendingIntakeAction = ref<QuickAction | null>(null)
 const introSpeaking = ref(false)
+const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
+const advisorDraft = ref('')
+const advisorPrompts = ['我是企业老板', '我是电商卖家', '我想降低经营成本', '我想招聘AI员工']
+async function submitAdvisor() {
+  const message = advisorDraft.value.trim()
+  if (!message || agentStore.isLoading) return
+  if (!agentStore.consentGiven) {
+    agentStore.openPanel()
+    return
+  }
+  advisorDraft.value = ''
+  await engineHandleInput(message)
+}
 let introTimer: number | null = null
 let introSeq = 0
 
@@ -160,7 +196,7 @@ function scheduleProactiveIntro(reason: 'consent' | 'page', delayMs = 600) {
 function onConsentAgreed() {
   agentStore.grantConsent()
   flushPendingIntakeFill()
-  scheduleProactiveIntro('consent', 480)
+  if (!isAdvisorPage) scheduleProactiveIntro('consent', 480)
 }
 
 function onProactiveIntroChange(enabled: boolean) {
@@ -237,7 +273,7 @@ onMounted(() => {
   mq.addEventListener('change', onMobileMqChange)
   tryAutoOpenMobileContactButler()
   // 已同意且开启主动介绍：进页后自动讲一嘴（每页每会话一次）
-  if (agentStore.consentGiven && isCorpProactiveIntroEnabled()) {
+  if (!isAdvisorPage && agentStore.consentGiven && isCorpProactiveIntroEnabled()) {
     scheduleProactiveIntro('page', 900)
   }
 })
@@ -253,6 +289,22 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
+/* 仅官网解决方案页：沿用官网按钮、容器、字体及主题。 */
+.career-advisor-chat { max-width: 760px; margin: 32px auto; text-align: left; }
+.career-advisor-quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 20px 0; }
+.career-advisor-quick button { font: inherit; color: inherit; background: transparent; border: 1px solid #deddd9; border-radius: 999px; padding: 9px 15px; cursor: pointer; }
+.career-advisor-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; padding: 18px; border: 1px solid #deddd9; border-radius: 20px; }
+.career-advisor-label { grid-column: 1 / -1; font-size: 0.875rem; }
+.career-advisor-form textarea { min-width: 0; width: 100%; resize: vertical; background: transparent; border: 0; font: inherit; color: inherit; padding: 8px; }
+.career-advisor-form textarea:focus-visible, .career-advisor-quick button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.career-advisor-messages { max-height: 55vh; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 0 20px; }
+.career-advisor-message { padding: 14px 18px; border: 1px solid #deddd9; border-radius: 16px; max-width: 90%; overflow-wrap: anywhere; }
+.career-advisor-message--user { align-self: flex-end; }
+.career-advisor-message p { white-space: pre-wrap; margin: 6px 0 0; }
+.career-advisor-note, .career-advisor-handoff small { font-size: 0.8rem; opacity: .75; }
+.career-advisor-note { margin-top: 12px; }
+.career-advisor-handoff { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+@media (max-width: 600px) { .career-advisor-form { grid-template-columns: 1fr; } .career-advisor-form button { justify-self: end; } }
 .panel-pop-enter-active {
   transition: all 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
