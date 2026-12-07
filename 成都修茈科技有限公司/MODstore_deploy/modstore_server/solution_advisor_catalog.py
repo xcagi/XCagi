@@ -41,6 +41,10 @@ def _terms(question: str) -> list[str]:
     return list(dict.fromkeys(words))[:20]
 
 
+class CatalogLookupUnavailable(RuntimeError):
+    """A failed catalog read must not be presented as a successful empty result."""
+
+
 def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[dict[str, str]]:
     if db is None or not conversation:
         return []
@@ -100,8 +104,8 @@ def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[d
             if len(result) == 3:
                 break
         return result
-    except RECOVERABLE_ERRORS:
-        return []
+    except RECOVERABLE_ERRORS as exc:
+        raise CatalogLookupUnavailable("公开市场目录暂不可用") from exc
 
 
 def catalog_quote(items: list[dict[str, Any]]) -> str:
