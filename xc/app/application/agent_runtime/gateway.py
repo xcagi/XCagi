@@ -18,14 +18,10 @@ from app.application.agent_orchestrator.run_repository import get_agent_run_repo
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.runtime_context import merge_runtime_context
 from app.application.agent_orchestrator.task_context import apply_task_context
-from app.application.agent_orchestrator.tool_permission import redact
 from app.application.agent_runtime import instructions as runtime_instructions
 from app.application.agent_runtime.configuration import (
     RuntimeSetupError,
     get_account_runtime_settings,
-)
-from app.application.agent_runtime.goal_admission import (
-    RUNTIME_PRIVATE_KEYS as _PRIVATE_KEYS,
 )
 from app.application.agent_runtime.goal_admission import (
     trusted_runtime_context as _trusted_context,
@@ -34,9 +30,9 @@ from app.application.agent_runtime.instructions import (
     frozen_developer_instructions as _frozen_developer_instructions,
 )
 from app.application.agent_runtime.instructions import goal_instructions as _goal_instructions
+from app.application.agent_runtime.public_result import _failure, public_runtime_result
 from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
 from app.application.agent_task_context import publish_admitted_chat_run
-from app.domain.office_draft import DRAFT
 from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
 )
@@ -88,56 +84,6 @@ _EMPLOYEE_CONTEXT = frozenset(
         "workspace_root",
     }
 )
-
-
-def public_runtime_result(value: Any) -> Any:
-    """Project public status, receipts and released text, not drafts or diagnostics."""
-    if isinstance(value, dict):
-        proposal = value.get(DRAFT)
-        if isinstance(proposal, dict) and "paragraphs" in proposal:
-            # The approval card and released file are the only public views of this input.
-            return {}
-        projected = {}
-        for key, item in value.items():
-            if str(key).startswith("_") or str(key).lower() in _PRIVATE_KEYS:
-                continue
-            if (
-                key == "description"
-                and isinstance(value.get("params"), dict)
-                and DRAFT in value["params"]
-            ):
-                continue
-            if key == "message" and value.get("event_type") == "runtime.model.failure":
-                item = "模型请求未完成"
-            if key == "goal_coverage" and isinstance(item, dict):
-                item = {k: v for k, v in item.items() if k != "errors"}
-            projected[key] = public_runtime_result(item)
-        return redact(projected)
-    if isinstance(value, list):
-        return [public_runtime_result(item) for item in value]
-    return redact(value)
-
-
-def _failure(code: str, message: str, *, run_id: str = "") -> dict[str, Any]:
-    return {
-        "handler": "agent",
-        "runtime": "xiaox",
-        "run_id": run_id,
-        "ok": False,
-        "business_completed": False,
-        "verified_operations": False,
-        "retryable": False,
-        "legacy_fallback_allowed": False,
-        "output": "",
-        "rounds": 0,
-        "tool_calls": [],
-        "trajectory": [],
-        "session_messages": [],
-        "run_events": [],
-        "error_code": code,
-        "exit_status": code,
-        "error": message,
-    }
 
 
 def _actions(value: list[str] | None) -> list[str] | None:
