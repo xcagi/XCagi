@@ -85,7 +85,7 @@ class BrowserStep(BrowserInput):
 
 
 class BrowserCheck(BrowserInput):
-    kind: Literal["text", "value", "visible", "url"]
+    kind: Literal["text", "value", "visible", "checked", "url"]
     locator: BrowserLocator | None = None
     tab: BrowserTab | None = None
     frame: str | None = Field(default=None, min_length=1, max_length=1000)
@@ -104,6 +104,8 @@ class BrowserCheck(BrowserInput):
                 self.expected = "true"
             if self.expected not in {"true", "false"}:
                 raise ValueError("visibility expectation must be true or false")
+        if self.kind == "checked" and self.expected not in {"true", "false"}:
+            raise ValueError("checked expectation must be true or false")
         if self.kind == "url" and (self.locator is not None or self.frame is not None):
             raise ValueError("url checks cannot select an element or frame")
         return self

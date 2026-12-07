@@ -221,3 +221,77 @@ def test_stream_route_redacts_internal_errors_and_logs_for_operators(caplog) -> 
     assert "请稍后重试" in response.text
     assert "secret-key" not in response.text and "/private/" not in response.text
     assert "Knowledge answer stream failed" in caplog.text
+
+
+@pytest.mark.parametrize("error_type", [TimeoutError, ConnectionError])
+@pytest.mark.parametrize("partial", [False, True])
+def test_default_provider_stream_interruption_terminal(tmp_path, monkeypatch, error_type, partial):
+    from app.fastapi_routes.knowledge.view_routes import DatasetViewRoutes
+    from app.infrastructure.llm import knowledge_answer
+
+    class Provider:
+        async def stream_chat_completion(self, *_args, **_kwargs):
+            if partial:
+                yield {"choices": [{"delta": {"content": "退款条件是"}}]}
+            raise error_type("private upstream diagnostic")
+
+    monkeypatch.delenv("XCAGI_KB_ANSWER_LLM", raising=False)
+    monkeypatch.setattr(knowledge_answer, "platform_provider", lambda: Provider())
+    service = _service(tmp_path)
+    service.ingest_document(
+        dataset_id="kb",
+        source="退款.md",
+        text="退款流程需要审核退款申请并核对金额，审核后原路退回。",
+        tenant_id="t1",
+        access_context=_ctx(),
+    )
+
+    class ServiceViews(FakeViews):
+        async def stream_answer(self, dataset_id, request, payload):
+            async for event in service.stream_answer(
+                dataset_id=dataset_id,
+                query=payload.query,
+                tenant_id="t1",
+                access_context=_ctx(),
+            ):
+                yield event
+
+    app = FastAPI()
+    app.include_router(DatasetViewRoutes(views=lambda: ServiceViews()).router)
+    with TestClient(app) as client:
+        response = client.post("/datasets/kb/query/stream", json={"query": "退款流程"})
+    assert response.status_code == 200
+    blocks = [block for block in response.text.split("\n\n") if block.strip()]
+    names = [block.splitlines()[0] for block in blocks]
+    if partial:
+        assert names == ["event: meta", "event: delta", "event: error"]
+        assert "退款条件是" in response.text
+        assert "请稍后重试" in response.text
+    else:
+        assert names == ["event: meta", "event: delta", "event: done"]
+        assert "审核" in response.text
+    assert "private upstream diagnostic" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_default_provider_stream_normal_completion(tmp_path, monkeypatch):
+    from app.infrastructure.llm import knowledge_answer
+
+    class Provider:
+        async def stream_chat_completion(self, *_args, **_kwargs):
+            yield "退款"
+            yield {"choices": [{"delta": {"content": "流程需要审核"}}]}
+
+    monkeypatch.delenv("XCAGI_KB_ANSWER_LLM", raising=False)
+    monkeypatch.setattr(knowledge_answer, "platform_provider", lambda: Provider())
+    service = _service(tmp_path)
+    service.ingest_document(
+        dataset_id="kb",
+        source="退款.md",
+        text="退款流程需要审核退款申请并核对金额。",
+        tenant_id="t1",
+        access_context=_ctx(),
+    )
+    events = await _events(service, "退款流程")
+    assert [event["event"] for event in events] == ["meta", "delta", "delta", "done"]
+    assert events[-1]["data"]["answer"] == "退款流程需要审核"

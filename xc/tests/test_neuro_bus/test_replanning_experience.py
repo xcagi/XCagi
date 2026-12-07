@@ -140,7 +140,8 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     state.script = script
 
     def build(
-        *, holdout: bool = False, recall_event=None, exclude_event=None, defer_feedback=False
+        *, holdout: bool = False, recall_event=None, exclude_event=None, defer_feedback=False,
+        task="查询产品库存",
     ):
         nonlocal counter, expected_event_id, withdrawn_event_id
         expected_event_id, withdrawn_event_id = recall_event, exclude_event
@@ -179,7 +180,7 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
                 outage.setattr(service, "record_verified_run_feedback", unavailable)
             result = asyncio.run(
                 gateway.run_runtime_task_async(
-                    task="查询产品库存",
+                    task=task,
                     system_prompt="依据原始目标与当前权限执行，并独立核对业务结果。",
                     runtime_context=context,
                     allowed_actions=["products.query"],
@@ -233,6 +234,39 @@ def test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected(
     third = fixture.build(recall_event=second["event_id"], exclude_event=first["event_id"])
     assert third["extra"]["root_run_id"] != second["extra"]["root_run_id"]
     assert third["extra"]["replanning_experience"]["local_outcome"]["independent"] is True
+
+
+def test_verified_local_results_group_by_obligation_before_root_context(
+    local_replanning_sources, monkeypatch,
+):
+    fixture = local_replanning_sources
+    grade_root = service._independent_run_outcome
+    root_grades = {}
+    next_root_success = True
+
+    def conditional_root(run):
+        grade = grade_root(run)
+        success = root_grades.setdefault(run.run_id, next_root_success)
+        return {**grade, "verified": success, "failed": not success}
+
+    # Vary only the root grader. Every local decision is independently
+    # verified and read back through its own original goal and child receipt.
+    monkeypatch.setattr(service, "_independent_run_outcome", conditional_root)
+    first = fixture.build()
+    different = fixture.build(task="查询另一款产品的库存")
+    next_root_success = False
+    second = fixture.build()
+    assert first["success"] is second["success"] is different["success"] is True
+    assert first["extra"]["replanning_experience"]["root_outcome"]["success"] is True
+    assert second["extra"]["replanning_experience"]["root_outcome"]["success"] is False
+    identity = {key: first["extra"][key] for key in ("user_id", "tenant_id", "mod_id")}
+    kwargs = {**identity, "allowed_actions": {"products.query"}}
+    advice = service.recall_replanning_experiences(**kwargs)
+    assert {frozenset(row["supporting_source_ids"]) for row in advice} == {
+        frozenset((first["event_id"], second["event_id"])), frozenset((different["event_id"],))
+    }
+    assert all(row["conflict_outcome_scope"] == "local_outcome" for row in advice)
+    assert all(row["conflict_status"] == "no_conflict_in_bounded_window" for row in advice)
 
 
 def test_self_profile_account_history_revalidates_scoped_learning_evidence(

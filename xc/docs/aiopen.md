@@ -263,7 +263,7 @@ XCAGI_COMPUTER_USE_VLM_LIVE=1 uv run --locked --extra dev --extra ml --with torc
 
 内部 Agent 的 `ui_*` 写操作 Schema 要求非空白 `session_id`，计划只接受不含 `branches` 的依赖图；后续同屏幕 `ui_verify` 必须同时存在于尚可执行的持久化步骤中。外部 REST/MCP 原有定义不受这项 Agent 约束修改。
 
-`browser.execute` 一次包含最多 30 步。支持 role/name、label、text、selector 与 frame 定位，动作包括 click、fill、select、check、press、upload、download；locator 不唯一时拒绝。每步可附 `verify` 等待业务回执，再执行下一步；任务末尾 `verify` 必填，支持 text、value、visible、url。页面 DOM 成功不替代业务事实，调用方应核验订单号、明确状态或下载内容等与目标有关的证据。
+`browser.execute` 一次包含最多 30 步。支持 role/name、label、text、selector 与 frame 定位，动作包括 click、fill、select、check、press、upload、download；locator 不唯一时拒绝。每步可附 `verify` 等待业务回执，再执行下一步；任务末尾 `verify` 必填，支持 text、value、visible、checked、url。checked 读取复选框或单选按钮的选中状态，expected 须显式填写字符串 "true" 或 "false"。页面 DOM 成功不替代业务事实，调用方应核验订单号、明确状态或下载内容等与目标有关的证据。
 
 ### 安装与配置
 
