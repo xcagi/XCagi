@@ -217,6 +217,7 @@ stream_dataset_answer = _view_routes.stream_dataset_answer
 dataset_status_all = _view_routes.dataset_status_all
 dataset_status = _view_routes.dataset_status
 dataset_document_chunks = _view_routes.dataset_document_chunks
+set_dataset_chunk_enabled = _view_routes.set_dataset_chunk_enabled
 dataset_feedback = _view_routes.dataset_feedback
 dataset_feedback_summary = _view_routes.dataset_feedback_summary
 dataset_synonyms = _view_routes.dataset_synonyms
