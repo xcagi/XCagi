@@ -3,157 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>验证中心 · XCAGI 实机验证与完整技术证据 | 成都修茈科技有限公司</title>
+    <title>验证中心 · XCAGI 安装与下载校验记录 | 成都修茈科技有限公司</title>
     <meta
       name="description"
-      content="XCAGI 验证中心：实机验证记录与完整技术证据，说明正式支持平台、安装与升级验收结果。成都修茈科技有限公司官方发布。"
+      content="XCAGI 验证中心提供带日期和版本的安装检查、升级检查及历史下载校验记录。成都修茈科技有限公司官方发布。"
     />
     <link rel="stylesheet" href="./styles.css?v=20261207studio" />
     <link rel="stylesheet" href="/assets/site-v2.css?v=20260926a" />
     <style>
-      #verified-history { margin-top: 24px; overflow-wrap: anywhere; }
-      #verified-history h2 { font-size: 1.2rem; }
-      #verified-history p, #verified-history ul { margin-block: 12px; }
+      .xc-verify-hero { padding: clamp(48px, 6vw, 80px) 0; }
+      #verified-history { margin-top: 24px; padding: clamp(18px, 3vw, 32px); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+      #verified-history h2 { font-size: 1.35rem; }
+      #verified-history p, #verified-history ul, #download-evidence { margin-block: 12px; }
       #verified-history ul { padding-inline-start: 1.4em; }
-      #verified-history a, .xc-verify-link { text-decoration: underline; }
-      #cap-strip:empty, #retry-evidence[hidden] { display: none; }
-      #retry-evidence { margin-block: 8px; }
-      /* 验证中心专用布局 */
-      .xc-verify-hero {
-        padding: clamp(56px, 7vw, 96px) 0 clamp(32px, 4vw, 48px);
-      }
-      .xc-plat-grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 16px;
-        margin-top: 32px;
-      }
-      .xc-plat-card {
-        background: #fff;
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        padding: 22px 20px;
-      }
-      .xc-plat-card .os {
-        font-size: 15px;
-        font-weight: 700;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .xc-plat-card .lv {
-        font-size: 12px;
-        color: var(--ink-3);
-        margin: 6px 0 12px;
-      }
-      .xc-plat-card .nums {
-        display: flex;
-        gap: 14px;
-        font-size: 13px;
-        color: var(--ink-2);
-      }
-      .xc-plat-card .nums strong {
-        color: var(--ink);
-      }
-      .xc-cap-strip {
-        display: flex;
-        gap: 22px;
-        flex-wrap: wrap;
-        margin-top: 18px;
-        padding: 18px 22px;
-        background: var(--bg-soft);
-        border-radius: var(--radius);
-        font-size: 14px;
-        color: var(--ink-2);
-      }
-      .xc-cap-strip strong {
-        color: var(--ink);
-        font-size: 20px;
-        font-weight: 700;
-        margin-right: 4px;
-      }
-      .xc-feat {
-        background: #fff;
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        margin-top: 18px;
-        overflow: hidden;
-      }
-      .xc-feat-head {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-        padding: 18px 22px;
-      }
-      .xc-feat-head h3 {
-        font-size: 16.5px;
-        margin-right: auto;
-      }
-      .xc-feat-body {
-        padding: 0 22px 22px;
-        display: grid;
-        grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-        gap: 22px;
-      }
-      .xc-feat-note {
-        margin: 0 0 14px;
-        font-size: 14.5px;
-        color: var(--ink-2);
-      }
-      .xc-feat-shots {
-        display: flex;
-        gap: 10px;
-        flex-wrap: wrap;
-      }
-      .xc-feat-shots img {
-        width: 168px;
-        border-radius: 9px;
-        border: 1px solid var(--line);
-      }
-      .xc-feat-tech {
-        grid-column: 1 / -1;
-      }
-      .xc-feat-tech summary {
-        cursor: pointer;
-        font-size: 14px;
-        font-weight: 600;
-        color: var(--brand);
-        padding: 10px 0 4px;
-        list-style: none;
-      }
-      .xc-feat-tech summary::before {
-        content: '▸ ';
-      }
-      .xc-feat-tech[open] summary::before {
-        content: '▾ ';
-      }
-      .xc-feat-tech .xc2-kv {
-        margin-top: 10px;
-      }
-      .xc-case-sec {
-        padding-top: 8px;
-      }
-      .xc-case-sec .xc2-lead {
-        margin-bottom: 6px;
-      }
-      @media (max-width: 960px) {
-        .xc-plat-grid {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-        .xc-feat-body {
-          grid-template-columns: 1fr;
-        }
-      }
-      @media (max-width: 560px) {
-        .xc-plat-grid {
-          grid-template-columns: 1fr;
-        }
-        .xc-feat-shots img {
-          width: 100%;
-        }
-      }
+      #verified-history a { text-decoration: underline; }
+      #download-evidence summary { cursor: pointer; }
+      #evidence-files code { display: block; overflow-wrap: anywhere; }
+      #evidence-files:empty, #evidence-status:empty, #retry-evidence[hidden] { display: none; }
     </style>
     <script type="application/ld+json">
 {
@@ -182,7 +48,7 @@
       "@id": "https://xiu-ci.com/verify.html#webpage",
       "url": "https://xiu-ci.com/verify.html",
       "name": "验证中心",
-      "description": "XCAGI 验证中心：实机验证记录与完整技术证据，说明正式支持平台、安装与升级验收结果。成都修茈科技有限公司官方发布。",
+      "description": "XCAGI 验证中心提供带日期和版本的安装检查、升级检查及历史下载校验记录。成都修茈科技有限公司官方发布。",
       "isPartOf": {
         "@id": "https://xiu-ci.com/#website"
       },
@@ -201,14 +67,14 @@
 <meta name="author" content="成都修茈科技有限公司" />
 <meta property="og:site_name" content="XCAGI｜成都修茈科技有限公司" />
 <meta property="og:locale" content="zh_CN" />
-<meta property="og:title" content="验证中心 · XCAGI 实机验证与完整技术证据 | 成都修茈科技有限公司" />
-<meta property="og:description" content="XCAGI 验证中心：实机验证记录与完整技术证据，说明正式支持平台、安装与升级验收结果。成都修茈科技有限公司官方发布。" />
+<meta property="og:title" content="验证中心 · XCAGI 安装与下载校验记录 | 成都修茈科技有限公司" />
+<meta property="og:description" content="XCAGI 验证中心提供带日期和版本的安装检查、升级检查及历史下载校验记录。成都修茈科技有限公司官方发布。" />
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://xiu-ci.com/verify.html" />
 <meta property="og:image" content="https://xiu-ci.com/assets/brand-logo.jpg" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="验证中心 · XCAGI 实机验证与完整技术证据 | 成都修茈科技有限公司" />
-<meta name="twitter:description" content="XCAGI 验证中心：实机验证记录与完整技术证据，说明正式支持平台、安装与升级验收结果。成都修茈科技有限公司官方发布。" />
+<meta name="twitter:title" content="验证中心 · XCAGI 安装与下载校验记录 | 成都修茈科技有限公司" />
+<meta name="twitter:description" content="XCAGI 验证中心提供带日期和版本的安装检查、升级检查及历史下载校验记录。成都修茈科技有限公司官方发布。" />
 <link rel="alternate" type="text/plain" href="https://xiu-ci.com/llms.txt" title="XCAGI 官网内容摘要（LLM/GEO）" />
 <link rel="canonical" href="https://xiu-ci.com/verify.html" />
 <link rel="icon" href="/assets/xiu-ci-logo.png" type="image/png" />
@@ -267,12 +133,20 @@
           <p class="xc2-eyebrow">验证中心</p>
           <h1 class="xc2-h1" style="font-size: clamp(32px, 4.4vw, 50px)">产品声称，要有实机证据</h1>
           <p class="xc2-lead">
-            按平台、版本和日期查看每次验收。展开记录可核对检查结果、安装包和已公开的原始资料。
+            查看 Windows 安装与升级检查、Windows 和 macOS 安装包的历史下载校验记录。每项结果都标有版本和日期。
           </p>
           <!-- BEGIN VERIFIED HISTORY -->
 <article id="verified-history" class="xc-plat-card">
 <h2>已公开的验证记录</h2>
-<p><strong>Windows x64、macOS Apple Silicon · v1.0.0.6</strong><br><time datetime="2026-10-15">2026-10-15</time> · 公开分发的安装包已完成匿名整包下载，字节数与 SHA-256 均与发布记录一致。<a href="/capabilities/assets/evidence/desktop-public-download-1.0.0.6.json">查看当次下载校验记录</a></p>
+<p class="xc2-updated" data-ssot="updated-stamp">记录日期：<time datetime="2026-09-30">2026-09-30</time> 至 <time datetime="2026-10-15">2026-10-15</time></p>
+<p><strong>Windows x64、macOS Apple Silicon · v1.0.0.6</strong><br><time datetime="2026-10-15">2026-10-15</time> · 公开分发的安装包已完成匿名整包下载，字节数与 SHA-256 均与发布记录一致。</p>
+<details id="download-evidence" data-version="1.0.0.6">
+<summary>查看文件大小与 SHA-256</summary>
+<p><a id="download-evidence-source" href="/capabilities/assets/evidence/desktop-public-download-1.0.0.6.json">打开当次下载校验原件</a></p>
+<p id="evidence-status" role="status"></p>
+<ul id="evidence-files"></ul>
+<button type="button" class="xc2-btn xc2-btn--ghost" id="retry-evidence" hidden>重新读取校验记录</button>
+</details>
 <ul>
 <li><a href="/capabilities/assets/evidence/windows-delivery-clean.json">Windows 全新安装</a> · v1.0.0.5 · <time datetime="2026-09-30">2026-09-30</time> · 18/18 项检查通过</li>
 <li><a href="/capabilities/assets/evidence/windows-delivery-upgrade.json">Windows 保留数据升级</a> · v1.0.0.5 · <time datetime="2026-09-30">2026-09-30</time> · 28/28 项检查通过</li>
@@ -280,35 +154,6 @@
 <p>以上 Windows 首装和升级检查在隔离测试机执行。<a href="/capabilities/assets/evidence/windows-delivery-receipt.json">查看安装包交付回执</a></p>
 </article>
 <!-- END VERIFIED HISTORY -->
-          <p class="xc2-updated" style="margin-top: 18px" role="status" data-ssot="updated-stamp">上方是已归档的验收记录，日期与适用版本见各条目。</p>
-          <button type="button" class="xc2-btn xc2-btn--ghost" id="retry-evidence" hidden>重新读取最新资料</button>
-        </div>
-      </section>
-
-      <!-- 第一层：客户验证视图 -->
-      <section class="xc2-section xc2-section--soft" style="padding-top: clamp(48px, 6vw, 72px)">
-        <div class="xc2-container">
-          <h2 class="xc2-h2" style="font-size: clamp(24px, 3vw, 32px)">平台状态</h2>
-          <div class="xc-plat-grid" id="plat-grid"><p>Windows 与 macOS 的历史验证范围见 <a class="xc-verify-link" href="#verified-history">上方记录</a>。各平台当前的安装选项见 <a class="xc-verify-link" href="/download">下载中心</a>。</p></div>
-          <div class="xc-cap-strip" id="cap-strip"></div>
-        </div>
-      </section>
-
-      <section class="xc2-section xc2-section--border">
-        <div class="xc2-container">
-          <h2 class="xc2-h2" style="font-size: clamp(24px, 3vw, 32px)">实机验证记录</h2>
-          <p class="xc2-lead" style="font-size: 16px">
-            按功能核对测试环境、验收结果与已公开的录像。
-          </p>
-          <div id="feat-list"><p>历史安装、升级和下载校验记录见 <a class="xc-verify-link" href="#verified-history">已公开的验证记录</a>。</p></div>
-        </div>
-      </section>
-
-      <!-- 案例证据锚点（首页/案例页「查看完整证据」落点） -->
-      <section class="xc2-section xc2-section--soft">
-        <div class="xc2-container">
-          <h2 class="xc2-h2" style="font-size: clamp(24px, 3vw, 32px)">客户案例的公开验证范围</h2>
-          <div id="case-evidence"><p>公开案例与适用范围见 <a class="xc-verify-link" href="/cases.html">客户案例</a>。</p></div>
         </div>
       </section>
 
@@ -316,7 +161,7 @@
         <div class="xc2-container xc2-center">
           <h2 class="xc2-h2" style="font-size: clamp(24px, 3vw, 32px)">想自己验证？</h2>
           <p class="xc2-lead" style="margin-left: auto; margin-right: auto">
-            安装 XCAGI 后，同样的验收脚本可以在你自己的企业环境里重跑。
+            前往下载中心确认当前开放的平台及安装选项，或联系团队了解验收范围。
           </p>
           <div class="xc2-btn-row xc-final-cta">
             <a class="xc2-btn xc2-btn--primary" href="/download">下载 XCAGI</a>
@@ -345,313 +190,46 @@
     <script src="/release-data.js"></script>
     <script>
       ;(function () {
-        'use strict'
-        var OPT = '/assets/optimized/'
-        var FEATURE_LABELS = {
-          'base-login': '登录与会话保持',
-          'ai-chat-core': '智能对话核心',
-          'ai-intent': '意图理解与任务编排',
-          'ai-knowledge': '知识库',
-          'base-update-mgmt': '版本更新管理',
-          'erp-excel-io': 'Excel 导入导出',
-          'erp-templates': '单据模板',
-          'ind-custom-delivery': '行业定制交付',
-        }
-        var PLATFORM_LABELS = { macos: 'macOS', windows: 'Windows', web: 'Web', android: 'Android', ios: 'iOS' }
-
-        function el(tag, cls, text) {
-          var e = document.createElement(tag)
-          if (cls) e.className = cls
-          if (text != null) e.textContent = text
-          return e
-        }
-        function badge(status) {
-          var map = {
-            passed: ['xc2-badge xc2-badge--ok', '已通过'],
-            failed: ['xc2-badge xc2-badge--bad', '未通过'],
-            partial: ['xc2-badge xc2-badge--warn', '部分通过'],
-          }
-          var m = map[status] || ['xc2-badge xc2-badge--muted', '待验证']
-          return el('span', m[0], m[1])
-        }
-        function vurl(path, sha) {
-          return sha ? path + '?v=' + String(sha).slice(0, 12) : path
-        }
-        function webpName(p, sha) {
-          var u = OPT + p.split('/').pop().replace(/\.(png|jpg|jpeg)$/i, '.webp')
-          return vurl(u, sha)
-        }
-
-        function statusText(f) {
-          if (f.status === 'passed') return '验收通过'
-          if (f.status === 'failed') return '验收未通过（如实公开）'
-          return '尚未完成验收'
-        }
-
-        function renderPlatforms(data, host, strip) {
-          ;(data.platforms || []).forEach(function (p) {
-            var card = el('div', 'xc-plat-card')
-            var os = el('div', 'os')
-            os.appendChild(el('span', null, PLATFORM_LABELS[p.key] || p.key))
-            os.appendChild(el('span', 'xc2-badge ' + (p.verified > 0 ? 'xc2-badge--ok' : 'xc2-badge--muted'), p.verified > 0 ? '已有通过记录' : '待验证'))
-            card.appendChild(os)
-            card.appendChild(el('div', 'lv', p.level || ''))
-            var nums = el('div', 'nums')
-            function numStat(value, label) {
-              var s = el('span')
-              s.appendChild(el('strong', null, String(value)))
-              s.appendChild(document.createTextNode(' ' + label))
-              return s
-            }
-            nums.appendChild(numStat(p.applicable, '适用能力'))
-            nums.appendChild(numStat(p.verified, '已验证'))
-            nums.appendChild(numStat(p.pending || 0, '待验证'))
-            card.appendChild(nums)
-            if (p.last_verified_at) {
-              card.appendChild(el('div', 'lv', '最近实机验证：' + p.last_verified_at))
-            }
-            host.appendChild(card)
-          })
-          var caps = data.capabilities || {}
-          if (caps.total != null) {
-            var bs = caps.by_status || {}
-            function capStat(value, label) {
-              var s = el('span')
-              s.appendChild(el('strong', null, String(value)))
-              s.appendChild(document.createTextNode(label))
-              return s
-            }
-            strip.appendChild(capStat(caps.total, '项能力'))
-            strip.appendChild(capStat(bs.verified || 0, '已验证'))
-            strip.appendChild(capStat(bs.partial || 0, '部分验证'))
-            strip.appendChild(capStat(bs.implemented || 0, '已实现待验证'))
-            strip.appendChild(capStat(bs.planned || 0, '规划中'))
-            var spacer = el('span')
-            spacer.style.flex = '1'
-            strip.appendChild(spacer)
-            var catalogLink = el('a', null, '完整能力目录 →')
-            catalogLink.href = '/solutions.html'
-            strip.appendChild(catalogLink)
-          }
-        }
-
-        function techBlock(f) {
-          var det = el('details', 'xc-feat-tech')
-          det.appendChild(el('summary', null, '查看完整技术证据'))
-          var kv = el('dl', 'xc2-kv')
-          function row(name, value) {
-            kv.appendChild(el('dt', null, name))
-            kv.appendChild(el('dd', null, value))
-          }
-          row('产品版本', 'v' + (f.app_version || '-'))
-          row('Git SHA', f.app_git_sha || '-')
-          row('验收状态', statusText(f))
-          row('通过 / 失败', (f.passed || 0) + ' / ' + (f.failed || 0))
-          row('验证时间', f.verified_at || '-')
-          ;(f.media || []).forEach(function (m, i) {
-            if (m.sha256) row('媒体 ' + (i + 1) + ' SHA256', m.sha256)
-          })
-          ;(f.media || []).forEach(function (m) {
-            if (m.kind === 'video' && m.original_recording) {
-              row('原始录像', m.original_recording.name + '（' + Math.round(m.original_recording.bytes / 1048576) + 'MB，SHA256 ' + m.original_recording.sha256.slice(0, 16) + '…，存档于工程证据库）')
-            }
-          })
-          if (f.source_run) {
-            var dd = el('dd')
-            var a = el('a', null, '验收记录 run.json')
-            a.href = f.source_run
-            a.target = '_blank'
-            a.rel = 'noopener'
-            kv.appendChild(el('dt', null, '验收记录'))
-            dd.appendChild(a)
-            if (f.run_log) {
-              dd.appendChild(el('span', null, ' · '))
-              var lg = el('a', null, '运行日志 run.log')
-              lg.href = f.run_log.public_path
-              lg.target = '_blank'
-              lg.rel = 'noopener'
-              dd.appendChild(lg)
-              dd.appendChild(el('span', null, '（SHA256 ' + f.run_log.sha256.slice(0, 16) + '…）'))
-            }
-            kv.appendChild(dd)
-          }
-          det.appendChild(kv)
-          var more = el('p', 'xc-feat-note')
-          more.appendChild(document.createTextNode('能力定义与完整验收历史见 '))
-          var catLink = el('a', null, '能力目录')
-          catLink.href = '/solutions.html'
-          more.appendChild(catLink)
-          more.appendChild(document.createTextNode('。'))
-          det.appendChild(more)
-          return det
-        }
-
-        function renderFeatures(data, host) {
-          var feats = (data.evidence && data.evidence.features) || []
-          feats
-            .slice()
-            .sort(function (a, b) {
-              var rank = { passed: 0, failed: 1 }
-              return (rank[a.status] ?? 2) - (rank[b.status] ?? 2)
-            })
-            .forEach(function (f) {
-              var card = el('article', 'xc-feat')
-              card.id = 'feat-' + f.feature
-              var head = el('div', 'xc-feat-head')
-              head.appendChild(el('h3', null, FEATURE_LABELS[f.feature] || f.feature))
-              head.appendChild(badge(f.status))
-              if (f.platform) {
-                head.appendChild(el('span', 'xc2-badge xc2-badge--info', PLATFORM_LABELS[f.platform] || f.platform))
-              }
-              head.appendChild(el('span', 'xc2-updated', f.verified_at ? '验证于 ' + f.verified_at : ''))
-              card.appendChild(head)
-
-              var body = el('div', 'xc-feat-body')
-              var left = el('div')
-              var firstText = null
-              ;(f.media || []).forEach(function (m) {
-                if (!firstText && (m.visible_result || m.visible_content)) firstText = m.visible_result || m.visible_content
-              })
-              left.appendChild(el('p', 'xc-feat-note', firstText || statusText(f)))
-              var shots = el('div', 'xc-feat-shots')
-              ;(f.media || [])
-                .filter(function (m) { return m.kind === 'screenshot' && m.public_path })
-                .slice(0, 2)
-                .forEach(function (m) {
-                  var pic = document.createElement('picture')
-                  var s = document.createElement('source')
-                  s.setAttribute('type', 'image/webp')
-                  s.setAttribute('srcset', webpName(m.public_path, m.sha256))
-                  var img = el('img')
-                  img.src = vurl(m.public_path, m.sha256)
-                  img.alt = m.visible_result || FEATURE_LABELS[f.feature] || f.feature
-                  img.loading = 'lazy'
-                  pic.appendChild(s)
-                  pic.appendChild(img)
-                  shots.appendChild(pic)
-                })
-              if (shots.children.length) left.appendChild(shots)
-              body.appendChild(left)
-
-              var right = el('div')
-              ;(f.media || [])
-                .filter(function (m) { return m.kind === 'video' && m.public_path && m.duration_ok })
-                .slice(0, 1)
-                .forEach(function (m) {
-                  var v = document.createElement('video')
-                  v.className = 'xc2-video'
-                  v.src = vurl(m.public_path, m.sha256)
-                  if (m.poster) v.poster = m.poster
-                  v.preload = 'metadata'
-                  v.controls = true
-                  v.playsInline = true
-                  v.setAttribute('playsinline', '')
-                  right.appendChild(v)
-                  right.appendChild(el('p', 'xc2-updated', '验收录像 · ' + m.duration_seconds + ' 秒 · 连续无剪辑 · 2× 速度'))
-                })
-              body.appendChild(right)
-
-              body.appendChild(techBlock(f))
-              card.appendChild(body)
-              host.appendChild(card)
-            })
-        }
-
-        function renderCaseEvidence(data, host) {
-          var feats = (data.evidence && data.evidence.features) || []
-          ;(data.cases || []).forEach(function (c) {
-            var sec = el('div', 'xc-case-sec')
-            sec.id = 'case-' + c.case_id
-            sec.style.marginTop = '34px'
-            var head = el('div', 'xc-feat-head')
-            head.appendChild(el('h3', null, c.customer_display_name))
-            head.appendChild(el('span', 'xc2-badge xc2-badge--warn', c.evidence_status))
-            sec.appendChild(head)
-            var body = el('div', 'xc-feat-body')
-            var left = el('div')
-            left.appendChild(el('p', 'xc-feat-note', c.limitations || ''))
-            var rel = el('div', 'xc-feat-shots')
-            ;(c.screenshots || []).forEach(function (s) {
-              var pic = document.createElement('picture')
-              var src = document.createElement('source')
-              src.setAttribute('type', 'image/webp')
-              src.setAttribute('srcset', webpName(s.public_path, s.sha256))
-              var img = el('img')
-              img.src = vurl(s.public_path, s.sha256)
-              img.alt = s.caption || ''
-              img.loading = 'lazy'
-              pic.appendChild(src)
-              pic.appendChild(img)
-              rel.appendChild(pic)
-            })
-            if (rel.children.length) left.appendChild(rel)
-            var kv = el('dl', 'xc2-kv')
-            ;(c.screenshots || []).forEach(function (s, i) {
-              kv.appendChild(el('dt', null, '截图 ' + (i + 1) + ' SHA256'))
-              kv.appendChild(el('dd', null, s.sha256 || '-'))
-            })
-            left.appendChild(kv)
-            body.appendChild(left)
-
-            var right = el('div')
-            ;(c.acceptance_ref || []).forEach(function (fid) {
-              var f = feats.filter(function (x) { return x.feature === fid })[0]
-              if (!f) return
-              var line = el('div', null, '')
-              line.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px;'
-              line.appendChild(el('a', null, FEATURE_LABELS[fid] || fid)).href = '#feat-' + fid
-              line.appendChild(badge(f.status))
-              right.appendChild(line)
-            })
-            if (!right.children.length) right.appendChild(el('p', 'xc-feat-note', '关联验收记录待补。'))
-            body.appendChild(right)
-            sec.appendChild(body)
-            host.appendChild(sec)
-          })
-        }
-
-        var stamp = document.querySelector('[data-ssot="updated-stamp"]')
-        var retry = document.getElementById('retry-evidence')
-        function renderLatest(data) {
-          if (!data || !Array.isArray(data.platforms) || !Array.isArray(data.evidence?.features) ||
-              !Array.isArray(data.cases)) throw new Error('Incomplete public verification data')
-
-          // Render offscreen. A bad record cannot erase an earlier valid display.
-          var platforms = document.createDocumentFragment()
-          var totals = document.createDocumentFragment()
-          var features = document.createDocumentFragment()
-          var cases = document.createDocumentFragment()
-          renderPlatforms(data, platforms, totals)
-          renderFeatures(data, features)
-          renderCaseEvidence(data, cases)
-          if (!platforms.childNodes.length) platforms.append(el('p', '', '暂未公开平台汇总。'))
-          if (!features.childNodes.length) features.append(el('p', '', '本次更新没有公开的功能验收记录。'))
-          if (!cases.childNodes.length) cases.append(el('p', '', '本次更新没有公开的客户验收记录。'))
-          document.getElementById('plat-grid').replaceChildren(platforms)
-          document.getElementById('cap-strip').replaceChildren(totals)
-          document.getElementById('feat-list').replaceChildren(features)
-          document.getElementById('case-evidence').replaceChildren(cases)
-          stamp.textContent = data.data_updated_at ? '验证资料更新于 ' + data.data_updated_at : '已读取公开验证资料。'
-        }
-        async function refreshEvidence() {
-          if (retry.disabled) return
+        const details = document.getElementById('download-evidence')
+        const source = document.getElementById('download-evidence-source')
+        const status = document.getElementById('evidence-status')
+        const list = document.getElementById('evidence-files')
+        const retry = document.getElementById('retry-evidence')
+        async function loadRecord() {
+          if (!details.open || retry.disabled || list.children.length) return
           retry.disabled = true
+          status.textContent = '正在读取下载校验记录…'
           try {
-            var data = await window.XCReleaseData.fetchJson('/site/data/public-site.json')
-            renderLatest(data)
+            const record = await window.XCReleaseData.fetchJson(source.getAttribute('href'))
+            if (record?.version !== details.dataset.version || !Array.isArray(record.artifacts) || !record.artifacts.length) {
+              throw new Error('Missing download verification')
+            }
+            const rows = record.artifacts.map(file => {
+              if (typeof file?.filename !== 'string' || !file.filename || !Number.isSafeInteger(file.bytes) ||
+                  file.bytes <= 0 || typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(file.sha256)) {
+                throw new Error('Incomplete download verification')
+              }
+              const row = document.createElement('li')
+              const hash = document.createElement('code')
+              hash.textContent = file.sha256
+              row.append(file.filename + ' · ' + file.bytes + ' 字节', hash)
+              return row
+            })
+            list.replaceChildren(...rows)
+            status.textContent = '已读取 ' + rows.length + ' 个文件的校验记录。'
             retry.hidden = true
           } catch {
-            stamp.textContent = '最新验证资料暂时无法读取。已归档的验收记录仍可查阅。'
+            status.textContent = '下载校验原件暂时无法读取。可以重试，或直接打开原件。'
             retry.hidden = false
           } finally {
             retry.disabled = false
           }
         }
-        retry.addEventListener('click', function () {
-          if (window.XCReleaseData) refreshEvidence()
+        details.addEventListener('toggle', loadRecord)
+        retry.addEventListener('click', () => {
+          if (window.XCReleaseData) loadRecord()
           else window.location.reload()
         })
-        refreshEvidence()
       })()
     </script>
   </body>

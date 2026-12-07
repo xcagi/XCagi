@@ -41,28 +41,43 @@ it('ships the historical machine records and verifies the snapshot against their
   expect(history.querySelectorAll('a[href]').length).toBeGreaterThan(0)
 })
 
-it('keeps machine evidence readable when the live verification request fails', async () => {
+it('reads the published download record on demand and retries a failed read', async () => {
   const source = page('verify.html')
-  const historyText = source.getElementById('verified-history')!.textContent
   document.body.replaceChildren(...Array.from(source.body.childNodes, node => document.importNode(node, true)))
-  const request = vi.fn(async () => ({
-    ok: false, status: 503, headers: { get: () => 'application/json' },
+  const details = document.querySelector<HTMLDetailsElement>('#download-evidence')!
+  const stamp = document.querySelector('[data-ssot="updated-stamp"]')!.textContent
+  const sourcePath = document.querySelector('#download-evidence-source')!.getAttribute('href')!
+  const record = JSON.parse(read(sourcePath.slice(1))) as {
+    version: string; artifacts: { filename: string; bytes: number; sha256: string }[]
+  }
+  let data: unknown = null
+  const request = vi.fn(async (_url: string) => ({
+    ok: data !== null, status: data === null ? 503 : 200,
+    headers: { get: () => 'application/json' }, json: async () => data,
   }))
   vi.stubGlobal('fetch', request)
   runInThisContext(read('release-data.js'))
-  const verify = Array.from(source.scripts).find(script =>
-    !script.src && script.textContent?.includes('/site/data/public-site.json'),
-  )
-  expect(verify).toBeDefined()
-  runInThisContext(verify!.textContent!)
-  await vi.waitFor(() => {
-    expect(document.querySelector('[data-ssot="updated-stamp"]')?.textContent).toContain('暂时无法读取')
-  })
-  expect(request.mock.calls.length).toBeGreaterThan(0)
-  expect(document.getElementById('verified-history')?.textContent).toBe(historyText)
-  expect(document.getElementById('retry-evidence')?.hidden).toBe(false)
+  const script = Array.from(source.scripts).find(node => !node.src && node.textContent?.includes('function loadRecord()'))!
+  runInThisContext(script.textContent!)
+  expect(document.body.textContent).toContain('18/18')
+  expect(request).not.toHaveBeenCalled()
+  details.open = true
+  details.dispatchEvent(new Event('toggle'))
+  const retry = document.querySelector<HTMLButtonElement>('#retry-evidence')!
+  await vi.waitFor(() => expect(retry.hidden).toBe(false))
+  expect(document.getElementById('evidence-status')!.textContent).toContain('暂时无法读取')
+  data = { ...record, artifacts: [{ filename: 'incomplete' }] }
+  retry.click()
+  await vi.waitFor(() => expect(retry.disabled).toBe(false))
+  expect(document.querySelectorAll('#evidence-files li')).toHaveLength(0)
+  data = record
+  retry.click()
+  await vi.waitFor(() => expect(retry.hidden).toBe(true))
+  expect(document.querySelector('[data-ssot="updated-stamp"]')!.textContent).toBe(stamp)
+  const rows = Array.from(document.querySelectorAll('#evidence-files li'), row => row.textContent)
+  expect(rows).toEqual(record.artifacts.map(file => file.filename + ' · ' + file.bytes + ' 字节' + file.sha256))
+  for (const [url] of request.mock.calls) expect(url).toBe(sourcePath)
 })
-
 
 it('uses platform names without obsolete mobile product labels on public pages and AI reference text', () => {
   for (const name of ['index.html', 'download.html', 'services.html', 'solutions.html', 'release-data.js', 'llms.txt']) {
