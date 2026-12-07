@@ -308,6 +308,7 @@ def verify_platform(
     if len(events) > MAX_RENDERER_EVENTS:
         blockers.add("renderer_event_limit_exceeded")
     previous_event = start
+    injected_crash_observed = False
     for value in events[:MAX_RENDERER_EVENTS]:
         event = _object(value)
         when = _stamp(event.get("timestamp_utc"))
@@ -340,6 +341,10 @@ def verify_platform(
             and began <= when <= finished
         ):
             blockers.add("unexpected_renderer_event")
+        else:
+            injected_crash_observed = True
+    if not injected_crash_observed:
+        blockers.add("injected_renderer_crash_event_missing")
     return {
         "passed": not blockers,
         "verification_scope": "measurement_validation",

@@ -53,7 +53,13 @@ def raw_report(platform: str) -> dict:
         "requested_duration_seconds": 28800,
         "status": "completed",
         "blockers": [],
-        "events": [],
+        "events": [
+            {
+                "kind": "renderer_crash",
+                "phase": "renderer_crash",
+                "timestamp_utc": cases["renderer_crash"]["started_at"],
+            }
+        ],
         "started_at": START.isoformat(),
         "finished_at": (START + timedelta(seconds=28920)).isoformat(),
         "machine": {
@@ -392,6 +398,31 @@ def test_expected_injected_renderer_crash_event_is_allowed():
     result = verify_platform(payload, platform="windows", release_sha=SHA, product_version=VERSION)
     assert result["passed"] is True
     assert result["summary"]["renderer_event_count"] == 1
+
+
+@pytest.mark.parametrize("fault", ["missing", "before", "after", "page_error", "malformed"])
+def test_crash_scenario_requires_matching_original_event(fault):
+    payload = raw_report("windows")
+    event = payload["events"][0]
+    scenario = payload["scenarios"]["renderer_crash"]
+    if fault == "missing":
+        payload["events"] = []
+    elif fault == "before":
+        event["timestamp_utc"] = (
+            datetime.fromisoformat(scenario["started_at"]) - timedelta(seconds=1)
+        ).isoformat()
+    elif fault == "after":
+        event["timestamp_utc"] = (
+            datetime.fromisoformat(scenario["finished_at"]) + timedelta(seconds=1)
+        ).isoformat()
+    elif fault == "page_error":
+        event["kind"] = "renderer_page_error"
+    else:
+        payload["events"] = [None]
+    assert scenario["passed"] and scenario["crashed_observed"] and scenario["recovered"]
+    result = verify_platform(payload, platform="windows", release_sha=SHA, product_version=VERSION)
+    assert result["passed"] is False
+    assert "injected_renderer_crash_event_missing" in result["blockers"]
 
 
 @pytest.mark.parametrize("fault", ["missing", "not_array", "malformed", "overflow"])
