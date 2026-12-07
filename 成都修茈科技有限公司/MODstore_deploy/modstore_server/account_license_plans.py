@@ -180,13 +180,16 @@ def public_commercial_terms() -> dict[str, Any]:
 
 def public_personal_experience_summary() -> str:
     """Describe the current personal license, not an enterprise trial."""
-    plan = account_license_plan(PERSONAL_PLAN_ID)
-    if not plan or type(plan.get("amount_cents")) is not int:
-        return "本轮未能读取个人体验授权，请以官网价格页为准。"
-    features = "；".join(plan.get("features") or [])
+    plan = account_license_plan(PERSONAL_PLAN_ID) or {}
+    amount = plan.get("amount_cents")
+    if type(amount) is not int or amount != 0 or plan.get("license_type") != "free":
+        return "本轮未能核实个人免费体验授权，请查看[官网价格说明](/pricing.html)。"
+    description = plan.get("description") or ""
+    raw_features = plan.get("features")
+    features = [s for s in raw_features if isinstance(s, str) and s.strip()] if isinstance(raw_features, list) else []
+    scope = "；".join(["不含企业业务模块", *features])
     return (
-        f"**个人免费体验**：¥{plan['amount_cents'] / 100:g}，{plan['description']}"
-        f"不含企业业务模块；{features}。"
+        f"**个人免费体验**：¥0，{description}{scope}。"
         "[免费体验个人版](/market/account-plans?plan=saas-personal-free&source=official-site)。"
     )
 

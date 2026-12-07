@@ -17,6 +17,7 @@ import pytest
 from app.application.agent_runtime.pipeline import (
     agent_runtime_hooks_enabled,
     completion_usage,
+    memory_capture_enabled,
     meter_llm_call,
     recall_knowledge_context,
     remember_run_outcome,
@@ -75,6 +76,25 @@ class TestAgentRuntimeHooksSwitch:
         assert agent_runtime_hooks_enabled() is True
         monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
         assert agent_runtime_hooks_enabled() is True
+
+    @pytest.mark.parametrize(
+        "hook, capture, context, expected_hook, expected_capture",
+        [
+            ("", "", {}, False, True),
+            ("garbage", "garbage", {}, False, True),
+            ("on", "off", {}, True, False),
+            ("on", "on", {"memory_capture_enabled": False}, True, False),
+            ("off", "on", {}, False, True),
+            ("\t", "no", {}, False, False),
+        ],
+    )
+    def test_hook_and_capture_keep_distinct_contracts(
+        self, monkeypatch, hook, capture, context, expected_hook, expected_capture
+    ):
+        monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", hook)
+        monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", capture)
+        assert agent_runtime_hooks_enabled() is expected_hook
+        assert memory_capture_enabled(context) is expected_capture
 
 
 class TestHooksGatePipelineContracts:
