@@ -17,6 +17,7 @@ from app.application.dataset_rag.models import (
     _source_synced_at,
     _utc_now_iso,
 )
+from app.application.dataset_rag.qa_pairs import scoped_qa_pairs
 from app.application.dataset_rag.rebuild_coordinator import (
     RebuildCoordinator,
     _empty_rebuild_queue_summary,
@@ -101,6 +102,7 @@ class DatasetStatus:
                 "dataset_id": dataset_id,
                 "document_count": 0,
                 "chunk_count": 0,
+                "qa_pair_count": 0,
                 "documents": [],
                 "tenant_ids": [],
                 "versions": [],
@@ -145,7 +147,9 @@ class DatasetStatus:
             if isinstance(chunk.metadata, dict)
             and isinstance(chunk.metadata.get("_embedding"), list)
         )
+        qa_pair_count = len(scoped_qa_pairs(state.index, tenant_id_filter))
         index = dict(state.index or {})
+        index.pop("qa_pairs", None)
         if tenant_id_filter:
             index.update(
                 {
@@ -182,6 +186,7 @@ class DatasetStatus:
             "dataset_id": dataset_id,
             "document_count": len(documents),
             "chunk_count": len(chunks),
+            "qa_pair_count": qa_pair_count,
             "documents": [doc.to_dict() for doc in documents] if include_documents else [],
             "tenant_ids": sorted({doc.tenant_id for doc in documents}),
             "versions": sorted({doc.version_label for doc in documents}),

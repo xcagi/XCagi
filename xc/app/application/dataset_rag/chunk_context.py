@@ -31,14 +31,22 @@ def _leading_heading(text: str) -> str:
     return match.group(2).strip()[:_MAX_SECTION_CHARS] if match else ""
 
 
+def _has_internal_heading(text: str) -> bool:
+    body = text.lstrip()
+    first = _HEADING.match(body)
+    return _HEADING.search(body, first.end() if first else 0) is not None
+
+
 def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -> str:
     """把命中块扩展到同一章节的完整正文（small-to-big）；不跨文档/版本/章节。"""
     metadata = getattr(chunk, "metadata", None) or {}
     text = str(getattr(chunk, "text", "") or "")
-    title = str(metadata.get("section") or "") or _leading_heading(text)
-    if not title:
+    title = _leading_heading(text) or str(metadata.get("section") or "")
+    if not title or _has_internal_heading(text):
         return text
     document_id = str(metadata.get("document_id") or "")
+    if not document_id:
+        return text
     version = metadata.get("document_version")
     siblings_scoped = sorted(
         (
@@ -49,67 +57,58 @@ def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -
         ),
         key=lambda item: (item.char_start, item.chunk_index),
     )
-    # 章节起点：优先找正文里带标题的那一块（它本身往往还没被写入 section 元数据），
-    # 找不到再退回 section 相同的块。
-    anchor = next(
+    position = next(
         (
-            index
-            for index, item in enumerate(siblings_scoped)
-            if _leading_heading(item.text) == title
+            i
+            for i, item in enumerate(siblings_scoped)
+            if item.chunk_index == chunk.chunk_index
+            and item.char_start == chunk.char_start
+            and item.char_end == chunk.char_end
+            and item.text == text
         ),
         None,
     )
-    if anchor is None:
-        anchor = next(
-            (
-                index
-                for index, item in enumerate(siblings_scoped)
-                if str((getattr(item, "metadata", None) or {}).get("section") or "") == title
-            ),
-            None,
-        )
-    if anchor is None:
-        return text
-    scoped = [siblings_scoped[anchor]]
-    for item in siblings_scoped[anchor + 1 :]:
-        section = str((getattr(item, "metadata", None) or {}).get("section") or "")
-        if section and section != title:
-            break
-        scoped.append(item)
-    if len(scoped) <= 1:
-        return text
-    position = next((index for index, item in enumerate(scoped) if item is chunk), None)
     if position is None:
-        position = next(
-            (
-                index
-                for index, item in enumerate(scoped)
-                if item.char_start == getattr(chunk, "char_start", None) and item.text == text
-            ),
-            0,
-        )
+        return text
+    # Find this occurrence, including its heading. Any later heading starts a
+    # new section even when its text happens to match the current title.
+    start = end = position
+    while start > 0 and not _leading_heading(siblings_scoped[start].text):
+        previous = siblings_scoped[start - 1]
+        previous_title = _leading_heading(previous.text) or (previous.metadata or {}).get("section")
+        if previous_title != title or _has_internal_heading(previous.text):
+            break
+        start -= 1
+    while end + 1 < len(siblings_scoped):
+        following = siblings_scoped[end + 1]
+        if (
+            _HEADING.search(following.text.lstrip())
+            or (following.metadata or {}).get("section") != title
+        ):
+            break
+        end += 1
     # 从命中块向两侧扩展，保证命中内容一定在预算内。
     budget = max(1, int(max_chars))
-    parts: list[str] = [str(scoped[position].text or "")]
+    parts: list[str] = [text]
     used = len(parts[0])
     left, right = position - 1, position + 1
-    while used < budget and (left >= 0 or right < len(scoped)):
-        if left >= 0:
-            candidate = str(scoped[left].text or "")
-            if used + len(candidate) <= budget:
+    while used < budget and (left >= start or right <= end):
+        if left >= start:
+            candidate = str(siblings_scoped[left].text or "")
+            if used + 1 + len(candidate) <= budget:
                 parts.insert(0, candidate)
-                used += len(candidate)
+                used += 1 + len(candidate)
                 left -= 1
             else:
                 left = -1
-        if right < len(scoped):
-            candidate = str(scoped[right].text or "")
-            if used + len(candidate) <= budget:
+        if right <= end:
+            candidate = str(siblings_scoped[right].text or "")
+            if used + 1 + len(candidate) <= budget:
                 parts.append(candidate)
-                used += len(candidate)
+                used += 1 + len(candidate)
                 right += 1
             else:
-                right = len(scoped)
+                right = end + 1
     return "\n".join(part for part in parts if part)
 
 
