@@ -1,29 +1,14 @@
 import { req, authHeaders } from './shared'
 import type { RequestJsonInit } from '../infrastructure/http/client'
-import type { LlmBillingSettings, LlmModelPricing } from '../composables/useLlmPricingDisplay'
+import type { LlmBillingSettings } from '../composables/useLlmPricingDisplay'
+import type { LlmCatalogModelRow, LlmProviderStatus } from '../domain/llm/types'
+export type { LlmCatalogModelRow } from '../domain/llm/types'
 
-export interface LlmStatusRow extends Record<string, unknown> {
-  provider: string
-  label?: string
-  has_user_override?: boolean
-  has_platform_key?: boolean
-  masked_key?: string
-}
+export type LlmStatusRow = LlmProviderStatus & Record<string, unknown>
 
 export interface LlmStatusResponse extends Record<string, unknown> {
   fernet_configured?: boolean
   providers?: LlmStatusRow[]
-}
-
-export interface LlmCatalogModelRow {
-  id: string
-  category?: string
-  capability?: Record<string, unknown> & {
-    l3_status?: string
-    l1_status?: string
-    platform_billing_ok?: boolean
-  }
-  pricing?: LlmModelPricing
 }
 
 export interface LlmCatalogProvider {

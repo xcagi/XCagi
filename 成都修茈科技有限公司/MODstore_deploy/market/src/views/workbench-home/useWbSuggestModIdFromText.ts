@@ -1,5 +1,6 @@
 import { ref, computed, reactive, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { LLM_CATEGORY_ORDER } from '../../composables/llmCatalogModelHelpers'
 import { readPlatformChatModePreference, writePlatformChatModePreference } from '../../utils/workbenchPlatformChatMode'
 import type { SixDimensionReport } from '../../types/sixDimension'
 import type { AgentBot } from '../../utils/agentBots'
@@ -45,7 +46,6 @@ function suggestModIdFromText(raw: string): string {
   return t
 }
 /** 与后端 llm_model_taxonomy.CATEGORY_ORDER 一致 */
-const LLM_CATEGORY_ORDER = ['llm', 'vlm', 'image', 'video', 'other']
 const router = useRouter()
 const route = useRoute()
 const wbSidebar = useWorkbenchSidebarStore()
