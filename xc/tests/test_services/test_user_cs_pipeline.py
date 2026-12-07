@@ -494,23 +494,23 @@ class TestBuildPipelineFunnelSummary:
 class TestRecordReconciliation:
     """测试回款核销闭环。"""
 
-    def test_record_sets_reconciled_stage(self, mock_pipeline_roots):
+    def test_prepayment_preserves_actual_stage(self, mock_pipeline_roots):
         doc = record_reconciliation(1, amount_yuan="1000.00", order_ref="MOD001")
-        assert doc["stage"] == "reconciled"
+        assert doc["stage"] == "idle"
         assert doc["reconciliation"]["status"] == "reconciled"
         assert doc["reconciliation"]["amount_yuan"] == "1000.00"
         assert doc["reconciliation"]["order_ref"] == "MOD001"
 
-    def test_record_advances_from_delivered(self, mock_pipeline_roots):
+    def test_unverified_delivery_stage_preserved(self, mock_pipeline_roots):
         set_pipeline_stage(1, "delivered")
         doc = record_reconciliation(1, amount_yuan="88.00", order_ref="MOD002")
-        assert doc["stage"] == "reconciled"
+        assert doc["stage"] == "delivered"
 
     def test_record_idempotent_overwrites(self, mock_pipeline_roots):
         record_reconciliation(1, amount_yuan="100.00", order_ref="MOD001")
         doc = record_reconciliation(1, amount_yuan="200.00", order_ref="MOD001")
         assert doc["reconciliation"]["amount_yuan"] == "200.00"
-        assert doc["stage"] == "reconciled"
+        assert doc["stage"] == "idle"
 
     def test_record_keeps_source(self, mock_pipeline_roots):
         doc = record_reconciliation(
@@ -528,16 +528,16 @@ class TestBuildClosedLoopStatus:
         assert status["delivered"] is False
         assert status["reconciled"] is False
 
-    def test_reconciled_is_closed(self, mock_pipeline_roots):
+    def test_payment_only_waits_for_delivery(self, mock_pipeline_roots):
         record_reconciliation(1, amount_yuan="100.00", order_ref="MOD001")
         status = build_closed_loop_status(1)
-        assert status["closed"] is True
-        assert status["delivered"] is True
+        assert status["closed"] is False
+        assert status["delivered"] is False
         assert status["reconciled"] is True
         assert status["reconciliation"]["amount_yuan"] == "100.00"
 
     def test_returns_stage_label(self, mock_pipeline_roots):
         record_reconciliation(1, amount_yuan="100.00", order_ref="MOD001")
         status = build_closed_loop_status(1)
-        assert status["stage"] == "reconciled"
-        assert status["stage_label"] == "已核销"
+        assert status["stage"] == "idle"
+        assert status["stage_label"] == "未接触"
