@@ -293,7 +293,7 @@ class _MarketWalletResponse:
 
 class _MarketWalletClient:
     def __init__(self, responses: list[_MarketWalletResponse], calls: list[dict]):
-        self._responses = list(responses)
+        self._responses = responses
         self._calls = calls
 
     def __enter__(self):
@@ -301,6 +301,10 @@ class _MarketWalletClient:
 
     def __exit__(self, exc_type, exc, tb):
         return False
+
+    def get(self, url, *, headers=None):
+        self._calls.append({"url": url, "headers": headers or {}})
+        return self._responses.pop(0)
 
     def post(self, url, *, headers=None, json=None):
         self._calls.append({"url": url, "headers": headers or {}, "json": json or {}})
@@ -323,7 +327,8 @@ def test_model_usage_ledger_debits_market_wallet(tmp_path, monkeypatch):
             200,
             {
                 "ok": True,
-                "hold": {"hold_no": "AIH123", "amount": "0.04", "status": "held"},
+                "hold": {"hold_no": "AIH123", "amount": "0.04", "status": "held",
+                         "request_id": "run-market:llm-1", "preauth_transaction_id": 7},
                 "balance": "0.96",
             },
         ),
@@ -337,11 +342,13 @@ def test_model_usage_ledger_debits_market_wallet(tmp_path, monkeypatch):
                     "settled_amount": "0.04",
                     "status": "settled",
                     "request_id": "run-market:llm-1",
+                    "preauth_transaction_id": 7,
                 },
                 "balance": "0.96",
             },
         ),
     ]
+    responses.append(_MarketWalletResponse(200, {"ok": True, "hold": dict(responses[-1].json()["hold"])}))
     monkeypatch.setattr(
         model_usage.httpx,
         "Client",
@@ -378,7 +385,8 @@ def test_model_usage_ledger_debits_market_wallet(tmp_path, monkeypatch):
     assert calls[0]["json"]["amount"] == "0.04"
     assert calls[1]["url"] == "http://market.test/api/wallet/ai/settle"
     assert duplicate["usage_id"] == entry["usage_id"]
-    assert len(calls) == 2
+    assert calls[2]["url"].endswith("/wallet/ai/holds/AIH123")
+    assert len(calls) == 3
 
 
 def test_model_usage_ledger_records_market_wallet_insufficient_balance(tmp_path, monkeypatch):

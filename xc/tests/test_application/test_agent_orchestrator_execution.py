@@ -219,10 +219,19 @@ def test_agent_orchestrator_refunds_market_wallet_when_charged_tool_fails(monkey
         def __exit__(self, exc_type, exc, tb):
             return False
 
+        def get(self, url, *, headers=None):
+            assert url.endswith("/holds/AIH-MARKET")
+            return FakeMarketResponse({"ok": True, "hold": {
+                "hold_no": "AIH-MARKET", "amount": "0.02", "settled_amount": "0.02",
+                "preauth_transaction_id": 1, "status": "settled",
+                "request_id": market_calls[0]["json"]["request_id"],
+            }})
+
         def post(self, url, *, headers=None, json=None):
             market_calls.append({"url": url, "headers": headers or {}, "json": json or {}})
             response = self._responses.pop(0)
-            if url.endswith("/settle"):
+            if "hold" in response._body:
+                response._body["hold"]["preauth_transaction_id"] = 1
                 response._body["hold"]["request_id"] = market_calls[0]["json"]["request_id"]
             return response
 
@@ -1116,3 +1125,94 @@ def test_employee_tool_denial_creates_no_wallet_debit_or_new_usage(tmp_path, mon
     assert call.metadata["billing_status"] == "tenant_budget_exceeded"
     assert model_usage.get_model_wallet("u1")["balance_units"] == 20
     assert model_usage.list_model_usage_entries(run_id=run.run_id) == []
+
+
+@pytest.mark.parametrize("fault", ["empty_settle", "wrong_readback", "wrong_preauthorization"])
+def test_real_market_billing_blocks_tool_on_unconfirmed_receipt(tmp_path, monkeypatch, fault):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    import httpx
+
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+    from app.infrastructure.billing import model_usage
+
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "market")
+    monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "fixture-owner")
+    remote = tmp_path / "market.sqlite"
+    with closing(sqlite3.connect(remote)) as db:
+        db.execute("CREATE TABLE settled (request_id TEXT PRIMARY KEY, amount TEXT)")
+    calls = []
+    hold = {"hold_no": "H", "status": "held", "preauth_transaction_id": 1}
+
+    def dispatch(request):
+        assert request.headers["Authorization"] == "Bearer fixture-owner"
+        operation = request.url.path.rsplit("/", 1)[-1]
+        calls.append(operation)
+        if operation == "preauthorize":
+            body = json.loads(request.content)
+            hold.update(amount=body["amount"], request_id=body["request_id"])
+            if fault == "wrong_preauthorization":
+                return httpx.Response(
+                    200, json={"ok": True, "hold": {**hold, "request_id": "other"}}
+                )
+        elif operation == "settle":
+            if fault == "empty_settle":
+                return httpx.Response(200, json={})
+            hold.update(
+                status="settled", settled_amount=json.loads(request.content)["actual_amount"]
+            )
+            with closing(sqlite3.connect(remote)) as db:
+                db.execute(
+                    "INSERT INTO settled VALUES (?, ?)",
+                    (hold["request_id"], hold["settled_amount"]),
+                )
+                db.commit()
+        else:
+            assert operation == "H" and request.method == "GET"
+            return httpx.Response(200, json={"ok": True, "hold": {**hold, "request_id": "other"}})
+        return httpx.Response(200, json={"ok": True, "hold": hold})
+
+    client_type = httpx.Client
+    monkeypatch.setattr(
+        model_usage.httpx,
+        "Client",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(dispatch), **kwargs),
+    )
+    plan = PlanGraph(
+        plan_id="receipt",
+        intent="business_db_read",
+        nodes=[
+            WorkflowNode(
+                node_id="read_products",
+                tool_id="business_db",
+                action="read",
+                params={"entity": "products", "keyword": "5003"},
+                risk="low",
+                idempotent=True,
+            )
+        ],
+    )
+    with patch("app.application.facades.tools_facade.execute_registered_workflow_tool") as execute:
+        run = AgentOrchestrator(repository=InMemoryAgentRunRepository()).start_run_from_plan(
+            user_id="u1", message="查产品", plan=plan, runtime_context={"source": "billing-test"}
+        )
+    execute.assert_not_called()
+    assert run.tool_calls[0].output["error_code"] == "tool_billing_blocked"
+    with model_usage._usage_db() as db:
+        entry, state = model_usage._read_entry(db, hold["request_id"])
+    assert state == "pending" and entry["billing_status"] == "market_debit_pending"
+    with closing(sqlite3.connect(remote)) as db:
+        rows = db.execute("SELECT request_id, amount FROM settled").fetchall()
+    assert rows == ([(hold["request_id"], hold["amount"])] if fault == "wrong_readback" else [])
+    assert (
+        calls
+        == {
+            "empty_settle": ["preauthorize", "settle"],
+            "wrong_readback": ["preauthorize", "settle", "H"],
+            "wrong_preauthorization": ["preauthorize"],
+        }[fault]
+    )

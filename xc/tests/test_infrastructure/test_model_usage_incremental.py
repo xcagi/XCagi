@@ -368,7 +368,7 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
     def remote(request):
         nonlocal inject_fault, refund_timeout
         operation = request.url.path.rsplit("/", 1)[-1]
-        payload = json.loads(request.content)
+        payload = json.loads(request.content) if request.content else {}
         calls.append((str(request.url), payload))
         if operation == "settle":
             charges.setdefault(payload["idempotency_key"], payload["actual_amount"])
@@ -398,9 +398,10 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
             if fault == "empty_object":
                 return httpx.Response(200, json={})
             return httpx.Response(200, text="incomplete reply")
-        hold = {"hold_no": "H", "request_id": "remote-http"}
-        if operation == "settle":
-            hold.update(status="settled", settled_amount=charges[payload["idempotency_key"]])
+        hold = {"hold_no": "H", "request_id": "remote-http", "amount": "0.07",
+                "status": "held", "preauth_transaction_id": 7}
+        if operation == "settle" or request.method == "GET":
+            hold.update(status="settled", settled_amount=charges["remote-http:settle"])
         return httpx.Response(200, json={"ok": True, "hold": hold, "balance": "9.93"})
 
     client_type = httpx.Client
@@ -582,9 +583,15 @@ def test_incomplete_market_refund_stays_recoverable(ledger, monkeypatch, bad):
     keys = []
 
     def dispatch(request):
+        hold = {"hold_no": "H", "request_id": "reconcile", "amount": "0.07",
+                "status": "held", "preauth_transaction_id": 7}
+        if request.method == "GET" or request.url.path.endswith("/settle"):
+            return httpx.Response(200, json={"ok": True, "hold": {
+                **hold, "status": "settled", "settled_amount": "0.07",
+            }})
         body = json.loads(request.content)
-        if not request.url.path.endswith("/refund"):
-            return httpx.Response(200, json={"ok": True, "hold": {"hold_no": "H"}})
+        if request.url.path.endswith("/preauthorize"):
+            return httpx.Response(200, json={"ok": True, "hold": hold})
         keys.append(body["idempotency_key"])
         with closing(sqlite3.connect(remote)) as db:
             db.execute(
@@ -637,3 +644,76 @@ def test_incomplete_market_refund_stays_recoverable(ledger, monkeypatch, bad):
         assert db.execute("SELECT key, hold, amount FROM refunds").fetchall() == [
             ("original", "H", "0.07")
         ]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {},
+        {"preauth_transaction_id": True},
+        {"preauth_transaction_id": 15},
+        {"settled_amount": "0.071"},
+        {"amount": "0.06"},
+        {"request_id": "other"},
+        {"status": "held"},
+        {"settlement_transaction_id": False},
+    ],
+)
+def test_historical_complete_market_receipt_is_reconciled_read_only(ledger, monkeypatch, invalid):
+    monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "original")
+    monkeypatch.setenv("MODEL_USAGE_MARKET_BASE_URL", "https://market.test")
+    frozen = usage._prepare_market_request("u", 7)
+    original = {
+        **legacy_entry("old-market", 7),
+        "billing_source": "market_wallet",
+        "market_request": frozen,
+        "wallet_debit": {
+            "backend": "market",
+            "status": "debited",
+            "hold_no": "H",
+            "preauthorize": {"hold": {"hold_no": "H", "preauth_transaction_id": 11}},
+            "settle": {},
+        },
+    }
+    with usage._usage_db(write=True) as db:
+        usage._save_entry(db, original)
+    committed = {
+        "hold_no": "H",
+        "request_id": "old-market",
+        "status": "settled",
+        "amount": "0.07",
+        "settled_amount": "0.07",
+        "preauth_transaction_id": 11,
+        "settlement_transaction_id": None,
+    }
+    responses = [
+        {"ok": True, "hold": {**committed, **invalid}} if invalid else {},
+        {"ok": True, "hold": committed},
+    ]
+    reads = []
+
+    def remote(req):
+        assert req.method == "GET" and req.url.path == "/api/wallet/ai/holds/H"
+        reads.append(req.headers["Authorization"])
+        return httpx.Response(200, json=responses.pop(0))
+
+    client_type = httpx.Client
+    monkeypatch.setattr(
+        usage.httpx,
+        "Client",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(remote), **kwargs),
+    )
+    monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "changed-account")
+    first = usage.record_model_usage(usage_key="old-market", user_id="other", cost_units=999)
+    assert first["billing_status"] == "market_debit_pending" and not reads
+    monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "original")
+    pending = usage.record_model_usage(usage_key="old-market")
+    assert pending["billing_status"] == "market_debit_pending"
+    with pytest.raises(RuntimeError, match="Pending"):
+        usage.export_model_usage_ledger(ledger, retire_database=True)
+    success = usage.record_model_usage(usage_key="old-market")
+    assert success["billing_status"] == "debited"
+    assert success["user_id"] == "u" and success["cost_units"] == 7
+    assert success["wallet_debit"]["settlement_readback"] == committed
+    assert usage.record_model_usage(usage_key="old-market") == success
+    assert reads == ["Bearer original", "Bearer original"] and not responses

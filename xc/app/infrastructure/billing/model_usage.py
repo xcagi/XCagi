@@ -231,6 +231,9 @@ from app.infrastructure.billing.model_usage_market import (
     _prepare_market_request as _prepare_market_request,
 )
 from app.infrastructure.billing.model_usage_market import _strip_bearer as _strip_bearer
+from app.infrastructure.billing.model_usage_market import (
+    _verify_market_debit as _verify_market_debit,
+)
 from app.infrastructure.billing.model_usage_records import record_model_usage as record_model_usage
 from app.infrastructure.billing.model_usage_records import record_tool_usage as record_tool_usage
 from app.infrastructure.billing.model_usage_records import refund_tool_usage as refund_tool_usage
@@ -601,7 +604,14 @@ def _record_usage_entry(
                     for field in ("entry_type", "run_id", "user_id", "provider_id", "model")
                 ):
                     raise ValueError("Usage receipt belongs to a different billing request")
-            if state == "complete":
+            previous_debit = (existing or {}).get("wallet_debit") or {}
+            legacy_readback = previous_debit.get("legacy_readback_only") or (
+                state == "complete"
+                and previous_debit.get("backend") == "market"
+                and previous_debit.get("status") == "debited"
+                and not previous_debit.get("settlement_readback")
+            )
+            if state == "complete" and not legacy_readback:
                 return dict(existing)
             # A crash-recovered market request must reuse the persisted owner,
             # amount and idempotency key, even if a retry supplies different data.
@@ -610,12 +620,18 @@ def _record_usage_entry(
 
                 reserve_entry(db, entry)
             entry = existing or entry
-            backend = entry.get("wallet_backend") or model_usage_wallet_backend()
+            backend = (
+                "market"
+                if legacy_readback
+                else entry.get("wallet_backend") or model_usage_wallet_backend()
+            )
             entry["wallet_backend"] = backend
             uid = _wallet_user_id(entry["user_id"])
             if backend == "market":
-                if "market_request" not in entry:
+                if "market_request" not in entry and not legacy_readback:
                     entry["market_request"] = _prepare_market_request(uid, entry["cost_units"])
+                if legacy_readback:
+                    previous_debit["legacy_readback_only"] = True
                 entry["market_attempts"] = _coerce_int(entry.get("market_attempts")) + 1
                 _save_entry(db, entry, state="pending")
             else:
@@ -640,14 +656,22 @@ def _record_usage_entry(
                 _save_entry(db, entry)
                 return dict(entry)
         # External debit is idempotent and never holds the SQLite writer lock.
-        status, debit = _apply_market_wallet_debit(
-            user_id=entry["user_id"],
-            provider=entry["provider"],
-            model=entry["model"],
-            cost_units=entry["cost_units"],
-            usage_key=key,
-            request=entry["market_request"],
-        )
+        if legacy_readback:
+            status, debit = _verify_market_debit(
+                previous_debit,
+                user_id=entry["user_id"],
+                request_id=key[:128],
+                request=entry.get("market_request") or {},
+            )
+        else:
+            status, debit = _apply_market_wallet_debit(
+                user_id=entry["user_id"],
+                provider=entry["provider"],
+                model=entry["model"],
+                cost_units=entry["cost_units"],
+                usage_key=key,
+                request=entry["market_request"],
+            )
         with _usage_db(write=True) as db:
             existing, state = _read_entry(db, key)
             if state == "complete":
