@@ -21,3 +21,17 @@ export interface LlmStatusResponse {
   providers: LlmProviderStatus[]
   fernet_configured: boolean
 }
+
+/** Model-catalog rows shared by market and desktop presentation. */
+export interface LlmCapability extends Record<string, unknown> {
+  l3_status?: string
+  l1_status?: string
+  platform_billing_ok?: boolean
+}
+
+export interface LlmCatalogModelRow {
+  id: string
+  category?: string
+  capability?: LlmCapability
+  pricing?: import('./llmPricingDisplay').LlmModelPricing
+}

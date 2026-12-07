@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.application.agent_orchestrator.run_model_support import normalize_call_status
+from app.domain.task_lifecycle.native_context import request_context_capacity
 from app.domain.task_lifecycle.results import (
     STATE_DIMENSION_FIELDS,
     STATE_DIMENSION_PROTOCOL,
@@ -654,6 +655,7 @@ def runtime_model_observation(run: AgentRun) -> dict[str, Any]:
         "provider": provider,
         "model": model,
         "llm_trace": trace,
+        "context_capacity": request_context_capacity(request_id, request),
         "context_compression": {
             "source": "agent_runs.native_lifecycle",
             "completed_count": len(completed),

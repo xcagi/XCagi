@@ -21,6 +21,9 @@ class _FakeSyncApi extends MobileApiClient {
   _FakeSyncApi({
     this.failStep = '',
     this.conflicts = const [],
+    this.conflictTotal,
+    this.truncated,
+    this.statusCount,
     this.changes = const [],
     this.cursor = 0,
     this.acked,
@@ -31,6 +34,9 @@ class _FakeSyncApi extends MobileApiClient {
 
   final String failStep;
   final List<Map<String, Object?>> conflicts;
+  int? conflictTotal;
+  bool? truncated;
+  final int? statusCount;
   final List<Map<String, Object?>> changes;
   final int cursor;
   final int? acked;
@@ -79,7 +85,7 @@ class _FakeSyncApi extends MobileApiClient {
   Future<MobileEnvelope<Map<String, Object?>>> syncStatus() async {
     calls.add('status');
     _maybeFail('status');
-    return _ok({'healthy': true, 'conflict_count': conflicts.length});
+    return _ok({'healthy': true, 'conflict_count': statusCount ?? conflicts.length});
   }
 
   @override
@@ -114,7 +120,11 @@ class _FakeSyncApi extends MobileApiClient {
   Future<MobileEnvelope<Map<String, Object?>>> syncConflicts() async {
     calls.add('conflicts');
     _maybeFail('conflicts');
-    return _ok({'items': conflicts});
+    return _ok({
+      'items': conflicts,
+      if (conflictTotal != null) 'total': conflictTotal,
+      if (truncated != null) 'truncated': truncated,
+    });
   }
 
   // 个人页其余加载项离线失败即可（页面会吞掉错误）。
@@ -321,6 +331,76 @@ void main() {
     expect(find.text('已同步：推送 0 条，拉取 0 条变更，1 条冲突待处理'), findsOneWidget);
     expect(find.text('同步冲突 1 条'), findsOneWidget);
     expect(find.text('order #7 云端较新'), findsOneWidget);
+  });
+
+  for (final total in [0, 49, 50, 51, 80]) {
+    test('same-response conflict total $total controls the summary', () async {
+      final count = total > 50 ? 50 : total;
+      final api = _FakeSyncApi(
+        conflicts: List.generate(count, (i) => {'entity_id': i + 1}),
+        conflictTotal: total,
+        truncated: total > count,
+        statusCount: 999,
+      );
+      final result = await runMobileSync(api);
+      expect(result.conflicts, hasLength(count));
+      expect(result.conflictCountText, '$total');
+      expect(result.summary, contains(total == 0 ? '无冲突' : '$total 条冲突待处理'));
+      expect(result.previewNote, total > count ? '仅预览前 50 条' : '');
+      expect(result.summary, isNot(contains('999')));
+    });
+  }
+
+  for (final count in [49, 50]) {
+    test('legacy list of $count conflicts uses a lower bound only at the cap', () async {
+      final result = await runMobileSync(_FakeSyncApi(
+        conflicts: List.generate(count, (i) => {'entity_id': i + 1}),
+        statusCount: 80,
+      ));
+      expect(result.conflictCountText, count == 50 ? '至少 50' : '49');
+      expect(result.truncated, count == 50);
+      expect(result.summary, isNot(contains('80')));
+    });
+  }
+
+  testWidgets('profile shows the same total and all preview rows and replaces them on refresh',
+      (tester) async {
+    tester.view.physicalSize = const Size(430, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final rows = List<Map<String, Object?>>.generate(
+      50, (i) => {'entity_type': 'order', 'entity_id': i + 1},
+    );
+    final api = _FakeSyncApi(conflicts: rows, conflictTotal: 80, truncated: true, statusCount: 7);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(body: ProfileScreen(api: api)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('同步'));
+    await tester.pumpAndSettle();
+    expect(find.text('同步冲突 80 条'), findsOneWidget);
+    expect(find.textContaining('80 条冲突待处理（仅预览前 50 条）'), findsOneWidget);
+    final preview = tester.widget<Text>(find.textContaining('order #50'));
+    expect(preview.data!.split('\n'), hasLength(51));
+    expect(preview.data!.startsWith('仅预览前 50 条\n'), isTrue);
+    expect(preview.maxLines, isNull);
+
+    api.conflictTotal = null;
+    api.truncated = null;
+    await tester.tap(find.text('同步'));
+    await tester.pumpAndSettle();
+    expect(find.text('同步冲突 至少 50 条'), findsOneWidget);
+    expect(find.textContaining('至少 50 条冲突待处理'), findsOneWidget);
+
+    rows.clear();
+    api.conflictTotal = 0;
+    api.truncated = false;
+    await tester.tap(find.text('同步'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('无冲突'), findsOneWidget);
+    expect(find.textContaining('order #50'), findsNothing);
+    expect(find.text('同步冲突 至少 50 条'), findsNothing);
   });
 
   testWidgets('profile 同步 button reports failure', (tester) async {

@@ -591,7 +591,7 @@
           "gdpr"
         ],
         "summary": "查询 GDPR 异步任务状态",
-        "description": "当前版本没有历史任务状态存储，无法核实旧版发出的有效格式编号。",
+        "description": "使用本人申请时返回的 receipt_id 从原审计记录核验受理结果。旧版异步编号缺少历史事实源。",
         "operationId": "gdpr_status_api_gdpr_status__task_id__get",
         "parameters": [
           {
@@ -615,8 +615,18 @@
               }
             }
           },
+          "200": {
+            "description": "查到本人的原申请回执",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GdprTaskReceipt"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "无此任务编号",
+            "description": "无此任务或本人回执",
             "content": {
               "application/json": {
                 "schema": {
@@ -5074,6 +5084,156 @@
             }
           }
         }
+      }
+    },
+    "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/chunks": {
+      "get": {
+        "tags": [
+          "knowledge-v1"
+        ],
+        "summary": "Dataset Document Chunks",
+        "operationId": "dataset_document_chunks_api_knowledge_v1_datasets__dataset_id__documents__document_id__chunks_get",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dataset Document Chunks Api Knowledge V1 Datasets  Dataset Id  Documents  Document Id  Chunks Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Dataset Document Chunks"
+      }
+    },
+    "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/chunks/{chunk_key}": {
+      "patch": {
+        "tags": [
+          "knowledge-v1"
+        ],
+        "summary": "Set Dataset Chunk Enabled",
+        "operationId": "set_dataset_chunk_enabled_api_knowledge_v1_datasets__dataset_id__documents__document_id__chunks__chunk_key__patch",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "chunk_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chunk Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetChunkStateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Dataset Chunk Enabled Api Knowledge V1 Datasets  Dataset Id  Documents  Document Id  Chunks  Chunk Key  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Set Dataset Chunk Enabled"
       }
     },
     "/api/knowledge/v1/status": {
@@ -27971,6 +28131,25 @@
         "type": "object",
         "title": "CursorSuperEmployeeMobileMessageBody"
       },
+      "DatasetChunkStateRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "version"
+        ],
+        "title": "DatasetChunkStateRequest"
+      },
       "DatasetDocumentIngestRequest": {
         "properties": {
           "text": {
@@ -28601,6 +28780,18 @@
               }
             ],
             "title": "Audit Persisted"
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id",
+            "description": "仅供本人核验申请回执的编号"
           }
         },
         "type": "object",

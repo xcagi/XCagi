@@ -92,3 +92,40 @@ def test_same_version_on_another_commit_cannot_replace_nightly_source(tmp_path):
         else:
             assert "Requested source SHA" in checked.stdout
             assert not output.exists()
+
+
+def test_static_build_dependency_install_does_not_download_node_gpu_providers():
+    packaging = jobs()
+    engineering = yaml.safe_load(
+        (ROOT.parent / ".github/workflows/engineering-checks.yml").read_text()
+    )["jobs"]
+    for job, command in [
+        (packaging["frontend"], "bash scripts/package/build-frontend.sh"),
+        (packaging["admin-console"], "npm ci --prefix frontend"),
+        (engineering["web-builds"], "npm ci --no-audit --no-fund"),
+    ]:
+        install = next(step for step in job["steps"] if step.get("run") == command)
+        assert install["env"]["ONNXRUNTIME_NODE_INSTALL"] == "skip"
+
+
+def test_windows_signing_is_opt_in_and_receipt_precedes_upload():
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    mode = inputs["windows_signing_mode"]
+    assert mode["default"] == "unsigned" and mode["options"] == ["unsigned", "signed"]
+    steps = workflow["jobs"]["desktop-windows"]["steps"]
+    resolve = next(step for step in steps if step.get("id") == "windows_signing")
+    assert "'refs/heads/main'" in resolve["run"] and "'xcagi/XCagi'" in resolve["run"]
+    setup = next(step for step in steps if "SSLcom/esigner-codesign@" in step.get("uses", ""))
+    build = next(step for step in steps if step.get("name") == "Build Windows installer")
+    assert setup["if"] == "steps.windows_signing.outputs.required == '1'"
+    assert build["env"]["XCAGI_REQUIRE_WINDOWS_SIGNING"] == "${{ steps.windows_signing.outputs.required }}"
+    for credential in ("ES_USERNAME", "ES_PASSWORD", "CREDENTIAL_ID", "ES_TOTP_SECRET"):
+        assert setup["if"] in build["env"][credential] and f"secrets.{credential}" in build["env"][credential]
+        assert all(credential not in step.get("env", {}) for step in steps if step is not build)
+    verify = next(step for step in steps if "windows-signing-receipt.json" in step.get("run", ""))
+    archive = next(step for step in steps if step.get("with", {}).get("name") == "xcagi-desktop-windows")
+    assert steps.index(resolve) < steps.index(setup) < steps.index(build) < steps.index(verify) < steps.index(archive)
+    assert "verify-windows-signature.ps1" in verify["run"] and "-PassThru" in verify["run"]
+    assert archive["with"]["if-no-files-found"] == "error"
+    assert "needs.candidate-version.outputs.version" in archive["with"]["path"]

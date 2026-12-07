@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 服务器 cron：从 XCMAX 单仓自动更新官网静态、market/dist、MODstore 栈（非 FHD tarball 链）。
+# 服务器 cron：从产品仓库自动更新官网静态、market/dist、MODstore 栈（非 FHD tarball 链）。
 #
 # 环境变量:
-#   XCMAX_ROOT               单仓根，默认 /root/XCMAX
+#   XCMAX_ROOT               仓库根，默认 /root/XCagi
 #   XCMAX_SITE_ROOT          官网逻辑根（symlink），默认 /root/成都修茈科技有限公司
 #   XCMAX_MODSTORE_ROOT      MODstore 部署目录，默认 $XCMAX_SITE_ROOT/MODstore_deploy
 #   XCMAX_GIT_BRANCH         默认 main
@@ -13,7 +13,7 @@
 #   XCMAX_AUTO_UPDATE_LOCK   默认 /tmp/xcmax-site-auto-update.lock
 set -euo pipefail
 
-XCMAX_ROOT="${XCMAX_ROOT:-/root/XCMAX}"
+XCMAX_ROOT="${XCMAX_ROOT:-/root/XCagi}"
 SITE_SUBDIR="成都修茈科技有限公司"
 SITE_ROOT="${XCMAX_SITE_ROOT:-/root/${SITE_SUBDIR}}"
 MODSTORE_ROOT="${XCMAX_MODSTORE_ROOT:-${SITE_ROOT}/MODstore_deploy}"
@@ -52,7 +52,14 @@ git_sync_repo() {
     log "WARN: $label 不是 git 仓库: $dir"
     return 1
   fi
-  git_step "$dir" fetch 180s fetch --progress origin "$BRANCH" || return $?
+  # A shallow clone must stay shallow: a plain fetch would deepen it to the full
+  # history, which for this repository is far larger than the server link can
+  # carry on every cron tick.
+  local fetch_depth=()
+  if [[ -f "$dir/.git/shallow" ]]; then
+    fetch_depth=(--depth 1)
+  fi
+  git_step "$dir" fetch 180s fetch --progress "${fetch_depth[@]}" origin "$BRANCH" || return $?
   local remote_sha local_sha
   remote_sha="$(git -C "$dir" rev-parse "origin/${BRANCH}")" || return $?
   local_sha="$(git -C "$dir" rev-parse HEAD)" || return $?
@@ -66,6 +73,14 @@ git_sync_repo() {
     return 0
   fi
   log "$label 发现更新 ${local_sha:0:12} -> ${remote_sha:0:12}"
+  # A shallow checkout keeps no shared ancestry between two depth-1 tips, so a
+  # fast-forward is impossible there; align the worktree directly instead.
+  if [[ -f "$dir/.git/shallow" ]]; then
+    log "$label 浅克隆，直接 reset --hard origin/${BRANCH}"
+    git_step "$dir" reset 120s reset --hard "origin/${BRANCH}" || return $?
+    echo "$remote_sha"
+    return 0
+  fi
   local merge_status=0
   git_step "$dir" merge 120s merge --ff-only "origin/${BRANCH}" || merge_status=$?
   if [[ "$merge_status" == 0 ]]; then
@@ -305,6 +320,10 @@ paths_changed_since() {
   if [[ -z "$old_sha" || "$old_sha" == "$new_sha" ]]; then
     return 0
   fi
+  # The recorded SHA may belong to a previous repository layout; an unknown
+  # commit means there is no comparable diff, so treat it as "no change".
+  # A partial clone would lazily fetch an unknown commit; probe locally only.
+  GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file -e "${old_sha}^{commit}" 2>/dev/null || return 0
   # Keep non-ASCII paths literal: quoted C-style paths cannot match the
   # Chinese repository prefixes used by the market and corporate site.
   git -C "$repo" -c core.quotePath=false diff --name-only "$old_sha" "$new_sha" | grep -qE "$pattern"
@@ -314,6 +333,11 @@ sync_site_static() {
   local old_sha="$1"
   local new_sha="$2"
   if [[ -z "$old_sha" || "$old_sha" == "$new_sha" ]]; then
+    return 0
+  fi
+  if ! GIT_NO_LAZY_FETCH=1 git -C "$XCMAX_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
+    log "INFO: recorded sha ${old_sha:0:12} is unknown in this repository; publishing current site tree"
+    publish_site_static_to_live
     return 0
   fi
   local changed
@@ -564,8 +588,17 @@ fi
 if [[ -n "${live_release_sha}" ]]; then
   remote_main_sha="$(git -C "$XCMAX_ROOT" rev-parse "origin/${BRANCH}" 2>/dev/null || true)"
   if [[ -n "${remote_main_sha}" && "${live_release_sha}" != "${remote_main_sha}"       && "${XCMAX_FORCE_AUTO_UPDATE:-0}" != "1" ]]; then
-    log "hotfix hold: live release ${live_release_sha:0:12} != origin/${BRANCH} ${remote_main_sha:0:12}; skip overwrite"
-    exit 0
+    # The pinned release SHA may belong to a different repository than the one
+    # this script syncs. A foreign SHA never equals this repo's main tip and
+    # would freeze every cron tick forever, so hold only when the SHA is known
+    # here and genuinely diverges from main.
+    # A partial clone would fetch a missing object from the remote here; the
+    # pinned SHA may simply belongs to another repository, so probe locally only.
+    if GIT_NO_LAZY_FETCH=1 git -C "$XCMAX_ROOT" cat-file -e "${live_release_sha}^{commit}" 2>/dev/null; then
+      log "hotfix hold: live release ${live_release_sha:0:12} != origin/${BRANCH} ${remote_main_sha:0:12}; skip overwrite"
+      exit 0
+    fi
+    log "WARN: live release ${live_release_sha:0:12} is not in ${XCMAX_ROOT}; proceed with site sync"
   fi
 fi
 

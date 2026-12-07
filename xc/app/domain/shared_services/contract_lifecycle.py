@@ -88,6 +88,18 @@ def handle_esign_webhook(
     def confirm(doc: dict[str, Any]) -> bool:
         task = _registered_signing_task(doc, uid=uid, task_id=task_id, provider=provider)
         block = get_contract_block(doc)
+        if provider == "fadada":
+            if (
+                not payload.get("provider_app_id")
+                or task.get("provider_app_id") != payload["provider_app_id"]
+                or task.get("trans_reference_id") != str(uid)
+                or payload.get("trans_reference_id") != str(uid)
+            ):
+                raise ValueError("法大大原签署任务登记不匹配")
+            if task["status"] == "signed":
+                return False
+            if block.get("status") not in {"pending", "sent", "signing", "signed"}:
+                raise ValueError("合同已离开原签署流程")
         if complete_local_task is not None:
             complete_local_task()
         if block.get("status") == "signed" and task["status"] == "signed":

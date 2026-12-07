@@ -248,8 +248,16 @@ async def _fadada_esign_webhook(request: Request) -> PlainTextResponse | JSONRes
     )
 
     form = await request.form()
-    biz_content = str(form.get("bizContent") or "")
-    headers = {k: v for k, v in request.headers.items()}
+    values = form.getlist("bizContent")
+    if len(values) > 1 or (values and not isinstance(values[0], str)):
+        return JSONResponse({"success": False, "error": "签署通知字段不唯一"}, status_code=400)
+    biz_content = values[0] if values else ""
+    headers = {}
+    for key, value in request.headers.items():
+        key = key.lower()
+        if key.startswith("x-fasc-") and key in headers:
+            return JSONResponse({"success": False, "error": "签署通知字段不唯一"}, status_code=400)
+        headers[key] = value
     try:
         verified = verify_fadada_callback_signature(headers, biz_content)
     except NotImplementedError:
@@ -259,11 +267,12 @@ async def _fadada_esign_webhook(request: Request) -> PlainTextResponse | JSONRes
 
     try:
         biz = parse_fadada_callback_biz(biz_content)
-        event = (headers.get("X-FASC-Event") or headers.get("x-fasc-event") or "").strip()
+        event = headers.get("x-fasc-event", "")
         adapter = get_esign_adapter()
         parsed = adapter.parse_webhook(
             {
                 "_fadada_callback": True,
+                "app_id": headers.get("x-fasc-app-id"),
                 "event": event,
                 "biz": biz,
             }

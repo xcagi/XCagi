@@ -6,10 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.public_site_contract import contract_workflow
+
 FHD_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = FHD_ROOT / "scripts" / "package" / "generate-windows-hotfix-pointer.py"
 WORKFLOW = FHD_ROOT / ".github" / "workflows" / "windows-macalign-hotfix.yml"
-ROOT_WORKFLOW = FHD_ROOT.parent / ".github" / "workflows" / "fhd-windows-macalign-hotfix.yml"
+ROOT_WORKFLOW = ".github/workflows/fhd-windows-macalign-hotfix.yml"
 
 
 def _metadata(path: Path, version: str = "1.0.0.1") -> None:
@@ -278,7 +280,7 @@ def test_rejects_release_metadata_version_drift(tmp_path: Path) -> None:
 
 def test_hotfix_workflow_only_retains_a_quarantined_ci_artifact() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    root_workflow = ROOT_WORKFLOW.read_text(encoding="utf-8")
+    root_workflow = contract_workflow(FHD_ROOT.parent, ROOT_WORKFLOW).read_text(encoding="utf-8")
 
     for candidate in (workflow, root_workflow):
         assert "generate-windows-hotfix-pointer.py" in candidate

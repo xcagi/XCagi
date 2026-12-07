@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,16 +17,15 @@ class AuditSourceUnavailable(RuntimeError):
     """The selected audit source cannot provide a complete export."""
 
 
-def _load_records() -> tuple[list[dict[str, Any]], str]:
+def _scan_records(visit: Callable[[dict[str, Any]], None]) -> str:
     path = audit_log_path()
     if not path:
-        return [], "not_configured"
-    records: list[dict[str, Any]] = []
+        return "not_configured"
     incomplete = False
     try:
         target = Path(path)
         if not stat.S_ISREG(target.stat().st_mode):
-            return [], "unavailable"
+            return "unavailable"
         with target.open("rb") as fh:
             for line in fh:
                 if not line.endswith(b"\n"):
@@ -38,15 +38,23 @@ def _load_records() -> tuple[list[dict[str, Any]], str]:
                     if not isinstance(obj, dict):
                         incomplete = True
                         continue
-                    records.append(obj)
-                except (ValueError, UnicodeError):
+                    visit(obj)
+                except (ValueError, UnicodeError, RecursionError):
                     incomplete = True
     except FileNotFoundError:
-        return [], "not_found"
+        return "not_found"
     except OSError:
-        return [], "unavailable"
+        return "unavailable"
+    return "partial" if incomplete else "ready"
+
+
+def _load_records() -> tuple[list[dict[str, Any]], str]:
+    records: list[dict[str, Any]] = []
+    status = _scan_records(records.append)
+    if status not in {"ready", "partial"}:
+        return [], status
     records.reverse()
-    return records, "partial" if incomplete else "ready"
+    return records, status
 
 
 def list_audit_log_entries(*, limit: int = 50, offset: int = 0) -> dict[str, Any]:
@@ -63,16 +71,22 @@ def list_audit_log_entries(*, limit: int = 50, offset: int = 0) -> dict[str, Any
 
 def read_audit_receipt(audit_id: int) -> dict[str, Any] | None:
     """Resolve a receipt only if the complete source identifies exactly one row."""
-    records, status = _load_records()
-    if status != "ready":
-        raise AuditSourceUnavailable(status)
     found = None
-    for row in records:
+    ambiguous = False
+
+    def match(row: dict[str, Any]) -> None:
+        nonlocal found, ambiguous
         stored_id = row.get("audit_id")
         if type(stored_id) is int and stored_id == audit_id:
             if found is not None:
-                raise AuditSourceUnavailable("ambiguous_receipt")
+                ambiguous = True
             found = row
+
+    status = _scan_records(match)
+    if status != "ready":
+        raise AuditSourceUnavailable(status)
+    if ambiguous:
+        raise AuditSourceUnavailable("ambiguous_receipt")
     return found
 
 

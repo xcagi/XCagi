@@ -73,6 +73,34 @@ def load_duty_roster() -> dict[str, Any]:
         return json.load(f)
 
 
+def validate_retired_employees(doc: dict[str, Any], manifests: dict) -> None:
+    retired = doc.get("retired_employee_ids", [])
+    if (
+        not isinstance(retired, list)
+        or not all(
+            isinstance(pid, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]*", pid) for pid in retired
+        )
+        or len(retired) != len(set(retired))
+    ):
+        raise ValueError("retired_employee_ids must contain unique canonical package IDs")
+    active = set(manifests)
+    for area in doc.get("areas", {}).values():
+        active.update(area.get("ids", []))
+    for department in doc.get("departments", {}).values():
+        for zone in department.get("subzones", {}).values():
+            active.update(zone.get("ids", []))
+    for ids in doc.get("management_professions", {}).values():
+        active.update(ids)
+    active.update(doc.get("enterprise_employees", {}))
+    for row in doc.get("enterprise_employees", {}).values():
+        active.add(row.get("mod_id"))
+    overlap = active.intersection(retired)
+    if overlap:
+        raise ValueError(
+            f"Retired employees still have active packages or roster references: {sorted(overlap)}"
+        )
+
+
 def scan_employee_manifests() -> dict[str, dict[str, str]]:
     """扫描员工包 manifest，返回 {id: {name, description, area}}。"""
     result: dict[str, dict[str, str]] = {}
@@ -301,7 +329,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+from app.mod_sdk.duty_roster import all_planned_duty_employee_ids, is_retired_duty_employee_id
 
 # 编制内全部岗位 ID（运行时从 xc/config/duty_roster.json 派生，不再硬编码）
 _PLANNED_DUTY_EMPLOYEE_IDS: frozenset[str] = all_planned_duty_employee_ids()
@@ -309,15 +337,11 @@ _PLANNED_DUTY_EMPLOYEE_IDS: frozenset[str] = all_planned_duty_employee_ids()
 
 def is_internal_duty_catalog_id(pkg_id: str) -> bool:
     pid = str(pkg_id or "").strip()
-    return bool(pid) and pid in _PLANNED_DUTY_EMPLOYEE_IDS
+    return bool(pid) and (pid.lower() in _PLANNED_DUTY_EMPLOYEE_IDS or is_retired_duty_employee_id(pid))
 
 
 def is_planned_duty_employee_pack(pkg_id: str, artifact: str | None) -> bool:
-    if is_internal_duty_catalog_id(pkg_id):
-        return True
-    if str(artifact or "").strip().lower() != "employee_pack":
-        return False
-    return is_internal_duty_catalog_id(pkg_id)
+    return str(pkg_id or "").strip().lower() in _PLANNED_DUTY_EMPLOYEE_IDS
 
 
 def is_public_catalog_row(row: dict[str, Any]) -> bool:
@@ -481,9 +505,10 @@ def generate_modstore_duty_roster_py(content: str, doc: dict[str, Any]) -> str:
     expected = (
         ("YUANGON_AREAS", doc["areas"]),
         ("SIX_LINE_DEPARTMENTS", doc["departments"]),
+        ("RETIRED_DUTY_EMPLOYEE_IDS", doc.get("retired_employee_ids", [])),
     )
     if len(blocks) != len(expected):
-        raise ValueError("MODstore duty roster must have exactly two generated blocks")
+        raise ValueError("MODstore duty roster must have all generated blocks")
     # Work backwards so the original match offsets remain valid.
     for match, (name, value) in reversed(list(zip(blocks, expected, strict=True))):
         try:
@@ -501,9 +526,10 @@ def generate_modstore_duty_roster_py(content: str, doc: dict[str, Any]) -> str:
         if unchanged:
             continue
         literal = pprint.pformat(value, width=88, sort_dicts=False)
+        annotation = "List[str]" if name == "RETIRED_DUTY_EMPLOYEE_IDS" else "Dict[str, Dict[str, object]]"
         block = (
             "# CI SSOT BEGIN\n"
-            f"{name}: Dict[str, Dict[str, object]] = {literal}\n"
+            f"{name}: {annotation} = {literal}\n"
             "# CI SSOT END"
         )
         content = content[: match.start()] + block + content[match.end() :]
@@ -573,6 +599,7 @@ def main() -> int:
 
     doc = load_duty_roster()
     manifests = scan_employee_manifests()
+    validate_retired_employees(doc, manifests)
     targets = [args.target] if args.target else list(TARGETS.keys())
 
     if args.check:

@@ -39,7 +39,7 @@ from app.application.agent_runtime.goal_verification_task import (
 from app.application.agent_runtime.instructions import (
     _decomposition_experience_view as _decomposition_experience_view,
 )
-from app.application.agent_runtime.instructions import _input_text
+from app.application.agent_runtime.instructions import _input_text, _split_conversation_history
 from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
     initialize_verification_budget,
@@ -149,34 +149,6 @@ async def _recall_decomposition_context(
         logger=logger,
         label="decomposition",
     )
-
-
-def _split_conversation_history(binding: Any) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
-    """Only actual rows from the current SQL snapshot become native messages."""
-    rows = binding.run.metadata["runtime_goal_contract"]["request"].get("history") or []
-    context = binding.context
-    ids = context.get("_chat_history_ids")
-    revision = context.get("_conversation_revision")
-    if (
-        context.get("_chat_history_source") != "sql"
-        or not (context.get("session_id") or context.get("conversation_id"))
-        or type(revision) is not int
-        or context.get("_chat_history_revision") != revision
-        or context.get("_chat_history_messages") != rows
-        or not isinstance(ids, list)
-        or len(ids) != len(rows)
-    ):
-        return [], rows
-    messages: list[dict[str, str]] = []
-    evidence: list[dict[str, Any]] = []
-    for row, message_id in zip(rows, ids, strict=True):
-        target = (
-            messages
-            if type(message_id) is int and message_id > 0 and row["role"] in {"user", "assistant"}
-            else evidence
-        )
-        target.append(row)
-    return messages, evidence
 
 
 def _budget_stop_reason(binding: Any) -> str:
@@ -1354,8 +1326,16 @@ async def run_xiaox_agent(
             recognition_instructions,
         )
 
-        mutate(
-            lambda run, _metadata: initialize_complexity(
+        def record_native_configuration(run: AgentRun, metadata: dict[str, Any]) -> None:
+            # Freeze the live SDK configuration within its original fenced generation.
+            # A gateway fallback can have another capacity without changing that SDK.
+            metadata["_native_context_config"] = {
+                "route_identity": pinned["route_identity"],
+                "generation": generation,
+                "window": config.context_window,
+                "compact_at": config.auto_compact_token_limit,
+            }
+            initialize_complexity(
                 run,
                 model_capacities={
                     "context_window": config.context_window,
@@ -1369,7 +1349,8 @@ async def run_xiaox_agent(
                     ),
                 },
             )
-        )
+
+        mutate(record_native_configuration)
         binding = store.get(run_id)
         skill_rules = [
             rule

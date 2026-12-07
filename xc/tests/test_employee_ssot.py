@@ -240,3 +240,38 @@ def test_digest_dispatch_derives_from_roster_ssot(monkeypatch):
     assert not (planned - set(dispatch)), "编制员工未被产线派生覆盖"
     assert dispatch.get("mobile-android-release-officer") == {"P-App"}
     assert dispatch.get("mobile-ios-release-officer") == {"P-App"}
+
+
+def test_retired_roster_requires_removal_from_active_sources_and_projects_history():
+    import ast
+    import runpy
+
+    import pytest
+
+    gen = runpy.run_path(str(FHD / "scripts/dev/sync_duty_roster.py"))
+    pid = "former-internal-role"
+    doc = {"retired_employee_ids": [pid], "areas": {}, "departments": {}}
+    validate = gen["validate_retired_employees"]
+    for extra, manifests in (
+        ({}, {pid: {}}),
+        ({"areas": {"ops": {"ids": [pid]}}}, {}),
+        ({"departments": {"ops": {"subzones": {"group": {"ids": [pid]}}}}}, {}),
+        ({"management_professions": {"audit": [pid]}}, {}),
+        ({"enterprise_employees": {"customer": {"mod_id": pid}}}, {}),
+        ({"enterprise_employees": {pid: {"mod_id": "other"}}}, {}),
+        ({"retired_employee_ids": [pid, pid]}, {}),
+        ({"retired_employee_ids": [" Noncanonical "]}, {}),
+    ):
+        with pytest.raises(ValueError):
+            validate({**doc, **extra}, manifests)
+    validate(doc, {})
+    source = gen["TARGETS"]["modstore"].read_text(encoding="utf-8")
+    projected = gen["generate_modstore_duty_roster_py"](source, doc)
+    blocks = {
+        node.target.id: ast.literal_eval(node.value)
+        for node in ast.parse(projected).body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id in {"RETIRED_DUTY_EMPLOYEE_IDS", "YUANGON_AREAS", "SIX_LINE_DEPARTMENTS"}
+    }
+    assert blocks == {"RETIRED_DUTY_EMPLOYEE_IDS": [pid], "YUANGON_AREAS": {}, "SIX_LINE_DEPARTMENTS": {}}

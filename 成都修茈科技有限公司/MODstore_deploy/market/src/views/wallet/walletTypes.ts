@@ -1,12 +1,11 @@
 /** WalletView 拆分共用的类型与纯常量（自 WalletView.vue 原样迁移） */
 import type { CatalogProviderBlock } from '../../llmMedia'
-import type {
-  LlmBillingSettings,
-  LlmModelPricing,
-} from '../../composables/useLlmPricingDisplay'
+import type { LlmBillingSettings } from '../../composables/useLlmPricingDisplay'
+import type { LlmCatalogModelRow } from '../../domain/llm/types'
+export type { LlmCapability } from '../../domain/llm/types'
 
 /** 与后端 llm_model_taxonomy.CATEGORY_ORDER 一致 */
-export const LLM_CATEGORY_ORDER = ['llm', 'vlm', 'image', 'video', 'other']
+export { LLM_CATEGORY_ORDER } from '../../composables/llmCatalogModelHelpers'
 
 export interface TransactionRecord {
   id: string | number
@@ -41,19 +40,7 @@ export interface QuotaRecord {
   total?: number
 }
 
-export interface LlmCapability {
-  l3_status?: string
-  l1_status?: string
-  platform_billing_ok?: boolean
-  [key: string]: unknown
-}
-
-export interface WalletLlmModelRow {
-  id: string
-  category?: string
-  capability?: LlmCapability
-  pricing?: LlmModelPricing
-}
+export type WalletLlmModelRow = LlmCatalogModelRow
 
 export interface WalletCatalogProvider extends CatalogProviderBlock {
   provider: string
@@ -79,13 +66,7 @@ export interface WalletCatalog {
   cache_ttl_seconds?: number
 }
 
-export interface LlmStatusRecord {
-  provider: string
-  label?: string
-  has_user_override?: boolean
-  has_platform_key?: boolean
-  masked_key?: string
-}
+export type LlmStatusRecord = import('../../domain/llm/types').LlmProviderStatus
 
 export interface BareCredentialResponse {
   provider?: string

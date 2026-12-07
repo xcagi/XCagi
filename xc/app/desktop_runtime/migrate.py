@@ -369,22 +369,21 @@ def _pick_recovery_revision(stamped: str, known: frozenset[str] | set[str]) -> s
     return dated[0][1]
 
 
-def _restamp_direct(db_path: Path, target: str) -> None:
-    """直接覆写 alembic_version 表。
+def _restamp_direct(db_path: Path, expected: str, target: str) -> None:
+    """Replace the backed-up single stamp only if it is still the sole live revision.
 
-    不能走 ``alembic stamp``：该命令在线模式下会先解析当前版本戳，
-    当前戳本身就是链外未知 revision 时同样抛 ``Can't locate revision``
-    （2026-09-03 E2E 实测）。桌面端是单行线性链，覆写等价于 stamp。
+    Alembic cannot resolve the missing revision for an ordinary online stamp.
+    The update checks the full current set and writes under the same SQLite lock.
     """
-    conn = None
-    try:
-        conn = sqlite3.connect(str(db_path))
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=rw", uri=True)) as conn:
         with conn:
-            conn.execute("delete from alembic_version")
-            conn.execute("insert into alembic_version (version_num) values (?)", (target,))
-    finally:
-        if conn is not None:
-            conn.close()
+            changed = conn.execute(
+                "UPDATE alembic_version SET version_num = ? "
+                "WHERE version_num = ? AND (SELECT count(*) FROM alembic_version) = 1",
+                (target, expected),
+            ).rowcount
+            if changed != 1:
+                raise RuntimeError("database revision changed after backup; refusing automatic restamp")
     logger.warning("alembic version table rewritten to %s", target)
 
 
@@ -439,7 +438,7 @@ def repair_unknown_stamped_revision(
     )
     if backup_database(data_dir, version="pre-revfix") is None:
         raise RuntimeError("revision repair backup failed; refusing to restamp database")
-    _restamp_direct(db, target)
+    _restamp_direct(db, stamped, target)
     logger.warning(
         "alembic version restamped %s -> %s; upgrade will replay migrations from there",
         stamped,

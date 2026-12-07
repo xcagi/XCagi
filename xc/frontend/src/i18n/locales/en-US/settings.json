@@ -39,6 +39,7 @@
     "auditEmpty": "No audit entries (configure AUDIT_LOG_PATH)",
     "auditSuccess": "Success",
     "auditFailed": "Failed",
+    "auditUnknown": "Outcome unknown",
     "auditLoadFailed": "Failed to load audit logs",
     "refresh": "Refresh",
     "exportCsv": "Export CSV",

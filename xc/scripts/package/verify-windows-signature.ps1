@@ -3,7 +3,8 @@
   [string]$Path,
 
   [string]$ExpectedPublisher = '',
-  [switch]$AllowUnsigned
+  [switch]$AllowUnsigned,
+  [switch]$PassThru
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,7 @@ Write-Host "Authenticode message: $($signature.StatusMessage)"
 
 if ($AllowUnsigned -and $signature.Status -eq 'NotSigned') {
   Write-Warning 'UNSIGNED: manual installer delivery only; not eligible for stable automatic updates.'
+  if ($PassThru) { $signature }
   return
 }
 if ($signature.Status -ne 'Valid') {
@@ -47,3 +49,4 @@ Write-Host 'OK: Authenticode Status=Valid'
 Write-Host "Signer: $subject"
 Write-Host "Signer thumbprint: $($signature.SignerCertificate.Thumbprint)"
 Write-Host "Timestamp signer: $($signature.TimeStamperCertificate.Subject)"
+if ($PassThru) { $signature }

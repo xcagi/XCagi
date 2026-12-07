@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from modstore_server.duty_roster import is_planned_duty_employee_pack
+from modstore_server.duty_roster import is_restricted_market_package
 from modstore_server.market_shared import (
     LICENSE_SCOPE_LABELS,
     MATERIAL_CATEGORY_LABELS,
@@ -88,9 +88,9 @@ def _enrich_payload_with_manifest(payload: Dict[str, Any], pkg_id: str, session)
 
 def _market_catalog_visibility_filters():
     """公开市场列表：排除编制内运维 employee_pack（仅管理端 / 调度使用）。"""
-    from sqlalchemy import and_
+    from sqlalchemy import and_, func
 
-    from modstore_server.duty_roster import all_planned_employee_ids
+    from modstore_server.duty_roster import RETIRED_DUTY_EMPLOYEE_IDS, all_planned_employee_ids
 
     duty = list(all_planned_employee_ids())
     parts = [
@@ -101,15 +101,17 @@ def _market_catalog_visibility_filters():
         parts.append(
             ~and_(
                 CatalogItem.artifact == "employee_pack",
-                CatalogItem.pkg_id.in_(duty),
+                func.lower(func.trim(CatalogItem.pkg_id)).in_(duty),
             )
         )
+    if RETIRED_DUTY_EMPLOYEE_IDS:
+        parts.append(func.lower(func.trim(CatalogItem.pkg_id)).notin_(RETIRED_DUTY_EMPLOYEE_IDS))
     return parts
 
 
 def _reject_internal_duty_catalog_item(item: CatalogItem) -> None:
     """用户侧市场路由：编制内运维包视为不存在（404）。"""
-    if is_planned_duty_employee_pack(item.pkg_id, item.artifact):
+    if is_restricted_market_package(item.pkg_id, item.artifact):
         raise HTTPException(404, "商品不存在")
 
 

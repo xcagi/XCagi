@@ -10,7 +10,7 @@ from modstore_server.catalog_publication_policy import is_private_package
 from modstore_server.catalog_store import load_store, norm_pkg_id, norm_version
 from modstore_server.duty_roster import (
     all_planned_employee_ids,
-    is_planned_duty_employee_pack,
+    is_restricted_market_package,
 )
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
@@ -52,7 +52,7 @@ def package_row_eligible_for_public_index(
     if is_private_package(row):
         return False
 
-    if pid in all_planned_employee_ids() or is_planned_duty_employee_pack(pid, artifact):
+    if pid.lower() in all_planned_employee_ids() or is_restricted_market_package(pid, artifact):
         return False
 
     channel = str(row.get("release_channel") or "stable").strip().lower()

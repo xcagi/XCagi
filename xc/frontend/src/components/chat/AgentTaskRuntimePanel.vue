@@ -9,6 +9,12 @@
         {{ payload.execution.recovery_count }} 次</span
       >
     </div>
+    <details v-if="payload.contextCapacity?.request_id" class="agent-result-evidence">
+      <summary>模型上下文容量</summary>
+      <p>最近执行请求输入 {{ payload.contextCapacity.recent_input ?? '未知' }} · 路由窗口 {{ payload.contextCapacity.window_capacity ?? '未知' }} tokens<template v-if="payload.contextCapacity.recent_input_ratio != null">（{{ (payload.contextCapacity.recent_input_ratio * 100).toFixed(1) }}%）</template></p>
+      <p>原生压缩阈值 {{ payload.contextCapacity.auto_compact_at ?? '未知' }} · 当前线程剩余未知</p>
+      <small>{{ payload.contextCapacity.request_id }}<template v-if="payload.contextCapacity.attempt"> · 第 {{ payload.contextCapacity.attempt }} 次尝试</template><template v-if="payload.contextCapacity.observed_at"> · {{ new Date(payload.contextCapacity.observed_at * 1000).toISOString() }}</template></small>
+    </details>
     <div v-if="payload.workspaceId || payload.workspacePath" class="agent-task-workspace">
       <strong>{{ $t('chat.taskWorkspace') }}</strong>
       <span>{{ payload.workspaceId || payload.workspacePath }}</span>
@@ -123,7 +129,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AgentArtifactDownloadList from './AgentArtifactDownloadList.vue'
 import AgentClarificationForm, { type ClarificationQuestion } from './AgentClarificationForm.vue'
 import { activeRunIdOfTask } from '@/utils/agentTaskWorkspaceModel'
-import type { AgentArtifact, AgentDeliveryReview, AgentRunStep, AgentToolCall, AgentVerificationReport, AgentVerificationStatus } from '@/api/agentRuns'
+import type { NativeContextCapacity, AgentArtifact, AgentDeliveryReview, AgentRunStep, AgentToolCall, AgentVerificationReport, AgentVerificationStatus } from '@/api/agentRuns'
 import agentRunsApi from '@/api/agentRuns'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
@@ -134,6 +140,7 @@ import type { TaskControlState } from '@/composables/useAgentTaskWorkspace'
 import type { TaskItem } from '@/composables/useChatPersistence'
 
 type AgentTaskPayload = {
+  contextCapacity?: NativeContextCapacity
   taskId?: string
   attentionState?: string
   resultReadVersion?: string

@@ -55,6 +55,11 @@ def test_preview_read_only_skill_shape_and_alipay_diff(tmp_path, monkeypatch):
     models._SessionFactory = None
     models.init_db()
 
+    monkeypatch.setattr(
+        "modstore_server.reconciliation._fetch_fhd_host_snapshot",
+        lambda *_: {"payments": {}, "refunds": {}, "snapshot": {}},
+    )
+
     # 一笔已支付订单落在区间内
     paid_at = "2026-01-15T12:00:00+00:00"
     order_path = orders_dir / "order_MOD-PREV-1.json"
@@ -127,6 +132,11 @@ def test_preview_includes_history_vs_previous_confirmed_report(tmp_path, monkeyp
     models._engine = None
     models._SessionFactory = None
     models.init_db()
+
+    monkeypatch.setattr(
+        "modstore_server.reconciliation._fetch_fhd_host_snapshot",
+        lambda *_: {"payments": {}, "refunds": {}, "snapshot": {}},
+    )
 
     from datetime import datetime
 

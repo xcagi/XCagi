@@ -19,6 +19,7 @@ from modstore_server.duty_employee_registry import get_duty_employee_record
 from modstore_server.duty_roster import (
     employee_partition_meta,
     is_planned_duty_employee_pack,
+    is_retired_duty_employee_id,
 )
 from modstore_server.employee_config_v2_adapter import (
     needs_executor_translation,
@@ -191,6 +192,8 @@ def normalize_manifest_legacy_deepseek_to_auto(manifest: Dict[str, Any]) -> None
 
 def load_employee_pack(session, pack_id: str) -> Dict[str, Any]:
     requested_id = str(pack_id or "").strip()
+    if is_retired_duty_employee_id(requested_id):
+        raise ValueError("员工岗位已退役")
     row = (
         session.query(CatalogItem)
         .filter(CatalogItem.pkg_id == requested_id, CatalogItem.artifact == "employee_pack")
@@ -253,6 +256,8 @@ def load_employee_pack(session, pack_id: str) -> Dict[str, Any]:
             archive_mtime = float((files_dir() / fn).stat().st_mtime)
         except OSError:
             archive_mtime = 0.0
+    if is_retired_duty_employee_id(manifest.get("id")):
+        raise ValueError("员工岗位已退役")
     return {
         "pack_id": pkg_id,
         "name": name,
@@ -274,7 +279,7 @@ def accessible_employee_pack_ids(
     library_mod_ids: Optional[Dict[str, str]] = None,
 ) -> set[str]:
     """Resolve account visibility in bulk using persisted ownership and entitlements."""
-    ids = {pid.strip() for pid in pack_ids if pid.strip()}
+    ids = {pid.strip() for pid in pack_ids if pid.strip() and not is_retired_duty_employee_id(pid)}
     if not ids:
         return set()
     user = session.query(User).filter(User.id == user_id).first()
@@ -389,16 +394,19 @@ def load_employee_pack_resolved(
     execute: bool = False,
 ) -> Dict[str, Any]:
     """catalog_items / packages.json 优先；未登记时回退 Mod 库 manifest（与 employee_api 一致）。"""
+    if is_retired_duty_employee_id(pack_id):
+        raise ValueError("员工岗位已退役")
+    candidates = [pid for pid in _candidate_employee_pack_ids(pack_id) if not is_retired_duty_employee_id(pid)]
     last_error: Optional[Exception] = None
     pack = None
-    for candidate in _candidate_employee_pack_ids(pack_id):
+    for candidate in candidates:
         try:
             pack = load_employee_pack(session, candidate)
             break
         except ValueError as exc:
             last_error = exc
     if pack is None:
-        for candidate in _candidate_employee_pack_ids(pack_id):
+        for candidate in candidates:
             pack = try_load_employee_pack_from_library(candidate)
             if pack:
                 break
@@ -426,7 +434,7 @@ def try_load_employee_pack_from_library(pack_id: str) -> Optional[Dict[str, Any]
     if not library_manifest_fallback_enabled():
         return None
     pid = str(pack_id or "").strip()
-    if not pid:
+    if not pid or is_retired_duty_employee_id(pid):
         return None
     try:
         from modman.manifest_util import read_manifest
@@ -444,6 +452,8 @@ def try_load_employee_pack_from_library(pack_id: str) -> Optional[Dict[str, Any]
     if err or not isinstance(data, dict):
         return None
     mid = str(data.get("id") or "").strip() or pid
+    if is_retired_duty_employee_id(mid) or is_retired_duty_employee_id(mod_dir.name):
+        return None
     name = str(data.get("name") or mid)[:256]
     version = str(data.get("version") or "1.0.0").strip() or "1.0.0"
     manifest = dict(data)

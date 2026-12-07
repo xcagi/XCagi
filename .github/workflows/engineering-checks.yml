@@ -704,6 +704,9 @@ jobs:
           tests/test_routes/test_agent_routes.py
           tests/test_application/test_workflow_state_update.py
           tests/test_routes/test_admin_employee_admission.py
+          tests/test_routes/test_admin_employee_recovery.py
+          tests/test_routes/test_admin_employee_child_receipts.py
+          tests/test_routes/test_admin_employee_control.py
           tests/test_routes/test_private_employee_admission.py
           tests/test_application/test_memory_relation_policy.py
           tests/test_application/test_memory_v2_agent_routes.py::test_memory_readback_survives_service_restart_without_initializing_or_writing
@@ -777,6 +780,8 @@ jobs:
           cache-dependency-path: xc/frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - name: Verify product entries and enterprise chat permissions
         run: npm run test:product-entries
         working-directory: xc/frontend

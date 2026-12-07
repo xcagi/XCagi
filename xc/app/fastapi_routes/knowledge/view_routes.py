@@ -118,6 +118,8 @@ class DatasetViewRoutes:
                 enabled=req.enabled,
             )
 
+        self.set_dataset_chunk_enabled = set_dataset_chunk_enabled
+
         @router.post("/datasets/{dataset_id}/feedback")
         def dataset_feedback(
             dataset_id: str, req: DatasetFeedbackRequest, request: Request

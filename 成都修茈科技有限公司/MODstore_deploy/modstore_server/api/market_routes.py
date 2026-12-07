@@ -48,7 +48,7 @@ from modstore_server.auth_service import (
 )
 from modstore_server.duty_roster import (
     employee_partition_meta,
-    is_planned_duty_employee_pack,
+    is_restricted_market_package,
 )
 from modstore_server.email_service import (
     assert_email_outbound_configured,

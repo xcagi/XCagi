@@ -17,6 +17,9 @@ from jsonschema.exceptions import SchemaError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from app.application.agent_orchestrator.artifact_attachment import (
+    _declared_files, _files_have_evidence, restore_artifact_projection,
+)
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
     AgentStep,
@@ -127,9 +130,9 @@ def freeze_verification_contract(
 
         contract["authority_baseline"] = capture_finance_deletion_baseline(step, context)
     if (step.tool_id, step.action) == ("kellai", "send"):
-        from app.application.kellai_binding_app_service import connection_identity_sha256
+        from app.application.agent_orchestrator.verification_kellai import delivery_verification_contract
 
-        contract["kellai_connection_sha256"] = connection_identity_sha256()
+        contract.update(delivery_verification_contract(run))
     if step.tool_id == "purchase":
         from app.application.agent_orchestrator.verification_transactions import (
             PURCHASE_ACTIONS,
@@ -258,42 +261,6 @@ def _binding_valid(run, step, call, context, contract) -> bool:
         and step.output == call.output
         and call.metadata.get("verification_output_sha256") == canonical_hash(call.output)
     )
-
-
-def _declared_files(output: dict[str, Any]) -> list[dict[str, Any]]:
-    files = []
-    for envelope in execution_result_envelopes(output):
-        for key in ("artifacts", "artifact"):
-            declared = envelope.get(key)
-            for item in declared if isinstance(declared, list) else [declared]:
-                if isinstance(item, dict) and item.get("artifact_type") in {
-                    "file",
-                    "office_document",
-                }:
-                    files.append(item)
-    return files
-
-
-def _files_have_evidence(output: dict[str, Any], checks: list[dict[str, Any]]) -> bool:
-    for artifact in _declared_files(output):
-        metadata = artifact.get("metadata") or {}
-        if (
-            not isinstance(metadata, dict)
-            or not artifact.get("artifact_id")
-            or not metadata.get("sha256")
-        ):
-            return False
-        if not any(
-            isinstance(check, dict)
-            and check.get("status") == "passed"
-            and check.get("source") == "run_artifact"
-            and isinstance(check.get("evidence"), dict)
-            and check["evidence"].get("artifact_id") == artifact["artifact_id"]
-            and check["evidence"].get("sha256") == metadata["sha256"]
-            for check in checks
-        ):
-            return False
-    return True
 
 
 def verify_step_result(
@@ -915,37 +882,7 @@ def restore_verified_artifacts(
     """Rebuild the download projection from the original accepted receipt, once."""
     if step_verification_blocked(run, step) or call.output.get("success") is not True:
         return
-    from app.application.agent_orchestrator.artifact_attachment import ArtifactAttachmentMixin
-
-    attach = attach_artifacts or ArtifactAttachmentMixin()._attach_artifacts_from_payload
-    artifacts = call.output.get("artifacts", call.output.get("artifact"))
-    items = (
-        artifacts
-        if isinstance(artifacts, list)
-        else [artifacts]
-        if isinstance(artifacts, dict)
-        else []
-    )
-    known = {artifact.artifact_id for artifact in run.artifacts}
-    pending = []
-    for index, raw in enumerate(items):
-        if not isinstance(raw, dict):
-            continue
-        item = copy.deepcopy(raw)
-        if not item.get("artifact_id"):
-            if item.get("artifact_type") in {"file", "office_document"}:
-                continue
-            item["artifact_id"] = "view_" + canonical_hash([call.call_id, index, item])[:32]
-        if item["artifact_id"] not in known:
-            pending.append(item)
-            known.add(item["artifact_id"])
-    if pending:
-        attach(
-            run,
-            {"artifacts": pending},
-            source=f"{step.tool_id}.{step.action}",
-            extra_metadata={"step_id": step.step_id, "call_id": call.call_id},
-        )
+    restore_artifact_projection(run, step, call, attach_artifacts)
 
 
 class VerificationEngine:

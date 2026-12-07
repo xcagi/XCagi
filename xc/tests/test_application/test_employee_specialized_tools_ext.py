@@ -472,7 +472,14 @@ class TestWriteFile:
 
     @pytest.mark.asyncio
     async def test_write_oserror(self, tmp_path):
-        with patch("pathlib.Path.write_text", side_effect=OSError("disk full")):
+        write_bytes = Path.write_bytes
+
+        def fail_target_write(path, data):
+            if path == tmp_path / "f.txt":
+                raise OSError("disk full")
+            return write_bytes(path, data)
+
+        with patch.object(Path, "write_bytes", fail_target_write):
             r = await tool_write_file(
                 {"confirm": True, "path": "f.txt", "content": "x"},
                 {"workspace_root": str(tmp_path)},

@@ -224,7 +224,8 @@ class TestGdprExportEndpoint:
         assert response.status_code == 503
         receipt = response.json()
         assert receipt["status"] == "not_accepted"
-        assert receipt["audit_persisted"] is False and "audit_id" not in receipt
+        assert receipt["audit_persisted"] is False
+        assert "audit_id" not in receipt and "receipt_id" not in receipt
 
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=False)
     def test_export_disabled(self, mock_enabled):

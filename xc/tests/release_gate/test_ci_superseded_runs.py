@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.public_site_contract import contract_workflow
+
 ROOT = Path(__file__).resolve().parents[3]
-WORKFLOW = ROOT / ".github/workflows/cancel-superseded-ci.yml"
+WORKFLOW = ".github/workflows/cancel-superseded-ci.yml"
 CURRENT = "a" * 40
 OLD = "b" * 40
 REPOSITORY = 1262665373
@@ -148,7 +150,7 @@ def scenario():
 
 def execute(scenario):
     assert NODE, "Node is required to execute the trusted workflow's actual JavaScript"
-    workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    workflow = yaml.load(contract_workflow(ROOT, WORKFLOW).read_text(), Loader=yaml.BaseLoader)
     script = workflow["jobs"]["complete-cancellation"]["steps"][0]["with"]["script"]
     result = subprocess.run(
         [NODE, "-e", HARNESS],
@@ -173,7 +175,7 @@ def replace_path(value, path, replacement):
 
 
 def test_trusted_trigger_has_no_pr_code_execution_or_broad_write_permissions():
-    workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    workflow = yaml.load(contract_workflow(ROOT, WORKFLOW).read_text(), Loader=yaml.BaseLoader)
     assert workflow["on"] == {"pull_request_target": {"types": ["synchronize"]}}
     assert workflow["permissions"] == {}
     job = workflow["jobs"]["complete-cancellation"]

@@ -7,12 +7,15 @@ Provides:
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.db.db_base import Base
@@ -65,3 +68,33 @@ def reset_thread_state() -> None:
         for attr in list(getattr(thread, "__dict__", {}).keys()):
             if attr.startswith("retry_"):
                 delattr(thread, attr)
+
+
+@pytest.fixture(params=("sqlite", "postgresql"))
+def isolated_business_engine(tmp_path, request):
+    if request.param == "sqlite":
+        engine = create_engine(f"sqlite:///{tmp_path / 'business.sqlite'}")
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+        return
+
+    url = os.environ.get("XCAGI_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("requires the dedicated PostgreSQL test database")
+    target = make_url(url)
+    if target.get_backend_name() != "postgresql" or not (target.database or "").endswith("_test"):
+        pytest.fail("business database tests require a dedicated PostgreSQL _test database")
+    schema = "business_test_" + uuid4().hex
+    server = create_engine(url)
+    with server.begin() as db:
+        db.exec_driver_sql(f"CREATE SCHEMA {schema}")
+    engine = create_engine(url, connect_args={"options": f"-c search_path={schema}"})
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with server.begin() as db:
+            db.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
+        server.dispose()

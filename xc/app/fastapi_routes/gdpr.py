@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import secrets
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from anyio.to_thread import run_sync
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 
@@ -19,7 +22,8 @@ from app.exceptions import (
     PermissionDeniedError,
     ValidationError,
 )
-from app.infrastructure.auth.dependencies import get_current_user, get_logged_in_user
+from app.infrastructure.auth.dependencies import get_current_user as get_current_user
+from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.utils.logging.audit_logger import audit_log as log_audit_event
 
 logger = logging.getLogger(__name__)
@@ -62,6 +66,7 @@ class GdprTaskReceipt(BaseModel):
     message: str
     audit_id: str | None = None
     audit_persisted: bool | None = None
+    receipt_id: str | None = Field(default=None, description="仅供本人核验申请回执的编号")
 
 
 class GdprEraseRequest(BaseModel):
@@ -154,11 +159,16 @@ def _record_unaccepted_request(
     user_id: int,
     details: dict[str, Any],
 ) -> GdprTaskReceipt:
+    reference = secrets.token_hex(16)
     audit_id = log_audit_event(
         event_type=f"gdpr.{operation}.requested",
         actor_id=user_id,
         ip=_client_ip(request),
-        payload={**details, "status": "not_accepted"},
+        payload={
+            **details,
+            "status": "not_accepted",
+            "request_reference_sha256": hashlib.sha256(reference.encode("ascii")).hexdigest(),
+        },
         success=False,
         severity="critical" if operation == "erase" else "info",
     )
@@ -170,6 +180,7 @@ def _record_unaccepted_request(
         message=f"当前服务尚未提供此操作的执行器，请求未加入处理队列。{_MANUAL_REQUEST_GUIDANCE}",
         audit_id=str(audit_id) if audit_id is not None else None,
         audit_persisted=audit_id is not None,
+        receipt_id=f"gdpr-receipt-{audit_id}-{reference}" if audit_id is not None else None,
     )
 
 
@@ -293,6 +304,7 @@ async def gdpr_rectify(
 # =============================================================================
 
 
+_REQUEST_RECEIPT = re.compile(r"gdpr-receipt-([1-9][0-9]{0,18})-([0-9a-f]{32})")
 _HISTORICAL_TASK_ID = re.compile(r"gdpr-(?:export|erase)-[0-9a-f]{12}")
 
 
@@ -301,10 +313,13 @@ _HISTORICAL_TASK_ID = re.compile(r"gdpr-(?:export|erase)-[0-9a-f]{12}")
     response_model=GdprTaskReceipt,
     response_model_exclude_none=True,
     summary="查询 GDPR 异步任务状态",
-    description="当前版本没有历史任务状态存储，无法核实旧版发出的有效格式编号。",
+    description="使用本人申请时返回的 receipt_id 从原审计记录核验受理结果。旧版异步编号缺少历史事实源。",
     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
     response_description="历史状态无法核验",
-    responses={404: {"model": GdprTaskReceipt, "description": "无此任务编号"}},
+    responses={
+        200: {"model": GdprTaskReceipt, "description": "查到本人的原申请回执"},
+        404: {"model": GdprTaskReceipt, "description": "无此任务或本人回执"},
+    },
 )
 async def gdpr_status(
     task_id: str,
@@ -314,6 +329,41 @@ async def gdpr_status(
     _require_gdpr_enabled()
     if not current_user:
         raise AuthenticationError(message="需要登录")
+    match = _REQUEST_RECEIPT.fullmatch(task_id)
+    if match:
+        response.headers["Cache-Control"] = "private, no-store"
+        from app.domain.app_pure.audit_log_reader import AuditSourceUnavailable, read_audit_receipt
+
+        audit_id, reference = match.groups()
+        try:
+            row = await run_sync(read_audit_receipt, int(audit_id))
+        except AuditSourceUnavailable:
+            return GdprTaskReceipt(
+                status="unverified",
+                error_code="gdpr_receipt_source_unavailable",
+                message=f"暂时无法核验原申请回执。{_MANUAL_REQUEST_GUIDANCE}",
+            )
+        if row:
+            details = row.get("details")
+            if (
+                type(row.get("actor")) is int
+                and row["actor"] == current_user.id
+                and row.get("action") in ("gdpr.export.requested", "gdpr.erase.requested")
+                and row.get("success") is False
+                and isinstance(details, dict)
+                and details.get("status") == "not_accepted"
+                and details.get("request_reference_sha256")
+                == hashlib.sha256(reference.encode("ascii")).hexdigest()
+            ):
+                response.status_code = status.HTTP_200_OK
+                return GdprTaskReceipt(
+                    status="not_accepted",
+                    error_code="gdpr_task_executor_unavailable",
+                    message=f"原申请未加入处理队列。{_MANUAL_REQUEST_GUIDANCE}",
+                    audit_id=audit_id,
+                    audit_persisted=True,
+                    receipt_id=task_id,
+                )
     if not _HISTORICAL_TASK_ID.fullmatch(task_id):
         response.status_code = status.HTTP_404_NOT_FOUND
         return GdprTaskReceipt(
