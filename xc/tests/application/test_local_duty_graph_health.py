@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.application.local_duty_graph_health import build_local_duty_graph_health
 from app.fastapi_routes.xcmax_admin import router
+from tests.fixtures.admin_employee import admin_employee as admin_employee
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.test_routes.test_admin_employee_admission import admin_employee as admin_employee
 
 
 @pytest.fixture
