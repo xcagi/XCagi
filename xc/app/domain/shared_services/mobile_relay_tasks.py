@@ -565,8 +565,8 @@ class RelayTaskQueue:
                     raise ValueError("relay result does not match its original desktop claim")
                 wire_result = dict(result or {})
                 wire_result.pop(ORIGIN_KEY)
-                if final_status == "completed" and is_e2ee_error(wire_result):
-                    raise ValueError("a relay decryption error cannot complete the task")
+            if final_status == "completed" and is_e2ee_error(wire_result):
+                raise ValueError("a relay decryption error cannot complete the task")
             if str(desktop.get("desktop_public_key") or "").strip() and not (
                 is_e2ee_envelope(wire_result, require_epk=False, strict=True)
                 or is_e2ee_error(wire_result)

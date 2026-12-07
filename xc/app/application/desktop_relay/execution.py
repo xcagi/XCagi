@@ -126,26 +126,45 @@ class RelayTaskExecutor:
             raw_dispatch = result.get("dispatch")
             dispatch: JsonObject = raw_dispatch if isinstance(raw_dispatch, dict) else {}
             dispatch_status = str(dispatch.get("status") or "").strip().lower()
+            request_id = str(dispatch.get("request_id") or "").strip()
+            task_id = str(dispatch.get("task_id") or "").strip()
             if dispatch_status == "completed":
                 raw_assistant = result.get("assistant_message")
                 assistant: JsonObject = raw_assistant if isinstance(raw_assistant, dict) else {}
-                (ok, relay_status, error) = self.ports.classify_result(assistant, message=message)
-                tool_calls = self.ports.tool_calls(assistant, tool_label)
-                if tool_calls:
-                    result["tool_calls"] = tool_calls
+                if result.get("agent_status") not in (None, "completed") or result.get(
+                    "execution_state"
+                ) not in (None, "completed"):
+                    return {
+                        "ok": False,
+                        "error": "原运行尚未核验完成，请核对原任务",
+                        "codex": result,
+                        "_relay_status": "blocked",
+                        "reconciliation_required": True,
+                        "retryable": False,
+                    }
+                (ok, relay_status, error) = self.ports.classify_result(
+                    assistant,
+                    message=message,
+                    request_id=request_id,
+                    task_id=task_id,
+                    work_order=is_work_order,
+                )
                 if ok:
+                    tool_calls = self.ports.tool_calls(assistant, tool_label)
+                    if tool_calls:
+                        result["tool_calls"] = tool_calls
                     return {"ok": True, "codex": result, "_relay_status": "completed"}
                 return {
                     "ok": False,
                     "error": error or f"{tool_label} 回写显示任务未完成",
                     "codex": result,
                     "_relay_status": relay_status,
+                    "reconciliation_required": relay_status == "blocked",
+                    "retryable": False,
                 }
             if dispatch.get("accepted") is not True:
                 reason = str(dispatch.get("reason") or f"{tool_label}/MCP 调度器当前不可用").strip()
                 return {"error": reason, "codex": result, "_relay_status": "blocked"}
-            request_id = str(dispatch.get("request_id") or "").strip()
-            task_id = str(dispatch.get("task_id") or "").strip()
             if not request_id and not task_id:
                 return {
                     "error": f"{tool_label} 已派发，但缺少回写关联标识",
@@ -170,7 +189,11 @@ class RelayTaskExecutor:
                 if terminal:
                     result["assistant_message"] = terminal
                     (ok, relay_status, error) = self.ports.classify_result(
-                        terminal, message=message
+                        terminal,
+                        message=message,
+                        request_id=request_id,
+                        task_id=task_id,
+                        work_order=is_work_order,
                     )
                     if ok:
                         return {"ok": True, "codex": result, "_relay_status": "completed"}
@@ -179,6 +202,8 @@ class RelayTaskExecutor:
                         "error": error or f"{tool_label} 回写显示任务未完成",
                         "codex": result,
                         "_relay_status": relay_status,
+                        "reconciliation_required": relay_status == "blocked",
+                        "retryable": False,
                     }
                 if self.ports.monotonic() >= deadline:
                     break

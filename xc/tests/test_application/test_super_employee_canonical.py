@@ -553,6 +553,17 @@ def test_approved_envelope_round_trips_through_original_desktop_queue(
     _, shared = e2ee.open_envelope(wire, desktop["private_key"])
     ciphertext = e2ee.seal_result({"answer": "wrongly submitted"}, shared, ref=wire["ref"])
     binding = canonical_relay.result_binding(task)
+    for success_status in ("completed", "done"):
+        with pytest.raises(ValueError, match="decryption error"):
+            queue.complete_desktop_task(
+                **worker_auth,
+                task_id=task["task_id"],
+                status=success_status,
+                result={"e2ee_error": True, canonical_relay.ORIGIN_KEY: binding},
+            )
+        original = queue.get_task(user_id=user, task_id=task["task_id"])
+        assert original["status"] == "running" and not original["completed_at"]
+        queue._notify_task_creator.assert_not_called()
     with pytest.raises(ValueError):
         queue.complete_desktop_task(
             **worker_auth, task_id=task["task_id"], status="completed", result=ciphertext

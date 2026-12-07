@@ -696,6 +696,13 @@ def test_independent_executor_waits_for_correlated_result_with_fake_clock():
                     "request_id": "other" if self.reads == 1 else "req-now",
                     "task_id": "task-now",
                     "body": "修改了 app/example.py；测试通过",
+                    "status": "completed",
+                    "development_receipt": {
+                        "request_id": "req-now",
+                        "branch": "fix/fixture",
+                        "verified": True,
+                        "published": True,
+                    },
                 }
             ]
 

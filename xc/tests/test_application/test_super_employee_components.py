@@ -480,7 +480,18 @@ def test_native_development_stages_preserve_failed_work_and_only_clean_success(
         assert any("开发任务完成" in event.get("text", "") for event in events) is success
         result = events[-1]
     else:
+        kwargs["context"]["_development_receipt"] = {"branch": "forged", "published": True}
         result = service._invoke_native(**kwargs)
+        assistant = result["assistant_message"]
+        if success:
+            assert assistant["development_receipt"] == {
+                "request_id": result["dispatch"]["request_id"],
+                "branch": "fixture",
+                "verified": True,
+                "published": True,
+            }
+        else:
+            assert "development_receipt" not in assistant
         assert result["assistant_message"]["status"] == ("completed" if success else "failed")
     if not success:
         assert result["error_code"] == (
@@ -757,3 +768,58 @@ def test_native_git_probe_failure_cannot_downgrade_a_repository_to_raw_execution
     assert result["execution_state"] == "not_started"
     assert result["dispatch"]["accepted"] is False
     assert result["workspace"] == str(cwd)
+
+
+def test_relay_reads_host_publication_of_original_development_request(tmp_path, monkeypatch):
+    from app.application.desktop_relay.messages import (
+        _classify_terminal_result,
+        _extract_tool_calls,
+    )
+
+    origin, repository = tmp_path / "origin.git", tmp_path / "workspace"
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *map(str, args)], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "--bare", origin)
+    git("init", repository)
+    git("-C", repository, "config", "user.email", "fixture@example.test")
+    git("-C", repository, "config", "user.name", "Relay fixture")
+    git("-C", repository, "commit", "--allow-empty", "-m", "base")
+    git("-C", repository, "remote", "add", "origin", origin)
+    service = SuperEmployeeService(CODEX_PROFILE, storage_root=tmp_path / "outbox")
+    monkeypatch.setattr(service, "_cli_path", lambda: "fixture-cli")
+    monkeypatch.setattr(service, "_cli_workspace", lambda context: str(repository))
+    monkeypatch.setattr(service, "_relay_persistent_worktree_path", lambda: "")
+
+    def write_source(cmd, cwd, *timeouts):
+        (Path(cwd) / "feature.py").write_text("answer = 42\n", encoding="utf-8")
+        return 0, "完成", "", ""
+
+    monkeypatch.setattr(service, "_run_cli_idle", write_source)
+    message = "修复当前开发分支"
+    original = service._invoke_native(
+        user_id=7,
+        message=message,
+        context={
+            "request_id": "host-publication",
+            "mode": "code",
+            "force_cli_direct": True,
+        },
+        host_only=True,
+    )
+    row = original["assistant_message"]
+    receipt = row["development_receipt"]
+    assert git("--git-dir", origin, "show", f"{receipt['branch']}:feature.py") == "answer = 42"
+    assert _classify_terminal_result(row, message=message, request_id="host-publication")[:2] == (
+        True,
+        "completed",
+    )
+    assert [event["action"] for event in _extract_tool_calls(row, "Codex")] == [
+        "cli_run",
+        "verify",
+        "push",
+    ]
+    assert not _classify_terminal_result(row, message=message, request_id="different")[0]

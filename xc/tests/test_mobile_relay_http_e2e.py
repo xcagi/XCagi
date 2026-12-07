@@ -106,7 +106,8 @@ def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path
     binding = confirm_response.json()["data"]
     assert binding["account_id"] == "account-7"
     assert binding["tenant_id"] == "tenant-a"
-    assert binding["session_token"]
+    assert binding["auth_mode"] == "retain_active_session"
+    assert "session_token" not in binding
     assert binding["relay_base_url"] == "https://relay.example.test/api/"
     assert binding["local_base_url"] == "http://192.168.1.8:17500"
     assert binding["paired_at"]
@@ -186,6 +187,25 @@ def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path
     )
     assert poll_response.status_code == 200
     assert poll_response.json()["data"]["tasks"][0]["status"] == "running"
+
+    for success_status in ("completed", "done"):
+        rejected = client.post(
+            f"/api/mobile/v1/relay/desktop/tasks/{task['task_id']}/complete",
+            json={
+                "relay_id": registered["relay_id"],
+                "desktop_token": registered["desktop_token"],
+                "status": success_status,
+                "result": {"e2ee_error": True},
+            },
+        )
+        assert rejected.status_code == 400
+        readback = client.get(f"/api/mobile/v1/relay/tasks/{task['task_id']}")
+        assert readback.status_code == 200
+        persisted = readback.json()["data"]["task"]
+        assert persisted["status"] == "running"
+        assert not persisted["completed_at"]
+        assert not persisted["result"]
+        notify.assert_not_called()
 
     _, shared = e2ee.open_envelope(envelope, private_key)
     sealed_result = e2ee.seal_result(

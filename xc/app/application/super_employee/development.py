@@ -234,6 +234,12 @@ class DevelopmentWorkflow:
                     stderr=pmsg,
                 )
             completed = True
+            if context is not None:
+                context["_development_receipt"] = {
+                    "branch": branch,
+                    "verified": True,
+                    "published": True,
+                }
             tail = f"\n\n— — — 闭环结果 ✅ — — —\n分支：{branch}\n验证：通过（{vmsg[:200]}）\n推送：{pmsg[:200]}"
             base = body.strip() or f"{self._p.display_tool} 已完成开发任务。"
             return base + tail
