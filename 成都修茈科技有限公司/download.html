@@ -232,7 +232,7 @@
           <div class="download-list" id="download-list" aria-live="polite" aria-label="XCAGI 可下载版本">
             <p><strong>Windows</strong> · 64 位电脑</p>
             <p><strong>macOS</strong> · 请在「关于本机」确认 Apple Silicon 或 Intel 芯片。</p>
-            <p><strong>移动端</strong> · Android 实验版、iOS 与 HarmonyOS 按各平台发布状态提供。</p>
+            <p><strong>移动端</strong> · Android、iOS 与 HarmonyOS 按各平台发布状态提供。</p>
           </div>
           <p class="download-note" id="previous-download" hidden></p>
           <p class="download-note" id="download-archive"><!-- BEGIN DOWNLOAD EVIDENCE -->历史整包校验 · 2026-10-15 · <a href="/verify.html#verified-history">Windows x64、macOS Apple Silicon v1.0.0.6 核验记录</a><!-- END DOWNLOAD EVIDENCE --></p>
@@ -354,7 +354,7 @@
         var androidTab = document.getElementById('android-tab')
 
         function rows() {
-          if (state.tab === 'android') return [{ platform: 'android', name: 'Android 实验版' }, { platform: 'ios', name: 'iOS / iPadOS' }, { platform: 'harmony', name: 'HarmonyOS 鸿蒙' }]
+          if (state.tab === 'android') return [{ platform: 'android', name: 'Android' }, { platform: 'ios', name: 'iOS / iPadOS' }, { platform: 'harmony', name: 'HarmonyOS 鸿蒙' }]
           var hotfix = activeWindowsHotfix()
           var desktopRows = [
             {
@@ -403,13 +403,13 @@
           var current = releaseView()
           var hotfix = current.interim()
           var version = state.tab === 'android' ? current.androidVersion : current.version
-          versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 实验版本 ' : '发布清单版本 ') : (state.loaded ? '版本信息暂不可用，可查看官方发布清单。' : '选择设备以查看已核验的安装包。'))
+          versionEl.replaceChildren(version ? (state.tab === 'android' ? 'Android 版本 ' : '发布清单版本 ') : (state.loaded ? '版本信息暂不可用，可查看官方发布清单。' : '选择设备以查看已核验的安装包。'))
           if (version) versionEl.append(textElement('b', '', version))
           pendingEl.hidden = !state.loaded || !state.pointer || rows().every(function (row) { return !row.unavailable && Boolean(downloadUrl(row.platform, row.arch)) })
           noteEl.classList.toggle('is-warning', Boolean(hotfix) && hotfix.signature_status === 'unsigned' && state.tab === 'desktop')
           noteEl.hidden = state.tab === 'desktop' && !hotfix
           noteEl.textContent = state.tab === 'android'
-            ? 'Android 实验版，暂不作为正式交付。iOS 与鸿蒙按平台要求安装。'
+            ? '移动端安装包按各平台实际发布状态提供，请选择对应设备。'
             : (hotfix ? 'Windows ' + (hotfix.release && hotfix.release.test_only ? '测试版' : '临时交付包') + ' · ' + (hotfix.signature_status === 'unsigned' ? '未签名，仅限授权管理员' : '已签名') + '；不进入稳定自动更新。' + (hotfix.release && hotfix.release.test_only ? ' 已知问题与范围：' + hotfix.release.notes.join('；') : '') : '')
           listEl.replaceChildren()
           rows().forEach(function (row, index) {
