@@ -1088,50 +1088,23 @@ class TestGetMobileUser:
 
     @pytest.mark.asyncio
     async def test_valid_bearer_token_loads_user_from_db(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, trusted_actor
     ) -> None:
         from app.fastapi_routes.mobile_api import get_mobile_user
-
-        monkeypatch.setenv("SECRET_KEY", _TEST_JWT_SECRET)
         from app.security.mobile_jwt import issue_mobile_tokens
 
+        monkeypatch.setenv("SECRET_KEY", _TEST_JWT_SECRET)
+        actor = trusted_actor(user_id=42, tenant_id=7)
         tokens = issue_mobile_tokens(
-            user_id=42, session_id="sid1", account_kind="enterprise", username="alice"
+            user_id=actor.user_id, session_id=actor.session_id, account_kind="enterprise"
         )
-
         request = MagicMock()
-        request.headers = {}
-
-        fake_user = SimpleNamespace(
-            id=42,
-            username="alice",
-            display_name="Alice",
-            email="alice@example.com",
-            role="admin",
-            is_active=True,
-            wx_avatar_url=None,
-        )
-
-        class FakeQuery:
-            def filter(self, *args, **kwargs):
-                return self
-
-            def first(self):
-                return fake_user
-
-        class FakeDb:
-            def query(self, model):
-                return FakeQuery()
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-        monkeypatch.setattr("app.db.session.get_host_db", lambda: FakeDb())
         result = await get_mobile_user(request, authorization=f"Bearer {tokens['access_token']}")
-        assert result is fake_user
+
+        assert result is not None
+        assert result.id == actor.user_id
+        assert result.tenant_id == actor.tenant_id
+        assert request.state.tenant_id == actor.tenant_id
 
     @pytest.mark.asyncio
     async def test_valid_bearer_token_inactive_user_returns_none(
