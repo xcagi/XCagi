@@ -574,9 +574,9 @@ def neuro_notify_transaction_changed(
     transaction_id: str | int = "",
     amount: float = 0.0,
     txn_type: str = "",
-) -> None:
+) -> bool:
     """财务应用服务：FinancialTransaction 增改后广播（action=created|updated）。"""
-    _publish(
+    return _publish(
         "application.finance.transaction_changed",
         {
             "action": action,
