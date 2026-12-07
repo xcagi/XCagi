@@ -8,7 +8,7 @@ from pathlib import Path
 
 from scripts.release.public_site_pointer_targets import pointer_targets
 from tests.public_site_contract import (
-    market_contract_root,
+    market_site_script,
     site_contract_root,
     site_deploy_workflow,
 )
@@ -79,11 +79,7 @@ def test_site_refreshes_preserve_a_verified_desktop_release_pointer() -> None:
     workflow = site_deploy_workflow().read_text(
         encoding="utf-8"
     )
-    auto_update = (
-        market_contract_root()
-        / "scripts"
-        / "xcmax-site-auto-update.sh"
-    ).read_text(encoding="utf-8")
+    auto_update = market_site_script("xcmax-site-auto-update.sh").read_text(encoding="utf-8")
 
     assert 'cp -f "${GIT_SITE}/download-release.json"' not in workflow
     assert "preserving release-managed download-release.json" in workflow
@@ -188,7 +184,7 @@ def test_external_site_submission_and_published_search_metadata() -> None:
         assert f'rel="canonical" href="{canonical}"' in text
         assert f'property="og:url" content="{canonical}"' in text
     workflow = site_deploy_workflow().read_text(encoding="utf-8")
-    updater = (market_contract_root() / "scripts/xcmax-site-auto-update.sh").read_text(
+    updater = market_site_script("xcmax-site-auto-update.sh").read_text(
         encoding="utf-8"
     )
     for name in ("robots.txt", "sitemap.xml", "baidu_urls.txt", "BingSiteAuth.xml"):
