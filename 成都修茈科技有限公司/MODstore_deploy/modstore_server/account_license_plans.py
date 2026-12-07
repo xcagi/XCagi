@@ -185,9 +185,13 @@ def public_software_price_summary() -> str:
     parts = []
     if plan:
         parts.append(f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，已购标准功能永久使用。")
+        if "无软件续租费" in plan.get("features", []):
+            parts.append("已购标准软件无软件续租费。")
     minimum = terms.get("customization_from_cents")
     if isinstance(minimum, int) and minimum >= 0:
         parts.append(f"业务定制 {minimum / 100:,g} 元起，按确认的范围报价。")
+    else:
+        parts.append("本轮未能读取定制起价，请以官网最新确认的正式条款为准。")
     if terms.get("ai_billing") == "usage":
         parts.append("AI 使用费按实际用量另计。")
     trial = account_license_plan("saas-trial-30")
