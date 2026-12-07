@@ -1,5 +1,5 @@
 <template>
-  <div class="product-flow">
+  <div class="product-flow studio-onboarding" :data-studio-theme="studioTheme" :data-studio-act="studioAct">
     <div class="product-flow-card">
       <header class="product-flow-header">
         <div class="product-flow-header-main">
@@ -10,7 +10,7 @@
         </div>
       </header>
 
-      <nav v-if="['welcome', 'industry', 'host-pack'].includes(currentStep)" class="step-rail" aria-label="设置流程">
+      <nav v-show="!introAct" v-if="['welcome', 'industry', 'host-pack'].includes(currentStep)" class="step-rail" aria-label="设置流程">
         <div
           v-for="step in steps"
           :key="step.id"
@@ -22,7 +22,50 @@
         </div>
       </nav>
 
-      <section class="step-panel">
+      <div class="studio-persona" :class="{ 'studio-persona-intro': introAct }">
+        <svg v-if="introAct === 1" class="studio-greeting" viewBox="0 0 385 180" role="img" aria-label="你好">
+          <g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+            <path pathLength="1" style="--stroke-index:0" d="M94 18 C78 51 58 78 31 102"/>
+            <path pathLength="1" style="--stroke-index:1" d="M65 58 L65 166"/>
+            <path pathLength="1" style="--stroke-index:2" d="M123 16 C112 45 98 68 77 89"/>
+            <path pathLength="1" style="--stroke-index:3" d="M98 54 L166 52 L136 87"/>
+            <path pathLength="1" style="--stroke-index:4" d="M132 50 L132 155 L108 140"/>
+            <path pathLength="1" style="--stroke-index:5" d="M112 82 C102 109 90 128 73 145"/>
+            <path pathLength="1" style="--stroke-index:6" d="M145 86 C159 107 169 124 178 144"/>
+            <path pathLength="1" style="--stroke-index:7" d="M241 18 C232 54 222 83 212 105 C232 120 248 135 264 154"/>
+            <path pathLength="1" style="--stroke-index:8" d="M264 55 C254 95 234 129 201 157"/>
+            <path pathLength="1" style="--stroke-index:9" d="M193 96 L277 75"/>
+            <path pathLength="1" style="--stroke-index:10" d="M277 43 L349 41 L312 80"/>
+            <path pathLength="1" style="--stroke-index:11" d="M313 69 C321 100 322 129 316 155 L290 141"/>
+            <path pathLength="1" style="--stroke-index:12" d="M267 98 L369 96"/>
+          </g>
+        </svg>
+        <span v-if="introAct === 2" class="studio-identity">我是你的员工 <span>小</span></span>
+        <svg class="studio-entity" viewBox="0 0 120 120" aria-hidden="true">
+          <defs>
+            <radialGradient id="studio-onboarding-disk" cx="50%" cy="44%" r="54%">
+              <stop offset="0%" stop-color="#fff"/><stop offset="68%" stop-color="#f7f9fc"/><stop offset="100%" stop-color="#dce2ec"/>
+            </radialGradient>
+            <linearGradient id="studio-onboarding-ring" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#3b82f6"/><stop offset="35%" stop-color="#1d4ed8"/><stop offset="70%" stop-color="#0f172a"/><stop offset="100%" stop-color="#05070c"/>
+            </linearGradient>
+          </defs>
+          <circle cx="60" cy="60" r="47.5" fill="url(#studio-onboarding-disk)"/>
+          <circle class="studio-entity-ring" cx="60" cy="60" r="51" fill="none" stroke="url(#studio-onboarding-ring)" stroke-width="9"/>
+          <g class="studio-eyes" fill="#0a0c12">
+            <rect x="39" y="49.5" width="10" height="14.5" rx="5"/>
+            <rect x="71" y="49.5" width="10" height="14.5" rx="5"/>
+            <circle cx="42.2" cy="53.2" r="1.45" fill="#fff"/>
+            <circle cx="74.2" cy="53.2" r="1.45" fill="#fff"/>
+          </g>
+          <path d="M51 74 Q60 80 69 74" fill="none" stroke="#0a0c12" stroke-width="3.6" stroke-linecap="round"/>
+        </svg>
+        <span v-if="introAct === 2" class="studio-identity-c">C</span>
+      </div>
+      <div v-if="introAct" class="studio-intro-actions">
+        <button type="button" class="btn text" @click="finishIntro">跳过动画，开始设置</button>
+      </div>
+      <section v-show="!introAct" class="step-panel">
         <div v-if="loginRequired" class="status-card warn" role="status">
           <p>请先登录，登录后继续准备业务功能。已选行业和当前步骤会保留。</p>
           <button type="button" class="btn primary" @click="loginToContinue">登录并继续设置</button>
@@ -82,18 +125,21 @@
         </template>
       </section>
 
-      <footer class="product-flow-footer">
+      <footer v-show="!introAct" class="product-flow-footer">
         <button v-if="fromTutorial" type="button" class="btn text" @click="returnFromTutorial">返回上一页</button>
         <button v-else type="button" class="btn text" @click="skipEntireFlow">先进入，稍后再设置</button>
         <span class="doc-hint">{{ footerHint }}</span>
       </footer>
+      <nav class="studio-theme-dock" aria-label="初始化主题">
+        <button v-for="theme in studioThemes" :key="theme.id" type="button" :aria-pressed="studioTheme === theme.id" @click="studioTheme = theme.id">{{ theme.label }}</button>
+      </nav>
     </div>
   </div>
 </template>
 
 <script setup>
 // 入口 façade：状态/行为/导航拆分至 ./product-onboarding/，此处仅装配，行为与拆分前一致
-import { onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import OnboardingCompanyStep from './product-onboarding/OnboardingCompanyStep.vue'
 import OnboardingIndustryStep from './product-onboarding/OnboardingIndustryStep.vue'
 import OnboardingConfigurationStep from './product-onboarding/OnboardingConfigurationStep.vue'
@@ -170,6 +216,33 @@ const {
 
 const { goStep, loginToContinue, returnFromTutorial, openModStore, openAttendanceWorkspace, finishToChat, skipEntireFlow } = nav
 const { loginRequired, createWorkspace, refreshStatus, runBootstrap, prepareDemoData, pickIndustry, confirmIndustryAndNext, finishOnboardingComplete } = actions
+
+// The first two acts are presentation only. All real steps and completion
+// continue to use the existing state, route and action composables.
+const studioThemes = [{ id: 'porcelain', label: '瓷白' }, { id: 'emboss', label: '浮雕' }, { id: 'midnight', label: '极夜' }]
+const studioTheme = ref('porcelain')
+const introAct = ref(currentStep.value === 'welcome' && !fromTutorial.value ? 1 : 0)
+const studioAct = computed(() => introAct.value || ({ welcome: 3, industry: 4, 'host-pack': 5 }[currentStep.value] || 5))
+let introTimer
+function finishIntro() {
+  clearTimeout(introTimer)
+  introAct.value = 0
+}
+function playIntro() {
+  if (!introAct.value) return
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    finishIntro()
+    return
+  }
+  introTimer = setTimeout(() => {
+    introAct.value = 2
+    introTimer = setTimeout(finishIntro, 1350)
+  }, 2200)
+}
+watch(currentStep, (step) => { if (step !== 'welcome') finishIntro() })
+watch(fromTutorial, (tutorial) => { if (tutorial) finishIntro() })
+onMounted(playIntro)
+onBeforeUnmount(finishIntro)
 
 watch(
   () => route.query.step,

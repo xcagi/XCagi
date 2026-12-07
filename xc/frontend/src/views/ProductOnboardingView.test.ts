@@ -129,14 +129,26 @@ describe('ProductOnboardingView.vue', () => {
       },
     })
     expect(wrapper.find('.product-flow').exists()).toBe(true)
-    expect(wrapper.text()).toContain('您的公司叫什么')
+    expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('1')
+    expect(wrapper.get('.studio-theme-dock').findAll('button')).toHaveLength(3)
+    await wrapper.get('.studio-theme-dock button:nth-child(3)').trigger('click')
+    expect(wrapper.get('.studio-onboarding').attributes('data-studio-theme')).toBe('midnight')
+    const entity = wrapper.get('.studio-entity').element
+    await wrapper.get('.studio-intro-actions button').trigger('click')
+    expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('3')
+    expect(wrapper.get('.studio-entity').element).toBe(entity)
+    expect(wrapper.get('#onboarding-company').isVisible()).toBe(true)
+    expect(wrapper.text()).toContain('您的企业名称是')
 
     await wrapper.get('#onboarding-company').setValue('新公司')
     await wrapper.get('button.btn.primary').trigger('click')
     await flushPromises()
 
     expect(router.currentRoute.value.query.step).toBe('industry')
-    expect(wrapper.text()).toContain('属于什么行业')
+    expect(wrapper.text()).toContain('告诉小C你的行业是什么')
+    expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('4')
+    expect(wrapper.get('.studio-entity').element).toBe(entity)
+    wrapper.unmount()
   })
 
   it('seeds demo data before presenting the first AI order', async () => {
