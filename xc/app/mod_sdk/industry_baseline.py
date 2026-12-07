@@ -396,10 +396,13 @@ async def build_onboarding_industry_catalog_for_request(request) -> dict[str, An
 
 def build_onboarding_industry_catalog() -> dict[str, Any]:
     doc = load_industry_baseline_document()
-    open_ids = _dedupe([
-        str(x) for x in (doc.get("onboarding_open_industry_ids") or [])
-        if x and str(x).strip() not in _LEGACY_ONLY_INDUSTRY_IDS
-    ])
+    open_ids = _dedupe(
+        [
+            str(x)
+            for x in (doc.get("onboarding_open_industry_ids") or [])
+            if x and str(x).strip() not in _LEGACY_ONLY_INDUSTRY_IDS
+        ]
+    )
 
     presets_doc: dict[str, Any] = {}
     try:
