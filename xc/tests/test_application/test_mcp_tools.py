@@ -1035,3 +1035,44 @@ def test_mcp_sdk_structured_data_is_preserved_without_inventing_business_fields(
     output = client.call_tool(mcp_config.McpServerConfig(name="demo", command="x"), "read", {})
     assert output["success"] is True and output["structuredContent"] == structured
     assert output["structuredContent"] is not structured
+
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("action", ["mcp_read_resource", "mcp_get_prompt"])
+def test_mcp_nontext_results_are_not_reported_as_delivered(monkeypatch, mixed, action):
+    from mcp import types
+
+    from app.infrastructure.mcp import client
+
+    if action == "mcp_read_resource":
+        text_part = types.TextResourceContents(uri="fixture://text", text="partial")
+        binary_part = types.BlobResourceContents(
+            uri="fixture://blob", mimeType="application/octet-stream", blob="YWJj"
+        )
+        wire = types.ReadResourceResult(
+            contents=[text_part, binary_part] if mixed else [binary_part]
+        )
+    else:
+        text_part = types.PromptMessage(
+            role="user", content=types.TextContent(type="text", text="partial")
+        )
+        image_part = types.PromptMessage(
+            role="user",
+            content=types.ImageContent(type="image", data="YWJj", mimeType="image/png"),
+        )
+        wire = types.GetPromptResult(messages=[text_part, image_part] if mixed else [image_part])
+
+    config = mcp_config.McpServerConfig(name="demo", command="x")
+    monkeypatch.setattr(client, "_run_with_reconnect", lambda *_a, **_kw: wire)
+    monkeypatch.setattr(mcp_registry, "mcp_enabled", lambda: True)
+    monkeypatch.setattr(
+        mcp_registry,
+        "_snapshot",
+        lambda: ({"mcp__demo": {"actions": {action: {}}}}, {"mcp__demo": config}),
+    )
+    output = mcp_registry.call_mcp_tool("mcp__demo", action, {})
+    assert output["success"] is False
+    assert output["error_code"] == "mcp_content_unsupported"
+    assert output["content"] == "" and output["retryable"] is False
+    assert "structured_content" not in output and "content_blocks" not in output
