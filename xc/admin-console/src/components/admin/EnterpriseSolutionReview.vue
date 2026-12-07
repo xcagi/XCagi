@@ -39,6 +39,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import api from '@/api/core'
 
 type Plan = { status: string; work_order_no: string; enterprise_subject_id: string; summary: string; delivery_scope: string }
@@ -68,6 +69,7 @@ watch(reference, () => {
 }, { flush: 'sync' })
 
 async function lookup() {
+  const original = reference.value
   const match = /^XC-(\d+)$/i.exec(reference.value)
   const id = match ? Number(match[1]) : 0
   record.value = null
@@ -76,6 +78,7 @@ async function lookup() {
   error.value = ''
   try {
     const result = await api.get<Review>(base + id)
+    if (reference.value !== original) return
     if (!result?.ok) throw new Error('未能读回原工单。')
     record.value = result
     activeId.value = id
@@ -84,17 +87,26 @@ async function lookup() {
   finally { busy.value = false }
 }
 
+const route = useRoute()
+watch(() => route.query.solution, code => {
+  if (typeof code !== 'string' || !/^XC-\d+$/i.test(code)) return
+  reference.value = code
+  void lookup()
+}, { immediate: true })
+
 async function mutate(action: 'approve' | 'invite' | 'revoke') {
   if (busy.value || !activeId.value || !record.value) return
   error.value = ''
   busy.value = true
+  const id = activeId.value
   const body = action === 'approve' ? {
     approved: true, market_user_id: record.value.target?.market_user_id,
     enterprise_subject_id: record.value.target?.enterprise_subject_id,
     summary: summary.value, delivery_scope: scope.value,
   } : {}
   try {
-    const result = await api.post<Review>(base + activeId.value + '/' + action, body)
+    const result = await api.post<Review>(base + id + '/' + action, body)
+    if (activeId.value !== id || !record.value) return
     if (!result?.ok || !result.plan) throw new Error('未能核对操作回执，请重新查看原工单。')
     record.value = { ...record.value, plan: result.plan }
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '操作失败，请重新核对当前状态。' }

@@ -98,6 +98,24 @@ def approval(owner):
     }
 
 
+def test_operator_queue_tracks_the_original_case_without_returning_contact_details(business):
+    client, sid, auth, _, receive = business
+    _, admin = auth["admin"]
+    _, customer = auth["owner"]
+    queue = ROOT + "/queue/0"
+    assert client.get(queue, headers=customer).status_code == 403
+    expected = {"audit_code": f"XC-{sid:06d}", "stage": "received"}
+    assert client.get(queue, headers=admin).json() == {"items": [expected], "next": 0}
+    receive()
+    assert client.get(queue, headers=admin).json()["items"] == [{**expected, "stage": "assessed"}]
+    base = f"{ROOT}/admin/{sid}"
+    owner_id, _ = auth["owner"]
+    assert client.post(base + "/approve", headers=admin, json=approval(owner_id)).status_code == 200
+    assert client.get(queue, headers=admin).json()["items"] == [{**expected, "stage": "approved"}]
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    assert client.get(queue, headers=admin).json()["items"] == []
+
+
 def test_login_review_and_owner_bound_confirmation(business):
     client, sid, auth, sf, receive = business
     admin = auth["admin"][1]

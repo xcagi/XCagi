@@ -21,6 +21,9 @@ from modstore_server.auth_service import verified_email_digest
 from modstore_server.customer_service_tools import begin_immediate_write
 from modstore_server.db.enterprise_solutions import EnterpriseSolution
 from modstore_server.db.identity import LandingContactSubmission, User
+from modstore_server.db.work_orders import WorkOrderEvent
+from modstore_server.public_contact_payloads import format_contact_audit_code
+from modstore_server.work_order_core import derive_wo_id
 from modstore_server.solution_reception import verified_solution_reception
 
 
@@ -131,6 +134,50 @@ def _check_target(db: Session, owner_id: int, subject: str) -> User:
     if not _eligible(db, target, subject):
         raise HTTPException(403, "目标账号需要已核验的同一企业主体和有效企业桌面权益")
     return target
+
+
+@router.get("/queue/{before}")
+def reception_queue(before: int, db: MarketDB, admin: Admin):
+    """List open solution cases without exposing the customer's contact details."""
+    if before < 0:
+        raise HTTPException(422, "无效的分页位置")
+    query = (
+        select(LandingContactSubmission, EnterpriseSolution.approved_at)
+        .outerjoin(EnterpriseSolution, EnterpriseSolution.landing_contact_id == LandingContactSubmission.id)
+        .where(LandingContactSubmission.source.in_(("solutions", "cs_intake")),
+               EnterpriseSolution.authorized_at.is_(None))
+    )
+    if before:
+        query = query.where(LandingContactSubmission.id < before)
+    rows = db.execute(query.order_by(LandingContactSubmission.id.desc()).limit(51)).all()
+    pending = []
+    for lead, approved in rows[:50]:
+        try:
+            meta = json.loads(lead.meta_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("privacy_agreed") is not True or not lead.message:
+            continue
+        if lead.source == "cs_intake" and meta.get("solution_origin") is not True:
+            continue
+        order = derive_wo_id(f"landing-contact:{lead.id}")
+        pending.append((lead.id, order, approved))
+    events = {}
+    if pending:
+        for order, event in db.execute(select(WorkOrderEvent.wo_id, WorkOrderEvent.event).where(
+            WorkOrderEvent.wo_id.in_([order for _, order, _ in pending]),
+            WorkOrderEvent.source == "solution_reception_host",
+        )):
+            events.setdefault(order, set()).add(event)
+    items = []
+    for sid, order, approved in pending:
+        recorded = events.get(order, set())
+        stage = "received"
+        for event, name in (("host_claim", "assigned"), ("service_read", "service_reviewed"), ("partner_read", "assessed")):
+            if event in recorded:
+                stage = name
+        items.append({"audit_code": format_contact_audit_code(sid), "stage": "approved" if approved else stage})
+    return {"items": items, "next": rows[49][0].id if len(rows) > 50 else 0}
 
 
 @router.get("/admin/{sid}")

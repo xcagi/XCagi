@@ -114,7 +114,15 @@ def dispatch_or_read(params: dict, context: dict) -> dict:
         if row.get("params") != params or not row.get("child_run_id"):
             continue
         child = repo.get(row["child_run_id"])
-        if not child or not reserved_employee_child(child, parent) or child.status != "completed" or len(child.tool_calls) != 1:
+        if (not child or not reserved_employee_child(child, parent)
+                or child.metadata["runtime_context"].get("parent_run_id") != parent.run_id
+                or child.steps[0].params != params):
+            continue
+        step = child.steps[0]
+        if child.status == "waiting_user" and step.status == "waiting_user":
+            return {**result, "status": "awaiting_employee_approval", "approval_run_id": child.run_id,
+                    "approval_step_id": step.step_id, "task_summary": params["task"]}
+        if child.status != "completed" or len(child.tool_calls) != 1:
             continue
         call = child.tool_calls[0]
         proof = call.metadata.get("verification") or {}

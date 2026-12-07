@@ -318,10 +318,18 @@ def test_platform_event_revalidates_original_subscription_before_xiaox_dispatch(
     )
 
 
+def drain_original(state, run_id, monkeypatch):
+    # The first parent may also be ready to reconcile while its partner is executing.
+    # Select this real SQL queue entry using the worker's existing run_id filter.
+    claim = state.queue.claim
+    with monkeypatch.context() as patch:
+        patch.setattr(state.queue, "claim", lambda owner, *, lease_seconds: claim(
+            owner, run_id=run_id, lease_seconds=lease_seconds))
+        return state.drain(run_id)
+
+
 def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_runtime, monkeypatch):
     from app.application.admin_control.solution_reception import dispatch_or_read, selected_task
-    from app.application.agent_orchestrator.approval_grant import issue_approval_grant
-    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
 
     state = dynamic_chat_runtime
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
@@ -340,16 +348,22 @@ def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_ru
         assert parent_id, queued
         replay = dispatch_or_read(params, context)
         assert replay["parent_run_id"] == parent_id and "child_run_id" not in replay
-        state.drain(parent_id)
+        drain_original(state, parent_id, monkeypatch)
         assert state.receipts, state.repository.get(parent_id).final_output
         pending = state.receipts[0]
         assert pending.get("pending_approval"), pending
         child = state.repository.get(pending["run_id"])
-        grant = issue_approval_grant(child, principal_id=context["user_id"])["grant"]
-        approve_and_enqueue(state.repository, state.queue, run_id=child.run_id, token=grant,
-                            principal_id=context["user_id"], runtime_context=context,
-                            authenticated_actor_binding=context["_actor_authorization"])
-        observed = state.drain(child.run_id)
+        waiting = dispatch_or_read(params, context)
+        assert waiting["status"] == "awaiting_employee_approval", waiting
+        assert waiting["approval_run_id"] == child.run_id
+        url = f"/api/agent/runs/{child.run_id}"
+        snapshot = state.client.get(url)
+        assert snapshot.status_code == 200, snapshot.text
+        approval = snapshot.json()["approval"]
+        assert approval["step_id"] == waiting["approval_step_id"]
+        decision = state.client.post(url + "/continue", json={"approval_grant": approval["grant"]})
+        assert decision.is_success, decision.text
+        observed = drain_original(state, child.run_id, monkeypatch)
         assert observed.tool_calls[0].metadata["verification"]["accepted"], observed.tool_calls[0].metadata
         read = dispatch_or_read(params, context)
         assert read["status"] == "employee_read" and read["child_run_id"] == child.run_id, read
