@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -11,13 +12,10 @@ from filelock import Timeout
 from .employee_tool_ports import Payload, WorkspacePorts
 from .results import _err, _ok
 from .write_preview import (
-    _MAX_SNAPSHOT_BYTES,
     SnapshotBudgetBlocked,
-    _scope_limits,
+    prepare_snapshot,
     restore_snapshot,
-    save_snapshot,
     snapshot_payload,
-    snapshot_root,
     snapshot_write_lock,
 )
 
@@ -142,13 +140,21 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
         restored = restore_snapshot(undo_id, target, context=ctx)
         if not restored.get("ok"):
             return _err(str(restored.get("error") or "撤销失败"))
-        return _ok(f"已撤销 {rel_path} 的本次写入", path=rel_path, undo_snapshot_id=undo_id)
+        scope = restored["restored_scope"]
+        message = (
+            f"已撤销 {rel_path} 的本次写入"
+            if scope != "content_only"
+            else f"已恢复 {rel_path} 的内容，未核验原权限"
+        )
+        return _ok(message, path=rel_path, undo_snapshot_id=undo_id, restored_scope=scope)
     before = target.read_bytes() if target.is_file() else None
-    preview = snapshot_payload(
-        rel_path, before, content.encode("utf-8"), target=target, context=ctx
-    )
+    prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(content.encode("utf-8"))
+    after = content.encode("utf-8")
+    target.write_bytes(after)
+    preview = snapshot_payload(
+        rel_path, before, after, target=target, context=ctx, prepared=prepared
+    )
     return _ok(
         f"已写入 {rel_path}（{len(content)} 字符）",
         path=rel_path,
@@ -210,12 +216,15 @@ async def _development_file(
             bound = specialized_development_context(employee, payload, ctx)
             content = params["content"].encode()
             before = read_development_file(root, rel) if original["exists"] else None
-            preview = snapshot_payload(rel, before, content, target=target, context=bound)
+            prepared = prepare_snapshot(rel, before, target=target, context=bound)
             recheck_worker_claim()
             check_invocation_deadline()
             attempted = True
             with _open_elt_output_under_root(target, root) as stream:
                 stream.write(content)
+            preview = snapshot_payload(
+                rel, before, content, target=target, context=bound, prepared=prepared
+            )
             return _ok(
                 f"已写入 {rel}",
                 path=rel,
@@ -271,6 +280,8 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
 async def _patch_locked(
     ports: WorkspacePorts, ctx: Payload, root: Path, target: Path, rel_path: str, patch: str
 ) -> Payload:
+    if re.search(r"^(?:old|new) mode[ \t]+[0-7]+[ \t]*\r?$", patch, re.MULTILINE):
+        return _err("可撤销补丁不支持修改文件权限")
     if not target.is_file():
         return _err(f"目标文件不存在: {rel_path}")
     try:
@@ -297,13 +308,7 @@ async def _patch_locked(
             return _err(f"patch 校验失败: {check.get('stderr', '')[:500]}")
         if not _patch_targets_requested_file(str(check.get("stdout") or ""), root, target):
             return _err("patch 只能修改 params.path 指定的单个文件")
-        if len(before) > _MAX_SNAPSHOT_BYTES and _scope_limits(snapshot_root(target, ctx)):
-            raise SnapshotBudgetBlocked("snapshot_file_too_large")
-        prepared = (
-            save_snapshot(rel_path, before, None, target=target, context=ctx, pending=True)
-            if len(before) <= _MAX_SNAPSHOT_BYTES
-            else None
-        )
+        prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
         apply = await ports.run(["git", "apply", str(patch_tmp)], cwd=root, timeout=15)
         if not apply.get("ok"):
             return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
