@@ -4,6 +4,36 @@
  * Design tokens — semantic variables for layout, color, and motion.
  * Consumed from style.css and scoped views; extend gradually.
  */
+/* 官网 styles.css 为品牌权威；下列值供独立部署的市场使用，site-brand.test.mjs 防止漂移。 */
+:root {
+  --site-container-max: 1200px;
+  --site-container-gutter: clamp(18px, 4vw, 28px);
+  --site-bg: #f5f7fb;
+  --site-bg-soft: #eef4ff;
+  --site-bg-deep: #07111f;
+  --site-panel: #ffffff;
+  --site-line: rgba(18, 32, 54, 0.1);
+  --site-line-deep: rgba(255, 255, 255, 0.13);
+  --site-text: #102033;
+  --site-text-soft: #526275;
+  --site-text-faint: #7a8797;
+  --site-white: #ffffff;
+  --site-blue: #0b63f6;
+  --site-cyan: #24d5ff;
+  --site-red: #ef3340;
+  --site-amber: #ffb020;
+  --site-glow: 0 24px 80px rgba(11, 99, 246, 0.18);
+  --site-shadow: 0 18px 50px rgba(11, 22, 42, 0.1);
+  --site-shadow-strong: 0 24px 72px rgba(2, 8, 23, 0.24);
+  --site-radius-sm: 12px;
+  --site-radius-md: 18px;
+  --site-radius-lg: 28px;
+  --site-radius-pill: 999px;
+  --site-font: 'Microsoft YaHei', 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --site-page-background: radial-gradient(circle at 8% 0%, rgba(36, 213, 255, 0.18), transparent 28rem), linear-gradient(180deg, #ffffff 0%, var(--site-bg) 52%, #ffffff 100%);
+  --site-hero-background: radial-gradient(circle at 74% 22%, rgba(36, 213, 255, 0.28), transparent 22rem), radial-gradient(circle at 15% 18%, rgba(239, 51, 64, 0.2), transparent 18rem), linear-gradient(135deg, #07111f 0%, #0d2746 56%, #07111f 100%);
+}
+
 :root {
   --color-bg-body: var(--xc-token-market-base-color-bg-body);
   --color-bg-page: var(--xc-token-market-base-color-bg-page);

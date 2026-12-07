@@ -783,34 +783,41 @@
 }
 
 html[data-workbench-theme='light'] .catalog-detail {
-  background: #f5f5f7;
+  background: var(--site-bg);
+  color: var(--site-text);
+  font-family: var(--site-font);
+  --layout-max: var(--site-container-max);
+  --layout-pad-x: var(--site-container-gutter);
 }
 
 html[data-workbench-theme='light'] .detail-hero {
-  background: linear-gradient(120deg, rgba(59, 130, 246, 0.06) 0%, #fff 100%);
-  border-color: rgba(0, 0, 0, 0.08);
+  background: linear-gradient(120deg, var(--site-bg-soft), var(--site-panel));
+  border-color: var(--site-line);
+  border: 1px solid var(--site-line);
+  border-radius: var(--site-radius-lg);
+  box-shadow: var(--site-shadow);
 }
 
 html[data-workbench-theme='light'] .detail-hero__title {
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .detail-hero__meta {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .meta {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .desc {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .info-chip {
-  color: #1d1d1f;
+  color: var(--site-text);
   background: rgba(0, 0, 0, 0.04);
-  border-color: rgba(0, 0, 0, 0.08);
+  border-color: var(--site-line);
 }
 
 html[data-workbench-theme='light'] .info-chip.warn {
@@ -838,7 +845,7 @@ html[data-workbench-theme='light'] .complaint-section {
 }
 
 html[data-workbench-theme='light'] .loading {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .flash-err {
@@ -847,33 +854,34 @@ html[data-workbench-theme='light'] .flash-err {
 }
 
 html[data-workbench-theme='light'] .btn {
-  border-color: rgba(0, 0, 0, 0.1);
-  color: #1d1d1f;
+  border-color: var(--site-line);
+  color: var(--site-text);
+  border-radius: var(--site-radius-pill);
 }
 
 html[data-workbench-theme='light'] .btn:hover {
   background: rgba(0, 0, 0, 0.04);
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .btn-primary {
-  background: #0071e3;
-  color: #ffffff;
+  background: var(--site-blue);
+  color: var(--site-panel);
 }
 
 html[data-workbench-theme='light'] .btn-primary:hover {
-  background: #005bb5;
-  color: #ffffff;
+  background: #084fc4;
+  color: var(--site-white);
 }
 
 html[data-workbench-theme='light'] .btn-primary-solid {
-  background: #1d1d1f;
-  color: #ffffff;
+  background: var(--site-blue);
+  color: var(--site-white);
 }
 
 html[data-workbench-theme='light'] .btn-primary-solid:hover {
   opacity: 0.85;
-  color: #ffffff;
+  color: var(--site-panel);
 }
 
 html[data-workbench-theme='light'] .btn-success {
@@ -909,15 +917,15 @@ html[data-workbench-theme='light'] .btn-fav--on {
 }
 
 html[data-workbench-theme='light'] .reviews-section .reviews-summary {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .review-item {
-  border-bottom-color: rgba(0, 0, 0, 0.06);
+  border-bottom-color: var(--site-line);
 }
 
 html[data-workbench-theme='light'] .review-head {
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .review-stars {
@@ -925,112 +933,124 @@ html[data-workbench-theme='light'] .review-stars {
 }
 
 html[data-workbench-theme='light'] .review-date {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .review-body {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .review-form {
-  border-top-color: rgba(0, 0, 0, 0.08);
+  border-top-color: var(--site-line);
 }
 
 html[data-workbench-theme='light'] .review-form-title {
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .review-form .label {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .review-form .input {
-  border-color: rgba(0, 0, 0, 0.1);
-  background: #ffffff;
-  color: #1d1d1f;
+  border-color: var(--site-line);
+  background: var(--site-panel);
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .review-note {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .detail-section {
-  border-bottom-color: rgba(0, 0, 0, 0.08);
+  border-bottom-color: var(--site-line);
 }
 
 html[data-workbench-theme='light'] .section-title {
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .section-desc {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .capability-card {
-  background: #ffffff;
-  border-color: rgba(0, 0, 0, 0.06);
+  background: var(--site-panel);
+  border-color: var(--site-line);
 }
 
 html[data-workbench-theme='light'] .capability-card h3 {
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .capability-list li {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .capability-list li::before {
-  color: #0071e3;
+  color: var(--site-blue);
 }
 
 html[data-workbench-theme='light'] .cap-label {
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .cap-desc {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .example-desc {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .capability-card p {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .status-item {
-  background: #ffffff;
-  border-color: rgba(0, 0, 0, 0.06);
+  background: var(--site-panel);
+  border-color: var(--site-line);
 }
 
 html[data-workbench-theme='light'] .status-label {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .status-value {
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .workflow-config {
-  background: #ffffff;
-  border-color: rgba(0, 0, 0, 0.06);
+  background: var(--site-panel);
+  border-color: var(--site-line);
 }
 
 html[data-workbench-theme='light'] .config-hint {
-  color: #86868b;
+  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .example-card {
-  background: #ffffff;
-  border-color: rgba(0, 0, 0, 0.06);
+  background: var(--site-panel);
+  border-color: var(--site-line);
 }
 
 html[data-workbench-theme='light'] .example-card h3 {
-  color: #1d1d1f;
+  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .example-code {
   background: rgba(0, 0, 0, 0.04);
-  color: #1d1d1f;
+  color: var(--site-text);
 }
+
+/* 补齐详情规格、评分及折叠区的官网浅色表面。 */
+html[data-workbench-theme='light'] .detail-panel, html[data-workbench-theme='light'] .detail-fold, html[data-workbench-theme='light'] .capability-card, html[data-workbench-theme='light'] .status-item, html[data-workbench-theme='light'] .workflow-config, html[data-workbench-theme='light'] .example-card { background: var(--site-panel); border: 1px solid var(--site-line); border-radius: var(--site-radius-md); }
+html[data-workbench-theme='light'] .spec-mini-card { background: var(--site-bg-soft); border: 1px solid var(--site-line); border-radius: var(--site-radius-sm); }
+html[data-workbench-theme='light'] .spec-label, html[data-workbench-theme='light'] .spec-mini-label, html[data-workbench-theme='light'] .spec-subtitle, html[data-workbench-theme='light'] .quality-placeholder p, html[data-workbench-theme='light'] .quality-meta, html[data-workbench-theme='light'] .quality-llm-summary, html[data-workbench-theme='light'] .quality-section-score { color: var(--site-text-soft); }
+html[data-workbench-theme='light'] .detail-fold-summary { color: var(--site-text); }
+html[data-workbench-theme='light'] .spec-runtime code, html[data-workbench-theme='light'] .detail-hero__pkg, html[data-workbench-theme='light'] .quality-meta--source, html[data-workbench-theme='light'] .quality-section-score strong { color: var(--site-blue); background: var(--site-bg-soft); }
+html[data-workbench-theme='light'] .detail-hero__grade { color: #0f766e; }
+html[data-workbench-theme='light'] .detail-hero__grade--s, html[data-workbench-theme='light'] .detail-hero__grade--a { color: #166534; }
+html[data-workbench-theme='light'] .detail-hero__grade--c, html[data-workbench-theme='light'] .detail-hero__grade--d, html[data-workbench-theme='light'] .detail-hero__grade--f, html[data-workbench-theme='light'] .detail-hero__grade--g { color: #b91c1c; }
+html[data-workbench-theme='light'] .detail-hero__price.free { color: #166534; }
+html[data-workbench-theme='light'] .btn:focus-visible { outline: 2px solid var(--site-blue); outline-offset: 2px; }

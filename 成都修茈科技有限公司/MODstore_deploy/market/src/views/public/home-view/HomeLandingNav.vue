@@ -19,8 +19,9 @@ defineEmits<{
   <header class="landing-nav">
     <div class="container">
       <div class="landing-nav-inner">
-        <router-link to="/about" class="landing-logo" @click="$emit('close-nav')">XC AGI</router-link>
+        <router-link to="/about" class="landing-logo" @click="$emit('close-nav')">XCAGI</router-link>
         <nav class="landing-nav-links" aria-label="主导航">
+          <a href="/index.html" class="nav-ghost">官网首页</a>
           <router-link :to="{ name: 'ai-store' }" class="nav-ghost">AI 市场</router-link>
           <a href="/download" class="nav-ghost" target="_blank" rel="noopener">软件下载</a>
           <router-link :to="workbenchLink" class="nav-ghost">进入工作台</router-link>
@@ -62,6 +63,7 @@ defineEmits<{
       :class="{ 'landing-nav-drawer--open': mobileNavOpen }"
       aria-label="移动端菜单"
     >
+      <a href="/index.html" class="landing-nav-drawer-link" @click="$emit('close-nav')">官网首页</a>
       <router-link :to="{ name: 'ai-store' }" class="landing-nav-drawer-link" @click="$emit('close-nav')">AI 市场</router-link>
       <a href="/download" class="landing-nav-drawer-link" target="_blank" rel="noopener" @click="$emit('close-nav')">软件下载</a>
       <router-link :to="workbenchLink" class="landing-nav-drawer-link" @click="$emit('close-nav')">

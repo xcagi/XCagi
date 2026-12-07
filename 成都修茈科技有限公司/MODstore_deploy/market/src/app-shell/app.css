@@ -982,3 +982,13 @@ html[data-workbench-theme='light'] .nav-self-credit-overlay {
 .app-shell--android-embedded .app-body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+/* 官网品牌仅作用于公开认证入口，工作台与管理端沿用各自的主题。 */
+html[data-workbench-theme='light'] .auth-page { background: var(--site-page-background); color: var(--site-text); font-family: var(--site-font); min-height: 100%; padding-block: clamp(24px, 5vw, 64px); }
+html[data-workbench-theme='light'] .auth-page .auth-card { background: var(--site-panel); border: 1px solid var(--site-line); border-radius: var(--site-radius-lg); box-shadow: var(--site-shadow); }
+html[data-workbench-theme='light'] .auth-page .auth-card h2 { color: var(--site-text); }
+html[data-workbench-theme='light'] .auth-page .form-group label, html[data-workbench-theme='light'] .auth-page .auth-footer, html[data-workbench-theme='light'] .auth-page .auth-intro, html[data-workbench-theme='light'] .auth-page .field-hint { color: var(--site-text-soft); }
+html[data-workbench-theme='light'] .auth-page .input { background: var(--site-panel); color: var(--site-text); border-color: var(--site-line); border-radius: var(--site-radius-sm); }
+html[data-workbench-theme='light'] .auth-page .btn-primary-solid { background: var(--site-blue); color: var(--site-white); border-color: var(--site-blue); border-radius: var(--site-radius-pill); min-height: 44px; }
+html[data-workbench-theme='light'] .auth-page .btn-primary-solid:hover:not(:disabled) { background: #084fc4; color: var(--site-white); }
+html[data-workbench-theme='light'] .auth-page .link { color: var(--site-blue); }
