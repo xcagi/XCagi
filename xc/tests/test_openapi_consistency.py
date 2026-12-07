@@ -59,16 +59,25 @@ def test_published_knowledge_contract_uses_dataset_endpoints():
         (PROJECT_ROOT / "assets/contracts/openapi.json").read_text(encoding="utf-8")
     )
     paths = contract["paths"]
+    chunk_list = "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/chunks"
     retired = {"/api/knowledge/v1/ingest", "/api/knowledge/v1/query"}
     assert retired.isdisjoint(paths), sorted(retired.intersection(paths))
     for method, path in (
         ("post", "/api/knowledge/v1/datasets/{dataset_id}/documents"),
         ("post", "/api/knowledge/v1/datasets/{dataset_id}/query"),
         ("get", "/api/knowledge/v1/datasets/{dataset_id}/status"),
+        ("get", chunk_list),
+        ("patch", chunk_list + "/{chunk_key}"),
         ("get", "/api/knowledge/v1/health"),
         ("get", "/api/knowledge/v1/status"),
     ):
         assert method in paths[path]
+    patch_body = paths[chunk_list + "/{chunk_key}"]["patch"]["requestBody"]
+    assert patch_body["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/DatasetChunkStateRequest"
+    }
+    schema = contract["components"]["schemas"]["DatasetChunkStateRequest"]
+    assert set(schema["required"]) == {"enabled", "version"}
 
 
 def test_openapi_and_routes_are_consistent(monkeypatch):

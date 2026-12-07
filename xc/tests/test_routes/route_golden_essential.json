@@ -213,6 +213,7 @@
   "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}",
   "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/acl",
   "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/chunks",
+  "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/chunks/{chunk_key}",
   "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/refresh",
   "/api/knowledge/v1/datasets/{dataset_id}/export",
   "/api/knowledge/v1/datasets/{dataset_id}/feedback",

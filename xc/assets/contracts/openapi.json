@@ -5086,6 +5086,156 @@
         }
       }
     },
+    "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/chunks": {
+      "get": {
+        "tags": [
+          "knowledge-v1"
+        ],
+        "summary": "Dataset Document Chunks",
+        "operationId": "dataset_document_chunks_api_knowledge_v1_datasets__dataset_id__documents__document_id__chunks_get",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dataset Document Chunks Api Knowledge V1 Datasets  Dataset Id  Documents  Document Id  Chunks Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Dataset Document Chunks"
+      }
+    },
+    "/api/knowledge/v1/datasets/{dataset_id}/documents/{document_id}/chunks/{chunk_key}": {
+      "patch": {
+        "tags": [
+          "knowledge-v1"
+        ],
+        "summary": "Set Dataset Chunk Enabled",
+        "operationId": "set_dataset_chunk_enabled_api_knowledge_v1_datasets__dataset_id__documents__document_id__chunks__chunk_key__patch",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "chunk_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chunk Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetChunkStateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Dataset Chunk Enabled Api Knowledge V1 Datasets  Dataset Id  Documents  Document Id  Chunks  Chunk Key  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Set Dataset Chunk Enabled"
+      }
+    },
     "/api/knowledge/v1/status": {
       "get": {
         "tags": [
@@ -27980,6 +28130,25 @@
         },
         "type": "object",
         "title": "CursorSuperEmployeeMobileMessageBody"
+      },
+      "DatasetChunkStateRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "version"
+        ],
+        "title": "DatasetChunkStateRequest"
       },
       "DatasetDocumentIngestRequest": {
         "properties": {
