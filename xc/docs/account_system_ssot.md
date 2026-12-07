@@ -62,7 +62,7 @@
 | 维度 | 真相源字段 | 取值 | 写入点 | 派生消费点 |
 |------|-----------|------|-------|-----------|
 | 1 账号身份 | `User.tier` | personal / enterprise / admin | 注册（按 SKU）/ 管理端 / 登录时按市场身份提升 | `Session.account_kind`（登录派生） |
-| 2 行业 | `User.industry_id` + `User.entitled_industries` | 通用/饰品包装/涂料/考勤/批发/电商/餐饮/物流/管理端 | 注册 / 管理端 | `request.state.industry_id` → Persona 身份 |
+| 2 行业 | `User.industry_id` + `User.entitled_industries` | 企业行业目录（63 项及自定义）/个人通用/管理端身份；考勤仅历史绑定 | 注册 / 管理端 | `request.state.industry_id` → Persona 身份 |
 | 3 会员体系 | 修茈市场会员等级（外部，`user_plans`） | free/vip/vip_plus/svip/svip2..svip8 | 市场侧月计划购买 | `Session.market_membership_tier`（登录同步） |
 | 4 账号等级 | `User.account_tier`（已确认的软件授权） | personal / normal / 历史 pro / max / ultra | 付款履约 / 管理端；免费档受 §0.3 上限约束 | `/api/auth/me` 返回；预算不授予权限 |
 
@@ -244,6 +244,8 @@ Persona 不作为用户可随意填写的字段持久化，统一运行时派生
 | 系统 Mod（非行业） | 考勤 | 跨行业 | 与 ERP 类似独立安装、组合和更新，不参与新行业选择或换行业清理；历史考勤绑定仅兼容读取与恢复 |
 | 预置方向 | 批发、电商、餐饮、物流 | draft/pilot | 已有 UI 词表与基础 Mod 组合，正式开放前必须补行业包、测试数据和闭环验证 |
 | 平台行业 | 管理端 | admin-only | 平台运维专用，不进入企业注册行业选择 |
+
+企业端和管理端共用 `onboardingIndustryCatalog.ts` 的 63 个企业行业方向。旧前端开放行业缓存及考勤可选项已清退。`industry_presets.json` 是运行时 UI 词表，不再作为账号行业选择器的来源。移动端安装模块不再隐式修改账号行业，必须通过显式行业绑定入口。
 
 当前后端配置 7 个基础行业：通用、饰品包装、涂料、批发、电商、餐饮、物流。桌面首次设置另有行业词表及自由填写入口；行业描述不代表已具备专属行业包。考勤仅作为系统 Mod 和历史绑定兼容，不是新用户可选行业。
 
