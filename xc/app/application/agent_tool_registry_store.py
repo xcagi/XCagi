@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import datetime
@@ -45,7 +46,10 @@ _DB_OVERRIDE: str | None = None
 _GENERATION = 0
 
 
-_CACHE: dict[tuple[Any, ...], str] = {}
+_CACHE_MAX_ENTRIES = 128
+_CACHE_MAX_RESULT_CHARS = 32 * 1024
+_CACHE_MAX_KEY_PART_CHARS = 1024
+_CACHE: OrderedDict[tuple[Any, ...], str] = OrderedDict()
 
 
 _DDL = """
@@ -192,16 +196,24 @@ def _bump() -> None:
 
 
 def _cached(key: tuple[Any, ...], builder: Callable[[], T]) -> T:
-    full = (_GENERATION, _database_identity(db_path()), key)
+    if any(isinstance(part, str) and len(part) > _CACHE_MAX_KEY_PART_CHARS for part in key):
+        return builder()
+    identity = _database_identity(db_path())
     with _LOCK:
+        full = (_GENERATION, identity, key)
         hit = _CACHE.get(full)
+        if hit is not None:
+            _CACHE.move_to_end(full)
     if hit is not None:
         return cast(T, json.loads(hit))
     value = builder()
     encoded = json.dumps(value, ensure_ascii=False)
     with _LOCK:
-        if full[0] == _GENERATION:
+        if full[0] == _GENERATION and len(encoded) <= _CACHE_MAX_RESULT_CHARS:
             _CACHE[full] = encoded
+            _CACHE.move_to_end(full)
+            if len(_CACHE) > _CACHE_MAX_ENTRIES:
+                _CACHE.popitem(last=False)
     return cast(T, json.loads(encoded))
 
 
