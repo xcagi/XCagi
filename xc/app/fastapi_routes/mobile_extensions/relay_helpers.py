@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from app.infrastructure.auth.mobile_session import ADMIN_ROLES
 from app.security.mobile_jwt import issue_mobile_tokens
 
 
@@ -38,19 +39,9 @@ def _relay_mobile_auth_payload(
 ) -> dict[str, Any]:
     uid = int(user_public.get("id") or 0)
     username = str(user_public.get("username") or user_public.get("display_name") or "mobile")
-    role = str(user_public.get("role") or "")
-    account_kind = "admin" if role in {"admin", "super_admin", "owner"} else "enterprise"
-    # Local pairing and cloud binding use the same JWT issuer. Keep the audience
-    # of the original exchange across refreshes, including reverse-proxied LANs.
-    scope = "cloud" if desktop is not None else "local"
-    session_id = f"mobile-relay-{scope}-{uuid.uuid4().hex}"
     relay = desktop or {}
-    return {
+    binding = {
         "user": user_public,
-        "session_id": session_id,
-        "session_token": str(
-            relay.get("session_token") or user_public.get("session_token") or session_id
-        ).strip(),
         "account_id": str(relay.get("account_id") or user_public.get("account_id") or uid).strip(),
         "tenant_id": str(relay.get("tenant_id") or user_public.get("tenant_id") or "").strip(),
         "relay_base_url": str(
@@ -60,11 +51,28 @@ def _relay_mobile_auth_payload(
             relay.get("local_base_url") or user_public.get("local_base_url") or ""
         ).strip(),
         "paired_at": str(relay.get("paired_at") or user_public.get("paired_at") or "").strip(),
-        "account_kind": account_kind,
+    }
+    # Enterprise owners and platform admins can share the same RBAC role.
+    # Pair the device without exchanging the authoritative login in either case.
+    # Both mobile binding flows retain the active access token and refresh token.
+    if str(user_public.get("role") or "").strip().lower() in ADMIN_ROLES:
+        if binding_token := str(relay.get("session_token") or "").strip():
+            binding["session_token"] = binding_token
+        return {**binding, "auth_mode": "retain_active_session"}
+
+    scope = "cloud" if desktop is not None else "local"
+    session_id = f"mobile-relay-{scope}-{uuid.uuid4().hex}"
+    return {
+        **binding,
+        "session_id": session_id,
+        "session_token": str(
+            relay.get("session_token") or user_public.get("session_token") or session_id
+        ).strip(),
+        "account_kind": "enterprise",
         **issue_mobile_tokens(
             user_id=uid,
             session_id=session_id,
-            account_kind=account_kind,
+            account_kind="enterprise",
             username=username,
         ),
         "expires_in": 24 * 3600,
