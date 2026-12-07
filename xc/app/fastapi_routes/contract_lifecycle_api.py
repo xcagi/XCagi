@@ -214,11 +214,14 @@ def esign_sign_complete_public(task_id: str, body: EsignSignCompleteBody):
             ):
                 raise ValueError("签署任务未确认完成")
 
-    result = handle_esign_webhook(
-        {"signed": True, "market_user_id": owner, "task_id": task_id},
-        provider="stub",
-        complete_local_task=confirm_local_task,
-    )
+    try:
+        result = handle_esign_webhook(
+            {"signed": True, "market_user_id": owner, "task_id": task_id},
+            provider="stub",
+            complete_local_task=confirm_local_task,
+        )
+    except NotImplementedError:
+        return _esign_unavailable()
     if not result.get("success"):
         return JSONResponse(result, status_code=400)
     if already_signed:
@@ -226,7 +229,7 @@ def esign_sign_complete_public(task_id: str, body: EsignSignCompleteBody):
     return JSONResponse({"success": True, "data": {"signed": True, "signer_name": signer}})
 
 
-@router.post("/esign/webhook")
+@router.post("/esign/webhook", responses={503: {"description": "电子签通道不可用"}})
 async def esign_webhook(request: Request):
     """处理可通过已配置提供方核验的签署通知。"""
     fasc_app_id = (request.headers.get("X-FASC-App-Id") or "").strip()
@@ -254,16 +257,23 @@ async def _fadada_esign_webhook(request: Request) -> PlainTextResponse | JSONRes
     if verified is not True:
         return JSONResponse({"success": False, "error": "无法核验签署通知"}, status_code=403)
 
-    biz = parse_fadada_callback_biz(biz_content)
-    event = (headers.get("X-FASC-Event") or headers.get("x-fasc-event") or "").strip()
-    adapter = get_esign_adapter()
-    parsed = adapter.parse_webhook(
-        {
-            "_fadada_callback": True,
-            "event": event,
-            "biz": biz,
-        }
-    )
+    try:
+        biz = parse_fadada_callback_biz(biz_content)
+        event = (headers.get("X-FASC-Event") or headers.get("x-fasc-event") or "").strip()
+        adapter = get_esign_adapter()
+        parsed = adapter.parse_webhook(
+            {
+                "_fadada_callback": True,
+                "event": event,
+                "biz": biz,
+            }
+        )
+    except NotImplementedError:
+        return _esign_unavailable()
+    except ValueError:
+        return JSONResponse({"success": False, "error": "签署通知格式无效"}, status_code=400)
+    if not isinstance(parsed, dict):
+        return JSONResponse({"success": False, "error": "签署通知格式无效"}, status_code=400)
     result = handle_esign_webhook(parsed, provider="fadada")
     if not result.get("success"):
         return JSONResponse(result, status_code=400)
