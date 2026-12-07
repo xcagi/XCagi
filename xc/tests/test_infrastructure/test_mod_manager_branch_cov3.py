@@ -2031,7 +2031,7 @@ class TestLoadEmployeePackRoutes:
             load_employee_pack_routes(app=None, mod_manager=mm)
             reg.assert_not_called()
 
-    def test_registers_valid_employee_pack(self, tmp_path: Path) -> None:
+    def test_workflow_only_employee_has_no_http_backend(self, tmp_path: Path) -> None:
         mods_root = tmp_path / "mods"
         mods_root.mkdir()
         emp_root = mods_root / "_employees"
@@ -2046,8 +2046,11 @@ class TestLoadEmployeePackRoutes:
             patch("app.infrastructure.mods.mod_manager.is_mods_disabled", return_value=False),
             patch("app.infrastructure.mods.mod_manager.register_employee_pack_routes") as reg,
         ):
-            load_employee_pack_routes(app="myapp", mod_manager=mm)
-            reg.assert_called_once()
+            results = load_employee_pack_routes(app=None, mod_manager=mm)
+            assert [(row.pack_id, row.status, row.reason) for row in results] == [
+                ("valid", "skipped", "no_backend")
+            ]
+            reg.assert_not_called()
 
     def test_mod_manager_none_uses_default(self) -> None:
         with patch("app.infrastructure.mods.mod_manager.is_mods_disabled", return_value=True):

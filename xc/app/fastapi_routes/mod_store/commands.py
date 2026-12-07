@@ -144,9 +144,12 @@ class LocalCommands:
         pack_id = self._text(payload.get("pack_id") or payload.get("pkg_id"))
         from app.mod_sdk.employee_runtime import refresh_employee_pack_runtime
 
-        data = refresh_employee_pack_runtime(pack_id or None)
+        data = refresh_employee_pack_runtime(pack_id or None, app=request.app)
+        success = data.get("refreshed") is True
         return ModStoreSimpleResponse(
-            success=True, message="员工包 Planner 注册表已刷新", data=data
+            success=success,
+            message="员工包刷新完成" if success else "员工包刷新未完成，请查看回执后重试",
+            data=data,
         )
 
     async def uninstall(self, request: Request) -> ModStoreSimpleResponse:

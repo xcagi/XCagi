@@ -6,10 +6,11 @@ import json
 import logging
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import FastAPI
 
+from app.http.route_inventory import iter_effective_routes
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from ..artifact_constants import ARTIFACT_EMPLOYEE_PACK, normalize_artifact
@@ -17,7 +18,15 @@ from ..install_receipts import _LOCK
 from ..manifest import ModMetadata
 from ..registry import ModRegistry
 from .paths import is_package_directory_name
-from .ports import ImportBackend, MountRuntime, ParseManifest, RegisterModRoutes, RegisterRoutes
+from .ports import ImportBackend, MountRuntime, ParseManifest, RegisterModRoutes
+
+
+@dataclass(frozen=True)
+class EmployeeRouteResult:
+    pack_id: str
+    status: str
+    reason: str = ""
+    paths: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -29,8 +38,7 @@ class HttpPorts:
     import_backend: ImportBackend
     resolve_metadata: Callable[[MountRuntime, str], ModMetadata | None]
     register_mod: RegisterModRoutes
-    register_employee: RegisterRoutes
-    load_employees: Callable[[FastAPI, MountRuntime | None], None]
+    load_employees: Callable[[FastAPI, MountRuntime | None], list[EmployeeRouteResult]]
     mount_primary: Callable[[MountRuntime | None], list[str]]
     registered_employees: set[str]
     short_error: Callable[[BaseException], str]
@@ -79,100 +87,119 @@ class ModHttpRoutes:
 
     def register_employee(
         self, app: FastAPI, mod_manager: MountRuntime | None, pack_id: str, *, force: bool = False
-    ) -> bool:
+    ) -> EmployeeRouteResult:
         with _LOCK:
-            return self._register_employee(app, mod_manager, pack_id, force=force)
+            return self._register_employee(app, mod_manager, (pack_id or "").strip(), force=force)
 
     def _register_employee(
-        self, app: FastAPI, mod_manager: MountRuntime | None, pack_id: str, *, force: bool
-    ) -> bool:
-        """为单个 employee_pack 挂载 FastAPI 路由（安装后热加载）。"""
-        pid = (pack_id or "").strip()
+        self, app: FastAPI, mod_manager: MountRuntime | None, pid: str, *, force: bool
+    ) -> EmployeeRouteResult:
         from app.mod_sdk.duty_roster import is_retired_duty_employee_id
-
-        if not is_package_directory_name(pid) or is_retired_duty_employee_id(pid) or self._ports.disabled():
-            return False
-        if mod_manager is None:
-            mod_manager = self._ports.manager()
-        if not force and pid in self._ports.registered_employees:
-            return True
-        pack_path = self._find_pack_path(mod_manager, pid)
-        if pack_path is None:
-            return False
-        mf = os.path.join(pack_path, "manifest.json")
-        if not os.path.isfile(mf):
-            return False
-        try:
-            with open(mf, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return False
-        if normalize_artifact(data) != ARTIFACT_EMPLOYEE_PACK:
-            return False
         from app.mod_sdk.product_plane import employee_pack_allowed_in_runtime
 
+        if not is_package_directory_name(pid):
+            return EmployeeRouteResult(pid, "failed", "invalid_pack_id")
+        if self._ports.disabled():
+            return EmployeeRouteResult(pid, "skipped", "disabled")
+        if is_retired_duty_employee_id(pid):
+            return EmployeeRouteResult(pid, "skipped", "retired")
+        if not isinstance(app, FastAPI) and not force and pid in self._ports.registered_employees:
+            return EmployeeRouteResult(pid, "ready")
+        mod_manager = mod_manager or self._ports.manager()
+        pack_path = self._find_pack_path(mod_manager, pid)
+        if pack_path is None:
+            return EmployeeRouteResult(pid, "failed", "not_installed")
+        try:
+            with open(os.path.join(pack_path, "manifest.json"), encoding="utf-8") as source:
+                data = json.load(source)
+        except (OSError, ValueError):
+            return EmployeeRouteResult(pid, "failed", "invalid_manifest")
+        if not isinstance(data, dict):
+            return EmployeeRouteResult(pid, "failed", "invalid_manifest")
+        if normalize_artifact(data) != ARTIFACT_EMPLOYEE_PACK:
+            return EmployeeRouteResult(pid, "skipped", "not_employee_pack")
         resolved_id = str(data.get("id") or pid).strip()
-        if not employee_pack_allowed_in_runtime(resolved_id, data):
-            self._ports.logger.debug(
-                "skip control-plane employee route in enterprise client: %s", resolved_id
-            )
-            return False
+        if resolved_id != pid:
+            return EmployeeRouteResult(pid, "failed", "pack_id_mismatch")
+        if not employee_pack_allowed_in_runtime(pid, data):
+            return EmployeeRouteResult(pid, "skipped", "product_plane")
         backend = data.get("backend") or {}
+        if not isinstance(backend, dict):
+            return EmployeeRouteResult(pid, "failed", "invalid_manifest")
         entry = str(backend.get("entry") or "").strip()
         if not entry:
-            return False
-        if not resolved_id:
-            return False
+            return EmployeeRouteResult(pid, "skipped", "no_backend")
+
         try:
-            module = self._ports.import_backend(pack_path, resolved_id, entry)
-            reg = getattr(module, "register_fastapi_routes", None)
-            if callable(reg):
-                reg(app, resolved_id)
-                self._ports.registered_employees.add(resolved_id)
-                self._ports.logger.info(
-                    "FastAPI routes registered for employee_pack: %s", resolved_id
-                )
-                return True
-        except RECOVERABLE_ERRORS as e:
+            module = self._ports.import_backend(pack_path, pid, entry)
+            registrar = getattr(module, "register_fastapi_routes", None)
+            if not callable(registrar):
+                raise ValueError("employee backend has no route registrar")
+            if isinstance(app, FastAPI):
+                paths = self._mount_employee(app, pid, registrar, force)
+            else:
+                registrar(app, pid)
+                paths = []
+        except (*RECOVERABLE_ERRORS, SyntaxError) as exc:
+            from .backend import release_backend
+
+            release_backend(pack_path, pid)
             self._ports.logger.error(
-                "employee_pack route registration failed %s: %s", resolved_id, e, exc_info=True
+                "employee route registration failed %s: %s", pid, exc, exc_info=True
             )
-            mod_manager.record_blueprint_failure(resolved_id, str(e)[:500])
-        return False
+            mod_manager.record_blueprint_failure(pid, self._ports.short_error(exc))
+            return EmployeeRouteResult(pid, "failed", "registration_failed")
+        self._ports.registered_employees.add(pid)
+        return EmployeeRouteResult(pid, "ready", paths=paths)
 
-    def load_employees(self, app: FastAPI, mod_manager: MountRuntime | None = None) -> None:
-        """为 ``mods/_employees/<pack_id>/`` 中带 ``backend.entry`` 的 employee_pack 挂载 FastAPI 路由。
+    @staticmethod
+    def _mount_employee(app: FastAPI, pid: str, registrar: Callable, force: bool) -> list[str]:
+        # Keep route ownership on the application whose dispatcher will actually serve them.
+        mounts = getattr(app.state, "_employee_pack_routes", None)
+        if mounts is None:
+            app.state._employee_pack_routes = mounts = {}
+        previous = mounts.get(pid, [])
+        before = {id(route) for route in app.router.routes}
+        if previous and not force and all(id(route) in before for route in previous):
+            paths = sorted(
+                {route.path for route in iter_effective_routes(previous) if route.methods}
+            )
+            if paths:
+                return paths
+        try:
+            registrar(app, pid)
+            added = [route for route in app.router.routes if id(route) not in before]
+            paths = sorted({route.path for route in iter_effective_routes(added) if route.methods})
+            if not paths:
+                raise ValueError("employee backend did not mount any HTTP routes")
+        except BaseException:
+            _remove_routes(app, {id(route) for route in app.router.routes} - before)
+            raise
+        if previous:
+            _remove_routes(app, {id(route) for route in previous})
+        mounts[pid] = added
+        app.openapi_schema = None
+        return paths
 
-        扫描目录不经过 ``scan_mods``（其忽略 ``_`` 前缀），故在此单独注册。
-        管理端专用员工根仅在非企业平面纳入扫描。
-        """
-        if mod_manager is None:
-            mod_manager = self._ports.manager()
+    def load_employees(
+        self, app: FastAPI, mod_manager: MountRuntime | None = None, *, pack_id: str | None = None
+    ) -> list[EmployeeRouteResult]:
+        if pack_id is not None:
+            return [self.register_employee(app, mod_manager, pack_id)]
         if self._ports.disabled():
-            return
+            return []
+        mod_manager = mod_manager or self._ports.manager()
         seen: set[str] = set()
-        for emp_root in self._employee_pack_roots(mod_manager):
-            if not os.path.isdir(emp_root):
+        results: list[EmployeeRouteResult] = []
+        for root in self._employee_pack_roots(mod_manager):
+            if not os.path.isdir(root):
                 continue
-            for name in sorted(os.listdir(emp_root)):
-                pack_path = os.path.join(emp_root, name)
-                if not os.path.isdir(pack_path):
+            for name in sorted(os.listdir(root)):
+                if name in seen or not os.path.isfile(os.path.join(root, name, "manifest.json")):
                     continue
-                mf = os.path.join(pack_path, "manifest.json")
-                if not os.path.isfile(mf):
-                    continue
-                try:
-                    with open(mf, encoding="utf-8") as f:
-                        data = json.load(f)
-                except (OSError, json.JSONDecodeError):
-                    continue
-                if normalize_artifact(data) != ARTIFACT_EMPLOYEE_PACK:
-                    continue
-                pack_id = str(data.get("id") or name).strip()
-                if not pack_id or pack_id in seen:
-                    continue
-                seen.add(pack_id)
-                self._ports.register_employee(app, mod_manager, pack_id)
+                seen.add(name)
+                results.append(self.register_employee(app, mod_manager, name))
+        return results
 
     def resolve_metadata(self, mod_manager: MountRuntime, mod_id: str) -> ModMetadata | None:
         """通过正式加载流程登记 Mod 后，读取其 HTTP 元数据。"""

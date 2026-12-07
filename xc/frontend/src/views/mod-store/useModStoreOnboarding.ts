@@ -135,14 +135,20 @@ export function useModStoreOnboarding(
       return
     }
 
-    if (oneClickPendingCount.value === 0) {
-      finishOnboardingFromStore()
-      return
+    const refreshOfficeEmployees = async () => {
+      if (tab !== 'office' && tab !== 'office_aux') return
+      const receipt = await reloadEmployeePacks()
+      if (!receipt.success) throw new Error(receipt.message || '刷新员工工具注册表失败')
     }
 
     bootstrapBusy.value = true
     const errors: string[] = []
     try {
+      if (oneClickPendingCount.value === 0) {
+        await refreshOfficeEmployees()
+        finishOnboardingFromStore()
+        return
+      }
       await ensureHostFoundationIfNeeded()
 
       if (tab === 'host_foundation') {
@@ -152,6 +158,7 @@ export function useModStoreOnboarding(
 
       const targets = catalog.filterByCollectionTab([...allMods.value]).filter((m) => !m.is_installed)
       if (!targets.length) {
+        await refreshOfficeEmployees()
         await completePackOnboard(tab)
         return
       }
@@ -179,12 +186,10 @@ export function useModStoreOnboarding(
       actions.refreshHostMods()
       await refreshDeliverable()
 
-      if (tab === 'office' || tab === 'office_aux') {
-        try {
-          await reloadEmployeePacks()
-        } catch (e) {
-          console.warn('[ModStore] reloadEmployeePacks:', e)
-        }
+      try {
+        await refreshOfficeEmployees()
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : '刷新员工工具注册表失败')
       }
 
       const remaining = catalog.filterByCollectionTab([...allMods.value]).filter((m) => !m.is_installed)
@@ -195,7 +200,7 @@ export function useModStoreOnboarding(
       } else {
         const detail = errors.slice(0, 6).join('\n')
         await appAlert(
-          `部分员工安装失败${remaining.length ? `，仍有 ${remaining.length} 项未装` : ''}：\n${detail}${errors.length > 6 ? '\n…' : ''}`,
+          `员工包入驻未完成${remaining.length ? `，仍有 ${remaining.length} 项未装` : ''}：\n${detail}${errors.length > 6 ? '\n…' : ''}`,
         )
       }
     } catch (e) {

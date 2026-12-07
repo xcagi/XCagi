@@ -299,6 +299,8 @@ describe('modStore request contracts and error fallbacks', () => {
     mockFetch.mockResolvedValueOnce(okJson({ available: [{ id: 'office-1', name: 'Writer' }] }))
     mockFetch.mockRejectedValueOnce(new Error('install denied')).mockRejectedValueOnce(new Error('reload denied'))
     expect(await modStore.installOfficeEmployeePack()).toEqual({ success: false, errors: ['Writer：install denied', 'reload denied'] })
+    mockFetch.mockResolvedValueOnce(okJson({})).mockResolvedValueOnce(okJson({}, { success: false, message: '部分刷新失败' }))
+    expect(await modStore.installOfficeEmployeePack()).toEqual({ success: false, errors: ['部分刷新失败'] })
     mockFetch.mockResolvedValueOnce(okJson({})).mockResolvedValueOnce(okJson({}))
     expect(await modStore.installOfficeEmployeePack()).toEqual({ success: true, errors: [] })
     expect(JSON.parse(mockFetch.mock.calls.at(-1)![1]!.body as string)).toEqual({})

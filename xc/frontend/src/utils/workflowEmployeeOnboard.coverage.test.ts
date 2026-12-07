@@ -98,7 +98,9 @@ describe('workflowEmployeeOnboard – 覆盖率补齐', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
-    mockReloadEmployeePacks.mockResolvedValue(undefined)
+    mockReloadEmployeePacks.mockResolvedValue({
+      success: true, data: { route_results: [{ pack_id: 'pkg1', status: 'ready', paths: ['/ping'] }] },
+    })
     mockResolveEnterpriseModStack.mockResolvedValue(baseStack)
     mockDefaultHostModIdForMarketEmployee.mockReturnValue('attendance-industry')
     mockFilterModsForEnterpriseWorkflowRegistry.mockImplementation((mods: unknown[]) => mods || [])
@@ -246,7 +248,7 @@ describe('workflowEmployeeOnboard – 覆盖率补齐', () => {
 
       const result = await autoOnboardInstalledMarketItem(item)
 
-      expect(mockReloadEmployeePacks).toHaveBeenCalled()
+      expect(mockReloadEmployeePacks).toHaveBeenCalledWith('pkg1')
       expect(result.plannerRefreshed).toBe(true)
       expect(result.onboardedIds).toEqual(['wf-1'])
       expect(result.enterpriseStackLabel).toBe('考勤')
@@ -304,6 +306,19 @@ describe('workflowEmployeeOnboard – 覆盖率补齐', () => {
       await autoOnboardInstalledMarketItem(item)
 
       expect(mockReloadEmployeePacks).toHaveBeenCalled()
+    })
+
+    it.each([
+      [false, 'pkg1', 'ready', ['/ping'], '', false],
+      [true, 'other', 'ready', ['/ping'], '', false],
+      [true, 'pkg1', 'ready', [], '', false],
+      [true, 'pkg1', 'skipped', [], 'product_plane', false],
+      [true, 'pkg1', 'skipped', [], 'no_backend', true],
+    ])('仅按目标包业务回执更新 Planner 就绪 %s %s %s %j %s', async (success, pack_id, status, paths, reason, expected) => {
+      mockReloadEmployeePacks.mockResolvedValue({ success, data: { route_results: [{ pack_id, status, paths, reason }] } })
+      const result = await autoOnboardInstalledMarketItem({ id: 'pkg1', artifact: 'employee_pack' })
+      expect(mockReloadEmployeePacks).toHaveBeenCalledWith('pkg1')
+      expect(result.plannerRefreshed).toBe(expected)
     })
 
     it('reloadEmployeePacks 失败时 plannerRefreshed=false 不抛错', async () => {
