@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.public_site_contract import ci_contract_root, contract_workflow
+
 FHD_ROOT = Path(__file__).resolve().parents[2]
 GOOD_READINGS = {
     "SLO-API-01": 0.9999,
@@ -115,9 +117,9 @@ def test_daily_workflow_queries_prometheus_over_ssh_exec_not_port_forward() -> N
 def test_observability_installer_paths_resolve_under_published_working_directory():
     root = Path(__file__).resolve().parents[3]
     workflow = yaml.safe_load(
-        (root / ".github/workflows/fhd-production-observability.yml").read_text()
+        contract_workflow(root, ".github/workflows/fhd-production-observability.yml").read_text()
     )
-    cwd = root / workflow["defaults"]["run"]["working-directory"]
+    cwd = ci_contract_root() / workflow["defaults"]["run"]["working-directory"]
     steps = workflow["jobs"]["install-and-readback"]["steps"]
     command = next(
         step["run"]

@@ -10,15 +10,18 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.public_site_contract import contract_workflow, controller_product_prefix
+
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = (
     (ROOT / "xc/.github/workflows/release-ios.yml", "mobile-flutter-poc/build/ios/ipa/"),
-    (ROOT / ".github/workflows/fhd-release-ios.yml", "xc/mobile-flutter-poc/build/ios/ipa/"),
+    (ROOT / ".github/workflows/fhd-release-ios.yml", "mobile-flutter-poc/build/ios/ipa/"),
 )
 
 
 def _workflow(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    workflow = contract_workflow(ROOT, str(path.relative_to(ROOT)))
+    return yaml.safe_load(workflow.read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("path,artifact_path", WORKFLOWS, ids=["source", "published"])
@@ -100,6 +103,10 @@ def test_ios_release_rejects_unpinned_checkout_and_only_uploads_identified_ipa(
     assert personal["env"]["PERSONAL_APP_STORE_ID"] == "${{ vars.IOS_PERSONAL_APP_STORE_APP_ID }}"
 
     upload = next(step for step in steps if step.get("name") == "Upload IPA artifact")
+    if path == WORKFLOWS[1][0]:
+        published = contract_workflow(ROOT, str(path.relative_to(ROOT)))
+        prefix = controller_product_prefix(published, "release-ios.yml")
+        artifact_path = f"{prefix}/{artifact_path}"
     assert upload["with"]["path"] == artifact_path
     assert upload["with"]["if-no-files-found"] == "error"
     distribution = next(

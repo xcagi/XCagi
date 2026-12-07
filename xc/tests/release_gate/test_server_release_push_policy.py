@@ -10,7 +10,10 @@ from types import ModuleType
 
 import pytest
 import yaml
+
 from packaging.requirements import Requirement
+
+from tests.public_site_contract import contract_workflow
 
 FHD_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = FHD_ROOT.parent
@@ -386,7 +389,7 @@ def test_release_identity_verifier_requires_artifact_when_supplied() -> None:
 
 def test_ci_requires_explicit_manual_opt_in_for_image_archive() -> None:
     source = (FHD_ROOT / ".github/workflows/ci-cd.yml").read_text(encoding="utf-8")
-    published = (REPO_ROOT / ".github/workflows/fhd-ci-cd.yml").read_text(encoding="utf-8")
+    published = contract_workflow(REPO_ROOT, ".github/workflows/fhd-ci-cd.yml").read_text(encoding="utf-8")
 
     for workflow in (source, published):
         assert "Stamp production environment approval into manifest" not in workflow
@@ -445,7 +448,7 @@ def test_ci_requires_explicit_manual_opt_in_for_image_archive() -> None:
 def test_cvm_inputs_fail_before_checkout_and_expensive_jobs(tmp_path, overrides, valid):
     for path in (
         FHD_ROOT / ".github/workflows/ci-cd.yml",
-        REPO_ROOT / ".github/workflows/fhd-ci-cd.yml",
+        contract_workflow(REPO_ROOT, ".github/workflows/fhd-ci-cd.yml"),
     ):
         jobs = yaml.safe_load(path.read_text())["jobs"]
         step = jobs["guard-temp-scripts"]["steps"][0]
@@ -475,7 +478,7 @@ def test_cvm_inputs_fail_before_checkout_and_expensive_jobs(tmp_path, overrides,
 def test_cvm_release_does_not_dispatch_the_retired_evolution_orchestrator() -> None:
     source = yaml.safe_load((FHD_ROOT / ".github/workflows/ci-cd.yml").read_text(encoding="utf-8"))
     published = yaml.safe_load(
-        (REPO_ROOT / ".github/workflows/fhd-ci-cd.yml").read_text(encoding="utf-8")
+        contract_workflow(REPO_ROOT, ".github/workflows/fhd-ci-cd.yml").read_text(encoding="utf-8")
     )
 
     for workflow in (source, published):
@@ -484,15 +487,15 @@ def test_cvm_release_does_not_dispatch_the_retired_evolution_orchestrator() -> N
         assert "dispatch-evolution-after-cvm" not in workflow["jobs"]
         assert "evolution-orchestrator" not in str(workflow["jobs"])
     assert not (FHD_ROOT / ".github/workflows/evolution-orchestrator.yml").exists()
-    assert not (REPO_ROOT / ".github/workflows/fhd-evolution-orchestrator.yml").exists()
+    assert not (contract_workflow(REPO_ROOT, ".github/workflows/fhd-evolution-orchestrator.yml")).exists()
 
 
 def test_autonomous_ci_workflows_have_no_environment_approval_gate() -> None:
     workflow_paths = [
-        REPO_ROOT / ".github/workflows/fhd-ci-cd.yml",
-        REPO_ROOT / ".github/workflows/fhd-employee-smoke-gate.yml",
-        REPO_ROOT / ".github/workflows/fhd-release-gate-ci.yml",
-        REPO_ROOT / ".github/workflows/modstore-prod-deploy.yml",
+        contract_workflow(REPO_ROOT, ".github/workflows/fhd-ci-cd.yml"),
+        contract_workflow(REPO_ROOT, ".github/workflows/fhd-employee-smoke-gate.yml"),
+        contract_workflow(REPO_ROOT, ".github/workflows/fhd-release-gate-ci.yml"),
+        contract_workflow(REPO_ROOT, ".github/workflows/modstore-prod-deploy.yml"),
         FHD_ROOT / ".github/workflows/ci-cd.yml",
         FHD_ROOT / ".github/workflows/employee-smoke-gate.yml",
         FHD_ROOT / ".github/workflows/release-gate-ci.yml",
@@ -507,7 +510,7 @@ def test_autonomous_ci_workflows_have_no_environment_approval_gate() -> None:
 def test_deploy_validates_autonomy_without_rewriting_server_configuration(
     tmp_path: Path,
 ) -> None:
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/fhd-deploy.yml").read_text())
+    workflow = yaml.safe_load(contract_workflow(REPO_ROOT, ".github/workflows/fhd-deploy.yml").read_text())
     events = workflow.get("on", workflow.get(True))
     preserve = events["workflow_dispatch"]["inputs"]["preserve_release_history"]
     assert (preserve["type"], preserve["default"]) == ("boolean", False)
@@ -572,7 +575,7 @@ def test_deploy_validates_autonomy_without_rewriting_server_configuration(
 
 
 def test_production_deploy_requires_human_environment_approval() -> None:
-    deploy = (REPO_ROOT / ".github/workflows/fhd-deploy.yml").read_text(encoding="utf-8")
+    deploy = contract_workflow(REPO_ROOT, ".github/workflows/fhd-deploy.yml").read_text(encoding="utf-8")
     assert "release_sha:" in deploy
     assert "security_scan_run_id:" in deploy
     assert "previous_security_scan_run_id:" in deploy
