@@ -77,6 +77,38 @@ def _posted_financial_transaction(db, transaction_type, reference_type, referenc
     return query.first()
 
 
+def _finance_commit_unconfirmed(receipt: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "success": False,
+        "outcome": "unknown",
+        "retryable": False,
+        "reconciliation_required": True,
+        "error_code": "finance_commit_unconfirmed",
+        "candidate_transaction_id": receipt["id"],
+        "message": "财务流水提交结果待核对，请核对原任务及候选流水，勿重复提交。",
+    }
+
+
+def _committed_finance_receipt(action: str, receipt: dict[str, Any]) -> dict[str, Any]:
+    accepted = False
+    try:
+        from app.neuro_bus.application_neuro_bridge import neuro_notify_transaction_changed
+
+        accepted = neuro_notify_transaction_changed(
+            action,
+            transaction_id=receipt["id"],
+            amount=float(receipt.get("amount") or 0),
+            txn_type=receipt.get("transaction_type") or "",
+        ) is True
+    except RECOVERABLE_ERRORS:
+        logger.debug("neuro_notify_transaction_changed skipped", exc_info=True)
+    return {
+        "success": True,
+        "data": receipt,
+        "event_delivery": {"status": "queued" if accepted else "unconfirmed"},
+    }
+
+
 class FinanceAppService:
     """财务应用服务"""
 
@@ -303,8 +335,10 @@ class FinanceAppService:
             amount = _valid_finance_amount(data["amount"])
         except (KeyError, ValueError) as exc:
             return {"success": False, "message": str(exc)}
-        with get_db() as db:
-            try:
+        receipt = None
+        reference_type = reference_id = None
+        try:
+            with get_db() as db:
                 reference_type = data.get("reference_type")
                 reference_id = data.get("reference_id")
                 if isinstance(reference_id, str) and reference_id.isdigit():
@@ -343,15 +377,16 @@ class FinanceAppService:
                     created_by=data.get("created_by"),
                 )
                 db.add(txn)
-                try:
-                    db.commit()
-                except IntegrityError:
-                    db.rollback()
+                db.flush()
+                db.refresh(txn)
+                receipt = txn.to_dict()
+        except IntegrityError:
+            # The original unit of work rolled back; read the winning reference
+            # in a new, equally tenant-scoped session.
+            try:
+                with get_db() as db:
                     raced = _posted_financial_transaction(
-                        db,
-                        data["transaction_type"],
-                        reference_type,
-                        reference_id,
+                        db, data["transaction_type"], reference_type, reference_id
                     )
                     if raced is None:
                         raise
@@ -366,25 +401,16 @@ class FinanceAppService:
                         "message": "该业务单据已登记，未重复入账",
                         "data": raced.to_dict(),
                     }
-                db.refresh(txn)
-                try:
-                    from app.neuro_bus.application_neuro_bridge import (
-                        neuro_notify_transaction_changed,
-                    )
-
-                    neuro_notify_transaction_changed(
-                        "created",
-                        transaction_id=txn.id,
-                        amount=float(txn.amount or 0),
-                        txn_type=txn.transaction_type or "",
-                    )
-                except RECOVERABLE_ERRORS:
-                    logger.debug("neuro_notify_transaction_changed skipped", exc_info=True)
-                return {"success": True, "data": txn.to_dict()}
             except RECOVERABLE_ERRORS as e:
-                db.rollback()
-                logger.error("create_transaction failed: %s", e)
+                logger.error("finance reference read failed: %s", e)
                 return {"success": False, "message": str(e)}
+        except RECOVERABLE_ERRORS as e:
+            if receipt is not None:
+                return _finance_commit_unconfirmed(receipt)
+            logger.error("create_transaction failed: %s", e)
+            return {"success": False, "message": str(e)}
+
+        return _committed_finance_receipt("created", receipt)
 
     def update_transaction(self, txn_id: int, data: dict[str, Any]) -> dict[str, Any]:
         if data.get("amount") is not None:
@@ -392,8 +418,9 @@ class FinanceAppService:
                 _valid_finance_amount(data["amount"])
             except ValueError as exc:
                 return {"success": False, "message": str(exc)}
-        with get_db() as db:
-            try:
+        receipt = None
+        try:
+            with get_db() as db:
                 txn = (
                     db.query(FinancialTransaction)
                     .filter(FinancialTransaction.id == txn_id)
@@ -445,26 +472,16 @@ class FinanceAppService:
                             v = _parse_dt(v)
                         setattr(txn, k, v)
                 txn.updated_at = utc_now_naive()
-                db.commit()
+                db.flush()
                 db.refresh(txn)
-                try:
-                    from app.neuro_bus.application_neuro_bridge import (
-                        neuro_notify_transaction_changed,
-                    )
+                receipt = txn.to_dict()
+        except RECOVERABLE_ERRORS as e:
+            if receipt is not None:
+                return _finance_commit_unconfirmed(receipt)
+            logger.error("update_transaction failed: %s", e)
+            return {"success": False, "message": str(e)}
 
-                    neuro_notify_transaction_changed(
-                        "updated",
-                        transaction_id=txn.id,
-                        amount=float(txn.amount or 0),
-                        txn_type=txn.transaction_type or "",
-                    )
-                except RECOVERABLE_ERRORS:
-                    logger.debug("neuro_notify_transaction_changed skipped", exc_info=True)
-                return {"success": True, "data": txn.to_dict()}
-            except RECOVERABLE_ERRORS as e:
-                db.rollback()
-                logger.error("update_transaction failed: %s", e)
-                return {"success": False, "message": str(e)}
+        return _committed_finance_receipt("updated", receipt)
 
     def delete_transaction(self, txn_id: int) -> dict[str, Any]:
         with get_db() as db:

@@ -14,6 +14,7 @@ Covers missing branches in:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
@@ -48,7 +49,7 @@ def _assert_shared_with_dates_0(self, _shared_literal_0, _shared_literal_1):
     svc = FinanceAppService()
     db = MagicMock()
     mock_txn = self._make_mock_txn()
-    with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+    with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
         with patch(
             "app.application.finance_app_service.FinancialTransaction", return_value=mock_txn
         ):
@@ -74,6 +75,17 @@ def _mock_db_ctx(db: MagicMock):
     ctx.__enter__ = MagicMock(return_value=db)
     ctx.__exit__ = MagicMock(return_value=False)
     return ctx
+
+
+@contextmanager
+def _mock_write_db_ctx(db):
+    """Mirror the real get_db commit-on-success boundary for write mocks."""
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def _make_query_mock(items=None, count=0, scalar=None):
@@ -402,7 +414,7 @@ class TestCreateTransaction:
         db = MagicMock()
         mock_txn = self._make_mock_txn()
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch(
                 "app.application.finance_app_service.FinancialTransaction",
                 return_value=mock_txn,
@@ -431,7 +443,7 @@ class TestCreateTransaction:
         db = MagicMock()
         mock_txn = self._make_mock_txn()
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch(
                 "app.application.finance_app_service.FinancialTransaction",
                 return_value=mock_txn,
@@ -453,7 +465,7 @@ class TestCreateTransaction:
         mock_txn = self._make_mock_txn()
         db.commit.side_effect = ValueError("db constraint")
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch(
                 "app.application.finance_app_service.FinancialTransaction",
                 return_value=mock_txn,
@@ -461,7 +473,8 @@ class TestCreateTransaction:
                 result = svc.create_transaction({"transaction_type": "receipt", "amount": "100"})
 
         assert result["success"] is False
-        assert "db constraint" in result["message"]
+        assert result["outcome"] == "unknown"
+        assert result["retryable"] is False
         db.rollback.assert_called_once()
 
     def test_with_dates(self):
@@ -483,7 +496,7 @@ class TestUpdateTransaction:
         q = _make_query_mock(items=[])
         db.query.return_value = q
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             result = svc.update_transaction(999, {"amount": "200"})
 
         assert result["success"] is False
@@ -493,7 +506,7 @@ class TestUpdateTransaction:
         svc, db, txn = _draft_transaction()
         txn.to_dict.return_value = {"id": 1, "amount": "200"}
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch(
                 "app.neuro_bus.application_neuro_bridge.neuro_notify_transaction_changed"
             ) as mock_notify:
@@ -507,7 +520,7 @@ class TestUpdateTransaction:
     def test_amount_conversion(self):
         svc, db, txn = _draft_transaction()
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch("app.neuro_bus.application_neuro_bridge.neuro_notify_transaction_changed"):
                 svc.update_transaction(1, {"amount": "250.50"})
 
@@ -516,7 +529,7 @@ class TestUpdateTransaction:
     def test_date_conversion(self):
         svc, db, txn = _draft_transaction()
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch("app.neuro_bus.application_neuro_bridge.neuro_notify_transaction_changed"):
                 svc.update_transaction(
                     1,
@@ -534,7 +547,7 @@ class TestUpdateTransaction:
         svc, db, txn = _draft_transaction()
         txn.description = "原说明"
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch("app.neuro_bus.application_neuro_bridge.neuro_notify_transaction_changed"):
                 svc.update_transaction(
                     1,
@@ -553,7 +566,7 @@ class TestUpdateTransaction:
     def test_neuro_notify_error_suppressed(self):
         svc, db, _txn = _draft_transaction()
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch(
                 "app.neuro_bus.application_neuro_bridge.neuro_notify_transaction_changed",
                 side_effect=RedisConnectionError("bus down"),
@@ -566,17 +579,18 @@ class TestUpdateTransaction:
         svc, db, _txn = _draft_transaction()
         db.commit.side_effect = ValueError("constraint violation")
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             result = svc.update_transaction(1, {"status": "pending"})
 
         assert result["success"] is False
-        assert "constraint violation" in result["message"]
+        assert result["outcome"] == "unknown"
+        assert result["retryable"] is False
         db.rollback.assert_called_once()
 
     def test_non_updatable_keys_ignored(self):
         svc, db, txn = _draft_transaction()
 
-        with patch("app.application.finance_app_service.get_db", return_value=_mock_db_ctx(db)):
+        with patch("app.application.finance_app_service.get_db", return_value=_mock_write_db_ctx(db)):
             with patch("app.neuro_bus.application_neuro_bridge.neuro_notify_transaction_changed"):
                 svc.update_transaction(
                     1,
