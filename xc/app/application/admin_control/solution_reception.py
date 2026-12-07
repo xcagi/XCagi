@@ -81,7 +81,7 @@ def checked_output(params, output):
 
 def dispatch_or_read(params: dict, context: dict) -> dict:
     from app.application.admin_control.duty_dispatch import dispatch_management_employee, reserved_employee_child
-    from app.application.admin_control.employee_run import employee_task_id
+    from app.application.admin_control.employee_run import employee_task_id, read_employee_receipt
     from app.application.agent_orchestrator.result_verification import _accepted_report_valid
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -91,10 +91,16 @@ def dispatch_or_read(params: dict, context: dict) -> dict:
     key = f"solution:{source['work_order_id']}:{params['employee_id']}"
     context = {**context, "tenant_id": context.get("tenant_id") or "", "turn_id": key,
                "source": "admin_employee_workspace"}
-    admission = dispatch_management_employee(params, context, task_id=employee_task_id(context, key))
+    # Queued or approval-pending parents may have an in-progress replay response.
+    # Read the original SQL task before admitting any new work.
+    admission = read_employee_receipt(params["employee_id"], key, context)
+    if admission is None:
+        admission = dispatch_management_employee(params, context, task_id=employee_task_id(context, key))
     result = {"status": admission.get("execution_state") or "awaiting_host", "parent_run_id": admission.get("run_id"),
               "employee_id": params["employee_id"], "work_order_id": source["work_order_id"]}
-    if admission.get("error_code"):
+    if admission.get("error_code") and (
+        not result["parent_run_id"] or admission["error_code"] != "runtime_request_in_progress"
+    ):
         return {**result, "error_code": admission["error_code"]}
     repo = get_agent_run_repository()
     if not isinstance(repo, SQLAlchemyAgentRunRepository) or not result["parent_run_id"]:
