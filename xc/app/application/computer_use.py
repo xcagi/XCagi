@@ -6,7 +6,6 @@ only fences the physical device and retains non-replayable effect receipts.
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import logging
@@ -25,6 +24,7 @@ from app.desktop_automation.control_grounding import bind_text_target
 from app.desktop_automation.drivers import MacDriver
 from app.desktop_automation.profiles import ApplicationProfiles, ProfileStoreUnavailable
 from app.domain.autonomy.computer_use_policy import normalize_computer_effect
+from app.domain.browser_receipt import evidence_hash as _fingerprint
 from app.utils.deployment import env_flag, is_desktop_mode
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
@@ -55,13 +55,6 @@ def _failure(code: str, message: str, *, uncertain: bool = False) -> dict[str, A
         "retryable": False,
         **({"outcome": "unknown", "reconciliation_required": True} if uncertain else {}),
     }
-
-
-def _fingerprint(value: Any) -> str:
-    raw = json.dumps(
-        value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")
-    )
-    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def _metadata(value: Any) -> Any:
