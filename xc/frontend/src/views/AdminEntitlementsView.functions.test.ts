@@ -141,6 +141,20 @@ describe('AdminEntitlementsView functions', () => {
 
   // --- saveProfile ---
 
+  it('shares company choices without exposing attendance as a new industry', async () => {
+    const wrapper = await mountComponent()
+    await wrapper.get('.admin-entitlements-head button').trigger('click')
+    const options = wrapper.findAll('.admin-create-account select')[1].findAll('option').map(o => o.element.value)
+    expect(options).toContain('饰品包装')
+    expect(options).toContain('软件信息')
+    expect(options).not.toContain('考勤')
+    expect(options).not.toContain('管理端')
+    const vm = wrapper.vm as any
+    Object.assign(vm.newAccount, { username: 'invalid-industry', password: 'secret', industry_id: '考勤' })
+    await vm.createAccount()
+    expect(mockCreateMarketUser).not.toHaveBeenCalled()
+  })
+
   it('saveProfile calls setUserProfile and shows alert', async () => {
     const wrapper = await mountComponent()
     await selectUser(wrapper)
