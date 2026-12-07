@@ -119,16 +119,18 @@ def employee_pack_records_from_store() -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def load_store() -> Dict[str, Any]:
+def load_store(*, strict: bool = False) -> Dict[str, Any]:
+    """Quote callers need to distinguish an unreadable index from an empty market."""
     p = packages_path()
-    if not p.is_file():
-        return {"packages": []}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("packages"), list):
             return data
+        if strict:
+            raise ValueError("Invalid market package index")
     except (json.JSONDecodeError, OSError):
-        pass
+        if strict:
+            raise
     return {"packages": []}
 
 
