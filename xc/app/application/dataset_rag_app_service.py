@@ -947,6 +947,7 @@ class DatasetRagApplicationService:
         vector_weight: float = 1.0,
         keyword_weight: float = 1.0,
         expand_section: bool = False,
+        _gap_original_query: str | None = None,
     ) -> dict[str, Any]:
         original_query = query
         rewritten = ""
@@ -981,7 +982,7 @@ class DatasetRagApplicationService:
         if result.get("success") and not result.get("chunks"):
             self._record_query_gap(
                 dataset_id,
-                original_query if rewritten else query,
+                _gap_original_query if _gap_original_query is not None else original_query,
                 str(result.get("tenant_id") or tenant_id),
             )
         return result
@@ -1719,6 +1720,8 @@ class DatasetRagApplicationService:
                 vector_weight=vector_weight,
                 keyword_weight=keyword_weight,
                 expand_section=expand_section,
+                # Retrieval uses the shared rewrite; gap accounting uses the user's text.
+                _gap_original_query=original_query,
             )
             if not result.get("success"):
                 failures.append(
