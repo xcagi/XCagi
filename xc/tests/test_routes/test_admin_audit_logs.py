@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +54,47 @@ def test_admin_audit_logs_csv_export(
         assert "auth_login" in resp.text
     finally:
         client.app.dependency_overrides.pop(get_logged_in_user, None)
+
+
+def test_admin_csv_escapes_headers_and_text_without_changing_receipt(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+
+    from app.fastapi_routes.domains.admin_audit.admin_audit_routes import router
+
+    path = tmp_path / "audit.jsonl"
+    record = {
+        "audit_id": 31,
+        "=label": "+first",
+        "'=label": "literal",
+        "actor": "  @operator",
+        "amount": -17,
+        "action": "normal, text",
+        "note": "-label",
+    }
+    original = (json.dumps(record) + "\n").encode()
+    path.write_bytes(original)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_logged_in_user] = lambda: SimpleNamespace(
+        role="admin", tier="admin", tenant_id=None
+    )
+    with TestClient(app) as client:
+        response = client.get("/api/admin/audit-logs?format=csv")
+        assert response.status_code == 200
+        assert list(csv.DictReader(io.StringIO(response.text))) == [{
+            "audit_id": "31",
+            "''=label": "'+first",
+            "'=label": "literal",
+            "actor": "'  @operator",
+            "amount": "-17",
+            "action": "normal, text",
+            "note": "'-label",
+        }]
+        receipt = client.get("/api/admin/audit-logs/31")
+        assert receipt.status_code == 200
+        assert receipt.json()["data"] == record
+    assert path.read_bytes() == original
 
 
 def test_admin_audit_logs_returns_items(
@@ -122,9 +165,6 @@ def test_audit_readback_refuses_whitespace_only_partial_tail(tmp_path, monkeypat
 
 
 def test_admin_audit_csv_honors_export_and_list_limits(tmp_path, monkeypatch):
-    import csv
-    import io
-
     from fastapi import FastAPI
 
     from app.fastapi_routes.domains.admin_audit.admin_audit_routes import router
