@@ -4,6 +4,7 @@ import { classifyMarketItem, type MarketType } from '../../../../../../xc/fronte
 import { MARKET_DEFAULT_EMPLOYEE_TAB } from '../../../../../../xc/frontend/src/constants/modStoreNavigation'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../api'
+import { useAuthStore } from '../../stores/auth'
 import { ApiError } from '../../infrastructure/http/client'
 import {
   OFFICE_AUX_PACK_1_COLLECTION,
@@ -30,7 +31,8 @@ export function useAiStoreCatalog() {
   const activeTheme = ref<'host_foundation' | 'office' | 'office_aux' | 'workflow' | ''>('')
   const storeNav = ref<StoreNavId>('all')
   const marketType = ref<MarketType>('employee')
-  let lastEmployeeNav: StoreNavId = MARKET_DEFAULT_EMPLOYEE_TAB
+  const defaultEmployeeNav: StoreNavId = useAuthStore().hasToken() ? MARKET_DEFAULT_EMPLOYEE_TAB : 'all'
+  let lastEmployeeNav: StoreNavId = defaultEmployeeNav
   let loadGeneration = 0
   const showAdvancedFilters = ref(false)
   const bundleDownloading = ref(false)
@@ -345,7 +347,7 @@ export function useAiStoreCatalog() {
     if (hint === 'host_foundation' || hint === HOST_FOUNDATION_COLLECTION) return 'host_foundation'
     if (hint === 'ai_employee') return 'ai_employee'
     if (hint === 'all' || attachModId.value) return 'all'
-    return MARKET_DEFAULT_EMPLOYEE_TAB
+    return defaultEmployeeNav
   }
 
   watch(() => [route.query.type, route.query.nav, route.query.tab, route.query.collection], () => {
