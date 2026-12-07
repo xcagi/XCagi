@@ -29,7 +29,7 @@ def test_build_company_hall_has_six_departments_and_presence_model(monkeypatch):
         day="2026-07-22",
         record_id=9201,
         patches_markdown="""
-## [task-router-officer] 任务派发员 · v1
+## [daily-orchestrator] 每日编排员 · v1
 - **P0** 修复公开公司大厅状态投影：工作中须来自真实行动条目
 """,
         updates_markdown="",
@@ -39,13 +39,19 @@ def test_build_company_hall_has_six_departments_and_presence_model(monkeypatch):
     assert hall["schema"] == "xcagi.public_company_hall/v1"
     assert len(hall["departments"]) == 6
     assert [d["id"] for d in hall["departments"]] == list(DEPARTMENT_ORDER)
-    assert hall["counts"]["roster"] >= 40
+    from modstore_server.duty_roster import all_planned_employee_ids, RETIRED_DUTY_EMPLOYEE_IDS
+
+    active = {employee["employee_id"] for employee in hall["employees"]}
+    assert active == all_planned_employee_ids()
+    assert hall["counts"]["roster"] == len(active) == 12
+    assert active.isdisjoint(RETIRED_DUTY_EMPLOYEE_IDS)
+    assert sum(d["employee_count"] for d in hall["departments"]) == len(active)
     assert (
         hall["counts"]["working"] + hall["counts"]["alert"] + hall["counts"]["idle"]
         == hall["counts"]["roster"]
     )
     # at least the patch owner should be working or alert (P0)
-    workers = [e for e in hall["employees"] if e["employee_id"] == "task-router-officer"]
+    workers = [e for e in hall["employees"] if e["employee_id"] == "daily-orchestrator"]
     assert workers
     assert workers[0]["presence"] in {"working", "alert"}
     assert "presence_model" in hall

@@ -169,9 +169,11 @@ def _sort_feed(feed: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def _public_ai_driver_snapshot() -> Dict[str, Any]:
     """Build a secret-safe public view of the active platform LLM driver."""
+    from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
+
     driver: Dict[str, Any] = {
-        "employee_id": "llm-ops-engineer",
-        "name": "LLM 运维工程师",
+        "employee_id": MANAGEMENT_SKILL_OWNERS.get("llm-ops-engineer"),
+        "name": "模型运行监控",
         "enabled": False,
         "state": "standby",
         "state_label": "待启动",
