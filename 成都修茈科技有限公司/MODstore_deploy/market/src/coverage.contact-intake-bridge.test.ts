@@ -210,7 +210,9 @@ it('binds the published callback form through its single intake script and displ
     browser.document.body.append(browser.document.importNode(panel, true))
     const form = browser.document.querySelector('form')!
     const submit = form.querySelector('button')!
+    const receipt = browser.document.getElementById('quick-contact-success')!
     expect(submit.disabled).toBe(true)
+    expect(receipt.hasAttribute('hidden')).toBe(true)
 
     const post = vi.spyOn(browser, 'fetch').mockResolvedValue(
       new browser.Response(JSON.stringify({ ok: true, id: 17, audit_code: 'XC-000017' })),
@@ -231,8 +233,7 @@ it('binds the published callback form through its single intake script and displ
     expect(consent.checked).toBe(false)
     consent.click()
     send()
-    const receipt = browser.document.getElementById('quick-contact-success')!
-    await vi.waitFor(() => expect(receipt.hidden).toBe(false))
+    await vi.waitFor(() => expect(receipt.hasAttribute('hidden')).toBe(false))
     expect(post).toHaveBeenCalledTimes(1)
     const [url, request] = post.mock.calls[0]
     expect(url).toBe('/api/public/contact')
