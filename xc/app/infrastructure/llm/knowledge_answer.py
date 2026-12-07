@@ -77,12 +77,17 @@ def get_kb_answer_stream() -> Callable[[str, str], AsyncIterator[str]] | None:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": f"资料：\n{passages}\n\n问题：{query}"},
         ]
+        emitted = False
         try:
             async for delta in stream(messages, temperature=0.2, max_tokens=900):
                 piece = _delta_text(delta)
                 if piece:
+                    emitted = True
                     yield piece
         except RECOVERABLE_ERRORS:
+            if emitted:
+                # A partial answer must reach the existing SSE error boundary.
+                raise
             return
 
     return _call

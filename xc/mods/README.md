@@ -14,7 +14,13 @@ python xc/scripts/dev/mods_ssot.py check
 历史双副本 `mods-admin-runtime/` 已移除，冲突渠道 `sync-admin-mod-runtime.sh` /
 `sync-enterprise-mod-seeds.sh` 已删除，统一由 `mods_ssot.py` 派发。
 
-## 目录分层
+## 产品分类（根宪章 P008）
+
+业务 Mod 只分基础、系统、行业、定制四类：基础 Mod 提供表格、文档、打印、数据转换等可复用能力；系统 Mod 提供 ERP、考勤等跨行业业务系统；行业 Mod 提供行业专属模块与通用模块组合；定制 Mod 提供特定客户专属模块与规则。四类共用原框架和模块实现，按原权限及合同交付。宿主核心、员工包、技术桥接与目录结构不是额外的业务 Mod 类型。市场一级分类仍仅模块、员工。
+
+## 现有物理目录分层（兼容布局）
+
+下表记录现存源码布局，不代表产品分类。`attendance-industry` 按职责属于系统 Mod；`industry/` 下客户专属包按定制 Mod 治理。迁移须保留 manifest ID、依赖、历史订单、数据和授权，先迁移调用方并回归，禁止只为改目录而重建运行时。
 
 编辑源按用途分层组织（Mod id 仍是目录名，运行时导出到 `XCAGI/mods/<id>` 保持平铺）：
 
