@@ -18,11 +18,10 @@ import os
 import re
 from typing import Any
 
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-_ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
 _SHORT_TERM_MAX_CHARS = 4000
 
@@ -34,8 +33,7 @@ def agent_runtime_hooks_enabled() -> bool:
     显式关闭、空字符串或其它值保持关闭；任务采集授权仍需另行检查。
     计费计量不经过本开关，始终生效。
     """
-    raw = str(os.environ.get("XCAGI_AGENT_RUNTIME_HOOKS", "1")).strip().lower()
-    return raw in _ON_VALUES
+    return env_flag("XCAGI_AGENT_RUNTIME_HOOKS", default=True)
 
 
 def memory_capture_enabled(context: dict[str, Any]) -> bool:
