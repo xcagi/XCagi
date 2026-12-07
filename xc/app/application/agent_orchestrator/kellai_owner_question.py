@@ -109,10 +109,9 @@ def register_owner_question(params, context, request_id):
                 "question_sha256": canonical_digest(params),
             }
             previous = run.metadata.get("kellai_owner_question")
-            if previous == marker:
-                return
             if (
-                isinstance(previous, dict)
+                previous != marker
+                and isinstance(previous, dict)
                 and previous.get("step_id") == marker["step_id"]
                 and previous.get("question_sha256") == marker["question_sha256"]
             ):
