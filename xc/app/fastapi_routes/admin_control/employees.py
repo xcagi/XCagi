@@ -34,7 +34,9 @@ class LocalEmployees:
         if isinstance(principal, JSONResponse):
             return principal
         tenant_id = trusted_tenant(principal.metadata)
-        if tenant_id is None:
+        from app.infrastructure.auth.tenant_context import is_platform_admin
+
+        if tenant_id is None and not (is_platform_admin(principal.user) and principal.metadata.get("account_kind") == "admin"):
             return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
         context = _trusted_context(request, int(principal.user.id), tenant_id)
         return {
@@ -52,7 +54,7 @@ class LocalEmployees:
         """手动触发本机员工定时任务，供管理端立即验证 daily 员工是否能跑。"""
         from app.application.auth_permission_resolver import require_allowed
         from app.application.employee_runtime.scheduler import run_employee_cron_job
-        from app.infrastructure.tenant_scope import owned_tenant_scope
+        from app.infrastructure.tenant_scope import owned_tenant_scope, tenant_scope
         from app.infrastructure.workspace import workspace_root
 
         from .employee_backend import employee_identity, trusted_tenant
@@ -70,7 +72,9 @@ class LocalEmployees:
             route="/local/employees/cron/execute",
         )
         tenant_id = trusted_tenant(meta)
-        if tenant_id is None:
+        from app.infrastructure.auth.tenant_context import is_platform_admin
+
+        if tenant_id is None and not (is_platform_admin(principal.user) and principal.metadata.get("account_kind") == "admin"):
             return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
         registration = body.get("schedule_enabled")
         if "schedule_enabled" in body:
@@ -80,7 +84,7 @@ class LocalEmployees:
                 return JSONResponse({"success": False, "message": "定时登记不接受单次任务参数"}, status_code=400)
             from app.application.employee_runtime.scheduler import set_employee_cron_registration
 
-            with owned_tenant_scope(tenant_id):
+            with owned_tenant_scope(tenant_id) if tenant_id else tenant_scope(None):
                 result = set_employee_cron_registration(
                     job_id, enabled=registration,
                     runtime_context=_trusted_context(request, int(user.id), tenant_id),
@@ -122,7 +126,7 @@ class LocalEmployees:
             workspace_root=server_workspace,
         )
         task = str(body.get("task") or "").strip() or None
-        with owned_tenant_scope(tenant_id):
+        with owned_tenant_scope(tenant_id) if tenant_id else tenant_scope(None):
             result = run_employee_cron_job(
                 job_id,
                 task=task,

@@ -292,6 +292,17 @@ def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentT
         if step.tool_id == "employee"
         and (step.params.get("employee_id") or step.params.get("pack_id"))
     ]
+    if not employee_assignments and run.metadata.get("management_dispatch_sha256"):
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+        selected = (run.metadata.get("_xiaox_input_data") or {}).get("employee_call") or {}
+        if (
+            selected.get("employee_id")
+            and canonical_digest(selected) == run.metadata["management_dispatch_sha256"]
+        ):
+            employee_assignments.append(
+                {"employee_id": selected["employee_id"], "step_id": "", "status": run.status}
+            )
     employee_ids = {row["employee_id"] for row in employee_assignments}
     active_employee_ids = {
         row["employee_id"]

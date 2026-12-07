@@ -11,7 +11,6 @@ from typing import Any
 from app.application.admin_control.protocols import JsonObject
 from app.application.agent_orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall, utc_now_iso
 from app.application.agent_orchestrator.task_context import apply_task_context
 from app.application.agent_orchestrator.tool_permission import actor_tool_denial
@@ -22,6 +21,7 @@ from app.application.agent_orchestrator.unified_task import (
     publish_task_run,
 )
 from app.application.employee_runtime.result_verifier import pending_employee_result
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.employee_work import EmployeeBackend, EmployeeWork
 from app.domain.task_lifecycle.results import (
     execution_result_envelopes,
@@ -513,8 +513,8 @@ def _management_receipt(
     run: AgentRun, employee_id: str, key: str, context: dict, *, replay: bool
 ) -> dict:
     from app.application.admin_control.duty_dispatch import platform_employee_actor
-    from app.application.agent_runtime.public_result import public_runtime_result
     from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+    from app.application.agent_runtime.public_result import public_runtime_result
 
     original = run.metadata.get("runtime_context") or {}
     selected = (run.metadata.get("_xiaox_input_data") or {}).get("employee_call") or {}
@@ -657,7 +657,17 @@ def execute_admitted_employee(
             }
             selected = {"employee_id": work.employee_id, "task": work.task, "input": employee_input}
             context.update(turn_id=work.idempotency_key)
-            result = dispatch_management_employee(selected, context, task_id=task_id)
+            from app.application.agent_orchestrator.unified_task import UnifiedTaskError
+
+            try:
+                result = dispatch_management_employee(selected, context, task_id=task_id)
+            except UnifiedTaskError as exc:
+                return {
+                    "success": False,
+                    "error_code": "invalid_employee_dispatch",
+                    "execution_state": "not_started",
+                    "message": str(exc),
+                }
             if result.get("error_code") == "request_conflict":
                 raise UnifiedTaskConflictError("原请求绑定了不同的派工")
             if result.get("error_code"):

@@ -257,13 +257,17 @@ class EmployeeAgent:
         from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
         from app.mod_sdk.product_plane import is_enterprise_client_plane
 
+        management_input = {}
         if employee_id in all_planned_duty_employee_ids() and not is_enterprise_client_plane():
             from app.application.employee_runtime.management_skills import verify_management_call
 
             try:
                 if pack_entry:
                     raise ValueError("管理端员工由小X选择合同执行入口")
-                verify_management_call(employee_id, task, payload, trusted_context)
+                management_input = verify_management_call(
+                    employee_id, task, payload, trusted_context
+                )
+                management_input.pop("management_skill_id", None)
             except (ValueError, TypeError, OSError) as exc:
                 return {
                     "success": False,
@@ -380,6 +384,32 @@ class EmployeeAgent:
 
                     if payload.get("tool") not in ["list_tools", *get_employee_tools(skill_id)]:
                         return {"success": False, "error_code": "management_skill_tool_denied"}
+            if (
+                employee_id in all_planned_duty_employee_ids()
+                and trusted_context.get("employee_collaboration_run") is True
+                and is_collaboration_context_payload(payload)
+                and payload.get("management_context_source") == "declared_duties"
+            ):
+                from app.application.employee_runtime.loader import verify_direct_python_pack_trust
+                from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+                if not verify_direct_python_pack_trust(owner_root)[0]:
+                    return {"success": False, "error_code": "management_context_untrusted"}
+                return {
+                    "success": True,
+                    "employee_id": employee_id,
+                    "management_skill_id": skill_id,
+                    "source": "management_contract_read",
+                    "read_only": True,
+                    "side_effects": [],
+                    "role_context": {
+                        "name": manifest.get("name"),
+                        "description": manifest.get("description"),
+                        "capabilities": (manifest.get("employee") or {}).get("capabilities", []),
+                        "declared_dependencies": manifest.get("management_skill_dependencies", []),
+                        "contract_sha256": canonical_digest(manifest),
+                    },
+                }
             config = parse_employee_config_v2(manifest)
             declared_config = deepcopy(config)
             actions_cfg = _ex._normalize_actions_cfg(config)
@@ -399,13 +429,19 @@ class EmployeeAgent:
                 )
                 return self._blocked_result(pack, task, handler_list, gate, t0)
 
-            if pack_entry:
+            mixed_skill = bool(skill_id) and len(handler_list) > 1
+            if mixed_skill and payload.get("handler") == "specialized":
+                handler_list = ["agent"]
+                actions_cfg = {**actions_cfg, "handlers": handler_list}
+                config = {**config, "actions": actions_cfg}
+            elif pack_entry or mixed_skill:
                 # The mounted URL names one registered business script. Preserve
                 # its flat payload and handler choice after the original risk gate.
+                entry = manifest["module"] if mixed_skill else pack_entry
                 if (
-                    not isinstance(pack_entry, str)
-                    or not pack_entry.isidentifier()
-                    or not (pack_root / "backend" / "employees" / f"{pack_entry}.py").is_file()
+                    not isinstance(entry, str)
+                    or not entry.isidentifier()
+                    or not (pack_root / "backend" / "employees" / f"{entry}.py").is_file()
                 ):
                     return {"success": False, "error_code": "employee_pack_entry_unavailable"}
                 direct = actions_cfg.get("direct_python") or {}
@@ -421,7 +457,7 @@ class EmployeeAgent:
                 actions_cfg = {
                     **actions_cfg,
                     "handlers": handler_list,
-                    "direct_python": {**direct, "module": pack_entry},
+                    "direct_python": {**direct, "module": entry},
                 }
                 config = {**config, "actions": actions_cfg}
 
@@ -632,13 +668,18 @@ class EmployeeAgent:
             perceived = self._perceive(config, payload)
 
             context_reply = is_collaboration_context_payload(payload)
-            reply_only = (
-                context_reply
-                or is_interactive_chat_payload(payload)
-                or bool(handler_list)
-                and set(handler_list) <= {"echo", "llm_md"}
+            explicit_skill_tool = (
+                bool(skill_id) and payload.get("handler") == "specialized" and not context_reply
             )
-            defer_cognition = reply_only or "agent" in handler_list
+            reply_only = context_reply or (
+                not explicit_skill_tool
+                and (
+                    is_interactive_chat_payload(payload)
+                    or bool(handler_list)
+                    and set(handler_list) <= {"echo", "llm_md"}
+                )
+            )
+            defer_cognition = reply_only or ("agent" in handler_list and not explicit_skill_tool)
             file_path_fast = str(payload.get("file_path") or payload.get("path") or "").strip()
             direct_only = (
                 not reply_only
@@ -650,9 +691,13 @@ class EmployeeAgent:
                     or is_deterministic_office_worker(employee_id, handler_list)
                 )
             )
-            if direct_only:
+            if direct_only or explicit_skill_tool:
                 reasoning: dict[str, Any] = {
-                    "input": dict(input_data or {}) if pack_entry else dict(payload),
+                    "input": management_input
+                    if mixed_skill
+                    else dict(input_data or {})
+                    if pack_entry
+                    else dict(payload),
                     "reasoning": "",
                     "skipped_cognition": True,
                     **{
@@ -721,7 +766,15 @@ class EmployeeAgent:
                     workspace_root,
                     agent_tools=agent_tools,
                     **({"pack_request": True} if pack_entry else {}),
-                    **({"skill_owner_root": owner_root, "skill_id": skill_id} if skill_id else {}),
+                    **(
+                        {
+                            "skill_owner_root": owner_root,
+                            "skill_id": skill_id,
+                            "skill_manifest": manifest,
+                        }
+                        if skill_id
+                        else {}
+                    ),
                     agent_gate=agent_gate,
                     runtime_context=trusted_context,
                     on_event=on_event,

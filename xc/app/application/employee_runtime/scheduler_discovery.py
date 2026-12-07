@@ -170,7 +170,10 @@ def _job_from_manifest(
 
 def _discover_manifest_jobs() -> dict[str, EmployeeCronJob]:
     """扫描 _employees 目录，加载所有声明了 schedule 的员工 job。"""
-    from app.mod_sdk.product_plane import automatic_employee_runtime_enabled, employee_pack_allowed_in_runtime
+    from app.mod_sdk.product_plane import (
+        automatic_employee_runtime_enabled,
+        employee_pack_allowed_in_runtime,
+    )
 
     if not automatic_employee_runtime_enabled() or not _facade()._auto_cron_enabled():
         return {}

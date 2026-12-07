@@ -556,6 +556,16 @@ def canonical_cron(monkeypatch, trusted_actor, tmp_path):
     set_agent_run_repository_for_tests(repository)
     execution.set_task_execution_repository_for_tests(queue)
     monkeypatch.setattr(scheduler, "_discover_manifest_jobs", lambda: {})
+    # The fixture exercises tenant-scoped retry and recovery. The retained
+    # platform daily-orchestrator is separately exercised through XiaoX.
+    configured = scheduler._configured_jobs
+
+    def tenant_jobs():
+        jobs = configured()
+        jobs["daily-orchestrator"].employee_id = "receipt-clerk"
+        return jobs
+
+    monkeypatch.setattr(scheduler, "_configured_jobs", tenant_jobs)
     scheduler.refresh_employee_scheduler_jobs()
 
     def invoke(**kwargs):

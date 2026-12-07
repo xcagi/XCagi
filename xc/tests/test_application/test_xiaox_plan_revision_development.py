@@ -847,3 +847,61 @@ def test_management_read_only_skill_requires_its_current_xiaox_call(development_
     assert child.steps[0].status == "completed", (child.steps[0].error, child.steps[0].output)
     result = child.steps[0].output
     assert "intent is testable and bounded" in str(result)
+
+
+def test_xiaox_reads_each_reciprocal_role_before_running_management_skill(development_runtime):
+    import json
+    from pathlib import Path
+
+    from app.application.employee_runtime.loader import load_employee_pack_from_disk
+    from app.mod_sdk.duty_roster import load_duty_roster_document
+
+    state = development_runtime
+    skill = "employee-pack-curator"
+    owner = load_duty_roster_document()["management_skill_owners"][skill]
+    root = Path(load_employee_pack_from_disk(owner)["pack_dir"])
+    contract = json.loads((root / "management_skills" / skill / "contract.json").read_text())
+    fixture = contract["employee_config_v2"]["actions"]["direct_python"]["burn_in_fixture"]
+    params = {
+        "employee_id": owner,
+        "task": "核对员工包能力",
+        "input": {**fixture, "management_skill_id": skill},
+    }
+    submitted = state.invoke("curator-original", params)
+    child = state.approve(submitted)
+    step = child.steps[0]
+    assert step.status == "completed", str(step.output)
+    employee = step.output["data"]
+    assert employee["result"]["outputs"][0]["output"]["read_only"] is True
+    collaboration = employee["collaboration_upstream"]
+    assert collaboration["success"] is True
+    assert sorted(item["employee_id"] for item in collaboration["node_results"]) == [
+        "doc-knowledge-curator",
+        "top-architect",
+    ]
+    assert all(item["success"] for item in collaboration["node_results"])
+    for row in collaboration["node_outputs"].values():
+        context = row["data"]
+        assert context["source"] == "management_contract_read"
+        assert context["read_only"] and context["role_context"]["contract_sha256"]
+    assert not collaboration["independent_verified"]
+    assert (
+        child.status == "blocked" and not child.tool_calls[0].metadata["verification"]["accepted"]
+    )
+
+
+def test_xiaox_preserves_original_declared_echo_on_the_router_skill(development_runtime):
+    state = development_runtime
+    payload = {"release": "review-only", "handler": "echo"}
+    params = {
+        "employee_id": "daily-orchestrator",
+        "task": "回显派工字段",
+        "input": {**payload, "management_skill_id": "task-router-officer"},
+    }
+    submitted = state.invoke("router-echo", params)
+    child = state.approve(submitted)
+    step = child.steps[0]
+    assert step.status == "completed", str(step.output)
+    [result] = step.output["data"]["result"]["outputs"]
+    assert result["output"]["meta"]["handler"] == "echo"
+    assert result["output"]["items"] == [{"echo": payload}]

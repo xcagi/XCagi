@@ -7,120 +7,60 @@
       "steps": {
         "O1": {
           "name": "获客引流",
-          "primary": [
-            "site-content-editor"
-          ],
-          "support": [
-            "site-content-editor"
-          ],
-          "primary_skills": [
-            "marketing-site-builder"
-          ],
-          "support_skills": [
-            "seo-sitemap-curator"
-          ]
+          "primary": ["site-content-editor"],
+          "support": ["site-content-editor"],
+          "primary_skills": ["marketing-site-builder"],
+          "support_skills": ["seo-sitemap-curator"]
         },
         "O2": {
           "name": "CRM与需求收集",
-          "primary": [
-            "user-customer-service-officer",
-            "intake-dispatcher"
-          ],
-          "support": [
-            "top-architect",
-            "wechat_msg",
-            "wechat_phone",
-            "real_phone"
-          ],
-          "support_skills": [
-            "modstore-backend-api"
-          ]
+          "primary": ["user-customer-service-officer", "intake-dispatcher"],
+          "support": ["top-architect", "wechat_msg", "wechat_phone", "real_phone"],
+          "support_skills": ["modstore-backend-api"]
         },
         "O3": {
           "name": "报价与合同",
-          "primary": [
-            "top-architect"
-          ],
+          "primary": ["top-architect"],
           "support": [],
-          "primary_skills": [
-            "modstore-backend-api"
-          ]
+          "primary_skills": ["modstore-backend-api"]
         },
         "O4": {
           "name": "收费",
-          "primary": [
-            "payment-billing-reconciler"
-          ],
+          "primary": ["payment-billing-reconciler"],
           "support": []
         },
         "O5": {
           "name": "软件交付",
-          "primary": [
-            "deploy-release-officer"
-          ],
-          "support": [
-            "shipment_mgmt"
-          ]
+          "primary": ["deploy-release-officer"],
+          "support": ["shipment_mgmt"]
         },
         "O6": {
           "name": "用户使用",
-          "primary": [
-            "user-customer-service-officer"
-          ],
-          "support": [
-            "user-customer-service-officer"
-          ],
-          "primary_skills": [
-            "enterprise-adoption-officer"
-          ]
+          "primary": ["user-customer-service-officer"],
+          "support": ["user-customer-service-officer"],
+          "primary_skills": ["enterprise-adoption-officer"]
         },
         "O7": {
           "name": "用户反馈",
-          "primary": [
-            "user-customer-service-officer",
-            "test-qa-runner"
-          ],
-          "support": [
-            "intake-dispatcher",
-            "wechat_msg",
-            "wechat_phone",
-            "real_phone"
-          ],
-          "primary_skills": [
-            "change-request-auditor"
-          ]
+          "primary": ["user-customer-service-officer", "test-qa-runner"],
+          "support": ["intake-dispatcher", "wechat_msg", "wechat_phone", "real_phone"],
+          "primary_skills": ["change-request-auditor"]
         },
         "O8": {
           "name": "交付确认",
-          "primary": [
-            "deploy-release-officer",
-            "test-qa-runner"
-          ],
-          "support": [
-            "receipt_confirm"
-          ],
-          "primary_skills": [
-            "delivery-receipt-officer"
-          ]
+          "primary": ["deploy-release-officer", "test-qa-runner"],
+          "support": ["receipt_confirm"],
+          "primary_skills": ["delivery-receipt-officer"]
         },
         "O9": {
           "name": "单据处理",
-          "primary": [
-            "top-architect"
-          ],
-          "support": [
-            "label_print",
-            "shipment_mgmt"
-          ],
-          "primary_skills": [
-            "modstore-backend-api"
-          ]
+          "primary": ["top-architect"],
+          "support": ["label_print", "shipment_mgmt"],
+          "primary_skills": ["modstore-backend-api"]
         },
         "O10": {
           "name": "自动对账",
-          "primary": [
-            "payment-billing-reconciler"
-          ],
+          "primary": ["payment-billing-reconciler"],
           "support": []
         }
       }
@@ -130,86 +70,42 @@
       "steps": {
         "P1a": {
           "name": "营销静态站",
-          "primary": [
-            "site-content-editor"
-          ],
-          "support": [
-            "site-content-editor",
-            "daily-orchestrator"
-          ],
-          "primary_skills": [
-            "marketing-site-builder"
-          ],
-          "support_skills": [
-            "seo-sitemap-curator",
-            "flask-entry-keeper"
-          ]
+          "primary": ["site-content-editor"],
+          "support": ["site-content-editor", "daily-orchestrator"],
+          "primary_skills": ["marketing-site-builder"],
+          "support_skills": ["seo-sitemap-curator", "flask-entry-keeper"]
         },
         "P1b": {
           "name": "修茈市场 SPA",
-          "primary": [
-            "top-architect"
-          ],
+          "primary": ["top-architect"],
           "support": [],
-          "primary_skills": [
-            "market-frontend-dev"
-          ]
+          "primary_skills": ["market-frontend-dev"]
         },
         "P1c": {
           "name": "工作台中枢",
-          "primary": [
-            "intake-dispatcher",
-            "daily-orchestrator"
-          ],
-          "support": [
-            "daily-orchestrator",
-            "top-architect"
-          ],
-          "primary_skills": [
-            "workbench-ux-stylist"
-          ],
-          "support_skills": [
-            "task-router-officer",
-            "vibe-coding-maintainer"
-          ]
+          "primary": ["intake-dispatcher", "daily-orchestrator"],
+          "support": ["daily-orchestrator", "top-architect"],
+          "primary_skills": ["workbench-ux-stylist"],
+          "support_skills": ["task-router-officer", "vibe-coding-maintainer"]
         },
         "P1d": {
           "name": "MODstore 后端",
-          "primary": [
-            "top-architect"
-          ],
-          "support": [
-            "employee-interview-assistant"
-          ],
-          "primary_skills": [
-            "modstore-backend-api",
-            "java-payment-bridge-officer"
-          ],
-          "support_skills": [
-            "employee-pack-curator"
-          ]
+          "primary": ["top-architect"],
+          "support": ["employee-interview-assistant"],
+          "primary_skills": ["modstore-backend-api", "java-payment-bridge-officer"],
+          "support_skills": ["employee-pack-curator"]
         },
         "P1e": {
           "name": "文档 SEO",
-          "primary": [
-            "doc-knowledge-curator",
-            "site-content-editor"
-          ],
+          "primary": ["doc-knowledge-curator", "site-content-editor"],
           "support": [],
-          "primary_skills": [
-            "seo-sitemap-curator"
-          ]
+          "primary_skills": ["seo-sitemap-curator"]
         },
         "P1f": {
           "name": "nginx 全站部署",
-          "primary": [
-            "daily-orchestrator",
-            "deploy-release-officer"
-          ],
+          "primary": ["daily-orchestrator", "deploy-release-officer"],
           "support": [],
-          "primary_skills": [
-            "nginx-config-engineer"
-          ]
+          "primary_skills": ["nginx-config-engineer"]
         }
       }
     },
@@ -218,66 +114,23 @@
       "steps": {
         "P2": {
           "name": "Craft 13 步",
-          "primary": [
-            "intake-dispatcher",
-            "top-architect",
-            "test-qa-runner",
-            "deploy-release-officer",
-            "daily-orchestrator"
-          ],
-          "support": [
-            "top-architect"
-          ],
-          "primary_skills": [
-            "intent-analyst",
-            "employee-planner",
-            "artifact-generator",
-            "quality-validator",
-            "miniapp-builder",
-            "script-binder",
-            "workflow-automator",
-            "pack-registrar",
-            "sandbox-tester",
-            "code-validator",
-            "self-checker",
-            "host-checker",
-            "hex-quality-assessor"
-          ],
-          "support_skills": [
-            "vibe-coding-maintainer"
-          ]
+          "primary": ["intake-dispatcher", "top-architect", "test-qa-runner", "deploy-release-officer", "daily-orchestrator"],
+          "support": ["top-architect"],
+          "primary_skills": ["intent-analyst", "employee-planner", "artifact-generator", "quality-validator", "miniapp-builder", "script-binder", "workflow-automator", "pack-registrar", "sandbox-tester", "code-validator", "self-checker", "host-checker", "hex-quality-assessor"],
+          "support_skills": ["vibe-coding-maintainer"]
         },
         "P3": {
           "name": "Mod 沙盒与测试",
-          "primary": [
-            "test-qa-runner",
-            "top-architect"
-          ],
-          "support": [
-            "test-qa-runner",
-            "doc-knowledge-curator",
-            "employee-interview-assistant"
-          ],
-          "primary_skills": [
-            "sandbox-tester",
-            "code-validator",
-            "self-checker"
-          ],
-          "support_skills": [
-            "mods-and-eskill-curator",
-            "employee-pack-quality-interviewer"
-          ]
+          "primary": ["test-qa-runner", "top-architect"],
+          "support": ["test-qa-runner", "doc-knowledge-curator", "employee-interview-assistant"],
+          "primary_skills": ["sandbox-tester", "code-validator", "self-checker"],
+          "support_skills": ["mods-and-eskill-curator", "employee-pack-quality-interviewer"]
         },
         "P6": {
           "name": "Mod OTA",
-          "primary": [
-            "deploy-release-officer"
-          ],
+          "primary": ["deploy-release-officer"],
           "support": [],
-          "primary_skills": [
-            "push-update-context-officer",
-            "pack-registrar"
-          ]
+          "primary_skills": ["push-update-context-officer", "pack-registrar"]
         }
       }
     },
@@ -286,133 +139,61 @@
       "steps": {
         "P2": {
           "name": "AI 核心编码",
-          "primary": [
-            "top-architect"
-          ],
+          "primary": ["top-architect"],
           "support": [],
-          "primary_skills": [
-            "fhd-core-maintainer",
-            "vibe-coding-maintainer"
-          ]
+          "primary_skills": ["fhd-core-maintainer", "vibe-coding-maintainer"]
         },
         "P3": {
           "name": "自动测试",
-          "primary": [
-            "test-qa-runner"
-          ],
-          "support": [
-            "test-qa-runner",
-            "top-architect"
-          ],
-          "support_skills": [
-            "sandbox-tester",
-            "code-validator",
-            "self-checker"
-          ]
+          "primary": ["test-qa-runner"],
+          "support": ["test-qa-runner", "top-architect"],
+          "support_skills": ["sandbox-tester", "code-validator", "self-checker"]
         },
         "P4": {
           "name": "Flutter 多渠道构建",
-          "primary": [
-            "deploy-release-officer"
-          ],
-          "support": [
-            "deploy-release-officer"
-          ],
-          "primary_skills": [
-            "pack-registrar"
-          ],
-          "support_skills": [
-            "mobile-android-release-officer"
-          ]
+          "primary": ["deploy-release-officer"],
+          "support": ["deploy-release-officer"],
+          "primary_skills": ["pack-registrar"],
+          "support_skills": ["mobile-android-release-officer"]
         },
         "P5": {
           "name": "渠道发布",
-          "primary": [
-            "deploy-release-officer",
-            "test-qa-runner"
-          ],
-          "support": [
-            "test-qa-runner",
-            "deploy-release-officer"
-          ],
-          "primary_skills": [
-            "change-request-auditor"
-          ],
-          "support_skills": [
-            "github-pr-gatekeeper",
-            "mobile-android-release-officer",
-            "mobile-ios-release-officer"
-          ]
+          "primary": ["deploy-release-officer", "test-qa-runner"],
+          "support": ["test-qa-runner", "deploy-release-officer"],
+          "primary_skills": ["change-request-auditor"],
+          "support_skills": ["github-pr-gatekeeper", "mobile-android-release-officer", "mobile-ios-release-officer"]
         },
         "P6": {
           "name": "客户端 OTA",
-          "primary": [
-            "deploy-release-officer"
-          ],
+          "primary": ["deploy-release-officer"],
           "support": [],
-          "primary_skills": [
-            "push-update-context-officer"
-          ]
+          "primary_skills": ["push-update-context-officer"]
         },
         "P7": {
           "name": "运行时监控",
-          "primary": [
-            "daily-orchestrator"
-          ],
-          "support": [
-            "daily-orchestrator"
-          ],
-          "primary_skills": [
-            "log-monitor-incident",
-            "host-checker"
-          ]
+          "primary": ["daily-orchestrator"],
+          "support": ["daily-orchestrator"],
+          "primary_skills": ["log-monitor-incident", "host-checker"]
         },
         "P8": {
           "name": "自动净化",
-          "primary": [
-            "doc-knowledge-curator",
-            "security-secrets-guard"
-          ],
-          "support": [
-            "daily-orchestrator"
-          ],
-          "primary_skills": [
-            "retention-officer"
-          ]
+          "primary": ["doc-knowledge-curator", "security-secrets-guard"],
+          "support": ["daily-orchestrator"],
+          "primary_skills": ["retention-officer"]
         },
         "P9": {
           "name": "版本演进",
-          "primary": [
-            "deploy-release-officer",
-            "daily-orchestrator"
-          ],
-          "support": [
-            "deploy-release-officer"
-          ],
-          "primary_skills": [
-            "dbops-engineer"
-          ],
-          "support_skills": [
-            "push-update-context-officer"
-          ]
+          "primary": ["deploy-release-officer", "daily-orchestrator"],
+          "support": ["deploy-release-officer"],
+          "primary_skills": ["dbops-engineer"],
+          "support_skills": ["push-update-context-officer"]
         },
         "P10": {
           "name": "AI 自驱迭代",
-          "primary": [
-            "intake-dispatcher",
-            "daily-orchestrator"
-          ],
-          "support": [
-            "top-architect",
-            "daily-orchestrator"
-          ],
-          "primary_skills": [
-            "task-router-officer"
-          ],
-          "support_skills": [
-            "fhd-core-maintainer",
-            "llm-ops-engineer"
-          ]
+          "primary": ["intake-dispatcher", "daily-orchestrator"],
+          "support": ["top-architect", "daily-orchestrator"],
+          "primary_skills": ["task-router-officer"],
+          "support_skills": ["fhd-core-maintainer", "llm-ops-engineer"]
         }
       }
     },
@@ -421,43 +202,26 @@
       "steps": {
         "R1": {
           "name": "TTL 运行时清理",
-          "primary": [
-            "doc-knowledge-curator"
-          ],
+          "primary": ["doc-knowledge-curator"],
           "support": [],
-          "primary_skills": [
-            "retention-officer"
-          ]
+          "primary_skills": ["retention-officer"]
         },
         "R2": {
           "name": "提交门禁",
-          "primary": [
-            "security-secrets-guard"
-          ],
+          "primary": ["security-secrets-guard"],
           "support": []
         },
         "R3": {
           "name": "工作区 legacy 归档",
-          "primary": [
-            "doc-knowledge-curator"
-          ],
+          "primary": ["doc-knowledge-curator"],
           "support": [],
-          "primary_skills": [
-            "legacy-archive-curator",
-            "retention-officer"
-          ]
+          "primary_skills": ["legacy-archive-curator", "retention-officer"]
         },
         "R4": {
           "name": "告警 CVE 净化",
-          "primary": [
-            "daily-orchestrator"
-          ],
-          "support": [
-            "security-secrets-guard"
-          ],
-          "primary_skills": [
-            "log-monitor-incident"
-          ]
+          "primary": ["daily-orchestrator"],
+          "support": ["security-secrets-guard"],
+          "primary_skills": ["log-monitor-incident"]
         }
       }
     },
@@ -466,72 +230,36 @@
       "steps": {
         "B1": {
           "name": "生态伙伴接入",
-          "primary": [
-            "ecosystem-partner-onboard-officer"
-          ],
-          "support": [
-            "top-architect"
-          ],
-          "support_skills": [
-            "modstore-backend-api"
-          ]
+          "primary": ["ecosystem-partner-onboard-officer"],
+          "support": ["top-architect"],
+          "support_skills": ["modstore-backend-api"]
         },
         "B2": {
           "name": "联合 SKU catalog",
-          "primary": [
-            "ecosystem-partner-onboard-officer"
-          ],
-          "support": [
-            "employee-interview-assistant"
-          ],
-          "primary_skills": [
-            "ecosystem-joint-catalog-officer"
-          ],
-          "support_skills": [
-            "employee-pack-curator"
-          ]
+          "primary": ["ecosystem-partner-onboard-officer"],
+          "support": ["employee-interview-assistant"],
+          "primary_skills": ["ecosystem-joint-catalog-officer"],
+          "support_skills": ["employee-pack-curator"]
         },
         "B3": {
           "name": "生态交付回传",
-          "primary": [
-            "ecosystem-partner-onboard-officer"
-          ],
-          "support": [
-            "user-customer-service-officer"
-          ],
-          "primary_skills": [
-            "ecosystem-delivery-reporter"
-          ],
-          "support_skills": [
-            "enterprise-adoption-officer"
-          ]
+          "primary": ["ecosystem-partner-onboard-officer"],
+          "support": ["user-customer-service-officer"],
+          "primary_skills": ["ecosystem-delivery-reporter"],
+          "support_skills": ["enterprise-adoption-officer"]
         },
         "B4": {
           "name": "投资方只读视图",
-          "primary": [
-            "ecosystem-partner-onboard-officer"
-          ],
-          "support": [
-            "top-architect"
-          ],
-          "primary_skills": [
-            "ecosystem-investor-portal-officer"
-          ],
-          "support_skills": [
-            "market-frontend-dev"
-          ]
+          "primary": ["ecosystem-partner-onboard-officer"],
+          "support": ["top-architect"],
+          "primary_skills": ["ecosystem-investor-portal-officer"],
+          "support_skills": ["market-frontend-dev"]
         },
         "B5": {
           "name": "生态分润对账",
-          "primary": [
-            "payment-billing-reconciler"
-          ],
-          "support": [
-            "payment-billing-reconciler"
-          ],
-          "primary_skills": [
-            "ecosystem-revenue-share-reconciler"
-          ]
+          "primary": ["payment-billing-reconciler"],
+          "support": ["payment-billing-reconciler"],
+          "primary_skills": ["ecosystem-revenue-share-reconciler"]
         }
       }
     }
@@ -546,48 +274,32 @@
       {
         "id": "label_print",
         "mod_id": "xcagi-workflow-employee-label-print",
-        "steps": [
-          "O9"
-        ]
+        "steps": ["O9"]
       },
       {
         "id": "shipment_mgmt",
         "mod_id": "xcagi-workflow-employee-shipment-mgmt",
-        "steps": [
-          "O5",
-          "O9"
-        ]
+        "steps": ["O5", "O9"]
       },
       {
         "id": "receipt_confirm",
         "mod_id": "xcagi-workflow-employee-receipt-confirm",
-        "steps": [
-          "O8"
-        ]
+        "steps": ["O8"]
       },
       {
         "id": "wechat_msg",
         "mod_id": "xcagi-workflow-employee-wechat-msg",
-        "steps": [
-          "O2",
-          "O7"
-        ]
+        "steps": ["O2", "O7"]
       },
       {
         "id": "wechat_phone",
         "mod_id": "xcagi-workflow-employee-wechat-phone",
-        "steps": [
-          "O2",
-          "O7"
-        ]
+        "steps": ["O2", "O7"]
       },
       {
         "id": "real_phone",
         "mod_id": "xcagi-workflow-employee-real-phone",
-        "steps": [
-          "O2",
-          "O7"
-        ]
+        "steps": ["O2", "O7"]
       }
     ]
   }

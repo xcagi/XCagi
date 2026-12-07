@@ -862,11 +862,8 @@ def mark_agent_task_read(
         current = task.result_read_version()
         if observed and current == observed and task.attention_state == "result_unread":
             task.attention_state = ""
-            task.metadata = {
-                **dict(task.metadata or {}),
-                "read_at": utc_now_iso(),
-                "observed_read_version": observed,
-            }
+            task.metadata = {**dict(task.metadata or {}), "read_at": utc_now_iso(),
+                             "observed_read_version": observed}
             orchestrator.save_task(task)
         receipt = _read_task_envelope(
             get_agent_run_repository(), task_id, principal, include_runs=False
@@ -874,19 +871,11 @@ def mark_agent_task_read(
         if isinstance(receipt, JSONResponse):
             return receipt
         latest = receipt["data"]
-        if (
-            not observed
-            or latest["result_read_version"] != observed
-            or latest["attention_state"] == "result_unread"
-        ):
+        if (not observed or latest["result_read_version"] != observed or
+                latest["attention_state"] == "result_unread"):
             return JSONResponse(
-                {
-                    **receipt,
-                    "success": False,
-                    "code": "task_result_changed",
-                    "message": "请重新查看当前版本的任务成果后确认已读。",
-                },
-                status_code=409,
+                {**receipt, "success": False, "code": "task_result_changed",
+                 "message": "请重新查看当前版本的任务成果后确认已读。"}, status_code=409
             )
         return receipt
     except RECOVERABLE_ERRORS:

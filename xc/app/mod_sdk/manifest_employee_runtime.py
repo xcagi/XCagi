@@ -253,10 +253,13 @@ class ManifestEmployeeRuntime:
         )
 
     async def run(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
+        return await self.run_with_manifest(payload, ctx, self._load_manifest())
+
+    async def run_with_manifest(self, payload, ctx, manifest):
+        """Run the handler chosen by the host from this pack's admitted contract."""
         self.logger.info("employee run payload_field_count=%d", len(payload or {}))
         payload = payload or {}
         ctx = ctx or {}
-        manifest = self._load_manifest()
         v2 = self._v2(manifest)
         if not v2:
             return self._err(

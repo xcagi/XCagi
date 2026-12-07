@@ -13,7 +13,7 @@ vi.mock('@/api/agentRuns', () => ({ default: api }))
 vi.mock('@/api/employeeDirectory', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api/employeeDirectory')>(),
   fetchEmployeeDirectory: vi.fn(async () => [
-    { pack_id: 'auditor', label: '巡检员', department: '运营管理部', runtime_ok: true, management_skills: [{ id: 'doc-check', label: '文档检查' }] },
+    { pack_id: 'auditor', label: '巡检员', department: '运营管理部', runtime_ok: true, management_employee: true, management_skills: [{ id: 'doc-check', label: '文档检查' }] },
     { pack_id: 'planned', label: '对话员工', prompt_only: true, runtime_ok: false },
   ]),
 }))

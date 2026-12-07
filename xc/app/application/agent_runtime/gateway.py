@@ -221,9 +221,7 @@ def _record_request_result(
     # Observe the final SQL payload after the request acknowledgement, not an
     # earlier terminal snapshot whose digest the acknowledgement would change.
     if isinstance(store.repository, SQLAlchemyAgentRunRepository):
-        from app.application.agent_orchestrator.run_knowledge import (
-            record_terminal_learning_feedback,
-        )
+        from app.application.agent_orchestrator.run_knowledge import record_terminal_learning_feedback
 
         record_terminal_learning_feedback(committed)
 
@@ -268,9 +266,7 @@ async def run_runtime_task_async(
     """Create or explicitly resume a durable host-owned runtime parent."""
     resolved_id = str(run_id or "")
     if passive_node_enabled():
-        return _failure(
-            "desktop_host_required", "请连接主运行电脑以执行或恢复任务", run_id=resolved_id
-        )
+        return _failure("desktop_host_required", "请连接主运行电脑以执行或恢复任务", run_id=resolved_id)
     store = None
     request_key = ""
     admitted = False
@@ -349,7 +345,8 @@ async def run_runtime_task_async(
                 or (ancestor.metadata.get("runtime_context") or {}).get("source")
                 != "employee_trigger"
                 or len(ancestor.steps) != 1
-                or (ancestor.steps[0].tool_id, ancestor.steps[0].action) != ("employee", "execute")
+                or (ancestor.steps[0].tool_id, ancestor.steps[0].action)
+                != ("employee", "execute")
             ):
                 raise XiaoxBindingError(
                     "employee_patch_budget_scope", "专项修复预算不允许启动独立子执行循环"
