@@ -113,6 +113,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     note.value = text
     lastAdvisorSummary = text
     const questionnaire = form.closest('details')
+    revealContactPanel('#full-inquiry')
     if (questionnaire) questionnaire.open = true
     const notice = document.getElementById('advisor-intake-notice')
     if (notice) {
@@ -147,6 +148,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     const questionnaire = form.closest('details')
     if (questionnaire) {
+      revealContactPanel('#full-inquiry')
       questionnaire.open = true
       questionnaire.scrollIntoView({ block: 'start' })
     }
@@ -1515,32 +1517,74 @@ document.addEventListener('DOMContentLoaded', async () => {
     return Boolean(form.querySelector('.intake-wizard-body')?.classList.contains('is-submitted'))
   }
 
-  // 统一咨询页的次级服务默认折叠；兼容旧联系链接、签名问卷与页内导航。
+  // 统一咨询页：两种视图共用原表单、签名链接和方案交接。
   const deepIntake = document.getElementById('full-inquiry')
   const quickIntake = document.getElementById('quick-inquiry-panel')
   const contactChannels = document.getElementById('contact-channels-panel')
+  const chatView = document.getElementById('online-consultation')
+  const humanView = document.getElementById('human-consultation')
+  const chatTab = document.getElementById('consultation-tab-chat')
+  const humanTab = document.getElementById('consultation-tab-human')
   const initialQuery = new URLSearchParams(window.location.search)
   const signedIntake = initialQuery.has('cs_uid') && initialQuery.has('cs_t')
-  function revealContactPanel(hash) {
-    if (hash === '#full-inquiry' && deepIntake) deepIntake.open = true
-    if (hash === '#quick-inquiry' && quickIntake) quickIntake.open = true
-    if (hash === '#contact-channels' && contactChannels) contactChannels.open = true
-    // 已公开的历史表单字段锚点仍能展开其所属 details。
-    if (typeof hash === 'string' && hash.startsWith('#')) {
-      const target = document.getElementById(hash.slice(1))
-      const panel = target?.closest('details.consultation-secondary')
-      if (panel) panel.open = true
+  function setConsultationMode(mode) {
+    if (!chatView || !humanView) return
+    const chat = mode === 'chat'
+    chatView.hidden = !chat
+    humanView.hidden = chat
+    if (chat) {
+      chatTab?.setAttribute('aria-current', 'true')
+      humanTab?.removeAttribute('aria-current')
+    } else {
+      humanTab?.setAttribute('aria-current', 'true')
+      chatTab?.removeAttribute('aria-current')
     }
   }
-  if (signedIntake && deepIntake) {
-    deepIntake.open = true
-    if (!window.location.hash) deepIntake.scrollIntoView({ block: 'start' })
+  function revealContactPanel(hash) {
+    if (hash === '#online-consultation') {
+      setConsultationMode('chat')
+      return
+    }
+    if (hash === '#human-consultation') {
+      setConsultationMode('human')
+      if (quickIntake) quickIntake.open = true
+      return
+    }
+    if (typeof hash !== 'string' || !hash.startsWith('#')) return
+    const target = document.getElementById(hash.slice(1))
+    const panel = target?.closest('details.consultation-secondary')
+    if (hash === '#full-inquiry' || (deepIntake && panel === deepIntake) || /^#advisor-[0-9a-f-]{36}$/i.test(hash)) {
+      setConsultationMode('human')
+      if (quickIntake) quickIntake.open = false
+      if (deepIntake) deepIntake.open = true
+    } else if (hash === '#quick-inquiry' || (quickIntake && panel === quickIntake)) {
+      setConsultationMode('human')
+      if (quickIntake) quickIntake.open = true
+    } else if (hash === '#contact-channels' || (contactChannels && panel === contactChannels)) {
+      setConsultationMode('human')
+      if (contactChannels) contactChannels.open = true
+    } else if (target && humanView?.contains(target)) {
+      setConsultationMode('human')
+    }
   }
-  revealContactPanel(window.location.hash)
-  window.addEventListener('hashchange', () => revealContactPanel(window.location.hash))
+  function syncConsultationLocation() {
+    if (!window.location.hash) {
+      if (signedIntake) revealContactPanel('#full-inquiry')
+      else setConsultationMode('chat')
+      return
+    }
+    revealContactPanel(window.location.hash)
+  }
+  setConsultationMode('chat')
+  if (signedIntake) revealContactPanel('#full-inquiry')
+  syncConsultationLocation()
+  if (signedIntake && !window.location.hash) deepIntake?.scrollIntoView({ block: 'start' })
+  window.addEventListener('hashchange', syncConsultationLocation)
   document.addEventListener('click', (event) => {
     const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null
-    if (link) revealContactPanel(link.getAttribute('href'))
+    if (link && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+      revealContactPanel(link.getAttribute('href'))
+    }
   })
 
   const csrfOk = await ensureCsrfCookie()
