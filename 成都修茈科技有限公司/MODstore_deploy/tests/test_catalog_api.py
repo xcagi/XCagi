@@ -231,6 +231,25 @@ def test_remove_package_never_unlinks_outside_catalog(monkeypatch, tmp_path: Pat
     assert outside.read_bytes() == b"preserve"
 
 
+def test_remove_package_keeps_committed_result_if_cleanup_root_fails(monkeypatch, tmp_path: Path):
+    from modstore_server import catalog_store
+
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
+    archive = catalog_store.files_dir() / "original.xcemp"
+    archive.write_bytes(b"original")
+    catalog_store.save_store({"packages": [
+        {"id": "item", "version": "1.0.0", "stored_filename": archive.name}
+    ]})
+
+    def fail_files_dir():
+        raise OSError("simulated cleanup failure")
+
+    monkeypatch.setattr(catalog_store, "files_dir", fail_files_dir)
+    assert catalog_store.remove_package("item") == 1
+    assert catalog_store.load_store()["packages"] == []
+    assert archive.read_bytes() == b"original"
+
+
 def test_remove_package_corrupt_or_missing_index_is_not_rewritten(monkeypatch, tmp_path: Path):
     import pytest
     from modstore_server import catalog_store
