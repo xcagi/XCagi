@@ -173,6 +173,11 @@ class MessageRepository:
             "task_id": str(item.get("task_id") or ""),
             "task_status": str(item.get("task_status") or ""),
             "subtask_id": str(item.get("subtask_id") or ""),
+            **(
+                {"development_receipt": dict(item["development_receipt"])}
+                if isinstance(item.get("development_receipt"), dict)
+                else {}
+            ),
             "device_name": str(item.get("device_name") or ""),
         }
 

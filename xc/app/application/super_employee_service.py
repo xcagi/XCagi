@@ -333,6 +333,7 @@ class SuperEmployeeService:
         if not text:
             raise ValueError("message 不能为空")
         ctx = dict(context) if isinstance(context, dict) else {}
+        ctx.pop("_development_receipt", None)
         self._grant = CapabilityGrant.resolve(ctx)
         self._relay_cli_trusted = ctx.get("force_cli_direct") is True
         token_attempt = bool(str(ctx.get(CONTEXT_TOKEN_KEY) or "").strip())
@@ -395,7 +396,11 @@ class SuperEmployeeService:
                     user_msg, failure=exc, dispatch_request=dispatch_request
                 )
             return self._local_reply_result(
-                user_msg, body=body, dispatcher=dispatcher, dispatch_request=dispatch_request
+                user_msg,
+                body=body,
+                dispatcher=dispatcher,
+                dispatch_request=dispatch_request,
+                development_receipt=ctx.get("_development_receipt"),
             )
         if host_only:
             # A host attempt writes its original receipt before launching the CLI.
@@ -426,6 +431,7 @@ class SuperEmployeeService:
                     user_msg,
                     body=body,
                     dispatcher=dispatcher,
+                    development_receipt=ctx.get("_development_receipt"),
                     dispatch=dispatch,
                     dispatch_request=dispatch_request,
                 )
@@ -498,6 +504,7 @@ class SuperEmployeeService:
         failure: CliExecutionError | None = None,
         dispatch: dict[str, Any] | None = None,
         dispatch_request: dict[str, Any] | None = None,
+        development_receipt: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         uid = int(user_msg["user_id"])
         receipt = failure.payload() if failure else {}
@@ -511,6 +518,16 @@ class SuperEmployeeService:
             status=status,
             extra={
                 "kind": self._p.direct_kind,
+                **(
+                    {
+                        "development_receipt": {
+                            **development_receipt,
+                            "request_id": user_msg["dispatch_request_id"],
+                        }
+                    }
+                    if development_receipt
+                    else {}
+                ),
                 **({"cli_execution": receipt} if failure else {}),
             },
         )

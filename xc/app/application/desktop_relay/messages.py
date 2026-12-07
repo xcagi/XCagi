@@ -65,6 +65,11 @@ _FAILURE_BODY_MARKERS = (
 
 _EXECUTION_MESSAGE_MARKERS = (
     "修复",
+    "修改",
+    "提交",
+    "部署",
+    "发布",
+    "打包",
     "实现",
     "开发",
     "添加",
@@ -87,46 +92,6 @@ _EXECUTION_MESSAGE_MARKERS = (
     "apk",
     "branch",
     "merge",
-)
-
-_EXECUTION_EVIDENCE_MARKERS = (
-    "已修改",
-    "修改了",
-    "新增",
-    "删除了",
-    "更新了",
-    "改动文件",
-    "文件：",
-    "测试通过",
-    "验证通过",
-    "编译通过",
-    "构建通过",
-    "安装成功",
-    "pytest",
-    "ruff",
-    "gradle",
-    "assemble",
-    "adb",
-    "git diff",
-    "commit",
-    "changed files",
-    "tests passed",
-    "test passed",
-    "command:",
-    "commands:",
-    "命令：",
-    "运行：",
-    "验证：",
-    "测试：",
-    "构建：",
-    "安装：",
-    "手机复测",
-    "真机复测",
-    "群里复测",
-)
-
-_EVIDENCE_FILE_RE = re.compile(
-    "(?i)\\b[\\w./-]+\\.(py|kt|java|ts|tsx|js|jsx|json|ya?ml|md|gradle|xml|sql|swift|go|rs)\\b"
 )
 
 _FAILED_STATUSES = {"failed", "error", "merge_conflict", "cancelled"}
@@ -247,29 +212,57 @@ def _trim_branch_token(value: str) -> str:
     return match.group(0) if match else ""
 
 
-def _classify_terminal_result(row: dict[str, Any], *, message: str) -> tuple[bool, str, str]:
-    status = str(row.get("status") or row.get("task_status") or "").strip().lower()
-    body = str(row.get("body") or row.get("summary") or row.get("message") or "").strip()
-    if status in _FAILED_STATUSES:
-        return (False, "failed", _terminal_error_summary(body, "执行端回写失败"))
-    if status in _BLOCKED_STATUSES:
-        return (False, "blocked", _terminal_error_summary(body, "执行端回写阻塞"))
-    if body and _body_indicates_unfinished(body):
+def _classify_terminal_result(
+    row: dict[str, Any],
+    *,
+    message: str,
+    request_id: str = "",
+    task_id: str = "",
+    work_order: bool = False,
+) -> tuple[bool, str, str]:
+    statuses = {str(row.get(key) or "").strip().lower() for key in ("status", "task_status")} - {""}
+    body = next(
+        (
+            value.strip()
+            for key in ("body", "summary", "message")
+            if isinstance(value := row.get(key), str) and value.strip()
+        ),
+        "",
+    )
+    observed_request = str(row.get("dispatch_request_id") or row.get("request_id") or "").strip()
+    observed_task = str(row.get("task_id") or "").strip()
+    if (request_id and observed_request != request_id) or (task_id and observed_task != task_id):
+        return False, "blocked", "执行回执与原请求或任务不一致，请核对原任务"
+    if statuses & _FAILED_STATUSES:
+        return False, "failed", _terminal_error_summary(body, "执行端回写失败")
+    if statuses & _BLOCKED_STATUSES:
+        return False, "blocked", _terminal_error_summary(body, "执行端回写阻塞")
+    if row.get("role") not in (None, "", "assistant"):
+        return False, "blocked", "缺少执行端回复，请核对原任务"
+    if statuses - _COMPLETED_STATUSES or not body:
+        return False, "blocked", "原任务尚无有效终态回执，请核对执行端"
+    if _body_indicates_unfinished(body):
         relay_status = "failed" if _body_indicates_failed(body) else "blocked"
         return (
             False,
             relay_status,
             _terminal_error_summary(body, "执行端回写显示未完成"),
         )
-    if _message_requires_execution_evidence(message) and (not _body_has_execution_evidence(body)):
-        return (
-            False,
-            "blocked",
-            _terminal_error_summary(body, "执行端回写缺少改动文件、命令、测试、构建或手机复测证据"),
-        )
-    if status in _COMPLETED_STATUSES or body:
-        return (True, "completed", "")
-    return (True, "completed", "")
+    if work_order or _message_requires_execution_evidence(message):
+        receipt = row.get("development_receipt")
+        if not (
+            request_id
+            and observed_request == request_id
+            and statuses
+            and isinstance(receipt, dict)
+            and receipt.get("request_id") == request_id
+            and receipt.get("verified") is True
+            and receipt.get("published") is True
+            and isinstance(receipt.get("branch"), str)
+            and receipt["branch"].strip()
+        ):
+            return False, "blocked", "缺少与原任务匹配的宿主执行及验证回执，请核对原任务"
+    return True, "completed", ""
 
 
 def _body_indicates_unfinished(body: str) -> bool:
@@ -299,17 +292,12 @@ def _body_indicates_failed(body: str) -> bool:
 
 def _message_requires_execution_evidence(message: str) -> bool:
     text = str(message or "").lower()
-    return any(marker.lower() in text for marker in _EXECUTION_MESSAGE_MARKERS)
-
-
-def _body_has_execution_evidence(body: str) -> bool:
-    text = str(body or "")
-    if not text or _body_indicates_unfinished(text):
-        return False
-    lower = text.lower()
-    if any(marker.lower() in lower for marker in _EXECUTION_EVIDENCE_MARKERS):
-        return True
-    return _EVIDENCE_FILE_RE.search(text) is not None
+    return any(marker.lower() in text for marker in _EXECUTION_MESSAGE_MARKERS) or bool(
+        re.search(
+            r"^(?:(?:can|could) you\s+)?(?:please\s+)?(?:fix|implement|edit|update|delete|build|deploy|commit|push|run tests?)\b",
+            text.strip(),
+        )
+    )
 
 
 def _terminal_error_summary(body: str, fallback: str) -> str:
@@ -341,58 +329,41 @@ def _terminal_codex_message(
 
 
 def _extract_tool_calls(assistant: dict[str, Any], tool_label: str) -> list[dict[str, Any]]:
-    """从 assistant_message body 里提取 dev-loop 关键步骤，供手机端时间线展示。
-
-    dev-loop 结束文本含 "闭环结果" 段落（分支/验证/推送），据此解析。
-    非开发任务（闲聊直答）返回空列表。
-    """
-    body = str(assistant.get("body") or assistant.get("content") or "").strip()
-    if not body or "闭环结果" not in body:
+    """Project the host's verification and publication stages for the phone timeline."""
+    receipt = assistant.get("development_receipt")
+    if not isinstance(receipt, dict) or not (
+        receipt.get("verified") is True and receipt.get("published") is True
+    ):
         return []
-    import re
-
-    calls: list[dict[str, Any]] = []
-    m = re.search("分支[：:]\\s*(\\S+)", body)
-    if m:
-        calls.append(
-            {
-                "action": "create_branch",
-                "icon": "branch",
-                "label": f"创建分支 {m.group(1)}",
-                "detail": m.group(1),
-            }
+    branch = str(receipt.get("branch") or "").strip()
+    if (
+        not branch
+        or not receipt.get("request_id")
+        or (
+            receipt["request_id"]
+            != assistant.get("dispatch_request_id", assistant.get("request_id"))
         )
-    m = re.search("验证[：:]\\s*(通过|未通过)[（(]([^)）]*)", body)
-    if m:
-        ok = m.group(1) == "通过"
-        calls.append(
-            {
-                "action": "verify",
-                "icon": "check",
-                "label": f"验证{('通过' if ok else '未通过')}",
-                "detail": m.group(2)[:200],
-                "success": ok,
-            }
-        )
-    m = re.search("推送[：:]\\s*(.+?)(?:\\n|$)", body)
-    if m:
-        push_text = m.group(1).strip()[:200]
-        calls.append(
-            {
-                "action": "push",
-                "icon": "upload",
-                "label": "推送分支",
-                "detail": push_text,
-                "success": "成功" in push_text or "已推送" in push_text,
-            }
-        )
-    calls.insert(
-        0,
+    ):
+        return []
+    return [
         {
             "action": "cli_run",
             "icon": "terminal",
             "label": f"{tool_label} CLI 执行",
-            "detail": "调用无头 agent 修改代码",
+            "detail": "宿主执行开发任务",
         },
-    )
-    return calls
+        {
+            "action": "verify",
+            "icon": "check",
+            "label": "验证通过",
+            "detail": branch,
+            "success": True,
+        },
+        {
+            "action": "push",
+            "icon": "upload",
+            "label": "推送分支",
+            "detail": branch,
+            "success": True,
+        },
+    ]

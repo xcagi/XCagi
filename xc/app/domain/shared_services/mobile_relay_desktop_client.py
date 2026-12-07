@@ -46,12 +46,6 @@ from app.application.desktop_relay.messages import (
     _DISCARD_TEXT_MARKERS as _DISCARD_TEXT_MARKERS,
 )
 from app.application.desktop_relay.messages import (
-    _EVIDENCE_FILE_RE as _EVIDENCE_FILE_RE,
-)
-from app.application.desktop_relay.messages import (
-    _EXECUTION_EVIDENCE_MARKERS as _EXECUTION_EVIDENCE_MARKERS,
-)
-from app.application.desktop_relay.messages import (
     _EXECUTION_MESSAGE_MARKERS as _EXECUTION_MESSAGE_MARKERS,
 )
 from app.application.desktop_relay.messages import (
@@ -62,9 +56,6 @@ from app.application.desktop_relay.messages import (
 )
 from app.application.desktop_relay.messages import (
     _MERGE_TEXT_MARKERS as _MERGE_TEXT_MARKERS,
-)
-from app.application.desktop_relay.messages import (
-    _body_has_execution_evidence as _body_has_execution_evidence,
 )
 from app.application.desktop_relay.messages import (
     _body_indicates_failed as _body_indicates_failed,

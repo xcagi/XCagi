@@ -757,8 +757,8 @@ class TestClassifyTerminalResult:
     def test_empty_row(self) -> None:
         row = {}
         ok, status, _ = _classify_terminal_result(row, message="msg")
-        assert ok is True
-        assert status == "completed"
+        assert ok is False
+        assert status == "blocked"
 
     def test_task_status_field_used(self) -> None:
         row = {"task_status": "failed", "body": "fail"}
@@ -1150,8 +1150,8 @@ class TestExecuteTaskAdditional:
             return_value=mock_svc,
         ):
             result = _execute_task(task)
-        # assistant_message not a dict -> {} -> classify as completed/ok
-        assert result.get("ok") is True
+        assert result.get("ok") is False
+        assert result["_relay_status"] == "blocked"
 
     def test_completed_assistant_message_unfinished(self) -> None:
         """When dispatch.status=completed and assistant indicates unfinished."""
@@ -1209,7 +1209,9 @@ class TestPollOnceAdditional:
         # Should not raise
         _poll_once()
 
-    def test_free_zero_returns_early(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_full_desktop_renews_lease_without_claiming_tasks(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         cfg_file = tmp_path / "relay.json"
         cfg_file.write_text(
             json.dumps(
@@ -1225,10 +1227,14 @@ class TestPollOnceAdditional:
         # Fill _INFLIGHT to make free=0 (default max_concurrent=3)
         with _module._INFLIGHT_LOCK:
             _module._INFLIGHT.update({"t1", "t2", "t3", "t4"})
-        # Should not make HTTP call
         with patch("httpx.Client") as mock_client_cls:
+            client = mock_client_cls.return_value.__enter__.return_value
+            client.post.return_value.json.return_value = {"data": {"tasks": []}}
             _poll_once()
-            mock_client_cls.assert_not_called()
+            client.post.assert_called_once_with(
+                "https://x.example.com/api/mobile/v1/relay/desktop/poll",
+                json={"relay_id": "r1", "desktop_token": "tok", "max_tasks": 0},
+            )
 
     def test_successful_poll_with_tasks(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1615,3 +1621,79 @@ class TestRegisterDesktopRelaySuccess:
             result = register_desktop_relay(host="127.0.0.1", port=8000)
 
         assert result is None
+
+
+@pytest.mark.parametrize("mode", ["direct", "poll"])
+@pytest.mark.parametrize(
+    ("row", "ok"),
+    [
+        ({"status": "unknown"}, False),
+        ({"status": "running"}, False),
+        ({"status": "completed", "task_status": "running"}, False),
+        ({"status": "completed"}, False),
+        ({"body": "修好了 foo.py，pytest 通过，闭环结果：推送成功"}, False),
+        ({"body": ["fake", "receipt"]}, False),
+        (
+            {
+                "development_receipt": {
+                    "request_id": "other",
+                    "branch": "b",
+                    "verified": True,
+                    "published": True,
+                }
+            },
+            False,
+        ),
+        (
+            {
+                "development_receipt": {
+                    "request_id": "req-898",
+                    "branch": "b",
+                    "verified": True,
+                    "published": True,
+                }
+            },
+            True,
+        ),
+    ],
+)
+def test_work_order_requires_original_host_receipt(mode, row, ok, monkeypatch):
+    request_id, task_id = "req-898", "task-898"
+    message = {
+        "role": "assistant",
+        "kind": "codex_result",
+        "dispatch_request_id": request_id,
+        "task_id": task_id,
+        "body": "建议检查 example.py，运行 pytest",
+        "status": "completed",
+        **row,
+    }
+    service = MagicMock()
+    dispatch = {
+        "accepted": True,
+        "request_id": request_id,
+        "task_id": task_id,
+        "status": "completed" if mode == "direct" else "queued",
+    }
+    service.invoke.return_value = {"dispatch": dispatch}
+    if mode == "direct":
+        service.invoke.return_value["assistant_message"] = message
+    service.list_messages.return_value = [message]
+    monkeypatch.setattr(_module, "CodexSuperEmployeeService", lambda: service)
+    result = _execute_task(
+        {
+            "kind": "codex.invoke",
+            "payload": {
+                "message": "按工单要求办理",
+                "context": {"work_order_id": "original-order"},
+            },
+        }
+    )
+    assert result["ok"] is ok
+    assert result["_relay_status"] == ("completed" if ok else "blocked")
+    assert result["codex"]["dispatch"]["task_id"] == task_id
+    if not ok:
+        assert result["retryable"] is False
+        assert result["reconciliation_required"] is True
+        assert "tool_calls" not in result["codex"]
+    service.invoke.assert_called_once()

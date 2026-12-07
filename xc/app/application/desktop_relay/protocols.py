@@ -103,7 +103,15 @@ class TerminalMessageCall(Protocol):
 
 
 class ClassifyResultCall(Protocol):
-    def __call__(self, row: JsonObject, *, message: str) -> tuple[bool, str, str]: ...
+    def __call__(
+        self,
+        row: JsonObject,
+        *,
+        message: str,
+        request_id: str = "",
+        task_id: str = "",
+        work_order: bool = False,
+    ) -> tuple[bool, str, str]: ...
 
 
 class PollBackoffCall(Protocol):

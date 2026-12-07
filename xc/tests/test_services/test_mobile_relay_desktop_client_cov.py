@@ -363,7 +363,7 @@ class TestExecuteTask:
         assert "error" in result
         assert "暂不支持" in result["error"]
 
-    def test_codex_invoke_completed(self):
+    def test_codex_completed_dispatch_without_reply_requires_reconciliation(self):
         task = {
             "kind": "codex.invoke",
             "payload": {"message": "do something"},
@@ -376,8 +376,10 @@ class TestExecuteTask:
             return_value=mock_svc,
         ):
             result = _execute_task(task)
-        assert result.get("ok") is True
-        assert result.get("_relay_status") == "completed"
+        assert result.get("ok") is False
+        assert result.get("_relay_status") == "blocked"
+        assert result["reconciliation_required"]
+        assert result["retryable"] is False
 
     def test_codex_invoke_not_accepted(self):
         task = {
