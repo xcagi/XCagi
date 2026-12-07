@@ -14,7 +14,7 @@ from app.application.desktop_relay.protocols import (
     SuperEmployeeFactory,
     TerminalMessageCall,
 )
-from app.infrastructure.relay.gitops import GIT_OP_KINDS
+from app.domain.shared_services.mobile_relay_utils import GIT_OP_KINDS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 

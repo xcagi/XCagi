@@ -137,6 +137,17 @@ class ServiceContainer:
 
     # --- application services (formerly module-level singletons) ---
 
+    def execute_relay_git_operation(self, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+        from app.infrastructure.relay.gitops import handle_git_op
+
+        return handle_git_op(kind, payload)
+
+    def list_payment_orders(self, *, require_complete: bool = False) -> list[dict[str, Any]]:
+        """Read the configured order source for this reconciliation pass."""
+        from app.infrastructure.payment.order_store import list_orders
+
+        return list_orders(require_complete=require_complete)
+
     def resolve_purchase_unit_name(self, supplied_name: str) -> str | None:
         """Resolve against the active tenant on each call."""
         from app.infrastructure.lookups.purchase_unit_resolver import resolve_purchase_unit

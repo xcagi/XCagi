@@ -111,8 +111,8 @@ from app.application.desktop_relay.protocols import (
     late_callback,
 )
 from app.application.desktop_relay.registration import RegistrationPorts, RelayRegistration
-from app.infrastructure.relay.gitops import GIT_OP_KINDS as GIT_OP_KINDS
-from app.infrastructure.relay.gitops import handle_git_op
+from app.di.registry import get_service_registry
+from app.domain.shared_services.mobile_relay_utils import GIT_OP_KINDS as GIT_OP_KINDS
 from app.utils.device_system.device_identity import get_stable_device_id
 from app.utils.http_tls import shared_ssl_context
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
@@ -269,6 +269,10 @@ _collector = WorkspaceCollector(
     logger,
 )
 _gc_orphan_workspaces = _collector.collect
+
+def handle_git_op(kind: str, payload: JsonObject) -> JsonObject:
+    return get_service_registry().execute_relay_git_operation(kind, payload)
+
 
 _executor = RelayTaskExecutor(
     ExecutionPorts(
