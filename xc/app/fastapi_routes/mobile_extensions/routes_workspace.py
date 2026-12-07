@@ -27,7 +27,6 @@ from app.application.mobile_extensions.protocols import (
     MobileUnauthorizedResponseCall,
     PlatformShellCall,
     SelectIndustryCall,
-    SetAccountIndustryCall,
     SyncDatabaseCall,
     UserDependency,
 )
@@ -69,7 +68,6 @@ class WorkspaceRoutesPorts:
     grant_entitlements: GrantEntitlementsCall
     install_foundation: InstallFoundationCall
     install_industry_seed: InstallIndustrySeedCall
-    set_account_industry: SetAccountIndustryCall
     install_mod: InstallModCall
     install_customer_seed: InstallCustomerSeedCall
     sync_database: SyncDatabaseCall
@@ -267,6 +265,15 @@ class WorkspaceRoutes:
                     format_mobile_response(None, "缺少 industry_id", success=False, code=400),
                     status_code=400,
                 )
+            from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
+
+            if not is_new_industry_choice_allowed(industry_id, user):
+                return JSONResponse(
+                    format_mobile_response(
+                        None, "考勤是系统模块，请选择企业实际所属行业", success=False, code=422
+                    ),
+                    status_code=422,
+                )
             try:
                 data = ports.select_industry(user, industry_id, industry_mod_id=industry_mod_id)
                 try:
@@ -341,12 +348,7 @@ class WorkspaceRoutes:
                 )
             try:
                 data = await ports.install_industry_seed(raw)
-                if data.get("success"):
-                    selected_industry = str(data.get("industry_id") or "").strip()
-                    if selected_industry:
-                        ports.set_account_industry(
-                            str(getattr(user, "username", "") or ""), selected_industry
-                        )
+                # Installing a module must not change the account industry.
                 return format_mobile_response(
                     data=data,
                     message=str(data.get("message") or ""),

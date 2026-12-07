@@ -1,6 +1,6 @@
 {
   "name": "xcagi-legacy-static-tests",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "XCAGI 根级旧版 static/ 测试与 lint 配置（真实前端见 frontend/）",
   "scripts": {
     "test": "jest",

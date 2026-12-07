@@ -1855,7 +1855,7 @@ class TestIndustrySeedDeactivate:
 
     def test_deactivate_with_remove_files(self, tmp_path, monkeypatch):
         keep = "coating-industry"
-        other = "attendance-industry"
+        other = "accessories-packaging-industry"
         mods_root = tmp_path / "mods"
         (mods_root / other).mkdir(parents=True)
         (mods_root / other / "manifest.json").write_text("{}", encoding="utf-8")
@@ -1885,7 +1885,7 @@ class TestIndustrySeedDeactivate:
 
     def test_deactivate_without_remove_files(self, tmp_path, monkeypatch):
         keep = "coating-industry"
-        other = "attendance-industry"
+        other = "accessories-packaging-industry"
         mods_root = tmp_path / "mods"
         (mods_root / other).mkdir(parents=True)
 
@@ -1910,7 +1910,7 @@ class TestIndustrySeedDeactivate:
 
     def test_deactivate_unload_raises(self, tmp_path, monkeypatch):
         keep = "coating-industry"
-        other = "attendance-industry"
+        other = "accessories-packaging-industry"
         mods_root = tmp_path / "mods"
 
         class FakeMM:
@@ -1933,7 +1933,7 @@ class TestIndustrySeedDeactivate:
 
     def test_deactivate_remove_files_oserror(self, tmp_path, monkeypatch):
         keep = "coating-industry"
-        other = "attendance-industry"
+        other = "accessories-packaging-industry"
         mods_root = tmp_path / "mods"
         (mods_root / other).mkdir(parents=True)
 
