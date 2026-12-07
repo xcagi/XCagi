@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import patch
 
 from app.application.dataset_rag.chunk_context import section_context
@@ -135,3 +136,62 @@ def test_dispatcher_passes_expand_section(trusted_actor) -> None:
         )
 
     assert mock_get.return_value.query.call_args.kwargs["expand_section"] is True
+
+
+def test_repeated_headings_and_copied_hits_keep_their_own_section():
+    parts = [
+        _chunk("## Limits", section="", index=0, start=0),
+        _chunk("first amount", section="Limits", index=1, start=20),
+        _chunk("## Limits", section="Limits", index=2, start=40),
+        _chunk("second amount", section="Limits", index=3, start=60),
+        _chunk("## Other", section="Limits", index=4, start=80),
+        _chunk("## Limits", section="Other", index=5, start=100),
+        _chunk("third amount", section="Limits", index=6, start=120),
+    ]
+    for pos, expected in [(0, "first amount"), (3, "second amount"), (6, "third amount")]:
+        assert section_context(replace(parts[pos], score=1.0), parts) == "## Limits\n" + expected
+    assert section_context(replace(parts[3], text="unmatched"), parts) == "unmatched"
+    assert (
+        section_context(parts[3], parts, max_chars=len("## Limitssecond amount")) == parts[3].text
+    )
+
+
+def test_persisted_repeated_sections_expand_the_hit_occurrence(tmp_path):
+    service = _service(tmp_path)
+
+    def block(content):
+        return content.ljust(49, ".") + "\n"
+
+    text = "".join(
+        block(part)
+        for part in (
+            "## Rules\nfirst heading",
+            "old value",
+            "## Other\nseparator",
+            "## Rules\nlatest heading",
+            "uniqueamount current value",
+        )
+    )
+    assert service.ingest_document(
+        dataset_id="kb",
+        source="rules.md",
+        text=text,
+        tenant_id="t1",
+        chunk_strategy="fixed",
+        chunk_size=50,
+        chunk_overlap=0,
+        access_context=_ctx(),
+    )["success"]
+    result = _service(tmp_path).query(
+        dataset_id="kb",
+        query="uniqueamount",
+        tenant_id="t1",
+        retrieval_mode="keyword",
+        top_k=1,
+        expand_section=True,
+        access_context=_ctx(),
+    )
+    [row] = result["chunks"]
+    expanded = row["metadata"]["context"]
+    assert "uniqueamount" in row["text"] and row["text"] in expanded
+    assert "latest heading" in expanded and "old value" not in expanded

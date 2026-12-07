@@ -262,3 +262,63 @@ def test_partial_or_timed_out_discovery_leaves_an_unavailable_receipt(monkeypatc
         for item in evidence
     )
     assert "TOO_LATE" not in str(contract)
+
+
+def test_auto_goal_discovers_only_current_tenant_faq_and_cites_saved_identity(
+    tmp_path, monkeypatch, trusted_actor
+):
+    from app.application.dataset_rag.automatic_recall import visible_dataset_ids
+    from app.application.dataset_rag.models import DatasetAccessContext
+
+    def reopen():
+        return DatasetRagApplicationService(
+            storage_path=tmp_path / "faq.json",
+            embedder=None,
+            vector_index_backend_name="none",
+            rebuild_workers_enabled=False,
+        )
+
+    service = reopen()
+    question = "报销审批流程是什么？"
+    saved = service.set_qa_pairs(
+        "faq", [{"question": question, "answer": "OWN_FAQ_8"}], tenant_id="8"
+    )
+    [pair] = saved["pairs"]
+    assert service.set_qa_pairs(
+        "other", [{"question": question, "answer": "OTHER_FAQ_9"}], tenant_id="9"
+    )["success"]
+    assert service.set_qa_pairs("empty", [], tenant_id="8")["success"]
+    service = reopen()
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: service
+    )
+    monkeypatch.setattr(
+        "app.application.ai_chat.conversation_history.authorized_memory_context", lambda *_: None
+    )
+    reader = DatasetAccessContext(
+        actor_id="reader", tenant_id="8", permissions=frozenset({"dataset.read"})
+    )
+    catalog = service.status(tenant_id="8", access_context=reader, include_documents=False)[
+        "datasets"
+    ]
+    assert catalog["faq"]["qa_pair_count"] == 1 and catalog["other"]["qa_pair_count"] == 0
+    assert "OWN_FAQ_8" not in str(catalog) and "OTHER_FAQ_9" not in str(catalog)
+    assert visible_dataset_ids(catalog) == ["faq"]
+    mixed = {**catalog, **{f"doc-{n:02d}": {"document_count": 1} for n in range(20)}}
+    monkeypatch.setenv("XCAGI_KNOWLEDGE_DEFAULT_DATASET", "faq")
+    assert visible_dataset_ids(mixed) == ["faq", *[f"doc-{n:02d}" for n in range(15)]]
+    assert service.query(dataset_id="faq", tenant_id="8", query=question, access_context=reader)[
+        "chunks"
+    ]
+    actor = trusted_actor(tenant_id=8, permissions=["dataset.read"])
+    run = AgentRun(user_id=str(actor.user_id), message=question)
+    run.metadata.update(runtime_context=actor.context, xiaox_runtime={})
+    contract = prepare_runtime_goal(XiaoxBinding(run)).contract
+    attach_context_evidence(run, contract)
+    [call] = run.retrieval_calls
+    assert call.source == "faq" and call.status == "completed"
+    assert call.chunks and "OWN_FAQ_8" in call.chunks[0]["text"]
+    assert call.citations[0]["qa_id"] == call.chunks[0]["metadata"]["qa_id"] == pair["qa_id"]
+    assert "OTHER_FAQ_9" not in str(contract)
+    assert service.set_qa_pairs("faq", [], tenant_id="8")["success"]
+    assert not prepare_runtime_goal(XiaoxBinding(run)).contract["request"]["context_evidence"]

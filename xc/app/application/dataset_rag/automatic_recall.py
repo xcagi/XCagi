@@ -71,7 +71,8 @@ def visible_dataset_ids(catalog: dict[str, Any] | None) -> list[str]:
     eligible = [
         key
         for key, info in catalog.items()
-        if isinstance(info, dict) and (info.get("document_count") or 0) > 0
+        if isinstance(info, dict)
+        and ((info.get("document_count") or 0) > 0 or (info.get("qa_pair_count") or 0) > 0)
     ]
     preferred = os.environ.get("XCAGI_KNOWLEDGE_DEFAULT_DATASET", "").strip()
     return sorted(eligible, key=lambda key: (key != preferred, key))[:16]
@@ -80,20 +81,32 @@ def visible_dataset_ids(catalog: dict[str, Any] | None) -> list[str]:
 def _source_references(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # Dataset.query returns retrieval hits before answer synthesis; the source
     # position is already on each committed chunk. No model call is required.
-    return [
-        {
-            "source": chunk["source"],
-            "document_id": chunk["metadata"]["document_id"],
-            "document_version": chunk["metadata"].get("document_version"),
-            "chunk_index": chunk["chunk_index"],
-            "char_range": [chunk["char_start"], chunk["char_end"]],
-            "page": chunk.get("page"),
-        }
-        for chunk in chunks
-        if chunk.get("source")
-        and (chunk.get("metadata") or {}).get("document_id")
-        and all(type(chunk.get(k)) is int for k in ("chunk_index", "char_start", "char_end"))
-    ]
+    references = []
+    for chunk in chunks:
+        if not chunk.get("source") or not all(
+            type(chunk.get(k)) is int for k in ("chunk_index", "char_start", "char_end")
+        ):
+            continue
+        metadata = chunk.get("metadata") or {}
+        if metadata.get("document_id"):
+            identity = {
+                "document_id": metadata["document_id"],
+                "document_version": metadata.get("document_version"),
+            }
+        elif metadata.get("type") == "qa" and metadata.get("qa_id"):
+            identity = {"qa_id": metadata["qa_id"]}
+        else:
+            continue
+        references.append(
+            {
+                **identity,
+                "source": chunk["source"],
+                "chunk_index": chunk["chunk_index"],
+                "char_range": [chunk["char_start"], chunk["char_end"]],
+                "page": chunk.get("page"),
+            }
+        )
+    return references
 
 
 def goal_dataset_evidence(
