@@ -1,0 +1,2240 @@
+"""Auto-merged part* modules (debt24)."""
+
+# mypy: disable-error-code="valid-type, attr-defined, no-any-return"
+# isort: skip_file
+
+from __future__ import annotations
+
+import importlib
+from typing import Any, Dict
+
+from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.xiaoc_life_chat import (
+    admin_life_context,
+    butler_tools_for_user as _butler_tools_for_user,  # noqa: F401  # Public facade export.
+    manual_life_action,
+    partition_butler_tool_calls as _partition_butler_tool_calls,  # noqa: F401  # Public facade export.
+    require_admin_life_capability,
+    require_manual_life_capability,
+)
+
+"Implementation extracted from the public facade module."
+
+
+def _facade():
+    return importlib.import_module("modstore_server.agent_butler_api")
+
+
+class ButlerAction(_facade().Base):
+    """管家操作审计记录。"""
+
+    __tablename__ = "butler_actions"
+    id = _facade().Column(_facade().Integer, primary_key=True, autoincrement=True)
+    user_id = _facade().Column(_facade().Integer, nullable=False, index=True)
+    route = _facade().Column(_facade().String(512), default="")
+    action = _facade().Column(_facade().String(64), nullable=False, index=True)
+    args_json = _facade().Column(_facade().Text, default="{}")
+    risk = _facade().Column(_facade().String(16), default="low")
+    status = _facade().Column(_facade().String(16), default="success", index=True)
+    created_at = _facade().Column(
+        _facade().DateTime,
+        default=lambda: _facade().datetime.now(_facade().timezone.utc),
+    )
+
+
+def _json_loads_default(raw: str, default: _facade().Any) -> _facade().Any:
+    try:
+        return _facade().json.loads(raw or "")
+    except RECOVERABLE_ERRORS:
+        return default
+
+
+def _daily_digest_record_to_dict(
+    row: _facade().DailyDigestRecord, *, include_body: bool = False
+) -> _facade().Dict[str, _facade().Any]:
+    vibe_meta: _facade().Dict[str, _facade().Any] = {}
+    line_dispatch: _facade().Dict[str, _facade().Any] = {}
+    line_execute: _facade().Dict[str, _facade().Any] = {}
+    try:
+        raw_meta = getattr(row, "vibe_prep_meta_json", "") or ""
+        if raw_meta.strip().startswith("{"):
+            vibe_meta = _facade().json.loads(raw_meta)
+    except RECOVERABLE_ERRORS:
+        vibe_meta = {}
+    try:
+        raw_dispatch = getattr(row, "vibe_prep_line_dispatch_json", "") or ""
+        if raw_dispatch.strip().startswith("{"):
+            line_dispatch = _facade().json.loads(raw_dispatch)
+    except RECOVERABLE_ERRORS:
+        line_dispatch = {}
+    try:
+        raw_exec = getattr(row, "vibe_line_execute_json", "") or ""
+        if raw_exec.strip().startswith("{"):
+            line_execute = _facade().json.loads(raw_exec)
+    except RECOVERABLE_ERRORS:
+        line_execute = {}
+    data: _facade().Dict[str, _facade().Any] = {
+        "id": row.id,
+        "day": row.day,
+        "subject": row.subject,
+        "body_text": row.body_text,
+        "meeting_minutes_html": row.meeting_minutes_html,
+        "vibe_prep_updates_md": getattr(row, "vibe_prep_updates_md", "") or "",
+        "vibe_prep_patches_md": getattr(row, "vibe_prep_patches_md", "") or "",
+        "vibe_prep_pw_md": getattr(row, "vibe_prep_pw_md", "") or "",
+        "vibe_prep_ps_md": getattr(row, "vibe_prep_ps_md", "") or "",
+        "vibe_prep_app_md": getattr(row, "vibe_prep_app_md", "") or "",
+        "vibe_prep_sr_md": getattr(row, "vibe_prep_sr_md", "") or "",
+        "vibe_prep_meta": vibe_meta,
+        "vibe_prep_line_dispatch": line_dispatch,
+        "vibe_line_execute": line_execute,
+        "recipients": _facade()._json_loads_default(row.recipients_json, []),
+        "delivery": _facade()._json_loads_default(row.delivery_json, []),
+        "delivered": bool(row.delivered),
+        "source": row.source,
+        "created_at": row.created_at.isoformat() + "Z" if row.created_at else "",
+    }
+    if include_body:
+        data["body_html"] = row.body_html
+    return data
+
+
+@_facade().router.get("/daily-digests")
+async def butler_daily_digest_records(
+    limit: int = 20,
+    offset: int = 0,
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+):
+    """列出服务器已落库的每日摘要邮件副本（管理员）。"""
+    if not getattr(user, "is_admin", False):
+        raise _facade().HTTPException(403, "仅管理员可查看每日摘要记录")
+    safe_limit = max(1, min(int(limit or 20), 100))
+    safe_offset = max(0, int(offset or 0))
+    rows = (
+        db.query(_facade().DailyDigestRecord)
+        .order_by(_facade().DailyDigestRecord.id.desc())
+        .offset(safe_offset)
+        .limit(safe_limit)
+        .all()
+    )
+    total = db.query(_facade().DailyDigestRecord.id).count()
+    return {
+        "success": True,
+        "data": [_facade()._daily_digest_record_to_dict(row, include_body=False) for row in rows],
+        "total": total,
+    }
+
+
+@_facade().router.get("/daily-digests/{record_id}")
+async def butler_daily_digest_record_detail(
+    record_id: int,
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+):
+    """读取单条每日摘要完整 HTML 副本（管理员）。"""
+    if not getattr(user, "is_admin", False):
+        raise _facade().HTTPException(403, "仅管理员可查看每日摘要记录")
+    row = db.get(_facade().DailyDigestRecord, record_id)
+    if row is None:
+        raise _facade().HTTPException(404, "每日摘要记录不存在")
+    return {
+        "success": True,
+        "data": _facade()._daily_digest_record_to_dict(row, include_body=True),
+    }
+
+
+def _dd_repo_root():
+    import os as _os
+    from pathlib import Path as _Path
+
+    mono = (
+        _os.environ.get("XCMAX_MONOREPO_ROOT") or _os.environ.get("MODSTORE_REPO_ROOT") or ""
+    ).strip()
+    if mono:
+        return _Path(mono).expanduser().resolve()
+    return _Path(__file__).resolve().parent.parent
+
+
+def _dd_list_dir(d, exts):
+    import os as _os
+    from datetime import datetime as _dt
+    from datetime import timezone as _tz
+
+    out = []
+    if not d:
+        return out
+    try:
+        if not d.is_dir():
+            return out
+    except RECOVERABLE_ERRORS:
+        return out
+    try:
+        entries = list(_os.scandir(str(d)))
+    except RECOVERABLE_ERRORS:
+        return out
+    for ent in entries:
+        try:
+            name = ent.name
+            suffix = _os.path.splitext(name)[1].lower()
+            if not ent.is_file() or (exts and suffix not in exts):
+                continue
+            st = ent.stat()
+            out.append(
+                {
+                    "name": name.encode("utf-8", "replace").decode("utf-8"),
+                    "path": str(d / name).encode("utf-8", "replace").decode("utf-8"),
+                    "bytes": st.st_size,
+                    "mtime": _dt.fromtimestamp(st.st_mtime, _tz.utc).isoformat(),
+                }
+            )
+        except RECOVERABLE_ERRORS:
+            continue
+    out.sort(key=lambda x: x["name"])
+    return out
+
+
+@_facade().router.get("/daily-digests/{record_id}/artifacts")
+async def butler_daily_digest_artifacts(
+    record_id: int,
+    _: object = _facade().Depends(_facade()._require_admin_or_internal),
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+):
+    """日更闭环各阶段「结果文件」清单：截图 PNG / PPT / digest HTML / 会议 / Vibe MD / release_train 历史 / 容灾备份。"""
+    row = db.get(_facade().DailyDigestRecord, record_id)
+    if row is None:
+        raise _facade().HTTPException(404, "每日摘要记录不存在")
+    day = str(getattr(row, "day", "") or "")
+    stages = []
+    try:
+        from modstore_server.daily_digest_surface_audit import _save_dir as _sa_save_dir
+
+        png_dir = _sa_save_dir(day)
+        pngs = _facade()._dd_list_dir(png_dir, {".png", ".jpg", ".jpeg", ".webp"})
+        stages.append(
+            {
+                "node": "SW/SS/SA",
+                "label": "三端截图巡检",
+                "kind": "image_dir",
+                "dir": str(png_dir) if png_dir else "",
+                "count": len(pngs),
+                "files": pngs,
+            }
+        )
+    except RECOVERABLE_ERRORS as exc:
+        stages.append({"node": "SW/SS/SA", "label": "三端截图巡检", "error": str(exc)[:200]})
+    try:
+        from modstore_server.daily_digest_surface_ppt import _save_dir as _pp_save_dir
+
+        ppt_dir = _pp_save_dir(day)
+        ppts = _facade()._dd_list_dir(ppt_dir, {".pptx"})
+        stages.append(
+            {
+                "node": "PPTX",
+                "label": "三端→PPT 附件",
+                "kind": "file_dir",
+                "dir": str(ppt_dir),
+                "count": len(ppts),
+                "files": ppts,
+            }
+        )
+    except RECOVERABLE_ERRORS as exc:
+        stages.append({"node": "PPTX", "label": "三端→PPT 附件", "error": str(exc)[:200]})
+    stages.append(
+        {
+            "node": "M",
+            "label": "员工大会→会议摘要",
+            "kind": "html_field",
+            "bytes": len(getattr(row, "meeting_minutes_html", "") or ""),
+        }
+    )
+    stages.append(
+        {
+            "node": "ASM/P",
+            "label": "拼装 digest HTML + 落库",
+            "kind": "db_record",
+            "subject": getattr(row, "subject", ""),
+            "delivered": bool(getattr(row, "delivered", False)),
+            "body_html_bytes": len(getattr(row, "body_html", "") or ""),
+            "body_text_bytes": len(getattr(row, "body_text", "") or ""),
+            "detail_api": f"/api/agent/butler/daily-digests/{record_id}",
+        }
+    )
+    vibe_fields = [
+        ("vibe_prep_updates_md", "更新清单"),
+        ("vibe_prep_patches_md", "补丁清单"),
+        ("vibe_prep_pw_md", "P-W 产线"),
+        ("vibe_prep_ps_md", "P-S 产线"),
+        ("vibe_prep_sr_md", "S-R 产线"),
+        ("vibe_prep_app_md", "P-App 产线"),
+    ]
+    stages.append(
+        {
+            "node": "V/L",
+            "label": "Vibe 预备 + 四产线拆分",
+            "kind": "md_fields",
+            "fields": [
+                {"field": f, "label": lbl, "bytes": len(getattr(row, f, "") or "")}
+                for f, lbl in vibe_fields
+            ],
+        }
+    )
+    try:
+        from modstore_server.release_train import (
+            list_release_train_history,
+            snapshot_public,
+        )
+
+        stages.append(
+            {
+                "node": "RT",
+                "label": "release_train 四段 + 历史快照",
+                "kind": "release_train",
+                "before": getattr(row, "release_train_before", ""),
+                "after": getattr(row, "release_train_after", ""),
+                "release_kind": getattr(row, "release_kind", ""),
+                "snapshot": snapshot_public(),
+                "history": list_release_train_history(limit=20),
+            }
+        )
+    except RECOVERABLE_ERRORS as exc:
+        stages.append(
+            {
+                "node": "RT",
+                "label": "release_train 四段 + 历史快照",
+                "error": str(exc)[:200],
+            }
+        )
+    try:
+        from modstore_server.daily_backup_job import list_backups
+
+        backups = list_backups(limit=20)
+        stages.append(
+            {
+                "node": "DR",
+                "label": "容灾备份（DB + release_train）",
+                "kind": "backup_dir",
+                "count": len(backups),
+                "files": backups,
+            }
+        )
+    except RECOVERABLE_ERRORS as exc:
+        stages.append({"node": "DR", "label": "容灾备份", "error": str(exc)[:200]})
+    return {
+        "success": True,
+        "data": {"record_id": record_id, "day": day, "stages": stages},
+    }
+
+
+"Implementation extracted from the public facade module."
+
+
+async def _butler_tools_with_capabilities(
+    user: _facade().User | None,
+    messages: list[Any] | None = None,
+) -> _facade().List[_facade().Dict[str, _facade().Any]]:
+    tools = _facade()._butler_tools_for_user(user, messages)
+    if (
+        tools
+        and user is not None
+        and getattr(user, "is_admin", False) is True
+        and getattr(user, "deleted_at", None) is None
+    ):
+        from modstore_server.xiaoc_admin_context import capability_tools_for_user
+
+        return tools + await capability_tools_for_user(user)
+    return tools
+
+
+def _clip_tool_text(text: str, *, max_chars: int = 2800) -> str:
+    t = (text or "").strip()
+    if len(t) <= max_chars:
+        return t
+    return t[: max_chars - 20] + "\n…(已截断)"
+
+
+def _execute_admin_readonly_tool(
+    name: str,
+    args: _facade().Optional[_facade().Dict[str, _facade().Any]],
+    *,
+    user: _facade().User,
+    db: _facade().Session,
+) -> str:
+    """执行管理员会话只读工具；强制本人数据隔离。"""
+    if getattr(user, "is_admin", False) is not True or getattr(user, "deleted_at", None):
+        return "错误：仅管理员会话可用此工具"
+    require_admin_life_capability(user, 2)
+    tool = (name or "").strip()
+    if tool not in _facade().ADMIN_READONLY_TOOL_NAMES:
+        return f"错误：未知只读工具 {tool}"
+    args = args if isinstance(args, dict) else {}
+
+    def _limit(default: int = 8, hard: int = 20) -> int:
+        try:
+            n = int(args.get("limit") or default)
+        except (TypeError, ValueError):
+            n = default
+        return max(1, min(n, hard))
+
+    try:
+        if tool == "get_my_account_snapshot":
+            from modstore_server.xiaoc_cs_ssot import (
+                format_visitor_block,
+                resolve_user_identity,
+            )
+
+            ident = resolve_user_identity(user, db=db, source="butler")
+            lines = [
+                "【本人账户快照】",
+                format_visitor_block(ident),
+                f"is_admin={bool(getattr(user, 'is_admin', False))}",
+                f"is_enterprise={bool(getattr(user, 'is_enterprise', False))}",
+            ]
+            return _facade()._clip_tool_text("\n".join(lines))
+        if tool == "get_my_wallet":
+            from modstore_server.models import Transaction, Wallet
+
+            lim = _limit(5, 20)
+            wallet = db.query(Wallet).filter(Wallet.user_id == user.id).first()
+            balance = float(wallet.balance) if wallet else 0.0
+            updated = wallet.updated_at.isoformat() if wallet and wallet.updated_at else ""
+            rows = (
+                db.query(Transaction)
+                .filter(Transaction.user_id == user.id)
+                .order_by(Transaction.created_at.desc())
+                .limit(lim)
+                .all()
+            )
+            lines = [
+                "【本人钱包】",
+                f"余额={balance}",
+                f"updated_at={updated}",
+                f"最近流水(最多{lim}条)：",
+            ]
+            for r in rows:
+                lines.append(
+                    f"- #{r.id} {r.txn_type or ''} {r.amount} {r.status or ''} {(r.description or '')[:60]} {(r.created_at.isoformat() if r.created_at else '')}"
+                )
+            if not rows:
+                lines.append("- （暂无流水）")
+            return _facade()._clip_tool_text("\n".join(lines))
+        if tool == "get_my_orders":
+            from modstore_server import payment_orders
+
+            lim = _limit(8, 20)
+            rows, total = payment_orders.list_orders(
+                user_id=int(user.id), status=None, limit=lim, offset=0
+            )
+            lines = [f"【本人订单】共{total}条，展示最近{min(lim, len(rows))}条："]
+            for o in rows:
+                if not isinstance(o, dict):
+                    continue
+                ono = o.get("out_trade_no") or o.get("order_no") or o.get("id") or ""
+                lines.append(
+                    f"- {ono} status={o.get('status')} amount={o.get('total_amount') or o.get('amount')} subject={str(o.get('subject') or o.get('title') or '')[:40]}"
+                )
+            if not rows:
+                lines.append("- （暂无订单）")
+            return _facade()._clip_tool_text("\n".join(lines))
+        if tool == "get_my_tickets":
+            from modstore_server.customer_service_orchestrator import ticket_payload
+            from modstore_server.models_cs import CustomerServiceTicket
+
+            lim = _limit(8, 20)
+            rows = (
+                db.query(CustomerServiceTicket)
+                .filter(CustomerServiceTicket.user_id == user.id)
+                .order_by(
+                    CustomerServiceTicket.updated_at.desc(),
+                    CustomerServiceTicket.id.desc(),
+                )
+                .limit(lim)
+                .all()
+            )
+            lines = [f"【本人工单】最近{len(rows)}条："]
+            for t in rows:
+                p = ticket_payload(t)
+                lines.append(
+                    f"- {p.get('ticket_no')} {p.get('title')} status={p.get('status')} intent={p.get('intent')} decision={p.get('decision_status')}"
+                )
+            if not rows:
+                lines.append("- （暂无工单）")
+            return _facade()._clip_tool_text("\n".join(lines))
+        if tool == "get_ops_update_brief":
+            lim = _limit(3, 5)
+            digests = (
+                db.query(_facade().DailyDigestRecord)
+                .order_by(_facade().DailyDigestRecord.id.desc())
+                .limit(lim)
+                .all()
+            )
+            lines = ["【运维更新推送】"]
+            if digests:
+                lines.append(f"最近日更 {len(digests)} 条：")
+                for row in digests:
+                    d = _facade()._daily_digest_record_to_dict(row, include_body=False)
+                    body = str(d.get("body_text") or "")[:180].replace("\n", " ")
+                    lines.append(
+                        f"- day={d.get('day')} subject={d.get('subject') or ''} delivered={d.get('delivered')} | {body}"
+                    )
+            else:
+                lines.append("- （暂无日更记录）")
+            try:
+                from modstore_server.release_train import snapshot_public
+
+                snap = snapshot_public() or {}
+                lines.append(
+                    f"release_train: current={snap.get('current')} product={snap.get('product_version')} day_index={snap.get('day_index')} next={snap.get('next_kind_hint')} marketing={snap.get('marketing_analog')}"
+                )
+            except RECOVERABLE_ERRORS as exc:
+                lines.append(f"release_train: 暂不可用 ({type(exc).__name__})")
+            return _facade()._clip_tool_text("\n".join(lines))
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.warning("admin readonly tool %s failed: %s", tool, exc)
+        return f"错误：执行 {tool} 失败（{type(exc).__name__}）"
+    return f"错误：未处理工具 {tool}"
+
+
+async def _partition_with_capabilities(
+    tool_calls: _facade().List[_facade().Dict[str, _facade().Any]],
+    *,
+    user: _facade().User,
+    db: _facade().Session,
+    request_id: str = "",
+    receipts: list[dict] | None = None,
+) -> tuple[_facade().List[_facade().Dict[str, _facade().Any]], str]:
+    """Server capabilities stay on the authenticated chain, never forwarded to the page."""
+    from modstore_server.xiaoc_admin_context import (
+        CAPABILITY_TOOL_OPERATIONS,
+        execute_capability_tool,
+    )
+
+    if getattr(user, "is_admin", False) is True and tool_calls:
+        from modstore_server.xiaoc_life_store import read_state
+
+        state = read_state()
+        if state["level"] < 2 or state["level"] == 2 and len(tool_calls) > 1:
+            return _facade()._partition_butler_tool_calls(tool_calls, user=user, db=db)
+    page_calls: _facade().List[_facade().Dict[str, _facade().Any]] = []
+    briefs: _facade().List[str] = []
+    for index, tc in enumerate(tool_calls or []):
+        name = str((tc or {}).get("name") or "").strip()
+        if name in CAPABILITY_TOOL_OPERATIONS:
+            args = (tc or {}).get("args")
+            try:
+                require_admin_life_capability(user, 2)
+                result = await execute_capability_tool(
+                    user,
+                    name,
+                    args if isinstance(args, dict) else {},
+                    request_id=f"admin-butler:{request_id}:{index}" if request_id else "",
+                )
+            except _facade().HTTPException as exc:
+                result = {
+                    "success": False,
+                    "message": str(exc.detail),
+                    "status_code": exc.status_code,
+                }
+            briefs.append(_facade().json.dumps(result, ensure_ascii=False))
+            if receipts is not None:
+                receipts.append({"tool_call_id": tc.get("id", ""), "name": name, "result": result})
+        else:
+            page, brief = _facade()._partition_butler_tool_calls([tc], user=user, db=db)
+            page_calls.extend(page)
+            if brief:
+                briefs.append(brief)
+    brief = ""
+    if briefs:
+        brief = "\n\n".join(briefs)
+    return (page_calls, brief)
+
+
+class ButlerMessageDTO(_facade().BaseModel):
+    role: str
+    content: _facade().Any
+
+
+class ButlerChatDTO(_facade().BaseModel):
+    messages: _facade().List[ButlerMessageDTO]
+    conversation_id: _facade().Optional[int] = None
+    page_context: _facade().Optional[str] = _facade().Field(None, max_length=4000)
+    max_tokens: _facade().Optional[int] = _facade().Field(None, ge=1, le=8000)
+    request_id: _facade().Optional[str] = _facade().Field(None, min_length=1, max_length=160)
+
+
+class CorpChatDTO(_facade().BaseModel):
+    messages: _facade().List[ButlerMessageDTO]
+    page_id: _facade().Optional[str] = _facade().Field(None, max_length=64)
+    page_context: _facade().Optional[str] = _facade().Field(None, max_length=3500)
+    max_tokens: _facade().Optional[int] = _facade().Field(512, ge=1, le=2000)
+    visitor_id: _facade().Optional[str] = _facade().Field(None, max_length=80)
+    visitor_label: _facade().Optional[str] = _facade().Field(None, max_length=64)
+
+
+class CorpTtsDTO(_facade().BaseModel):
+    text: str = _facade().Field(..., min_length=1, max_length=2000)
+    voice: _facade().Optional[str] = _facade().Field(None, max_length=64)
+
+
+class CorpTranslateDTO(_facade().BaseModel):
+    text: str = _facade().Field(..., min_length=1, max_length=500)
+    target: str = _facade().Field("en", max_length=8)
+
+
+"Implementation extracted from the public facade module."
+
+
+class ButlerActionDTO(_facade().BaseModel):
+    route: str = ""
+    action: str
+    args: _facade().Optional[_facade().Dict[str, _facade().Any]] = None
+    risk: str = "low"
+    status: str = "success"
+
+
+class ButlerSkillActiveDTO(_facade().BaseModel):
+    is_active: bool
+
+
+def _resolve_butler_credentials(db: _facade().Session, user_id: int):
+    """解析管家使用的 LLM 凭证（复用用户默认偏好）。"""
+    user = db.query(_facade().User).filter(_facade().User.id == user_id).first()
+    if not user:
+        raise _facade().HTTPException(401, "用户不存在")
+    prefs: _facade().Dict[str, _facade().Any] = {}
+    raw = getattr(user, "default_llm_json", None) or ""
+    if raw.strip():
+        try:
+            prefs = _facade().json.loads(raw)
+        except RECOVERABLE_ERRORS:
+            pass
+    provider = str(prefs.get("provider") or "").strip()
+    model = str(prefs.get("model") or "").strip()
+    if not provider or provider not in _facade().KNOWN_PROVIDERS:
+        for p in _facade().KNOWN_PROVIDERS:
+            key, _ = _facade().resolve_api_key(db, user_id, p)
+            if key:
+                provider = p
+                break
+        if not provider:
+            raise _facade().HTTPException(
+                400,
+                "未配置可用的 LLM 供应商。请在账户页面 → LLM 设置中配置 API Key，或联系管理员。",
+            )
+    if not model:
+        model = "gpt-4o-mini"
+    api_key, key_source = _facade().resolve_api_key(db, user_id, provider)
+    if not api_key:
+        raise _facade().HTTPException(
+            400, f"供应商「{provider}」未配置可用 API Key。请在账户页面绑定 API Key。"
+        )
+    base_url = (
+        _facade().resolve_base_url(db, user_id, provider)
+        if provider in _facade().OAI_COMPAT_OPENAI_STYLE_PROVIDERS
+        else None
+    )
+    return (provider, model, api_key, key_source, base_url)
+
+
+def _build_messages(
+    body: ButlerChatDTO,
+    page_context: str | None,
+    *,
+    user: _facade().User | None = None,
+    db: _facade().Session | None = None,
+    admin_context: str = "",
+) -> _facade().List[_facade().Dict[str, _facade().Any]]:
+    """组装最终 messages：小C SSOT 人设 + 对话对象 + 管理端知识库 + 页面上下文。"""
+    from modstore_server.xiaoc_cs_ssot import (
+        format_visitor_block,
+        knowledge_block_for_query,
+        last_user_text,
+        resolve_user_identity,
+        xiaoc_system_prompt,
+    )
+
+    system_content = xiaoc_system_prompt(mode="admin") + admin_life_context(user)
+    if admin_context and user is not None and getattr(user, "is_admin", False) is True:
+        system_content += f"\n\n{admin_context}"
+    if user is not None:
+        vb = format_visitor_block(resolve_user_identity(user, db=db, source="butler"))
+        if vb:
+            system_content += f"\n\n{vb}"
+    user_q = last_user_text(body.messages)
+    kb = knowledge_block_for_query(user_q, mode="admin") if user_q else ""
+    if kb:
+        system_content += f"\n\n{kb}"
+    if page_context:
+        system_content += f"\n\n当前页面上下文：\n{page_context}"
+    msgs: _facade().List[_facade().Dict[str, _facade().Any]] = [
+        {"role": "system", "content": system_content}
+    ]
+    for m in body.messages:
+        if m.role in {"user", "assistant"}:
+            msgs.append({"role": m.role, "content": m.content})
+    return msgs
+
+
+def _corp_chat_rate_allow(client_key: str) -> None:
+    now = _facade().time.time()
+    cutoff = now - _facade()._CORP_CHAT_WINDOW_SEC
+    bucket = _facade()._CORP_CHAT_TIMES[client_key]
+    bucket[:] = [t for t in bucket if t > cutoff]
+    if len(bucket) >= _facade()._CORP_CHAT_LIMIT:
+        raise _facade().HTTPException(status_code=429, detail="咨询过于频繁，请稍后再试")
+    bucket.append(now)
+
+
+def _resolve_corp_credentials(db: _facade().Session):
+    """官网公开咨询 LLM 凭证。
+
+    优先级：
+    1. 显式 ``BUTLER_CORP_*`` 钉死（运维手动覆盖）
+    2. 平台运行时路由（``llm-ops-engineer`` / ``runtime_route.json``）
+    3. ``BUTLER_CORP_USER_ID`` / 分 provider 的 corp key
+    """
+    provider = (_facade().os.environ.get("BUTLER_CORP_PROVIDER") or "").strip()
+    model = (_facade().os.environ.get("BUTLER_CORP_MODEL") or "").strip()
+    api_key = (_facade().os.environ.get("BUTLER_CORP_API_KEY") or "").strip()
+    base_url = None
+    user_id_raw = (_facade().os.environ.get("BUTLER_CORP_USER_ID") or "").strip()
+    if provider and api_key:
+        if not model:
+            model = "gpt-4o-mini"
+        if base_url is None and provider in _facade().OAI_COMPAT_OPENAI_STYLE_PROVIDERS:
+            from modstore_server.llm_key_resolver import platform_base_url
+
+            base_url = platform_base_url(provider)
+            if base_url is None and user_id_raw.isdigit():
+                base_url = _facade().resolve_base_url(db, int(user_id_raw), provider)
+        return (provider, model, api_key, base_url)
+    try:
+        from modstore_server.llm_key_resolver import platform_api_key, platform_base_url
+        from modstore_server.services.llm import resolve_platform_bench_llm
+
+        route_provider, route_model = resolve_platform_bench_llm()
+        if route_provider and route_model:
+            route_key = platform_api_key(route_provider)
+            if route_key:
+                return (
+                    route_provider,
+                    route_model,
+                    route_key,
+                    platform_base_url(route_provider),
+                )
+    except RECOVERABLE_ERRORS:
+        _facade().logger.debug("corp-chat: platform runtime route unavailable", exc_info=True)
+    if not api_key and user_id_raw.isdigit():
+        uid = int(user_id_raw)
+        if not provider:
+            for p in _facade().KNOWN_PROVIDERS:
+                key, _ = _facade().resolve_api_key(db, uid, p)
+                if key:
+                    provider = p
+                    break
+        if provider:
+            api_key, _ = _facade().resolve_api_key(db, uid, provider)
+            if provider in _facade().OAI_COMPAT_OPENAI_STYLE_PROVIDERS:
+                base_url = _facade().resolve_base_url(db, uid, provider)
+    if not provider:
+        for p in _facade().KNOWN_PROVIDERS:
+            if _facade().os.environ.get(f"BUTLER_CORP_API_KEY_{p.upper()}"):
+                provider = p
+                api_key = _facade().os.environ.get(f"BUTLER_CORP_API_KEY_{p.upper()}", "").strip()
+                break
+        if not provider:
+            provider = "openai"
+    if not model:
+        model = "gpt-4o-mini"
+    if not api_key:
+        raise _facade().HTTPException(503, "官网咨询助手暂不可用，请通过联系我们页留言或稍后再试。")
+    if base_url is None and provider in _facade().OAI_COMPAT_OPENAI_STYLE_PROVIDERS:
+        from modstore_server.llm_key_resolver import platform_base_url
+
+        base_url = platform_base_url(provider)
+        if base_url is None and user_id_raw.isdigit():
+            base_url = _facade().resolve_base_url(db, int(user_id_raw), provider)
+    return (provider, model, api_key, base_url)
+
+
+def _build_corp_messages(
+    body: CorpChatDTO,
+    *,
+    user: _facade().User | None = None,
+    db: _facade().Session | None = None,
+) -> _facade().List[_facade().Dict[str, _facade().Any]]:
+    """官网公开咨询：统一小C 人设 + 对话对象 + 管理端 persy 知识库。"""
+    from modstore_server.xiaoc_cs_ssot import (
+        format_visitor_block,
+        identity_from_guest,
+        knowledge_block_for_query,
+        last_user_text,
+        resolve_user_identity,
+        xiaoc_system_prompt,
+    )
+
+    system_content = xiaoc_system_prompt(mode="corp")
+    if user is not None:
+        identity = resolve_user_identity(
+            user, db=db, source="corp", visitor_id=body.visitor_id or ""
+        )
+    else:
+        identity = identity_from_guest(
+            visitor_id=body.visitor_id or "",
+            visitor_label=body.visitor_label or "",
+            source="corp",
+        )
+    vb = format_visitor_block(identity)
+    if vb:
+        system_content += f"\n\n{vb}"
+    user_q = last_user_text(body.messages)
+    kb = knowledge_block_for_query(user_q, mode="corp") if user_q else ""
+    if kb:
+        system_content += f"\n\n{kb}"
+    if body.page_context:
+        system_content += (
+            f"\n\n当前页面（{body.page_id or 'unknown'}）上下文：\n{body.page_context[:3500]}"
+        )
+    msgs: _facade().List[_facade().Dict[str, _facade().Any]] = [
+        {"role": "system", "content": system_content}
+    ]
+    for m in body.messages:
+        if m.role == "system":
+            continue
+        msgs.append({"role": m.role, "content": m.content})
+    return msgs
+
+
+def _get_or_create_conversation(
+    db: _facade().Session,
+    user_id: int,
+    conversation_id: int | None,
+    provider: str,
+    model: str,
+) -> _facade().ChatConversation:
+    if conversation_id:
+        conv = (
+            db.query(_facade().ChatConversation)
+            .filter(
+                _facade().ChatConversation.id == conversation_id,
+                _facade().ChatConversation.user_id == user_id,
+            )
+            .first()
+        )
+        if conv:
+            return conv
+    conv = _facade().ChatConversation(
+        user_id=user_id, title="数字管家对话", provider=provider, model=model
+    )
+    db.add(conv)
+    db.flush()
+    return conv
+
+
+class CsSsotRetrieveDTO(_facade().BaseModel):
+    query: str = _facade().Field(..., min_length=1, max_length=4000)
+    top_k: int = 5
+
+
+@_facade().router.get("/cs-ssot/policy")
+async def butler_cs_ssot_policy(mode: str = "admin"):
+    """公开可读：小C 分角色权限契约（external / market_cs / admin）。"""
+    from modstore_server.xiaoc_cs_ssot import XIAOC_PERMISSIONS, permission_policy
+
+    key = (mode or "admin").strip().lower()
+    if key in ("corp", "public", "官网"):
+        key = "external"
+    if key not in XIAOC_PERMISSIONS:
+        key = "admin"
+    return {
+        "ok": True,
+        "policy": permission_policy(mode=key),
+        "modes": list(XIAOC_PERMISSIONS),
+    }
+
+
+@_facade().router.post("/cs-ssot/retrieve")
+async def butler_cs_ssot_retrieve(
+    body: CsSsotRetrieveDTO,
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """已登录市场/管理端：按身份检索公开库（管理员另含内部库）。"""
+    from modstore_server.xiaoc_cs_ssot import (
+        PUBLIC_DATASET_ID,
+        retrieve_knowledge_for_mode,
+    )
+
+    mode = "admin" if bool(getattr(user, "is_admin", False)) else "market_cs"
+    chunks = retrieve_knowledge_for_mode(body.query, mode=mode, top_k=body.top_k)
+    return {
+        "ok": True,
+        "dataset_id": PUBLIC_DATASET_ID,
+        "mode": mode,
+        "query": body.query,
+        "chunks": chunks,
+        "ssot": "xiaoc_kb_isolation",
+    }
+
+
+@_facade().router.post("/corp-chat")
+async def butler_corp_chat(
+    request: _facade().Request,
+    body: CorpChatDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    authorization: str | None = _facade().Header(default=None),
+):
+    """官网公开咨询（无登录、无钱包扣费、无工具调用）。"""
+    _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
+    provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
+    optional_user: _facade().User | None = None
+    try:
+        from modstore_server.api.auth_deps import get_optional_user
+
+        optional_user = get_optional_user(authorization)
+    except RECOVERABLE_ERRORS:
+        optional_user = None
+    msgs = _facade()._build_corp_messages(body, user=optional_user, db=db)
+    if not any((m.get("role") == "user" for m in msgs)):
+        raise _facade().HTTPException(400, "messages 须包含至少一条 user 消息")
+    try:
+        raw_response = await _facade().chat_dispatch(
+            provider,
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            messages=msgs,
+            max_tokens=body.max_tokens or 512,
+        )
+        if not raw_response.get("ok"):
+            raise RuntimeError(raw_response.get("error") or "corp-chat failed")
+        text = (raw_response.get("content") or "").strip()
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.warning("corp-chat LLM failed: %s", exc)
+        raise _facade().HTTPException(503, "暂时无法回答，请通过联系我们页留言。") from exc
+    if not text:
+        text = (
+            "抱歉，我暂时无法回答这个问题。您可浏览产品中心 /services.html 或留言 /contact.html。"
+        )
+    return {"success": True, "content": text, "message": text}
+
+
+@_facade().router.post("/corp-translate")
+async def butler_corp_translate(
+    request: _facade().Request,
+    body: CorpTranslateDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+):
+    """朗读字幕短译：中文 → 英文（公开、限流、仅返回译文）。"""
+    _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
+    text = (body.text or "").strip()
+    if not text:
+        raise _facade().HTTPException(400, "text 不能为空")
+    target = (body.target or "en").strip().lower()
+    if target != "en":
+        raise _facade().HTTPException(400, "仅支持 target=en")
+    provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
+    if not api_key:
+        raise _facade().HTTPException(503, "翻译暂不可用")
+    msgs = [
+        {
+            "role": "system",
+            "content": "You are a concise translator. Translate the user's Chinese text into natural English. Output ONLY the English translation, no quotes, no explanation.",
+        },
+        {"role": "user", "content": text[:500]},
+    ]
+    try:
+        raw_response = await _facade().chat_dispatch(
+            provider,
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            messages=msgs,
+            max_tokens=180,
+        )
+        if not raw_response.get("ok"):
+            raise RuntimeError(raw_response.get("error") or "translate failed")
+        en = (raw_response.get("content") or "").strip().strip('"').strip("'")
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.warning("corp-translate failed: %s", exc)
+        raise _facade().HTTPException(503, "翻译暂不可用") from exc
+    if not en:
+        raise _facade().HTTPException(503, "翻译为空")
+    return {"success": True, "data": {"translation": en, "target": "en"}}
+
+
+@_facade().router.post("/corp-tts")
+async def butler_corp_tts(request: _facade().Request, body: CorpTtsDTO):
+    """官网公开 TTS：优先 MiMo，失败回退 Edge 神经音；不使用浏览器系统 TTS。"""
+    import base64
+
+    from modstore_server.edge_tts_service import UPSTREAM_ERRORS, is_available
+    from modstore_server.mimo_tts_service import DEFAULT_VOICE as MIMO_VOICE
+    from modstore_server.mimo_tts_service import synthesize_mimo_tts_async
+    from modstore_server.workbench.speech_api import _edge_tts_http_exception
+
+    _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
+    text = (body.text or "").strip()
+    if not text:
+        raise _facade().HTTPException(422, "text 不能为空")
+    voice = (body.voice or "").strip() or MIMO_VOICE
+    audio, err, meta = await synthesize_mimo_tts_async(text, voice=voice)
+    if audio and (not err):
+        mime = str(meta.get("mime") or "audio/wav")
+        b64 = base64.b64encode(audio).decode("ascii")
+        return {
+            "success": True,
+            "data": {
+                "audioBase64": f"data:{mime};base64,{b64}",
+                "provider": "mimo",
+                "voice": meta.get("voice") or voice,
+            },
+        }
+    if not is_available():
+        status = meta.get("status")
+        raise _facade().HTTPException(
+            status if status in (429, 502, 503, 504) else 503, "语音合成暂不可用"
+        )
+    try:
+        from modstore_server.edge_tts_service import DEFAULT_VOICE as EDGE_VOICE
+        from modstore_server.edge_tts_service import rate_str_from_float, stream_audio
+
+        edge_voice = EDGE_VOICE
+        chunks: list[bytes] = []
+        async for data in stream_audio(text, edge_voice, rate_str_from_float(1.05)):
+            if not isinstance(data, bytes):
+                raise _facade().HTTPException(502, "TTS 上游返回无效音频")
+            if data:
+                chunks.append(data)
+        mp3 = b"".join(chunks)
+        if not mp3:
+            raise _facade().HTTPException(502, "TTS 上游未返回音频")
+        b64 = base64.b64encode(mp3).decode("ascii")
+        return {
+            "success": True,
+            "data": {
+                "audioBase64": f"data:audio/mpeg;base64,{b64}",
+                "provider": "edge",
+                "voice": edge_voice,
+            },
+        }
+    except UPSTREAM_ERRORS as exc:
+        _facade().logger.warning("corp-tts Edge failed: %s", type(exc).__name__)
+        raise _edge_tts_http_exception(exc) from exc
+
+
+"Implementation extracted from the public facade module."
+
+
+class CorpIntakeFillDTO(_facade().BaseModel):
+    message: str = _facade().Field(..., min_length=1, max_length=2000)
+    current_draft: _facade().Optional[_facade().Dict[str, _facade().Any]] = None
+    page_summary: _facade().Optional[str] = _facade().Field(None, max_length=3500)
+
+
+"Implementation extracted from the public facade module."
+from typing import Any, Dict
+
+
+def _clip_text(val: _facade().Any, max_len: int) -> str:
+    s = str(val or "").strip()
+    return s[:max_len] if s else ""
+
+
+def _validate_intake_draft(raw: _facade().Any) -> _facade().Dict[str, _facade().Any]:
+    if not isinstance(raw, dict):
+        return {}
+    out: _facade().Dict[str, _facade().Any] = {}
+    if "userRole" in raw:
+        v = _facade()._clip_text(raw.get("userRole"), 32)
+        if v in _facade()._INTAKE_USER_ROLES:
+            out["userRole"] = v
+    if "primaryGoal" in raw:
+        v = _facade()._clip_text(raw.get("primaryGoal"), 64)
+        if v in _facade()._INTAKE_PRIMARY_GOALS:
+            out["primaryGoal"] = v
+    if "directions" in raw:
+        dirs = raw.get("directions")
+        if isinstance(dirs, list):
+            cleaned = []
+            for item in dirs[:8]:
+                s = _facade()._clip_text(item, 64)
+                if s in _facade()._INTAKE_DIRECTIONS and s not in cleaned:
+                    cleaned.append(s)
+            if cleaned:
+                out["directions"] = cleaned
+    if "timeline" in raw:
+        v = _facade()._clip_text(raw.get("timeline"), 32)
+        if v in _facade()._INTAKE_TIMELINES:
+            out["timeline"] = v
+    if "budget" in raw:
+        v = _facade()._clip_text(raw.get("budget"), 32)
+        if v in _facade()._INTAKE_BUDGETS:
+            out["budget"] = v
+    if "needIntegration" in raw:
+        v = _facade()._clip_text(raw.get("needIntegration"), 8)
+        if v in _facade()._INTAKE_NEED_INTEGRATION:
+            out["needIntegration"] = v
+    for key, max_len in _facade()._INTAKE_TEXT_LIMITS.items():
+        if key in raw:
+            v = _facade()._clip_text(raw.get(key), max_len)
+            if v:
+                out[key] = v
+    return out
+
+
+def _parse_intake_llm_json(text: str) -> _facade().Dict[str, _facade().Any]:
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        raw = "\n".join(lines).strip()
+    try:
+        data = _facade().json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except RECOVERABLE_ERRORS:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                data = _facade().json.loads(raw[start : end + 1])
+                return data if isinstance(data, dict) else {}
+            except RECOVERABLE_ERRORS:
+                pass
+    return {}
+
+
+@_facade().router.post("/corp-intake-fill")
+async def butler_corp_intake_fill(
+    request: _facade().Request,
+    body: CorpIntakeFillDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+):
+    """联系页问卷：根据用户描述生成结构化草稿（公开、限流、无工具）。"""
+    _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
+    provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
+    draft_hint = ""
+    if body.current_draft:
+        try:
+            draft_hint = _facade().json.dumps(body.current_draft, ensure_ascii=False)[:1500]
+        except RECOVERABLE_ERRORS:
+            draft_hint = ""
+    user_content = body.message.strip()
+    if draft_hint:
+        user_content += f"\n\n当前已填草稿（JSON）：{draft_hint}"
+    if body.page_summary:
+        user_content += f"\n\n页面上下文：{body.page_summary[:2000]}"
+    msgs: _facade().List[_facade().Dict[str, _facade().Any]] = [
+        {"role": "system", "content": _facade().CORP_INTAKE_FILL_SYSTEM_PROMPT},
+        {"role": "user", "content": user_content[:3500]},
+    ]
+    try:
+        raw_response = await _facade().chat_dispatch(
+            provider,
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            messages=msgs,
+            max_tokens=900,
+            response_format={"type": "json_object"},
+            forbid_reasoning_fallback=True,
+        )
+        if not raw_response.get("ok"):
+            raise RuntimeError(raw_response.get("error") or "corp-intake-fill failed")
+        text = (raw_response.get("content") or "").strip()
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.warning("corp-intake-fill LLM failed: %s", exc)
+        raise _facade().HTTPException(503, "智能预填暂不可用，请直接在左侧表单填写。") from exc
+    parsed = _facade()._parse_intake_llm_json(text)
+    reply = (
+        _facade()._clip_text(parsed.get("reply"), 500)
+        or "已根据您的描述整理问卷草稿，请在左侧核对。"
+    )
+    draft = _facade()._validate_intake_draft(parsed.get("draft"))
+    if not draft:
+        _facade().logger.warning(
+            "corp-intake-fill empty draft after parse (provider=%s model=%s text_len=%s)",
+            provider,
+            model,
+            len(text),
+        )
+    return {"success": True, "reply": reply, "draft": draft}
+
+
+def _require_complete_butler_reply(
+    text: Any, tool_calls: list[dict[str, Any]], finish_reason: Any
+) -> None:
+    completed = {"stop", "end_turn", "stop_sequence"}
+    if tool_calls:
+        completed.update({"tool_calls", "function_call"})
+    if str(finish_reason or "").lower() not in completed:
+        raise RuntimeError("模型回复未完整结束，本轮未完成")
+    if not tool_calls and (not isinstance(text, str) or not text.strip()):
+        raise RuntimeError("模型未返回有效正文，本轮未完成")
+
+
+@_facade().router.post("/chat")
+async def butler_chat(
+    request: _facade().Request,
+    body: ButlerChatDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """非流式 Butler 对话。"""
+    _api = _facade()
+    provider, model, api_key, key_source, base_url = _api._resolve_butler_credentials(db, user.id)
+    is_byok = key_source == "user_override"
+    from modstore_server.xiaoc_admin_context import admin_context_for_chat
+    from modstore_server.xiaoc_cs_ssot import last_user_text
+
+    admin_context = await admin_context_for_chat(user, last_user_text(body.messages))
+    msgs = _api._build_messages(
+        body, body.page_context, user=user, db=db, admin_context=admin_context
+    )
+    if not msgs:
+        raise _api.HTTPException(400, "messages 不能为空")
+    request_id = _api.new_request_id()
+    _api.enforce_risk_limits(db, user.id, provider, model, msgs, request)
+    wallet = _api.JavaWalletClient()
+    if is_byok:
+        hold = _api.WalletHold(
+            hold_no=f"byok-{request_id}", amount=_api.Decimal("0"), enabled=False
+        )
+    else:
+        preauth = _api.estimate_preauthorization(db, provider, model, msgs, body.max_tokens)
+        hold = await wallet.preauthorize(
+            _api.authorization_header(request), preauth, provider, model, request_id
+        )
+    conv = _api._get_or_create_conversation(db, user.id, body.conversation_id, provider, model)
+    try:
+        from modstore_server.infrastructure.http_clients import get_external_client
+        from modstore_server.llm_chat_proxy import _normalize_openai_base
+
+        tool_resp = None
+        tools_schema = await _butler_tools_with_capabilities(user, body.messages)
+        if tools_schema and provider in _api.OAI_COMPAT_OPENAI_STYLE_PROVIDERS:
+            try:
+                base = _normalize_openai_base(provider, base_url)
+                url = f"{base}/chat/completions"
+                req_body: Dict[str, Any] = {
+                    "model": model,
+                    "messages": msgs,
+                    "tools": tools_schema,
+                    "tool_choice": "auto",
+                }
+                if body.max_tokens:
+                    req_body["max_tokens"] = body.max_tokens
+                r = await get_external_client().post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=req_body,
+                    timeout=120.0,
+                )
+                if r.status_code < 400:
+                    tool_resp = r.json()
+            except RECOVERABLE_ERRORS as e:
+                _api.logger.warning("butler tool call failed, fallback to plain: %s", e)
+        if tool_resp:
+            raw_response = tool_resp
+            choice0 = (tool_resp.get("choices") or [{}])[0]
+            msg = choice0.get("message") or {}
+            text = msg.get("content") or ""
+            tool_calls_raw = msg.get("tool_calls") or []
+            tool_calls = [
+                {
+                    "id": tc.get("id", ""),
+                    "name": tc.get("function", {}).get("name", ""),
+                    "args": _api._safe_json(tc.get("function", {}).get("arguments", "{}")),
+                }
+                for tc in tool_calls_raw
+            ]
+            usage = tool_resp.get("usage") or {}
+            finish_reason = choice0.get("finish_reason")
+        else:
+            raw_response = await _api.chat_dispatch(
+                provider,
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+                messages=msgs,
+                max_tokens=body.max_tokens,
+                forbid_reasoning_fallback=True,
+            )
+            if not raw_response.get("ok"):
+                raise RuntimeError(raw_response.get("error") or "butler chat failed")
+            text = raw_response.get("content", "")
+            tool_calls = []
+            usage = raw_response.get("usage") or {}
+            finish_reason = raw_response.get("finish_reason")
+        _require_complete_butler_reply(text, tool_calls, finish_reason)
+        capability_receipts: list[dict] = []
+        page_tool_calls, readonly_brief = await _partition_with_capabilities(
+            tool_calls,
+            user=user,
+            db=db,
+            request_id=body.request_id or "",
+            receipts=capability_receipts,
+        )
+        tool_calls = page_tool_calls
+        if readonly_brief:
+            text = ((text or "").strip() + "\n\n" + readonly_brief).strip()
+    except RECOVERABLE_ERRORS as exc:
+        await wallet.release(_api.authorization_header(request), hold, str(exc), request_id)
+        _api.save_failure_log(
+            db,
+            user_id=user.id,
+            provider=provider,
+            model=model,
+            error=str(exc),
+            hold_no=hold.hold_no,
+        )
+        raise _api.HTTPException(500, f"LLM 调用失败：{exc}")
+    usage_obj = _api.usage_from_response(usage, msgs, text)
+    charge = _api.Decimal("0")
+    if not is_byok:
+        charge = _api.calculate_charge(db, provider, model, usage_obj)
+        await wallet.settle(_api.authorization_header(request), hold, charge, request_id)
+    _api.save_success_log(
+        db,
+        user_id=user.id,
+        provider=provider,
+        model=model,
+        messages=[m for m in msgs if m.get("role") == "user"][-1:],
+        content=text,
+        usage=usage_obj,
+        charge=charge,
+        hold_no=hold.hold_no,
+        conversation_id=conv.id,
+    )
+    return {
+        "text": text,
+        "tool_calls": tool_calls,
+        "capability_receipts": capability_receipts,
+        "conversation_id": conv.id,
+        "charge_amount": float(charge),
+        "billed": not is_byok,
+    }
+
+
+@_facade().router.post("/chat/stream")
+async def butler_chat_stream(
+    request: _facade().Request,
+    body: ButlerChatDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """SSE 流式 Butler 对话（管理员工具路径降级为一次非流式完成后再 SSE）。"""
+    _api = _facade()
+    if bool(getattr(user, "is_admin", False)):
+        result = await _api.butler_chat(request, body, db=db, user=user)
+
+        async def admin_event_stream():
+            text = str(result.get("text") or "")
+            if text:
+                yield f"data: {_api.json.dumps({'text': text, 'done': False}, ensure_ascii=False)}\n\n"
+            yield f"data: {_api.json.dumps({'text': '', 'done': True, 'conversation_id': result.get('conversation_id'), 'charge_amount': result.get('charge_amount'), 'tool_calls': result.get('tool_calls') or [], 'capability_receipts': result.get('capability_receipts') or []}, ensure_ascii=False)}\n\n"
+
+        return _api.StreamingResponse(admin_event_stream(), media_type="text/event-stream")
+    provider, model, api_key, key_source, base_url = _api._resolve_butler_credentials(db, user.id)
+    msgs = _api._build_messages(body, body.page_context, user=user, db=db)
+    is_byok = key_source == "user_override"
+    if not msgs:
+        raise _api.HTTPException(400, "messages 不能为空")
+    request_id = _api.new_request_id()
+    _api.enforce_risk_limits(db, user.id, provider, model, msgs, request)
+    wallet = _api.JavaWalletClient()
+    if is_byok:
+        hold = _api.WalletHold(
+            hold_no=f"byok-{request_id}", amount=_api.Decimal("0"), enabled=False
+        )
+    else:
+        preauth = _api.estimate_preauthorization(db, provider, model, msgs, body.max_tokens)
+        hold = await wallet.preauthorize(
+            _api.authorization_header(request), preauth, provider, model, request_id
+        )
+    conv = _api._get_or_create_conversation(db, user.id, body.conversation_id, provider, model)
+
+    async def event_stream():
+        collected = []
+        usage = {}
+        finish_reason = None
+        try:
+            async for chunk in _api.chat_dispatch_stream(
+                provider,
+                api_key=api_key,
+                model=model,
+                messages=msgs,
+                base_url=base_url,
+                max_tokens=body.max_tokens,
+            ):
+                if chunk.get("type") == "error":
+                    raise RuntimeError(str(chunk.get("error") or "upstream error"))
+                if chunk.get("type") == "usage":
+                    usage = chunk.get("usage") or {}
+                elif chunk.get("type") == "finish":
+                    finish_reason = chunk.get("finish_reason") or "missing"
+                    _require_complete_butler_reply("".join(collected), [], finish_reason)
+                elif chunk.get("type") == "delta":
+                    text = str(chunk.get("delta") or "")
+                    if text:
+                        collected.append(text)
+                        yield f"data: {_api.json.dumps({'text': text, 'done': False}, ensure_ascii=False)}\n\n"
+            full_text = "".join(collected)
+            _require_complete_butler_reply(full_text, [], finish_reason or "missing")
+            usage_obj = _api.usage_from_response(usage, msgs, full_text)
+            charge = _api.Decimal("0")
+            if not is_byok:
+                charge = _api.calculate_charge(db, provider, model, usage_obj)
+                await wallet.settle(_api.authorization_header(request), hold, charge, request_id)
+            _api.save_success_log(
+                db,
+                user_id=user.id,
+                provider=provider,
+                model=model,
+                messages=[m for m in msgs if m.get("role") == "user"][-1:],
+                content=full_text,
+                usage=usage_obj,
+                charge=charge,
+                hold_no=hold.hold_no,
+                conversation_id=conv.id,
+            )
+            yield f"data: {_api.json.dumps({'text': '', 'done': True, 'conversation_id': conv.id, 'charge_amount': float(charge)}, ensure_ascii=False)}\n\n"
+        except RECOVERABLE_ERRORS as exc:
+            await wallet.release(_api.authorization_header(request), hold, str(exc), request_id)
+            _api.save_failure_log(
+                db,
+                user_id=user.id,
+                provider=provider,
+                model=model,
+                error=str(exc),
+                hold_no=hold.hold_no,
+            )
+            yield f"data: {_api.json.dumps({'error': str(exc), 'done': True}, ensure_ascii=False)}\n\n"
+
+    return _api.StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@_facade().router.post("/actions")
+async def record_butler_action(
+    body: ButlerActionDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """记录管家操作审计。"""
+    try:
+        db.add(
+            _facade().ButlerAction(
+                user_id=user.id,
+                route=body.route or "",
+                action=body.action,
+                args_json=_facade().json.dumps(body.args or {}, ensure_ascii=False),
+                risk=body.risk,
+                status=body.status,
+            )
+        )
+        db.commit()
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.warning("butler action log failed: %s", exc)
+    return {"ok": True}
+
+
+@_facade().router.get("/skills")
+async def list_butler_skills(
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """返回 butler 类型的 E-Skill 列表（供前端运行时加载）。"""
+    try:
+        from modstore_server.models import ESkill
+
+        rows = db.query(ESkill).filter(ESkill.domain == "butler").all()
+        return {
+            "items": [
+                {
+                    "id": r.id,
+                    "skill_id": f"eskill_{r.id}",
+                    "name": r.name,
+                    "description": r.description,
+                    "version": str(r.active_version),
+                    "kind": "butler",
+                    "trigger_keywords": [],
+                    "trigger_intent": [],
+                    "permission": "execute",
+                    "is_active": True,
+                    "usage_count": 0,
+                    "created_at": r.created_at.isoformat() if r.created_at else "",
+                }
+                for r in rows
+            ]
+        }
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.warning("list butler skills failed: %s", exc)
+        return {"items": []}
+
+
+@_facade().router.patch("/skills/{skill_id}")
+async def update_butler_skill_active(
+    skill_id: int,
+    body: ButlerSkillActiveDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """更新 butler 技能激活状态（管理员操作）。"""
+    if not getattr(user, "is_admin", False):
+        raise _facade().HTTPException(403, "仅管理员可操作")
+    try:
+        from modstore_server.models import ESkill
+
+        row = db.query(ESkill).filter(ESkill.id == skill_id).first()
+        if not row:
+            raise _facade().HTTPException(404, "技能不存在")
+        db.commit()
+        return {"ok": True, "id": skill_id, "is_active": body.is_active}
+    except _facade().HTTPException:
+        raise
+    except RECOVERABLE_ERRORS as exc:
+        raise _facade().HTTPException(500, str(exc)) from exc
+
+
+"Implementation extracted from the public facade module."
+
+
+@_facade().router.post("/orchestrate")
+@manual_life_action(3)
+async def butler_orchestrate(
+    body: _facade()._ButlerOrchestrateBody,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """启动 vibe-coding 改写管线（异步，返回 session_id 供轮询）。
+
+    前端用 GET /api/workbench/sessions/{session_id} 轮询进度。
+    """
+    from modstore_server.workbench_api import (
+        _SESSION_LOCK,
+        WORKBENCH_SESSIONS,
+        _persist_workbench_session_unlocked,
+        _pipeline_task_failsafe,
+    )
+
+    sid = _facade().uuid.uuid4().hex[:24]
+    payload = body.model_dump()
+    async with _SESSION_LOCK:
+        WORKBENCH_SESSIONS[sid] = {
+            "id": sid,
+            "user_id": user.id,
+            "intent": "butler",
+            "status": "running",
+            "steps": _facade()._butler_orchestrate_steps(),
+            "planning_record": {
+                "brief": body.brief,
+                "target_type": body.target_type,
+                "target_id": body.target_id,
+            },
+            "artifact": None,
+            "error": None,
+            "validate_warnings": None,
+            "sandbox_report": None,
+            "script_result": None,
+        }
+        _persist_workbench_session_unlocked(sid)
+    task = _facade().asyncio.create_task(
+        _facade()._run_butler_orchestrate_pipeline(sid, user.id, payload)
+    )
+    task.add_done_callback(_pipeline_task_failsafe(sid))
+    return {"session_id": sid, "status": "running"}
+
+
+def _safe_json(s: _facade().Any) -> _facade().Dict[str, _facade().Any]:
+    if isinstance(s, dict):
+        return s
+    try:
+        return _facade().json.loads(s or "{}")
+    except RECOVERABLE_ERRORS:
+        return {}
+
+
+class AllHandsReportDTO(_facade().BaseModel):
+    """``POST /api/agent/butler/all-hands-report`` 入参。
+
+    - ``employee_ids`` 为空时，从 ``duty_roster`` ∩ ``catalog`` 取全集；
+    - ``with_research`` 控制是否做联网 + GitHub 调研（关掉可加快出报告，但失去
+      "上网思考自我优化"那一段的真实根据）；
+    - ``max_employees`` / ``concurrency`` 两个上限避免一次把平台 LLM bench 配额
+      打爆；
+    - ``user_question`` 非空时切到 Q&A 模板：每个员工只针对该问题回答（保留
+      manifest_signals / recent_failures / yuangon_pack_excerpt 作为根据）；
+    - ``synthesize`` 在 ``user_question`` 模式下默认开启，用 bench LLM 合并
+      所有员工的答复，输出一段「数字管家综合答复」。
+    """
+
+    employee_ids: _facade().Optional[_facade().List[str]] = None
+    with_research: bool = True
+    max_employees: int = _facade().Field(8, ge=1, le=_facade().MAX_ALL_HANDS_EMPLOYEES)
+    concurrency: int = _facade().Field(2, ge=1, le=4)
+    user_question: _facade().Optional[str] = _facade().Field(default=None, max_length=600)
+    synthesize: bool = True
+
+
+def _all_hands_session_steps(
+    *, with_synthesize: bool = False
+) -> _facade().List[_facade().Dict[str, _facade().Any]]:
+    """与 workbench session 结构对齐的全员汇报阶段。
+
+    ``with_synthesize=True`` 时插入一段「数字管家综合答复」步骤，与
+    :func:`modstore_server.all_hands_report.build_all_hands_report` 中的合并阶段
+    一一对应。
+    """
+    steps: _facade().List[_facade().Dict[str, _facade().Any]] = [
+        {
+            "id": "prepare",
+            "label": "准备员工清单",
+            "status": "pending",
+            "message": None,
+        },
+        {
+            "id": "collect",
+            "label": "收集全员汇报",
+            "status": "pending",
+            "message": None,
+        },
+    ]
+    if with_synthesize:
+        steps.append(
+            {
+                "id": "synthesize",
+                "label": "数字管家综合答复",
+                "status": "pending",
+                "message": None,
+            }
+        )
+    steps.append({"id": "minutes", "label": "生成会议摘要", "status": "pending", "message": None})
+    steps.append({"id": "complete", "label": "完成", "status": "pending", "message": None})
+    return steps
+
+
+async def _run_all_hands_report_session(
+    sid: str, user_id: int, payload: _facade().Dict[str, _facade().Any]
+) -> None:
+    """后台执行全员汇报，并把结果写入 workbench session。"""
+    from modstore_server.all_hands_report import (
+        build_all_hands_report,
+        synthesize_meeting_minutes,
+    )
+    from modstore_server.daily_digest import (
+        DEFAULT_DIGEST_EMAIL,
+        parse_daily_digest_recipient_emails,
+    )
+    from modstore_server.email_service import send_simple_html_email
+    from modstore_server.workbench_api import (
+        _SESSION_LOCK,
+        WORKBENCH_SESSIONS,
+        _fail_session,
+        _finalize_session_done,
+        _persist_workbench_session_unlocked,
+        _set_step,
+    )
+
+    employee_ids_raw = payload.get("employee_ids")
+    employee_ids = employee_ids_raw if isinstance(employee_ids_raw, list) else None
+    max_employees = _facade().clamp_all_hands_max_employees(payload.get("max_employees"))
+    with_research = bool(payload.get("with_research", True))
+    concurrency = int(payload.get("concurrency") or 2)
+    user_question_raw = payload.get("user_question")
+    user_question = str(user_question_raw or "").strip() if user_question_raw else ""
+    synthesize_flag = bool(payload.get("synthesize", True)) and bool(user_question)
+    await _set_step(sid, "prepare", "running", "正在整理可汇报员工清单…")
+    await _set_step(
+        sid,
+        "prepare",
+        "done",
+        f"并发 {max(1, min(concurrency, 4))}；最多 {max_employees} 人",
+    )
+    await _set_step(
+        sid,
+        "collect",
+        "running",
+        (
+            f"数字管家在向 {max_employees} 名员工发问…"
+            if user_question
+            else "数字管家正在逐个收集员工汇报（含 manifest/执行流水/可选联网调研）…"
+        ),
+    )
+
+    def _to_nonneg_int(v: _facade().Any) -> int:
+        try:
+            return max(0, int(v))
+        except (TypeError, ValueError):
+            return 0
+
+    async def _on_progress(evt: _facade().Dict[str, _facade().Any]) -> None:
+        stage = str(evt.get("stage") or "").strip().lower()
+        total = _to_nonneg_int(evt.get("total"))
+        completed = _to_nonneg_int(evt.get("completed"))
+        ok_n = _to_nonneg_int(evt.get("ok"))
+        err_n = _to_nonneg_int(evt.get("error"))
+        if stage == "minutes":
+            percent = 97
+        elif stage == "synthesize":
+            percent = 92
+        elif stage == "completed":
+            percent = 90 if total > 0 else 100
+        elif total > 0:
+            completed = min(completed, total)
+            percent = int(round(completed / total * 88))
+        else:
+            percent = 0
+        progress = {
+            "stage": stage or "collect",
+            "total": total,
+            "completed": completed,
+            "ok": ok_n,
+            "error": err_n,
+            "percent": max(0, min(percent, 100)),
+            "current_employee_id": str(evt.get("employee_id") or ""),
+            "current_employee_name": str(evt.get("employee_name") or ""),
+            "current_employee_status": str(evt.get("employee_status") or ""),
+            "updated_at": str(
+                evt.get("updated_at")
+                or _facade().datetime.now(_facade().timezone.utc).isoformat() + "Z"
+            ),
+        }
+        async with _SESSION_LOCK:
+            sess = WORKBENCH_SESSIONS.get(sid)
+            if not sess:
+                return
+            planning = sess.get("planning_record")
+            if not isinstance(planning, dict):
+                planning = {}
+            planning["progress"] = progress
+            sess["planning_record"] = planning
+            _persist_workbench_session_unlocked(sid)
+        if stage == "prepare":
+            await _set_step(
+                sid,
+                "prepare",
+                "done",
+                f"已准备 {total} 名员工，开始收集汇报（并发 {max(1, min(concurrency, 4))}）",
+            )
+        elif stage == "employee_done":
+            await _set_step(
+                sid,
+                "collect",
+                "running",
+                f"已完成 {completed}/{max(total, completed)}（成功 {ok_n}，异常 {err_n}）",
+            )
+
+    try:
+        require_manual_life_capability()
+        report = await build_all_hands_report(
+            employee_ids=employee_ids,
+            max_employees=max_employees,
+            with_research=with_research,
+            user_id=user_id,
+            concurrency=concurrency,
+            progress_cb=_on_progress,
+            user_question=user_question or None,
+            synthesize=synthesize_flag,
+        )
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.exception("all-hands-report session failed sid=%s user=%s", sid, user_id)
+        await _fail_session(sid, "collect", f"全员汇报失败：{exc}")
+        return
+    if not bool(report.get("ok", True)):
+        await _fail_session(sid, "collect", str(report.get("error") or "全员汇报失败"))
+        return
+    done_count = len(report.get("employees") or [])
+    await _set_step(sid, "collect", "done", f"已收集 {done_count} 名员工汇报")
+    await _on_progress(
+        {
+            "stage": "completed",
+            "total": done_count,
+            "completed": done_count,
+            "ok": int((report.get("summary") or {}).get("ok") or 0),
+            "error": int((report.get("summary") or {}).get("error") or 0),
+            "updated_at": _facade().datetime.now(_facade().timezone.utc).isoformat(),
+        }
+    )
+    if synthesize_flag:
+        synth = report.get("synthesized_answer") if isinstance(report, dict) else None
+        if isinstance(synth, dict) and (synth.get("markdown") or "").strip():
+            cited = synth.get("cited_employees") or []
+            cite_count = len(cited) if isinstance(cited, list) else 0
+            await _set_step(sid, "synthesize", "done", f"综合答复已生成，引用员工 {cite_count} 名")
+        else:
+            err = ""
+            if isinstance(synth, dict):
+                err = str(synth.get("error") or "").strip()
+            await _set_step(
+                sid,
+                "synthesize",
+                "done",
+                f"综合答复跳过：{err}" if err else "综合答复未生成（bench LLM 不可用）",
+            )
+    await _set_step(sid, "minutes", "running", "正在生成会议摘要…")
+    await _on_progress(
+        {
+            "stage": "minutes",
+            "total": done_count,
+            "completed": done_count,
+            "ok": int((report.get("summary") or {}).get("ok") or 0),
+            "error": int((report.get("summary") or {}).get("error") or 0),
+            "updated_at": _facade().datetime.now(_facade().timezone.utc).isoformat(),
+        }
+    )
+    meeting_minutes = await synthesize_meeting_minutes(report=report, user_id=user_id)
+    body_text = str(meeting_minutes.get("text") or "").strip()
+    minutes_err = str(meeting_minutes.get("error") or "").strip()
+    day = _facade().datetime.now(_facade().timezone.utc).strftime("%Y-%m-%d")
+    subject = f"MODstore 员工大会会议摘要 · {day}"
+    recipients = parse_daily_digest_recipient_emails(
+        _facade().os.environ.get("MODSTORE_DAILY_DIGEST_EMAIL", DEFAULT_DIGEST_EMAIL).strip()
+    )
+    meeting_minutes_email: _facade().Dict[str, _facade().Any] = {
+        "recipients_count": len(recipients),
+        "any_delivered": False,
+        "per_to": [],
+    }
+    if not recipients:
+        meeting_minutes_email["skipped_reason"] = "无有效收件人（MODSTORE_DAILY_DIGEST_EMAIL）"
+    elif not body_text:
+        meeting_minutes_email["skipped_reason"] = "会议摘要正文为空，已跳过发信"
+    else:
+        html_body = f'<html><body style="font-family:sans-serif;padding:20px"><h2 style="color:#1e293b">员工大会 · 会议摘要</h2><pre style="white-space:pre-wrap;font-size:14px;line-height:1.6;color:#334155">{_facade().html.escape(body_text)}</pre></body></html>'
+        any_delivered = False
+        for to_email in recipients:
+            require_manual_life_capability()
+            result = send_simple_html_email(to_email, subject, html_body)
+            deliv = bool(result.get("delivered"))
+            if deliv:
+                any_delivered = True
+            meeting_minutes_email["per_to"].append(
+                {
+                    "to": to_email,
+                    "delivered": deliv,
+                    "mode": str(result.get("mode") or ""),
+                }
+            )
+        meeting_minutes_email["any_delivered"] = any_delivered
+        _facade().logger.info(
+            "all-hands meeting minutes email sid=%s recipients=%s any_delivered=%s",
+            sid,
+            len(recipients),
+            any_delivered,
+        )
+    if body_text and meeting_minutes_email.get("any_delivered"):
+        minutes_done_msg = "会议摘要已生成并已发信（每日摘要收件箱）"
+    elif body_text and (not recipients):
+        minutes_done_msg = "会议摘要已生成；无有效早报收件人，未发信"
+    elif body_text:
+        minutes_done_msg = "会议摘要已生成；SMTP 未配置或邮件未成功投递"
+    elif minutes_err:
+        minutes_done_msg = f"会议摘要未产出正文：{minutes_err[:120]}"
+    else:
+        minutes_done_msg = "会议摘要未产出正文"
+    await _set_step(sid, "minutes", "done", minutes_done_msg)
+    await _set_step(sid, "complete", "running", "正在整理报告输出…")
+    await _finalize_session_done(
+        sid,
+        {
+            "type": "all_hands_report",
+            "all_hands_report": report,
+            "summary": report.get("summary") if isinstance(report, dict) else {},
+            "synthesized_answer": (
+                report.get("synthesized_answer") if isinstance(report, dict) else None
+            ),
+            "meeting_minutes": meeting_minutes,
+            "meeting_minutes_email": meeting_minutes_email,
+            "completed_at": _facade().datetime.now(_facade().timezone.utc).isoformat() + "Z",
+        },
+    )
+
+
+@_facade().router.post("/all-hands-report/sessions")
+@manual_life_action(3)
+async def butler_all_hands_report_session_start(
+    body: AllHandsReportDTO,
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """启动全员汇报后台任务（秒回 session_id，前端轮询 `/api/workbench/sessions/{id}`）。"""
+    if not getattr(user, "is_admin", False):
+        raise _facade().HTTPException(403, "仅管理员可触发全员汇报")
+    from modstore_server.workbench_api import (
+        _SESSION_LOCK,
+        WORKBENCH_SESSIONS,
+        _persist_workbench_session_unlocked,
+        _pipeline_task_failsafe,
+    )
+
+    sid = _facade().uuid.uuid4().hex[:24]
+    payload = body.model_dump()
+    req_ids = payload.get("employee_ids")
+    req_count = len(req_ids) if isinstance(req_ids, list) else 0
+    user_question_raw = payload.get("user_question")
+    user_question_str = str(user_question_raw or "").strip() if user_question_raw else ""
+    synth_flag = bool(payload.get("synthesize", True)) and bool(user_question_str)
+    async with _SESSION_LOCK:
+        WORKBENCH_SESSIONS[sid] = {
+            "id": sid,
+            "user_id": user.id,
+            "intent": "butler_all_hands_report",
+            "status": "running",
+            "steps": _facade()._all_hands_session_steps(with_synthesize=synth_flag),
+            "planning_record": {
+                "employee_ids_count": req_count,
+                "with_research": bool(payload.get("with_research", True)),
+                "max_employees": _facade().clamp_all_hands_max_employees(
+                    payload.get("max_employees")
+                ),
+                "concurrency": int(payload.get("concurrency") or 2),
+                "user_question": user_question_str,
+                "synthesize": synth_flag,
+                "progress": {
+                    "stage": "prepare",
+                    "total": 0,
+                    "completed": 0,
+                    "ok": 0,
+                    "error": 0,
+                    "percent": 0,
+                    "current_employee_id": "",
+                    "current_employee_name": "",
+                    "current_employee_status": "",
+                    "updated_at": _facade().datetime.now(_facade().timezone.utc).isoformat() + "Z",
+                },
+            },
+            "artifact": None,
+            "error": None,
+            "validate_warnings": None,
+            "sandbox_report": None,
+            "script_result": None,
+        }
+        _persist_workbench_session_unlocked(sid)
+    task = _facade().asyncio.create_task(
+        _facade()._run_all_hands_report_session(sid=sid, user_id=int(user.id), payload=payload)
+    )
+    task.add_done_callback(_pipeline_task_failsafe(sid))
+    return {"session_id": sid, "status": "running"}
+
+
+"Implementation extracted from the public facade module."
+
+
+@_facade().router.post("/all-hands-report")
+@manual_life_action(3)
+async def butler_all_hands_report(
+    body: AllHandsReportDTO,
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """让数字管家召集全员汇报（**仅管理员**）。
+
+    每个员工会按 ``modstore_server.all_hands_report.ALL_HANDS_TASK_TEMPLATE``
+    的固定 4 段结构（架构 / 问题与解决 / 联网调研后的优化 / 待办）输出 Markdown，
+    并在 prompt 中显式要求"联动其他岗位"，让汇报互相串起来。
+    """
+    if not getattr(user, "is_admin", False):
+        raise _facade().HTTPException(403, "仅管理员可触发全员汇报")
+    from modstore_server.all_hands_report import build_all_hands_report
+
+    try:
+        uq = (body.user_question or "").strip() if body.user_question else ""
+        synth = bool(body.synthesize) and bool(uq)
+        report = await build_all_hands_report(
+            employee_ids=body.employee_ids,
+            max_employees=int(body.max_employees),
+            with_research=bool(body.with_research),
+            user_id=int(user.id),
+            user_question=uq or None,
+            synthesize=synth,
+            concurrency=int(body.concurrency),
+        )
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.exception("all-hands-report failed user=%s", user.id)
+        raise _facade().HTTPException(500, f"全员汇报失败：{exc}") from exc
+    return report
+
+
+class DigestVibePrepDTO(_facade().BaseModel):
+    """``POST .../daily-digests/{id}/vibe-prep/sessions`` 入参。"""
+
+    mode: str = _facade().Field("auto", description="auto=轻量快照+合成；manual=逐员工汇报后合成")
+    employee_ids: _facade().Optional[_facade().List[str]] = None
+    max_employees: int = _facade().Field(52, ge=1, le=_facade().MAX_ALL_HANDS_EMPLOYEES)
+    concurrency: int = _facade().Field(2, ge=1, le=4)
+
+
+def _vibe_prep_session_steps() -> _facade().List[_facade().Dict[str, _facade().Any]]:
+    return [
+        {
+            "id": "prepare",
+            "label": "准备员工清单",
+            "status": "pending",
+            "message": None,
+        },
+        {
+            "id": "collect",
+            "label": "收集员工快照",
+            "status": "pending",
+            "message": None,
+        },
+        {
+            "id": "synthesize",
+            "label": "生成更新/补丁 Markdown",
+            "status": "pending",
+            "message": None,
+        },
+        {"id": "complete", "label": "完成", "status": "pending", "message": None},
+    ]
+
+
+async def _run_digest_vibe_prep_session(
+    sid: str,
+    user_id: int,
+    digest_row: _facade().DailyDigestRecord,
+    payload: _facade().Dict[str, _facade().Any],
+) -> None:
+    from modstore_server.digest_vibe_prep import build_digest_vibe_prep
+    from modstore_server.workbench_api import (
+        _SESSION_LOCK,
+        WORKBENCH_SESSIONS,
+        _fail_session,
+        _finalize_session_done,
+        _persist_workbench_session_unlocked,
+        _set_step,
+    )
+
+    mode = str(payload.get("mode") or "auto").strip().lower()
+    if mode not in ("auto", "manual"):
+        mode = "auto"
+    employee_ids_raw = payload.get("employee_ids")
+    employee_ids = employee_ids_raw if isinstance(employee_ids_raw, list) else None
+    max_employees = _facade().clamp_all_hands_max_employees(
+        payload.get("max_employees"), default=52
+    )
+    concurrency = int(payload.get("concurrency") or 2)
+    await _set_step(sid, "prepare", "running", f"模式：{('手动' if mode == 'manual' else '自动')}…")
+    await _set_step(
+        sid,
+        "prepare",
+        "done",
+        f"{('手动逐岗汇报' if mode == 'manual' else '自动轻量快照')} · 最多 {max_employees} 人",
+    )
+    await _set_step(sid, "collect", "running", "正在汇总各员工上下文…")
+
+    async def _on_progress(evt: _facade().Dict[str, _facade().Any]) -> None:
+        stage = str(evt.get("stage") or "collect")
+        total = int(evt.get("total") or 0)
+        completed = int(evt.get("completed") or 0)
+        percent = int(round(completed / total * 100)) if total > 0 else 0
+        progress = {
+            "stage": stage,
+            "mode": str(evt.get("mode") or mode),
+            "total": total,
+            "completed": completed,
+            "percent": max(0, min(percent, 100)),
+            "current_employee_id": str(evt.get("employee_id") or ""),
+            "current_employee_name": str(evt.get("employee_name") or ""),
+            "current_employee_status": str(evt.get("employee_status") or ""),
+            "updated_at": _facade().datetime.now(_facade().timezone.utc).isoformat() + "Z",
+        }
+        async with _SESSION_LOCK:
+            sess = WORKBENCH_SESSIONS.get(sid)
+            if not sess:
+                return
+            planning = sess.get("planning_record")
+            if not isinstance(planning, dict):
+                planning = {}
+            planning["progress"] = progress
+            sess["planning_record"] = planning
+            _persist_workbench_session_unlocked(sid)
+        if stage == "collect":
+            await _set_step(
+                sid,
+                "collect",
+                "running",
+                f"已收集 {completed}/{max(total, completed)} 名员工",
+            )
+
+    try:
+        require_manual_life_capability()
+        result = await build_digest_vibe_prep(
+            digest_day=str(digest_row.day or ""),
+            digest_subject=str(digest_row.subject or ""),
+            digest_body_html=str(digest_row.body_html or ""),
+            digest_body_text=str(digest_row.body_text or ""),
+            meeting_minutes_html=str(digest_row.meeting_minutes_html or ""),
+            mode=mode,
+            employee_ids=employee_ids,
+            max_employees=max_employees,
+            concurrency=concurrency,
+            user_id=user_id,
+            record_id=int(digest_row.id or 0),
+            progress_cb=_on_progress,
+        )
+    except RECOVERABLE_ERRORS as exc:
+        _facade().logger.exception("digest vibe-prep session failed sid=%s", sid)
+        await _fail_session(sid, "collect", f"Vibe 预备文档生成失败：{exc}")
+        return
+    if not result.get("ok"):
+        await _fail_session(sid, "synthesize", str(result.get("error") or "合成失败"))
+        return
+    n = int(result.get("employee_count") or 0)
+    await _set_step(sid, "collect", "done", f"已汇总 {n} 名员工")
+    await _set_step(sid, "synthesize", "running", "正在生成更新清单与补丁清单…")
+    await _set_step(
+        sid,
+        "synthesize",
+        "done",
+        f"已生成双 Markdown（模型 {result.get('model') or '—'}）",
+    )
+    await _set_step(sid, "complete", "running", "正在整理输出…")
+    artifact = {
+        "type": "digest_vibe_prep",
+        "digest_id": int(digest_row.id),
+        "digest_day": digest_row.day,
+        "digest_subject": digest_row.subject,
+        "vibe_prep": result,
+        "updates_markdown": result.get("updates_markdown") or "",
+        "patches_markdown": result.get("patches_markdown") or "",
+        "completed_at": _facade().datetime.now(_facade().timezone.utc).isoformat() + "Z",
+    }
+    from modstore_server.digest_vibe_line_dispatch import (
+        dispatch_vibe_prep_to_production_lines,
+    )
+    from modstore_server.digest_vibe_prep import persist_vibe_prep_on_digest_record
+
+    persist_vibe_prep_on_digest_record(int(digest_row.id), result)
+    require_manual_life_capability()
+    dispatch_vibe_prep_to_production_lines(int(digest_row.id), result)
+    await _finalize_session_done(sid, artifact)
+
+
+class DigestLineExecuteDTO(_facade().BaseModel):
+    """``POST .../daily-digests/{id}/line-execute`` 入参（Phase A 或单产线）。"""
+
+    dispatch_line: str = _facade().Field(
+        "PHASE-A",
+        description="PHASE-A（默认，P-S+P-App 补丁）| P-W | P-S | P-App | S-R",
+    )
+    force: bool = _facade().Field(False, description="忽略同 base_version 幂等跳过")
+    list_kinds: _facade().Optional[_facade().List[str]] = _facade().Field(
+        None, description="默认 patches"
+    )
+    priorities: _facade().Optional[_facade().List[str]] = _facade().Field(
+        None, description="如 P0,P1"
+    )
+
+
+@_facade().router.post("/daily-digests/{record_id}/line-execute")
+@manual_life_action(3)
+async def butler_digest_line_execute(
+    record_id: int,
+    body: DigestLineExecuteDTO,
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+):
+    """Phase A：消费产线清单并向对应员工派发子任务（不跑 P3–P9）。"""
+    if not getattr(user, "is_admin", False):
+        raise _facade().HTTPException(403, "仅管理员可触发产线清单执行")
+    row = db.get(_facade().DailyDigestRecord, record_id)
+    if row is None:
+        raise _facade().HTTPException(404, "每日摘要记录不存在")
+    import asyncio
+
+    line = str(body.dispatch_line or "PHASE-A").strip().upper().replace("_", "-")
+    kinds = body.list_kinds if body.list_kinds else None
+    prios = body.priorities if body.priorities else None
+    force = bool(body.force)
+    if line in ("PHASE-A", "PHASEA", "ALL", "*", ""):
+        from modstore_server.digest_daily_line_chain import execute_phase_a_line_chain
+
+        out = await asyncio.to_thread(execute_phase_a_line_chain, int(record_id), force=force)
+        return {"success": bool(out.get("ok")), "data": out}
+    if line not in ("P-W", "P-S", "P-APP", "S-R"):
+        raise _facade().HTTPException(400, "dispatch_line 须为 PHASE-A / P-W / P-S / P-App / S-R")
+    if line == "P-APP":
+        line = "P-App"
+    from modstore_server.digest_line_executor import execute_digest_line_work_units
+
+    out = await asyncio.to_thread(
+        execute_digest_line_work_units,
+        int(record_id),
+        dispatch_line=line,
+        list_kinds=kinds,
+        priorities=prios,
+        mode="manual",
+        force=force,
+    )
+    return {"success": bool(out.get("ok")), "data": out}
+
+
+@_facade().router.post("/daily-digests/{record_id}/vibe-prep/sessions")
+@manual_life_action(3)
+async def butler_digest_vibe_prep_session_start(
+    record_id: int,
+    body: DigestVibePrepDTO,
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+):
+    """基于某条每日摘要存档，生成 Vibe-Coding 预备 Markdown（更新 + 补丁）。"""
+    if not getattr(user, "is_admin", False):
+        raise _facade().HTTPException(403, "仅管理员可生成 Vibe 预备文档")
+    row = db.get(_facade().DailyDigestRecord, record_id)
+    if row is None:
+        raise _facade().HTTPException(404, "每日摘要记录不存在")
+    from modstore_server.workbench_api import (
+        _SESSION_LOCK,
+        WORKBENCH_SESSIONS,
+        _persist_workbench_session_unlocked,
+        _pipeline_task_failsafe,
+    )
+
+    sid = _facade().uuid.uuid4().hex[:24]
+    mode = str(body.mode or "auto").strip().lower()
+    if mode not in ("auto", "manual"):
+        mode = "auto"
+    payload = body.model_dump()
+    async with _SESSION_LOCK:
+        WORKBENCH_SESSIONS[sid] = {
+            "id": sid,
+            "user_id": user.id,
+            "intent": "digest_vibe_prep",
+            "status": "running",
+            "steps": _facade()._vibe_prep_session_steps(),
+            "planning_record": {
+                "digest_id": record_id,
+                "mode": mode,
+                "max_employees": _facade().clamp_all_hands_max_employees(
+                    body.max_employees, default=52
+                ),
+                "concurrency": int(body.concurrency or 2),
+                "progress": {
+                    "stage": "prepare",
+                    "mode": mode,
+                    "total": 0,
+                    "completed": 0,
+                    "percent": 0,
+                    "current_employee_id": "",
+                    "current_employee_name": "",
+                    "current_employee_status": "",
+                    "updated_at": _facade().datetime.now(_facade().timezone.utc).isoformat() + "Z",
+                },
+            },
+            "artifact": None,
+            "error": None,
+            "validate_warnings": None,
+            "sandbox_report": None,
+            "script_result": None,
+        }
+        _persist_workbench_session_unlocked(sid)
+    task = _facade().asyncio.create_task(
+        _facade()._run_digest_vibe_prep_session(
+            sid=sid, user_id=int(user.id), digest_row=row, payload=payload
+        )
+    )
+    task.add_done_callback(_pipeline_task_failsafe(sid))
+    return {"session_id": sid, "status": "running", "digest_id": record_id}
