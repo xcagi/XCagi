@@ -452,8 +452,17 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 with repo.transaction(read_only=True) as db:
                     assert db.query(AgentTaskExecutionRecord).count() == 0
                 # The live retry may touch only the original deferred snapshot.
-                other = AgentRun(user_id="other", status="running", message="live synchronous work")
+                # The live row belongs to the same simulated clock as the scanner.
+                # save_in_session calls touch(), so set the instance clock too.
+                other = AgentRun(
+                    user_id="other", status="running", message="live synchronous work",
+                    created_at=now, updated_at=now,
+                )
+                monkeypatch.setattr(other, "touch", lambda: setattr(other, "updated_at", now))
                 repo.save(other)
+                with repo.transaction(read_only=True) as db:
+                    assert db.get(AgentRunRecord, other.run_id).updated_at == now
+                assert repo.get(other.run_id).updated_at == now
                 if control == "revoke_during_outage":
                     with HostSessionLocal() as db, db.begin():
                         db.get(User, 11).is_active = False
@@ -508,6 +517,8 @@ def test_startup_recovers_original_read_under_registered_bridge(
         assert not recovered.steps[0].output
         if control != "host_unavailable":
             assert startup.reconcile_stale_running_runs(now=now) == 0
+            if control == "startup_db_unavailable":
+                assert repo.get(other.run_id).status == "running"
     finally:
         engine.dispose()
 
