@@ -146,6 +146,81 @@ def read_occurrence(
     return receipt(run, replay=True)
 
 
+def dependency_succeeded(
+    job: EmployeeCronJob,
+    context: dict[str, Any],
+    repository: SQLAlchemyAgentRunRepository,
+    scheduled_for: datetime,
+) -> bool:
+    """Verify the original settled run for this series and UTC slot, including past runs."""
+    from app.application.workflow.workflow_types import plan_from_dict
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord, AgentTaskRecord
+    from app.domain.task_lifecycle.control import SessionBook
+
+    _assert_context(context)
+    if scheduled_for.tzinfo is None:
+        return False
+    series = task_id(job, context)
+    slot = scheduled_for.astimezone(UTC).isoformat()
+    plan_id = f"employee-cron-{canonical_hash([series, slot])}"
+    tenant, owner = str(context["tenant_id"]), str(context["user_id"])
+    with repository.transaction(read_only=True) as db:
+        candidates = (
+            db.query(AgentRunRecord, AgentTaskExecutionRecord)
+            .join(
+                AgentTaskExecutionRecord, AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id
+            )
+            .join(AgentTaskRecord, AgentTaskRecord.task_id == AgentTaskExecutionRecord.task_id)
+            .filter(
+                AgentTaskRecord.task_id == series,
+                AgentTaskRecord.user_id == owner,
+                AgentTaskRecord.tenant_id == tenant,
+                AgentTaskRecord.source == SOURCE,
+                AgentTaskExecutionRecord.user_id == owner,
+                AgentTaskExecutionRecord.tenant_id == tenant,
+                AgentRunRecord.user_id == owner,
+                AgentRunRecord.plan_id == plan_id,
+            )
+            .limit(2)
+            .all()
+        )
+        if len(candidates) != 1:
+            return False
+        record, execution = candidates[0]
+        if (
+            execution.state not in {"completed", "succeeded"}
+            or not execution.finished_at
+            or execution.lease_owner
+            or execution.lease_expires_at
+        ):
+            return False
+        run = repository._record_to_run(record)
+        if run is None:
+            return False
+        _assert_original(run, job, context)
+        registration = _registration_record(db, job, context)
+        if registration is not None:
+            _assert_registration_matches(
+                registration,
+                context,
+                scheduled_for,
+                _registration_generation(_registration_payload(registration)),
+                job=job,
+            )
+        return (
+            run.metadata["cron_occurrence"].get("scheduled_for") == slot
+            and cron_task_correlation(
+                run,
+                run.metadata.get("runtime_context") or {},
+                plan_from_dict(run.metadata.get("plan")),
+            )
+            and run.status == "completed"
+            and child_result_state(run) == "completed"
+            and run_state_dimensions(run)["verification_status"] == "passed"
+            and not SessionBook(db).get("agent", tenant, run.run_id).get("effects")
+        )
+
+
 def _read_original(
     job: EmployeeCronJob,
     context: dict[str, Any],

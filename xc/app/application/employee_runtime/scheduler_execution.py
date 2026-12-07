@@ -296,17 +296,15 @@ def _scheduled_dependencies(job: EmployeeCronJob) -> list[EmployeeCronJob | None
 
 
 def _dependencies_ready(dependencies, context, repository, slot) -> bool:
-    from app.application.employee_runtime.scheduler_canonical import read_occurrence
+    from app.application.employee_runtime.scheduler_canonical import dependency_succeeded
 
     for dependency in dependencies:
         if dependency is None or not dependency.enabled:
             return False
         required = _latest_due_slot(dependency, slot)
-        receipt = read_occurrence(dependency, context, repository)
-        if not _covers_slot(receipt, required) or receipt.get("success") is not True:
-            return False
-        saved = datetime.fromisoformat(receipt["scheduled_for"])
-        if saved > min(slot, datetime.now(UTC)):
+        if required > min(slot, datetime.now(UTC)) or not dependency_succeeded(
+            dependency, context, repository, required
+        ):
             return False
     return True
 
@@ -348,6 +346,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
     job.next_run_at = slot
     receipts = []
     unaccounted = 0
+    dependency_pending = False
     discovery_failed = False
     try:
         if not isinstance(repository, SQLAlchemyAgentRunRepository):
@@ -369,6 +368,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
             if _covers_slot(original, slot):
                 receipt = original
             elif not _dependencies_ready(dependencies, context, repository, slot):
+                dependency_pending = True
                 unaccounted += 1
                 continue
             else:
@@ -403,7 +403,11 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
                 current.next_retry_at = now.astimezone(UTC) + timedelta(
                     seconds=min(300, 15 * 2 ** (current.retry_count - 1))
                 )
-                current.last_error = "定时轮次尚未全部入账；将重新核对原任务"
+                current.last_error = (
+                    "正在等待前置任务的原轮次回执。若前置任务已完成，请用原账号核对该次执行。"
+                    if dependency_pending
+                    else "定时轮次尚未全部入账；将重新核对原任务"
+                )
             else:
                 elapsed = _latest_due_slot(job, now)
                 current.next_run_at = elapsed if elapsed > slot else _facade()._next_daily_run(
