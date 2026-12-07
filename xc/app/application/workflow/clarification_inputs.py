@@ -46,6 +46,26 @@ def action_input_metadata(
     return {**(spec.to_dict() if spec is not None else {}), **registered, **(metadata or {})}
 
 
+def clarification_field(key: str, schema: dict[str, Any], label: str) -> dict[str, Any]:
+    """Expose bounded static string choices from the authoritative input schema."""
+    field = {
+        "key": key,
+        "label": schema.get("title") or schema.get("description") or label,
+        "type": schema.get("type", "string"),
+    }
+    values = schema.get("enum")
+    if schema.get("type") != "string" or not isinstance(values, list) or not 1 <= len(values) <= 32:
+        return field
+    if any(
+        not isinstance(v, str) or not 1 <= len(v) <= 64 or not v.isprintable() or v.strip() != v
+        for v in values
+    ):
+        return field
+    if len(set(values)) == len(values) and sum(len(v.encode("utf-8")) for v in values) <= 2048:
+        field["options"] = list(values)
+    return field
+
+
 def input_field_schema(schema: dict[str, Any], field: str) -> dict[str, Any]:
     """Resolve an object/array field with the same local refs as JSON Schema."""
     resolver = Registry().resolver_with_root(DRAFT202012.create_resource(schema))

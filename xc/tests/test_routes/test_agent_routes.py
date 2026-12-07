@@ -2864,3 +2864,74 @@ def test_workspace_reuses_host_employee_authority_before_enqueue(
     if expected == 403:
         assert response.json()["error_code"] == "employee_host_admin_required"
         assert _client(actor=actor).get("/api/agent/tasks").json()["data"] == []
+
+
+def test_finance_enum_clarification_survives_reopen_without_authorizing_a_write(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+    from app.application.workflow.clarification_node import build_clarify_node
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'finance-clarification.db'}")
+    factory = sessionmaker(bind=engine)
+    runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+    set_agent_run_repository_for_tests(runs)
+    set_task_execution_repository_for_tests(
+        SQLAlchemyTaskExecutionRepository(session_factory=factory)
+    )
+    question = build_clarify_node(
+        "请选择收支类型",
+        ambient={
+            "target_node_id": "transaction",
+            "clarification": {"reason": "missing_required", "missing_fields": ["transaction_type"]},
+        },
+    )
+    target = WorkflowNode("transaction", "finance", "create_transaction", {"amount": 18})
+    try:
+        run = AgentOrchestrator().start_run_from_plan(
+            user_id="u1",
+            message="登记收支",
+            runtime_context={"tenant_id": "tenant-a"},
+            plan=PlanGraph("finance", "登记", nodes=[question, target]),
+        )
+        question_id = run.steps[0].step_id
+        expected = get_tool_action_spec("finance", "create_transaction").input_schema["properties"][
+            "transaction_type"
+        ]["enum"]
+        assert len(expected) == 7
+        engine.dispose()
+        runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+        set_agent_run_repository_for_tests(runs)
+        original = runs.get(run.run_id)
+        assert original.status == "waiting_user"
+        assert original.final_output["clarification"]["fields"] == [
+            {"key": "transaction_type", "label": "收支类型", "type": "string", "options": expected},
+        ]
+        url = f"/api/agent/runs/{run.run_id}/clarification"
+        valid = {"step_id": question_id, "parameters": {"transaction_type": "expense"}}
+        client = _client(tenant_id="tenant-a")
+        assert _client("other", tenant_id="tenant-a").post(url, json=valid).status_code in {403, 404}
+        assert _client("u1", tenant_id="tenant-b").post(url, json=valid).status_code in {403, 404}
+        assert client.post(url, json={**valid, "step_id": "stale"}).status_code in {400, 409}
+        assert (
+            client
+            .post(url, json={**valid, "parameters": {"transaction_type": "unknown"}})
+            .status_code
+            == 400
+        )
+        assert runs.get(run.run_id).to_dict() == original.to_dict()
+        response = client.post(url, json=valid)
+        assert response.status_code == 202, response.text
+        continued = _drain_background_run(run.run_id)
+        assert continued.steps[1].params == {"transaction_type": "expense", "amount": 18}
+        assert continued.steps[1].status == "waiting_user"
+        assert not continued.tool_calls
+        assert client.post(url, json=valid).status_code in {400, 409}
+    finally:
+        engine.dispose()

@@ -39,3 +39,54 @@ describe('clarification form', () => {
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
   })
 })
+
+const choiceQuestion = {
+  step_id: 'finance-step',
+  question: '请选择收支类型',
+  fields: [{ key: 'transaction_type', label: '收支类型', type: 'string', options: ['revenue', 'expense'] }],
+}
+
+it('requires an explicit choice and sends the original enum value', async () => {
+  answer.mockReset().mockResolvedValue({ success: true })
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'original', question: choiceQuestion } })
+  expect(wrapper.findAll('option').map(option => option.text())).toEqual(['请选择', 'revenue', 'expense'])
+  expect((wrapper.get('select').element as HTMLSelectElement).selectedIndex).toBe(0)
+  await wrapper.get('form').trigger('submit')
+  expect(answer).not.toHaveBeenCalled()
+  const forged = document.createElement('option')
+  forged.value = 'unlisted'
+  wrapper.get('select').element.appendChild(forged)
+  await wrapper.get('select').setValue('unlisted')
+  await wrapper.get('form').trigger('submit')
+  expect(answer).not.toHaveBeenCalled()
+  await wrapper.get('select').setValue('expense')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(answer).toHaveBeenCalledWith('original', { step_id: 'finance-step', parameters: { transaction_type: 'expense' } })
+})
+
+it('keeps a late response from the previous step out of the next form', async () => {
+  let finish!: (value: {success: boolean}) => void
+  answer.mockReset().mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'r', question: choiceQuestion } })
+  await wrapper.get('select').setValue('expense')
+  await wrapper.get('form').trigger('submit')
+  await wrapper.setProps({ question: { ...choiceQuestion, step_id: 'next' } })
+  finish({ success: true })
+  await flushPromises()
+  expect((wrapper.get('select').element as HTMLSelectElement).selectedIndex).toBe(0)
+  expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  expect(wrapper.text()).not.toContain('已提交')
+  await wrapper.get('form').trigger('submit')
+  expect(answer).toHaveBeenCalledTimes(1)
+})
+
+it('clears an earlier choice when the original question receives different options', async () => {
+  answer.mockReset()
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'r', question: choiceQuestion } })
+  await wrapper.get('select').setValue('expense')
+  await wrapper.setProps({ question: { ...choiceQuestion, fields: [{...choiceQuestion.fields[0], options: ['receipt']}] } })
+  expect((wrapper.get('select').element as HTMLSelectElement).selectedIndex).toBe(0)
+  await wrapper.get('form').trigger('submit')
+  expect(answer).not.toHaveBeenCalled()
+})

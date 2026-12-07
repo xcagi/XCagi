@@ -9,6 +9,7 @@ from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec, validate_tool_call
 from app.application.workflow.clarification_inputs import (
     apply_input_fields,
+    clarification_field,
     input_field_schema,
     missing_tool_fields,
 )
@@ -561,11 +562,7 @@ def pause_for_clarification(run: AgentRun, step: AgentStep, outputs: dict | None
             key for key in required_fields if key == str(detail.get("field") or "id")
         ]
     step.output["fields"] = [
-        {
-            "key": key,
-            "label": field.get("title") or field.get("description") or labels.get(key, key),
-            "type": field.get("type", "string"),
-        }
+        clarification_field(key, field, labels.get(key, key))
         for key in required_fields
         for field in [input_field_schema(spec.input_schema if spec else {}, key)]
     ]
