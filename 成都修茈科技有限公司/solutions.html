@@ -5,7 +5,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>解决方案 | 成都修茈科技有限公司 | XCAGI</title>
-    <link rel="stylesheet" href="./styles.css?v=20261207compactconsultation" />
+    <link rel="stylesheet" href="./styles.css?v=20261207flatconsultation" />
       <meta name="description" content="与小X职业顾问交流，梳理真实业务需求，探索适合企业的 AI 员工和业务模块。" />
     <meta property="og:site_name" content="XCAGI" />
     <meta property="og:title" content="解决方案 | 成都修茈科技有限公司 | XCAGI" />
@@ -122,19 +122,13 @@
         <a id="consultation-tab-chat" href="#online-consultation" aria-current="true">在线实时对话</a>
         <a id="consultation-tab-human" href="#human-consultation">预约人工回访</a>
       </nav>
-      <div id="online-consultation">
+      <div id="online-consultation" class="consultation-view">
         <div id="xc-career-advisor">
           <p class="consultation-fallback">如果在线咨询暂不可用，也可以<a href="#quick-inquiry">留下咨询需求</a>。</p>
         </div>
       </div>
-    </div>
-  </section>
-  <div id="human-consultation" class="consultation-human">
-      <section class="section contact-intake-section" id="enterprise-intake" aria-label="企业方案落地">
-        <div class="container">
-          <details class="consultation-secondary" id="quick-inquiry-panel" open>
-            <summary>预约人工回访</summary>
-            <div class="consultation-callback">
+      <section id="human-consultation" class="consultation-human consultation-view" aria-label="预约人工回访">
+        <div id="quick-inquiry-panel" class="consultation-callback">
               <div class="consultation-callback-intro">
                 <p class="consultation-kicker">XCAGI · 企业服务</p>
                 <h2 id="quick-inquiry">一对一人工咨询</h2>
@@ -142,7 +136,7 @@
                 <div class="consultation-callback-links">
                   <a href="mailto:970882904@qq.com">970882904@qq.com</a>
                   <a href="#contact-channels">企业微信 / 抖音</a>
-                  <a href="#full-inquiry">完善企业方案需求</a>
+                  <a href="#full-inquiry">详细企业需求（选填）</a>
                 </div>
                 <small>成都修茈科技有限公司</small>
               </div>
@@ -160,45 +154,14 @@
                 </form>
                 <div id="quick-contact-success" class="form-success" role="status" hidden>已收到咨询信息。顾问将根据你留下的联系方式跟进，也可以继续<a href="#full-inquiry">完善企业需求</a>。</div>
               </div>
-            </div>
-          </details>
         </div>
-        <details class="contact-deep-intake consultation-secondary" id="full-inquiry">
-          <summary>完善企业方案 <span>按需补充详细需求</span></summary>
-          <div class="container contact-intake-layout">
+      </section>
+      <section id="enterprise-intake" class="consultation-view" aria-label="企业方案落地">
+        <header class="consultation-view-heading" id="full-inquiry"><h2>企业方案落地</h2><a href="#human-consultation">返回人工回访</a></header>
+        <div class="contact-intake-layout">
           <p class="contact-mobile-tagline">填写项目需求 · 约 3 分钟</p>
           <div class="contact-intake-aside-column">
-            <aside class="info-box contact-intake-aside reveal">
-              <h2>需求小问卷</h2>
-              <p class="contact-intake-aside__lead">
-                像聊天一样逐题回答即可，大约 3–5
-                分钟。我们会根据您的岗位和日常事务来理解需求，而不是让您先选技术名词。
-              </p>
-              <ul class="intake-checklist">
-                <li data-intake-check="profile">
-                  <span class="intake-check-icon">○</span>先说说您是做什么的
-                </li>
-                <li data-intake-check="problem">
-                  <span class="intake-check-icon">○</span>目前最想改善什么
-                </li>
-                <li data-intake-check="workflow">
-                  <span class="intake-check-icon">○</span>描述现在怎么做事
-                </li>
-                <li data-intake-check="contact">
-                  <span class="intake-check-icon">○</span>留下联系方式
-                </li>
-                <li data-intake-check="plan">
-                  <span class="intake-check-icon">○</span>时间与对接意向
-                </li>
-                <li data-intake-check="review">
-                  <span class="intake-check-icon">○</span>核对并提交
-                </li>
-              </ul>
-              <h3 class="contact-intake-aside__sub">不用提前准备材料</h3>
-              <p class="contact-intake-aside__tip">
-                想到什么写什么即可；若方便，可准备一份 Excel 或单据样例，顾问回访时再发也行。
-              </p>
-            </aside>
+
 
             <div
               id="intake-ai-assist"
@@ -621,127 +584,24 @@
               </div>
             </form>
           </div>
-          </div>
-        </details>
-      </section>
-
-      <section
-        class="section contact-channels-section" id="contact-channels"
-        aria-labelledby="contact-channels-title"
-      >
-        <div class="container">
-          <details class="consultation-secondary" id="contact-channels-panel">
-          <summary>直接联系顾问 <span>企业微信、抖音、邮箱</span></summary>
-          <div class="contact-channels reveal">
-            <header class="contact-channels__head">
-              <h2 id="contact-channels-title">更多联系渠道</h2>
-              <p>人工联系：<a href="mailto:970882904@qq.com">970882904@qq.com</a></p>
-            </header>
-            <ul class="contact-channel-grid" role="list">
-              <li>
-                <button
-                  type="button"
-                  class="contact-channel-btn"
-                  data-channel="wecom"
-                  aria-expanded="false"
-                  aria-controls="contact-channel-panel-wecom"
-                >
-                  <span class="contact-channel-btn__icon" aria-hidden="true">
-                    <img
-                      class="contact-channel-btn__logo"
-                      src="/assets/wecom-icon.svg?v=20260727b"
-                      width="48"
-                      height="48"
-                      alt=""
-                      decoding="async"
-                    />
-                  </span>
-                  <span class="contact-channel-btn__label">企业微信</span>
-                  <span class="contact-channel-btn__hint">点击获取</span>
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  class="contact-channel-btn"
-                  data-channel="douyin"
-                  aria-expanded="false"
-                  aria-controls="contact-channel-panel-douyin"
-                >
-                  <span class="contact-channel-btn__icon" aria-hidden="true">
-                    <img
-                      class="contact-channel-btn__logo"
-                      src="/assets/douyin-icon.svg?v=20260727g"
-                      width="48"
-                      height="48"
-                      alt=""
-                      decoding="async"
-                    />
-                  </span>
-                  <span class="contact-channel-btn__label">抖音</span>
-                  <span class="contact-channel-btn__hint">点击获取</span>
-                </button>
-              </li>
-            </ul>
-
-            <div
-              id="contact-channel-panel-wecom"
-              class="contact-channel-panel"
-              data-channel-panel="wecom"
-              hidden
-              role="region"
-              aria-label="企业微信联系方式"
-            >
-              <ul class="contact-qr-pair" role="list">
-                <li class="contact-qr-item">
-                  <img
-                    src="/assets/wecom-kf-qr.png?v=20260727f"
-                    width="180"
-                    height="180"
-                    alt="企业客服二维码"
-                    loading="lazy"
-                  />
-                  <span class="contact-qr-item__name">企业客服</span>
-                </li>
-                <li class="contact-qr-item">
-                  <img
-                    src="/assets/wecom-person-qr.png?v=20260727f"
-                    width="180"
-                    height="180"
-                    alt="企业微信二维码"
-                    loading="lazy"
-                  />
-                  <span class="contact-qr-item__name">企业微信</span>
-                </li>
-              </ul>
-            </div>
-
-            <div
-              id="contact-channel-panel-douyin"
-              class="contact-channel-panel"
-              data-channel-panel="douyin"
-              hidden
-              role="region"
-              aria-label="抖音联系方式"
-            >
-              <ul class="contact-qr-pair contact-qr-pair--single" role="list">
-                <li class="contact-qr-item">
-                  <img
-                    src="/assets/douyin-qr.png?v=20260727g"
-                    width="180"
-                    height="180"
-                    alt="抖音二维码"
-                    loading="lazy"
-                  />
-                  <span class="contact-qr-item__name">抖音</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-          </details>
         </div>
       </section>
-  </div>
+
+      <section id="contact-channels" class="consultation-view consultation-contacts" aria-labelledby="contact-channels-title">
+        <header class="consultation-view-heading" id="contact-channels-panel"><h2 id="contact-channels-title">联系顾问</h2><a href="#human-consultation">返回人工回访</a></header>
+        <p class="consultation-email">邮箱：<a href="mailto:970882904@qq.com">970882904@qq.com</a></p>
+        <div class="consultation-qr-grid">
+          <ul id="contact-channel-panel-wecom" class="contact-qr-pair" aria-label="企业微信联系方式">
+            <li class="contact-qr-item"><img src="/assets/wecom-kf-qr.png?v=20260727f" width="180" height="180" alt="企业客服二维码" loading="lazy" /><span class="contact-qr-item__name">企业客服</span></li>
+            <li class="contact-qr-item"><img src="/assets/wecom-person-qr.png?v=20260727f" width="180" height="180" alt="企业微信二维码" loading="lazy" /><span class="contact-qr-item__name">企业微信</span></li>
+          </ul>
+          <ul id="contact-channel-panel-douyin" class="contact-qr-pair contact-qr-pair--single" aria-label="抖音联系方式">
+            <li class="contact-qr-item"><img src="/assets/douyin-qr.png?v=20260727g" width="180" height="180" alt="抖音二维码" loading="lazy" /><span class="contact-qr-item__name">抖音</span></li>
+          </ul>
+        </div>
+      </section>
+    </div>
+  </section>
 </main>
 <footer class="site-footer">
   <div class="container footer-inner">
@@ -760,12 +620,12 @@
 </footer>
 
 <button id="back-to-top" class="back-to-top" aria-label="回到顶部"></button>
-<script src="./main.js?v=20261207compactconsultation"></script>
+<script src="./main.js?v=20261207flatconsultation"></script>
 
 
 
-<script src="./contact-intake.js?v=20261207compactconsultation"></script>
-<script src="./quick-contact.js?v=20261207compactconsultation" defer></script>
+<script src="./contact-intake.js?v=20261207flatconsultation"></script>
+<script src="./quick-contact.js?v=20261207flatconsultation" defer></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
   setTimeout(function () {
@@ -780,8 +640,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
 <div id="xc-corp-butler-root"></div>
-<link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261207compactconsultation" data-xc-corp-butler-css="1" />
-<script type="module" src="/corp-butler/corp-butler.js?v=20261207compactconsultation" data-xc-corp-butler-js="1"></script>
+<link rel="stylesheet" href="/corp-butler/corp-butler.css?v=20261207flatconsultation" data-xc-corp-butler-css="1" />
+<script type="module" src="/corp-butler/corp-butler.js?v=20261207flatconsultation" data-xc-corp-butler-js="1"></script>
 
 </body>
 </html>
