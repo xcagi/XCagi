@@ -894,7 +894,12 @@ def test_kellai_lost_ack_automatically_observes_original_delivery_only(delivery,
         assert SessionBook(db).get("agent", str(case.context["tenant_id"]), saved.run_id)[
             "effects"
         ] == [case.step.step_id]
-    assert len(reads) == 2 and all("send" not in path for path in reads)
+    request_id = delivery[1]["request_id"]
+    assert reads == [
+        f"messages/requests/{request_id}",
+        "customers/17/conversations?message_id=delivery-original&limit=1",
+        f"messages/requests/{request_id}/provider-message",
+    ]
     assert reconcile_pending_verifications(repository=repository, now=2000) == 0
 
 
