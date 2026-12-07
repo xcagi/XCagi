@@ -5,6 +5,7 @@ class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
     this.coreAssistant = false,
+    this.onIntelligence,
     required this.onSend,
     required this.onStop,
     required this.busy,
@@ -16,6 +17,7 @@ class _Composer extends StatelessWidget {
 
   final TextEditingController controller;
   final bool coreAssistant;
+  final VoidCallback? onIntelligence;
   final VoidCallback onSend;
   final VoidCallback onStop;
   final bool busy;
@@ -120,6 +122,8 @@ class _Composer extends StatelessWidget {
                         children: [
                           tools,
                           voice,
+                          if (onIntelligence != null)
+                            IconButton(onPressed: onIntelligence, tooltip: '智能等级', icon: const Icon(Icons.tune)),
                           const Spacer(),
                           send,
                         ],

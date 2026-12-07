@@ -35,6 +35,8 @@ import '../devtools/diff_viewer_screen.dart';
 import '../devtools/timeline_screen.dart';
 import '../voice/voice_input_sheet.dart';
 import '../tasks/task_list_screen.dart';
+import '../tasks/native_task_workspace_screen.dart';
+import '../../policy/mobile_runtime_policy.dart';
 
 // 按职责拆分为 part 文件：state 状态类分层（helpers/messaging/actions）与各 UI 组件组。
 part 'chat_screen_state_helpers.part.dart';
@@ -216,6 +218,132 @@ class _ChatScreenState extends _ChatStateActions
     );
   }
 
+  Future<void> _openIntelligence() async {
+    final repo = _repository;
+    if (repo == null || !_chatScopeCurrent) return;
+    final client = repo.client;
+    final generation = client.authGeneration;
+    try {
+      final base = await client.resolveSessionBaseUrl();
+      final session = await client.loadSession();
+      final scope = await _currentToolScope();
+      if (!mounted || !_chatScopeCurrent || generation != client.authGeneration ||
+          base != await client.resolveSessionBaseUrl()) return;
+      final platform = MobileConversationRuntimePolicy.isAdminAccountKind(session.accountKind);
+      if (platform && session.userId <= 0) throw StateError('无法确认管理端账号');
+      final path = platform
+          ? 'api/xcmax/market-proxy/agent/butler/life'
+          : 'api/workspace/intelligence';
+      Future<Map<String, Object?>> request({String method = 'GET', Map<String, Object?>? body}) async {
+        if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope()) {
+          throw StateError('账号或连接已切换');
+        }
+        final raw = await client.workspaceRequest(path, method: method, body: body,
+            expectedGeneration: generation, expectedBase: base);
+        if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope()) {
+          throw StateError('账号或连接已切换');
+        }
+        if (raw['success'] == false) throw StateError('请求未确认');
+        final data = raw['data'];
+        return platform && data is Map ? Map<String, Object?>.from(data) : raw;
+      }
+      final snapshot = await request();
+      final owner = snapshot['owner_id'];
+      final revision = snapshot['revision'];
+      final maxLevel = platform ? 6 : snapshot['entitled_autonomy_level'];
+      final level = snapshot['level'];
+      final editable = platform || snapshot['editable'] == true;
+      if (revision is! int || revision < 0 || maxLevel is! int || maxLevel < 1 || maxLevel > 6 ||
+          (!platform && (owner is! String || !(owner.startsWith('tenant:') || owner.startsWith('session:')))) ||
+          (level != null && (level is! int || level < 1 || level > 6))) {
+        throw StateError('智能等级回执不完整');
+      }
+      if (!mounted) return;
+      const labels = ['辅助智能', '执行智能', '工作智能', '自治智能', '进化智能', '经营智能'];
+      final effective = snapshot['effective_autonomy_level'];
+      final chosen = await showDialog<int>(context: context, builder: (dialog) => SimpleDialog(
+        title: const Text('智能等级'),
+        children: [
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+              child: Text('当前选择：'+(level == null ? '未设置' : 'L$level')+
+                  '\n当前生效：'+(effective is int ? 'L$effective' : '待核实或未授权')+
+                  (editable ? '' : '\n当前账号仅可查看'))),
+          for (var i = 1; i <= 6; i++)
+            SimpleDialogOption(onPressed: editable && i <= maxLevel ? () => Navigator.pop(dialog, i) : null,
+                child: Text('L$i · '+labels[i - 1]+(i > maxLevel ? '（未授权）' : ''))),
+        ],
+      ));
+      if (chosen == null || !mounted || !_chatScopeCurrent || scope != await _currentToolScope()) return;
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+        title: Text('切换至 L$chosen？'),
+        content: const Text('以主运行设备返回的授权和实际生效等级为准。'),
+        actions: [TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('确认切换'))],
+      ));
+      if (confirmed != true || !mounted) return;
+      final saved = await request(method: 'PUT', body: {
+        'level': chosen, 'expected_revision': revision,
+        if (!platform) 'expected_owner_id': owner,
+      });
+      if (!mounted) return;
+      if (saved['level'] != chosen || saved['revision'] != revision + 1 ||
+          (!platform && saved['owner_id'] != owner) ||
+          (platform && saved['identity_id'] != snapshot['identity_id']) ||
+          (!platform && owner is String && owner.startsWith('tenant:') &&
+              saved['authorized_autonomy_level'] != chosen)) {
+        throw StateError('未取得一致的等级变更回执');
+      }
+      _showMessage('已核对等级设置 L$chosen；实际生效等级请重新查看。');
+    } catch (_) {
+      if (mounted && _chatScopeCurrent) _showMessage('等级读取或变更未确认，请重新打开核对。');
+    }
+  }
+
+  Future<void> _openOriginalTask(ChatMessage message) async {
+    final repo = _repository;
+    if (repo == null || !_chatScopeCurrent || message.turnId.isEmpty) return;
+    final client = repo.client;
+    final generation = client.authGeneration;
+    try {
+      final base = await client.resolveSessionBaseUrl();
+      final scope = await _currentToolScope();
+      final room = widget.conversation.id;
+      Future<Map<String, Object?>> read(String path, {Map<String, String> query = const {}}) async {
+        if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope()) throw StateError('账号已变化');
+        final result = await client.workspaceRequest(path, query: query, expectedGeneration: generation, expectedBase: base);
+        if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope() || result['success'] != true) throw StateError('任务未核实');
+        return result;
+      }
+      final history = await read('api/conversations/'+Uri.encodeComponent(room), query: {'turn_id': message.turnId});
+      final receipt = history['turn_receipt'] ?? history['active_turn'];
+      if (history['id'] != room || history['durable'] != true || history['mod_id'] != '' ||
+          receipt is! Map || receipt['turn_id'] != message.turnId || receipt['durable'] != true ||
+          receipt['receipt_kind'] != 'run') throw StateError('未核实原任务');
+      final runId = receipt['run_id'];
+      if (runId is! String || !RegExp(r'^[\w.:-]{1,256}$').hasMatch(runId)) throw StateError('原任务编号无效');
+      final run = (await read('api/agent/runs/'+Uri.encodeComponent(runId)))['data'];
+      if (run is! Map || run['run_id'] != runId) throw StateError('原执行记录未核实');
+      final metadata = run['metadata'];
+      final runtime = metadata is Map ? metadata['runtime_context'] : null;
+      if (runtime is! Map || (runtime['parent_run_id'] ?? '') != '' || (metadata is Map && metadata['subtask_contract'] != null)) throw StateError('原任务范围未核实');
+      final taskId = (runtime['task_id'] ?? runId).toString();
+      if (taskId.isEmpty || taskId.length > 160) throw StateError('原任务编号无效');
+      final task = (await read('api/mobile/v1/workspace/agent/tasks/'+Uri.encodeComponent(taskId)))['data'];
+      final runs = task is Map ? task['runs'] : null;
+      if (task is! Map || task['task_id'] != taskId ||
+          (task['conversation_id'] != null && task['conversation_id'] != '' && task['conversation_id'] != room) ||
+          !(task['active_run_id'] == runId || (runs is List && runs.any((r) => r is Map && r['run_id'] == runId)))) {
+        throw StateError('原任务和执行记录不一致');
+      }
+      if (!mounted || !_chatScopeCurrent) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => NativeTaskWorkspaceScreen(
+          taskId: taskId, repository: repo, activeModId: '')));
+    } catch (_) {
+      if (mounted && _chatScopeCurrent) _showMessage('未核实到本轮关联任务；可在任务工作区查看。');
+    }
+  }
+
   Widget _buildFlyerTextMessage(
     BuildContext context,
     TextMessage message,
@@ -264,6 +392,11 @@ class _ChatScreenState extends _ChatStateActions
                   );
               },
             )
+          : null,
+      onOpenOriginalTask: _isCoreAssistantChat(widget.conversation) &&
+              original.role == ChatRole.assistant && original.turnId.isNotEmpty &&
+              _repository != null && _chatScopeCurrent
+          ? () => _openOriginalTask(original)
           : null,
       toolCalls: toolCalls,
       onShowTimeline:
@@ -337,6 +470,7 @@ class _ChatScreenState extends _ChatStateActions
               ),
             _Composer(
               coreAssistant: coreAssistant,
+              onIntelligence: coreAssistant && _repository != null && _chatScopeCurrent && !_sending ? _openIntelligence : null,
               controller: _controller,
               onSend:
                   _chatInvalidated || _uploading || _failedAttachments.isNotEmpty
