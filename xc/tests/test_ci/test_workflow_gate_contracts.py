@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -684,7 +685,10 @@ def test_candidate_apk_archive_keeps_only_authorized_bytes(tmp_path, private, si
 
 
 @pytest.mark.parametrize("variant", ["valid", "wrong_product", "wrong_code", "wrong_package", "wrong_hash", "wrong_receipt"])
-def test_archived_android_identity_comes_from_the_original_apk(tmp_path, variant):
+@pytest.mark.parametrize(("private", "signing"), [
+    ("false", "release-signed"), ("true", "release-signed"), ("false", "debug-signed"),
+])
+def test_archived_android_identity_comes_from_the_original_apk(tmp_path, variant, private, signing):
     job = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())["jobs"]["mobile-android"]
     steps = job["steps"]
     build = next(s for s in steps if s.get("id") == "assemble")
@@ -701,13 +705,16 @@ def test_archived_android_identity_comes_from_the_original_apk(tmp_path, variant
     apk.parent.mkdir(parents=True)
     apk.write_bytes(b"frozen apk fixture")
     output = tmp_path / "android-candidate"
-    output.mkdir()
-    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
-    (output / "SHA256SUMS").write_text(f"{digest}  app-release.apk\n")
+    (tmp_path / "android-candidate-signing.json").write_text(json.dumps({"signing": signing}))
+    stage_env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "PRIVATE_REPOSITORY": private,
+                 "PRODUCT_VERSION": "1.0.0.9", "GITHUB_SHA": "a" * 40,
+                 "GITHUB_RUN_ID": "123456", "GITHUB_RUN_ATTEMPT": "1"}
+    subprocess.run(["bash", "-c", stage["run"]], cwd=tmp_path, env=stage_env, check=True)
     if variant == "wrong_hash":
         apk.write_bytes(b"different apk")
-    old = "version=1.0.0.8\n" if variant == "wrong_receipt" else "version=1.0.0.9\n"
-    (output / "build-info.txt").write_text(old)
+    if variant == "wrong_receipt":
+        (output / "build-info.txt").write_text("version=1.0.0.8\n")
+    old = (output / "build-info.txt").read_text()
     app_id = "com.xiuci.xcagi.mobile.enterprise" if variant != "wrong_package" else "other.application"
     version = "1.0.0.8" if variant == "wrong_product" else "1.0.0.9"
     code = "1235" if variant == "wrong_code" else "1234"
@@ -725,6 +732,29 @@ def test_archived_android_identity_comes_from_the_original_apk(tmp_path, variant
     expected = old + ("application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=1234\n"
                       if variant == "valid" else "")
     assert (output / "build-info.txt").read_text() == expected
+    if variant != "valid":
+        return
+    archive = tmp_path / "android.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for path in output.iterdir():
+            bundle.write(path, arcname=path.name)
+    restored = tmp_path / "restored"
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(restored)
+    apks = {"XCAGI-Android-1.0.0.9.apk"}
+    if private == "true" or signing == "debug-signed":
+        apks.add("app-release.apk")
+    assert {path.name for path in restored.glob("*.apk")} == apks
+    check = ["sha256sum", "--strict", "--check", "SHA256SUMS"]
+    subprocess.run(check, cwd=restored, check=True)
+    for name in apks:
+        original = (restored / name).read_bytes()
+        (restored / name).write_bytes(original + b"tamper")
+        assert subprocess.run(check, cwd=restored).returncode != 0
+        (restored / name).unlink()
+        assert subprocess.run(check, cwd=restored).returncode != 0
+        (restored / name).write_bytes(original)
+
 
 
 @pytest.mark.parametrize("arch", ["arm64", "x64"])
