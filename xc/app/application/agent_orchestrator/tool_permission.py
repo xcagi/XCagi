@@ -900,11 +900,17 @@ def reconcile_turn_effect(*, tenant_id: str, idempotency_key: str) -> dict[str, 
                 and str(scope).startswith(prefix)
             }
             # Reconciliation must not migrate or modify an old ledger.
-            effect_column = "effect_kind" if _has_effect_kind(conn) else "null"
-            rows = conn.execute(
-                "select scope_key, fingerprint, owner, inflight, output_json, "
-                f"{effect_column} from tool_idempotency"
-            )
+            if _has_effect_kind(conn):
+                query = (
+                    "select scope_key, fingerprint, owner, inflight, output_json, effect_kind "
+                    "from tool_idempotency"
+                )
+            else:
+                query = (
+                    "select scope_key, fingerprint, owner, inflight, output_json, null "
+                    "from tool_idempotency"
+                )
+            rows = conn.execute(query)
             for scope_key, *rest in rows:
                 if scope_key in bound_scopes or (
                     str(scope_key).endswith(suffix) and str(scope_key).startswith(prefix)
