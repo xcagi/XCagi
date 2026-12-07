@@ -162,11 +162,13 @@ class DeviceRoutes:
         self.mobile_device_unregister = mobile_device_unregister
 
         @router.get("/notifications/pending", response_model=None)
+        @router.get("/notifications/pending/ack-required", response_model=None)
         async def mobile_notifications_pending(
             limit: int = Query(50, ge=1, le=200), user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
-            """自建推送后台通道:返回未送达的离线通知并标记 delivered（客户端 WorkManager 轮询）。"""
-            if user is None:
+            """读取待投递通知；只有客户端送达确认可以消费原 outbox。"""
+            scope = _inbox_scope(user)
+            if user is None or not scope:
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
@@ -182,13 +184,13 @@ class DeviceRoutes:
                     db.query(MobileNotificationOutbox)
                     .filter(
                         MobileNotificationOutbox.user_id == user.id,
+                        MobileNotificationOutbox.recipient_scope == scope,
                         MobileNotificationOutbox.delivered.is_(False),
                     )
-                    .order_by(MobileNotificationOutbox.created_at.asc())
+                    .order_by(MobileNotificationOutbox.created_at.asc(), MobileNotificationOutbox.id.asc())
                     .limit(limit)
                     .all()
                 )
-                now = ports.now()
                 for r in rows:
                     try:
                         data = _json.loads(r.data_json or "{}")
@@ -204,8 +206,6 @@ class DeviceRoutes:
                             "data": data,
                         }
                     )
-                    r.delivered = True
-                    r.delivered_at = now
             return format_mobile_response(data={"notifications": items})
 
         self.mobile_notifications_pending = mobile_notifications_pending
@@ -233,6 +233,47 @@ class DeviceRoutes:
                 "read_at": row.read_at.isoformat() if row.read_at else None,
                 "is_read": row.read_at is not None,
             }
+
+        @router.post("/notifications/{notification_id}/delivered", response_model=None)
+        async def confirm_notification_delivery(
+            notification_id: int,
+            user: MobilePrincipal | None = Depends(get_user),
+        ) -> object:
+            from app.db.models.mobile_notification import MobileNotificationOutbox
+
+            scope = _inbox_scope(user)
+            if user is None or not scope:
+                return JSONResponse(
+                    format_mobile_response(None, "未授权", success=False, code=401), status_code=401
+                )
+            ports.ensure_outbox_table()
+            with ports.database() as db:
+                query = db.query(MobileNotificationOutbox).filter(
+                    MobileNotificationOutbox.id == notification_id,
+                    MobileNotificationOutbox.user_id == user.id,
+                    MobileNotificationOutbox.recipient_scope == scope,
+                )
+                query.filter(MobileNotificationOutbox.delivered.is_(False)).update(
+                    {
+                        MobileNotificationOutbox.delivered: True,
+                        MobileNotificationOutbox.delivered_at: ports.now(),
+                    },
+                    synchronize_session=False,
+                )
+                row = query.one_or_none()
+                if row is None:
+                    return JSONResponse(
+                        format_mobile_response(
+                            None, "通知不存在或无权查看", success=False, code=404
+                        ),
+                        status_code=404,
+                    )
+                receipt = {
+                    "id": row.id,
+                    "delivered": row.delivered,
+                    "delivered_at": row.delivered_at.isoformat() if row.delivered_at else None,
+                }
+            return format_mobile_response(data=receipt)
 
         @router.get("/notifications/inbox", response_model=None)
         async def notification_inbox(
