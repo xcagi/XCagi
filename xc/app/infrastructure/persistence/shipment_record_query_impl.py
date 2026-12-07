@@ -9,6 +9,7 @@ from sqlalchemy import inspect as sa_inspect
 
 from app.db.models import ShipmentRecord
 from app.db.session import get_db
+from app.db.shipment_order_lookup import order_number_digest, shipment_order_number
 from app.domain.shipment.ports import ShipmentRecordQueryPort
 from app.infrastructure.lookups import resolve_purchase_unit
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -24,7 +25,8 @@ def _record_to_dict(record: Any) -> dict[str, Any]:
     except _QUERY_ERRORS:
         columns = []
     for column in columns:
-        row_dict[column.name] = getattr(record, column.name)
+        if column.name != "order_number_digest":
+            row_dict[column.name] = getattr(record, column.name)
     if row_dict:
         try:
             parsed = json.loads(row_dict.get("parsed_data") or "{}")
@@ -41,7 +43,7 @@ def _record_to_dict(record: Any) -> dict[str, Any]:
         return row_dict
     raw = getattr(record, "__dict__", {}) or {}
     for key, value in raw.items():
-        if not str(key).startswith("_"):
+        if not str(key).startswith("_") and key != "order_number_digest":
             row_dict[str(key)] = value
     if row_dict:
         return row_dict
@@ -60,16 +62,23 @@ class SQLAlchemyShipmentRecordQuery(ShipmentRecordQueryPort):
         tenant_id = current_tenant_id()
         if tenant_id is None:
             raise ValueError("Shipment document lookup requires tenant scope")
+        if not isinstance(order_number, str) or order_number != order_number.strip():
+            return None
         with get_db() as db:
-            # parsed_data is legacy Text on both SQLite and PostgreSQL. Stream the
-            # tenant's rows rather than relying on dialect-specific JSON casts.
-            records = (
-                db.query(ShipmentRecord)
-                .filter(ShipmentRecord.tenant_id == tenant_id)
-                .order_by(ShipmentRecord.id)
-                .yield_per(200)
+            scoped = db.query(ShipmentRecord).filter(ShipmentRecord.tenant_id == tenant_id)
+            indexed = scoped.filter(
+                ShipmentRecord.order_number_digest == order_number_digest(order_number)
             )
+            pending = scoped.filter(ShipmentRecord.order_number_digest.is_(None))
+            # Read both partitions in one snapshot. A previous-version writer can have just
+            # changed parsed_data and invalidated its digest. Each branch has an index seek.
+            records = indexed.union_all(pending).order_by(ShipmentRecord.id).yield_per(32)
             for record in records:
+                if (
+                    record.order_number_digest is None
+                    and shipment_order_number(record.parsed_data) != order_number
+                ):
+                    continue
                 row = _record_to_dict(record)
                 if str(row.get("order_number") or "").strip() == order_number:
                     return row
@@ -318,7 +327,8 @@ class SQLAlchemyShipmentRecordQuery(ShipmentRecordQueryPort):
                 for record in records:
                     row_dict: dict[str, Any] = {}
                     for column in shipment_inspect.columns:
-                        row_dict[column.name] = getattr(record, column.name)
+                        if column.name != "order_number_digest":
+                            row_dict[column.name] = getattr(record, column.name)
                     rows.append(row_dict)
 
                 return rows
