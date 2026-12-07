@@ -102,3 +102,89 @@ class TestMarketCatalogFilesDir:
     def test_returns_path(self):
         result = market_catalog_files_dir()
         assert isinstance(result, Path)
+
+
+def test_admin_backfill_preserves_market_ownership_purchases_and_history(
+    client, monkeypatch
+):
+    import copy
+    from uuid import uuid4
+
+    from modstore_server import catalog_sync
+    from modstore_server.auth_service import create_access_token
+    from modstore_server.models import CatalogItem, User, UserMod, get_session_factory
+
+    factory = get_session_factory()
+    key = uuid4().hex
+    existing_id, missing_id, conflict_id = (
+        f"{key}-{suffix}" for suffix in ("third", "official", "conflict")
+    )
+    rows = [
+        {"id": existing_id, "version": "1.0.0", "name": "旧名称", "sha256": "1" * 64},
+        {"id": missing_id, "version": "1.10.0", "name": "新制品", "sha256": "2" * 64},
+        {"id": missing_id, "version": "1.2.0", "name": "历史制品", "sha256": "3" * 64},
+        {"id": missing_id, "version": "draft-2.0.0", "name": "未发布"},
+        {"id": conflict_id, "version": "1.0.0", "sha256": "4" * 64},
+        {"id": conflict_id, "version": "1.0.0", "sha256": "5" * 64},
+    ]
+    originals = copy.deepcopy(rows)
+    monkeypatch.setattr(catalog_sync, "load_store", lambda: {"packages": rows})
+    with factory() as session:
+        admin = User(username=f"admin-{key}", password_hash="fixture", is_admin=True)
+        creator = User(username=f"creator-{key}", password_hash="fixture")
+        buyer = User(username=f"buyer-{key}", password_hash="fixture")
+        session.add_all([admin, creator, buyer])
+        session.flush()
+        session.add_all(
+            [
+                CatalogItem(
+                    pkg_id=existing_id,
+                    version="9.0.0",
+                    name="第三方商品",
+                    price=27,
+                    author_id=creator.id,
+                    sha256="9" * 64,
+                    is_public=True,
+                ),
+                UserMod(user_id=buyer.id, mod_id=existing_id),
+            ]
+        )
+        creator_id, buyer_id = creator.id, buyer.id
+        token = create_access_token(admin.id, admin.username, is_admin=True)
+        session.commit()
+
+    path = "/api/admin/catalog/sync-from-xc-packages"
+    headers = {"Authorization": f"Bearer {token}"}
+    for expected in [(1, 1), (0, 2)]:
+        response = client.post(path, headers=headers)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["ok"] is False
+        assert (result["inserted"], result["skipped_existing"]) == expected
+        assert result["errors"] == [f"{conflict_id}: 同版本存在不同商品记录"]
+        with factory() as session:
+            original = session.query(CatalogItem).filter_by(pkg_id=existing_id).one()
+            assert (
+                original.author_id,
+                original.name,
+                original.version,
+                original.sha256,
+            ) == (creator_id, "第三方商品", "9.0.0", "9" * 64)
+            assert original.price == 27 and original.is_public
+            assert (
+                session.query(UserMod)
+                .filter_by(user_id=buyer_id, mod_id=existing_id)
+                .count()
+                == 1
+            )
+            new = session.query(CatalogItem).filter_by(pkg_id=missing_id).one()
+            assert (new.name, new.version, new.sha256, new.is_public) == (
+                "新制品",
+                "1.10.0",
+                "2" * 64,
+                False,
+            )
+            assert (
+                session.query(CatalogItem).filter_by(pkg_id=conflict_id).first() is None
+            )
+        assert rows == originals
