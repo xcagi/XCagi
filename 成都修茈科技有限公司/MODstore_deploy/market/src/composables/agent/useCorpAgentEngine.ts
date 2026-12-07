@@ -162,9 +162,16 @@ async function tryCorpLlmChat(
 ): Promise<string | null> {
   try {
     const page = getCorpPageKnowledge(pageId)
-    const historyMsgs = history
-      .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.isLoading)
-      .slice(-8)
+    const recent = history.filter((m) =>
+      (m.role === 'user' || m.role === 'assistant') && !m.isLoading && !m.isError,
+    )
+    // handleInput 已将本轮用户消息写入 store，最终请求末尾会再加入其多模态正文。
+    // 解决方案页不应重复发送当前问题，或把失败提示作为成功历史。
+    if (pageId === 'solutions') {
+      const last = recent[recent.length - 1]
+      if (last?.role === 'user' && last.content === userText) recent.pop()
+    }
+    const historyMsgs = recent.slice(-8)
       .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
 
     const visitorId = getOrCreateCorpVisitorId()
