@@ -62,6 +62,7 @@ export const ONBOARDING_INDUSTRY_OPTIONS: readonly OnboardingIndustryOption[] = 
   option('食品制造', '食品与饮料制造', '原料、批次、保质期与渠道', 'manufacturing', ['食品', '饮料', '食品加工']),
   option('纺织服装', '纺织与服装', '款式、面辅料、生产与订单', 'manufacturing', ['纺织', '服装', '鞋帽']),
   option('医药制造', '医药与医疗器械', '批次、质量、合规与流通', 'manufacturing', ['制药', '医疗器械', '药品']),
+  option('饰品包装', '饰品包装', '饰品、包装制品、订单与库存', 'manufacturing', ['饰品', '包装制品']),
   option('包装印刷', '包装与印刷', '订单、材料、排产与交付', 'manufacturing', ['印刷', '包装', '标签']),
   option('家居制造', '家居与家具制造', '定制、物料、生产与安装', 'manufacturing', ['家具', '家居', '定制家居']),
 
@@ -122,6 +123,12 @@ export const ONBOARDING_INDUSTRY_OPTIONS: readonly OnboardingIndustryOption[] = 
   option('园区运营', '园区与产业服务', '企业、空间、政策与服务事项', 'public-organizations', ['产业园', '孵化器', '开发区']),
   option('公用设施', '公共设施运营', '设施、巡检、工单与应急', 'public-organizations', ['市政', '公共设施', '城市服务']),
 ] as const
+
+/** System capabilities and platform roles are not enterprise industry choices. */
+export function isCompanyIndustryChoice(id: string): boolean {
+  const value = id.trim()
+  return value.length > 0 && value.length <= 32 && !['考勤', 'attendance-industry', '管理端'].includes(value)
+}
 
 export function listOnboardingIndustryOptions(): OnboardingIndustryOption[] {
   return ONBOARDING_INDUSTRY_OPTIONS.map((item) => ({ ...item, aliases: [...item.aliases] }))
