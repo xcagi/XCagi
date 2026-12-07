@@ -98,10 +98,15 @@ def test_local_platform_employee_reads_the_same_scoped_original_task(runtime_ent
 
 
 def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(
-    dynamic_chat_runtime, monkeypatch
+    dynamic_chat_runtime, monkeypatch, tmp_path
 ):
+    from copy import deepcopy
+
     from app.application.agent_orchestrator.approval_grant import issue_approval_grant
     from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+    from app.application.agent_orchestrator.task_background import task_execution_context
+    from app.application.agent_orchestrator.verification_readback import verify_independent_result
+    from app.mod_sdk import employee_specialized_tools
 
     state = dynamic_chat_runtime
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
@@ -145,6 +150,34 @@ def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(
     output = observed.tool_calls[0].output
     assert "seo-sitemap-curator" in json.dumps(output, ensure_ascii=False), output
     assert ".md" in json.dumps(output, ensure_ascii=False), output
+    proof = observed.tool_calls[0].metadata["verification"]
+    assert proof["status"] == "verified" and proof["accepted"] is True, proof
+    assert proof["checks"][0]["source"] == "management_document_directory"
+    call, step = observed.tool_calls[0], observed.steps[0]
+    verify_context = {
+        **observed.metadata["runtime_context"],
+        **task_execution_context(observed, step),
+        "run_id": observed.run_id,
+        "step_id": step.step_id,
+        "idempotency_key": call.metadata.get("idempotency_key"),
+    }
+
+    def review(candidate_output, scope):
+        return verify_independent_result(
+            run=observed, step=step, call=call, output=candidate_output, context=scope
+        )
+
+    assert review(output, verify_context)["status"] == "verified"
+    altered = deepcopy(output)
+    altered["data"]["result"]["outputs"][0]["output"]["docs"] = []
+    assert review(altered, verify_context)["status"] == "failed"
+    for field in ("tenant_id", "user_id", "parent_run_id", "mod_id", "workspace_id", "task_id"):
+        assert review(output, {**verify_context, field: "different"})["code"] == "result_scope_mismatch"
+
+    changed_root = tmp_path / "isolated-host" / "xc"
+    (changed_root / "docs").mkdir(parents=True)
+    monkeypatch.setattr(employee_specialized_tools, "_FHD_ROOT", changed_root)
+    assert review(output, verify_context)["code"] == "management_document_directory_changed"
 
 
 def _configure_isolated_worker(state, monkeypatch):

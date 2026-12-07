@@ -254,26 +254,18 @@ class EmployeeAgent:
         trusted_context.pop("_management_skill_id", None)
         if user_id:
             trusted_context.setdefault("user_id", user_id)
-        from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
-        from app.mod_sdk.product_plane import is_enterprise_client_plane
+        from app.application.employee_runtime.management_skills import management_dispatch_input
 
-        management_input = {}
-        if employee_id in all_planned_duty_employee_ids() and not is_enterprise_client_plane():
-            from app.application.employee_runtime.management_skills import verify_management_call
-
-            try:
-                if pack_entry:
-                    raise ValueError("管理端员工由小X选择合同执行入口")
-                management_input = verify_management_call(
-                    employee_id, task, payload, trusted_context
-                )
-                management_input.pop("management_skill_id", None)
-            except (ValueError, TypeError, OSError) as exc:
-                return {
-                    "success": False,
-                    "error_code": "management_dispatch_required",
-                    "error": str(exc),
-                }
+        try:
+            management_input = management_dispatch_input(
+                employee_id, task, payload, trusted_context, pack_entry
+            )
+        except (ValueError, TypeError, OSError) as exc:
+            return {
+                "success": False,
+                "error_code": "management_dispatch_required",
+                "error": str(exc),
+            }
 
         if session_id:
             trusted_context.setdefault("session_id", session_id)
@@ -384,32 +376,13 @@ class EmployeeAgent:
 
                     if payload.get("tool") not in ["list_tools", *get_employee_tools(skill_id)]:
                         return {"success": False, "error_code": "management_skill_tool_denied"}
-            if (
-                employee_id in all_planned_duty_employee_ids()
-                and trusted_context.get("employee_collaboration_run") is True
-                and is_collaboration_context_payload(payload)
-                and payload.get("management_context_source") == "declared_duties"
-            ):
-                from app.application.employee_runtime.loader import verify_direct_python_pack_trust
-                from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+            from app.application.employee_runtime.management_skills import management_role_context
 
-                if not verify_direct_python_pack_trust(owner_root)[0]:
-                    return {"success": False, "error_code": "management_context_untrusted"}
-                return {
-                    "success": True,
-                    "employee_id": employee_id,
-                    "management_skill_id": skill_id,
-                    "source": "management_contract_read",
-                    "read_only": True,
-                    "side_effects": [],
-                    "role_context": {
-                        "name": manifest.get("name"),
-                        "description": manifest.get("description"),
-                        "capabilities": (manifest.get("employee") or {}).get("capabilities", []),
-                        "declared_dependencies": manifest.get("management_skill_dependencies", []),
-                        "contract_sha256": canonical_digest(manifest),
-                    },
-                }
+            role_context = management_role_context(
+                employee_id, skill_id, owner_root, manifest, payload, trusted_context
+            )
+            if role_context is not None:
+                return role_context
             config = parse_employee_config_v2(manifest)
             declared_config = deepcopy(config)
             actions_cfg = _ex._normalize_actions_cfg(config)
