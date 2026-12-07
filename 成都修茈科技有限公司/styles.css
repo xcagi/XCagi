@@ -4177,16 +4177,15 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
 
 /* 扁平咨询工作区：全部视图同级，原接口不变。 */
 .page-solutions main { background: radial-gradient(ellipse at top, #eef4fc 0%, #f7f9fc 48%, #f7f9fc 100%); }
-.page-solutions .consultation-shell { padding: clamp(25px, 4vw, 46px) 0 24px; }
+.page-solutions .consultation-shell { padding: clamp(12px, 2vw, 20px) 0 24px; }
 .page-solutions .consultation-container { max-width: 1240px; }
 .page-solutions .contact-intake-section > .container, .page-solutions .contact-channels-section > .container { max-width: 940px; }
-.page-solutions .consultation-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 16px; }
-.page-solutions .consultation-heading h1 { margin: 0; font-size: clamp(26px, 3.6vw, 38px); line-height: 1.2; letter-spacing: -.035em; color: #172b43; }
+.page-solutions .consultation-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
 .page-solutions .consultation-contact-link { font-size: 13px; color: #24558b; text-underline-offset: 3px; }
-.page-solutions .consultation-switch { display: flex; width: fit-content; max-width: 100%; margin: 0 0 16px; gap: 4px; padding: 4px; border: 1px solid #dce4ee; border-radius: 10px; background: #e9eef5; }
+.page-solutions .consultation-switch { display: flex; width: fit-content; max-width: 100%; margin: 0; gap: 4px; padding: 4px; border: 1px solid #dce4ee; border-radius: 10px; background: #e9eef5; }
 .page-solutions .consultation-switch a { text-align: center; color: #45566c; text-decoration: none; border-radius: 10px; padding: 10px 17px; font-size: 14px; font-weight: 650; white-space: nowrap; }
 .page-solutions .consultation-switch a[aria-current="true"] { background: #fff; color: #172b43; box-shadow: 0 1px 5px #16263f16; }
-.page-solutions .consultation-switch a:focus-visible, .page-solutions .consultation-callback a:focus-visible { outline: 2px solid #1763d5; outline-offset: 3px; }
+.page-solutions .consultation-switch a:focus-visible, .page-solutions .consultation-contact-link:focus-visible, .page-solutions .consultation-callback a:focus-visible { outline: 2px solid #1763d5; outline-offset: 3px; }
 .page-solutions #online-consultation, .page-solutions #human-consultation { scroll-margin-top: 90px; }
 .page-solutions .consultation-view[hidden], .page-solutions #quick-contact-form[hidden], .page-solutions #quick-contact-success[hidden] { display: none !important; }
 .page-solutions .consultation-view { scroll-margin-top: 90px; }
@@ -4221,8 +4220,7 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
 .page-solutions .consultation-callback .contact-quick button { width: 100%; margin-top: 14px; }
 .page-solutions .contact-channels-section { padding-bottom: 28px; }
 @media (max-width: 640px) {
-  .page-solutions .consultation-shell { padding: 23px 0 16px; }
-  .page-solutions .consultation-heading { margin-bottom: 15px; padding-inline: 0; }
-  .page-solutions .consultation-switch { margin-bottom: 14px; }
+  .page-solutions .consultation-shell { padding: 12px 0 16px; }
+  .page-solutions .consultation-toolbar { gap: 8px; margin-bottom: 10px; }
   .page-solutions .consultation-switch a { padding: 9px 11px; font-size: 13px; }
 }
