@@ -28,6 +28,8 @@ def test_admin_duty_graph_requires_admin(tmp_path, monkeypatch):
     user = types.SimpleNamespace(id=1, username="u", is_admin=False, email="u@u")
     app.dependency_overrides[get_current_user] = lambda: user
     try:
+        assert client.get("/api/admin/duty-graph/handoffs", params={"kind": "incident"}).status_code == 403
+        assert client.get("/api/admin/duty-graph/handoffs/cron/1").status_code == 403
         r = client.post("/api/admin/employees/execution-capabilities", json={})
         assert r.status_code == 403
         r = client.post(
@@ -245,5 +247,90 @@ def test_admin_duty_graph_cycle_detected(tmp_path, monkeypatch):
         )
         assert r.status_code == 400
         assert "循环" in r.text
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+def test_admin_can_read_original_handoffs_and_host_task_fields(tmp_path, monkeypatch):
+    import json
+    from datetime import UTC, datetime
+
+    from modstore_server import models
+    from modstore_server.db.scheduler_ops import JobRun
+    from modstore_server.employee_duty_cron_runtime import _management_cron_handoff
+    from modstore_server.services.employee import handoff_digest
+
+    app, client = _new_client(tmp_path, monkeypatch)
+    app.dependency_overrides[get_current_user] = lambda: types.SimpleNamespace(
+        id=17, is_admin=True
+    )
+    input_data = {"summary": "receipt fixture"}
+    pending = {
+        "task_id": "incident-123-test-qa-runner-quality-validator",
+        "employee_id": "test-qa-runner",
+        "management_skill_id": "quality-validator",
+        "original_business_payload_sha256": handoff_digest(input_data),
+        "status": "awaiting_host",
+        "requires_approval": True,
+    }
+    with models.get_session_factory()() as db:
+        db.add(
+            models.IncidentEvent(
+                id=123,
+                event_type="fixture",
+                source="operator",
+                fingerprint="fixture-fingerprint",
+                payload_json=json.dumps(
+                    {**input_data, "_management_handoffs": [pending]}
+                ),
+            )
+        )
+        db.flush()
+        db.add(
+            models.IncidentClaim(
+                event_id=123,
+                dispatch_state="awaiting_host",
+                lease_until=datetime.now(UTC),
+                owner_token="fixture",
+            )
+        )
+        handoff = _management_cron_handoff(
+            "retention-officer", {"risk_level": "medium"}, "receipt fixture"
+        )
+        db.add(
+            JobRun(
+                id=124,
+                job_id="employee_cron:doc-knowledge-curator:retention-officer",
+                status="deferred",
+                started_at=datetime.now(UTC),
+                error=json.dumps(handoff),
+            )
+        )
+        db.commit()
+    try:
+        for kind, identity in (("incident", 123), ("cron", 124)):
+            assert client.get(
+                "/api/admin/duty-graph/handoffs", params={"kind": kind}
+            ).json()["records"] == [identity]
+            detail = client.get(
+                f"/api/admin/duty-graph/handoffs/{kind}/{identity}"
+            ).json()
+            task = detail["tasks"][0]
+            assert (
+                task["host_task_fields"]["params"]["employee_id"] == task["employee_id"]
+            )
+            assert (
+                task["host_task_fields"]["params"]["input"]["management_skill_id"]
+                == task["management_skill_id"]
+            )
+            assert task["status"] == "awaiting_host" and "run_id" not in task
+            if kind == "incident":
+                assert detail["business_payload"] == input_data
+                assert (
+                    detail["source_record"]["business_payload_sha256"]
+                    == task["original_business_payload_sha256"]
+                )
+            else:
+                assert detail["source_record"]["timezone"] == "Asia/Shanghai"
+                assert detail["source_record"]["job_run_id"] == identity
     finally:
         app.dependency_overrides.pop(get_current_user, None)

@@ -35,8 +35,10 @@ _MANIFEST_PATH = (
     Path(__file__).resolve().parents[2]
     / "mods_admin"
     / "_employees"
+    / "top-architect"
+    / "management_skills"
     / "fhd-core-maintainer"
-    / "manifest.json"
+    / "contract.json"
 )
 
 

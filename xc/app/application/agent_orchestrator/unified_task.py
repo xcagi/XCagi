@@ -345,7 +345,17 @@ def create_unified_task(
     context = dict(runtime_context or {})
     # Use the same server defaults before both creation and idempotent lookup.
     if not str(context.get("conversation_id") or context.get("session_id") or "").strip():
-        context["conversation_id"] = normalized_task_id
+        # A platform event owns a durable task without a chat history revision.
+        # The next native dispatch preserves this original absence of a conversation.
+        event = context.get("_employee_event_binding") or {}
+        if not (
+            context.get("source") == "employee_trigger"
+            and not context.get("tenant_id")
+            and isinstance(event, dict)
+            and event.get("employee_id") == params.get("employee_id")
+            and event.get("manifest_sha256")
+        ):
+            context["conversation_id"] = normalized_task_id
     if not str(context.get("workspace_id") or context.get("workspace") or "").strip():
         context["workspace_id"] = normalized_task_id
     tenant_id = str(context.get("tenant_id") or "")

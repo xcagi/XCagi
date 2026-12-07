@@ -146,9 +146,14 @@ def _collaboration_failure(employee_id: str, code: str, message: str) -> dict[st
 def _resolve_depends_on(manifest: dict[str, Any], config: dict[str, Any]) -> list[str]:
     if "management_skill_dependencies" in manifest:
         owners = load_duty_roster_document().get("management_skill_owners", {})
+        owner = manifest.get("id")
+        # These contracts retain every original role dependency. The owning
+        # employee already supplies its own capabilities in this invocation;
+        # opening another employee.context call for itself can recurse.
         return [
             "skill:" + key if key in owners else key
             for key in manifest["management_skill_dependencies"]
+            if (owners.get(key) or key) != owner
         ]
     deps: list[str] = []
     collab = config.get("collaboration") if isinstance(config.get("collaboration"), dict) else {}
@@ -221,12 +226,25 @@ class EmployeeOrchestrator:
         skill = (runtime_context or {}).get("_management_skill_id")
         root = "skill:" + skill if isinstance(skill, str) and owners.get(skill) == eid else eid
         cycle = self.graph.execution_cycle(root)
-        if cycle:
-            logger.warning("employee collaboration cycle rejected")
-            raise CollaborationPlanError(
-                "员工协作依赖存在环，未执行任何节点", "employee_dependency_cycle"
-            )
         order = self.graph.execution_order(root)
+        groups = {}
+        if cycle:
+            from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+
+            official = all_planned_duty_employee_ids()
+            if any(
+                (owners.get(node.removeprefix("skill:")) or node) not in official for node in order
+            ):
+                raise CollaborationPlanError(
+                    "员工协作依赖存在环，未执行任何节点", "employee_dependency_cycle"
+                )
+            # These are context reads. Mutually dependent roles each provide
+            # their own contract once; no role may sign off another's business work.
+            reachable = {node: set(self.graph.execution_order(node)) for node in order}
+            groups = {
+                node: {other for other in reachable[node] if node in reachable[other]}
+                for node in order
+            }
         if len(order) <= 1:
             return None
         if any(worker not in self.graph.edges for worker in order):
@@ -249,9 +267,22 @@ class EmployeeOrchestrator:
             raise CollaborationPlanError("员工上下文能力未注册")
         nodes: list[WorkflowNode] = []
         for node_eid in exec_order:
-            direct_deps = [
-                d for d in self.graph.edges.get(node_eid, []) if d in exec_order and d != node_eid
-            ]
+            if groups:
+                members = groups[node_eid]
+                prerequisites = {
+                    peer
+                    for member in members
+                    for dep in self.graph.edges.get(member, [])
+                    if dep not in members
+                    for peer in groups[dep]
+                }
+                direct_deps = [dep for dep in exec_order if dep in prerequisites]
+            else:
+                direct_deps = [
+                    dep
+                    for dep in self.graph.edges.get(node_eid, [])
+                    if dep in exec_order and dep != node_eid
+                ]
             skill_id = node_eid.removeprefix("skill:") if node_eid.startswith("skill:") else None
             if skill_id is not None and skill_id not in owners:
                 raise CollaborationPlanError("员工技能无承接者", "employee_dependency_missing")
@@ -274,6 +305,7 @@ class EmployeeOrchestrator:
                             "source": "employee_collaboration",
                             "client_surface": "employee_runtime",
                             "root_employee_id": eid,
+                            **({"management_context_source": "declared_duties"} if groups else {}),
                         },
                     },
                     depends_on=[task_ids[dependency] for dependency in direct_deps],
@@ -290,6 +322,22 @@ class EmployeeOrchestrator:
                 "include_root": include_root,
                 "objective": task,
                 "employee_task_ids": task_ids,
+                **(
+                    {
+                        "reciprocal_context_groups": [
+                            list(group)
+                            for group in sorted(
+                                {
+                                    tuple(sorted(group))
+                                    for group in groups.values()
+                                    if len(group) > 1
+                                }
+                            )
+                        ]
+                    }
+                    if groups
+                    else {}
+                ),
             },
         )
 
@@ -447,14 +495,23 @@ class EmployeeOrchestrator:
         # Inherit the server's tenant scope, never infer it from node inputs.
         current_tenant = current_tenant_id()
         declared_tenant = ctx.get("tenant_id")
-        if (
-            isinstance(declared_tenant, bool)
-            or (current_tenant is None and not declared_tenant)
-            or (
-                current_tenant is not None
-                and declared_tenant is not None
-                and str(declared_tenant) != str(current_tenant)
+        if current_tenant is None and not declared_tenant:
+            from app.application.admin_control.duty_dispatch import (
+                management_dispatch_target,
+                platform_employee_actor,
             )
+
+            if not (management_dispatch_target(employee_id) and platform_employee_actor(ctx)):
+                return _collaboration_failure(
+                    employee_id,
+                    "employee_tenant_scope_invalid",
+                    "员工协作必须绑定原租户或平台管理员",
+                )
+            ctx["tenant_id"] = ""
+        if isinstance(declared_tenant, bool) or (
+            current_tenant is not None
+            and declared_tenant is not None
+            and str(declared_tenant) != str(current_tenant)
         ):
             return _collaboration_failure(
                 employee_id, "employee_tenant_scope_invalid", "员工协作租户范围缺失或不一致"

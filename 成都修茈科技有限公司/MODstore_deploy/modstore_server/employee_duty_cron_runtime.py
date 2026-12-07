@@ -77,12 +77,17 @@ def _require_success(result: Any) -> dict[str, Any]:
     return result
 
 
-def _management_cron_handoff(employee_id: str, contract: dict[str, Any]) -> dict[str, Any] | None:
+def _management_cron_handoff(
+    employee_id: str, contract: dict[str, Any], task_brief: str
+) -> dict[str, Any] | None:
     from datetime import datetime, timedelta
 
     from apscheduler.triggers.cron import CronTrigger
     from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
-    from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+    from modstore_server.services.employee import (
+        ManagementDispatchRequired,
+        require_store_execution_id,
+    )
 
     try:
         require_store_execution_id(employee_id)
@@ -91,7 +96,9 @@ def _management_cron_handoff(employee_id: str, contract: dict[str, Any]) -> dict
     else:
         return None
     owner = detail["employee_id"]
-    skill = str(contract.get("management_skill_id") or detail.get("management_skill_id") or "")
+    skill = str(
+        contract.get("management_skill_id") or detail.get("management_skill_id") or ""
+    )
     if skill and MANAGEMENT_SKILL_OWNERS.get(skill) != owner:
         raise ValueError("管理技能与正式员工不匹配")
     if skill:
@@ -101,18 +108,25 @@ def _management_cron_handoff(employee_id: str, contract: dict[str, Any]) -> dict
     if not expression:
         from modstore_server.duty_workforce_contracts import workforce_assignments
 
-        expression = next((
-            str((row.get("trigger") or {}).get("cron") or "")
-            for row in workforce_assignments()
-            if row.get("employee_id") == owner and str(row.get("management_skill_id") or "") == skill
-        ), "")
+        expression = next(
+            (
+                str((row.get("trigger") or {}).get("cron") or "")
+                for row in workforce_assignments()
+                if row.get("employee_id") == owner
+                and str(row.get("management_skill_id") or "") == skill
+            ),
+            "",
+        )
     if not expression:
         raise ValueError("管理岗位缺少已登记的定时合同")
     from zoneinfo import ZoneInfo
 
     from modstore_server.duty_workforce_contracts import load_workforce_contracts
 
-    trigger = CronTrigger.from_crontab(expression, timezone=ZoneInfo(str(load_workforce_contracts()["timezone"])))
+    from modstore_server.services.employee import handoff_digest
+
+    timezone_name = str(contract.get("timezone") or load_workforce_contracts()["timezone"])
+    trigger = CronTrigger.from_crontab(expression, timezone=ZoneInfo(timezone_name))
     now = datetime.now(trigger.timezone)
     # Find the latest scheduled occurrence, including a delayed scheduler wakeup.
     lookback = timedelta(minutes=1)
@@ -123,12 +137,20 @@ def _management_cron_handoff(employee_id: str, contract: dict[str, Any]) -> dict
         if lookback >= timedelta(days=366 * 8):
             raise ValueError("定时合同没有已到期的时段")
         lookback *= 2
-    while (following := trigger.get_next_fire_time(candidate, now)) and following <= now:
+    while (
+        following := trigger.get_next_fire_time(candidate, now)
+    ) and following <= now:
         candidate = following
     return {
-        **detail, "ok": False, "status": "awaiting_host",
+        **detail,
+        "ok": False,
+        "status": "awaiting_host",
         "task_id": f"cron-{owner}-{skill or 'duty'}-{int(candidate.timestamp())}",
         "scheduled_for": candidate.isoformat(),
+        "cron": expression,
+        "timezone": str(trigger.timezone),
+        "contract_sha256": handoff_digest({k: v for k, v in contract.items() if k != "skills"}),
+        "task_brief_sha256": handoff_digest(task_brief),
         "requires_approval": contract.get("risk_level") not in {"low", "medium"},
     }
 
@@ -148,7 +170,7 @@ def execute_employee_cron_duty(
     from modstore_server.scheduler_runtime import DeferredJobRun, track_job_run
     from modstore_server.services.llm import resolve_platform_bench_llm
 
-    handoff = _management_cron_handoff(employee_id, work_contract)
+    handoff = _management_cron_handoff(employee_id, work_contract, task_brief)
     if handoff is not None:
         job_id = f"employee_cron:{handoff['employee_id']}"
         if skill := handoff.get("management_skill_id"):

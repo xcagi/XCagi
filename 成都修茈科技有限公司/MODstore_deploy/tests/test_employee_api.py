@@ -70,3 +70,40 @@ async def test_execute_endpoint_offloads_blocking_employee_runtime(monkeypatch) 
             "user_id": 7,
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("employee_id", "admin", "expected"),
+    [
+        ("top-architect", True, 409),
+        ("quality-validator", True, 410),
+        ("top-architect", False, 403),
+    ],
+)
+async def test_duty_exec_admission_does_not_create_a_store_run(
+    monkeypatch, employee_id, admin, expected
+):
+    from fastapi import HTTPException
+
+    user = types.SimpleNamespace(id=7, is_admin=admin)
+    monkeypatch.setattr(
+        employee_api,
+        "_user_may_execute_employee_pack",
+        lambda *_: pytest.fail("must reject before opening payload"),
+    )
+    monkeypatch.setattr(
+        employee_api,
+        "get_default_employee_client",
+        lambda: pytest.fail("must not create a store run"),
+    )
+    for method in (
+        employee_api.execute_employee_task_endpoint,
+        employee_api.execute_employee_task_file_endpoint,
+    ):
+        with pytest.raises(HTTPException) as denied:
+            await method(employee_id, task="fixture", db=object(), user=user)
+        assert denied.value.status_code == expected
+        if admin:
+            assert denied.value.detail["management_endpoint"] == "/api/agent/tasks"
+            assert "run_id" not in denied.value.detail

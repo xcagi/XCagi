@@ -109,6 +109,10 @@ def _authorized_registry(
                 continue
             params: dict[str, Any] = {}
             projected = deepcopy(metadata)
+            event = trusted.get("_employee_event_binding")
+            if (tool_id, action) == ("employee", "execute") and isinstance(event, dict):
+                params["employee_id"] = event.get("employee_id")
+                projected["input_schema"]["properties"]["employee_id"]["enum"] = [params["employee_id"]]
             if (tool_id, action) == ("business_db", "read"):
                 entity_schema = projected["input_schema"].get("properties", {}).get("entity", {})
                 entities = [
@@ -132,13 +136,11 @@ def _authorized_registry(
         if actions:
             visible[tool_id] = {**tool, "actions": actions}
     if not trusted.get("tenant_id"):
+        from app.infrastructure.auth.tenant_context import is_platform_admin
         from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
 
-        platform_employee_dispatch = (
-            actor.role == "admin"
-            and actor.tier == "admin"
-            and actor.tenant_id is None
-            and not trusted.get("_mod_authorization")
+        platform_employee_dispatch = is_platform_admin(actor) and not trusted.get(
+            "_mod_authorization"
         )
         if platform_employee_dispatch and "execute" in visible.get("employee", {}).get(
             "actions", {}
@@ -146,7 +148,8 @@ def _authorized_registry(
             employee_schema = visible["employee"]["actions"]["execute"]["input_schema"][
                 "properties"
             ]["employee_id"]
-            employee_schema["enum"] = sorted(all_planned_duty_employee_ids())
+            formal = all_planned_duty_employee_ids()
+            employee_schema["enum"] = sorted(formal.intersection(employee_schema.get("enum", formal)))
         approvals = _approval_required_actions(visible)
         for tool_id in list(visible):
             visible[tool_id]["actions"] = {
@@ -235,19 +238,22 @@ def available_employees(
         host_employee_denial,
     )
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
+    from app.infrastructure.auth.tenant_context import is_platform_admin
     from app.mod_sdk.employee_directory import build_employee_directory
 
-    _bound_actor(context)
+    platform = is_platform_admin(_bound_actor(context)) and not context.get("_mod_authorization")
     employee_actions = (workflow_registry(context).get("employee") or {}).get("actions") or {}
     if "list" not in employee_actions or actor_tool_denial("employee", "list", context):
         return []
-    directory = build_employee_directory(include_management=True)
+    directory = build_employee_directory(include_management=True, include_admin=bool(platform))
     if "execute" not in employee_actions or actor_tool_denial("employee", "execute", context):
         return []
+    selected_ids = employee_actions["execute"]["input_schema"]["properties"]["employee_id"].get("enum")
     employees = [
         {"employee_id": row["pack_id"], **row}
         for row in directory
-        if row.get("runtime_ok") is True
+        if (selected_ids is None or row["pack_id"] in selected_ids)
+        and row.get("runtime_ok") is True
         and row.get("enabled") is not False
         and (pack_dir := resolve_pack_dir(str(row["pack_id"]))) is not None
         and pack_has_direct_python_runtime(pack_dir)

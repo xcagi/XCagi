@@ -19,23 +19,103 @@ def management_dispatch_target(employee_id: str) -> bool:
 
 def platform_employee_actor(context: dict[str, Any]) -> bool:
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
+    from app.infrastructure.auth.tenant_context import is_platform_admin
 
     try:
         actor = _bound_actor(context)
     except AgentModAuthorizationError:
         return False
-    return (
-        actor.role == "admin"
-        and actor.tier == "admin"
-        and actor.tenant_id is None
-        and not context.get("_mod_authorization")
+    return is_platform_admin(actor) and not context.get("_mod_authorization")
+
+
+def original_automation_params(run: Any) -> dict[str, Any] | None:
+    """Resolve the admitted cron occurrence or verified subscription in its original SQL run."""
+    from app.application.employee_runtime.scheduler_canonical import cron_task_correlation
+    from app.application.workflow.workflow_types import plan_from_dict
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    context = run.metadata.get("runtime_context") or {}
+    if len(run.steps) != 1 or not platform_employee_actor(context):
+        return None
+    step = run.steps[0]
+    if (step.tool_id, step.action) != ("employee", "execute") or not management_dispatch_target(
+        step.params.get("employee_id")
+    ):
+        return None
+    if run.metadata.get("management_cron_dispatch") == canonical_digest(step.params):
+        if cron_task_correlation(run, context, plan_from_dict(run.metadata.get("plan"))):
+            return step.params
+    if context.get("source") == "employee_trigger" and context.get("_employee_event_binding"):
+        from app.application.employee_runtime.triggers import queued_employee_event_allowed
+
+        if queued_employee_event_allowed(context, step.params):
+            return step.params
+    return None
+
+
+def dispatch_automation(params: dict, context: dict) -> dict | None:
+    if context.get("source") not in {
+        "employee_cron",
+        "employee_trigger",
+    } or not management_dispatch_target(params.get("employee_id")):
+        return None
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+
+    run = get_agent_run_repository().get(str(context.get("run_id") or ""))
+    if run is None or original_automation_params(run) != params:
+        if params.get(
+            "employee_id"
+        ) == "user-customer-service-officer" and not platform_employee_actor(context):
+            return None
+        return {
+            "success": False,
+            "execution_state": "blocked",
+            "error_code": "original_automation_call_unavailable",
+        }
+    step = run.steps[0]
+    if step.step_id != context.get("step_id") or not any(
+        call.call_id == context.get("call_id")
+        and call.step_id == step.step_id
+        and call.params == params
+        for call in run.tool_calls
+    ):
+        return {
+            "success": False,
+            "execution_state": "blocked",
+            "error_code": "original_automation_call_unavailable",
+        }
+    receipt = dispatch_management_employee(
+        params, {**context, "parent_run_id": run.run_id, "turn_id": str(context["call_id"])}
     )
+    if receipt.get("error_code") or not receipt.get("run_id"):
+        return {**receipt, "success": False}
+    return {
+        **receipt,
+        "success": False,
+        "agent_run_id": receipt["run_id"],
+        "execution_state": receipt.get("execution_state") or "queued",
+    }
 
 
 def reserved_employee_child(run: Any, parent: Any) -> bool:
     """Allow a tenantless child only for its sealed platform account and reserved XiaoX call."""
     context = run.metadata.get("runtime_context") or {}
     original = parent.metadata.get("runtime_context") or {}
+    if run.metadata.get("management_dispatch_sha256") and original.get("source") in {
+        "employee_cron",
+        "employee_trigger",
+    }:
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+        selected = original_automation_params(parent)
+        return bool(
+            selected
+            and run.intent == "xiaox.runtime"
+            and context.get("parent_run_id") == parent.run_id
+            and context.get("_actor_authorization") == original.get("_actor_authorization")
+            and (run.metadata.get("_xiaox_input_data") or {}).get("employee_call") == selected
+            and run.metadata["management_dispatch_sha256"] == canonical_digest(selected)
+        )
     if (
         len(run.steps) != 1
         or parent.metadata.get("runtime_type") != "xiaox"

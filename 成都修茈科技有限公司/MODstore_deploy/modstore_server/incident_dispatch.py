@@ -25,9 +25,14 @@ def _ticket_dispatch_blocked(payload: dict[str, Any], event_type: str) -> bool:
         )
 
 
-def management_event_handoffs(db, event_id: int, event_type: str, source: str) -> list[dict]:
+def management_event_handoffs(
+    db, event_id: int, event_type: str, source: str
+) -> list[dict]:
     """Keep distinct owner skills and explicitly bound legacy work on the original incident."""
-    from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS, is_planned_duty_employee_id
+    from modstore_server.duty_roster import (
+        MANAGEMENT_SKILL_OWNERS,
+        is_planned_duty_employee_id,
+    )
     from modstore_server.duty_workforce_contracts import workforce_event_bindings
 
     def matches(key: str) -> bool:
@@ -44,7 +49,9 @@ def management_event_handoffs(db, event_id: int, event_type: str, source: str) -
     # Preserve these for a host approval without granting unattended scope.
     rows = db.query(facade.EmployeeTriggerBinding).filter(
         facade.EmployeeTriggerBinding.is_active.is_(True),
-        facade.EmployeeTriggerBinding.event_type.in_({event_type, f"{event_type}:{source}"}),
+        facade.EmployeeTriggerBinding.event_type.in_(
+            {event_type, f"{event_type}:{source}"}
+        ),
     )
     reviewed_owners = {owner for owner, _ in duties}
     for row in rows:

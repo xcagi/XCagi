@@ -15,6 +15,14 @@ from threading import Lock
 from typing import Any, Dict, Iterable, List, Optional, Tuple, cast
 
 
+def handoff_digest(value: Any) -> str:
+    import hashlib
+    import json
+
+    encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 class ManagementDispatchRequired(PermissionError):
     """The standalone store has no management-host actor session."""
 
@@ -37,10 +45,15 @@ class ManagementDispatchRequired(PermissionError):
 
 
 def is_migrated_store_product(employee_id: str) -> bool:
-    from modstore_server.duty_roster import is_retired_duty_employee_id, normalize_employee_pack_id
+    from modstore_server.duty_roster import (
+        is_retired_duty_employee_id,
+        normalize_employee_pack_id,
+    )
 
     pid = normalize_employee_pack_id(employee_id).replace("_", "-")
-    return pid.startswith("store-") and is_retired_duty_employee_id(pid.removeprefix("store-"))
+    return pid.startswith("store-") and is_retired_duty_employee_id(
+        pid.removeprefix("store-")
+    )
 
 
 def require_store_execution_id(employee_id: str) -> None:
@@ -52,7 +65,9 @@ def require_store_execution_id(employee_id: str) -> None:
 
     pid = normalize_employee_pack_id(employee_id).replace("_", "-")
     if pid in MANAGEMENT_SKILL_OWNERS:
-        raise ManagementDispatchRequired(pid, MANAGEMENT_SKILL_OWNERS[pid], retired=True)
+        raise ManagementDispatchRequired(
+            pid, MANAGEMENT_SKILL_OWNERS[pid], retired=True
+        )
     if is_planned_duty_employee_id(pid):
         raise ManagementDispatchRequired(pid, pid, retired=False)
 

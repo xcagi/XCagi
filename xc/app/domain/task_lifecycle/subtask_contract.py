@@ -201,7 +201,7 @@ class SubtaskSource(_StrictModel):
 class SubtaskWorkspace(_StrictModel):
     workspace_id: str = Field(default="", max_length=160)
     path: str = Field(default="", max_length=1024)
-    isolation: Literal["task", "worktree", "directory", "business_workspace"] = "task"
+    isolation: Literal["task", "worktree", "directory", "business_workspace", "host_workspace"] = "task"
 
 
 class SubtaskContract(_StrictModel):
@@ -291,11 +291,11 @@ class SubtaskContract(_StrictModel):
             and (
                 self.relation != "subtask"
                 or self.mod_id
-                or self.allowed_actions != ["super_employee.develop"]
+                or self.allowed_actions not in (["super_employee.develop"], ["employee.execute"])
                 or self.required_capabilities != self.allowed_actions
             )
         ):
-            raise ValueError("tenantless scope requires a single management engineering action")
+            raise ValueError("tenantless scope requires a single reserved platform management action")
         if (self.revision == 1) != (self.previous_digest is None):
             raise ValueError("a revision must link its previous frozen digest")
         for values in (self.dependency_task_ids, self.allowed_actions, self.forbidden_actions):

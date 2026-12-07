@@ -127,7 +127,7 @@ async function loadEmployees() {
   try {
     const rows = await fetchEmployeeDirectory({ force: true })
     if (version !== scopeVersion || request !== directoryRequest) return
-    employees.value = rows
+    employees.value = isAdminConsoleSpa() ? rows.filter(row => row.management_employee === true) : rows
     const requested = String(route.query.employee || '')
     if (!pendingSubmission.value && employees.value.some((e) => e.pack_id === requested && e.runtime_ok)) employeeId.value = requested
   } catch {

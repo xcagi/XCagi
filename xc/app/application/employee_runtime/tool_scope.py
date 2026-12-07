@@ -188,13 +188,22 @@ def store_employee_denial(
     """The storefront edition of a management skill uses its own live entitlement."""
     from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 
-    store_id = next((
-        name for name in employee_ids
-        if name.startswith("store-") and is_retired_duty_employee_id(name.removeprefix("store-"))
-    ), None)
+    product_ids = (str(name or "").strip().lower().replace("_", "-") for name in employee_ids)
+    store_id = next(
+        (
+            name
+            for name in product_ids
+            if name.startswith("store-")
+            and is_retired_duty_employee_id(name.removeprefix("store-"))
+        ),
+        None,
+    )
     if store_id is None:
         return None
-    if payload.get("handler") == "specialized" or "assignments" in payload:
+    if (
+        str(payload.get("handler") or "").strip().lower() == "specialized"
+        or "assignments" in payload
+    ):
         return {
             "success": False,
             "error_code": "employee_host_admin_required",
@@ -203,7 +212,11 @@ def store_employee_denial(
 
     from app.db import HostSessionLocal
     from app.db.models.user import Session as UserSession
-    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor, _check_row
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError,
+        _bound_actor,
+        _check_row,
+    )
 
     try:
         with HostSessionLocal() as db:

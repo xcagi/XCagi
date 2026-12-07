@@ -146,7 +146,7 @@ class TestHandleSpecialized:
         )
         assert result["ok"] is True
         assert "employees" in result
-        assert len(result["employees"]) >= 52
+        assert len(result["employees"]) == 12
 
     @pytest.mark.asyncio
     async def test_validate_employee_pack_valid(self):
@@ -156,7 +156,7 @@ class TestHandleSpecialized:
             {
                 "handler": "specialized",
                 "tool": "validate_employee_pack",
-                "params": {"pack_id": "fhd-core-maintainer"},
+                "params": {"pack_id": "top-architect"},
             },
             {},
         )

@@ -17,6 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,9 @@ def append_digest_backlog(entry: Dict[str, Any]) -> str:
         **entry,
         "at": datetime.now(UTC).isoformat(),
     }
+    target = str(entry.get("employee_id") or _DISPATCH_LINE_DEFAULT_EMPLOYEE.get(str(entry.get("dispatch_line") or "P-S")) or "")
+    if target in MANAGEMENT_SKILL_OWNERS:
+        row.update(employee_id=MANAGEMENT_SKILL_OWNERS[target], management_skill_id=target)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
     return str(path)
@@ -175,7 +179,10 @@ def format_backlog_entries_as_vibe_sections(entries: Sequence[Dict[str, Any]]) -
         if not brief:
             continue
         route = str(row.get("route_id") or row.get("trigger") or "event").strip()
-        sections.append(f"## [{eid}]\n- **{pri}** [事件轨·{route}] {brief}")
+        owner = MANAGEMENT_SKILL_OWNERS.get(eid, eid)
+        skill = str(row.get("management_skill_id") or eid)
+        label = f" · 技能 [{skill}]" if MANAGEMENT_SKILL_OWNERS.get(skill) == owner else ""
+        sections.append(f"## [{owner}]{label}\n- **{pri}** [事件轨·{route}] {brief}")
     return "\n\n".join(sections).strip()
 
 

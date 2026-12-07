@@ -52,7 +52,7 @@ _LINE_LABEL = {
     DISPATCH_SR: "S-R 归档线",
 }
 
-_SECTION_RE = re.compile(r"(?ms)^## \[(?P<eid>[^\]]+)\][^\n]*\n(?P<body>.*?)(?=^## \[|\Z)")
+_SECTION_RE = re.compile(r"(?ms)^## \[(?P<eid>[^\]]+)\](?: · 技能 \[(?P<skill>[^\]]+)\])?[^\n]*\n(?P<body>.*?)(?=^## \[|\Z)")
 
 
 def _six_line_map_path() -> Path:
@@ -166,8 +166,9 @@ def _parse_employee_sections(markdown: str) -> List[Tuple[str, str]]:
     for m in _SECTION_RE.finditer(text):
         eid = str(m.group("eid") or "").strip()
         body = str(m.group("body") or "").strip()
+        skill = m.group("skill")
         if eid:
-            sections.append((eid, body))
+            sections.append((skill if skill and MANAGEMENT_SKILL_OWNERS.get(skill) == eid else eid, body))
     return sections
 
 
@@ -234,7 +235,7 @@ def split_vibe_prep_to_production_lines(
         for eid, body in _parse_employee_sections(source_md):
             line = pick_dispatch_line(eid, emp_lines, list_kind=list_kind)
             owner = MANAGEMENT_SKILL_OWNERS.get(eid, eid)
-            skill_label = f" · 技能 {eid}" if owner != eid else ""
+            skill_label = f" · 技能 [{eid}]" if owner != eid else ""
             section_md = f"## [{owner}]{skill_label}\n{body}".strip()
             buckets[line][list_kind].append(section_md)
             routing.append(

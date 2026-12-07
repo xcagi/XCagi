@@ -84,9 +84,8 @@ def _scope(run: Any) -> tuple[str, str, str]:
 
 
 def platform_management_child(run: Any, parent: Any) -> bool:
-    from app.application.super_employee.engineering_action import matches_reserved_engineering_child
-
     from app.application.admin_control.duty_dispatch import reserved_employee_child
+    from app.application.super_employee.engineering_action import matches_reserved_engineering_child
 
     return matches_reserved_engineering_child(run, parent) or reserved_employee_child(run, parent)
 

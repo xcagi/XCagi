@@ -7,7 +7,6 @@ import logging
 from typing import Any
 from uuid import uuid4
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.employee_runtime.loader import (
     list_installed_pack_records,
     verify_direct_python_pack_trust,
@@ -20,6 +19,7 @@ from app.domain.employee.events import (
     EVENT_TASK_FAILED,
 )
 from app.domain.employee.trigger_binding import TriggerBinding
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from app.utils.time import utc_now_naive
 
@@ -188,9 +188,14 @@ def bind_employee_event(
     )
 
     data = {k: v for k, v in payload.items() if k != EVENT_RECEIPT}
-    if not runtime_context.get("tenant_id") or validate_actor_context(runtime_context):
+    from app.application.admin_control.duty_dispatch import management_dispatch_target, platform_employee_actor
+
+    platform = platform_employee_actor(runtime_context) if not runtime_context.get("tenant_id") else False
+    if (not runtime_context.get("tenant_id") and not platform) or validate_actor_context(runtime_context):
         raise AgentModAuthorizationError("员工事件需要有效的原租户与登录授权")
     bindings = _trigger_recipient_bindings(event_type, data)
+    if platform:
+        bindings = {owner: binding for owner, binding in bindings.items() if management_dispatch_target(owner)}
     if not bindings:
         return data
     # The existing event log holds references and the digest of the original sealed
@@ -214,6 +219,7 @@ def bind_employee_event(
         )
         if key in runtime_context
     }
+    scope.setdefault("tenant_id", "")
     if any(binding.required_autonomy_level is not None for _, binding in bindings.values()):
         # Freeze the publisher's host-resolved identity before the bus can delay delivery.
         scope["life_id"] = _event_life_id(runtime_context)
@@ -393,7 +399,7 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
             idempotency_key=identifier,
             workspace_root=str(workspace_root()),
         )
-        with tenant_scope(int(context["tenant_id"])):
+        with tenant_scope(int(context["tenant_id"]) if context.get("tenant_id") else None):
             if actor_tool_denial("employee", "execute", context, params):
                 return
             admission = create_unified_task(

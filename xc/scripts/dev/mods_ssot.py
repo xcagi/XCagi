@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import filecmp
 import hashlib
+import json
 import shutil
 import sys
 import tempfile
@@ -47,7 +48,26 @@ ON_DEMAND_EXPORT_MODS = frozenset(
         "xcagi-workflow-employee-shipment-mgmt",
     }
 )
-SOURCE_ONLY_MODS = frozenset({"sunbird-attendance-custom"})
+
+
+def _store_employee_ids() -> frozenset[str]:
+    # Legacy script-only workspaces lack the roster. Reserve the storefront
+    # namespace only within its employee source directory in those workspaces.
+    roster = ROOT / "config" / "duty_roster.json"
+    if roster.is_file():
+        doc = json.loads(roster.read_text(encoding="utf-8"))
+        owners = doc.get("management_skill_owners")
+        if owners is not None:
+            if not isinstance(owners, dict):
+                raise ValueError("management_skill_owners must map retired roles to active employees")
+            return frozenset(f"store-{skill}" for skill in owners)
+    return frozenset(
+        path.parent.name for path in (SSOT_ROOT / "employees").glob("store-*/manifest.json")
+    )
+
+
+# Market employees ship as signed packages with a separate entitlement check.
+SOURCE_ONLY_MODS = frozenset({"sunbird-attendance-custom"}) | _store_employee_ids()
 
 # debt19 (#2631): XCAGI dual-tree shrink — SSOT remains xc/mods; these mods intentionally
 # have no xc/XCAGI/mods export (avoids blueprints.py / dual-copy growth).

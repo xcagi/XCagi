@@ -85,6 +85,7 @@ def employee_access(tmp_path, monkeypatch):
     monkeypatch.setenv("MODSTORE_EMPLOYEE_MANIFEST_LIBRARY_FALLBACK", "1")
     monkeypatch.setattr("modman.repo_config.resolved_library", lambda _cfg: library)
     monkeypatch.setattr(employee_executor, "get_session_factory", lambda: factory)
+    monkeypatch.setattr("modstore_server.retort_experiment_runtime.get_session_factory", lambda: factory)
     monkeypatch.setattr("modstore_server.db.catalog.get_session_factory", lambda: factory)
     monkeypatch.setattr("modstore_server.workflow_engine.get_session_factory", lambda: factory)
     monkeypatch.setattr(
@@ -653,28 +654,63 @@ def test_graph_entry_rejects_orphaned_legacy_owner(employee_access, owner_id):
         assert db.query(WorkflowExecution).count() == 0
 
 
-@pytest.mark.parametrize("employee_id", ["top_architect", "TOP-ARCHITECT", "quality_validator"])
+@pytest.mark.parametrize(
+    "employee_id", ["top_architect", "TOP-ARCHITECT", "quality_validator"]
+)
 @pytest.mark.parametrize("uid", [0, 606])
-def test_duty_execution_always_belongs_to_xiaox(employee_access, monkeypatch, employee_id, uid):
+def test_duty_execution_always_belongs_to_xiaox(
+    employee_access, monkeypatch, employee_id, uid
+):
     from modstore_server.services.employee import ManagementDispatchRequired
 
-    monkeypatch.setattr(employee_executor, "get_session_factory", lambda: pytest.fail("unexpected database access"))
+    monkeypatch.setattr(
+        employee_executor,
+        "get_session_factory",
+        lambda: pytest.fail("unexpected database access"),
+    )
     with pytest.raises(ManagementDispatchRequired) as caught:
-        InProcessEmployeeRuntimeClient().execute_task(employee_id=employee_id, task="fixture", user_id=uid)
+        InProcessEmployeeRuntimeClient().execute_task(
+            employee_id=employee_id, task="fixture", user_id=uid
+        )
     assert caught.value.detail["management_endpoint"] == "/api/agent/tasks"
     assert "run_id" not in caught.value.detail
 
 
-def test_store_sku_uses_its_own_entitlement_in_standalone_runtime(employee_access, monkeypatch):
+def test_store_sku_uses_its_own_entitlement_in_standalone_runtime(
+    employee_access, monkeypatch
+):
     from modstore_server import employee_runtime
 
     sku = "store-quality-validator"
     with employee_access.factory() as db:
-        db.add(CatalogItem(pkg_id=sku, name=sku, version="1.0", author_id=101, is_public=False, artifact="employee_pack"))
+        db.add(
+            CatalogItem(
+                pkg_id=sku,
+                name=sku,
+                version="1.0",
+                author_id=101,
+                is_public=False,
+                artifact="employee_pack",
+            )
+        )
         db.flush()
-        db.add(Entitlement(catalog_id=db.query(CatalogItem).filter_by(pkg_id=sku).one().id, user_id=303, entitlement_type="purchase", is_active=True))
+        db.add(
+            Entitlement(
+                catalog_id=db.query(CatalogItem).filter_by(pkg_id=sku).one().id,
+                user_id=303,
+                entitlement_type="purchase",
+                is_active=True,
+            )
+        )
         db.commit()
         for uid in [0, 202, 606]:
             with pytest.raises(PermissionError):
-                employee_runtime.load_employee_pack_resolved(db, sku, user_id=uid or None, execute=True)
-        assert employee_runtime.load_employee_pack_resolved(db, sku, user_id=303, execute=True)["pack_id"] == sku
+                employee_runtime.load_employee_pack_resolved(
+                    db, sku, user_id=uid or None, execute=True
+                )
+        assert (
+            employee_runtime.load_employee_pack_resolved(
+                db, sku, user_id=303, execute=True
+            )["pack_id"]
+            == sku
+        )

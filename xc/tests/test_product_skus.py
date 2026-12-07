@@ -140,3 +140,31 @@ def test_legacy_flat_exports_regenerate_and_detect_drift(tmp_path):
     assert run("check").returncode == 0
     shutil.rmtree(tmp_path / "mods/attendance-industry")
     assert run("check").returncode == 1
+
+
+def test_legacy_export_without_roster_reserves_only_store_employee_sources(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    script = tmp_path / "scripts/dev/mods_ssot.py"
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(root / "scripts/dev/mods_ssot.py", script)
+    for source in ("employees/store-auditor", "employees/office-worker", "tools/store-receipt"):
+        directory = tmp_path / "mods" / source
+        directory.mkdir(parents=True)
+        (directory / "manifest.json").write_text("{}", encoding="utf-8")
+
+    def run(*args):
+        return subprocess.run([sys.executable, str(script), *args], capture_output=True)
+
+    output = tmp_path / "XCAGI/mods"
+    assert run("sync").returncode == 0
+    assert {entry.name for entry in output.iterdir()} == {"office-worker", "store-receipt"}
+    assert run("check", "--mod", "store-auditor").returncode == 0
+    assert run("sync", "--mod", "store-auditor").returncode != 0
+    assert not (output / "store-auditor").exists()
+    (output / "store-auditor").mkdir()
+    assert run("check", "--mod", "store-auditor").returncode != 0
