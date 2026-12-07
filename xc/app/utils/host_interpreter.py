@@ -14,6 +14,10 @@ class InterpreterIdentityError(ValueError):
     """The original approval cannot authorize starting this interpreter."""
 
 
+def _open_file(name: str, flags: int) -> int:
+    return os.open(name, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+
+
 def _file_state(info: os.stat_result) -> tuple[int, ...]:
     return (
         info.st_dev,
@@ -35,8 +39,7 @@ def checked_interpreter(program: str, *, expected: dict | None = None):
         if not path.is_absolute():
             raise InterpreterIdentityError("host Python must have an absolute path")
         resolved = path.resolve(strict=True)
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        stream = open(path, "rb", opener=lambda name, _: os.open(name, flags))
+        stream = open(path, "rb", opener=_open_file)
     except (OSError, RuntimeError) as exc:
         raise InterpreterIdentityError("host Python cannot be opened for verification") from exc
     with stream:
@@ -47,12 +50,15 @@ def checked_interpreter(program: str, *, expected: dict | None = None):
                     "host Python has no verifiable executable file identity"
                 )
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if (
-                _file_state(info) != _file_state(os.fstat(stream.fileno()))
-                or _file_state(info) != _file_state(path.stat())
-                or resolved != path.resolve(strict=True)
-            ):
-                raise InterpreterIdentityError("host Python changed during verification")
+            # Windows derives executable mode differently for stat(path) and
+            # fstat(fd). Reopen the launch path and compare like-for-like handles.
+            with open(path, "rb", opener=_open_file) as named:
+                if (
+                    _file_state(info) != _file_state(os.fstat(stream.fileno()))
+                    or _file_state(info) != _file_state(os.fstat(named.fileno()))
+                    or resolved != path.resolve(strict=True)
+                ):
+                    raise InterpreterIdentityError("host Python changed during verification")
             launch = {}
             if sys.platform.startswith("linux"):
                 descriptor = f"/proc/self/fd/{stream.fileno()}"

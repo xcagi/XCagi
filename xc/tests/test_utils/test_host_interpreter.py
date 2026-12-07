@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 
 from app.mod_sdk.employee_tools.processes import CommandRunner
-from app.utils.host_interpreter import InterpreterIdentityError, interpreter_identity
+from app.utils.host_interpreter import (
+    InterpreterIdentityError,
+    checked_interpreter,
+    interpreter_identity,
+)
 
 
 def test_approved_native_venv_starts_with_its_own_prefix(tmp_path):
@@ -76,6 +80,9 @@ def test_content_commitment_distinguishes_normal_file_edits_without_starting_the
     second = interpreter_identity(str(sample))
     assert first["size"] == second["size"] and first["inode"] == second["inode"]
     assert first["sha256"] != second["sha256"]
+    with pytest.raises(InterpreterIdentityError, match="differs"):
+        with checked_interpreter(str(sample), expected=first):
+            pytest.fail("changed contents must not reach the launch boundary")
 
 
 def test_unsupported_host_cannot_issue_an_interpreter_identity(monkeypatch):
