@@ -126,5 +126,5 @@ def test_local_crm_sync_preserves_payment_committed_by_another_writer(
     assert result.status_code == 200 and result.json()["success"]
     stored = json.loads(record.read_bytes())
     assert stored["reconciliation"] == confirmed
-    assert stored["stage"] == "reconciled"
+    assert stored["stage"] == original["stage"]
     assert stored["crm_funnel_synced_at"]

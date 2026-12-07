@@ -524,19 +524,16 @@ def record_reconciliation(
     username: str = "",
     source: str = "manual",
 ) -> dict[str, Any]:
-    """记录回款核销，并把流水线推进到「已核销」阶段（闭环终点）。
+    """记录回款事实；仅同一订单的已确认签收可以完成交付闭环。"""
+    from app.domain.shared_services.user_cs_delivery_signoff import confirmed_delivery
 
-    - 若尚未交付，先推进到 delivered，再置为 reconciled。
-    - 幂等：重复核销会覆盖 reconciliation 记录与时间戳。
-    """
     uid = int(market_user_id)
     amount = str(amount_yuan or "").strip()
     ref = str(order_ref or "").strip()
 
     def reconcile(doc: dict[str, Any]) -> bool:
-        if _stage_rank(doc.get("stage")) < _stage_rank("delivered"):
-            apply_pipeline_stage(doc, "delivered", source, "交付完成待核销")
-        apply_pipeline_stage(doc, "reconciled", source, "回款核销")
+        if ref and confirmed_delivery(doc, ref):
+            apply_pipeline_stage(doc, "reconciled", source, "签收订单已回款核销")
         doc["reconciliation"] = {
             "status": "reconciled",
             "amount_yuan": amount,
@@ -561,28 +558,26 @@ def build_closed_loop_status(market_user_id: int, *, username: str = "") -> dict
     """输出「订单 → 交付 → 签收 → 回款核销」闭环状态，供 AGI 编排层观察。"""
     doc = load_pipeline(int(market_user_id), username=username)
     stage = str(doc.get("stage") or "idle")
-    delivery = doc.get("delivery")
-    delivery = delivery if isinstance(delivery, dict) else {}
+    from app.domain.shared_services.user_cs_delivery_signoff import confirmed_delivery
+
     rec = doc.get("reconciliation")
     rec = rec if isinstance(rec, dict) else {}
     reconciled = rec.get("status") == "reconciled"
-    closed = stage == "reconciled" and reconciled
-    logger.info(
-        "闭环状态查询 uid=%s stage=%s delivered=%s reconciled=%s closed=%s",
-        int(market_user_id),
-        stage,
-        stage in ("delivered", "reconciled"),
-        reconciled,
-        closed,
-    )
+    order_ref = rec.get("order_ref")
+    receipt = confirmed_delivery(doc, order_ref if reconciled else None)
+    delivered = bool(receipt and (not reconciled or order_ref))
+    closed = delivered and reconciled
+    if closed:
+        stage = "reconciled"
     return {
         "market_user_id": int(market_user_id),
         "stage": stage,
         "stage_label": _STAGE_LABELS.get(stage, stage),
-        "delivered": stage in ("delivered", "reconciled"),
+        "delivered": delivered,
         "signoff": {
-            "signoff_id": delivery.get("signoff_id"),
-            "confirmed_at": delivery.get("signoff_confirmed_at"),
+            "signoff_id": (receipt or {}).get("signoff_id"),
+            "confirmed_at": (receipt or {}).get("confirmed_at"),
+            "order_ref": (receipt or {}).get("order_ref"),
         },
         "reconciled": reconciled,
         "reconciliation": rec,

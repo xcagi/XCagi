@@ -540,7 +540,7 @@ def test_customer_edits_preserve_a_concurrent_payment(bridge, monkeypatch, route
         outcome = response.result(timeout=5)
     assert outcome.status_code == 200 and outcome.json()["success"]
     doc = json.loads(pipelines._pipeline_file(uid).read_bytes())
-    assert doc["reconciliation"] == confirmed and doc["stage"] == "reconciled"
+    assert doc["reconciliation"] == confirmed and doc["stage"] == "idle"
     if route == "contract/fields":
         assert doc["contract_fields"]["party_a_name"] == "local"
     else:
@@ -564,7 +564,7 @@ def test_contract_amount_persists_exact_cents(bridge, amount, cents):
     assert record["payment"]["contract_amount_cents"] == cents
 
 
-def test_starting_a_plan_after_payment_keeps_the_confirmed_stage(bridge):
+def test_starting_a_plan_after_prepayment_preserves_the_receipt(bridge):
     uid = 7462
     receipt = pipelines.record_reconciliation(uid, amount_yuan="7.25", order_ref="ORDER-7462")
     response = bridge.client.put(
@@ -573,5 +573,5 @@ def test_starting_a_plan_after_payment_keeps_the_confirmed_stage(bridge):
     )
     assert response.status_code == 200 and response.json()["success"]
     stored = pipelines.load_pipeline(uid)
-    assert stored["reconciliation"] == receipt["reconciliation"] and stored["stage"] == "reconciled"
+    assert stored["reconciliation"] == receipt["reconciliation"] and stored["stage"] == "delivering"
     assert stored["delivery"]["expected_delivery_at"] == "2026-12-30"

@@ -238,8 +238,9 @@ export function useContractDelivery(ctx: WorkbenchCtx) {
         market_user_id: selectedUserId.value,
         username: selectedEnterpriseUser.value?.username || '',
       })
-      const p = (res as { data?: { pipeline?: Record<string, unknown> } })?.data?.pipeline
-      if (p) ctx.applyPipelineFromDoc(p, { resetDraft: true })
+      const result = res as { success?: boolean; error?: string }
+      if (!result?.success) throw new Error(result?.error || '签收操作失败')
+      await ctx.loadPipelineForCustomer()
       await appAlert('已发起签收请求')
     } catch (e) {
       await appAlert(e instanceof Error ? e.message : '发起签收失败')
@@ -259,9 +260,10 @@ export function useContractDelivery(ctx: WorkbenchCtx) {
         username: selectedEnterpriseUser.value?.username || '',
         signoff_id: sid,
       })
-      const p = (res as { data?: { pipeline?: Record<string, unknown> } })?.data?.pipeline
-      if (p) ctx.applyPipelineFromDoc(p, { resetDraft: true })
-      await appAlert('签收已确认，阶段已更新为「已交付」')
+      const result = res as { success?: boolean; error?: string }
+      if (!result?.success) throw new Error(result?.error || '签收操作失败')
+      await ctx.loadPipelineForCustomer()
+      await appAlert('签收已确认')
     } catch (e) {
       await appAlert(e instanceof Error ? e.message : '确认签收失败')
     } finally {

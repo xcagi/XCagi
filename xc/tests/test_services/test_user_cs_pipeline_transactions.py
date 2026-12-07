@@ -57,10 +57,10 @@ def test_terminated_reconciliation_publishes_only_the_previous_or_complete_state
             assert not status["closed"]
         else:
             doc = json.loads(path.read_bytes())
-            assert status["closed"] and status["reconciled"]
+            assert not status["closed"] and status["reconciled"]
             assert status["reconciliation"] == doc["reconciliation"]
             assert doc["reconciliation"]["order_ref"] == "ORDER-702"
-            assert [e["stage"] for e in doc["timeline"]] == ["delivered", "reconciled"]
+            assert doc["timeline"] == []
     finally:
         if worker.is_alive():
             worker.terminate()
@@ -176,7 +176,7 @@ def test_customer_operations_and_payment_commit_both_effects_across_processes(
         assert doc[field] and doc["reconciliation"]["order_ref"] == "ORDER-702"
         if other_operation is _paused_intake:
             assert any(entry["source"] == "demand_intake" for entry in doc["timeline"])
-        assert pipelines.build_closed_loop_status(702)["closed"]
+        assert not pipelines.build_closed_loop_status(702)["closed"]
     finally:
         resume.set()
         for worker in (writer, payment):
@@ -213,7 +213,7 @@ def test_stage_without_receipt_stays_open_across_reload(tmp_path, monkeypatch):
     assert status["stage"] == "reconciled" and not status["reconciled"] and not status["closed"]
     committed = pipelines.record_reconciliation(702, amount_yuan="0.00", order_ref="FREE-702")
     assert committed["reconciliation"]["order_ref"] == "FREE-702"
-    assert pipelines.build_closed_loop_status(702)["closed"]
+    assert not pipelines.build_closed_loop_status(702)["closed"]
 
 
 def test_public_stage_and_intake_are_a_single_commit_and_invalid_input_preserves_it(
@@ -246,3 +246,77 @@ def test_public_stage_and_intake_are_a_single_commit_and_invalid_input_preserves
             url + "/stage", json={"market_user_id": 707, "stage": "invalid", "intake_sent": True}
         )
         assert not refused.json()["success"] and before == path.read_bytes() and len(published) == 1
+
+
+@pytest.mark.parametrize("paid_first", [True, False])
+def test_registered_signoff_and_payment_commute(tmp_path, monkeypatch, paid_first):
+    from app.domain.shared_services.order_event_bridge import _record_reconciliation_if_user
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    root = "/api/mod/xcagi-customer-service-bridge/user-cs"
+    uid = 702
+    body = {"market_user_id": uid}
+    paid = {"user_id": uid, "out_trade_no": "SO-702", "total_amount": "3.25"}
+    with _registered_client() as client:
+        fields = {**body, "values": {"expected_out_trade_no": "SO-702"}}
+        assert client.put(f"{root}/contract/fields", json=fields).json()["success"]
+        if paid_first:
+            assert _record_reconciliation_if_user(paid)
+            before = pipelines.build_closed_loop_status(uid)
+            assert before["reconciled"] and not before["delivered"] and not before["closed"]
+        requested = client.post(f"{root}/delivery/signoff/request", json=body).json()["data"]
+        sid = requested["signoff_id"]
+        endpoint = f"{root}/delivery/signoff/confirm"
+        assert not client.post(endpoint, json={"market_user_id": 703, "signoff_id": sid}).json()["success"]
+        confirmed = client.post(endpoint, json={**body, "signoff_id": sid}).json()["data"]
+        if not paid_first:
+            before = pipelines.build_closed_loop_status(uid)
+            assert before["delivered"] and not before["reconciled"] and not before["closed"]
+            assert _record_reconciliation_if_user(paid)
+        first = pipelines.build_closed_loop_status(uid)
+        assert first["stage"] == "reconciled" and first["closed"]
+        assert first["reconciliation"]["order_ref"] == first["signoff"]["order_ref"] == "SO-702"
+        assert first["signoff"]["confirmed_at"] == confirmed["confirmed_at"]
+        replay = client.post(endpoint, json={**body, "signoff_id": sid}).json()["data"]
+        assert replay["confirmed_at"] == confirmed["confirmed_at"]
+        assert pipelines.build_closed_loop_status(uid) == first
+        assert _record_reconciliation_if_user({**paid, "out_trade_no": "OTHER"})
+        assert not pipelines.build_closed_loop_status(uid)["closed"]
+
+
+def test_retry_recovers_confirmed_receipt_after_pipeline_write_failure(tmp_path, monkeypatch):
+    from app.domain.shared_services import user_cs_delivery_signoff as signoffs
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    doc = pipelines.load_pipeline(702)
+    doc["contract_fields"] = {"expected_out_trade_no": "ORDER-702"}
+    pipelines.save_pipeline(doc)
+    _reconcile(str(tmp_path))
+    sid = signoffs.create_signoff_request(702)["signoff_id"]
+    with monkeypatch.context() as failure:
+        def interrupt(*args):
+            raise OSError("simulated pipeline publication failure")
+
+        failure.setattr(pipelines, "_write_pipeline_file", interrupt)
+        with pytest.raises(OSError, match="publication failure"):
+            signoffs.confirm_signoff(sid, market_user_id=702)
+    status = pipelines.build_closed_loop_status(702)
+    assert status["closed"] and status["signoff"]["signoff_id"] == sid
+    recovered = signoffs.confirm_signoff(sid, market_user_id=702)
+    assert recovered["confirmed_at"] == status["signoff"]["confirmed_at"]
+    assert pipelines.load_pipeline(702)["stage"] == "reconciled"
+
+
+def test_unbound_legacy_receipt_cannot_close_new_order(tmp_path, monkeypatch):
+    from app.domain.shared_services import user_cs_delivery_signoff as signoffs
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    first = signoffs.create_signoff_request(702)
+    assert signoffs.create_signoff_request(702) == first
+    signoffs.confirm_signoff(first["signoff_id"], market_user_id=702)
+    _reconcile(str(tmp_path))
+    assert not pipelines.build_closed_loop_status(702)["closed"]
+    doc = pipelines.load_pipeline(702)
+    doc["contract_fields"] = {"expected_out_trade_no": "ORDER-702"}
+    pipelines.save_pipeline(doc)
+    assert not pipelines.build_closed_loop_status(702)["closed"]
