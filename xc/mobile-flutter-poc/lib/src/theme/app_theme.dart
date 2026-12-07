@@ -74,6 +74,8 @@ class AppTheme {
       appBarTheme: const AppBarTheme(
         backgroundColor: surface,
         foregroundColor: textPrimary,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: DesignTokens.elevationNone,
         elevation: DesignTokens.elevationNone,
         centerTitle: false,
       ),
@@ -104,7 +106,7 @@ class AppTheme {
         thickness: DesignTokens.mobileGeometryDividerThickness,
         space: 0,
       ),
-      cardTheme: _cardTheme(surface),
+      cardTheme: _cardTheme(surface, divider),
       dialogTheme: _dialogTheme(surface),
       bottomSheetTheme: _bottomSheetTheme(surface, divider),
       popupMenuTheme: _popupMenuTheme(surface),
@@ -160,12 +162,23 @@ class AppTheme {
       appBarTheme: const AppBarTheme(
         backgroundColor: darkSurface,
         foregroundColor: darkTextPrimary,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: DesignTokens.elevationNone,
         elevation: DesignTokens.elevationNone,
         centerTitle: false,
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: darkSurface,
         indicatorColor: darkSurfaceVariant,
+        height: DesignTokens.mobileGeometryNavigationHeight,
+        iconTheme: WidgetStateProperty.resolveWith(
+          (states) => IconThemeData(
+            size: DesignTokens.mobileGeometryNavigationIcon,
+            color: states.contains(WidgetState.selected)
+                ? darkBrand
+                : darkTextSecondary,
+          ),
+        ),
         labelTextStyle: WidgetStateProperty.resolveWith(
           (states) => TextStyle(
             fontSize: DesignTokens.mobileGeometryNavigationLabel,
@@ -183,7 +196,7 @@ class AppTheme {
         thickness: DesignTokens.mobileGeometryDividerThickness,
         space: 0,
       ),
-      cardTheme: _cardTheme(darkSurface),
+      cardTheme: _cardTheme(darkSurface, darkBorder),
       dialogTheme: _dialogTheme(darkSurface),
       bottomSheetTheme: _bottomSheetTheme(darkSurface, darkBorder),
       popupMenuTheme: _popupMenuTheme(darkSurface),
@@ -240,12 +253,14 @@ class AppTheme {
       );
 
   // Native Material components keep the same geometry in both themes.
-  static CardThemeData _cardTheme(Color color) => CardThemeData(
+  static CardThemeData _cardTheme(Color color, Color border) => CardThemeData(
         color: color,
+        surfaceTintColor: Colors.transparent,
         elevation: DesignTokens.componentsCardElevation,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(DesignTokens.componentsCardRadius),
+          side: BorderSide(color: border, width: 0.5),
         ),
       );
 
