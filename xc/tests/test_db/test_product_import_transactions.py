@@ -1,17 +1,14 @@
 """Read committed product replacements and their import receipts from a fresh connection."""
 
 import json
-import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, text
-from sqlalchemy.engine import make_url
+from sqlalchemy import event, text
 from sqlalchemy.orm import sessionmaker
 
 from app.db import session
@@ -25,39 +22,9 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 TAG = "__from_attendance_detail__"
 
 
-@pytest.fixture(params=("sqlite", "postgresql"))
-def catalog_engine(tmp_path, request):
-    if request.param == "sqlite":
-        engine = create_engine(f"sqlite:///{tmp_path / 'products.sqlite'}")
-        try:
-            yield engine
-        finally:
-            engine.dispose()
-        return
-
-    url = os.environ.get("XCAGI_TEST_POSTGRES_URL")
-    if not url:
-        pytest.skip("requires the dedicated PostgreSQL test database")
-    target = make_url(url)
-    if target.get_backend_name() != "postgresql" or not (target.database or "").endswith("_test"):
-        pytest.fail("product import tests require a dedicated PostgreSQL _test database")
-    schema = "product_import_" + uuid4().hex
-    server = create_engine(url)
-    with server.begin() as db:
-        db.exec_driver_sql(f"CREATE SCHEMA {schema}")
-    engine = create_engine(url, connect_args={"options": f"-c search_path={schema}"})
-    try:
-        yield engine
-    finally:
-        engine.dispose()
-        with server.begin() as db:
-            db.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
-        server.dispose()
-
-
 @pytest.fixture
-def catalog(catalog_engine, monkeypatch):
-    engine = catalog_engine
+def catalog(isolated_business_engine, monkeypatch):
+    engine = isolated_business_engine
     for model in (UomCategory, UomUnit, Product):
         model.__table__.create(engine)
     init_extract_logs_tables(engine)
