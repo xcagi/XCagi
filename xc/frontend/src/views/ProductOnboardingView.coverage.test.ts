@@ -40,7 +40,6 @@ const mockContainer = vi.hoisted(() => ({
   patchWorkspacePrefs: vi.fn(),
   queueWorkspacePrefsSync: vi.fn(),
   // productFlow 工具
-  setRuntimeOnboardingOpenIndustryIds: vi.fn(),
   readProductFlowCompleted: vi.fn(),
 }))
 
@@ -121,7 +120,6 @@ vi.mock('@/constants/productFlow', async () => {
   const actual = await vi.importActual<typeof import('@/constants/productFlow')>('@/constants/productFlow')
   return {
     ...actual,
-    setRuntimeOnboardingOpenIndustryIds: mockContainer.setRuntimeOnboardingOpenIndustryIds,
     readProductFlowCompleted: mockContainer.readProductFlowCompleted,
   }
 })
@@ -427,6 +425,18 @@ describe('ProductOnboardingView three-step configuration contracts', () => {
     expect(wrapper.get('[role="option"][aria-selected="true"]').text()).toContain(selectedName)
     expect(mockContainer.patchWorkspacePrefs).not.toHaveBeenCalled()
     expect(mockContainer.seedOnboardingDemo).not.toHaveBeenCalled()
+  })
+
+  it('does not offer attendance as a new industry even with an older server catalog', async () => {
+    const { wrapper, router } = await mountComponent({ route: { step: 'industry' }, catalog: { open_industry_ids: ['考勤'], open_packages: [{ industry_id: '考勤', mod_id: 'attendance-industry' }] } })
+    const input = wrapper.get('#onboarding-industry-search')
+    await input.setValue('考勤')
+    expect((wrapper.vm as any).openIndustryLeadNames).not.toContain('考勤')
+    expect(wrapper.text()).toContain('考勤是通用业务模块')
+    expect(wrapper.text()).not.toContain('使用「考勤」作为行业')
+    await input.trigger('keydown.enter')
+    expect(router.currentRoute.value.query.step).toBe('industry')
+    expect(mockContainer.patchWorkspacePrefs).not.toHaveBeenCalled()
   })
 
   it('searches the company taxonomy even when no dedicated package is offered', async () => {

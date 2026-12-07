@@ -90,12 +90,14 @@ def _market_catalog_visibility_filters():
     """公开市场列表：排除编制内运维 employee_pack（仅管理端 / 调度使用）。"""
     from sqlalchemy import and_, func
 
+    from modstore_server.catalog_publication_policy import MARKET_PRODUCT_ARTIFACTS
     from modstore_server.duty_roster import RETIRED_DUTY_EMPLOYEE_IDS, all_planned_employee_ids
 
     duty = list(all_planned_employee_ids())
     parts = [
         CatalogItem.is_public == True,  # noqa: E712
         CatalogItem.compliance_status == "approved",
+        func.lower(func.trim(CatalogItem.artifact)).in_(MARKET_PRODUCT_ARTIFACTS),
     ]
     if duty:
         parts.append(

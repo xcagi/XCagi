@@ -62,16 +62,10 @@ const artifactLabels = {
 }
 
 const materialCategoryLabels = {
-  ai_employee: 'AI 员工',
-  agent_prompt: 'Agent 提示词',
-  skill: 'Skill',
-  tts_voice: 'TTS 声音模型',
-  mod_asset: 'MOD 包素材',
-  page_style: '页面风格',
-  personal_design: '个性化设计',
-  workflow_template: '工作流模板',
-  other: '其他素材',
+  ai_employee: '员工',
+  mod_asset: '模块',
 }
+
 
 const licenseScopeLabels = {
   personal: '个人使用',

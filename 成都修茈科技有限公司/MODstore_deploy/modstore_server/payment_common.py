@@ -415,7 +415,9 @@ def _resolve_checkout_fields(
         item = session.query(CatalogItem).filter(CatalogItem.id == body.item_id).first()
         if not item:
             raise HTTPException(404, "商品不存在")
-        if not item.is_public or (getattr(item, "compliance_status", "") or "") == "delisted":
+        from modstore_server.market_shared import market_item_public
+
+        if not market_item_public(item):
             raise HTTPException(403, "该商品已下架，无法购买")
         if item.price <= 0:
             raise HTTPException(400, "免费商品，无需支付")

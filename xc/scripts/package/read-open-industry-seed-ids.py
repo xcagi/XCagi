@@ -34,6 +34,11 @@ def main() -> None:
         if mod_id and mod_id not in seen:
             seen.add(mod_id)
             ids.append(mod_id)
+    for raw_mod_id in doc.get("system_mod_ids") or []:
+        mod_id = str(raw_mod_id or "").strip()
+        if mod_id and mod_id not in seen:
+            seen.add(mod_id)
+            ids.append(mod_id)
     print(json.dumps(ids, ensure_ascii=False))
 
 

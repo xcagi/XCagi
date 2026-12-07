@@ -40,7 +40,17 @@ def is_private_package(record: dict[str, Any]) -> bool:
     )
 
 
+MARKET_PRODUCT_ARTIFACTS = frozenset({"mod", "bundle", "employee_pack"})
+
+
+def is_market_product_artifact(artifact: Any) -> bool:
+    """Legacy bundle is a packaging format, never a third market category."""
+    return str(artifact or "").strip().lower() in MARKET_PRODUCT_ARTIFACTS
+
+
 def require_public_manifest(manifest: dict[str, Any]) -> None:
+    if not is_market_product_artifact(manifest.get("artifact") or "mod"):
+        raise ValueError("市场仅支持模块和 AI 员工商品；工作流与页面等能力须归入模块或员工")
     if is_private_package(manifest) or manifest.get("public_listing") is not True:
         raise ValueError(
             "通用发布仅接受显式 public_listing=true 的公开包；客户私包须走已绑定 owner 的工单生产中心"
