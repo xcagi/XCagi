@@ -65,7 +65,7 @@ export function useProductOnboardingState(route: RouteLocationNormalizedLoaded) 
     const options = new Map(listOnboardingIndustryOptions().map((item) => [item.id, { ...item, productName: '' }]))
     for (const pkg of onboardingCatalog.value?.open_packages || []) {
       const item = catalogChipRow(pkg)
-      if (!options.has(item.id)) options.set(item.id, { ...item, categoryId: 'business-services', aliases: [], popular: true })
+      if (item.id !== '考勤' && !options.has(item.id)) options.set(item.id, { ...item, categoryId: 'business-services', aliases: [], popular: true })
     }
     return [...options.values()]
   })
