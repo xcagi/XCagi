@@ -12,9 +12,11 @@ from app.infrastructure.tenant_scope import (
     append_tenant_scope_where,
     apply_tenant_filter,
     current_tenant_id,
+    owned_tenant_scope,
     require_raw_sql_tenant_id,
     set_current_tenant_id,
     tenant_scope,
+    tenant_strict_mode,
 )
 
 
@@ -164,3 +166,92 @@ class TestGlobalTenantEvent:
         db.expire_all()
         with tenant_scope(1):
             assert {u.username for u in db.query(User).all()} == {"x", "y"}
+
+
+_TENANT_FLAG_CASES = [
+    (None, False),
+    ("", False),
+    ("  ", False),
+    ("0", False),
+    ("false", False),
+    ("off", False),
+    ("no", False),
+    ("random", False),
+    ("1", True),
+    (" true ", True),
+    ("YES", True),
+    ("on", True),
+    ("ON\t", True),
+    ("01", False),
+]
+
+
+def _set_migration_flag(monkeypatch, name, value):
+    if value is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize("value, enabled", _TENANT_FLAG_CASES)
+def test_migration_read_flag_preserves_owned_scope(
+    session_with_products, monkeypatch, value, enabled
+):
+    _set_migration_flag(monkeypatch, "XCAGI_TENANT_ALLOW_LEGACY_NULL_VISIBLE", value)
+    db = session_with_products
+    assert _names(db) == set()
+    assert db.query(Product).all() == []
+    for tid, name in [(1, "t1-only"), (2, "t2-only")]:
+        with tenant_scope(tid):
+            expected = {name, "legacy-null"} if enabled else {name}
+            assert tenant_strict_mode() is (not enabled)
+            assert _names(db) == expected
+            assert {row.name for row in db.query(Product).all()} == expected
+        with owned_tenant_scope(tid):
+            assert tenant_strict_mode()
+            assert _names(db) == {name}
+            assert {row.name for row in db.query(Product).all()} == {name}
+            with pytest.raises(TenantScopeError):
+                apply_tenant_filter(db.query(Product), Product, tenant_id=3 - tid)
+            with pytest.raises(TenantScopeError):
+                db.query(Product).execution_options(skip_tenant_filter=True).all()
+        assert db.query(Product).all() == []
+
+
+@pytest.mark.parametrize("value, enabled", _TENANT_FLAG_CASES)
+def test_migration_write_flag_preserves_owned_scope(
+    session_with_products, monkeypatch, value, enabled
+):
+    _set_migration_flag(monkeypatch, "XCAGI_TENANT_ALLOW_UNSCOPED_WRITE", value)
+    db = session_with_products
+    db.add(Product(name="new-unscoped", unit="个", is_active=1))
+    if enabled:
+        db.commit()
+    else:
+        with pytest.raises(TenantScopeError):
+            db.commit()
+        db.rollback()
+    with tenant_scope(1):
+        db.add(Product(name="new-scoped", unit="个", is_active=1))
+        db.commit()
+    with owned_tenant_scope(2):
+        db.add(Product(name="new-owned", unit="个", is_active=1))
+        db.commit()
+        db.add(Product(name="new-foreign", unit="个", is_active=1, tenant_id=1))
+        with pytest.raises(TenantScopeError):
+            db.commit()
+        db.rollback()
+    table = Product.__table__
+    rows = set(
+        db.connection().execute(table.select().with_only_columns(table.c.name, table.c.tenant_id))
+    )
+    expected = {
+        ("t1-only", 1),
+        ("t2-only", 2),
+        ("legacy-null", None),
+        ("new-scoped", 1),
+        ("new-owned", 2),
+    }
+    if enabled:
+        expected.add(("new-unscoped", None))
+    assert rows == expected
