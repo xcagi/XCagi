@@ -87,7 +87,7 @@
       fetchBoard('/api/public/action-board?source=github')
         .then(function (data) {
           renderBoard(boardKey, accent, data)
-          if (data.stale) window.setTimeout(refresh, 30000)
+          window.setTimeout(refresh, data.stale ? 30000 : 60000)
         })
         .catch(function () {
           renderBoard(boardKey, accent, null)
