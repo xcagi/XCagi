@@ -78,6 +78,13 @@ def website():
 
         def do_GET(self):
             state["requests"].append(self.path)
+            if self.path == "/status-redirect":
+                return self.send("", status=302, headers={"Location": "/status-404"})
+            if self.path in {"/status-200", "/status-404", "/status-500"}:
+                return self.send(
+                    """<button onclick="fetch('/submit',{method:'POST',body:'{}'})">Save</button>""",
+                    status=int(self.path[-3:]),
+                )
             if self.path == "/redirect":
                 return self.send(
                     "", status=302, headers={"Location": state["other"] + "/forbidden"}
@@ -950,3 +957,36 @@ def test_desktop_loses_browser_after_confirmed_write_no_followup(
     assert result["error_code"] == "computer_browser_interrupted", result
     assert not result["success"] and not result["verified"] and not result["retryable"]
     assert result["outcome"] == "unknown" and result["reconciliation_required"]
+
+
+@pytest.mark.parametrize("adapter", ["agent", "computer"])
+@pytest.mark.parametrize("path", ["/status-200", "/status-404", "/status-500", "/status-redirect"])
+def test_top_level_document_http_status(website, browser_executable, tmp_path, path, adapter):
+    origin, state = website
+    url = origin + path
+    final = origin + "/status-404" if path == "/status-redirect" else url
+    good = path == "/status-200"
+    if adapter == "computer":
+        from app.desktop_automation.computer_browser import PlaywrightComputer
+
+        plan = [{"action": "navigate", "url": url}]
+        if not good:
+            plan.append({"action": "click", "target": {"role": "button", "name": "Save"}})
+        result = PlaywrightComputer((origin,), executable_path=browser_executable).execute(
+            plan, {"kind": "url", "expected": final}, lambda: False
+        )
+        if not good:
+            assert result["steps_completed"] == 0
+            assert result["error_code"] == "computer_navigation_http_error"
+    else:
+        steps = [] if good else [{"action": "click", "locator": {"role": "button", "name": "Save"}}]
+        result = run(
+            {"url": url, "steps": steps, "verify": [{"kind": "url", "expected": final}]},
+            tmp_path,
+            origin,
+            browser_executable,
+        )
+        if not good:
+            assert result["steps"] == [] and result["error_code"] == "browser_execution_failed"
+    assert result["success"] is good and result["verified"] is good
+    assert final.removeprefix(origin) in state["requests"] and not state["submissions"]

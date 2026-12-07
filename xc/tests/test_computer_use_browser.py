@@ -299,3 +299,21 @@ def test_interrupted_browser_stops_following_actions_and_requires_reconciliation
     browser_api.locator.click.assert_called_once()
     browser_api.locator.fill.assert_not_called()
     browser_api.page.screenshot.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_error_page_never_verifies_or_runs_following_click(browser_api, status):
+    def navigate(url, **kwargs):
+        browser_api.page.url = url
+        return SimpleNamespace(status=status)
+
+    browser_api.page.goto.side_effect = navigate
+    target = {"action": "click", "target": {"selector": "#save"}}
+    result = PlaywrightComputer((ORIGIN,)).execute(
+        [NAVIGATE, target], {"kind": "url", "expected": NAVIGATE["url"]}, lambda: False
+    )
+    assert not result["success"] and not result["verified"] and not result["retryable"]
+    assert result["steps_completed"] == 0 and result["error_code"] == "computer_navigation_http_error"
+    browser_api.locator.click.assert_not_called()
+    browser_api.assertion.to_have_url.assert_not_called()
+    browser_api.context.close.assert_called_once()

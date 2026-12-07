@@ -352,8 +352,6 @@ async def execute_browser_plan(
                         raise BrowserPolicyError("browser_redirect_blocked") from exc
                     finally:
                         navigation = None
-                    if response is not None and response.status >= 400:
-                        raise PlaywrightError("browser_navigation_http_error")
                     if plan.get("observe"):
                         snapshot = await redacted_page_snapshot(
                             page, timeout=_timeout(deadline_monotonic)

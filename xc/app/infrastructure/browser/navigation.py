@@ -36,6 +36,10 @@ class UnconfirmedRedirect(ValueError):
     """The browser did not return the document intercepted for this hop."""
 
 
+class NavigationHTTPError(RuntimeError):
+    """The final main-frame document returned an HTTP error."""
+
+
 class ExplicitGetNavigation:
     """Follow a bounded same-origin chain for a single explicit page.goto."""
 
@@ -82,6 +86,8 @@ class ExplicitGetNavigation:
         if self._request is None:
             if self._visited and response is None:
                 raise UnconfirmedRedirect("browser_redirect_document_unavailable")
+            if response is not None and response.status >= 400:
+                raise NavigationHTTPError(response.status)
             return False
         if response is None or response.request is not self._request:
             raise UnconfirmedRedirect("browser_redirect_request_mismatch")
