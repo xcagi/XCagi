@@ -26,6 +26,22 @@ def test_describing_a_previous_write_does_not_request_another_write(action):
         ("请按企业方案 WO-012345abcdef 查询入库样品的产品型号并给出样品 LEAD-X17 的产品记录", False),
         ("查看入库明细", False),
         ("核对入库记录。", False),
+        ("查询入库单", False),
+        ("查看今天的入库记录", False),
+        ("查询入库记录，按日期排序", False),
+        ("核对昨天入库单据", False),
+        ("查询2026-12-07的入库明细，按入库时间降序排序", False),
+        ("查看入库单 单号：123456", False),
+        ("不要入库", False),
+        ("查询入库单后入库", True),
+        ("查询入库单，并删除旧记录", True),
+        ("查询今天的入库记录并更新数量", True),
+        ("查询入库记录，按日期排序，再登记库存", True),
+        ("先将样品入库，再查看今天的入库记录", True),
+        ("查询入库单 单号：123456；修改数量", True),
+        ("查询入库单 单号：abc", True),
+        ("查询入库单\n入库", True),
+        ("查询入库单，按日期排序" + " " * 4100, True),
         ("将样品入库", True),
         ("先查看库存，再入库", True),
         ("查询入库样品的产品型号后入库", True),
@@ -41,6 +57,40 @@ def test_stock_receipt_lookup_preserves_write_receipt_requirement(message, requi
 
     assert looks_like_business_db_write(message) is requires_write
     assert business_write_requested(message) is requires_write
+
+
+@pytest.mark.parametrize(
+    ("message", "requires_write"),
+    [
+        ("查询入库单", False),
+        ("查看今天的入库记录", False),
+        ("查询入库记录，按日期排序", False),
+        ("查询入库单后入库", True),
+        ("查询入库记录，按日期排序，再登记库存", True),
+        ("查询今天的入库记录并更新数量", True),
+    ],
+)
+def test_stock_receipt_lookup_preserves_actual_read_result(message, requires_write):
+    from app.application.agent_orchestrator.business_harness import (
+        guard_unexecuted_payload,
+        mark_unexecuted_order_run,
+    )
+
+    run = SimpleNamespace(
+        status="completed",
+        error="",
+        tool_calls=[
+            SimpleNamespace(action="query", status="completed", output={"success": True})
+        ],
+        artifacts=[],
+    )
+    payload = {"success": True, "response": "查询完成"}
+    assert mark_unexecuted_order_run(run, message) is requires_write
+    result = guard_unexecuted_payload(run, payload)
+    assert run.status == ("failed" if requires_write else "completed")
+    assert result["success"] is (not requires_write)
+    if not requires_write:
+        assert result == payload
 
 
 def test_state_scope_binds_owner_tenant_mod_and_conversation():
