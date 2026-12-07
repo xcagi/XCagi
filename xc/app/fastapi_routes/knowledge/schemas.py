@@ -9,6 +9,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.domain.dataset_rag.metadata_condition import compile_condition
 
+
+class DatasetChunkStateRequest(BaseModel):
+    enabled: bool = Field(strict=True)
+    version: int = Field(ge=1, strict=True)
+
+
 _DATASET_UPLOAD_EXTENSIONS = frozenset(
     {
         ".pdf",

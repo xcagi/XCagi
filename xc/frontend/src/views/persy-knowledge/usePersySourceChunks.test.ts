@@ -3,7 +3,7 @@ import { usePersySourceChunks } from './usePersySourceChunks'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
 
 vi.mock('@/api/knowledgeBase', () => ({
-  knowledgeBaseApi: { documentChunks: vi.fn() },
+  knowledgeBaseApi: { documentChunks: vi.fn(), setChunkEnabled: vi.fn() },
 }))
 
 const documentChunks = vi.mocked(knowledgeBaseApi.documentChunks)
@@ -79,4 +79,22 @@ describe('usePersySourceChunks', () => {
     expect(state.error.value).toContain('加载分块失败')
     expect(state.loading.value).toBe(false)
   })
+  it('binds a manual toggle to the opened dataset, version and content identity', async () => {
+    const dataset = activeDatasetId()
+    const state = usePersySourceChunks({ activeDatasetId: dataset })
+    documentChunks.mockResolvedValue({
+      success: true, can_manage_chunks: true,
+      chunks: [{ text: '原文', enabled: true, chunk_key: 'hash', document_version: 2 }],
+    })
+    const mutate = vi.mocked(knowledgeBaseApi.setChunkEnabled)
+    mutate.mockResolvedValue({ success: true, enabled: false })
+    await state.open({ document_id: 'doc-1' })
+    await state.toggle(state.chunks.value[0])
+    expect(mutate).toHaveBeenCalledWith('ds-1', 'doc-1', 'hash', 2, false)
+    expect(state.chunks.value[0].enabled).toBe(false)
+    dataset.value = 'ds-2'
+    await state.toggle(state.chunks.value[0])
+    expect(mutate).toHaveBeenCalledTimes(1)
+  })
+
 })

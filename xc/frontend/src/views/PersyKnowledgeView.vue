@@ -567,10 +567,14 @@
                 <header>
                   <span>#{{ chunk.chunk_index ?? index }}</span>
                   <em>{{ (chunk.text || '').length }} 字</em>
+                  <span v-if="typeof chunk.enabled === 'boolean'">{{ chunk.enabled ? '参与召回' : '已停用' }}</span>
+                  <button v-if="canManageChunks && chunk.chunk_key" type="button" class="evidence-open"
+                    :disabled="chunkSaving" @click="toggleChunk(chunk)">{{ chunk.enabled ? '停用' : '恢复' }}</button>
                 </header>
                 <p>{{ chunk.text }}</p>
               </li>
             </ol>
+            <p v-if="chunkMutationError" class="recall-empty" role="alert">{{ chunkMutationError }}</p>
             <button
               v-if="!chunkLoading && !chunkError && sourceChunks.length < chunkTotal"
               type="button"
@@ -916,6 +920,10 @@ const { grounding, answerGrounded } = recall
 
 const sourceChunkState = usePersySourceChunks({ activeDatasetId })
 const {
+  canManage: canManageChunks,
+  saving: chunkSaving,
+  mutationError: chunkMutationError,
+  toggle: toggleChunk,
   documentId: chunkDocumentId,
   documentLabel: chunkDocumentLabel,
   chunks: sourceChunks,

@@ -84,6 +84,25 @@ class DatasetViews:
             ),
         )
 
+    def set_chunk_enabled(
+        self,
+        dataset_id: str,
+        document_id: str,
+        key: str,
+        request: Request,
+        *,
+        version: int,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        return self._service().set_chunk_enabled(
+            dataset_id,
+            document_id,
+            key,
+            version=version,
+            enabled=enabled,
+            access_context=self._access(request),
+        )
+
     def record_feedback(self, dataset_id: str, request: Request, payload: Any) -> dict[str, Any]:
         """Record one thumb up/down on the answer the user just saw."""
         access = self._access(request)

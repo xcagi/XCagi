@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -43,8 +45,15 @@ class DatasetDocument:
     version_label: str = "v1"
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    disabled_chunk_keys: frozenset[str] = field(default_factory=frozenset)
+
     def to_dict(self) -> dict[str, Any]:
         return {
+            **(
+                {"disabled_chunk_keys": sorted(self.disabled_chunk_keys)}
+                if self.disabled_chunk_keys
+                else {}
+            ),
             "document_id": self.document_id,
             "source": self.source,
             "parser": self.parser,
@@ -122,10 +131,67 @@ def _stable_document_id(
     return f"doc_{digest[:16]}"
 
 
+def chunk_key(chunk: RetrievedChunk) -> str:
+    meta = chunk.metadata or {}
+    identity = [
+        meta.get("document_id"),
+        meta.get("document_version", 1),
+        chunk.char_start,
+        chunk.char_end,
+        chunk.text,
+    ]
+    return hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def enabled_chunks(state: _DatasetState) -> list[RetrievedChunk]:
+    disabled = {
+        key: doc.disabled_chunk_keys
+        for key, doc in state.documents.items()
+        if doc.disabled_chunk_keys
+    }
+    if not disabled:
+        return list(state.chunks)
+    result = []
+    for chunk in state.chunks:
+        blocked = disabled.get((chunk.metadata or {}).get("document_id"))
+        if not blocked or chunk_key(chunk) not in blocked:
+            result.append(chunk)
+    return result
+
+
+def verify_disabled_chunks(
+    documents: dict[str, DatasetDocument], chunks: list[RetrievedChunk]
+) -> None:
+    missing = {
+        key: set(doc.disabled_chunk_keys)
+        for key, doc in documents.items()
+        if doc.disabled_chunk_keys
+    }
+    if missing:
+        for chunk in chunks:
+            pending = missing.get((chunk.metadata or {}).get("document_id"))
+            if pending:
+                pending.discard(chunk_key(chunk))
+        if any(missing.values()):
+            raise ValueError("disabled chunk identity requires review")
+
+
 def _document_from_dict(data: dict[str, Any]) -> DatasetDocument:
     metadata = dict(data.get("metadata") or {})
     version = int(data.get("version") or metadata.get("document_version") or 1)
+    disabled = data.get("disabled_chunk_keys", [])
+    if (
+        not isinstance(disabled, list)
+        or any(
+            not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key) for key in disabled
+        )
+        or len(set(disabled)) != len(disabled)
+    ):
+        raise ValueError("invalid disabled chunk identities")
     return DatasetDocument(
+        disabled_chunk_keys=frozenset(disabled),
         document_id=str(data.get("document_id") or ""),
         source=str(data.get("source") or ""),
         parser=str(data.get("parser") or ""),
