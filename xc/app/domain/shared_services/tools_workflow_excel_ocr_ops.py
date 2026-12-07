@@ -417,7 +417,7 @@ def _registered_router_unit_products_import(
             create_purchase_unit=bool(params.get("create_purchase_unit", True)),
             skip_duplicates=bool(params.get("skip_duplicates", True)),
         )
-        if result.get("success"):
+        if result.get("success") or type(result.get("imported")) is int:
             created_unit = bool(result.get("created_unit", False))
             imported_count = int(result.get("created_products") or result.get("imported") or 0)
             result.setdefault("created_customers", 1 if created_unit else 0)

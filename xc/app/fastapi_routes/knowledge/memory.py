@@ -238,7 +238,7 @@ class MemoryReview:
         memory_chunks = [
             dict(chunk) for chunk in memory_result.get("chunks", []) if isinstance(chunk, dict)
         ]
-        seen: set[str] = set()
+        seen: set[tuple[str, ...]] = set()
         merged_chunks: list[dict[str, Any]] = []
         for chunk in sorted(
             [*memory_chunks, *knowledge_chunks],
@@ -248,11 +248,31 @@ class MemoryReview:
             metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
             if not isinstance(metadata, dict):
                 metadata = {}
-            fingerprint = str(
-                metadata.get("memory_id")
-                or metadata.get("document_id")
-                or f"{chunk.get('source')}:{chunk.get('chunk_index')}:{chunk.get('text')}"
-            )
+            if metadata.get("memory_id"):
+                fingerprint = (
+                    "memory",
+                    str(metadata.get("tenant_id") or ""),
+                    str(metadata["memory_id"]),
+                )
+            elif metadata.get("document_id"):
+                fingerprint = (
+                    "document",
+                    str(metadata.get("dataset_id") or self._dataset_id),
+                    str(metadata.get("tenant_id") or ""),
+                    str(metadata["document_id"]),
+                    str(metadata.get("document_version") or ""),
+                    str(chunk.get("chunk_index")),
+                    str(chunk.get("char_start")),
+                    str(chunk.get("char_end")),
+                    str(chunk.get("text") or ""),
+                )
+            else:
+                fingerprint = (
+                    "fallback",
+                    str(chunk.get("source")),
+                    str(chunk.get("chunk_index")),
+                    str(chunk.get("text")),
+                )
             if fingerprint in seen:
                 continue
             seen.add(fingerprint)
