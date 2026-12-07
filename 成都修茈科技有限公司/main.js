@@ -2,20 +2,74 @@ document.addEventListener('DOMContentLoaded', () => {
   const year = document.getElementById('year')
   if (year) year.textContent = String(new Date().getFullYear())
 
+  const demo = document.querySelector('#home-hero-promo[data-src]')
+  if (demo) {
+    const toggle = document.querySelector('.home-demo-toggle')
+    const preview = document.getElementById('home-workspace-preview')
+    const status = document.getElementById('home-media-status')
+    const openImage = document.querySelector('.home-media-open')
+    function showPreview(message = '') {
+      const restoreFocus = document.activeElement === demo
+      demo.pause()
+      demo.hidden = true
+      preview.hidden = false
+      toggle.textContent = '播放演示'
+      toggle.setAttribute('aria-pressed', 'false')
+      status.textContent = message
+      if (restoreFocus) toggle.focus()
+    }
+    demo.addEventListener('error', () => showPreview('演示暂时无法播放，可点开工作台原图。'))
+    demo.addEventListener('ended', () => showPreview())
+    toggle.addEventListener('click', () => {
+      if (!demo.hidden) {
+        showPreview()
+        return
+      }
+      status.textContent = ''
+      preview.hidden = true
+      demo.hidden = false
+      toggle.textContent = '返回工作台截图'
+      toggle.setAttribute('aria-pressed', 'true')
+      if (!demo.hasAttribute('src') || demo.error) demo.src = demo.dataset.src
+      demo.play().catch((error) => {
+        if (!demo.hidden && error.name !== 'AbortError' && error.name !== 'NotAllowedError') {
+          showPreview('演示暂时无法播放，可点开工作台原图。')
+        }
+      })
+    })
+    // The promo is supplied by the deployment. A source-only build still offers the full screenshot.
+    fetch(demo.dataset.src, { method: 'HEAD' }).then((response) => {
+      const type = response.headers.get('Content-Type') || ''
+      if ((response.ok && /^(video\/|application\/octet-stream)/i.test(type)) ||
+          response.status === 405 || response.status === 501) {
+        openImage.hidden = true
+        toggle.hidden = false
+      }
+    }).catch(() => {})
+  }
+
   const revealItems = document.querySelectorAll('.reveal')
-  if ('IntersectionObserver' in window && revealItems.length) {
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+  if ('IntersectionObserver' in window && revealItems.length && !reducedMotion?.matches) {
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
-          if (!entry.isIntersecting) return
-          const delay = Number(entry.target.dataset.delay || 0)
-          window.setTimeout(() => entry.target.classList.add('visible'), delay)
+          if (!entry.isIntersecting) {
+            // Animate only when the reader reaches content that began offscreen.
+            entry.target.classList.add('reveal-on-entry')
+            return
+          }
+          entry.target.classList.add('visible')
           observer.unobserve(entry.target)
         })
       },
-      { threshold: 0.12, rootMargin: '0px 0px -40px 0px' },
+      { threshold: 0 },
     )
-    revealItems.forEach((item) => observer.observe(item))
+    revealItems.forEach((item) => {
+      const delay = Number(item.dataset.delay)
+      if (delay > 0) item.style.setProperty('--reveal-delay', delay + 'ms')
+      observer.observe(item)
+    })
   } else {
     revealItems.forEach((item) => item.classList.add('visible'))
   }
@@ -25,7 +79,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const update = () => backToTop.classList.toggle('visible', window.scrollY > 420)
     update()
     window.addEventListener('scroll', update, { passive: true })
-    backToTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }))
+    backToTop.addEventListener('click', () => {
+      window.scrollTo({ top: 0, behavior: reducedMotion?.matches ? 'instant' : 'smooth' })
+    })
   }
 
   const form = document.getElementById('contact-form')
