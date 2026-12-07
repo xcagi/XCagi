@@ -68,7 +68,7 @@ EXPECTED_PRESET_IDS = (
     "物流",
     "管理端",
 )
-REGISTERABLE_INDUSTRIES = tuple(i for i in EXPECTED_PRESET_IDS if i != "管理端")
+REGISTERABLE_INDUSTRIES = tuple(i for i in EXPECTED_PRESET_IDS if i not in {"管理端", "考勤"})
 REQUIRED_DOC_SNIPPETS = (
     "## 零、产品端与分发矩阵",
     "## 一、四维真相源",
