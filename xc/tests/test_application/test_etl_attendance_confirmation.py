@@ -299,3 +299,99 @@ def test_attendance_replay_requires_the_originating_accounts_unchanged_receipt(
         confirm(7, stale)
     assert exc.value.code == "ELT_ATTENDANCE_REPLAY_UNVERIFIED"
     assert preview(7)["summary"]["error"] == 1
+
+
+def _workbook_with_attendance_rows(path, sheets, *, styled_blank=False):
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    for index, (kind, count) in enumerate(sheets):
+        sheet = workbook.create_sheet(f"表{index}")
+        if kind == "matrix":
+            sheet.append(["2026年2月考勤表"])
+            sheet.append(["姓名", *range(1, 29)])
+            for name in ["张三", "李四"][:count]:
+                sheet.append([name, "√"])
+        else:
+            sheet.append(["姓名", "日期"])
+            for row in range(count):
+                sheet.append([f"合成员工{row}", "2026-02-01"])
+        if styled_blank:
+            sheet.cell(sheet.max_row + 1, 1).number_format = "0.00"
+    workbook.save(path)
+    workbook.close()
+
+
+@pytest.mark.parametrize(
+    ("sheets", "styled_blank", "accepted"),
+    [
+        ([("normal", 1)], False, True),
+        ([("normal", 2)], False, True),
+        ([("normal", 2)], True, True),
+        ([("normal", 1), ("normal", 1)], True, True),
+        ([("normal", 2), ("normal", 2)], False, False),
+        ([("normal", 3)], False, False),
+        ([("matrix", 1), ("normal", 2)], False, False),
+        ([("normal", 2), ("matrix", 1)], False, False),
+    ],
+)
+def test_attendance_file_row_limit(tmp_path, sheets, styled_blank, accepted):
+    from app.application.elt.parsers import parse_file
+
+    path = tmp_path / "attendance.xlsx"
+    _workbook_with_attendance_rows(path, sheets, styled_blank=styled_blank)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if accepted:
+        dataset = parse_file(path, target_type="attendance", max_rows=2)
+        try:
+            assert len(dataset.rows) == sum(count for _, count in sheets)
+            assert [row.row_number for row in dataset.rows] == [
+                n for _, count in sheets for n in range(2, count + 2)
+            ]
+            assert all(row.provenance["slice"]["source_sha256"] == digest for row in dataset.rows)
+        finally:
+            dataset.close()
+    else:
+        with pytest.raises(EltError) as error:
+            parse_file(path, target_type="attendance", max_rows=2)
+        assert error.value.code == "ELT_ROW_LIMIT_EXCEEDED" and error.value.status_code == 413
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+
+def test_attendance_file_row_limit_fails_preview_before_snapshot(
+    preview_store, tmp_path, monkeypatch
+):
+    from functools import partial
+
+    from app.application.elt import service_preview
+    from app.application.elt.parsers import parse_file
+
+    store = preview_store
+    monkeypatch.setenv("FHD_ELT_LLM", "off")
+    monkeypatch.setattr(service_preview, "parse_file", partial(parse_file, max_rows=2))
+    path = tmp_path / "over-budget.xlsx"
+    _workbook_with_attendance_rows(path, [("normal", 2), ("normal", 1)])
+    attendance = tmp_path / "attendance.sqlite"
+    with sqlite3.connect(attendance) as conn:
+        _ensure_schema(conn)
+        before = tuple(conn.iterdump())
+    monkeypatch.setattr(AttendanceAdapter, "_db_path", staticmethod(lambda: attendance))
+    with store.factory() as db, path.open("rb") as stream:
+        upload = store.service.save_upload(
+            db,
+            owner_user_id=7,
+            file_name=path.name,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            stream=stream,
+        )
+        db.commit()
+        run_id = store.service.create_preview(
+            db, owner_user_id=7, upload_id=upload["upload_id"], target_type="attendance"
+        )["id"]
+    store.executor.futures[-1].result(timeout=10)
+    with store.factory() as db:
+        run = db.get(EltRun, run_id)
+        assert (run.status, run.error_code) == ("failed", "ELT_ROW_LIMIT_EXCEEDED")
+        assert db.query(EltRunRow).filter_by(run_id=run_id).count() == 0
+        assert run.executed_rows == 0
+    with sqlite3.connect(attendance) as conn:
+        assert tuple(conn.iterdump()) == before

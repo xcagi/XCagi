@@ -424,8 +424,8 @@ def append_package(record: Dict[str, Any], src_file: Path | None) -> Dict[str, A
 def remove_package(pkg_id: str, version: str | None = None, *, remove_files: bool = True) -> int:
     """从 packages.json 移除记录；若 ``version`` 为 ``None`` 则移除该 ``pkg_id`` 下全部版本。
 
-    同时删除 ``stored_filename`` 指向的 ``files/`` 下本地文件（若存在）。
-    返回移除的记录条数。
+    先提交目录，再按需清理不再被任何目录记录引用的本地制品。
+    返回移除的记录条数；文件清理失败时保留孤立制品，不破坏目录。
     """
     pid = norm_pkg_id(pkg_id)
     if not pid:
@@ -433,9 +433,15 @@ def remove_package(pkg_id: str, version: str | None = None, *, remove_files: boo
     ver_filter = norm_version(version) if version is not None else None
     removed = 0
     with catalog_write_lock():
-        data = load_store()
-        pkgs = list(data.get("packages") or [])
+        path = packages_path()
+        if not path.exists():
+            return 0
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("packages"), list):
+            raise ValueError("Catalog 格式损坏，拒绝覆盖已有发布记录")
+        pkgs = data["packages"]
         new_pkgs: List[Dict[str, Any]] = []
+        candidates: set[str] = set()
         for r in pkgs:
             if norm_pkg_id(r.get("id")) != pid:
                 new_pkgs.append(r)
@@ -444,14 +450,30 @@ def remove_package(pkg_id: str, version: str | None = None, *, remove_files: boo
                 new_pkgs.append(r)
                 continue
             fn = str(r.get("stored_filename") or "").strip()
-            if fn and remove_files:
-                p = files_dir() / fn
-                if p.is_file():
-                    try:
-                        p.unlink()
-                    except OSError:
-                        pass
+            if fn:
+                candidates.add(fn)
             removed += 1
+        if not removed:
+            return 0
+        retained = {str(r.get("stored_filename") or "").strip() for r in new_pkgs}
         data["packages"] = new_pkgs
+        # A failed index write must never remove previously downloadable bytes.
         save_store(data)
+        if remove_files and candidates - retained:
+            try:
+                root = files_dir()
+            except OSError:
+                # The index is already committed; do not report a failed removal.
+                return removed
+            for fn in candidates - retained:
+                # Historical metadata is not authority to unlink outside files/.
+                if Path(fn).name != fn or fn in {".", ".."} or "\\" in fn:
+                    continue
+                p = root / fn
+                try:
+                    if not p.is_symlink() and p.is_file():
+                        p.unlink()
+                except OSError:
+                    # Keep orphaned bytes for separately authorized reconciliation.
+                    pass
     return removed

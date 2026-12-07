@@ -21,7 +21,7 @@
           <span class="settings-audit-list__meta">
             {{ row.timestamp || row.ts || '' }}
             · {{ row.user_id ?? '—' }} ·
-            {{ row.success === false ? $t('settings.auditFailed') : $t('settings.auditSuccess') }}
+            {{ $t(auditOutcomeKey(row.success)) }}
           </span>
         </li>
       </ul>
@@ -48,6 +48,11 @@
 import { SETTINGS_ENTRIES } from './settingsNavigation'
 import type { AuditLogEntry } from '@/api/adminAudit'
 import auditArtSrc from '@/assets/icons/settings/r2c3.png'
+
+function auditOutcomeKey(success: unknown) {
+  if (typeof success !== 'boolean') return 'settings.auditUnknown'
+  return success ? 'settings.auditSuccess' : 'settings.auditFailed'
+}
 
 defineProps<{
   isLoggedIn: boolean

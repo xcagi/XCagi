@@ -591,7 +591,7 @@
           "gdpr"
         ],
         "summary": "查询 GDPR 异步任务状态",
-        "description": "当前版本没有历史任务状态存储，无法核实旧版发出的有效格式编号。",
+        "description": "使用本人申请时返回的 receipt_id 从原审计记录核验受理结果。旧版异步编号缺少历史事实源。",
         "operationId": "gdpr_status_api_gdpr_status__task_id__get",
         "parameters": [
           {
@@ -615,8 +615,18 @@
               }
             }
           },
+          "200": {
+            "description": "查到本人的原申请回执",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GdprTaskReceipt"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "无此任务编号",
+            "description": "无此任务或本人回执",
             "content": {
               "application/json": {
                 "schema": {
@@ -28601,6 +28611,18 @@
               }
             ],
             "title": "Audit Persisted"
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id",
+            "description": "仅供本人核验申请回执的编号"
           }
         },
         "type": "object",
