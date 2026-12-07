@@ -469,6 +469,9 @@ def test_inserted_delivery_note_preserves_formula_token_and_sheet_scope(tmp_path
         (f"=E{last}", f"=E{last}"),
         ("=SUM(E:E)", "=SUM(E:E)"),
         ("=NamedRange", "=NamedRange"),
+        ("=XFE6", "=XFE6"),
+        (f"=e{total}", "=e8"),
+        (f"=SUM(E{last}:E4)", f"=SUM(E7:E4)" if slots > 1 else "=SUM(E4:E7)"),
         (f"=SUM(E{last}:E{total})", f"=SUM(E{last}:E8)"),
         ("='价格表'!$B$6", "='价格表'!$B$6"),
     ]
@@ -488,7 +491,7 @@ def test_inserted_delivery_note_preserves_formula_token_and_sheet_scope(tmp_path
     result.close()
 
 
-@pytest.mark.parametrize("formula", ["=SUM(6:6)", "=SUM(Sheet1:Sheet3!E6)", "=A1#"])
+@pytest.mark.parametrize("formula", ["=SUM(6:6)", "=SUM(Sheet1:Sheet3!E6)", "=A1#", "=A1048576"])
 def test_insert_rejects_unsupported_formula_instead_of_delivering_corrupted_workbook(formula):
     from app.application.elt.errors import EltError
     from app.application.elt.shipment_layout_fill import _expand_formulas
