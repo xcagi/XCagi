@@ -1,12 +1,24 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import DeveloperTokensPanel from './DeveloperTokensPanel.vue'
 import DeveloperWebhooksPanel from './DeveloperWebhooksPanel.vue'
 import DeveloperDocsPanel from './DeveloperDocsPanel.vue'
 
 type TabKey = 'tokens' | 'webhooks' | 'docs'
 
-const activeTab = ref<TabKey>('tokens')
+const route = useRoute()
+const router = useRouter()
+
+const activeTab = computed<TabKey>(() => {
+  const tab = route.query.tab
+  return tab === 'webhooks' || tab === 'docs' ? tab : 'tokens'
+})
+
+function selectTab(tab: TabKey): void {
+  if (activeTab.value === tab) return
+  void router.replace({ query: { ...route.query, tab }, hash: route.hash })
+}
 
 interface TabDef {
   key: TabKey
@@ -19,19 +31,19 @@ const tabs = computed<TabDef[]>(() => [
   {
     key: 'tokens',
     label: 'API Token',
-    description: '管理可调用 MODstore REST API 的 Personal Access Token',
+    description: '创建或吊销受 scope 和资源授权约束的访问令牌',
     ready: true,
   },
   {
     key: 'webhooks',
     label: 'Webhook 订阅',
-    description: '接收事件回调（员工执行、工作流执行、支付变化）',
+    description: '管理事件订阅、测试投递与查看投递记录',
     ready: true,
   },
   {
     key: 'docs',
     label: 'API 文档',
-    description: 'OpenAPI 在线文档、开发者手册与机器可读契约',
+    description: '查看 OpenAPI、接入手册与可运行的 HTTP 示例',
     ready: true,
   },
 ])
@@ -43,15 +55,18 @@ const activeMeta = computed(() => tabs.value.find((t) => t.key === activeTab.val
   <main class="dev-portal">
     <header class="dev-portal__head">
       <div>
-        <h1 class="dev-portal__title">开发者门户</h1>
+        <h1 class="dev-portal__title">开发者工作台</h1>
         <p class="dev-portal__subtitle">
           {{ activeMeta.description }}
         </p>
       </div>
-      <a class="dev-portal__doc-link" href="/docs" target="_blank" rel="noreferrer"> Swagger UI ↗ </a>
+      <div class="dev-portal__actions">
+        <a class="dev-portal__doc-link" href="/developer.html">开发者中心</a>
+        <a class="dev-portal__doc-link" href="/docs" target="_blank" rel="noopener noreferrer">Swagger UI ↗</a>
+      </div>
     </header>
 
-    <nav class="dev-portal__tabs" aria-label="Developer sections">
+    <nav class="dev-portal__tabs" aria-label="开发者工作台功能">
       <button
         v-for="t in tabs"
         :key="t.key"
@@ -61,7 +76,8 @@ const activeMeta = computed(() => tabs.value.find((t) => t.key === activeTab.val
           'dev-portal__tab--active': activeTab === t.key,
           'dev-portal__tab--coming': !t.ready,
         }"
-        @click="activeTab = t.key"
+        :aria-pressed="activeTab === t.key"
+        @click="selectTab(t.key)"
       >
         <span>{{ t.label }}</span>
         <span v-if="!t.ready" class="dev-portal__chip">即将上线</span>
@@ -107,6 +123,8 @@ const activeMeta = computed(() => tabs.value.find((t) => t.key === activeTab.val
   color: rgba(255, 255, 255, 0.55);
 }
 
+.dev-portal__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
 .dev-portal__doc-link {
   font-size: 13px;
   color: #c7d2fe;
@@ -124,6 +142,7 @@ const activeMeta = computed(() => tabs.value.find((t) => t.key === activeTab.val
 .dev-portal__tabs {
   display: flex;
   gap: 4px;
+  flex-wrap: wrap;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   margin-bottom: 24px;
 }
@@ -188,5 +207,10 @@ const activeMeta = computed(() => tabs.value.find((t) => t.key === activeTab.val
   margin: 0;
   font-size: 13px;
   line-height: 1.5;
+}
+@media (max-width: 600px) {
+  .dev-portal { padding: 20px 14px 32px; }
+  .dev-portal__head { align-items: flex-start; flex-direction: column; }
+  .dev-portal__tab { padding-inline: 10px; }
 }
 </style>
