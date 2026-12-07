@@ -176,6 +176,75 @@ def test_remove_package_deletes_json_and_file(monkeypatch, tmp_path: Path):
     assert not (tmp_path / "files" / str(fn)).is_file()
 
 
+
+def test_remove_package_preserves_shared_archive(monkeypatch, tmp_path: Path):
+    from modstore_server import catalog_store
+
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
+    archive = catalog_store.files_dir() / "shared.xcemp"
+    archive.write_bytes(b"unchanged")
+    original = {"id": "shared", "version": "draft-1.0.0", "stored_filename": archive.name}
+    catalog_store.save_store({"packages": [original]})
+    stable = catalog_store.promote_draft_to_stable("shared", "draft-1.0.0")
+
+    assert catalog_store.remove_package("shared", version="draft-1.0.0") == 1
+    assert catalog_store.load_store()["packages"] == [stable]
+    assert archive.read_bytes() == b"unchanged"
+    assert catalog_store.remove_package("shared", version="1.0.0") == 1
+    assert not archive.exists()
+
+
+def test_remove_package_keeps_archive_on_catalog_write_failure(monkeypatch, tmp_path: Path):
+    import pytest
+    from modstore_server import catalog_store
+
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
+    archive = catalog_store.files_dir() / "original.xcemp"
+    archive.write_bytes(b"original")
+    catalog_store.save_store({"packages": [
+        {"id": "item", "version": "1.0.0", "stored_filename": archive.name}
+    ]})
+    original_index = catalog_store.packages_path().read_bytes()
+
+    def fail_save(*args, **kwargs):
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(catalog_store, "save_store", fail_save)
+    with pytest.raises(OSError, match="simulated write failure"):
+        catalog_store.remove_package("item")
+    assert catalog_store.packages_path().read_bytes() == original_index
+    assert archive.read_bytes() == b"original"
+
+
+def test_remove_package_never_unlinks_outside_catalog(monkeypatch, tmp_path: Path):
+    from modstore_server import catalog_store
+
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    outside = tmp_path / "outside.xcemp"
+    outside.write_bytes(b"preserve")
+    catalog_store.files_dir()
+    catalog_store.save_store({"packages": [
+        {"id": "bad", "version": "1.0.0", "stored_filename": str(outside)},
+        {"id": "bad", "version": "2.0.0", "stored_filename": "../../outside.xcemp"}
+    ]})
+    assert catalog_store.remove_package("bad") == 2
+    assert outside.read_bytes() == b"preserve"
+
+
+def test_remove_package_corrupt_or_missing_index_is_not_rewritten(monkeypatch, tmp_path: Path):
+    import pytest
+    from modstore_server import catalog_store
+
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
+    path = catalog_store.packages_path()
+    assert catalog_store.remove_package("missing") == 0
+    assert not path.exists()
+    path.write_bytes(b"{invalid")
+    with pytest.raises(ValueError):
+        catalog_store.remove_package("missing")
+    assert path.read_bytes() == b"{invalid"
+
+
 def test_append_package_uses_safe_extension_and_opaque_filename(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     from modstore_server.catalog_store import append_package
