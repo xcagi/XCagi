@@ -443,3 +443,61 @@ def test_submission_without_layout_downloads_every_preview_row(tmp_path, monkeyp
         reset_current_tenant_id(token)
         session.close()
         engine.dispose()
+
+
+@pytest.mark.parametrize("slots", [1, 2])
+def test_inserted_delivery_note_preserves_formula_token_and_sheet_scope(tmp_path, slots):
+    from app.application.elt.shipment_layout_fill import _expand_formulas
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    worksheet.title = "送货单"
+    prices = workbook.create_sheet("价格表")
+    prices["B6"], prices["B8"] = 9, 99
+    total = 4 + slots
+    last = total - 1
+    extra = 4 - slots
+    examples = [
+        (f"=SUM(E4:E{last})", "=SUM(E4:E7)"),
+        ("=价格表!B6", "=价格表!B6"),
+        ('="A6"', '="A6"'),
+        ("=LOG10(100)", "=LOG10(100)"),
+        (f"=E{total}", "=E8"),
+        (f"='送货单'!$E${total}", "='送货单'!$E$8"),
+        (f"=SUM($E$4:$E${last})", "=SUM($E$4:$E$7)"),
+        (f"=E{last}", f"=E{last}"),
+        ("=SUM(E:E)", "=SUM(E:E)"),
+        ("=NamedRange", "=NamedRange"),
+        (f"=SUM(E{last}:E{total})", f"=SUM(E{last}:E8)"),
+        ("='价格表'!$B$6", "='价格表'!$B$6"),
+    ]
+    for column, (formula, _) in enumerate(examples, 1):
+        worksheet.cell(total, column, formula)
+    worksheet.insert_rows(total, extra)
+    _expand_formulas(worksheet, old_total_row=total, extra=extra, single_slot=slots == 1)
+    destination = tmp_path / "expanded.xlsx"
+    workbook.save(destination)
+    workbook.close()
+    result = load_workbook(destination, data_only=False)
+    assert [result["送货单"].cell(8, column).value for column in range(1, len(examples) + 1)] == [
+        expected for _, expected in examples
+    ]
+    assert result["价格表"]["B6"].value == 9
+    assert result["价格表"]["B8"].value == 99
+    result.close()
+
+
+@pytest.mark.parametrize("formula", ["=SUM(6:6)", "=SUM(Sheet1:Sheet3!E6)", "=A1#"])
+def test_insert_rejects_unsupported_formula_instead_of_delivering_corrupted_workbook(formula):
+    from app.application.elt.errors import EltError
+    from app.application.elt.shipment_layout_fill import _expand_formulas
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    worksheet["A6"] = formula
+    worksheet.insert_rows(6, 2)
+    with pytest.raises(EltError):
+        _expand_formulas(worksheet, old_total_row=6, extra=2, single_slot=False)
+    workbook.close()
