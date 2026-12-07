@@ -43,6 +43,7 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_application/test_independent_autonomy_certification.py
           tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_routes/test_workspace_prefs_writes.py
           tests/test_routes/test_enterprise_autonomy_concurrency.py
           tests/test_routes/test_enterprise_autonomy_grants.py
           tests/application/test_employee_runtime_triggers_unit.py
@@ -524,6 +525,7 @@ jobs:
           tests/release_gate/test_release_identity_transaction.py
           tests/release_gate/test_build_closure_reports.py::test_scheduled_stability_discovery_preserves_blockers_without_originals
           tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_routes/test_workspace_prefs_writes.py
           tests/test_tenant_workspace_prefs.py::test_life_identity_is_atomic_and_survives_upgrade_and_real_backup
           tests/test_neuro_bus/test_cognitive_full_stack.py
           tests/test_scripts/test_autonomy_operating_gate.py
