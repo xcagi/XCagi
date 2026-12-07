@@ -80,8 +80,9 @@ class AccountEntitlements:
         tier = str(profile_data.get("tier") or user_data.get("tier") or "").strip().lower()
         if tier not in self._valid_tiers():
             tier = "enterprise" if self._call_truthy(user_data.get("is_enterprise")) else "personal"
+        fixed_industry = {"personal": "通用", "admin": "管理端"}.get(tier)
         industry_id = str(
-            profile_data.get("industry_id") or user_data.get("industry_id") or "通用"
+            profile_data.get("industry_id") or user_data.get("industry_id") or fixed_industry or "通用"
         ).strip()
         entitled_industries = self._clean_strings(profile_data.get("entitled_industries"))
         from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
@@ -92,6 +93,17 @@ class AccountEntitlements:
         ):
             return JSONResponse(
                 {"success": False, "message": "考勤是系统 Mod，请先保存实际所属行业，再同步权益"},
+                status_code=422,
+            )
+        if (
+            fixed_industry
+            and (
+                industry_id != fixed_industry
+                or any(iid != fixed_industry for iid in entitled_industries)
+            )
+        ) or (tier == "enterprise" and "管理端" in [industry_id, *entitled_industries]):
+            return JSONResponse(
+                {"success": False, "message": "账号身份与行业授权不一致"},
                 status_code=422,
             )
         if industry_id and industry_id not in entitled_industries:
