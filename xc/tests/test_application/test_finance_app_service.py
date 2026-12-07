@@ -21,7 +21,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from app.application.finance_app_service import FinanceAppService, _parse_dt
+from app.application.finance_app_service import (
+    FinanceAppService,
+    _parse_dt,
+    _valid_finance_amount,
+)
 
 
 def _draft_transaction():
@@ -726,3 +730,35 @@ class TestGetMonthlyTrend:
         assert result["data"][11]["revenue"] == 1200.0
         assert result["data"][11]["cost"] == 600.0
         assert result["data"][11]["profit"] == 600.0
+
+
+@pytest.mark.parametrize("value", ["0.01", "1.23", "9999999999.99", 9999999999.99, 100])
+def test_finance_amount_accepts_storage_boundaries(value):
+    assert _valid_finance_amount(value) == Decimal(str(value))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "10000000000.00",
+        10000000000000001,
+        "9999999999.991",
+        "0",
+        "-1",
+        "0.001",
+        True,
+        "NaN",
+        "Infinity",
+        "1e1000",
+    ],
+)
+def test_finance_amount_rejects_invalid_values_before_writes(value):
+    with pytest.raises(ValueError):
+        _valid_finance_amount(value)
+    svc = FinanceAppService()
+    with patch("app.application.finance_app_service.get_db") as db_factory:
+        assert svc.create_transaction({"transaction_type": "receipt", "amount": value})[
+            "success"
+        ] is False
+        assert svc.update_transaction(1, {"amount": value})["success"] is False
+    db_factory.assert_not_called()
