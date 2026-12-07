@@ -342,12 +342,16 @@ paths_changed_since() {
     return 0
   fi
   # The recorded SHA may belong to a previous repository layout; an unknown
-  # commit means there is no comparable diff, so treat it as "no change".
+  # commit means there is no comparable diff, so conservatively rebuild.
   # A partial clone would lazily fetch an unknown commit; probe locally only.
   GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file -e "${old_sha}^{commit}" 2>/dev/null || return 0
   # Keep non-ASCII paths literal: quoted C-style paths cannot match the
   # Chinese repository prefixes used by the market and corporate site.
-  git -C "$repo" -c core.quotePath=false diff --name-only "$old_sha" "$new_sha" | grep -qE "$pattern"
+  local changed
+  # A failed diff cannot prove that required work is unchanged. Consume all
+  # paths before matching so pipefail cannot turn a large matching diff into a miss.
+  changed="$(git -C "$repo" -c core.quotePath=false diff --name-only "$old_sha" "$new_sha")" || return 0
+  grep -qE "$pattern" <<< "$changed"
 }
 
 sync_site_static() {
@@ -519,7 +523,8 @@ publish_backend_source_to_live() {
   local git_deploy="${XCMAX_ROOT}/${MODSTORE_PREFIX}"
   local live_deploy="${MODSTORE_ROOT}"
   if [[ ! -d "${git_deploy}/modstore_server" ]]; then
-    return 0
+    log "ERROR: 缺少后端源码目录"
+    return 1
   fi
   # 静态发布写入 live root，但后端一直跑 live release 自带的旧代码。
   # 后端源码变化时同步过去，否则前端升级后调用的新接口在 live 上不存在。
@@ -545,12 +550,12 @@ publish_backend_source_to_live() {
 pip_sync() {
   local venv="${MODSTORE_ROOT}/.venv"
   if [[ ! -x "${venv}/bin/pip" ]]; then
-    python3 -m venv "$venv"
+    python3 -m venv "$venv" || return 1
   fi
   # shellcheck disable=SC1091
-  source "${venv}/bin/activate"
-  pip install -q -U pip
-  pip install -q -e "${MODSTORE_ROOT}[web,knowledge]" >>"$LOG" 2>&1
+  source "${venv}/bin/activate" || return 1
+  pip install -q -U pip >>"$LOG" 2>&1 || return 1
+  pip install -q -e "${MODSTORE_ROOT}[web,knowledge]" >>"$LOG" 2>&1 || return 1
   log "Python 依赖已同步"
 }
 
@@ -611,17 +616,23 @@ ensure_scheduler_unit() {
 }
 
 restart_app_services() {
+  local backend_required="${1:-false}" backend_restarted=false
   ensure_scheduler_unit || log "WARN: scheduler 自愈未完成"
   local units=(modstore modstore-payment modstore-scheduler fhd-sandbox)
   for u in "${units[@]}"; do
     if systemctl is-enabled "$u" >/dev/null 2>&1 || systemctl list-unit-files "$u.service" --no-legend 2>/dev/null | grep -q .; then
       if systemctl restart "$u" >>"$LOG" 2>&1; then
         log "systemctl restart $u ok"
+        if [[ "$u" == modstore ]]; then backend_restarted=true; fi
       else
         log "WARN: systemctl restart $u 失败"
       fi
     fi
   done
+  if [[ "$backend_required" == true && "$backend_restarted" != true ]]; then
+    log "ERROR: 必需的 modstore 服务未成功重启，保留旧 SHA 并等待重试"
+    return 1
+  fi
 }
 
 OLD_XCMAX_SHA=""
@@ -716,9 +727,11 @@ else
   sync_market_public_assets
 fi
 
+BACKEND_REQUIRED=false
 if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/(modstore_server/|pyproject\\.toml|requirements)"; then
-  publish_backend_source_to_live || log "WARN: 后端源码同步失败"
-  pip_sync || log "WARN: pip sync 失败"
+  BACKEND_REQUIRED=true
+  publish_backend_source_to_live || { log "ERROR: 后端源码同步失败，保留旧 SHA 并等待重试"; exit 1; }
+  pip_sync || { log "ERROR: pip sync 失败，保留旧 SHA 并等待重试"; exit 1; }
 fi
 
 if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/java_payment_service/"; then
@@ -727,13 +740,6 @@ fi
 
 if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/(docker-compose\\.yml|Dockerfile)"; then
   docker_stack_up
-fi
-
-# 首次迁移或空 old sha：确保依赖与服务就绪
-if [[ -z "$OLD_XCMAX_SHA" ]]; then
-  publish_backend_source_to_live || log "WARN: 后端源码同步失败"
-  pip_sync || log "WARN: pip sync 失败"
-  # The changed-path branch already built the market on first sync.
 fi
 
 sync_market_public_assets
@@ -745,7 +751,7 @@ sync_corp_pages_to_dist_fallback
 ensure_market_dist || exit 1
 validate_market_dist_identity || exit 1
 
-restart_app_services
+restart_app_services "$BACKEND_REQUIRED" || exit 1
 
 sync_nginx_corp_root() {
   local conf_src="${SITE_ROOT}/nginx-xiu-ci-root.conf"
