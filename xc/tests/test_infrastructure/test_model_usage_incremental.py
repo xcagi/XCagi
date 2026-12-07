@@ -352,7 +352,7 @@ def test_market_success_local_failure_replays_same_owner_amount_and_remote_key(l
 
 
 @pytest.mark.parametrize("endpoint", ["preauthorize", "settle"])
-@pytest.mark.parametrize("fault", ["timeout", "503", "malformed"])
+@pytest.mark.parametrize("fault", ["timeout", "503", "malformed", "empty_object"])
 def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_handoff(
     ledger, monkeypatch, endpoint, fault
 ):
@@ -395,8 +395,13 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
                 raise httpx.ReadTimeout("response lost after commit", request=request)
             if fault == "503":
                 return httpx.Response(503, json={"message": "upstream reply lost"})
+            if fault == "empty_object":
+                return httpx.Response(200, json={})
             return httpx.Response(200, text="incomplete reply")
-        return httpx.Response(200, json={"ok": True, "hold": {"hold_no": "H"}, "balance": "9.93"})
+        hold = {"hold_no": "H", "request_id": "remote-http"}
+        if operation == "settle":
+            hold.update(status="settled", settled_amount=charges[payload["idempotency_key"]])
+        return httpx.Response(200, json={"ok": True, "hold": hold, "balance": "9.93"})
 
     client_type = httpx.Client
     monkeypatch.setattr(

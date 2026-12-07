@@ -336,6 +336,7 @@ def test_model_usage_ledger_debits_market_wallet(tmp_path, monkeypatch):
                     "amount": "0.04",
                     "settled_amount": "0.04",
                     "status": "settled",
+                    "request_id": "run-market:llm-1",
                 },
                 "balance": "0.96",
             },

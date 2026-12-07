@@ -221,7 +221,10 @@ def test_agent_orchestrator_refunds_market_wallet_when_charged_tool_fails(monkey
 
         def post(self, url, *, headers=None, json=None):
             market_calls.append({"url": url, "headers": headers or {}, "json": json or {}})
-            return self._responses.pop(0)
+            response = self._responses.pop(0)
+            if url.endswith("/settle"):
+                response._body["hold"]["request_id"] = market_calls[0]["json"]["request_id"]
+            return response
 
     responses = [
         FakeMarketResponse(

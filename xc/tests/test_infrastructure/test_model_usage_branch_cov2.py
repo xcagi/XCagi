@@ -804,7 +804,7 @@ class TestApplyMarketWalletDebit:
         with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
             mock_post.side_effect = [
                 ({"hold": {"hold_no": "H123"}}, None),
-                ({"balance": "90.00"}, None),
+                ({"ok": True, "hold": {"hold_no": "H123", "request_id": "k1", "settled_amount": "0.10", "status": "settled"}, "balance": "90.00"}, None),
             ]
             status, info = mu._apply_market_wallet_debit(
                 user_id="u1", provider="p", model="m", cost_units=10, usage_key="k1"
@@ -817,7 +817,7 @@ class TestApplyMarketWalletDebit:
         with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
             mock_post.side_effect = [
                 ({"hold": {"hold_no": "H123"}}, None),
-                ({}, None),
+                ({"ok": True, "hold": {"hold_no": "H123", "request_id": "k1", "settled_amount": "0.10", "status": "settled"}}, None),
             ]
             status, info = mu._apply_market_wallet_debit(
                 user_id="u1", provider="p", model="m", cost_units=10, usage_key="k1"

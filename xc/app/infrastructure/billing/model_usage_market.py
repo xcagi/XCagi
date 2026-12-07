@@ -182,6 +182,27 @@ def _market_post_json(
     return (data, None)
 
 
+def _matches_settlement_receipt(
+    data: dict[str, Any] | None, hold_no: str, request_id: str, amount: Decimal
+) -> bool:
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        return False
+    hold = data.get("hold")
+    if not isinstance(hold, dict):
+        return False
+    try:
+        received = Decimal(str(hold.get("settled_amount")))
+    except (InvalidOperation, ValueError):
+        return False
+    return (
+        received.is_finite()
+        and received == amount
+        and hold.get("hold_no") == hold_no
+        and hold.get("request_id") == request_id
+        and hold.get("status") == "settled"
+    )
+
+
 def _apply_market_wallet_debit(
     *,
     user_id: str,
@@ -228,7 +249,7 @@ def _apply_market_wallet_debit(
     if err:
         return (str(err.get("status") or "market_debit_failed"), {**base_payload, **err})
     hold = preauth.get("hold") if isinstance(preauth, dict) else {}
-    hold_no = str((hold or {}).get("hold_no") or "")
+    hold_no = str(hold.get("hold_no") or "") if isinstance(hold, dict) else ""
     if not hold_no:
         return (
             "market_debit_failed",
@@ -263,6 +284,16 @@ def _apply_market_wallet_debit(
                 "preauthorize": preauth,
             },
         )
+    if not _matches_settlement_receipt(settled, hold_no, request_id, amount):
+        return "market_debit_failed", {
+            **base_payload,
+            "status": "market_debit_failed",
+            "message": "market_settlement_receipt_unconfirmed",
+            "hold_no": hold_no,
+            "preauthorized": True,
+            "outcome_unknown": True,
+            "preauthorize": preauth,
+        }
     balance = settled.get("balance") if isinstance(settled, dict) else None
     return (
         "debited",
