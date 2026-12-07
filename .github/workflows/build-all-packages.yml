@@ -320,7 +320,13 @@ jobs:
       - name: Verify iOS store version inputs
         run: |
           set -euo pipefail
-          tuple=$(python3 scripts/release/ios_candidate_versions.py --manual)
+          if [[ -n "${IOS_MARKETING_VERSION:-}" || -n "${IOS_BUILD_NUMBER:-}" ]]; then
+            tuple=$(python3 scripts/release/ios_candidate_versions.py --manual)
+          else
+            # No manual allocation: derive a stable marketing/build pair from PRODUCT_VERSION
+            # so scheduled and ad-hoc candidates always have an iOS version.
+            tuple=$(python3 scripts/release/ios_candidate_versions.py)
+          fi
           IFS=$'\t' read -r marketing build <<< "$tuple"
           printf 'IOS_BUILD_NUMBER=%s\n' "$build" >> "$GITHUB_ENV"
       - id: flutter
