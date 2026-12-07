@@ -58,6 +58,8 @@ PYTHONPATH=packages/retort_engine FHD/.venv/bin/python -m retort_engine.cli revi
 
 When `--previous-diff-file` is supplied, Retort keeps only newly added changes for the current review and records how many old changes were skipped. This is the first executable PR loop absorbed from external code-review projects.
 
+Each PR review retains its local findings and records the SHA-256 and half-open byte range of the input it read. The acceptance runner can set `RETORT_PR_DIFF_SNAPSHOTS` to a JSON object keyed by canonical GitHub PR `.diff` URLs. Each value contains `sha256` and `bytes` for the complete original diff, obtained independently by the runner. Keep these pins outside the candidate project and its reported results. Replay and long-run acceptance recheck the current pins. A changed or missing pin leaves coverage unknown. Truncated input records partial coverage.
+
 Run a real public PR dry-run and keep the report:
 
 ```bash
