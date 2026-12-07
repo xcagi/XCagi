@@ -35,6 +35,7 @@ from app.application.dataset_rag.models import (
     _resolve_document_version,
     _stable_document_id,
     _utc_now_iso,
+    chunk_key,
 )
 from app.application.dataset_rag.repository import DatasetRepository, DatasetSnapshotError
 from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
@@ -673,6 +674,25 @@ class DocumentLifecycle:
                             "document_version": document.version,
                             "version_label": document.version_label,
                         }
+                previous_source = next(
+                    (
+                        old
+                        for old in state.documents.values()
+                        if old.tenant_id == tenant_key
+                        and old.source == source_label
+                        and old.version == latest_version
+                        and old.disabled_chunk_keys
+                    ),
+                    None,
+                )
+                if previous_source is not None and previous_source.document_id != doc_id:
+                    return {"success": False, "error_code": "dataset_chunk_review_required"}
+                if previous is not None and previous.disabled_chunk_keys:
+                    if not previous.disabled_chunk_keys.issubset(
+                        chunk_key(c) for c in retrieved_chunks
+                    ):
+                        return {"success": False, "error_code": "dataset_chunk_review_required"}
+                    document.disabled_chunk_keys = previous.disabled_chunk_keys
                 state.documents[doc_id] = document
                 state.chunks = [
                     c
@@ -794,6 +814,77 @@ class DocumentLifecycle:
             "document_id": doc_key,
             "deleted_chunks": before - len(state.chunks),
         }
+
+    def set_chunk_enabled(
+        self,
+        dataset_id: str,
+        document_id: str,
+        key: str,
+        *,
+        version: int,
+        enabled: bool,
+        access_context: DatasetAccessContext | dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        dataset_key = _clean_key(dataset_id, default="default")
+        context = _coerce_access_context(access_context)
+        if context is None or not context.actor_id or context.mod_id:
+            return {"success": False, "error_code": "dataset_permission_denied"}
+        denied = _ensure_dataset_permission(
+            context, DATASET_WRITE_PERMISSION, dataset_id=dataset_key
+        )
+        if denied is not None:
+            return denied
+        with self._repository.lock:
+            state = self._repository.datasets.get(dataset_key)
+            document = state.documents.get(document_id) if state else None
+            if (
+                state is None
+                or document is None
+                or not document_visible_to(document.metadata, context)
+            ):
+                return {"success": False, "error_code": "dataset_document_not_found"}
+            denied = _ensure_tenant_allowed(
+                context, document.tenant_id, dataset_id=dataset_key, operation="set_chunk_enabled"
+            )
+            if denied is not None:
+                return denied
+            if (
+                type(enabled) is not bool
+                or type(version) is not int
+                or version != document.version
+                or not any(
+                    (c.metadata or {}).get("document_id") == document_id
+                    and document_visible_to(c.metadata, context)
+                    and chunk_key(c) == key
+                    for c in state.chunks
+                )
+            ):
+                return {"success": False, "error_code": "dataset_chunk_conflict"}
+            changed = (key in document.disabled_chunk_keys) == enabled
+            if changed or state.index.get("vector_backend_sync_status") == "failed":
+                try:
+                    if enabled:
+                        document.disabled_chunk_keys = document.disabled_chunk_keys - {key}
+                    else:
+                        document.disabled_chunk_keys = document.disabled_chunk_keys | {key}
+                    self._vector._sync_vector_index_locked(state)
+                    self._vector._refresh_index_metadata(state)
+                    self._repository._persist_locked()
+                except (OSError, RuntimeError, ValueError):
+                    self._repository.lock.revision = None
+                    return {"success": False, "error_code": "dataset_storage_unavailable"}
+            status = state.index.get("vector_backend_sync_status")
+            return {
+                "success": status != "failed",
+                "document_id": document_id,
+                "version": version,
+                "chunk_key": key,
+                "enabled": enabled,
+                "changed": changed,
+                "persisted": True,
+                "vector_backend_sync_status": status,
+                **({"error_code": "dataset_vector_sync_failed"} if status == "failed" else {}),
+            }
 
     def update_document_acl(
         self,
