@@ -21,6 +21,9 @@ def _eligible(run, now: float) -> bool:
         and (run.metadata.get("verification") or {}).get("protocol") == PROTOCOL
         and (
             state.get("status") not in _DONE
+            # Older observers used this terminal verdict for expired leases and denials alike.
+            or (state.get("status"), state.get("reason_code"))
+            == ("observed", "verification_finalization_blocked")
             or (
                 state.get("status") == "not_recoverable"
                 and state.get("reason_code") == "verification_receipt_not_observable"
@@ -100,6 +103,11 @@ def _candidates(repository, now: float, limit: int):
                 field("metadata", "verification", "protocol") == PROTOCOL,
                 or_(
                     func.coalesce(field("metadata", _KEY, "status"), "").notin_(_DONE),
+                    and_(
+                        field("metadata", _KEY, "status") == "observed",
+                        field("metadata", _KEY, "reason_code")
+                        == "verification_finalization_blocked",
+                    ),
                     and_(
                         field("metadata", _KEY, "status") == "not_recoverable",
                         field("metadata", _KEY, "reason_code")
