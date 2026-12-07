@@ -2,6 +2,7 @@ import { OFFICE_EMPLOYEE_PKG_IDS, OFFICE_AUX_PACK_1_PKG_IDS } from './officeEmpl
 import { STORE_COLLECTION_OFFICE_EMPLOYEE, STORE_COLLECTION_OFFICE_AUX, STORE_COLLECTION_WORKFLOW_EMPLOYEE, STORE_COLLECTION_HOST_FOUNDATION, STORE_COLLECTION_INDUSTRY_MOD } from './marketCatalogClassification'
 
 export const MOD_STORE_ROUTE = { name: 'mod-store', title: 'AI 市场' } as const
+export const MARKET_DEFAULT_EMPLOYEE_TAB = 'host_foundation' as const
 export const MOD_STORE_EMPLOYEE_OPTION = { label: '员工', value: 'employee' } as const
 
 export const MOD_STORE_MARKET_TYPES = [{ label: '模块', value: 'module' }, MOD_STORE_EMPLOYEE_OPTION] as const
