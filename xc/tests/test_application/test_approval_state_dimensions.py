@@ -5,8 +5,7 @@ import copy
 import pytest
 
 from app.application.agent_orchestrator import AgentOrchestrator
-from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.test_application.test_agent_tool_acceptance_effects import (
+from tests.fixtures.agent_tool_approval import (
     _approved_write,
     _ctx,
     _expire_run_approval,
@@ -15,12 +14,13 @@ from tests.test_application.test_agent_tool_acceptance_effects import (
     _rows,
     _write_node,
 )
-from tests.test_application.test_agent_tool_acceptance_effects import (
+from tests.fixtures.agent_tool_approval import (
     _isolated_claims as _isolated_claims,
 )
-from tests.test_application.test_agent_tool_acceptance_effects import (
+from tests.fixtures.agent_tool_approval import (
     business as business,
 )
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.mark.parametrize("decision", ["reject", "timeout"])

@@ -13,7 +13,7 @@ import pytest
 from app.infrastructure.xiaox import XiaoxTransportError
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.test_application.test_xiaox_gateway import setup_gateway as setup_gateway
+from tests.fixtures.xiaox_runtime import setup_gateway as setup_gateway
 from tests.test_application.test_xiaox_runtime import Store, Transport, completed, receipt
 from tests.test_application.test_xiaox_runtime import setup_runtime as setup_runtime
 
