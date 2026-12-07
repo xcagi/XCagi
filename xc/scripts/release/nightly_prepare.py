@@ -16,6 +16,7 @@ XC = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(XC))
 from scripts.dev.verify_version_anchors import canonical_version  # noqa: E402
 from scripts.release.para_nightly_release import next_daily_version  # noqa: E402
+from scripts.release.public_release_notes import daily_public_notes  # noqa: E402
 
 SCOPE = "para-nightly"
 
@@ -76,7 +77,7 @@ def _write_candidate(project: Path, current: str, day: str, main_sha: str) -> st
             "date": day,
             "title": f"每日候选 {version}",
             "channel": "候选构建",
-            "notes": ["待全端候选构建、签名回执和渠道读回。"],
+            "notes": [*daily_public_notes(project, day), "待全端候选构建、签名回执和渠道读回。"],
             "platforms": [
                 "Windows x64",
                 "macOS arm64/x64",

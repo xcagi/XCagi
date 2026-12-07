@@ -31,6 +31,11 @@
     .release-heading { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; }
     .release-heading time { color: #526275; font-size: .9rem; }
     .summary { color: #526275; }
+    .filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    select { font: inherit; color: inherit; background: white; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; }
+    details > summary { cursor: pointer; font-weight: 600; margin-top: 12px; }
+    .note-group { font-size: .95rem; margin: 16px 0 6px; }
+    .download-link { display: inline-block; margin-inline-start: 12px; }
     @media (max-width: 600px) { .wrap { padding: 16px; } .panel, article { padding: 16px; } }
   </style>
 </head>
@@ -51,9 +56,10 @@
   </section>
   <section aria-labelledby="history-title">
     <h2 id="history-title">逐版更新日志</h2>
+    <div class="filter-row"><label for="history-filter">版本类型</label><select id="history-filter"><option value="all">全部记录</option><option value="published">历史发布</option><option value="candidate">候选构建</option><option value="accepted">已验收</option><option value="withdrawn">已撤回</option><option value="other">里程碑与待核实</option></select></div>
     <p class="summary" id="history-summary" aria-live="polite">正在获取版本历史…</p>
     <ol class="history" id="release-history" aria-label="版本演进记录"></ol>
-    <p class="muted">历史来源：<a href="https://github.com/xcagi/XCagi/blob/main/xc/config/download_release.json">XCAGI 发布目录</a>的公开脱敏投影。页面自动同步，不直接读取内部目录，也不以历史记录作为安装包授权。</p>
+    <p class="muted">历史来源：XCAGI 发布目录的公开脱敏投影。页面自动同步，不直接读取内部目录，也不以历史记录作为安装包授权。</p>
   </section>
 </main>
 <footer><div class="wrap"><span>© 成都修茈科技有限公司 · XCAGI 更新日志</span><a href="/download">返回下载中心</a></div></footer>
@@ -66,6 +72,9 @@
   var platformsEl = document.getElementById('current-platforms')
   var summaryEl = document.getElementById('history-summary')
   var historyEl = document.getElementById('release-history')
+  var filterEl = document.getElementById('history-filter')
+  var lastSnapshot = null
+  filterEl.addEventListener('change', function () { if (lastSnapshot) render(lastSnapshot) })
   if (!releases) {
     pointerEl.textContent = '下载版本服务暂不可用'
     summaryEl.textContent = '版本历史服务暂不可用，请刷新页面重试'
@@ -91,13 +100,21 @@
     }
   }
   function render(snapshot) {
+    lastSnapshot = snapshot
+    var expanded = new Set(Array.from(historyEl.querySelectorAll('details[open]')).map(function (el) { return el.dataset.version }))
     var current = releases.view(snapshot.pointer, snapshot.manifest, snapshot.windowsHotfix)
     pointerEl.textContent = current.version ? '官方下载指针版本 v' + current.version : '官方下载指针暂不可用'
     platformsEl.replaceChildren()
     ;[['win', 'x64', 'Windows x64'], ['mac', 'arm64', 'macOS Apple Silicon'], ['mac', 'x64', 'macOS Intel'], ['android', '', 'Android 实验版']].forEach(function (row) {
       var platform = current.platform(row[0], row[1])
       var status = platform.artifact ? 'v' + platform.version + ' · ' + platform.channel : '未开放 / 未核实'
-      platformsEl.append(element('li', row[2] + '：' + status))
+      var item = element('li', row[2] + '：' + status)
+      if (platform.artifact) {
+        var link = element('a', '下载安装包', 'download-link')
+        link.href = platform.artifact.url
+        item.append(link)
+      }
+      platformsEl.append(item)
     })
 
     var projection = snapshot.history
@@ -110,7 +127,15 @@
     var candidates = history.filter(function (release) { return release.kind !== 'milestone' && release.publication_state === 'candidate' }).length
     summaryEl.textContent = String(history.length) + ' 条去重演进记录 · ' + candidates + ' 条候选记录（均非正式发布次数）'
     if (!history.length) summaryEl.textContent += ' · 暂无记录'
-    history.forEach(function (release) {
+    var visible = history.filter(function (release) {
+      if (filterEl.value === 'all') return true
+      if (filterEl.value === 'other') return release.kind === 'milestone' ||
+        !['published', 'candidate', 'accepted', 'withdrawn'].includes(release.publication_state)
+      return release.kind !== 'milestone' && release.publication_state === filterEl.value
+    })
+    if (visible.length !== history.length) summaryEl.textContent += ' · 当前筛选 ' + visible.length + ' 条'
+    if (!visible.length && history.length) historyEl.append(element('li', '没有符合条件的版本记录。', 'muted'))
+    visible.forEach(function (release) {
       var item = element('li')
       var article = element('article')
       var heading = element('div', '', 'release-heading')
@@ -127,9 +152,24 @@
       if (platforms.length) article.append(element('p', '记录涉及平台：' + platforms.join('、'), 'muted'))
       var notes = strings(release.notes)
       if (notes.length) {
-        var noteList = element('ul', '', 'note-list')
-        notes.forEach(function (note) { noteList.append(element('li', note)) })
-        article.append(noteList)
+        var details = element('details')
+        details.dataset.version = release.version
+        details.open = expanded.has(release.version)
+        details.append(element('summary', '查看更新详情（' + notes.length + ' 项）'))
+        var groups = new Map()
+        notes.forEach(function (note) {
+          var match = /^(新增|优化|修复|安全|架构|移除|交付)：(.+)$/.exec(note)
+          var category = match ? match[1] : '版本说明'
+          if (!groups.has(category)) groups.set(category, [])
+          groups.get(category).push(match ? match[2] : note)
+        })
+        groups.forEach(function (entries, category) {
+          details.append(element('h4', category, 'note-group'))
+          var noteList = element('ul', '', 'note-list')
+          entries.forEach(function (note) { noteList.append(element('li', note)) })
+          details.append(noteList)
+        })
+        article.append(details)
       }
       item.append(article)
       historyEl.append(item)

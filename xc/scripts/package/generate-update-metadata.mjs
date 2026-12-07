@@ -57,7 +57,26 @@ if (artifactUrlPrefix && !/^https:\/\/[^/?#]+(?:\/[^?#]*)?$/.test(artifactUrlPre
   process.exit(2)
 }
 const artifactUrl = artifactUrlPrefix ? `${artifactUrlPrefix}/${encodeURIComponent(name)}` : name
-const releaseNotes = String(process.env.XCAGI_RELEASE_NOTES || '').trim()
+// The frozen build owns the notes. Do not read newer worktree or main data.
+function resolveReleaseNotes() {
+  try {
+    const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+    const projection = JSON.parse(execFileSync('git', [
+      '-C', repo, 'show', buildSha.toLowerCase() + ':成都修茈科技有限公司/data/release-history.json',
+    ], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))
+    const rows = Array.isArray(projection.release_history)
+      ? projection.release_history.filter((row) => row && row.version === productVersion) : []
+    if (projection.schema === 'xcagi.release_history.public/v1' && rows.length === 1 &&
+        Array.isArray(rows[0].notes) && rows[0].notes.length &&
+        rows[0].notes.every((note) => typeof note === 'string' && note.trim())) {
+      return rows[0].notes.map((note) => '• ' + note.trim()).join('\n')
+    }
+  } catch {
+    // Historical or isolated builds may not have a public projection.
+  }
+  return ''
+}
+const releaseNotes = resolveReleaseNotes()
 
 /**
  * B8 修复：为最终安装包生成内容定义分块 blockmap（electron-builder differential 更新用）。
@@ -181,9 +200,7 @@ let body = [
         `  版本 ${productVersion || version}`,
         ...(buildSha ? [`  构建 ${buildSha.slice(0, 12)}`] : []),
         '  ',
-        '  • 更新桌面壳与本地后端运行时',
-        '  • 保留本机业务数据与已安装 Mod',
-        '  • 安装完成后重新加载进入新版本',
+        '  暂无与本次构建身份一致的公开更新说明。',
       ]),
   ...releaseMediaLines,
   'files:',

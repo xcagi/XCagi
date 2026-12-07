@@ -11,7 +11,7 @@
    - 不读取公开能力证据目录，不据运行时工具目录或历史域声明推断产品能力状态。
    - 覆盖率          `metrics/coverage-dual-summary.json`
    - Release Gate    `docs/MACOS_RELEASE_SSOT.md` · `docs/WINDOWS_RELEASE_SSOT.md`
-3. 生成物两份：
+3. 生成物：
    - `metrics/product_lines_status.generated.json`（机器可读，供 CI / 验收消费）
    - `docs/PRODUCT_LINES_STATUS.md`（人读视图，文件头标 AUTO-GENERATED）
 4. `check` 是 CI 漂移门禁：生成物与已提交内容一致 **且** 无阻断级状态漂移。
@@ -36,11 +36,13 @@ HERE = Path(__file__).resolve().parent
 FHD_ROOT = HERE.parents[1]
 REPO_ROOT = FHD_ROOT.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(FHD_ROOT))
 sys.path.insert(0, str(FHD_ROOT / "packages" / "xcagi_common"))
 
 from benchmark_evidence import recorded_provenance
 from verify_version_anchors import canonical_version, toolchain_version
 from xcagi_common.release_catalog import release_inventory_errors
+from scripts.release.public_release_notes import render_projection
 
 CONFIG_PATH = FHD_ROOT / "config" / "product_lines.yaml"
 GATE_STATUSES = {"GREEN", "YELLOW", "RED", "UNKNOWN", "NOT RUN", "NOTRUN"}
@@ -600,7 +602,10 @@ def render_json(status: dict) -> str:
 
 def generated_views(cfg: dict, status: dict) -> dict[str, str]:
     return {cfg["generated"]["json"]: render_json(status),
-            cfg["generated"]["doc"]: render_doc(status)}
+            cfg["generated"]["doc"]: render_doc(status),
+            "成都修茈科技有限公司/data/release-history.json": render_projection(
+                {"release_history": status["release"]["history"]}
+            )}
 
 
 def generate() -> int:
