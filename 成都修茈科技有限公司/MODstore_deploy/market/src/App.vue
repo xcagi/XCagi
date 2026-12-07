@@ -88,6 +88,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
+import { isAuthFormRoute } from './authPaths'
 import { useAuthStore } from './stores/auth'
 import { getAccessToken } from './infrastructure/storage/tokenStore'
 import { useNotificationStore } from './stores/notifications'
@@ -166,13 +167,15 @@ const showAuthenticatedShell = computed(() => {
 
 const { isHome, isEmployeeWorkbench, checkHome, refreshGlobalState, _scheduleGlobalRefresh } = useAppGlobalState()
 
-const BUTLER_EXCLUDED_PATHS = ['/about', '/login', '/login-email', '/forgot-password', '/register']
-const shouldShowButler = computed(() => {
-  const p = route.path || ''
-  if (!isLoggedIn.value) return false
-  if (isAndroidEmbeddedShell.value) return false
-  return !BUTLER_EXCLUDED_PATHS.some((ep) => p === ep || p.startsWith(ep + '/'))
-})
+const isButlerRoute = computed(() =>
+  route.name != null && route.name !== 'not-found' && !isAuthFormRoute(route) && !isAndroidEmbeddedShell.value,
+)
+const shouldShowButler = computed(() => isButlerRoute.value && isLoggedIn.value)
+/** 访客在公开浏览与购买页使用官网咨询引擎，受限路由由登录守卫接管。 */
+const shouldShowGuestCorpButler = computed(() =>
+  isButlerRoute.value && !isLoggedIn.value &&
+  !route.matched.some(record => record.meta.auth || record.meta.admin),
+)
 /** 管理员账号统一男版小 C；普通用户统一女版（含桌面客户端）。 */
 const shouldUseMaleButlerAvatar = computed(() => isAdmin.value)
 const xiaocActivityOwner = computed(() =>
@@ -185,13 +188,6 @@ const xiaocActivityTicket = computed(() => {
   const ticketId = Number(raw)
   return Number.isSafeInteger(ticketId) ? ticketId : undefined
 })
-/** 未登录访客在公开落地页使用官网咨询引擎（不调用需登录的 Butler API） */
-const shouldShowGuestCorpButler = computed(() => {
-  if (isLoggedIn.value) return false
-  if (isAndroidEmbeddedShell.value) return false
-  return String(route.name || '') === 'about'
-})
-
 const {
   convSwipeOffset, convJustSwiped,
   onConvTouchStart, onConvTouchMove, onConvTouchEnd, onConvMouseDown, onConvMouseMove, onConvMouseUp,

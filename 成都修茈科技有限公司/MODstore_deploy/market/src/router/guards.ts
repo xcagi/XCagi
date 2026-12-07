@@ -1,5 +1,5 @@
 import type { Router } from 'vue-router'
-import { accountLicensePlanId, pickRedirectFromRoute, pickRegistrationNextFromRoute, safeRedirectPath, xcagiRegistrationSource } from '../authPaths'
+import { accountLicensePlanId, isAuthFormRoute, pickRedirectFromRoute, pickRegistrationNextFromRoute, safeRedirectPath, xcagiRegistrationSource } from '../authPaths'
 import { consumeBrowserHandoff, takeBrowserHandoff } from '../infrastructure/storage/fhdMarketHandoff'
 import { useAuthStore } from '../stores/auth'
 
@@ -37,8 +37,7 @@ export function installAuthGuards(router: Router): void {
       return { name: 'ai-store', replace: true }
     }
 
-    const guestNames = new Set(['login', 'login-email', 'register', 'forgot-password'])
-    if (guestNames.has(String(to.name))) {
+    if (isAuthFormRoute(to)) {
       if (to.query.handoff === 'expired') return undefined
       if (auth.hasToken()) {
         const user = await auth.refreshSession()
