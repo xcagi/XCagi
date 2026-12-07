@@ -166,3 +166,64 @@ def test_corrupt_cross_tenant_customer_and_message_rows_remain_hidden(store) -> 
 def test_ai_context_fails_closed_without_tenant_identity() -> None:
     assert resolve_wechat_chat_context("共享昵称的消息", {}) is None
     assert resolve_wechat_chat_context("共享昵称的消息", {"tenant_id": "not-a-tenant"}) is None
+
+
+@pytest.mark.parametrize(
+    ("flag", "allowed"),
+    [
+        (None, False),
+        ("", False),
+        (" ", False),
+        ("0", False),
+        ("false", False),
+        ("off", False),
+        ("invalid", False),
+        ("1", True),
+        ("true", True),
+        ("yes", True),
+        ("on", True),
+        (" TrUe ", True),
+    ],
+)
+@pytest.mark.parametrize("tenant_id", [None, 7])
+def test_ingest_unscoped_write_flag_preserves_admission(
+    store, monkeypatch, flag, allowed, tenant_id
+) -> None:
+    key = "XCAGI_TENANT_ALLOW_UNSCOPED_WRITE"
+    if flag is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, flag)
+    payload = {
+        "tenant_id": tenant_id,
+        "contacts": [{"contact_key": "flag-probe", "display_name": "Flag probe"}],
+        "messages": [{"contact_key": "flag-probe", "content": "probe", "client_seq": 1}],
+    }
+    expected = tenant_id is not None or allowed
+    with store() as session:
+        result = ingest_wechat_payload(payload, session=session)
+        assert result["success"] is expected
+        if expected:
+            assert result["messages_inserted"] == 1
+            replay = ingest_wechat_payload(payload, session=session)
+            assert replay["messages_skipped"] == 1
+        else:
+            assert result["error_code"] == "tenant_required"
+
+    with store() as session:
+        contacts = session.scalars(
+            select(WechatContact), execution_options={"skip_tenant_filter": True}
+        ).all()
+        messages = session.scalars(
+            select(WechatMessage), execution_options={"skip_tenant_filter": True}
+        ).all()
+        assert [row.tenant_id for row in contacts] == ([tenant_id] if expected else [])
+        assert [row.tenant_id for row in messages] == ([tenant_id] if expected else [])
+
+
+def test_ingest_unscoped_empty_heartbeat_still_allowed(store, monkeypatch) -> None:
+    monkeypatch.delenv("XCAGI_TENANT_ALLOW_UNSCOPED_WRITE", raising=False)
+    with store() as session:
+        result = ingest_wechat_payload({"contacts": [], "messages": []}, session=session)
+        assert result["success"] is True
+        assert result["contacts_upserted"] == result["messages_inserted"] == 0
