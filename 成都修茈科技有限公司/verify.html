@@ -11,6 +11,14 @@
     <link rel="stylesheet" href="./styles.css?v=20261207studio" />
     <link rel="stylesheet" href="/assets/site-v2.css?v=20260926a" />
     <style>
+      #verified-history { margin-top: 24px; overflow-wrap: anywhere; }
+      #verified-history h2 { font-size: 1.2rem; }
+      #verified-history p, #verified-history ul { margin-block: 12px; }
+      #verified-history ul { padding-inline-start: 1.4em; }
+      #verified-history a, .xc-verify-link { text-decoration: underline; }
+      #verified-history summary { cursor: pointer; }
+      #cap-strip:empty, #retry-evidence[hidden] { display: none; }
+      #retry-evidence { margin-block: 8px; }
       /* 验证中心专用布局 */
       .xc-verify-hero {
         padding: clamp(56px, 7vw, 96px) 0 clamp(32px, 4vw, 48px);
@@ -262,10 +270,25 @@
           <p class="xc2-eyebrow">验证中心</p>
           <h1 class="xc2-h1" style="font-size: clamp(32px, 4.4vw, 50px)">产品声称，要有实机证据</h1>
           <p class="xc2-lead">
-            这里的验证状态、录像与技术指标全部由 XCAGI
-            正式仓库的验收证据自动生成，不是人工标注。客户看到什么，仓库里就是什么——包括未通过的部分。
+            按平台、版本和日期查看每次验收。展开记录可核对检查结果、安装包和已公开的原始资料。
           </p>
-          <p class="xc2-updated" style="margin-top: 18px" data-ssot="updated-stamp"></p>
+          <!-- BEGIN VERIFIED HISTORY -->
+<article id="verified-history" class="xc-plat-card">
+<h2>已公开的安装验收记录</h2>
+<p><strong>Windows x64、macOS Apple Silicon · v1.0.0.6</strong><br><time datetime="2026-10-15">2026-10-15</time> · 安装与更新交付验收通过。记录覆盖当次安装包，当前可下载版本见 <a href="/download">下载中心</a>。</p>
+<details><summary>当次验收安装包的 SHA-256</summary><dl class="xc2-kv">
+<dt>macOS Apple Silicon</dt><dd><code>25c473c94ee0f7d41c83dd748a827417384cf160c15d172915440524f9eb9b7f</code></dd>
+<dt>Windows x64</dt><dd><code>9d7025e9367bb934868adb79be7a99bbb8dae728727aa7ace00c492c45f40100</code></dd>
+</dl></details>
+<ul>
+<li><a href="/capabilities/assets/evidence/windows-delivery-clean.json">Windows 全新安装</a> · v1.0.0.5 · <time datetime="2026-09-30">2026-09-30</time> · 18/18 项检查通过</li>
+<li><a href="/capabilities/assets/evidence/windows-delivery-upgrade.json">Windows 保留数据升级</a> · v1.0.0.5 · <time datetime="2026-09-30">2026-09-30</time> · 28/28 项检查通过</li>
+</ul>
+<p>以上 Windows 首装和升级检查在隔离测试机执行。<a href="/capabilities/assets/evidence/windows-delivery-receipt.json">查看安装包交付回执</a></p>
+</article>
+<!-- END VERIFIED HISTORY -->
+          <p class="xc2-updated" style="margin-top: 18px" role="status" data-ssot="updated-stamp">上方是已归档的验收记录，日期与适用版本见各条目。</p>
+          <button type="button" class="xc2-btn xc2-btn--ghost" id="retry-evidence" hidden>重新读取最新资料</button>
         </div>
       </section>
 
@@ -273,7 +296,7 @@
       <section class="xc2-section xc2-section--soft" style="padding-top: clamp(48px, 6vw, 72px)">
         <div class="xc2-container">
           <h2 class="xc2-h2" style="font-size: clamp(24px, 3vw, 32px)">平台状态</h2>
-          <div class="xc-plat-grid" id="plat-grid"></div>
+          <div class="xc-plat-grid" id="plat-grid"><p>Windows 与 macOS 历史安装验收见 <a class="xc-verify-link" href="#verified-history">上方记录</a>。各平台当前的安装选项见 <a class="xc-verify-link" href="/download">下载中心</a>。</p></div>
           <div class="xc-cap-strip" id="cap-strip"></div>
         </div>
       </section>
@@ -282,9 +305,9 @@
         <div class="xc2-container">
           <h2 class="xc2-h2" style="font-size: clamp(24px, 3vw, 32px)">实机验证记录</h2>
           <p class="xc2-lead" style="font-size: 16px">
-            每条记录对应一次真机验收：录像 ≤60 秒、连续无剪辑；完整指标点击「查看完整技术证据」展开。
+            按功能核对测试环境、验收结果与已公开的录像。
           </p>
-          <div id="feat-list"></div>
+          <div id="feat-list"><p>历史安装与升级记录见 <a class="xc-verify-link" href="#verified-history">已公开的安装验收记录</a>。</p></div>
         </div>
       </section>
 
@@ -292,7 +315,7 @@
       <section class="xc2-section xc2-section--soft">
         <div class="xc2-container">
           <h2 class="xc2-h2" style="font-size: clamp(24px, 3vw, 32px)">客户案例的公开验证范围</h2>
-          <div id="case-evidence"></div>
+          <div id="case-evidence"><p>公开案例与适用范围见 <a class="xc-verify-link" href="/cases.html">客户案例</a>。</p></div>
         </div>
       </section>
 
@@ -326,6 +349,7 @@
     </footer>
 
     <script src="./main.js?v=20261207reception1"></script>
+    <script src="/release-data.js"></script>
     <script>
       ;(function () {
         'use strict'
@@ -371,14 +395,12 @@
           return '尚未完成验收'
         }
 
-        function renderPlatforms(data) {
-          var host = document.getElementById('plat-grid')
-          if (!host) return
+        function renderPlatforms(data, host, strip) {
           ;(data.platforms || []).forEach(function (p) {
             var card = el('div', 'xc-plat-card')
             var os = el('div', 'os')
             os.appendChild(el('span', null, PLATFORM_LABELS[p.key] || p.key))
-            os.appendChild(el('span', 'xc2-badge ' + (p.verified > 0 ? 'xc2-badge--ok' : 'xc2-badge--muted'), p.verified > 0 ? '已验证' : '待验证'))
+            os.appendChild(el('span', 'xc2-badge ' + (p.verified > 0 ? 'xc2-badge--ok' : 'xc2-badge--muted'), p.verified > 0 ? '已有通过记录' : '待验证'))
             card.appendChild(os)
             card.appendChild(el('div', 'lv', p.level || ''))
             var nums = el('div', 'nums')
@@ -398,8 +420,7 @@
             host.appendChild(card)
           })
           var caps = data.capabilities || {}
-          var strip = document.getElementById('cap-strip')
-          if (strip && caps.total != null) {
+          if (caps.total != null) {
             var bs = caps.by_status || {}
             function capStat(value, label) {
               var s = el('span')
@@ -472,9 +493,7 @@
           return det
         }
 
-        function renderFeatures(data) {
-          var host = document.getElementById('feat-list')
-          if (!host) return
+        function renderFeatures(data, host) {
           var feats = (data.evidence && data.evidence.features) || []
           feats
             .slice()
@@ -545,9 +564,7 @@
             })
         }
 
-        function renderCaseEvidence(data) {
-          var host = document.getElementById('case-evidence')
-          if (!host) return
+        function renderCaseEvidence(data, host) {
           var feats = (data.evidence && data.evidence.features) || []
           ;(data.cases || []).forEach(function (c) {
             var sec = el('div', 'xc-case-sec')
@@ -600,24 +617,48 @@
           })
         }
 
-        fetch('/site/data/public-site.json', { credentials: 'same-origin' })
-          .then(function (r) {
-            if (!r.ok) throw new Error('public-site.json ' + r.status)
-            return r.json()
-          })
-          .then(function (data) {
-            var stamp = document.querySelector('[data-ssot="updated-stamp"]')
-            if (stamp) {
-              stamp.textContent =
-                '数据更新：' + (data.data_updated_at || '-') + ' · 来源：XCAGI 发布 SSOT · 随正式仓库发布自动更新'
-            }
-            renderPlatforms(data)
-            renderFeatures(data)
-            renderCaseEvidence(data)
-          })
-          .catch(function (err) {
-            console.warn('[verify] SSOT 数据加载失败：', err)
-          })
+        var stamp = document.querySelector('[data-ssot="updated-stamp"]')
+        var retry = document.getElementById('retry-evidence')
+        function renderLatest(data) {
+          if (!data || !Array.isArray(data.platforms) || !Array.isArray(data.evidence?.features) ||
+              !Array.isArray(data.cases)) throw new Error('Incomplete public verification data')
+
+          // Render offscreen. A bad record cannot erase an earlier valid display.
+          var platforms = document.createDocumentFragment()
+          var totals = document.createDocumentFragment()
+          var features = document.createDocumentFragment()
+          var cases = document.createDocumentFragment()
+          renderPlatforms(data, platforms, totals)
+          renderFeatures(data, features)
+          renderCaseEvidence(data, cases)
+          if (!platforms.childNodes.length) platforms.append(el('p', '', '暂未公开平台汇总。'))
+          if (!features.childNodes.length) features.append(el('p', '', '本次更新没有公开的功能验收记录。'))
+          if (!cases.childNodes.length) cases.append(el('p', '', '本次更新没有公开的客户验收记录。'))
+          document.getElementById('plat-grid').replaceChildren(platforms)
+          document.getElementById('cap-strip').replaceChildren(totals)
+          document.getElementById('feat-list').replaceChildren(features)
+          document.getElementById('case-evidence').replaceChildren(cases)
+          stamp.textContent = data.data_updated_at ? '验证资料更新于 ' + data.data_updated_at : '已读取公开验证资料。'
+        }
+        async function refreshEvidence() {
+          if (retry.disabled) return
+          retry.disabled = true
+          try {
+            var data = await window.XCReleaseData.fetchJson('/site/data/public-site.json')
+            renderLatest(data)
+            retry.hidden = true
+          } catch {
+            stamp.textContent = '最新验证资料暂时无法读取。已归档的验收记录仍可查阅。'
+            retry.hidden = false
+          } finally {
+            retry.disabled = false
+          }
+        }
+        retry.addEventListener('click', function () {
+          if (window.XCReleaseData) refreshEvidence()
+          else window.location.reload()
+        })
+        refreshEvidence()
       })()
     </script>
   </body>
