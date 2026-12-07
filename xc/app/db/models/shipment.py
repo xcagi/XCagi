@@ -4,11 +4,19 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Optional
 
-from sqlalchemy import DateTime, Float, Integer, Numeric, String, Text
+from sqlalchemy import DateTime, Float, Index, Integer, Numeric, String, Text, event, inspect
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.db.db_base import Base
 from app.db.mixins import IntegerPrimaryKeyMixin, TenantScopedMixin, TimestampMixin
+from app.db.shipment_order_lookup import (
+    INDEX_NAME,
+    TABLE,
+    digest_for_insert,
+    install_invalidation,
+    order_number_digest,
+    shipment_order_number,
+)
 
 if TYPE_CHECKING:
     from app.infrastructure.database.fk_validation import ForeignKeyValidator
@@ -16,6 +24,7 @@ if TYPE_CHECKING:
 
 class ShipmentRecord(IntegerPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
     __tablename__ = "shipment_records"
+    __table_args__ = (Index(INDEX_NAME, "tenant_id", "order_number_digest", "id"),)
 
     creation_event_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     purchase_unit: Mapped[str] = mapped_column(String, nullable=False)
@@ -32,6 +41,15 @@ class ShipmentRecord(IntegerPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, 
     printer_name: Mapped[Optional[str]] = mapped_column(String)
     raw_text: Mapped[Optional[str]] = mapped_column(Text)
     parsed_data: Mapped[Optional[str]] = mapped_column(Text)
+
+    order_number_digest: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, default=digest_for_insert
+    )
+
+    @validates("parsed_data")
+    def _project_order_number(self, key, raw):
+        self.order_number_digest = order_number_digest(shipment_order_number(raw))
+        return raw
 
     @validates("unit_id")
     def validate_unit_id(self, key: str, unit_id: Any) -> Any:
@@ -76,6 +94,29 @@ class ShipmentRecord(IntegerPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, 
             "raw_text": self.raw_text,
             "parsed_data": self.parsed_data,
         }
+
+
+@event.listens_for(ShipmentRecord, "after_update")
+def _retain_projected_number(mapper, connection, record):
+    changes = inspect(record).attrs
+    if (
+        changes.parsed_data.history.has_changes()
+        and not changes.order_number_digest.history.has_changes()
+    ):
+        # A new payload can legitimately retain its number. An older writer performing the
+        # same SQL leaves the digest NULL via the trigger; this mapper knows its exact value.
+        connection.execute(
+            TABLE.update()
+            .where(TABLE.c.id == record.id, TABLE.c.order_number_digest.is_(None))
+            .values(
+                order_number_digest=order_number_digest(shipment_order_number(record.parsed_data))
+            )
+        )
+
+
+@event.listens_for(ShipmentRecord.__table__, "after_create")
+def _install_order_lookup_trigger(target, connection, **kwargs):
+    install_invalidation(connection)
 
 
 class ShipmentCreationReceipt(Base):
