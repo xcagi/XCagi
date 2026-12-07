@@ -174,7 +174,7 @@
   function stateLabel(release) {
     if (release.kind === 'milestone') return '历史里程碑'
     if (release.publication_state === 'published') return '正式发布'
-    if (release.publication_state === 'candidate' || release.publication_state === 'accepted') return '研发进展 · 尚未正式发布'
+    if (release.publication_state === 'candidate' || release.publication_state === 'accepted') return ''
     return '历史演进'
   }
   function productNotes(release) {
@@ -239,8 +239,9 @@
         time.dateTime = release.date
         meta.append(time)
       }
-      meta.append(element('span', 'v' + release.version, 'version-number'),
-        element('span', stateLabel(release), 'version-state'))
+      meta.append(element('span', 'v' + release.version, 'version-number'))
+      var state = stateLabel(release)
+      if (state) meta.append(element('span', state, 'version-state'))
       var article = element('article', '', 'release-card')
       article.append(element('h3', publicTitle(release, entry.notes)))
       var container = element('div', '', 'note-groups')
