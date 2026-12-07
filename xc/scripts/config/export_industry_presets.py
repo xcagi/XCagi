@@ -29,8 +29,13 @@ def main() -> None:
     if not ids_m:
         raise SystemExit("INDUSTRY_PRESET_IDS not found")
     ids = [x.strip().strip("'\"") for x in ids_m.group(1).split(",") if x.strip()]
+    legacy_m = re.search(r"const LEGACY_PRESET_IDS = \[(.*?)\] as const", ts, re.S)
+    legacy_ids = (
+        [x.strip().strip("\'\"") for x in legacy_m.group(1).split(",") if x.strip()]
+        if legacy_m else []
+    )
     presets: dict[str, dict] = {}
-    for pid in ids:
+    for pid in [*ids, *legacy_ids]:
         pat = rf"  {re.escape(pid)}: \{{\n(.*?)\n  \}},"
         m = re.search(pat, ts, re.S)
         if not m:

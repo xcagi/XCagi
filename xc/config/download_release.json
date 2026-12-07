@@ -44,9 +44,9 @@
     ],
     "legacy_records": "History without deliveries is evolution provenance, not proof of publication; reconcile original manifests, never infer missing identities."
   },
-  "version_lock": "1.0.0.9",
-  "marketing_version": "1.0.0.9",
-  "download_version": "1.0.0.9",
+  "version_lock": "1.0.1.0",
+  "marketing_version": "1.0.1.0",
+  "download_version": "1.0.1.0",
   "android_version": "1.0.0.0",
   "android_git_sha": "a6af956c70e5c4ced49859240455fc9ba8e42e5c",
   "release_ready": false,
@@ -67,9 +67,9 @@
   },
   "artifacts": {
     "enterprise": {
-      "win": "XCAGI-Enterprise-Setup-1.0.0.9-x64.exe",
-      "mac_arm64": "XCAGI-Enterprise-1.0.0.9-mac-arm64.dmg",
-      "mac_x64": "XCAGI-Enterprise-1.0.0.9-mac-x64.dmg",
+      "win": "XCAGI-Enterprise-Setup-1.0.1.0-x64.exe",
+      "mac_arm64": "XCAGI-Enterprise-1.0.1.0-mac-arm64.dmg",
+      "mac_x64": "XCAGI-Enterprise-1.0.1.0-mac-x64.dmg",
       "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
     }
   },
@@ -116,6 +116,50 @@
     ]
   },
   "release_history": [
+    {
+      "kind": "release",
+      "publication_state": "candidate",
+      "publication_scope": "para-nightly",
+      "version": "1.0.1.0",
+      "date": "2026-12-08",
+      "title": "每日候选 1.0.1.0",
+      "channel": "候选构建",
+      "notes": [
+        "新增：企业咨询支持需求确认、授权审核、企业开通及原方案回读的候选流程。",
+        "新增：企业所有者可在现有权益范围内管理小C自治授权、降级与撤销。",
+        "新增：在原任务中审核 Word 草稿、下载指定版本并提出修订。",
+        "新增：支持显式技能调用及结构化选项补答。",
+        "新增：支持可逆的知识文档片段停用与恢复。",
+        "新增：鸿蒙端接入系统普通话语音识别候选能力。",
+        "新增：企业所有者可撤销尚未核销的成员邀请。",
+        "优化：原任务支持排队和执行中补充要求，断线后核对原反馈。",
+        "优化：知识检索支持数值、日期及布尔条件过滤。",
+        "优化：浏览器增加受控标签页、嵌入页面定位及产物核验。",
+        "优化：电脑控制增强高分屏坐标、混合文字和控件状态感知。",
+        "优化：移动端工作台、企业业务分页与聊天交互。",
+        "优化：官网咨询、下载、开发者入口及公开进度看板。",
+        "优化：采购、入库、库存及报表批量读取，减少重复数据库查询。",
+        "修复：长时间核验停滞、旧任务恢复和错误交付回执。",
+        "修复：财务币种汇总、记账冲销、支付退款及采购履约一致性。",
+        "修复：送货单公式、考勤数据及员工包安装回执。",
+        "安全：加强移动会话撤权、电脑操作停止和浏览器确认边界。",
+        "安全：支持对指定授权知识库启用本地文件扫描。",
+        "架构：收敛管理端职责、任务回执、知识入库和市场共享页面。",
+        "交付：完善候选版本、多端构建、签名原件归档及下载清单流程。",
+        "待全端候选构建、签名回执和渠道读回。"
+      ],
+      "platforms": [
+        "Windows x64",
+        "macOS arm64/x64",
+        "Android",
+        "iOS",
+        "HarmonyOS"
+      ],
+      "provenance": {
+        "repository": "xcagi/XCagi",
+        "integrated_main": "2afd22893307d4facced070c206811d3706ede44"
+      }
+    },
     {
       "kind": "release",
       "publication_state": "candidate",

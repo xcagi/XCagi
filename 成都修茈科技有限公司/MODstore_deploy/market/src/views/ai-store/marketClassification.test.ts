@@ -14,6 +14,9 @@ describe('public market uses the desktop category contract', () => {
     [{ id: 14, pkg_id: 'custom-employee', artifact: 'employee_pack', store_collection: 'industry_mod' }, 'employee'],
     [{ id: 15, pkg_id: 'xcagi-planner-bridge', artifact: 'mod' }, null],
     [{ id: 16, pkg_id: 'template', artifact: 'workflow_template' }, null],
+    [{ id: 17, pkg_id: 'some-mod', artifact: 'mod', product_type: 'employee' }, 'employee'],
+    [{ id: 18, pkg_id: 'some-mod', artifact: 'mod', product_type: null }, null],
+    [{ id: 19, pkg_id: 'surface', artifact: 'surface', product_type: 'module' }, null],
   ] as const)('classifies %j as %s', (row, type) => {
     expect(classifyMarketItem(row)).toBe(type)
   })

@@ -1,47 +1,39 @@
-"""set_account_industry:选行业回填账号 industry_id 守卫。"""
+"""Account registration failure and retired industry writer regression."""
 
 from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from app.application.account_registration import set_account_industry
+from app.application import account_registration
 
 
-@contextmanager
-def _fake_get_db(db):
-    yield db
+def test_module_installation_has_no_duplicate_account_industry_writer():
+    assert not hasattr(account_registration, "set_account_industry")
 
 
-def _run(username: str, industry: str, *, user: MagicMock | None):
+def test_registration_does_not_reintroduce_attendance_as_industry():
+    user = SimpleNamespace(
+        tier="enterprise",
+        industry_id="通用",
+        entitled_industries=["通用"],
+        account_tier="normal",
+    )
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = user
-    with patch("app.db.session.get_db", lambda: _fake_get_db(db)):
-        set_account_industry(username, industry)
-    return db
 
+    @contextmanager
+    def fake_db():
+        yield db
 
-def test_persists_industry_and_entitlements():
-    user = MagicMock()
-    user.tier = "enterprise"
-    db = _run("wuxinghua1", "涂料", user=user)
-    assert user.industry_id == "涂料"
-    # entitled_industries 经 init_entitled_industries_for_user 派生(企业含通用兜底)
-    assert "涂料" in user.entitled_industries
-    db.commit.assert_called_once()
-
-
-def test_blank_username_or_industry_noop():
-    user = MagicMock()
-    _run("", "涂料", user=user)
-    _run("u", "", user=user)
-    assert not user.industry_id.called if hasattr(user.industry_id, "called") else True
-
-
-def test_missing_user_noop():
-    db = _run("ghost", "涂料", user=None)
-    db.commit.assert_not_called()
+    with patch("app.db.session.get_db", fake_db):
+        account_registration.apply_account_profile_on_register(
+            "fixture-user", tier="enterprise", industry_id="考勤"
+        )
+    assert user.industry_id == "通用"
+    assert user.entitled_industries == ["通用"]
 
 
 def test_registration_database_failure_is_logged(caplog):

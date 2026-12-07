@@ -249,6 +249,24 @@ class TestMobileInstallIndustrySeed:
         assert result is not None
 
     @pytest.mark.asyncio
+    async def test_industry_seed_install_does_not_rebind_account(self, mobile_api):
+        user = mobile_user()
+        with (
+            patch(
+                "app.mod_sdk.industry_seed.install_industry_seed_with_fallback",
+                new=AsyncMock(return_value={"success": True, "industry_id": "涂料"}),
+            ),
+            patch("app.application.tenant_workspace_prefs.bind_selected_industry_for_user") as bind,
+            patch("app.db.session.get_db") as database,
+        ):
+            result = await mobile_api.mobile_install_industry_seed(
+                body={"industry_id": "涂料"}, user=user
+            )
+        assert result["success"] is True
+        bind.assert_not_called()
+        database.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_failed_install_returns_409_code(self, mobile_api):
         """branch: data.success is False → code 409."""
         with patch(

@@ -35,16 +35,16 @@ _MAX_ASSESSMENTS = 32
 logger = logging.getLogger(__name__)
 
 
+def _recognition_enabled() -> bool:
+    disabled = {"0", "false", "no", "off"}
+    return os.environ.get("FHD_TASK_COMPLEXITY_ENABLED", "1").strip().lower() not in disabled
+
+
 def initialize_complexity(run: Any, *, model_capacities: dict[str, int] | None = None) -> None:
     """Called inside the original goal CAS, including a resumed legacy run."""
     if CONFIG_KEY in run.metadata or not run.metadata.get("runtime_goal_contract"):
         return
-    enabled = os.environ.get("FHD_TASK_COMPLEXITY_ENABLED", "1").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-        "off",
-    }
+    enabled = _recognition_enabled()
     run.metadata[CONFIG_KEY] = {
         "enabled": enabled,
         "protocol": TASK_COMPLEXITY_PROTOCOL,
@@ -57,10 +57,7 @@ def initialize_complexity(run: Any, *, model_capacities: dict[str, int] | None =
 
 
 def recognition_active(run: Any) -> bool:
-    return (run.metadata.get(CONFIG_KEY) or {}).get("enabled") is True and (
-        os.environ.get("FHD_TASK_COMPLEXITY_ENABLED", "1").strip().lower()
-        not in {"0", "false", "no", "off"}
-    )
+    return (run.metadata.get(CONFIG_KEY) or {}).get("enabled") is True and _recognition_enabled()
 
 
 def observation_identity(run: Any) -> str:

@@ -14,6 +14,7 @@ from fastapi import Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import get_current_user, require_admin
+from modstore_server.catalog_publication_policy import is_market_product_artifact
 from modstore_server.duty_roster import (
     employee_partition_meta,
     is_restricted_market_package,
@@ -27,6 +28,7 @@ _require_admin = require_admin
 def market_item_public(item: Any) -> bool:
     return (
         bool(item.is_public)
+        and is_market_product_artifact(item.artifact)
         and item.compliance_status == "approved"
         and not is_restricted_market_package(item.pkg_id, item.artifact)
     )
@@ -56,16 +58,10 @@ def market_item_visible_to_user(item: Any, user: User | None, *, purchased: bool
 
 
 MATERIAL_CATEGORY_LABELS = {
-    "ai_employee": "AI 员工",
-    "agent_prompt": "Agent 提示词",
-    "skill": "Skill",
-    "tts_voice": "TTS 声音模型",
-    "mod_asset": "MOD 包素材",
-    "page_style": "页面风格",
-    "personal_design": "个性化设计",
-    "workflow_template": "工作流模板",
-    "other": "其他素材",
+    "ai_employee": "员工",
+    "mod_asset": "模块",
 }
+
 
 LICENSE_SCOPE_LABELS = {
     "personal": "个人使用",
@@ -104,22 +100,39 @@ def _optional_current_user(
         return None
 
 
-def _normalize_material_category(raw: str | None, artifact: str | None = None) -> str:
-    value = (raw or "").strip()
-    if value in MATERIAL_CATEGORY_LABELS:
-        return value
-    art = (artifact or "").strip()
-    if art == "employee_pack":
+def market_product_type(
+    artifact: str | None, pkg_id: str | None = None, material_category: str | None = None,
+) -> str | None:
+    """Commercial type, independent of historical artifact/metadata storage format."""
+    if not is_market_product_artifact(artifact):
+        return None
+    art = str(artifact or "").strip().lower()
+    pid = str(pkg_id or "").strip().lower()
+    from modstore_server.catalog_quality import PUBLIC_OFFICE_EMPLOYEE_PKG_IDS
+
+    if (
+        art == "employee_pack"
+        or str(material_category or "").strip().lower() == "ai_employee"
+        or pid in PUBLIC_OFFICE_EMPLOYEE_PKG_IDS
+        or pid in {"lan-gate-ai-employee", "xcagi-host-foundation-employee"}
+        or pid.startswith("xcagi-workflow-employee-")
+        or re.search(r"-(?:generate|full-read)-employee$", pid)
+        or (pid.startswith(("csv-", "excel-", "pdf-", "ppt-", "word-")) and pid.endswith("-employee"))
+    ):
+        return "employee"
+    return "module"
+
+
+def _normalize_material_category(
+    raw: str | None, artifact: str | None = None, pkg_id: str | None = None,
+) -> str:
+    kind = market_product_type(artifact, pkg_id, raw)
+    if kind == "employee":
         return "ai_employee"
-    if art == "workflow_template":
-        return "workflow_template"
-    if art == "surface":
-        return "page_style"
-    if art == "bundle":
+    if kind == "module":
         return "mod_asset"
-    if art == "mod":
-        return "mod_asset"
-    return "other"
+    # Preserve original legacy metadata for historical receipts; never a public facet.
+    return (raw or "").strip() or "legacy"
 
 
 def _normalize_license_scope(raw: str | None, price: float = 0.0) -> str:
@@ -151,6 +164,7 @@ def _entitlement_metadata(item: CatalogItem, source: str) -> str:
             "material_category": _normalize_material_category(
                 getattr(item, "material_category", None),
                 getattr(item, "artifact", None),
+                getattr(item, "pkg_id", None),
             ),
             "origin_type": _normalize_origin_type(getattr(item, "origin_type", None)),
             "ip_risk_level": _normalize_ip_risk_level(getattr(item, "ip_risk_level", None)),
@@ -172,6 +186,7 @@ def _catalog_item_payload(
     material_category = _normalize_material_category(
         getattr(item, "material_category", None),
         getattr(item, "artifact", None),
+        getattr(item, "pkg_id", None),
     )
     license_scope = _effective_license_scope(item)
     employee_partition = employee_partition_meta(
@@ -186,6 +201,7 @@ def _catalog_item_payload(
         "description": item.description,
         "price": float(item.price or 0),
         "artifact": item.artifact,
+        "product_type": market_product_type(item.artifact, item.pkg_id, item.material_category),
         "material_category": material_category,
         "material_category_label": MATERIAL_CATEGORY_LABELS.get(
             material_category, material_category

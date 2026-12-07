@@ -19,7 +19,9 @@ export type IndustryPreset = {
   uiLabels: Record<string, string>
 }
 
-export const INDUSTRY_PRESET_IDS = ['通用', '饰品包装', '涂料', '考勤', '批发', '电商', '餐饮', '物流', '管理端'] as const
+/** Runtime vocabulary only; account choices come from onboardingIndustryCatalog. */
+export const INDUSTRY_PRESET_IDS = ['通用', '饰品包装', '涂料', '批发', '电商', '餐饮', '物流', '管理端'] as const
+const LEGACY_PRESET_IDS = ['考勤'] as const
 
 export const INDUSTRY_PRESETS: Record<string, IndustryPreset> = {
   通用: {
@@ -253,10 +255,10 @@ export const INDUSTRY_PRESETS: Record<string, IndustryPreset> = {
   },
 }
 
-/** 已加载的预设 id 列表（API 优先，否则内置 8 项） */
+/** 已加载的 UI 词表 id（不含退役的考勤行业） */
 export function listIndustryPresetIdList(): string[] {
   const apiIds = industryPresetIds.value
-  if (apiIds.length > 0) return [...apiIds]
+  if (apiIds.length > 0) return apiIds.filter(id => !(LEGACY_PRESET_IDS as readonly string[]).includes(id))
   return [...INDUSTRY_PRESET_IDS]
 }
 
@@ -321,7 +323,7 @@ export function isIndustryWelcomePlainText(plain: string): boolean {
   const t = String(plain || '').trim()
   if (!t) return false
   if (t.startsWith('您好！我是您的智能考勤助手')) return true
-  for (const id of listIndustryPresetIdList()) {
+  for (const id of [...listIndustryPresetIdList(), ...LEGACY_PRESET_IDS]) {
     if (t.startsWith(getIndustryPreset(id).welcomeIntro)) return true
   }
   return false
