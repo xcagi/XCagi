@@ -34,6 +34,11 @@ def ensure_tenant_rbac_schema(engine: Engine) -> None:
 
 def ensure_invitation_revocation_column(connection: Connection) -> None:
     table = TenantInvitation.__tablename__
-    columns = {c["name"] for c in inspect(connection).get_columns(table)}
+    inspector = inspect(connection)
+    if not inspector.has_table(table):
+        # A previously stamped host can start without this feature table.
+        TenantInvitation.__table__.create(connection, checkfirst=True)
+        return
+    columns = {c["name"] for c in inspector.get_columns(table)}
     if "revoked_at" not in columns:
         connection.execute(text("ALTER TABLE tenant_invitations ADD COLUMN revoked_at TIMESTAMP"))

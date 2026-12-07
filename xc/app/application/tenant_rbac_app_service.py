@@ -175,7 +175,10 @@ def revoke_tenant_invitation(*, inviter_user_id: int, tenant_id: int, invitation
         if changed != 1:
             db.refresh(invitation)
             if invitation.revoked_at is not None:
-                return {"invitation_id": invitation_id, "revoked_at": invitation.revoked_at.isoformat()}
+                return {
+                    "invitation_id": invitation_id,
+                    "revoked_at": invitation.revoked_at.isoformat(),
+                }
             raise TenantInvitationFinished("邀请已使用或已过期")
     receipt = audit_logger.audit_log(
         "tenant_invite_revoked",

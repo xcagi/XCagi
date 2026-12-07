@@ -304,7 +304,11 @@ def test_owner_revocation_is_private_idempotent_and_blocks_redemption(tmp_path, 
         db.flush()
         member_id = member.id
         db.add(
-            Session(session_id=member_sid, user_id=member_id, expires_at=utc_now_naive() + timedelta(days=1))
+            Session(
+                session_id=member_sid,
+                user_id=member_id,
+                expires_at=utc_now_naive() + timedelta(days=1),
+            )
         )
 
     RbacAppService().seed_missing_permissions()
@@ -336,8 +340,11 @@ def test_owner_revocation_is_private_idempotent_and_blocks_redemption(tmp_path, 
     assert audit.count("tenant_invite_revoked") == 1 and code not in audit and target not in audit
     with pytest.raises(TenantIdentityError):
         accept_verified_tenant_invitation(
-            user_id=member_id, market_user_id=_market_id(), market_username=target,
-            code=code, session_id=member_sid,
+            user_id=member_id,
+            market_user_id=_market_id(),
+            market_username=target,
+            code=code,
+            session_id=member_sid,
         )
     with get_host_db() as db:
         row = db.get(TenantInvitation, invite_id)
@@ -347,12 +354,17 @@ def test_owner_revocation_is_private_idempotent_and_blocks_redemption(tmp_path, 
 
     fresh = owner.post("/api/rbac/invitations", json={"target_username": target}).json()["data"]
     with get_host_db() as db:
-        db.get(TenantInvitation, fresh["invitation_id"]).expires_at = utc_now_naive() - timedelta(seconds=1)
+        db.get(TenantInvitation, fresh["invitation_id"]).expires_at = utc_now_naive() - timedelta(
+            seconds=1
+        )
     assert owner.delete(f"/api/rbac/invitations/{fresh['invitation_id']}").status_code == 409
     with pytest.raises(TenantIdentityError):
         accept_verified_tenant_invitation(
-            user_id=member_id, market_user_id=_market_id(), market_username=target,
-            code=fresh["code"], session_id=member_sid,
+            user_id=member_id,
+            market_user_id=_market_id(),
+            market_username=target,
+            code=fresh["code"],
+            session_id=member_sid,
         )
 
 
@@ -375,6 +387,73 @@ def test_revocation_schema_upgrades_existing_invitations_without_expiring_them(t
         with Operations.context(MigrationContext.configure(db)):
             migration.upgrade()
             migration.upgrade()
-        row = db.exec_driver_sql("SELECT id, token_sha256, expires_at, revoked_at FROM tenant_invitations").one()
+        row = db.exec_driver_sql(
+            "SELECT id, token_sha256, expires_at, revoked_at FROM tenant_invitations"
+        ).one()
         assert row == (1, "retained", "2040-01-01", None)
+    with engine.begin() as db:
+        db.exec_driver_sql("DROP TABLE tenant_invitations")
+        with Operations.context(MigrationContext.configure(db)):
+            migration.upgrade()
+        assert {"revoked_at", "token_sha256", "tenant_id"} <= {
+            c["name"] for c in sa.inspect(db).get_columns("tenant_invitations")
+        }
     engine.dispose()
+
+
+def test_concurrent_redemption_and_owner_revocation_have_one_winner(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.application.tenant_rbac_app_service import revoke_tenant_invitation
+
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "race.jsonl"))
+    owner_id, tenant_id, _, _ = _workspace()
+    target = "pending-" + uuid4().hex
+    sid = uuid4().hex
+    with get_host_db() as db:
+        member = User(username=target, password="unused", role="user", tier="enterprise")
+        db.add(member)
+        db.flush()
+        member_id = member.id
+        db.add(
+            Session(
+                session_id=sid, user_id=member_id, expires_at=utc_now_naive() + timedelta(days=1)
+            )
+        )
+    invite = create_tenant_invitation(
+        inviter_user_id=owner_id, tenant_id=tenant_id, target_username=target
+    )
+    market_id = _market_id()
+    ready = Barrier(2)
+
+    def run(action):
+        ready.wait(timeout=10)
+        try:
+            if action == "redeem":
+                accept_verified_tenant_invitation(
+                    user_id=member_id,
+                    market_user_id=market_id,
+                    market_username=target,
+                    code=invite["code"],
+                    session_id=sid,
+                )
+            else:
+                revoke_tenant_invitation(
+                    inviter_user_id=owner_id,
+                    tenant_id=tenant_id,
+                    invitation_id=invite["invitation_id"],
+                )
+            return action
+        except TenantIdentityError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [result for result in pool.map(run, ["redeem", "revoke"]) if result]
+    assert len(winners) == 1
+    with get_host_db() as db:
+        row = db.get(TenantInvitation, invite["invitation_id"])
+        was_redeemed = winners == ["redeem"]
+        assert (row.accepted_at is not None) == was_redeemed
+        assert (row.revoked_at is not None) != was_redeemed
+        assert db.get(User, member_id).tenant_id == (tenant_id if was_redeemed else None)
