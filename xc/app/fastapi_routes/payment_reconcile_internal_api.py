@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
+from datetime import UTC
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -30,6 +31,7 @@ def api_fhd_reconciliation_period(
     request: Request,
     period_start: str = Query(..., description="ISO 8601"),
     period_end: str = Query(..., description="ISO 8601"),
+    include_activity: bool = Query(False, description="按原支付和退款确认时间读取完整交易活动"),
 ):
     _require_internal_api_key(request)
     from app.application.payment_reconciliation_app_service import (
@@ -41,9 +43,14 @@ def api_fhd_reconciliation_period(
     end = parse_period_dt(period_end)
     if not start or not end:
         raise HTTPException(400, detail="invalid period_start or period_end")
+    start = start if start.tzinfo else start.replace(tzinfo=UTC)
+    end = end if end.tzinfo else end.replace(tzinfo=UTC)
     if end <= start:
         raise HTTPException(400, detail="period_end must be after period_start")
-    snap = compute_fhd_period_snapshot(start, end)
+    try:
+        snap = compute_fhd_period_snapshot(start, end, include_activity=include_activity)
+    except (OSError, ValueError, TypeError) as exc:
+        raise HTTPException(503, detail="宿主支付账本或原交易凭据不可核验") from exc
     return JSONResponse(
         {
             "success": True,
