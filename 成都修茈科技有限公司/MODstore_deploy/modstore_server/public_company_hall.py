@@ -4,7 +4,7 @@
 - 编制：``duty_roster.SIX_LINE_DEPARTMENTS``（现行正式编制）
 - 中文名：CatalogItem.name（无则回退 employee_id）
 - 状态：daily_action_items + EmployeeExecutionMetric（无心跳协议，由任务/执行痕迹推导）
-- 动态：公开行动板 trajectory + 近 24h 执行摘要
+- 动态：公开行动板 trajectory + 所选北京时间业务日的执行摘要
 
 写出：``/download-company-hall.json``；digest / 状态回写后刷新。
 """
@@ -14,9 +14,10 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from modstore_server.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from modstore_server.public_company_hall_config import DEPARTMENT_COLORS as DEPARTMENT_COLORS
@@ -48,12 +49,23 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
     from modstore_server.duty_roster import SIX_LINE_DEPARTMENTS
     from modstore_server.public_action_board import build_public_action_board
 
+    now = datetime.now(UTC)
+    shanghai = ZoneInfo("Asia/Shanghai")
+    calendar_date = now.astimezone(shanghai).date()
+    selected_date = date.fromisoformat(day) if day is not None else calendar_date
+    selected_day = selected_date.isoformat()
+    local_start = datetime.combine(selected_date, time.min, shanghai)
+    start = local_start.astimezone(UTC)
+    # Never project a receipt after snapshot time, including on a historical replay.
+    end = (local_start + timedelta(days=1)).astimezone(UTC) if start <= now else start
+    as_of = min(now, end)
+
     members = _dept_members()
     primary = _primary_dept_map(members)
     all_ids = sorted(primary.keys())
     names = _catalog_names(all_ids)
-    actions = _action_signals(day)
-    metrics = _metric_signals(all_ids)
+    actions = _action_signals(selected_day)
+    metrics = _metric_signals(all_ids, start=start, end=end, as_of=as_of)
 
     employees: List[Dict[str, Any]] = []
     counts = {"working": 0, "alert": 0, "idle": 0, "roster": len(all_ids)}
@@ -61,7 +73,7 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
     for eid in all_ids:
         act = actions.get(eid) or {}
         met = metrics.get(eid) or {}
-        presence, activity = _presence_for(eid=eid, action=act, metric=met)
+        presence, activity = _presence_for(eid=eid, action=act, metric=met, as_of=as_of)
         counts[presence] = int(counts.get(presence) or 0) + 1
         dept_id = primary.get(eid) or "prod_software"
         dept = SIX_LINE_DEPARTMENTS.get(dept_id) or {}
@@ -101,36 +113,16 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
             }
         )
 
-    board = build_public_action_board(day=day)
+    board = build_public_action_board(day=selected_day)
     board_empty = not (
         board.get("trajectory")
         or ((board.get("breakpoints") or {}).get("items"))
         or ((board.get("goals") or {}).get("items"))
     )
     if board_empty:
-        published = _load_published_action_board()
+        published = _load_published_action_board(selected_day, current=selected_date == calendar_date)
         if published:
             board = published
-            cal = board.get("calendar_day") or board.get("day")
-            # 公开板可能粘旧日：抬升 day_stale，顶层 day 仍暴露事实并附 calendar_day
-            if not board.get("calendar_day"):
-                try:
-                    from modstore_server.public_action_board import _calendar_today
-
-                    board["calendar_day"] = _calendar_today()
-                except BOUNDARY_ERRORS:  # noqa: BLE001
-                    board["calendar_day"] = cal
-            if (
-                board.get("day")
-                and board.get("calendar_day")
-                and board["day"] != board["calendar_day"]
-            ):
-                board["day_stale"] = True
-            logger.info(
-                "company_hall: DB action board empty; using published download-action-board.json day=%s stale=%s",
-                board.get("day"),
-                board.get("day_stale"),
-            )
 
     # DB 无行动信号时，用公开板条目推导 working/alert（与轨迹同源，不造假心跳）
     if not any(int((actions.get(eid) or {}).get("open") or 0) for eid in all_ids):
@@ -224,13 +216,14 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
             continue
         emp = by_emp.get(eid) or {}
         mood = "alert" if str(met.get("last_status")) != "success" else "idle"
-        occurred_at = _feed_occurred_at(raw=met.get("last_at"))
+        occurred_at = str(met["last_at"])
+        local_stamp = datetime.fromisoformat(occurred_at).astimezone(shanghai)
         raw_task = str(met.get("last_task") or "")
         summary, detail = _publicize_feed_text(raw_task)
         feed.append(
             {
-                "ts": (occurred_at[11:16] if occurred_at else "—"),
-                "day": (occurred_at[:10] if occurred_at else board.get("day")),
+                "ts": local_stamp.strftime("%H:%M"),
+                "day": local_stamp.date().isoformat(),
                 "occurred_at": occurred_at,
                 "employee_id": eid,
                 "employee_name": emp.get("name") or eid,
@@ -252,7 +245,7 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
     feed = _sort_feed(feed)[:40]
 
     busiest = None
-    if departments:
+    if counts["working"] or counts["alert"]:
         busiest = max(
             departments,
             key=lambda d: (
@@ -261,7 +254,7 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
             ),
         )
     mvp = None
-    if employees:
+    if any(e["open_action_items"] or e["runs_24h"] for e in employees):
         mvp = max(
             employees,
             key=lambda e: (
@@ -299,10 +292,10 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
 
     return {
         "schema": "xcagi.public_company_hall/v1",
-        "generated_at": datetime.now(UTC).isoformat(),
-        "day": board.get("day"),
-        "calendar_day": board.get("calendar_day"),
-        "day_stale": bool(board.get("day_stale")),
+        "generated_at": now.isoformat(),
+        "day": selected_day,
+        "calendar_day": calendar_date.isoformat(),
+        "day_stale": selected_date != calendar_date,
         "readonly": True,
         "note": "公司大厅公开投影：编制为 SSOT；状态由行动条目与执行度量推导，无虚构心跳在线。",
         "cadence": {
@@ -312,7 +305,7 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
         },
         "presence_model": {
             "working": "有未闭环行动条目，或 2h 内有成功执行",
-            "alert": "有未闭环 P0，或 24h 内多次失败且最近一跑仍不健康（不含 burn-in）",
+            "alert": "有未闭环 P0，或业务日内多次失败且最近一跑仍不健康（不含 burn-in）",
             "idle": "编制内注册、当日无公开活跃任务；含按需触发岗位（非离线）",
         },
         "counts": counts,

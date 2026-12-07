@@ -81,28 +81,38 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
     try {
       var d = new Date(iso)
       if (isNaN(d.getTime())) return String(iso)
-      return d.toLocaleString('zh-CN', { hour12: false })
+      return d.toLocaleString('zh-CN', { timeZone: PUBLIC_TIME_ZONE, hour12: false })
     } catch {
       return String(iso)
     }
   }
 
   var PUBLIC_TIME_ZONE = 'Asia/Shanghai'
+  var publicTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: PUBLIC_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
 
   function timeParts(date) {
-    var parts = new Intl.DateTimeFormat('zh-CN', {
-      timeZone: PUBLIC_TIME_ZONE,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).formatToParts(date)
-    return parts.reduce(function (out, part) {
+    return publicTimeFormat.formatToParts(date).reduce(function (out, part) {
       if (part.type !== 'literal') out[part.type] = part.value
       return out
     }, {})
+  }
+
+  function beijingDay(date) {
+    if (!Number.isFinite(date.getTime())) return ''
+    var parts = timeParts(date)
+    return parts.year + '-' + parts.month + '-' + parts.day
+  }
+
+  function activityDay(item) {
+    return beijingDay(new Date(item.occurred_at || item.updated_at || '')) || item.day || ''
   }
 
   function fmtFeedStamp(item) {
@@ -116,7 +126,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
           var eventDay = Date.UTC(Number(value.year), Number(value.month) - 1, Number(value.day))
           var today = Date.UTC(Number(now.year), Number(now.month) - 1, Number(now.day))
           var ageDays = Math.round((today - eventDay) / 86400000)
-          var dayLabel = value.month + '-' + value.day
+          var dayLabel = value.year + '-' + value.month + '-' + value.day
           if (ageDays === 0) dayLabel = '今天'
           if (ageDays === 1) dayLabel = '昨天'
           return {
@@ -132,7 +142,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
     }
     var fallbackDay = String((item && item.day) || '')
     return {
-      day: fallbackDay ? fallbackDay.slice(5) : '日期未知',
+      day: fallbackDay || '日期未知',
       clock: String((item && item.ts) || '—'),
       datetime: '',
       title: (fallbackDay ? fallbackDay + ' ' : '') + String((item && item.ts) || '—'),
@@ -364,7 +374,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
                 esc(presenceLabel(e.presence)) +
                 ' · 未闭环 ' +
                 esc(e.open_action_items || 0) +
-                ' · 24h 执行 ' +
+                ' · 当日执行 ' +
                 esc(e.runs_24h || 0) +
                 '</p></div></article>'
               )
@@ -407,16 +417,16 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
     var el = document.getElementById('hall-feed')
     if (!el) return
     var feed = filteredFeed(data.feed || [])
-    var day = data.day || '—'
+    var today = beijingDay(new Date())
     var last = data.last_activity
     var cadence = data.cadence || {}
 
     if (!feed.length) {
-      var lines = ['今日（' + esc(day) + '）筛选下暂无公开行动轨迹']
+      var lines = [data.schema === 'unavailable' ? '公开行动记录待同步' : '暂无可展示的公开行动记录']
       if (last && last.text) {
         lines.push(
           '最近一次公开活动：' +
-            esc(last.day || day) +
+            esc(activityDay(last) || '日期未知') +
             ' ' +
             esc(last.ts || '') +
             ' — ' +
@@ -438,8 +448,12 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
       return
     }
 
+    var historicalOnly = feed.every(function (item) {
+      var day = activityDay(item)
+      return day && day < today
+    })
     el.innerHTML =
-      '<ol class="hall-timeline">' +
+      (historicalOnly ? '<p class="ww-note">当前列表仅有历史记录</p>' : '') + '<ol class="hall-timeline">' +
       feed
         .map(function (f, idx) {
           var stamp = fmtFeedStamp(f)
@@ -671,20 +685,20 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
       esc(STATE.goalBoard ? STATE.goalBoard.goals.items.length : '—') +
       '</strong><span>工作目标</span></div>' +
       '</div>' +
-      '<p class="hall-report-line">最忙部门：' +
+      (r.busiest_dept ? '<p class="hall-report-line">最忙部门：' +
       esc(busiest.label || '—') +
       '（工作中 ' +
       esc(busiest.working || 0) +
       ' / 告警 ' +
       esc(busiest.alert || 0) +
-      '）</p>' +
-      '<p class="hall-report-line">负载领先：' +
+      '）</p>' : '') +
+      (r.mvp ? '<p class="hall-report-line">负载领先：' +
       esc(mvp.name || '—') +
       '（未闭环 ' +
       esc(mvp.open_action_items || 0) +
-      ' · 24h 执行 ' +
+      ' · 当日执行 ' +
       esc(mvp.runs_24h || 0) +
-      '）</p>' +
+      '）</p>' : '') +
       '<p class="hall-report-note">编制待命 = 编制表已注册、当日无公开活跃任务；含按需触发岗位，不是离线伪装。</p>'
   }
 
@@ -707,13 +721,30 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
   }
 
   function render(data) {
+    var today = beijingDay(new Date())
+    var snapshotDay = beijingDay(new Date(data.generated_at || ''))
+    var current = data.day === today && snapshotDay === today && !data.day_stale
+    if (!current && data.schema !== 'fallback-action-board' && data.schema !== 'unavailable') {
+      // A cached hall can contain a recent execution alongside historical action-board counts.
+      // Keep each dated receipt, and use the official roster until current counts are available.
+      data = Object.assign({}, data, {
+        counts: rosterFallbackCounts(), departments: rosterFallbackDepartments(), report: {},
+        ai_driver: data.ai_driver && beijingDay(new Date(data.ai_driver.last_checked_at || '')) === today
+          ? data.ai_driver : { state_label: '状态待同步' },
+      })
+      var detail = document.getElementById('hall-dept-detail')
+      if (detail) detail.hidden = true
+    }
     STATE.data = data
     var cadence = data.cadence || {}
+    var reportTitle = document.getElementById('hall-report-title')
+    if (reportTitle) reportTitle.textContent = current && data.schema !== 'fallback-action-board' ? '今日战报' : '今日运行状态待同步'
     var meta = document.getElementById('ww-meta')
     if (meta) {
       meta.innerHTML =
         '业务日 ' +
-        esc(data.day || '—') +
+        esc(today) +
+        (data.day && data.day !== today ? ' · 来源业务日 ' + esc(data.day) : '') +
         ' · 快照 ' +
         esc(fmtGen(data.generated_at)) +
         ' · 编制 ' +
@@ -757,18 +788,16 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
     renderReport(data)
   }
 
-  function bootEmpty(msg) {
-    var meta = document.getElementById('ww-meta')
-    if (meta) meta.textContent = msg
+  function bootEmpty() {
     render({
-      day: '—',
+      day: '',
       generated_at: '',
       schema: 'unavailable',
       cadence: { label: '正式编制 · 实时状态待同步', next_window: '等待管理端状态回写' },
       counts: rosterFallbackCounts(),
       departments: rosterFallbackDepartments(),
       feed: [],
-      ai_driver: { state: 'standby', state_label: '待启动', quota: {} },
+      ai_driver: { state: 'standby', state_label: '状态待同步', quota: {} },
       report: {},
       presence_model: {},
     })
@@ -816,6 +845,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
             var traj = board.trajectory || []
             render({
               day: board.day,
+              day_stale: board.day_stale,
               generated_at: board.generated_at,
               schema: 'fallback-action-board',
               cadence: {
@@ -835,7 +865,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
                 return {
                   ts: t.ts,
                   day: t.day || board.day,
-                  occurred_at: t.updated_at,
+                  occurred_at: t.occurred_at || t.updated_at,
                   employee_name: t.owner,
                   dept_label: t.line_label,
                   dept_color: '#facc15',
@@ -849,7 +879,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
               last_activity: traj[0]
                 ? {
                     ts: traj[0].ts,
-                    day: board.day,
+                    day: activityDay(traj[0]) || board.day,
                     employee_name: traj[0].owner,
                     text: traj[0].title || traj[0].text,
                   }
@@ -861,7 +891,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
             })
           })
           .catch(function () {
-            bootEmpty('公开大厅暂不可用（未造假数据）。')
+            bootEmpty()
           })
       })
   }
