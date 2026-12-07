@@ -160,8 +160,8 @@
     return el
   }
   function publicTitle(release, notes) {
-    if (!notes.size) return '版本记录'
     if (release.publication_state === 'candidate' || release.publication_state === 'accepted') {
+      if (!notes.size) return '版本记录'
       var title = typeof release.title === 'string' ? release.title : ''
       // A platform-specific historical title identifies the work, not release readiness.
       if (/^HarmonyOS ARM64/.test(title)) return notes.has('架构') ? '鸿蒙端架构统一' : '鸿蒙端适配进展'
