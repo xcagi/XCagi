@@ -115,7 +115,7 @@ def _quality() -> QualityPorts:
 
 
 def quality_interpreter_identity() -> dict:
-    from app.utils.host_interpreter import interpreter_identity
+    from .employee_tools.host_interpreter import interpreter_identity
 
     return interpreter_identity(_quality().python)
 

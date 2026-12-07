@@ -18,8 +18,8 @@ on:
       - "xc/app/mod_sdk/employee_tools/employee_tool_ports.py"
       - "xc/app/mod_sdk/employee_tools/processes.py"
       - "xc/app/mod_sdk/employee_tools/quality.py"
-      - "xc/app/utils/host_interpreter.py"
-      - "xc/tests/test_utils/test_host_interpreter.py"
+      - "xc/app/mod_sdk/employee_tools/host_interpreter.py"
+      - "xc/tests/test_mod_sdk/test_host_interpreter.py"
       - "xc/tests/test_computer_use_macos_live.py"
       - "xc/tests/test_computer_use_x11_live.py"
       - "xc/tests/test_windows_controls_live.py"
@@ -149,7 +149,7 @@ jobs:
           subprocess.run([
               "uv", "run", "--no-sync", "python", "-m", "pytest", "-q", "-o", "addopts=",
               "-o", f"junit_suite_name={sha}", f"--junitxml={report}",
-              "tests/test_utils/test_host_interpreter.py",
+              "tests/test_mod_sdk/test_host_interpreter.py",
           ], check=True)
           suite, = ElementTree.parse(report).findall("./testsuite")
           assert suite.attrib["name"] == sha and int(suite.attrib["tests"]) > 0
