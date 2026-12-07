@@ -117,9 +117,9 @@ describe('AdminEntitlementsView functions', () => {
   })
 
   it.each(['enter', 'space'])('selects an account using the %s key after filtering its industry', async (key) => {
-    mockListUsers.mockResolvedValue({ users: [{ id: 1, username: 'admin', industry_id: '考勤' }] })
+    mockListUsers.mockResolvedValue({ users: [{ id: 1, username: 'admin', industry_id: '饰品包装' }] })
     const wrapper = await mountComponent()
-    await wrapper.get('[aria-label="按行业筛选"]').setValue('考勤')
+    await wrapper.get('[aria-label="按行业筛选"]').setValue('饰品包装')
     await wrapper.get('.admin-user-card').trigger(`keydown.${key}`)
     await flushPromises()
     expect(mockListUserMods).toHaveBeenCalledWith(1)
@@ -146,19 +146,20 @@ describe('AdminEntitlementsView functions', () => {
     await selectUser(wrapper)
     await wrapper.get('.admin-user-profile select').setValue('enterprise')
     const selects = wrapper.findAll('.admin-user-profile select')
-    await selects[1].setValue('考勤')
+    await selects[1].setValue('饰品包装')
     await selects[2].setValue('pro')
     await selects[3].setValue('1–5 万')
     await wrapper.get('.admin-user-profile__chip input').setValue(true)
     mockSetUserProfile.mockResolvedValue({ success: true })
     await wrapper.get('.admin-user-profile button').trigger('click')
     await flushPromises()
-    expect(mockSetUserProfile).toHaveBeenCalledWith(1, expect.objectContaining({ tier: 'enterprise', industry_id: '考勤', account_tier: 'pro', budget_range: '1–5 万' }))
+    expect(mockSetUserProfile).toHaveBeenCalledWith(1, expect.objectContaining({ tier: 'enterprise', industry_id: '饰品包装', account_tier: 'pro', budget_range: '1–5 万' }))
     expect(mockAppAlert).toHaveBeenCalledWith('已保存')
   })
 
   it('saveProfile auto-includes current industry in entitled_industries', async () => {
     const vm = await mountVm(true)
+    vm.profileEditing.tier = 'enterprise'
     vm.profileEditing.industry_id = '制造业'
     vm.profileEditing.entitled_industries = []
     mockSetUserProfile.mockResolvedValue({ success: true })
@@ -401,7 +402,7 @@ describe('AdminEntitlementsView functions', () => {
     await selectUser(wrapper)
     const vm = wrapper.vm as any
     vm.profileEditing.tier = 'enterprise'
-    vm.profileEditing.industry_id = '考勤'
+    vm.profileEditing.industry_id = '饰品包装'
     vm.profileEditing.entitled_industries = []
     vm.userModIds = ['mod1']
     await wrapper.get('.admin-chain-actions button').trigger('click')
@@ -412,8 +413,8 @@ describe('AdminEntitlementsView functions', () => {
         user: expect.objectContaining({ username: 'admin', is_enterprise: true }),
         profile: expect.objectContaining({
           tier: 'enterprise',
-          industry_id: '考勤',
-          entitled_industries: expect.arrayContaining(['考勤']),
+          industry_id: '饰品包装',
+          entitled_industries: expect.arrayContaining(['饰品包装']),
         }),
         mod_ids: ['mod1'],
         wallet: expect.objectContaining({ balance: 100.5 }),
@@ -441,8 +442,8 @@ describe('AdminEntitlementsView functions', () => {
 
   it.each([
     [' Customer ', '', 'customer@xcagi.local', false, ''],
-    ['Customer@Example.com', '', 'customer@example.com', true, '考勤'],
-    ['customer', ' explicit@example.com ', 'explicit@example.com', true, '考勤'],
+    ['Customer@Example.com', '', 'customer@example.com', true, '饰品包装'],
+    ['customer', ' explicit@example.com ', 'explicit@example.com', true, '饰品包装'],
   ])('creates and selects %s with its requested profile', async (username, email, expectedEmail, enterprise, industry) => {
     const wrapper = await mountComponent()
     const vm = wrapper.vm as any
@@ -543,3 +544,4 @@ describe('AdminEntitlementsView functions', () => {
   })
 
 })
+
