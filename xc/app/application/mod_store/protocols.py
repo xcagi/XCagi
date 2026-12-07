@@ -66,7 +66,7 @@ class ModPackageWriter(Protocol):
 
 class EmployeePackWriter(Protocol):
     def install_from_package(
-        self, package_path: str, verify_signature: bool = True
+        self, package_path: str, verify_signature: bool = True, *, reuse_identical: bool = False
     ) -> tuple[bool, str]: ...
 
 
