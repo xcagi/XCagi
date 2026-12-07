@@ -8,6 +8,7 @@ authorized purchase ToolSpec runtime; its approval is independently rechecked.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from typing import Any
@@ -76,11 +77,85 @@ def _replay_matches(original: PurchaseReturn, source: dict[int, Decimal]) -> boo
     )
 
 
+def _verify_replay_evidence(db: Any, original: PurchaseReturn, tenant_id: int) -> Decimal:
+    """Read original postings, never reconstruct them from current stock balances."""
+    from app.db.models.accounting import JournalEntry
+
+    total = Decimal(str(original.total_amount))
+    if any(item.tenant_id != tenant_id for item in original.items) or sum(
+        (item.amount for item in original.items), Decimal("0")
+    ) != total:
+        raise PurchaseReturnRefused("原退货明细租户或金额不一致，需核对")
+    expected = Counter(
+        (
+            item.product_id, original.warehouse_id, item.batch_no, item.location_id,
+            -item.quantity, item.unit_price, -item.amount,
+        )
+        for item in original.items
+    )
+    movements = (
+        db.query(InventoryTransaction)
+        .filter(
+            InventoryTransaction.tenant_id == tenant_id,
+            InventoryTransaction.reference_type == "purchase_return",
+            InventoryTransaction.reference_id == original.id,
+        )
+        .with_for_update()
+        .all()
+    )
+    observed = Counter(
+        (
+            row.product_id, row.warehouse_id, row.batch_no, row.location_id,
+            row.quantity, row.unit_price, row.total_amount,
+        )
+        for row in movements
+    )
+    if any(row.transaction_type != "out" for row in movements) or expected != observed:
+        raise PurchaseReturnRefused("原退货库存流水缺失或不一致，需核对")
+    journals = (
+        db.query(JournalEntry)
+        .filter(
+            JournalEntry.tenant_id == tenant_id,
+            JournalEntry.reference_type == "purchase_return",
+            JournalEntry.reference_id == original.id,
+        )
+        .with_for_update()
+        .all()
+    )
+    if total == 0:
+        if journals or original.journal_entry_id is not None:
+            raise PurchaseReturnRefused("零金额退货存在异常财务凭证，需核对")
+        return total
+    if len(journals) != 1:
+        raise PurchaseReturnRefused("原退货财务凭证缺失或重复，需核对")
+    journal = journals[0]
+    expected_lines = Counter([
+        ("2201", total, Decimal("0"), original.supplier_id),
+        ("1401", Decimal("0"), total, None),
+    ])
+    actual_lines = Counter(
+        (line.account_code, line.debit, line.credit, line.partner_id)
+        for line in journal.lines
+    )
+    if (
+        journal.id != original.journal_entry_id
+        or journal.status != "posted"
+        or journal.reversed_at is not None
+        or journal.reversed_of_id is not None
+        or journal.debit_total != total
+        or journal.credit_total != total
+        or any(line.tenant_id != tenant_id for line in journal.lines)
+        or actual_lines != expected_lines
+    ):
+        raise PurchaseReturnRefused("原退货财务凭证已冲销或不一致，需核对")
+    return total
+
+
 def post_purchase_return(data: dict[str, Any]) -> dict[str, Any]:
     """Post receipt-specific goods out and reverse AP in one SQL transaction.
 
     Input must match the exact approved snapshot: return_no, inbound_id, items.
-    Replayed return identities return their original receipt, never post twice.
+    Replayed identities verify the original postings, never post twice.
     """
     from app.db.models.accounting import JournalEntry
     from app.db.models.user import User
@@ -180,11 +255,14 @@ def post_purchase_return(data: dict[str, Any]) -> dict[str, Any]:
                     and existing.inbound_id == inbound_id
                     and _replay_matches(existing, source)
                 ):
+                    total = _verify_replay_evidence(db, existing, tenant_id)
                     return {
                         "success": True,
                         "idempotent": True,
                         "return_id": existing.id,
                         "journal_entry_id": existing.journal_entry_id,
+                        "amount": str(total),
+                        "bank_settlement_verified": False,
                     }
                 raise PurchaseReturnRefused("退货业务身份已使用且原始明细冲突")
             if (

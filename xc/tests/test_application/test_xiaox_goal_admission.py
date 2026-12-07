@@ -237,6 +237,55 @@ def test_host_skill_guidance_keeps_switch_budget_paths_and_original_snapshot(
     assert prepare_runtime_goal(XiaoxBinding(run)).contract == contract
 
 
+def test_explicit_host_skill_is_frozen_and_unavailable_selection_rejected(
+    trusted_actor, monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from app.application.skills import skill_registry
+
+    skill = tmp_path / "manual"
+    skill.mkdir()
+    source = skill / "SKILL.md"
+    source.write_text(
+        "---\nname: inventory-check\nmanual_only: true\n---\noriginal guidance",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(skill_registry, "_workspace_roots", lambda: [tmp_path])
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    monkeypatch.setattr(
+        "app.domain.shared_services.user_memory_service.get_user_memory_service",
+        lambda: SimpleNamespace(
+            format_memory_v2_for_prompt=lambda **kwargs: "【MemoryV2】无已确认记忆。"
+        ),
+    )
+    monkeypatch.setattr(
+        "app.application.user_memory_vector_app_service.get_user_memory_rag_app_service",
+        lambda: SimpleNamespace(query=lambda **kwargs: {"hits": []}),
+    )
+    actor = trusted_actor()
+    run = AgentRun(user_id=str(actor.user_id), message="/skill inventory-check")
+    run.metadata.update(runtime_context=actor.context, xiaox_runtime={})
+    contract = prepare_runtime_goal(XiaoxBinding(run)).contract
+    assert contract["request"]["context_evidence"] == [
+        {
+            "source": "host_skill",
+            "rules": ["技能「inventory-check」：original guidance"],
+            "status": "completed",
+        }
+    ]
+    run.metadata["runtime_goal_contract"] = contract
+    source.write_text("replacement", encoding="utf-8")
+    assert prepare_runtime_goal(XiaoxBinding(run)).contract == contract
+
+    unknown = AgentRun(user_id=str(actor.user_id), message="/skill missing")
+    unknown.metadata.update(runtime_context=actor.context, xiaox_runtime={})
+    with pytest.raises(AgentRuntimeContractError, match="不可用") as exc:
+        prepare_runtime_goal(XiaoxBinding(unknown))
+    assert exc.value.code == "goal_skill_unavailable"
+    assert not unknown.metadata.get("runtime_goal_contract")
+
+
 def test_knowledge_recall_passes_live_tenant_mod_acl_and_records_original_citations(
     trusted_actor, monkeypatch
 ):

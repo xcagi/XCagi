@@ -117,8 +117,14 @@ def finance_crm_invoice_issue(request: Request, body: CrmInvoiceIssueBody):
                 {"success": False, "message": "请提供 market_user_id 或 opportunity_id"},
                 status_code=400,
             )
-        if uid <= 0 and opp_id > 0:
-            uid = market_user_id_for_opportunity(opp_id)
+        if opp_id > 0:
+            owner_uid = market_user_id_for_opportunity(opp_id)
+            if owner_uid <= 0 or (uid > 0 and uid != owner_uid):
+                return JSONResponse(
+                    {"success": False, "message": "商机不存在或与客户不匹配"},
+                    status_code=400,
+                )
+            uid = owner_uid
         if uid <= 0:
             return JSONResponse(
                 {"success": False, "message": "无法解析 market_user_id"}, status_code=400

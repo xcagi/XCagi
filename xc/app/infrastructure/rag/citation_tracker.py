@@ -73,8 +73,12 @@ class CitationTracker:
 
     def format_for_prompt(self, *, max_chars: int = 3000) -> str:
         """给 LLM 注入引用索引提示，受固定字符预算约束。"""
+        return self.format_for_prompt_with_count(max_chars=max_chars)[0]
+
+    def format_for_prompt_with_count(self, *, max_chars: int = 3000) -> tuple[str, int]:
+        """Return the prompt and number of evidence entries actually emitted."""
         if not self._chunks:
-            return ""
+            return "", 0
         lines = ["【参考资料】（请在回答中用 [1][2] 等标注来源）："]
         for i, c in enumerate(self._chunks, start=1):
             src = c.source_url or (f"chunk_{c.chunk_index}" if c.chunk_index else "source")
@@ -84,4 +88,4 @@ class CitationTracker:
             if len("\n".join([*lines, line])) > max(0, int(max_chars)):
                 break
             lines.append(line)
-        return "\n".join(lines) if len(lines) > 1 else ""
+        return ("\n".join(lines) if len(lines) > 1 else "", len(lines) - 1)

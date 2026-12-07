@@ -290,6 +290,71 @@ class TestIdempotency:
         assert float(_ledger(env, product.id, warehouse.id).quantity) == 94.0
         assert len(_txns(env, item.id, "out")) == 1
 
+    @pytest.mark.parametrize(
+        ("first_key", "second_key"),
+        [
+            ("del-0010", "del-001"),
+            ("del-001", "del-0010"),
+            ("del-A", "del-%"),
+            ("del-A", "del-_"),
+            ("DEL-A", "del-a"),
+            ("del-A", "del-A\\\\"),
+        ],
+    )
+    def test_distinct_delivery_keys_write_both_movements(self, env, first_key, second_key):
+        order, item, product, warehouse = _seed_order(env)
+        svc = FulfillmentService()
+        first = svc.deliver(
+            order.id, item.id, 6, warehouse_id=warehouse.id,
+            idempotency_key=first_key, remark="first shipment",
+        )
+        assert first["success"] is True, first
+        second = svc.deliver(
+            order.id, item.id, 4, warehouse_id=warehouse.id,
+            idempotency_key=second_key, remark="second shipment",
+        )
+        assert second["success"] is True, second
+        assert not second.get("idempotent")
+        assert second["data"]["delivered_quantity"] == 10.0
+        with env["session_factory"]() as db:
+            assert db.get(SalesOrderItem, item.id).delivered_quantity == Decimal("10")
+            assert db.query(InventoryLedger).filter_by(
+                product_id=product.id, warehouse_id=warehouse.id,
+            ).one().quantity == Decimal("90")
+            assert db.query(InventoryTransaction).filter_by(
+                sales_order_item_id=item.id, transaction_type="out",
+            ).count() == 2
+        with tenant_scope(2), env["session_factory"]() as db:
+            assert db.query(InventoryTransaction).filter_by(
+                sales_order_item_id=item.id, transaction_type="out",
+            ).count() == 0
+
+    @pytest.mark.parametrize("op", ["reserve", "deliver", "return_sale"])
+    def test_replay_requires_same_business_payload(self, env, op):
+        order, item, product, warehouse = _seed_order(env)
+        svc = FulfillmentService()
+        if op == "return_sale":
+            assert svc.deliver(order.id, item.id, 10, warehouse_id=warehouse.id)["success"]
+        action = getattr(svc, op)
+        kwargs = dict(warehouse_id=warehouse.id, idempotency_key="literal%_key", remark="memo")
+        assert action(order.id, item.id, 4, **kwargs)["success"]
+        replay = action(order.id, item.id, 4, **kwargs)
+        assert replay["success"] and replay["idempotent"]
+        assert not action(order.id, item.id, 3, **kwargs)["success"]
+        assert not action(order.id, item.id, 4, **{**kwargs, "warehouse_id": warehouse.id + 1})["success"]
+        assert not action(order.id, item.id, 4, **{**kwargs, "remark": "changed"})["success"]
+        kind = {"reserve": "reserve", "deliver": "out", "return_sale": "return"}[op]
+        assert len(_txns(env, item.id, kind)) == 1
+
+    def test_ambiguous_marker_separator_is_rejected(self, env):
+        order, item, product, warehouse = _seed_order(env)
+        result = FulfillmentService().deliver(
+            order.id, item.id, 4, warehouse_id=warehouse.id, idempotency_key="key | memo",
+        )
+        assert result["success"] is False
+        assert not _txns(env, item.id, "out")
+        assert _ledger(env, product.id, warehouse.id).quantity == Decimal("100")
+
     def test_duplicate_return_with_same_key_is_noop(self, env):
         order, item, product, warehouse = _seed_order(env, ordered=10)
         svc = FulfillmentService()
