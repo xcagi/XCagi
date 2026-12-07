@@ -248,10 +248,12 @@ def available_employees(
     directory = build_employee_directory(include_management=True, include_admin=bool(platform))
     if "execute" not in employee_actions or actor_tool_denial("employee", "execute", context):
         return []
+    selected_ids = employee_actions["execute"]["input_schema"]["properties"]["employee_id"].get("enum")
     employees = [
         {"employee_id": row["pack_id"], **row}
         for row in directory
-        if row.get("runtime_ok") is True
+        if (selected_ids is None or row["pack_id"] in selected_ids)
+        and row.get("runtime_ok") is True
         and row.get("enabled") is not False
         and (pack_dir := resolve_pack_dir(str(row["pack_id"]))) is not None
         and pack_has_direct_python_runtime(pack_dir)
