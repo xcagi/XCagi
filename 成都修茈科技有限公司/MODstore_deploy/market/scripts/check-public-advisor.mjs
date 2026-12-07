@@ -64,7 +64,10 @@ try {
   await page.locator('#career-advisor-input').fill(question)
   const { text, reply } = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
   check(/字段|列名/.test(text) && /订单/.test(text), 'input rules in the returned answer')
-  check(/999/.test(text) && /3[,，]?000/.test(text) && /验收/.test(text) && /出货/.test(text) && /AI/i.test(text), 'published terms and scope in the returned answer')
+  for (const [term, pattern] of [
+    ['customization starting price', /999/], ['permanent software price', /3[,，]?000/],
+    ['acceptance terms', /验收/], ['shipment management', /出货/], ['AI metering', /AI/i],
+  ]) check(pattern.test(text), term + ' in the mixed answer')
   check(!/(具体权益|买断.{0,8}定制).{0,30}(未.{0,8}确认|无法确认)/.test(text), 'no contradictory catalogue disclaimer')
   check(/试跑|试运行|演示/.test(text) && /样例|示例|虚构|样本|模拟|测试数据/.test(text), 'worked trial or demo with sample data')
   check(/X[-－]017/i.test(text) && /(?:差|少|欠|缺|剩|未出|待出|短).{0,12}(?:2|两|二)\s*件|(?:12\s*[-−－]\s*10\s*[=＝]\s*2)/.test(text), 'order X-017 reconciles to two outstanding units')
@@ -72,9 +75,9 @@ try {
   check(!/^\s*(?:#{2,3}\s+|[-*]\s+)/m.test(await reply.innerText()), 'no visible Markdown delimiters')
   check((text.match(/“/g) || []).length === (text.match(/”/g) || []).length, 'closed Chinese quotation marks')
   const suggestion = page.locator('.career-advisor-suggestion')
-  await suggestion.getByRole('link', { name: '官网价格说明' }).waitFor()
+  await suggestion.locator('a[href="/pricing.html"]').first().waitFor()
   check(await suggestion.locator('h2,h3').count() > 0 && await suggestion.locator('li').count() > 0, 'real heading and list elements in the latest advice')
-  check(await reply.locator('strong').count() > 0 && await suggestion.locator('strong').count() > 0, 'real bold elements in both Markdown surfaces')
+  check(await reply.locator('.career-advisor-markdown strong').count() > 0 && await suggestion.locator('strong').count() > 0, 'real bold elements in both Markdown surfaces')
   check(!/^\s*(?:#{2,3}\s+|[-*]\s+)/m.test(await suggestion.innerText()), 'no visible Markdown delimiters in the latest advice')
 
   await page.locator('#career-advisor-input').fill('官网首页的播放演示和¥0免费体验在哪里？')
