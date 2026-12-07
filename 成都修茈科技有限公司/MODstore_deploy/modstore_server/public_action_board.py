@@ -334,7 +334,8 @@ def write_public_action_board(*, day: Optional[str] = None) -> Dict[str, Any]:
     try:
         from modstore_server.public_company_hall import write_public_company_hall
 
-        write_public_company_hall(day=day)
+        # The single public hall snapshot always represents the current business day.
+        write_public_company_hall()
     except RECOVERABLE_ERRORS:
         logger.exception("public_action_board: company hall refresh failed")
     return {

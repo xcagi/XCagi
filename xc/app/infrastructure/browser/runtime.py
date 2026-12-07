@@ -26,6 +26,7 @@ from app.infrastructure.browser.navigation import (
     EMPTY_NAVIGATION_RESPONSE,
     ExplicitGetNavigation,
     UnconfirmedRedirect,
+    same_navigation_target,
 )
 from app.infrastructure.browser.snapshot import SCREENSHOT_MASK_SELECTOR, redacted_page_snapshot
 
@@ -55,9 +56,7 @@ def _timeout(deadline: float) -> float:
     return max(1, remaining * 1000)
 
 
-def _validate_checks(
-    checks: Any, *, required: bool = False, tabs: set[str] | None = None
-) -> None:
+def _validate_checks(checks: Any, *, required: bool = False, tabs: set[str] | None = None) -> None:
     if not isinstance(checks, list) or not int(required) <= len(checks) <= 30:
         raise ValueError("browser_verification_required")
     for check in checks:
@@ -86,6 +85,13 @@ def _validate_checks(
 
 
 def _validate(plan: dict[str, Any]) -> None:
+    if plan.get("direct_attachment"):
+        from app.domain.browser_contract import BrowserAttachment
+
+        if plan.get("observe") or plan.get("direct_attachment") is not True:
+            raise ValueError("download_requires_execute")
+        BrowserAttachment.model_validate({k: v for k, v in plan.items() if k != "observe"})
+        return
     steps = plan.get("steps", [])
     if not isinstance(steps, list) or len(steps) > 30:
         raise ValueError("invalid_browser_steps")
@@ -242,13 +248,43 @@ async def execute_browser_plan(
             receipts.append(receipt)
         return receipts
 
+    async def save_download(download: Any, source: dict) -> None:
+        suffix = Path(download.suggested_filename).suffix
+        if not re.fullmatch(r"\.[A-Za-z0-9]{1,10}", suffix):
+            suffix = ".bin"
+        path = artifact_dir / f"download-{uuid4().hex}{suffix}"
+        await download.save_as(path)
+        artifact = _artifact(path, result["artifacts"])
+        artifact["download"] = {
+            **source,
+            "display_name": download_display_name(download.suggested_filename, path.name),
+        }
+        result["artifacts"].append(artifact)
+
+    direct = plan.get("direct_attachment") is True
+    attachment_response = False
+
     async def route_request(route: Any) -> None:
-        nonlocal attempted
+        nonlocal attempted, attachment_response
         response = None
         try:
             if blocked or crashed:
                 raise BrowserPolicyError("browser_network_blocked")
             require_allowed(route.request.url)
+            if direct:
+                request = route.request
+                if (
+                    attempted
+                    or before_action is None
+                    or request.method != "GET"
+                    or page is None
+                    or request.frame != page.main_frame
+                    or not request.is_navigation_request()
+                    or not same_navigation_target(request.url, plan["url"])
+                ):
+                    raise BrowserPolicyError("attachment_navigation_mismatch")
+                before_action()
+                attempted = True
             if plan.get("observe") and route.request.method not in {"GET", "HEAD"}:
                 raise BrowserPolicyError("observation_cannot_write")
             if route.request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -258,6 +294,20 @@ async def execute_browser_plan(
             response = await route.fetch(
                 max_redirects=0, max_retries=0, timeout=_timeout(deadline_monotonic)
             )
+            if direct:
+                disposition = (
+                    response.headers.get("content-disposition", "")
+                    .partition(";")[0]
+                    .strip()
+                    .lower()
+                )
+                if (
+                    response.status != 200
+                    or disposition != "attachment"
+                    or not same_navigation_target(response.url, plan["url"])
+                ):
+                    raise BrowserPolicyError("attachment_response_required")
+                attachment_response = True
             if 300 <= response.status < 400 and response.headers.get("location"):
                 if (
                     navigation is None
@@ -393,6 +443,45 @@ async def execute_browser_plan(
                     page = await context.new_page()
                     if tabs.get("main") is not page:
                         raise RuntimeError("browser_main_tab_unavailable")
+                    if direct:
+                        # A real browser attachment aborts DOM navigation. Only the intercepted
+                        # response and matching browser download event can attest that outcome.
+                        try:
+                            async with page.expect_download(
+                                timeout=_timeout(deadline_monotonic)
+                            ) as event:
+                                try:
+                                    await page.goto(
+                                        plan["url"], timeout=_timeout(deadline_monotonic)
+                                    )
+                                except PlaywrightError:
+                                    if blocked or not attachment_response:
+                                        raise
+                            download = await event.value
+                            if (
+                                not attachment_response
+                                or blocked
+                                or crashed
+                                or page.is_closed()
+                                or not same_navigation_target(download.url, plan["url"])
+                            ):
+                                raise BrowserPolicyError("attachment_event_mismatch")
+                            before_action()
+                            await save_download(download, {"source": "direct_attachment"})
+                            before_action()
+                            _timeout(deadline_monotonic)
+                            if blocked or crashed:
+                                raise BrowserPolicyError("attachment_navigation_failed")
+                            result.update(
+                                success=True,
+                                outcome="succeeded",
+                                verified=True,
+                                url=_receipt_url(plan["url"]),
+                            )
+                            return result
+                        finally:
+                            if not result["success"]:
+                                result["artifacts"].clear()
                     navigation = ExplicitGetNavigation(plan["url"])
                     try:
                         while True:
@@ -435,23 +524,9 @@ async def execute_browser_plan(
                                 async with page.expect_download(timeout=timeout) as pending:
                                     await locator.click(timeout=timeout)
                                 download = await pending.value
-                                suffix = Path(download.suggested_filename).suffix
-                                suffix = (
-                                    suffix
-                                    if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", suffix)
-                                    else ".bin"
+                                await save_download(
+                                    download, {"step_index": index, "tab": step.get("tab", "main")}
                                 )
-                                path = artifact_dir / f"download-{uuid4().hex}{suffix}"
-                                await download.save_as(path)
-                                artifact = _artifact(path, result["artifacts"])
-                                artifact["download"] = {
-                                    "step_index": index,
-                                    "tab": step.get("tab", "main"),
-                                    "display_name": download_display_name(
-                                        download.suggested_filename, path.name
-                                    ),
-                                }
-                                result["artifacts"].append(artifact)
                             elif action == "upload":
                                 await locator.set_input_files(
                                     [

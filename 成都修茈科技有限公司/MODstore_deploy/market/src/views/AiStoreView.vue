@@ -1,5 +1,6 @@
 <template>
   <MarketStoreSurface
+    class="market-catalog"
     :market-type="marketType" :current-tab="storeNav" :items="sortedItems"
     v-model:search-query="searchQ" v-model:sort-by="sortBy"
     :employee-nav-tabs="employeeNavTabs" :featured-packs="featuredPacks"
@@ -179,4 +180,17 @@ defineExpose({ securityLabel, securityLevelClass })
 <style src="../../../../../xc/frontend/src/styles/font-awesome.bundle.css"></style>
 <style scoped>
 @font-face { font-family: 'FontAwesome'; font-style: normal; font-weight: 400; font-display: swap; src: url('../../../../../xc/frontend/public/font-awesome/fonts/fontawesome-webfont.woff2') format('woff2'); }
+
+.market-catalog.mod-store.store-page {
+  --boss: var(--site-blue);
+  --boss-dark: #084fc4;
+  --boss-soft: var(--site-bg-soft);
+}
+.market-catalog.mod-store.store-page :deep(:is(.store-back, .store-hot__label, .store-sub, .store-cats__head span)) {
+  color: var(--site-text-soft);
+}
+.market-catalog.mod-store.store-page :deep(.store-search__input:focus-visible) {
+  outline: 2px solid var(--site-blue);
+  outline-offset: 2px;
+}
 </style>

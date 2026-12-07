@@ -20,11 +20,11 @@ def contract_root() -> Path:
     return root
 
 
-# Pin the complete store server tree verified with the host, including the
-# enterprise solution handoff. The modman package has an independent contract.
+# Pin the complete store server verified with the host, including wallet
+# receipt reads and the public company hall. The modman tree is independent.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    "modstore_server": "a7d51148e47cb1812425280656d0bb7e359c7a21",
+    "modstore_server": "f0f976ee117d26bf0f3ead75287f1daff4769ee8",
     "modman": "661aba25303d1a1b964ddb7931fd2cf0ce8632de",
 }
 

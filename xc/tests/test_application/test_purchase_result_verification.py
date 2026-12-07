@@ -465,3 +465,59 @@ def test_original_approved_agent_task_receives_and_accounts_once(
         assert db.query(PurchaseInbound).count() == 1
         assert db.query(InventoryTransaction).count() == 1
         assert db.query(JournalEntry).filter_by(reference_type="purchase_inbound").count() == 1
+
+
+def test_approved_http_order_returns_committed_document_despite_event_failure(
+    procurement, monkeypatch, tmp_path, local_tools
+):
+    from unittest.mock import Mock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
+    from app.db.models import PurchaseOrder
+    from app.domain.shared_services.purchase_service import purchase_execution_number
+    from app.fastapi_routes import purchase
+    from app.infrastructure.tenant_scope import owned_tenant_scope
+    from app.neuro_bus.domains import order_domain
+    from tests.test_application.test_agent_user_decision_pause import _approve_and_execute
+
+    repository = InMemoryAgentRunRepository()
+    monkeypatch.setattr("app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: repository)
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
+    publisher = Mock()
+    publisher.emit_order_created.side_effect = OSError("queue unavailable")
+    monkeypatch.setattr(order_domain, "get_order_domain", lambda: publisher)
+    body = {
+        "supplier_id": 1,
+        "warehouse_id": 1,
+        "items": [{"product_id": 1, "quantity": 2, "unit_price": 4}],
+    }
+    app = FastAPI()
+    app.include_router(purchase.router)
+    with TestClient(app) as client:
+        denied = client.post("/api/purchase/orders", json=body)
+        assert denied.status_code == 401
+        requested = client.post(
+            "/api/purchase/orders",
+            json=body,
+            headers={**procurement.headers, "Idempotency-Key": "purchase-receipt"},
+        )
+        assert requested.status_code == 202
+        run = repository.get(requested.json()["run_id"])
+        assert run is not None and run.status == "waiting_user"
+        completed = _approve_and_execute(AgentOrchestrator(repository=repository), run, procurement)
+        assert completed.status == "completed", completed.to_dict()
+        call = completed.tool_calls[0]
+        assert call.metadata["verification"]["accepted"] is True
+        assert call.output["event_delivery"]["status"] == "unconfirmed"
+        number = purchase_execution_number(
+            "create_order", run.run_id, run.steps[0].step_id, str(procurement.tenant_id)
+        )
+        with owned_tenant_scope(procurement.tenant_id), procurement.factory() as db:
+            order = db.query(PurchaseOrder).filter_by(order_no=number).one()
+            read = client.get(f"/api/purchase/orders/{order.id}", headers=procurement.headers)
+            assert read.status_code == 200 and read.json()["data"]["order_no"] == number
+            assert read.json()["data"]["items"][0]["amount"] == 8
+        publisher.emit_order_created.assert_called_once()

@@ -87,12 +87,15 @@ resolve_local_image_ref() {
 }
 
 rollback_systemd() {
-  autonomy_evaluate_action "rollback_release" "rollback:systemd:${FHD_GIT_SHA:-unknown}"
+  autonomy_evaluate_action "rollback_release" "rollback:systemd:${FHD_GIT_SHA:-unknown}" || return $?
   log "回滚至 systemd tarball 模式"
   docker compose "${COMPOSE_OPTS[@]}" down --remove-orphans 2>/dev/null || true
   systemctl enable fhd-full.service 2>/dev/null || true
-  autonomy_evaluate_action "restart_service" "restart:rollback-systemd:${FHD_GIT_SHA:-unknown}"
-  systemctl restart fhd-full.service || systemctl start fhd-full.service || true
+  autonomy_evaluate_action "restart_service" "restart:rollback-systemd:${FHD_GIT_SHA:-unknown}" || return $?
+  systemctl restart fhd-full.service || systemctl start fhd-full.service || return $?
+  verify_restored_release_health \
+    "http://127.0.0.1:${HEALTH_PORT}${FHD_HEALTH_PATH:-/api/health}?lite=true" \
+    "$PREV_GIT_SHA" "" "$PREV_ARTIFACT_SHA256" "$PREV_ADMIN_CONSOLE_SHA256"
 }
 
 if ! command -v docker >/dev/null 2>&1; then
@@ -159,7 +162,7 @@ rollback_compose() {
     log "WARN: 上一版本身份不完整，跳过 compose 回滚"
     return 1
   fi
-  autonomy_evaluate_action "rollback_release" "rollback:compose:${digest:0:16}"
+  autonomy_evaluate_action "rollback_release" "rollback:compose:${digest:0:16}" || return $?
   log "compose 回滚至 digest=${digest:0:19}..."
   export FHD_API_IMAGE_DIGEST="$digest"
   export FHD_GIT_SHA="$PREV_GIT_SHA"
@@ -168,18 +171,9 @@ rollback_compose() {
   export FHD_API_IMAGE_REF="${FHD_API_IMAGE}@${digest}"
   docker compose "${COMPOSE_OPTS[@]}" pull fhd-api || true
   docker compose "${COMPOSE_OPTS[@]}" up -d --pull never fhd-api || return 1
-  for _ in $(seq 1 30); do
-    if verify_release_health_identity \
-        "http://127.0.0.1:${HEALTH_PORT}${FHD_HEALTH_PATH:-/api/health}?lite=true" \
-        "$PREV_GIT_SHA" \
-        "$digest" \
-        "$PREV_ARTIFACT_SHA256" \
-        "$PREV_ADMIN_CONSOLE_SHA256"; then
-      return 0
-    fi
-    sleep 2
-  done
-  return 1
+  verify_restored_release_health \
+    "http://127.0.0.1:${HEALTH_PORT}${FHD_HEALTH_PATH:-/api/health}?lite=true" \
+    "$PREV_GIT_SHA" "$digest" "$PREV_ARTIFACT_SHA256" "$PREV_ADMIN_CONSOLE_SHA256"
 }
 
 deploy_emit pull started
@@ -210,7 +204,7 @@ fi
 if [[ "$PULL_OK" != "1" ]]; then
   log "ERROR: docker compose pull 失败且无本地镜像"
   deploy_emit pull failed
-  rollback_compose "$PREV_DIGEST" || rollback_systemd
+  rollback_compose "$PREV_DIGEST" || rollback_systemd || log "ERROR: rollback readiness is unconfirmed"
   deploy_emit apply failed "pull_failed"
   exit 1
 fi
@@ -220,7 +214,7 @@ deploy_emit up started
 if ! docker compose "${COMPOSE_OPTS[@]}" up -d --pull never fhd-api; then
   log "ERROR: docker compose up 失败"
   deploy_emit up failed
-  rollback_compose "$PREV_DIGEST" || rollback_systemd
+  rollback_compose "$PREV_DIGEST" || rollback_systemd || log "ERROR: rollback readiness is unconfirmed"
   deploy_emit apply failed "up_failed"
   exit 1
 fi
@@ -254,7 +248,7 @@ fi
 
 if [[ "$API_CODE" != "200" ]]; then
   log "ERROR: /api/health 未就绪 (code=$API_CODE)，尝试 compose 回滚"
-  rollback_compose "$PREV_DIGEST" || rollback_systemd
+  rollback_compose "$PREV_DIGEST" || rollback_systemd || log "ERROR: rollback readiness is unconfirmed"
   deploy_emit apply failed "health_check rollback"
   exit 1
 fi

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -81,12 +81,11 @@ def _catalog_names(employee_ids: List[str]) -> Dict[str, str]:
     return names
 
 
-def _action_signals(day: Optional[str]) -> Dict[str, Dict[str, Any]]:
+def _action_signals(day: str) -> Dict[str, Dict[str, Any]]:
     """employee_id -> open counts / titles / priorities from action items."""
-    from modstore_server.digest_action_items import latest_day, list_action_items
+    from modstore_server.digest_action_items import list_action_items
 
-    use_day = day or latest_day() or None
-    items = list_action_items(day=use_day, limit=2000) if use_day else list_action_items(limit=2000)
+    items = list_action_items(day=day, limit=2000)
     by: Dict[str, Dict[str, Any]] = {}
     for it in items:
         eid = str(it.get("employee_id") or "").strip()
@@ -101,7 +100,7 @@ def _action_signals(day: Optional[str]) -> Dict[str, Dict[str, Any]]:
                 "titles": [],
                 "statuses": [],
                 "updated_at": None,
-                "day": str(it.get("day") or use_day or ""),
+                "day": str(it.get("day") or day),
             },
         )
         st = str(it.get("status") or "open")
@@ -121,22 +120,25 @@ def _action_signals(day: Optional[str]) -> Dict[str, Dict[str, Any]]:
     return by
 
 
-def _metric_signals(employee_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """Recent execution metrics (24h window)."""
+def _metric_signals(
+    employee_ids: List[str], *, start: datetime, end: datetime, as_of: datetime
+) -> Dict[str, Dict[str, Any]]:
+    """Read UTC-stored execution metrics for the selected business day, up to the snapshot."""
     out: Dict[str, Dict[str, Any]] = {}
-    if not employee_ids:
+    if not employee_ids or end <= start:
         return out
     try:
         from modstore_server.models import EmployeeExecutionMetric, get_session_factory
 
-        cutoff = datetime.now(UTC) - timedelta(hours=24)
         sf = get_session_factory()
         with sf() as session:
             rows = (
                 session.query(EmployeeExecutionMetric)
                 .filter(
                     EmployeeExecutionMetric.employee_id.in_(employee_ids),
-                    EmployeeExecutionMetric.created_at >= cutoff,
+                    EmployeeExecutionMetric.created_at >= start.replace(tzinfo=None),
+                    EmployeeExecutionMetric.created_at < end.replace(tzinfo=None),
+                    EmployeeExecutionMetric.created_at <= as_of.replace(tzinfo=None),
                 )
                 .order_by(EmployeeExecutionMetric.created_at.desc())
                 .limit(500)
@@ -182,6 +184,7 @@ def _presence_for(
     eid: str,
     action: Dict[str, Any],
     metric: Dict[str, Any],
+    as_of: datetime,
 ) -> Tuple[str, str]:
     """Return (presence, activity_label).
 
@@ -209,7 +212,7 @@ def _presence_for(
     if last_at and last_status == "success":
         try:
             dt = datetime.fromisoformat(str(last_at).replace("Z", "+00:00"))
-            if datetime.now(UTC) - dt <= timedelta(hours=2):
+            if timedelta(0) <= as_of - dt <= timedelta(hours=2):
                 return "working", str(metric.get("last_task") or "近期刚完成执行")
         except RECOVERABLE_ERRORS:
             pass
@@ -219,37 +222,26 @@ def _presence_for(
     return "idle", "编制待命"
 
 
-def _load_published_action_board() -> Optional[Dict[str, Any]]:
+def _load_published_action_board(day: str, *, current: bool) -> Optional[Dict[str, Any]]:
     """DB 空时回退到已发布的公开行动板 JSON（仍是公开只读文件，不造假）。"""
-    root = _repo_root()
-    candidates = [
-        root / "成都修茈科技有限公司" / "download-action-board.json",
-        root
-        / "成都修茈科技有限公司"
-        / "MODstore_deploy"
-        / "market"
-        / "public"
-        / "download-action-board.json",
-    ]
-    for raw in (
-        "/root/成都修茈科技有限公司",
-        "/opt/xcmax/current/成都修茈科技有限公司",
-    ):
-        try:
-            live = Path(raw)
-            if live.is_dir():
-                candidates.append(live.resolve() / "download-action-board.json")
-        except OSError:
-            pass
-    for path in candidates:
+    from modstore_server.public_action_board import public_board_targets
+
+    for path in public_board_targets():
         try:
             if not path.is_file():
                 continue
             data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and (
-                data.get("trajectory")
-                or ((data.get("breakpoints") or {}).get("items"))
-                or ((data.get("goals") or {}).get("items"))
+            if not isinstance(data, dict) or data.get("day") != day:
+                continue
+            if current and (data.get("day_stale") or data.get("calendar_day", day) != day):
+                continue
+            items = [
+                *(data.get("trajectory") or []),
+                *((data.get("breakpoints") or {}).get("items") or []),
+                *((data.get("goals") or {}).get("items") or []),
+            ]
+            if items and all(
+                isinstance(item, dict) and item.get("day", day) == day for item in items
             ):
                 return data
         except RECOVERABLE_ERRORS:

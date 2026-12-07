@@ -955,3 +955,31 @@ def test_changing_native_confirm_invalidates_original_approval_hash(change):
                     "message": ("message_sha256", "b" * 64)}[change]
     spec[field] = value
     assert params_hash() != expected
+
+
+@pytest.mark.parametrize("target,expected", [("/named-a", True), ("/named-downloads", False)])
+def test_authorized_direct_attachment_requires_matching_http_and_download_event(
+    website, browser_executable, tmp_path, target, expected
+):
+    origin, state = website
+    checks = []
+    plan = {"url": origin + target, "direct_attachment": True}
+    result = asyncio.run(
+        execute_browser_plan(
+            plan,
+            artifact_dir=tmp_path,
+            allowed_origins=frozenset([origin]),
+            deadline_monotonic=time.monotonic() + 8,
+            executable_path=browser_executable,
+            before_action=lambda: checks.append(True),
+        )
+    )
+    assert result["success"] is expected, result
+    assert result["retryable"] is False
+    if expected:
+        (item,) = result["artifacts"]
+        assert item["download"] == {"source": "direct_attachment", "display_name": "report-a.txt"}
+        assert Path(item["path"]).read_bytes() == b"same report"
+        assert len(checks) == 3 and state["requests"].count(target) == 1
+    else:
+        assert not result["artifacts"] and result["outcome"] == "unknown"
