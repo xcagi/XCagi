@@ -199,12 +199,18 @@ def execute_kellai(action: str, params: dict[str, Any], context: dict[str, Any])
                 return {"success": False, "error_code": "owner_notification_source_unavailable"}
             try:
                 send = prepare_owner_notification(
-                    source, params["event_id"], context=context,
-                    repository=repository, orchestrator=AgentOrchestrator(repository=repository),
+                    source,
+                    params["event_id"],
+                    context=context,
+                    repository=repository,
+                    orchestrator=AgentOrchestrator(repository=repository),
                 )
             except ValueError:
                 return {"success": False, "error_code": "owner_notification_source_unavailable"}
-            return {"success": True, "data": {"notification_run_id": send.run_id, "status": send.status}}
+            return {
+                "success": True,
+                "data": {"notification_run_id": send.run_id, "status": send.status},
+            }
         if action == "send":
             origin = _approved_delivery(params, context, connection)
             request_id = origin["client_request_id"]
@@ -215,6 +221,9 @@ def execute_kellai(action: str, params: dict[str, Any], context: dict[str, Any])
                 )
 
                 guard_owner_notification(params, context)
+                connection["expected_owner_binding_id"] = params["owner_notification"][
+                    "owner_binding_id"
+                ]
                 body.pop("owner_notification")
             if "owner_question" in params:
                 from app.application.agent_orchestrator.kellai_owner_question import (

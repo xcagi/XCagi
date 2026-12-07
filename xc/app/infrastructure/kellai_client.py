@@ -68,6 +68,8 @@ def request_kellai(
         live = scoped_connection(context=connection.context, scope=scope)
         if live["connection_id"] != connection["connection_id"]:
             raise KellaiRequestError("原客来来授权已失效", 403)
+        if body is not None and "expected_owner_binding_id" in connection:
+            live["expected_owner_binding_id"] = connection["expected_owner_binding_id"]
         with outbound_grant(live, scope) as token:
             return _dispatch(path, token, body, opener)
     except (KellaiAuthorizationError, AgentModAuthorizationError):

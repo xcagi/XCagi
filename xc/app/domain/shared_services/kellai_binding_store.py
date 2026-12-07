@@ -436,6 +436,16 @@ def outbound_grant(ticket: dict[str, Any], scope: str):
             or ticket.get("xcmax_tenant_id") != connection.get("xcmax_tenant_id")
             or ticket.get("authorized_scope") != scope
             or scope not in connection.get("authorized_scopes", [])
+            or (
+                "expected_owner_binding_id" in ticket
+                and (
+                    not ticket["expected_owner_binding_id"]
+                    or ticket["expected_owner_binding_id"]
+                    != ((connection.get("owner_contact") or {}).get("active") or {}).get(
+                        "owner_binding_id"
+                    )
+                )
+            )
         ):
             _audit_required(ticket, "use", "denied", scope)
             raise credentials.KellaiCredentialError("客来来连接授权已失效")

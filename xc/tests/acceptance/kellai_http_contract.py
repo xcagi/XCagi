@@ -753,6 +753,16 @@ def test_notice_of_original_event_uses_one_approved_dispatch_and_independent_rea
         assert client.post(url).status_code == 409
         assert len(platform.writes) == 2
         runs.mark_task_control(cmd.command_id, "superseded")
+        # A binding replacement between the worker check and the native credential
+        # fence cannot use the previous owner's ticket to contact the provider.
+        from app.application import kellai_binding_app_service as binding
+        from app.domain.shared_services import kellai_binding_store, kellai_credentials
+
+        ticket = binding.scoped_connection(context=authorized.context, scope="messages.send")
+        ticket["expected_owner_binding_id"] = "superseded-synthetic-owner"
+        with pytest.raises(kellai_credentials.KellaiCredentialError):
+            with kellai_binding_store.outbound_grant(ticket, "messages.send"):
+                pytest.fail("stale owner cannot acquire the provider credential")
         for control in ("cancel", "revoke"):
             another = orchestrator.start_task_from_plan(
                 user_id=source.user_id,
