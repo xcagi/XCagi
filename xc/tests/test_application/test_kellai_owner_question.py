@@ -188,6 +188,9 @@ def test_owner_reply_uses_original_question_and_publishes_to_its_queue_once(
     assert queue.get(run.run_id) is None
     for action in ("pause", "cancel"):
         command = repo.request_task_control(run.run_id, action, requested_by=run.user_id)
+        retried = kellai.execute_kellai("send", step.params, context)
+        assert retried["error_code"] == "approval_required"
+        assert sum(body is not None for _, body in calls) == writes
         assert client.post(url, json=answer).status_code == 409
         assert repo.get(run.run_id).to_dict() == snapshot
         assert queue.get(run.run_id) is None
