@@ -171,11 +171,8 @@ jobs:
             args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
             echo "iOS $PRODUCT_VERSION 使用已批准的 App Store 版本 $marketing_version（构建 $build_number）。" >> "$GITHUB_STEP_SUMMARY"
           else
-            marketing_version=$(printf '%s' "$PRODUCT_VERSION" | cut -d. -f1-3)
-            build_number=$(printf '%s' "$PRODUCT_VERSION" | cut -d. -f4)
-            args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
-            echo "::warning::iOS $PRODUCT_VERSION 未配置已批准版本，使用推导值 $marketing_version（构建 $build_number）。"
-            echo "iOS $PRODUCT_VERSION 使用推导的 App Store 版本 $marketing_version（构建 $build_number）。" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::iOS BLOCKED — $PRODUCT_VERSION 缺少已批准的 App Store 版本与构建号。"
+            echo "iOS BLOCKED — 产品版本末段会在进位时归零，也可能小于已归档 IPA 的构建号。请在本产品的 ios_candidate_versions 或 NIGHTLY_IOS_CANDIDATE_VERSIONS 中填写已分配的版本；其余平台继续构建。" >> "$GITHUB_STEP_SUMMARY"
           fi
           gh workflow run build-all-packages.yml "${args[@]}"
           echo "已触发 Build All Packages：$PRODUCT_VERSION" >> "$GITHUB_STEP_SUMMARY"
