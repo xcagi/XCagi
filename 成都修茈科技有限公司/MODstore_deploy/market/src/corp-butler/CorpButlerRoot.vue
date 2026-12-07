@@ -7,7 +7,7 @@
         'butler-float-root--speaking': introSpeaking,
       }"
     >
-      <AgentPermissionDialog v-if="showPermissionDialog" corp-mode @agree="onConsentAgreed" @dismiss="agentStore.dismissLater()" />
+      <AgentPermissionDialog v-if="showPermissionDialog" corp-mode :advisor-mode="isAdvisorPage" @agree="onConsentAgreed" @dismiss="agentStore.dismissLater()" />
 
       <FloatingAgentBall v-if="!isAdvisorPage" :is-speaking="introSpeaking" force-light corp-mode />
       <Transition name="panel-pop">
@@ -196,7 +196,11 @@ function scheduleProactiveIntro(reason: 'consent' | 'page', delayMs = 600) {
 function onConsentAgreed() {
   agentStore.grantConsent()
   flushPendingIntakeFill()
-  if (!isAdvisorPage) scheduleProactiveIntro('consent', 480)
+  if (isAdvisorPage) {
+    void submitAdvisor()
+  } else {
+    scheduleProactiveIntro('consent', 480)
+  }
 }
 
 function onProactiveIntroChange(enabled: boolean) {
