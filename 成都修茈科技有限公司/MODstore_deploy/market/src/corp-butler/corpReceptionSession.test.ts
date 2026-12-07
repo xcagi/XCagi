@@ -50,6 +50,17 @@ describe('public website conversation continuity', () => {
     expect(open('advisor').messages).toEqual([question, answer])
   })
 
+  it('never silently cuts an overlong handoff or restores an unfinished Markdown fence', () => {
+    const store = open('advisor')
+    const question = '完整需求'.repeat(600)
+    store.addMessage(msg(1, 'user', question))
+    store.addMessage(msg(2, 'assistant', '示例如下\n```text\n未完成'))
+    expect(suggestCorpAdvisorDraft(store.messages)).toBe(question)
+    expect(saveCorpAdvisorDraft(question)).toBe(false)
+    expect(open('advisor').messages).toEqual([msg(1, 'user', question)])
+    expect(takeCorpAdvisorDraft()).toBe('')
+  })
+
   it('prefills only the reviewed wording one time and never sends an advisor message', () => {
     open('reception').addMessage(msg(1, 'user', '旧的问题'))
     expect(takeCorpAdvisorDraft()).toBe('')
