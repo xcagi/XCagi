@@ -13,8 +13,8 @@ type Conversation = {
   greeted: boolean
 }
 
-const MAX_MESSAGES = 30
-const MAX_PUBLIC_MESSAGE_LENGTH = 16000
+export const MAX_PUBLIC_MESSAGES = 32
+export const MAX_PUBLIC_MESSAGE_LENGTH = 16000
 export const MAX_ADVISOR_DRAFT = 2000
 
 // Legacy browser caches may contain pre-fix assistant drafts. Do not restore
@@ -33,7 +33,7 @@ function getOwner(): string {
   return (account ? 'account:' : 'guest:') + marker
 }
 
-function publicMessages(value: unknown): AgentMessage[] {
+function publicMessages(value: unknown, legacyAdvisor = false): AgentMessage[] {
   if (!Array.isArray(value)) return []
   // Restrict persistence to messages produced by the public chat engine. Page
   // narration, workbench tools and structured action metadata never cross pages.
@@ -43,8 +43,10 @@ function publicMessages(value: unknown): AgentMessage[] {
     && typeof m.content === 'string' && m.content.trim() && Number.isFinite(m.timestamp)
     && m.content.length <= MAX_PUBLIC_MESSAGE_LENGTH
     && (m.role !== 'assistant' || !isPublicAssistantDraft(m.content))
-  )).slice(-MAX_MESSAGES).map(({ id, role, content, timestamp }) =>
-    ({ id: id.slice(0, 100), role, content, timestamp }))
+  )).slice(-MAX_PUBLIC_MESSAGES).map(({ id, role, content, timestamp, publicHistoryUnverified }) => ({
+    id: id.slice(0, 100), role, content, timestamp,
+    ...(role === 'assistant' && (legacyAdvisor || publicHistoryUnverified === true) ? { publicHistoryUnverified: true } : {}),
+  }))
 }
 
 function read(): Conversation {
@@ -57,7 +59,7 @@ function read(): Conversation {
         return {
           owner,
           reception: publicMessages(record.reception),
-          advisor: publicMessages(record.advisor),
+          advisor: publicMessages(record.advisor, record.format !== 2),
           greeted: record.greeted === true,
           handoff: typeof record.handoff === 'string' ? record.handoff.slice(0, MAX_ADVISOR_DRAFT) : '',
         }
@@ -70,7 +72,7 @@ function read(): Conversation {
 
 function write(conversation: Conversation) {
   if (conversation.greeted || conversation.reception.length || conversation.advisor.length || conversation.handoff) {
-    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify(conversation))
+    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify({ ...conversation, format: 2 }))
   } else {
     sessionStorage.removeItem(RECEPTION_SESSION_KEY)
   }

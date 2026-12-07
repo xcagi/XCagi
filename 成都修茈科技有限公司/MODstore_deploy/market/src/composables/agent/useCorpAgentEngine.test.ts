@@ -3,6 +3,7 @@ import { setActivePinia, createPinia } from 'pinia'
 import { useCorpAgentEngine } from './useCorpAgentEngine'
 import { useAgentStore } from '../../stores/agent'
 import { api } from '../../api'
+import { ApiError } from '../../infrastructure/http/client'
 
 vi.mock('../../api', () => ({
   api: {
@@ -118,9 +119,37 @@ describe('useCorpAgentEngine', () => {
     expect(messages.filter(m => m.content === '如何管理库存')).toHaveLength(1)
     expect(messages.filter(m => m.content === '我想优化订单流程')).toHaveLength(1)
     expect(messages.some(m => m.content === '先了解订单来源。')).toBe(true)
+    expect(messages.some(m => m.content === '每天有一百单')).toBe(false)
     expect(messages.some(m => m.content === '咨询暂不可用，请稍后重试，或在本页提交需求。')).toBe(false)
     expect(JSON.stringify(request)).not.toContain('private-token')
     expect(store.messages[store.messages.length - 1].content).toBe('可继续讨论库存。')
   })
 
+  it('relays a known incomplete response and retries the same question once per request', async () => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    const detail = '本轮未收到完整答复，请重试。'
+    vi.mocked(api.agentCorpChat)
+      .mockRejectedValueOnce(new ApiError('HTTP 503', 503, { detail }))
+      .mockResolvedValueOnce({ success: true, content: '已完整答复。' })
+    const engine = useCorpAgentEngine()
+    await engine.handleInput('同一问题')
+    expect(useAgentStore().messages.at(-1)).toMatchObject({ content: detail, isError: true })
+    await engine.handleInput('同一问题')
+    expect(vi.mocked(api.agentCorpChat).mock.calls[1][0].messages).toEqual([{ role: 'user', content: '同一问题' }])
+  })
+
+  it('keeps more than four complete turns while respecting the shared text budget', async () => {
+    const store = useAgentStore()
+    for (let i = 0; i < 12; i++) {
+      store.addMessage({ id: 'q' + i, timestamp: i, role: 'user', content: '问题 ' + i })
+      store.addMessage({ id: 'r' + i, timestamp: i, role: 'assistant', content: String(i).padEnd(7000, '答') })
+    }
+    vi.mocked(api.agentCorpChat).mockResolvedValue({ success: true, content: '好。' })
+    await useCorpAgentEngine().handleInput('当前问题')
+    const messages = vi.mocked(api.agentCorpChat).mock.calls[0][0].messages
+    expect(messages.length).toBe(19)
+    expect(messages[0].content).toBe('问题 3')
+    expect(messages.at(-1)?.content).toBe('当前问题')
+    expect(messages.reduce((size, message) => size + String(message.content).length, 0)).toBeLessThanOrEqual(64000)
+  })
 })

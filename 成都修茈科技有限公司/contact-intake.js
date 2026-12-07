@@ -191,7 +191,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   function applyAdvisorSummary(summary) {
     const text = typeof summary === 'string' ? summary.trim() : ''
     const note = form.elements.extraNote
-    if (!text || text.length > 2000 || csIntake.active || isSubmitted() || !note) return false
+    if (!text || csIntake.active || isSubmitted() || !note || (note.maxLength > 0 && text.length > note.maxLength)) return false
     if (note.value && note.value !== lastAdvisorSummary) return false
     state.extraNote = text
     note.value = text
@@ -1470,6 +1470,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         privacy_agreed: true,
         privacy_version: '2026-06-20',
         privacy_url: '/privacy.html',
+      }
+      if (Array.from(payload.message).length > 32000) {
+        if (apiError) apiError.textContent = '问卷全文超过 32000 字，请缩短流程或补充说明后重试。'
+        return
       }
       if (tracking.campaign) payload.campaign = tracking.campaign
       if (tracking.medium) payload.medium = tracking.medium

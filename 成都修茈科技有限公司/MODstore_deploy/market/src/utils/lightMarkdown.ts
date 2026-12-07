@@ -24,14 +24,16 @@ function escapeHtml(s: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function safeUrl(raw: string): string {
-  const s = String(raw || '').trim()
-  if (!s) return ''
-  if (/^javascript:/i.test(s)) return ''
-  if (/^sandbox:/i.test(s)) return ''
-  if (/^data:/i.test(s) && !/^data:image\//i.test(s)) return ''
-  if (/^vbscript:/i.test(s)) return ''
-  return s
+function safeUrl(raw: string, image = false): string {
+  const value = raw.trim()
+  if (!value || Array.from(value).some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) return ''
+  if (image && /^data:image\/(?:png|jpeg|gif|webp|avif);base64,[a-z\d+/]+=*$/i.test(value)) return value
+  try {
+    const { protocol } = new URL(value, 'https://markdown.invalid/')
+    return protocol === 'https:' || protocol === 'http:' || (!image && protocol === 'mailto:') ? value : ''
+  } catch {
+    return ''
+  }
 }
 
 interface _Placeholder {
@@ -85,7 +87,7 @@ function inlineFormat(raw: string, ph: PlaceholderTable): string {
   s = escapeHtml(s)
 
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_m, alt, url, title) => {
-    const u = safeUrl(url)
+    const u = safeUrl(url, true)
     if (!u) return alt
     const t = title ? ` title="${title}"` : ''
     return `<img src="${u}" alt="${alt}"${t} class="md-img" />`
@@ -220,7 +222,7 @@ export function renderMarkdown(src: string): string {
       continue
     }
 
-    const heading = line.match(/^(#{1,6})\s+(.+)$/)
+    const heading = line.match(/^ {0,3}(#{1,6})\s+(.+)$/)
     if (heading) {
       flushParagraph(paraBuf)
       paraBuf = []
