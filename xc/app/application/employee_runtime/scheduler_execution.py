@@ -324,6 +324,7 @@ def _tick_still_active(configured, original_due):
 def _automatic_tick(job, configured, original_due, repository, dependencies):
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime.scheduler_admission import observe_discovery
     from app.application.employee_runtime.scheduler_canonical import (
         read_occurrence,
         registered_contexts,
@@ -353,9 +354,12 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
             raise UnifiedTaskConflictError("定时任务需要统一 SQL 事实源")
         contexts = registered_contexts(job, repository)
     except (UnifiedTaskConflictError, *RECOVERABLE_ERRORS):
-        logger.warning("employee cron scope discovery unavailable job_id=%s", job.job_id)
         contexts = []
         discovery_failed = True
+    with _facade()._lock:
+        discovery_is_current = _tick_still_active(configured, original_due)
+    discovery_audit = (observe_discovery(job, slot, failed=discovery_failed)
+                       if discovery_is_current else {"audit_status": "cancelled"})
     for index, context in enumerate(contexts):
         with _facade()._lock:
             if not _tick_still_active(configured, original_due):
@@ -425,6 +429,8 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
             and not unaccounted
             and all(row.get("success") is True for row in receipts)
         ),
+        "scheduled_for": slot.astimezone(UTC).isoformat(),
+        "discovery_audit": discovery_audit,
         "admission_complete": active and not discovery_failed and not unaccounted,
         "admitted": active and bool(receipts) and not discovery_failed and not unaccounted,
         **({"error_code": "employee_cron_registration_required"}

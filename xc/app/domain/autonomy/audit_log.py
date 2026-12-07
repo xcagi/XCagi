@@ -199,6 +199,14 @@ def _projection_lock():
     )
 
 
+@contextmanager
+def locked_action_history(action_id: str):
+    """Serialize a read/append decision with the existing SQL and mirror writers."""
+    with _LOCK, _projection_lock():
+        history = list_autonomy_audit(action_id=action_id, limit=1)
+        yield history[0] if history else None
+
+
 def _append_mirror_row(row: dict[str, Any]) -> None:
     mirror = _jsonl_path()
     db = _db_path().resolve()
