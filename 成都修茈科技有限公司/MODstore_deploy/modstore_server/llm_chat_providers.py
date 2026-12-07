@@ -393,7 +393,12 @@ async def chat_google(
     if not isinstance(content_block, dict):
         content_block = {}
     parts = content_block.get("parts") or []
-    texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict)]
+    # Gemini thought parts are not customer-facing answers, including when
+    # native routing bypasses the OpenAI-compatible normalizer.
+    texts = [
+        str(p.get("text") or "")
+        for p in parts if isinstance(p, dict) and p.get("thought") is not True
+    ]
     usage = data.get("usageMetadata") or data.get("usage") or {}
     if isinstance(usage, dict):
         prompt, total = usage.get("promptTokenCount"), usage.get("totalTokenCount")
