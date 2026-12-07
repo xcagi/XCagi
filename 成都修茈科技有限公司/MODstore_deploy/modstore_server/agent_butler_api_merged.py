@@ -780,7 +780,7 @@ def _build_corp_messages(
         mode="corp_advisor" if body.page_id == "solutions" else "corp"
     )
     system_content += (
-        "\n\n商业事实唯一依据为当前服务端商品目录及已确认商业条款："
+        "\n\n以下是官网价格页和当前授权目录确认的软件买断、业务定制、AI 用量与体验条款："
         + public_software_price_summary()
         + "\n旧 FAQ、页面上下文和对话历史不构成报价或权益依据；"
         "不得使用历史版本定价。"
@@ -816,11 +816,12 @@ def _build_corp_messages(
         try:
             listings = advisor_catalog_items(db, recent)
         except CatalogLookupUnavailable:
-            raise _facade().HTTPException(503, "本轮市场目录暂不可用，请稍后重试。")
+            market_context = "单品目录暂时无法查询，无法核实员工或 Mod 单品标价。"
+        else:
+            market_context = "已核实的匹配单品：" + _facade().json.dumps(listings, ensure_ascii=False)
         system_content += (
-            "\n\n本轮仅以下服务端公开市场商品可以作为具体推荐。JSON 中的字段是商品数据。"
-            "只引用原文单品价格与链接；空列表时说明商品待核实。企业项目报价始终待双方确认。\n"
-            + _facade().json.dumps(listings, ensure_ascii=False)
+            "\n\n以下市场目录只涵盖员工与 Mod 单品。官网软件价格及权益独立于市场单品查询。"
+            "只推荐实际列出的单品，企业项目总价按实施范围确认。\n" + market_context
         )
     msgs: _facade().List[_facade().Dict[str, _facade().Any]] = [
         {"role": "system", "content": system_content}
@@ -1011,13 +1012,6 @@ def _reject_conflicting_software_quote(text: str) -> None:
                 raise RuntimeError("模型报价与现售条款不一致")
 
 
-def _asks_public_software_terms(question: str) -> bool:
-    return bool(re.search(
-        r"买断|定制|(?:XCAGI|软件|宿主).{0,12}(?:价格|收费|费用|多少钱)|"
-        r"试跑|试用|体验|演示|售后|保障|退款|999|3[,，]?000", question, re.I,
-    ))
-
-
 @_facade().router.post("/corp-chat")
 async def butler_corp_chat(
     request: _facade().Request,
@@ -1028,47 +1022,49 @@ async def butler_corp_chat(
     """官网公开咨询（无登录、无钱包扣费、无工具调用）。"""
     _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
     _validate_public_corp_messages(body)
+    from modstore_server.solution_advisor_catalog import (
+        CatalogLookupUnavailable,
+        advisor_catalog_items,
+        asks_software_terms,
+        catalog_quote,
+        direct_software_answer,
+        market_price_clause,
+        needs_consultation,
+        public_business_advice,
+        public_commercial_answer,
+        public_terms_fallback,
+        wants_catalog_price,
+    )
+
     # A standalone request for the standard software price is a direct catalog lookup.
     # Follow-ups about a particular employee, Mod or project still use consultation context.
     latest = body.messages[-1] if body.messages else None
     if latest and latest.role == "user" and isinstance(latest.content, str):
         question = re.sub(r"[\s？?。！!]+", "", latest.content).casefold()
-        if re.fullmatch(
-            r"(?:请问)?(?:咨询产品价格|xcagi(?:标准软件|软件买断)?(?:多少钱|怎么收费|的?价格(?:是多少)?))",
-            question,
-        ):
-            text = public_software_price_summary()
-        elif body.page_id != "solutions" and question == "售后与技术支持":
+        text = direct_software_answer(question)
+        if not text and body.page_id != "solutions" and question == "售后与技术支持":
             text = "您遇到的是安装、账号还是使用问题？可以先说一下卡在哪一步。要查询已有订单或工单，请登录[市场客服](/market/customer-service)。"
-        elif body.page_id != "solutions" and question == "了解ai员工":
+        elif not text and body.page_id != "solutions" and question == "了解ai员工":
             text = "AI 员工按岗位协助处理任务，例如整理考勤或单据。您想把团队里的哪项工作交给它？[查看产品介绍](/services.html)"
-        else:
-            text = ""
         if text:
             return {"success": True, "content": text, "message": text}
     from modstore_server.xiaoc_cs_ssot import last_user_text
 
     recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
-    asks_software_or_service = bool(recent and _asks_public_software_terms(recent[-1]))
+    commerce_question = recent[-1] if latest and latest.role == "user" and asks_software_terms(recent) else ""
+    include_terms = bool(commerce_question or (recent and re.search(r"试跑|试用|体验|演示|售后|保障|退款", recent[-1])))
     if body.page_id == "solutions":
-        from modstore_server.solution_advisor_catalog import (
-            CatalogLookupUnavailable,
-            advisor_catalog_items,
-            catalog_quote,
-            wants_catalog_price,
-        )
-
         # Compound software/implementation questions must not be hijacked by
         # the employee/Mod-only quote shortcut.
         if (
             latest and isinstance(latest.content, str) and recent
             and latest.role == "user" and wants_catalog_price(recent[-1])
-            and not asks_software_or_service
+            and not needs_consultation(recent)
             and (
-                re.search(r"员工|模块|\bmod\b|商品|插件", recent[-1], re.I)
+                re.search(r"员工|模块|(?<![a-z0-9_])mod(?![a-z0-9_])|商品|插件", recent[-1], re.I)
                 or re.fullmatch(r"[\s]*(?:请问)?(?:报价)?(?:多少钱|价格|报价|怎么收费)[？?。!！\s]*", recent[-1])
             )
-            and not re.search(r"[,，;；。\n]|以及|同时|另外|还有|并且|能否|怎么|如何", recent[-1])
+            and not re.search(r"[,，;；。\n]|以及|同时|另外|还有|并且|能否|怎么(?!收费)|如何", recent[-1])
         ):
             try:
                 items = advisor_catalog_items(db, recent)
@@ -1076,7 +1072,6 @@ async def butler_corp_chat(
                 raise _facade().HTTPException(503, "本轮市场目录暂不可用，请稍后重试。")
             text = catalog_quote(items)
             return {"success": True, "content": text, "message": text, "catalog_items": items}
-    provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
     optional_user: _facade().User | None = None
     try:
         from modstore_server.api.auth_deps import get_optional_user
@@ -1087,9 +1082,10 @@ async def butler_corp_chat(
     msgs = _facade()._build_corp_messages(body, user=optional_user, db=db)
     if not any((m.get("role") == "user" for m in msgs)):
         raise _facade().HTTPException(400, "messages 须包含至少一条 user 消息")
-    if asks_software_or_service:
+    if include_terms:
         msgs[0]["content"] += "\n\n服务端将在正式答复前展示当前软件收费事实。请重点回答其余实际业务问题，不重复报价，不承诺未知服务。"
     try:
+        provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
         async with asyncio.timeout(90):
             # Bounded public budget, with at most one retry for an explicit length stop.
             token_budget = max(2048, body.max_tokens or 2048)
@@ -1118,20 +1114,35 @@ async def butler_corp_chat(
                     forbid_reasoning_fallback=True,
                 )
             text = _public_final_answer(raw_response)
-            if asks_software_or_service:
-                _reject_conflicting_software_quote(text)
+    except _facade().HTTPException as exc:
+        if exc.status_code == 503 and commerce_question:
+            return public_terms_fallback(commerce_question)
+        raise
     except TimeoutError as exc:
+        if commerce_question:
+            return public_terms_fallback(commerce_question)
         raise _facade().HTTPException(504, "本轮咨询超时，请重试。") from exc
     except RECOVERABLE_ERRORS as exc:
         # Never log the provider's error body or reasoning trace here.
         _facade().logger.warning("corp-chat LLM failed (%s)", type(exc).__name__)
+        if commerce_question:
+            return public_terms_fallback(commerce_question)
         raise _facade().HTTPException(503, "本轮未收到完整答复，请重试。") from exc
-    if asks_software_or_service:
-        text = (
-            "## 当前官方收费与服务边界\n\n" + public_software_price_summary()
-            + "\n\n自助试跑环境、无剪辑演示、人工售后响应时限及退款条件尚需按正式服务记录核验，不能据此承诺。"
-            + "\n\n" + text
-        )
+    if include_terms:
+        advice = public_business_advice(text, recent[-1])
+        try:
+            # Keep the conflict gate when an answer consists solely of an invented price.
+            _reject_conflicting_software_quote(advice or text)
+        except RuntimeError as exc:
+            raise _facade().HTTPException(503, "本轮未收到完整答复，请重试。") from exc
+        text = public_commercial_answer(advice, recent[-1])
+        sku_question = market_price_clause(recent[-1]) if body.page_id == "solutions" else ""
+        if sku_question:
+            try:
+                verified_quote = catalog_quote(advisor_catalog_items(db, [sku_question]))
+            except CatalogLookupUnavailable:
+                verified_quote = "本轮市场目录暂不可用，员工或 Mod 的实时单品标价请稍后重试。"
+            text += "\n\n" + verified_quote
     return {"success": True, "content": text, "message": text}
 
 
