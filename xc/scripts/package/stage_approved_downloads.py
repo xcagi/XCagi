@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages/xcagi_common"))
@@ -34,6 +36,27 @@ def packages(version):
         "XCAGI-harmony-signed.hap",
         f"{base}-HarmonyOS-{version}.hap",
     )
+
+
+def verify_ipa_versions(source, info):
+    marketing = info.get("marketing_version", "")
+    build = info.get("build_number", "")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", marketing) or not re.fullmatch(r"[1-9][0-9]*", build):
+        raise ValueError("invalid iOS version receipt")
+    try:
+        with zipfile.ZipFile(source) as ipa:
+            members = [name for name in ipa.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
+            if len(members) != 1:
+                raise ValueError("missing or ambiguous iOS app Info.plist")
+            metadata = plistlib.loads(ipa.read(members[0]))
+    except (OSError, zipfile.BadZipFile, plistlib.InvalidFileException) as exc:
+        raise ValueError("unreadable iOS app Info.plist") from exc
+    if not isinstance(metadata, dict) or any(metadata.get(key) != value for key, value in (
+        ("CFBundleIdentifier", "com.xiuci.xcagi.mobile.enterprise"),
+        ("CFBundleShortVersionString", marketing),
+        ("CFBundleVersion", build),
+    )):
+        raise ValueError("iOS original version or application identity mismatch")
 
 
 def verify_original(platform, source, receipt, version, sha, run, attempt, digest):
@@ -94,6 +117,8 @@ def verify_original(platform, source, receipt, version, sha, run, attempt, diges
         return  # The signed HAP digest is emitted by the upstream signing verification.
     if any(info.get(k) != v for k, v in expected.items()):
         raise ValueError(f"native identity mismatch: {source.name}")
+    if platform == "ios":
+        verify_ipa_versions(source, info)
 
 
 def stage_approved(catalog, artifacts, stage, version, sha, run, attempt):
