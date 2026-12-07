@@ -62,6 +62,14 @@ def is_legacy_only_industry(industry_id: str) -> bool:
     return str(industry_id or "").strip() in (doc.get("legacy_only_industry_ids") or ["考勤"])
 
 
+def is_new_industry_choice_allowed(industry_id: str, user: Any) -> bool:
+    """Do not allow a system Mod to become a new business identity."""
+    iid = str(industry_id or "").strip()
+    if iid in (load_industry_baseline_document().get("system_mod_ids") or ["attendance-industry"]):
+        return False
+    return not is_legacy_only_industry(iid) or _user_industry_id(user) == iid
+
+
 def _industry_row(industry_id: str) -> dict[str, Any]:
     doc = load_industry_baseline_document()
     industries = doc.get("industries") or {}
@@ -401,10 +409,13 @@ async def build_onboarding_industry_catalog_for_request(request) -> dict[str, An
 
 def build_onboarding_industry_catalog() -> dict[str, Any]:
     doc = load_industry_baseline_document()
-    open_ids = _dedupe([
-        str(x) for x in (doc.get("onboarding_open_industry_ids") or [])
-        if x and not is_legacy_only_industry(str(x))
-    ])
+    open_ids = _dedupe(
+        [
+            str(x)
+            for x in (doc.get("onboarding_open_industry_ids") or [])
+            if x and not is_legacy_only_industry(str(x))
+        ]
+    )
 
     presets_doc: dict[str, Any] = {}
     try:
@@ -428,8 +439,10 @@ def build_onboarding_industry_catalog() -> dict[str, Any]:
         preset_ids = list((presets or {}).keys())
     preview_ids = _dedupe(
         [
-            str(x) for x in preset_ids
-            if str(x or "").strip() and str(x).strip() not in open_ids
+            str(x)
+            for x in preset_ids
+            if str(x or "").strip()
+            and str(x).strip() not in open_ids
             and not is_legacy_only_industry(str(x))
         ]
     )
