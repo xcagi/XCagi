@@ -17,19 +17,15 @@ from sqlalchemy.exc import IntegrityError
 
 from app.application.mobile_relay_ports import RelayDesktopOffline, RelayTaskConflict, TaskPorts
 from app.domain.shared_services.mobile_relay_utils import (
+    DESKTOP_ONLINE_LEASE_SECONDS,
     _json_dumps,
+    _lease_cutoff,
     _row_dict,
     _token_hash,
     _utc_now,
 )
 
 ENVELOPE_ALG = "x25519-hkdf-sha256-aesgcm"
-DESKTOP_ONLINE_LEASE_SECONDS = 30
-
-
-def _lease_cutoff(now: str, seconds: int) -> str:
-    """Derive a lease boundary from the operation's recorded UTC timestamp."""
-    return (datetime.fromisoformat(now) - timedelta(seconds=seconds)).isoformat()
 
 
 def is_e2ee_envelope(value: Any, *, require_epk: bool = True, strict: bool = False) -> bool:

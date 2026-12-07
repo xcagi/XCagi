@@ -119,6 +119,7 @@ void main() {
     final data = MobileDesktopDeviceListData.fromJson(const {
       'items': [
         {
+          'presence_source': 'relay_poll',
           'device_id': 'mac-1',
           'label': '办公室 Mac',
           'platform': 'macos',
@@ -126,6 +127,7 @@ void main() {
           'last_seen_at': '2026-11-13T10:00:00',
         },
         {
+          'presence_source': 'relay_poll',
           'device_id': 'win-1',
           'label': '家里 Windows',
           'online': false,
@@ -138,6 +140,19 @@ void main() {
     expect(data.onlineCount, 1);
     expect(data.items.first.online, isTrue);
     expect(data.items.last.label, '家里 Windows');
+  });
+
+  test('legacy page heartbeats cannot report an online desktop', () {
+    final data = MobileDesktopDeviceListData.fromJson(const {
+      'items': [
+        {'device_id': 'mac-1', 'label': 'Mac', 'online': true},
+      ],
+      'online_count': 1,
+    });
+
+    expect(data.items, isEmpty);
+    expect(data.onlineCount, 0);
+    expect(data.activeWebSessionCount, 1);
   });
 
   test('mobile navigation keeps server grouping and desktop requirement', () {

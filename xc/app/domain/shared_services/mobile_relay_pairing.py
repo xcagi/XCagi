@@ -202,12 +202,15 @@ class RelayPairing:
                 text(
                     """
                     UPDATE mobile_relay_desktops
-                    SET status = 'paired',
+                    SET last_seen_at = CASE WHEN status = 'paired' AND mobile_user_id = :user_id
+                                            THEN last_seen_at ELSE NULL END,
+                        status = 'paired',
                         mobile_user_id = :user_id,
                         mobile_username = :username,
                         updated_at = :updated_at
                     WHERE relay_id = :relay_id
                       AND pairing_code = :pairing_code
+                      AND status IN ('pending', 'paired')
                       AND expires_at >= :updated_at
                       AND (mobile_user_id IS NULL OR mobile_user_id = 0
                            OR mobile_user_id = :user_id)
@@ -223,6 +226,8 @@ class RelayPairing:
             )
             if cast(CursorResult[Any], updated).rowcount != 1:
                 return None
+            if data.get("status") != "paired" or owner_id != int(user_id):
+                data["last_seen_at"] = None
             data.update(
                 {
                     "status": "paired",

@@ -13,7 +13,13 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.application.mobile_relay_ports import Database, Projection, Schema
-from app.domain.shared_services.mobile_relay_utils import _row_dict, _token_hash
+from app.domain.shared_services.mobile_relay_utils import (
+    DESKTOP_ONLINE_LEASE_SECONDS,
+    _lease_cutoff,
+    _row_dict,
+    _token_hash,
+    _utc_now,
+)
 
 
 def _ensure_public_key_column(db: Session) -> None:
@@ -234,6 +240,8 @@ def public_desktop(data: dict[str, Any]) -> dict[str, Any]:
     if host and host not in {"0.0.0.0", "::"}:
         local_base_url = f"http://{host}{f':{port}' if port > 0 else ''}"
     status = data.get("status") or "pending"
+    seen = data.get("last_seen_at") or ""
+    now = _utc_now()
     return {
         "relay_id": data.get("relay_id"),
         "label": data.get("desktop_label") or "XCAGI 桌面执行端",
@@ -243,7 +251,9 @@ def public_desktop(data: dict[str, Any]) -> dict[str, Any]:
         "local_base_url": local_base_url,
         "paired_at": data.get("updated_at") if status == "paired" else "",
         "capabilities": capabilities,
-        "last_seen_at": data.get("last_seen_at") or "",
+        "last_seen_at": seen,
+        "online": status == "paired"
+        and _lease_cutoff(now, DESKTOP_ONLINE_LEASE_SECONDS) <= seen <= now,
         "created_at": data.get("created_at") or "",
         "updated_at": data.get("updated_at") or "",
         # 已绑定手机的账号名；供桌面端设置页展示「已连接：xxx 的手机」，与手机端「服务」文案对齐。

@@ -597,50 +597,36 @@ def _desktop_device_heartbeat(
             "platform": record.platform,
             "app_version": record.app_version,
             "last_seen_at": now,
-            "online": True,
             "capabilities": capabilities,
         }
 
 
-def _desktop_device_list(
-    *, user_id: int, tenant_id: str, online_within_seconds: int
-) -> list[dict[str, Any]]:
+def _active_web_session_count(*, user_id: int, tenant_id: str, online_within_seconds: int) -> int:
     from datetime import datetime, timedelta
 
     from app.db.models.desktop_device import DesktopDeviceRecord
 
     _ensure_desktop_device_table()
     now = datetime.now()
-    online_after = now - timedelta(seconds=online_within_seconds)
     with backends.database() as db:
-        query = db.query(DesktopDeviceRecord).filter(DesktopDeviceRecord.user_id == user_id)
-        if tenant_id:
-            query = query.filter(DesktopDeviceRecord.tenant_id == tenant_id)
-        records = query.order_by(DesktopDeviceRecord.last_seen_at.desc()).limit(20).all()
-        items: list[dict[str, Any]] = []
-        for record in records:
-            try:
-                capabilities = json.loads(record.capabilities_json or "{}")
-            except (TypeError, ValueError):
-                capabilities = {}
-            items.append(
-                {
-                    "device_id": record.device_id,
-                    "label": record.label,
-                    "platform": record.platform,
-                    "app_version": record.app_version,
-                    "last_seen_at": record.last_seen_at,
-                    "online": bool(record.last_seen_at and record.last_seen_at >= online_after),
-                    "capabilities": capabilities if isinstance(capabilities, dict) else {},
-                }
+        return (
+            db.query(DesktopDeviceRecord)
+            .filter(
+                DesktopDeviceRecord.user_id == user_id,
+                DesktopDeviceRecord.tenant_id == tenant_id,
+                DesktopDeviceRecord.last_seen_at.between(
+                    now - timedelta(seconds=online_within_seconds), now
+                ),
             )
-        return items
+            .count()
+        )
 
 
 _desktop_devices = DesktopDeviceRoutes(
     DesktopDeviceRoutesPorts(
         upsert_heartbeat=contracts.late_callback(lambda: _desktop_device_heartbeat),
-        list_devices=contracts.late_callback(lambda: _desktop_device_list),
+        active_web_sessions=contracts.late_callback(lambda: _active_web_session_count),
+        paired_desktops=lambda user_id: MobileRelayService().list_desktops(user_id=user_id),
     ),
     get_mobile_user,
 )
