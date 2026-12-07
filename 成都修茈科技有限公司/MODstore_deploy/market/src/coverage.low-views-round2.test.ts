@@ -226,7 +226,8 @@ beforeEach(() => {
   apiMock.adminDeleteEmployeePack.mockResolvedValue({})
   apiMock.adminPurgeAllEmployeePacks.mockResolvedValue({
     removed_packages_json: 1,
-    removed_db_rows: 2,
+    removed_db_rows: 0,
+    delisted_db_rows: 2,
     removed_files: 3,
   })
 
@@ -611,7 +612,7 @@ describe('low coverage admin and developer views, round 2', () => {
     ;(window.confirm as UnsafeTestValue).mockReturnValueOnce(true)
     await vm.purgeAllEmployees()
     expect(apiMock.adminPurgeAllEmployeePacks).toHaveBeenCalled()
-    expect(vm.listError).toContain('packages.json')
+    expect(vm.listError).toContain('商品下架 2 个')
   })
 
   it('covers employee list non-admin and load error branches', async () => {

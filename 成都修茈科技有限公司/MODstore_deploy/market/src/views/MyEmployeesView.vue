@@ -10,7 +10,7 @@
       </button>
     </header>
 
-    <p v-if="listError" class="emp-flash" :class="listError.startsWith('已清空') ? 'emp-flash--ok' : 'emp-flash--err'">
+    <p v-if="listError" class="emp-flash" :class="listError.startsWith('已清理') ? 'emp-flash--ok' : 'emp-flash--err'">
       {{ listError }}
     </p>
 
@@ -52,7 +52,7 @@
 
     <div v-if="isAdmin && hasV1OnlyEmployees" class="emp-purge-row">
       <button type="button" class="emp-btn emp-btn--danger" :disabled="purgeBusy" @click="purgeAllEmployees">
-        {{ purgeBusy ? '清空中…' : '一键清空员工仓库' }}
+        {{ purgeBusy ? '清理中…' : '清理员工仓库' }}
       </button>
     </div>
   </div>
@@ -142,7 +142,7 @@ async function confirmDeleteEmployee(e: EmployeeRow) {
     return
   }
   const label = e.name || e.id
-  const ok = window.confirm(`确定删除员工包「${label}」（${e.id}）？将从目录与数据库移除，不可恢复。`)
+  const ok = window.confirm(`确定下架员工包「${label}」（${e.id}）？历史购买和授权将保留。`)
   if (!ok) return
   deletingId.value = e.id
   listError.value = ''
@@ -161,7 +161,7 @@ async function confirmDeleteEmployee(e: EmployeeRow) {
 async function purgeAllEmployees() {
   if (!isAdmin.value || purgeBusy.value) return
   const ok = window.confirm(
-    '确定一键清空员工仓库？\n将原子地删除 packages.json 与 catalog_items 中所有 employee_pack 行（含磁盘 .xcemp 文件），\n不可恢复。',
+    '确定清理商店员工包？已登记商品将下架，历史购买和授权保留。清理未引用的本地制品。',
   )
   if (!ok) return
   purgeBusy.value = true
@@ -169,16 +169,16 @@ async function purgeAllEmployees() {
   try {
     const res = (await api.adminPurgeAllEmployeePacks()) as {
       removed_packages_json?: number
-      removed_db_rows?: number
+      delisted_db_rows?: number
       removed_files?: number
     }
     const a = Number(res?.removed_packages_json || 0)
-    const b = Number(res?.removed_db_rows || 0)
+    const b = Number(res?.delisted_db_rows || 0)
     const c = Number(res?.removed_files || 0)
     hiddenPkgIds.value = new Set()
     persistHiddenPkgIds()
     await loadEmployees()
-    listError.value = `已清空员工仓库：packages.json 删 ${a} 行，DB 删 ${b} 行，磁盘文件删 ${c} 个`
+    listError.value = `已清理员工仓库：目录移除 ${a} 行，商品下架 ${b} 个，清理制品 ${c} 个`
   } catch (err: unknown) {
     listError.value = err instanceof Error ? err.message : String(err)
   } finally {

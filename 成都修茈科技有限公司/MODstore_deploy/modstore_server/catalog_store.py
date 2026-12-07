@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import threading
 import zipfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -421,59 +422,164 @@ def append_package(record: Dict[str, Any], src_file: Path | None) -> Dict[str, A
             staged.unlink(missing_ok=True)
 
 
-def remove_package(pkg_id: str, version: str | None = None, *, remove_files: bool = True) -> int:
-    """从 packages.json 移除记录；若 ``version`` 为 ``None`` 则移除该 ``pkg_id`` 下全部版本。
+def _removal_index() -> dict:
+    path = packages_path()
+    data = (
+        json.loads(path.read_text(encoding="utf-8"))
+        if path.exists()
+        else {"packages": []}
+    )
+    if not isinstance(data, dict) or not isinstance(data.get("packages"), list):
+        raise ValueError("Catalog 格式损坏，拒绝覆盖已有发布记录")
+    return data
 
-    先提交目录，再按需清理不再被任何目录记录引用的本地制品。
-    返回移除的记录条数；文件清理失败时保留孤立制品，不破坏目录。
-    """
+
+def _retained_market_archives(removed: list[dict], retained: list[dict]) -> set[str]:
+    """A sale identifies a catalog item, not the exact version originally delivered."""
+    from sqlalchemy import func, or_
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    kept = {str(row.get("stored_filename") or "").strip() for row in retained}
+    filenames_by_id: dict[str, set[str]] = {}
+    for row in removed:
+        filename = str(row.get("stored_filename") or "").strip()
+        if not filename:
+            continue
+        filenames_by_id.setdefault(
+            norm_pkg_id(row.get("id") or row.get("pkg_id")), set()
+        ).add(filename)
+        if row.get("public_listing") is True:
+            # Published links can outlive the JSON index, including while SQL is being synchronized.
+            kept.add(filename)
+    references = set(filenames_by_id)
+    for files in filenames_by_id.values():
+        references.update(files)
+    keys = sorted(references)
+    if not keys:
+        return kept
+    with get_session_factory()() as db:
+        for i in range(0, len(keys), 400):
+            batch = keys[i : i + 400]
+            matches = db.query(CatalogItem.pkg_id, CatalogItem.stored_filename).filter(
+                or_(
+                    func.trim(CatalogItem.pkg_id).in_(batch),
+                    func.trim(CatalogItem.stored_filename).in_(batch),
+                )
+            )
+            for package_id, filename in matches:
+                kept.add(str(filename or "").strip())
+                kept.update(filenames_by_id.get(norm_pkg_id(package_id), ()))
+    return kept
+
+
+def _remove_index_rows(
+    data: dict, matches: Callable[[dict], bool], *, remove_files: bool
+) -> tuple[int, int]:
+    removed, retained = [], []
+    for row in data["packages"]:
+        (removed if matches(row) else retained).append(row)
+    if not removed:
+        return 0, 0
+    data["packages"] = retained
+    # Persist the listing removal first; history lookup or cleanup failures leave bytes intact.
+    save_store(data)
+    removed_files = 0
+    if remove_files:
+        try:
+            keep = _retained_market_archives(removed, retained)
+            root = files_dir()
+        except RECOVERABLE_ERRORS:
+            return len(removed), 0
+        candidates = {str(row.get("stored_filename") or "").strip() for row in removed}
+        for name in candidates - keep:
+            if (
+                not name
+                or Path(name).name != name
+                or name in {".", ".."}
+                or "\\" in name
+            ):
+                continue
+            path = root / name
+            try:
+                if not path.is_symlink() and path.is_file():
+                    path.unlink()
+                    removed_files += 1
+            except OSError:
+                pass
+    return len(removed), removed_files
+
+
+def remove_package(
+    pkg_id: str, version: str | None = None, *, remove_files: bool = True
+) -> int:
+    """Remove catalog versions, preserving SQL, published and remaining file references."""
     pid = norm_pkg_id(pkg_id)
     if not pid:
         return 0
-    ver_filter = norm_version(version) if version is not None else None
-    removed = 0
+    ver = norm_version(version) if version is not None else None
+
+    def matches(row):
+        return norm_pkg_id(row.get("id")) == pid and (
+            ver is None or norm_version(row.get("version")) == ver
+        )
+
     with catalog_write_lock():
-        path = packages_path()
-        if not path.exists():
-            return 0
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or not isinstance(data.get("packages"), list):
-            raise ValueError("Catalog 格式损坏，拒绝覆盖已有发布记录")
-        pkgs = data["packages"]
-        new_pkgs: List[Dict[str, Any]] = []
-        candidates: set[str] = set()
-        for r in pkgs:
-            if norm_pkg_id(r.get("id")) != pid:
-                new_pkgs.append(r)
-                continue
-            if ver_filter is not None and norm_version(r.get("version")) != ver_filter:
-                new_pkgs.append(r)
-                continue
-            fn = str(r.get("stored_filename") or "").strip()
-            if fn:
-                candidates.add(fn)
-            removed += 1
-        if not removed:
-            return 0
-        retained = {str(r.get("stored_filename") or "").strip() for r in new_pkgs}
-        data["packages"] = new_pkgs
-        # A failed index write must never remove previously downloadable bytes.
-        save_store(data)
-        if remove_files and candidates - retained:
-            try:
-                root = files_dir()
-            except OSError:
-                # The index is already committed; do not report a failed removal.
-                return removed
-            for fn in candidates - retained:
-                # Historical metadata is not authority to unlink outside files/.
-                if Path(fn).name != fn or fn in {".", ".."} or "\\" in fn:
-                    continue
-                p = root / fn
-                try:
-                    if not p.is_symlink() and p.is_file():
-                        p.unlink()
-                except OSError:
-                    # Keep orphaned bytes for separately authorized reconciliation.
-                    pass
+        removed, _ = _remove_index_rows(
+            _removal_index(), matches, remove_files=remove_files
+        )
     return removed
+
+
+def delist_employee_packages(pkg_id: str | None = None) -> dict:
+    """Delist registered products without severing existing sales, grants or installation history."""
+    from sqlalchemy import func
+    from modstore_server.duty_roster import is_restricted_market_package
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    def employee_id(row: dict) -> str:
+        if row.get("artifact") != "employee_pack":
+            return ""
+        pid = norm_pkg_id(row.get("id") or row.get("pkg_id"))
+        return pid if pkg_id is None or pid == pkg_id else ""
+
+    with catalog_write_lock():
+        data = _removal_index()
+        protected = {
+            pid
+            for row in data["packages"]
+            if (pid := employee_id(row))
+            and is_restricted_market_package(pid, "employee_pack")
+        }
+        preserved_json = sum(employee_id(row) in protected for row in data["packages"])
+
+        def matches(row):
+            pid = employee_id(row)
+            return bool(pid) and pid not in protected
+
+        preserved_db = delisted = 0
+        with get_session_factory()() as db:
+            query = db.query(CatalogItem).filter(
+                CatalogItem.artifact == "employee_pack"
+            )
+            if pkg_id is not None:
+                query = query.filter(func.trim(CatalogItem.pkg_id) == pkg_id)
+            for item in query.with_for_update():
+                if is_restricted_market_package(item.pkg_id, item.artifact):
+                    preserved_db += 1
+                    continue
+                if item.is_public or item.compliance_status != "delisted":
+                    item.is_public = False
+                    item.compliance_status = "delisted"
+                    item.delist_reason = "管理员下架员工包"
+                    item.rank_score = 0
+                    delisted += 1
+            db.commit()
+        removed, removed_files = _remove_index_rows(data, matches, remove_files=True)
+    return {
+        "removed_packages_json": removed,
+        "removed_db_rows": 0,
+        "delisted_db_rows": delisted,
+        "removed_files": removed_files,
+        "preserved_duty_packages_json": preserved_json,
+        "preserved_duty_db_rows": preserved_db,
+    }
