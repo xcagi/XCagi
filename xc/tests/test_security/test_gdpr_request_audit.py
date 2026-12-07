@@ -91,6 +91,7 @@ def test_live_session_gets_nonacceptance_receipts_and_no_data_mutation(
         )
         assert not audit_path.exists()
         monkeypatch.setenv("XCAGI_FEATURE_EXPERIMENTAL_GDPR_API", "1")
+        issued = []
         for operation, body in submissions:
             response = client.post(f"/api/gdpr/{operation}", json=body)
             assert response.status_code == 503, response.text
@@ -102,6 +103,11 @@ def test_live_session_gets_nonacceptance_receipts_and_no_data_mutation(
             assert str(entry["audit_id"]) == receipt["audit_id"]
             assert entry["actor"] == subject_id and entry["action"] == f"gdpr.{operation}.requested"
             assert entry["success"] is False and entry["details"]["status"] == "not_accepted"
+            number = receipt["receipt_id"]
+            assert number.startswith(f"gdpr-receipt-{receipt['audit_id']}-")
+            assert number.rsplit("-", 1)[1] not in audit_path.read_text()
+            assert "Synthetic request" not in client.get(f"/api/gdpr/status/{number}").text
+            issued.append(number)
         before = audit_path.read_bytes()
         unknown = client.get("/api/gdpr/status/never-issued")
         assert unknown.status_code == 404 and unknown.json()["status"] == "not_found"
@@ -109,10 +115,31 @@ def test_live_session_gets_nonacceptance_receipts_and_no_data_mutation(
             historic = client.get(f"/api/gdpr/status/gdpr-{kind}-a0b1c2d3e4f5")
             assert historic.status_code == 503 and historic.json()["status"] == "unverified"
             assert "progress" not in historic.json() and "download_url" not in historic.json()
+        for number in issued:
+            read = client.get(f"/api/gdpr/status/{number}")
+            assert read.status_code == 200 and read.json()["receipt_id"] == number
+            assert read.headers["Cache-Control"] == "private, no-store"
+            assert read.json()["status"] == "not_accepted" and read.json()["success"] is False
+            assert "details" not in read.json() and "download_url" not in read.json()
+            altered = number[:-1] + ("0" if number[-1] != "0" else "1")
+            assert client.get(f"/api/gdpr/status/{altered}").status_code == 404
         client.headers["X-Session-ID"] = other_session
+        for number in issued:
+            other = client.get(f"/api/gdpr/status/{number}")
+            assert other.status_code == 404 and other.json() == unknown.json()
         other_read = client.get("/api/gdpr/status/gdpr-erase-a0b1c2d3e4f5")
         assert other_read.status_code == 503 and other_read.json() == historic.json()
         assert audit_path.read_bytes() == before
+        client.headers["X-Session-ID"] = session_id
+        for damaged in (before + before, before + b"{", None):
+            if damaged is None:
+                audit_path.rename(tmp_path / "original.jsonl")
+            else:
+                audit_path.write_bytes(damaged)
+            unavailable = client.get(f"/api/gdpr/status/{issued[0]}")
+            assert unavailable.status_code == 503
+            assert unavailable.json()["status"] == "unverified"
+            assert "audit_id" not in unavailable.json() and "receipt_id" not in unavailable.json()
 
     with closing(sqlite3.connect(isolated_login_host_db.url.database)) as db:
         assert db.execute(
