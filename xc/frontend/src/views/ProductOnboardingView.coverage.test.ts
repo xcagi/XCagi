@@ -429,6 +429,14 @@ describe('ProductOnboardingView three-step configuration contracts', () => {
     expect(mockContainer.seedOnboardingDemo).not.toHaveBeenCalled()
   })
 
+  it('does not offer attendance as an industry even with an older server catalog', async () => {
+    const { wrapper } = await mountComponent({ route: { step: 'industry' }, catalog: { open_industry_ids: ['考勤'], open_packages: [{ industry_id: '考勤', mod_id: 'attendance-industry' }] } })
+    await wrapper.get('#onboarding-industry-search').setValue('考勤')
+    expect((wrapper.vm as any).openIndustryLeadNames).not.toContain('考勤')
+    expect(wrapper.text()).toContain('考勤是通用业务模块')
+    expect(wrapper.text()).not.toContain('使用「考勤」作为行业')
+  })
+
   it('searches the company taxonomy even when no dedicated package is offered', async () => {
     const { wrapper } = await mountComponent({ route: { step: 'industry' }, catalog: { open_industry_ids: [], open_packages: [] } })
     await wrapper.get('#onboarding-industry-search').setValue('SaaS')
