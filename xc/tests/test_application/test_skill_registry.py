@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from app.application.skills.skill_registry import Skill, load_skills, match_skills, skill_rules
+from app.application.skills.skill_registry import (
+    Skill,
+    SkillSelectionError,
+    load_skills,
+    match_skills,
+    skill_rules,
+)
 
 
 def write_skill(root: Path, folder: str, front: str, body: str) -> None:
@@ -109,3 +115,43 @@ def test_case_insensitive_duplicate_skill_names_keep_configured_priority(tmp_pat
 def test_malformed_false_trigger_is_not_treated_as_missing(tmp_path):
     write_skill(tmp_path, "bad", "name: bad\ntriggers: false", "bad")
     assert load_skills([tmp_path]) == []
+
+
+
+def test_named_skill_and_manual_only_mode(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    write_skill(tmp_path, "named", "name: named", "named guidance")
+    write_skill(tmp_path, "manual", "name: manual\nmanual_only: true\ntriggers: inventory", "manual guidance")
+    write_skill(tmp_path, "automatic", "name: automatic\ntriggers: inventory", "automatic guidance")
+    skills = load_skills([tmp_path])
+    assert skill_rules("/skill NAMED inventory", skills) == ["技能「named」：named guidance"]
+    assert skill_rules("/skill manual inventory", skills) == ["技能「manual」：manual guidance"]
+    assert skill_rules("inventory", skills) == ["技能「automatic」：automatic guidance"]
+    assert match_skills("quoted /skill named", skills) == []
+    assert match_skills("> /skill named", skills) == []
+    assert match_skills("    /skill named", skills) == []
+    assert match_skills("/skills named", skills) == []
+
+
+@pytest.mark.parametrize("message", ["/skill", "/skill unknown inventory", "/skill " + "a" * 81])
+def test_unknown_explicit_skill_fails_without_trigger_fallback(message, monkeypatch):
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    skills = [Skill("known", "", ("inventory",), "guidance")]
+    with pytest.raises(SkillSelectionError, match="不可用"):
+        skill_rules(message, skills)
+
+
+def test_explicit_skill_respects_global_switch_and_empty_authoritative_set(monkeypatch):
+    skills = [Skill("known", "", (), "guidance")]
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "0")
+    with pytest.raises(SkillSelectionError, match="已停用"):
+        skill_rules("/skill known", skills)
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    with pytest.raises(SkillSelectionError, match="不可用"):
+        skill_rules("/skill known", [])
+
+
+def test_manual_only_metadata_must_be_boolean(tmp_path):
+    write_skill(tmp_path, "bad", 'name: bad\nmanual_only: "false"', "bad")
+    write_skill(tmp_path, "good", "name: good\nmanual_only: false", "good")
+    assert [skill.name for skill in load_skills([tmp_path])] == ["good"]

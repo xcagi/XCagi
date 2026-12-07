@@ -183,6 +183,37 @@ class TestSummarizeLedger:
             transactions(engine, [("", 100, 1, 10)])
             assert summarize_ledger() == {"manual": {"count": 1, "amount_cents": 100}}
 
+    @pytest.mark.parametrize("postgres", [False, True], ids=["sqlite", "postgres"])
+    def test_manual_filter_matches_normalized_summary(self, tmp_path, monkeypatch, postgres):
+        with ledger_storage(tmp_path, monkeypatch, postgres=postgres) as engine:
+            transactions(
+                engine,
+                [
+                    ("", 100, 1, 10),
+                    ("manual", 200, 1, 10),
+                    ("token", 400, 1, 10),
+                    ("", 900, 2, 12),
+                    ("manual", 300, 1, 11),
+                ],
+            )
+            for account, expected_amounts in ((None, [100, 200, 300]), (10, [100, 200])):
+                all_rows = list_ledger(market_user_id=account)
+                manual = list_ledger(market_user_id=account, track="manual")
+                assert {row["source_id"] for row in manual} == {
+                    row["source_id"] for row in all_rows if row["track"] == "manual"
+                }
+                assert all(row["track"] == "manual" for row in manual)
+                assert sorted(row["amount_cents"] for row in manual) == expected_amounts
+                assert summarize_ledger(market_user_id=account)["manual"] == {
+                    "count": len(expected_amounts),
+                    "amount_cents": sum(expected_amounts),
+                }
+            assert [row["amount_cents"] for row in list_ledger(track="token")] == [400]
+            assert list_ledger(track="unknown") == []
+            assert list_ledger(market_user_id=12, track="manual") == []
+            limited = list_ledger(market_user_id=10, track="manual", limit=1)
+            assert len(limited) == 1 and limited[0]["track"] == "manual"
+
     def test_summary_explicit_zero_amount_cents(self, tmp_path, monkeypatch):
         with ledger_storage(tmp_path, monkeypatch):
             (tmp_path / "pipeline" / "10.json").write_text(

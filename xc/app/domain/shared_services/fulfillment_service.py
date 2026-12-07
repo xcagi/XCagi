@@ -58,19 +58,76 @@ class FulfillmentService:
             return order, item, "订单明细不属于该订单"
         return order, item, None
 
-    def _idempotency_done(self, db: Any, item_id: Any, op: str, key: str | None) -> bool:
+    def _idempotency_receipt(
+        self,
+        db: Any,
+        item: SalesOrderItem,
+        op: str,
+        key: str | None,
+        *,
+        quantity: float,
+        warehouse_id: int,
+        product_id: int | None,
+        batch_no: str | None,
+        location_id: int | None,
+        operator: str | None,
+        remark: str | None,
+    ) -> dict[str, Any] | None:
         if not key:
-            return False
+            return None
+        # The existing persisted marker uses " | " as its remark separator.
+        if not isinstance(key, str) or " | " in key:
+            return {"success": False, "message": "幂等键格式无效"}
         marker = f"idempotency:{op}:{key}"
-        existing = (
+        transaction_type, reference_type = {
+            "reserve": ("reserve", "sale_reserve"),
+            "deliver": ("out", "sale_delivery"),
+            "return": ("return", "sale_return"),
+        }[op]
+        candidates = (
             db.query(InventoryTransaction)
             .filter(
-                InventoryTransaction.sales_order_item_id == int(item_id),
-                InventoryTransaction.remark.like(f"{marker}%"),
+                InventoryTransaction.tenant_id == item.tenant_id,
+                InventoryTransaction.sales_order_id == item.order_id,
+                InventoryTransaction.sales_order_item_id == item.id,
+                InventoryTransaction.transaction_type == transaction_type,
+                InventoryTransaction.reference_type == reference_type,
+                InventoryTransaction.remark.startswith(marker, autoescape=True),
             )
-            .first()
+            .all()
         )
-        return existing is not None
+        # SQL LIKE may be case-insensitive (SQLite). Check the exact marker
+        # in Python too; neither a longer key nor a wildcard is a replay.
+        matches = [
+            row for row in candidates
+            if row.remark == marker or row.remark.startswith(f"{marker} | ")
+        ]
+        if not matches:
+            return None
+        conflict = {"success": False, "message": "幂等键已使用，原履行参数不匹配或需核对流水"}
+        if len(matches) != 1:
+            return conflict
+        row = matches[0]
+        original_quantity = (
+            row.ordered_quantity if op == "reserve"
+            else (-row.quantity if op == "deliver" else row.quantity)
+        )
+        if (
+            _to_decimal(original_quantity) != _to_decimal(quantity)
+            or row.product_id != (product_id or item.product_id)
+            or row.warehouse_id != warehouse_id
+            or row.batch_no != batch_no
+            or row.location_id != location_id
+            or row.operator != operator
+            or row.remark != self._mark(remark, op, key)
+        ):
+            return conflict
+        return {
+            "success": True,
+            "message": "履行已处理（幂等）",
+            "data": self._item_fulfillment(item),
+            "idempotent": True,
+        }
 
     def _mark(self, remark: str | None, op: str, key: str | None) -> str | None:
         if not key:
@@ -250,13 +307,13 @@ class FulfillmentService:
                 order, item, err = self._get_order_and_item(db, order_id, item_id)
                 if err or order is None or item is None:
                     return {"success": False, "message": err or "订单或明细不存在"}
-                if self._idempotency_done(db, item_id, "reserve", idempotency_key):
-                    return {
-                        "success": True,
-                        "message": "预留已处理（幂等）",
-                        "data": self._item_fulfillment(item),
-                        "idempotent": True,
-                    }
+                receipt = self._idempotency_receipt(
+                    db, item, "reserve", idempotency_key,
+                    quantity=quantity, warehouse_id=warehouse_id, product_id=product_id,
+                    batch_no=batch_no, location_id=location_id, operator=operator, remark=remark,
+                )
+                if receipt is not None:
+                    return receipt
                 q = _to_decimal(quantity)
                 if q <= 0:
                     return {"success": False, "message": "预留数量必须大于 0"}
@@ -342,13 +399,13 @@ class FulfillmentService:
                 order, item, err = self._get_order_and_item(ctx, order_id, item_id)
                 if err or order is None or item is None:
                     return {"success": False, "message": err or "订单或明细不存在"}
-                if self._idempotency_done(ctx, item_id, "deliver", idempotency_key):
-                    return {
-                        "success": True,
-                        "message": "交付已处理（幂等）",
-                        "data": self._item_fulfillment(item),
-                        "idempotent": True,
-                    }
+                receipt = self._idempotency_receipt(
+                    ctx, item, "deliver", idempotency_key,
+                    quantity=quantity, warehouse_id=warehouse_id, product_id=product_id,
+                    batch_no=batch_no, location_id=location_id, operator=operator, remark=remark,
+                )
+                if receipt is not None:
+                    return receipt
                 q = _to_decimal(quantity)
                 if q <= 0:
                     return {"success": False, "message": "交付数量必须大于 0"}
@@ -450,13 +507,13 @@ class FulfillmentService:
                 order, item, err = self._get_order_and_item(db, order_id, item_id)
                 if err or order is None or item is None:
                     return {"success": False, "message": err or "订单或明细不存在"}
-                if self._idempotency_done(db, item_id, "return", idempotency_key):
-                    return {
-                        "success": True,
-                        "message": "退货已处理（幂等）",
-                        "data": self._item_fulfillment(item),
-                        "idempotent": True,
-                    }
+                receipt = self._idempotency_receipt(
+                    db, item, "return", idempotency_key,
+                    quantity=quantity, warehouse_id=warehouse_id, product_id=product_id,
+                    batch_no=batch_no, location_id=location_id, operator=operator, remark=remark,
+                )
+                if receipt is not None:
+                    return receipt
                 q = _to_decimal(quantity)
                 if q <= 0:
                     return {"success": False, "message": "退货数量必须大于 0"}

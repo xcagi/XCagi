@@ -39,7 +39,14 @@ def _stock_balance_matches(db: Any, column: Any, observed: Decimal) -> Any:
     return column == observed
 
 
-def _move_available(db: Any, ledger: Any, delta: Decimal, now: datetime) -> bool:
+def _move_available(
+    db: Any,
+    ledger: Any,
+    delta: Decimal,
+    now: datetime,
+    *,
+    require_active_warehouse: bool = False,
+) -> bool:
     """Atomic physical/free-stock movement bound to the original tenant and row."""
     model = _facade().InventoryLedger
     physical = Decimal(str(ledger.quantity or 0))
@@ -53,23 +60,31 @@ def _move_available(db: Any, ledger: Any, delta: Decimal, now: datetime) -> bool
         or available + delta < 0
     ):
         return False
-    changed = (
-        db.query(model)
-        .filter(
-            model.id == ledger.id,
-            model.tenant_id == ledger.tenant_id,
-            _stock_balance_matches(db, model.quantity, physical),
-            _stock_balance_matches(db, model.available_quantity, available),
-            _stock_balance_matches(db, model.reserved_quantity, reserved),
+    query = db.query(model).filter(
+        model.id == ledger.id,
+        model.tenant_id == ledger.tenant_id,
+        _stock_balance_matches(db, model.quantity, physical),
+        _stock_balance_matches(db, model.available_quantity, available),
+        _stock_balance_matches(db, model.reserved_quantity, reserved),
+    )
+    if require_active_warehouse:
+        warehouse = _facade().Warehouse
+        query = query.filter(
+            db.query(warehouse.id)
+            .filter(
+                warehouse.id == ledger.warehouse_id,
+                warehouse.tenant_id == ledger.tenant_id,
+                warehouse.status == "active",
+            )
+            .exists()
         )
-        .update(
-            {
-                model.quantity: (physical + delta).quantize(Decimal("0.0001")),
-                model.available_quantity: (available + delta).quantize(Decimal("0.0001")),
-                model.updated_at: now,
-            },
-            synchronize_session=False,
-        )
+    changed = query.update(
+        {
+            model.quantity: (physical + delta).quantize(Decimal("0.0001")),
+            model.available_quantity: (available + delta).quantize(Decimal("0.0001")),
+            model.updated_at: now,
+        },
+        synchronize_session=False,
     )
     if changed != 1:
         return False
@@ -346,6 +361,23 @@ class InventoryMovementsMixin:
                                 "quantity": quantity,
                             },
                         }
+                # Check new writes only: a prior numeric document replay must not
+                # be re-posted just because the warehouse was later disabled.
+                # PostgreSQL locks the warehouse through commit; SQLite also
+                # checks its status in the atomic stock UPDATE below.
+                warehouse = _facade().Warehouse
+                active_warehouse = (
+                    db.query(warehouse)
+                    .filter(warehouse.id == resolved_warehouse_id, warehouse.status == "active")
+                    .with_for_update()
+                    .first()
+                )
+                if active_warehouse is None:
+                    return {
+                        "success": False,
+                        "error_code": "invalid_warehouse_reference",
+                        "message": "出库仓库不存在或未启用",
+                    }
                 query = db.query(_facade().InventoryLedger).filter(
                     _facade().InventoryLedger.product_id == resolved_product_id,
                     _facade().InventoryLedger.warehouse_id == resolved_warehouse_id,
@@ -370,11 +402,13 @@ class InventoryMovementsMixin:
                         "message": "库存不足或库存记录不存在",
                     }
                 now = datetime.now()
-                if not _move_available(db, ledger, -Decimal(str(quantity)), now):
+                if not _move_available(
+                    db, ledger, -Decimal(str(quantity)), now, require_active_warehouse=True
+                ):
                     return {
                         "success": False,
                         "error_code": "inventory_concurrent_change",
-                        "message": "可用库存不足、账实不一致或被并发变更，未扣减",
+                        "message": "仓库状态或库存基线已变更、可用库存不足或账实不一致，未扣减",
                     }
                 transaction = stock_model(
                     ledger_id=ledger.id,

@@ -274,6 +274,18 @@ jobs:
           if-no-files-found: warn
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
+      - name: Verify authoritative product batch writes and receipts
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_services/test_products_service.py::TestBatchAddProducts
+          tests/test_phase6_p18_backend.py::TestProductRepositoryBatchOps
+          --junitxml="${{ runner.temp }}/product-batch-authority.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: product-batch-authority-${{ github.sha }}
+          path: ${{ runner.temp }}/product-batch-authority.xml
+          if-no-files-found: warn
       - name: Verify signed order intake and reconciliation
         run: uv run --no-sync pytest -q tests/test_services/test_order_event_bridge.py tests/test_routes/test_order_event_webhook.py
       - name: Verify private delivery state authority and account readback
@@ -507,6 +519,20 @@ jobs:
         env:
           PYTHONPATH: packages/xcagi_common
         run: uv run --no-sync pytest -q packages/xcagi_common/tests
+      - name: Verify Persy recall chunk identity and governed routes
+        id: persy_recall
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uv run --no-sync pytest -q -o junit_suite_name="$GITHUB_SHA" \
+            tests/test_routes/test_persy_memory_routes.py \
+            --junitxml="$RUNNER_TEMP/persy-recall.xml"
+      - name: Preserve Persy recall receipt
+        if: ${{ always() && (steps.persy_recall.outcome == 'success' || steps.persy_recall.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: persy-recall-${{ github.sha }}
+          path: ${{ runner.temp }}/persy-recall.xml
+          if-no-files-found: error
       - name: Verify execution, diagnostics and task persistence
         run: >-
           uv run --no-sync pytest -q
