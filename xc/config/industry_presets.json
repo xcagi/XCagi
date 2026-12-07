@@ -410,5 +410,812 @@
         "records": "运维记录"
       }
     }
+  },
+  "company_industry_catalog": {
+    "categories": [
+      {
+        "id": "manufacturing",
+        "label": "制造工业",
+        "icon": "fa-industry"
+      },
+      {
+        "id": "commerce",
+        "label": "商贸流通",
+        "icon": "fa-shopping-bag"
+      },
+      {
+        "id": "construction",
+        "label": "建筑地产",
+        "icon": "fa-building-o"
+      },
+      {
+        "id": "technology",
+        "label": "科技传媒",
+        "icon": "fa-microchip"
+      },
+      {
+        "id": "business-services",
+        "label": "企业服务",
+        "icon": "fa-briefcase"
+      },
+      {
+        "id": "consumer-services",
+        "label": "生活服务",
+        "icon": "fa-coffee"
+      },
+      {
+        "id": "health-education",
+        "label": "医疗教育",
+        "icon": "fa-heartbeat"
+      },
+      {
+        "id": "agriculture-energy",
+        "label": "农业能源",
+        "icon": "fa-sun-o"
+      },
+      {
+        "id": "public-organizations",
+        "label": "公共组织",
+        "icon": "fa-university"
+      }
+    ],
+    "options": [
+      {
+        "id": "通用",
+        "name": "综合型企业",
+        "scenario": "跨行业经营或暂时不确定主要方向",
+        "categoryId": "business-services",
+        "aliases": [
+          "通用",
+          "其他",
+          "综合"
+        ],
+        "popular": true
+      },
+      {
+        "id": "制造业",
+        "name": "制造业",
+        "scenario": "生产、采购、库存与质量管理",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "工厂",
+          "生产加工",
+          "工业"
+        ],
+        "popular": true
+      },
+      {
+        "id": "机械设备",
+        "name": "机械与设备制造",
+        "scenario": "设备、零部件、工单与售后",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "机械",
+          "机加工",
+          "装备制造"
+        ],
+        "popular": false
+      },
+      {
+        "id": "电子电器",
+        "name": "电子与电器制造",
+        "scenario": "物料、BOM、生产与质检",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "电子",
+          "电器",
+          "3C",
+          "消费电子"
+        ],
+        "popular": false
+      },
+      {
+        "id": "汽车",
+        "name": "汽车与零部件",
+        "scenario": "汽配、生产、渠道与售后",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "汽车制造",
+          "汽配",
+          "零部件"
+        ],
+        "popular": false
+      },
+      {
+        "id": "新能源装备",
+        "name": "新能源与装备",
+        "scenario": "储能、光伏、设备与项目交付",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "新能源",
+          "光伏",
+          "锂电",
+          "储能"
+        ],
+        "popular": false
+      },
+      {
+        "id": "涂料",
+        "name": "涂料与新材料",
+        "scenario": "配方、批次、库存、渠道与出货",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "油漆",
+          "化工涂料"
+        ],
+        "popular": true
+      },
+      {
+        "id": "化工",
+        "name": "化工与新材料",
+        "scenario": "批次、质检、仓储与安全管理",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "化学品",
+          "新材料",
+          "精细化工"
+        ],
+        "popular": false
+      },
+      {
+        "id": "食品制造",
+        "name": "食品与饮料制造",
+        "scenario": "原料、批次、保质期与渠道",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "食品",
+          "饮料",
+          "食品加工"
+        ],
+        "popular": false
+      },
+      {
+        "id": "纺织服装",
+        "name": "纺织与服装",
+        "scenario": "款式、面辅料、生产与订单",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "纺织",
+          "服装",
+          "鞋帽"
+        ],
+        "popular": false
+      },
+      {
+        "id": "医药制造",
+        "name": "医药与医疗器械",
+        "scenario": "批次、质量、合规与流通",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "制药",
+          "医疗器械",
+          "药品"
+        ],
+        "popular": false
+      },
+      {
+        "id": "饰品包装",
+        "name": "饰品包装",
+        "scenario": "饰品、包装制品、订单与库存",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "饰品",
+          "包装制品"
+        ],
+        "popular": false
+      },
+      {
+        "id": "包装印刷",
+        "name": "包装与印刷",
+        "scenario": "订单、材料、排产与交付",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "印刷",
+          "包装",
+          "标签"
+        ],
+        "popular": false
+      },
+      {
+        "id": "家居制造",
+        "name": "家居与家具制造",
+        "scenario": "定制、物料、生产与安装",
+        "categoryId": "manufacturing",
+        "aliases": [
+          "家具",
+          "家居",
+          "定制家居"
+        ],
+        "popular": false
+      },
+      {
+        "id": "批发",
+        "name": "批发与分销",
+        "scenario": "客户、价格、库存与出货",
+        "categoryId": "commerce",
+        "aliases": [
+          "分销",
+          "经销",
+          "贸易"
+        ],
+        "popular": true
+      },
+      {
+        "id": "电商",
+        "name": "电商与零售",
+        "scenario": "商品、订单、会员与履约",
+        "categoryId": "commerce",
+        "aliases": [
+          "零售",
+          "网店",
+          "直播电商"
+        ],
+        "popular": true
+      },
+      {
+        "id": "连锁零售",
+        "name": "连锁零售",
+        "scenario": "门店、商品、会员与调拨",
+        "categoryId": "commerce",
+        "aliases": [
+          "连锁店",
+          "商超",
+          "便利店"
+        ],
+        "popular": false
+      },
+      {
+        "id": "进出口",
+        "name": "进出口贸易",
+        "scenario": "询报价、合同、单证与结算",
+        "categoryId": "commerce",
+        "aliases": [
+          "外贸",
+          "国际贸易",
+          "报关"
+        ],
+        "popular": false
+      },
+      {
+        "id": "供应链贸易",
+        "name": "供应链与贸易",
+        "scenario": "采购、销售、仓储与资金协同",
+        "categoryId": "commerce",
+        "aliases": [
+          "供应链",
+          "大宗贸易"
+        ],
+        "popular": false
+      },
+      {
+        "id": "汽车流通",
+        "name": "汽车销售与服务",
+        "scenario": "车辆、客户、门店与售后",
+        "categoryId": "commerce",
+        "aliases": [
+          "4S店",
+          "汽贸",
+          "汽车服务"
+        ],
+        "popular": false
+      },
+      {
+        "id": "农产品流通",
+        "name": "农产品流通",
+        "scenario": "产地、批次、仓储与分销",
+        "categoryId": "commerce",
+        "aliases": [
+          "生鲜",
+          "农贸",
+          "农产品"
+        ],
+        "popular": false
+      },
+      {
+        "id": "物流",
+        "name": "物流与运输",
+        "scenario": "运单、车辆、线路与结算",
+        "categoryId": "commerce",
+        "aliases": [
+          "运输",
+          "货运",
+          "快递"
+        ],
+        "popular": true
+      },
+      {
+        "id": "仓储配送",
+        "name": "仓储与配送",
+        "scenario": "仓库、库存、波次与配送",
+        "categoryId": "commerce",
+        "aliases": [
+          "仓储",
+          "配送",
+          "三方仓"
+        ],
+        "popular": false
+      },
+      {
+        "id": "建筑工程",
+        "name": "建筑与工程施工",
+        "scenario": "项目、合同、进度与成本",
+        "categoryId": "construction",
+        "aliases": [
+          "建筑",
+          "施工",
+          "工程"
+        ],
+        "popular": true
+      },
+      {
+        "id": "工程安装",
+        "name": "工程安装与维保",
+        "scenario": "项目、设备、工单与服务",
+        "categoryId": "construction",
+        "aliases": [
+          "安装工程",
+          "机电工程",
+          "维保"
+        ],
+        "popular": false
+      },
+      {
+        "id": "房地产",
+        "name": "房地产开发",
+        "scenario": "项目、房源、客户与回款",
+        "categoryId": "construction",
+        "aliases": [
+          "地产",
+          "房地产开发"
+        ],
+        "popular": false
+      },
+      {
+        "id": "物业",
+        "name": "物业与园区运营",
+        "scenario": "空间、业主、收费与工单",
+        "categoryId": "construction",
+        "aliases": [
+          "物业管理",
+          "园区",
+          "写字楼"
+        ],
+        "popular": false
+      },
+      {
+        "id": "装修设计",
+        "name": "装饰装修与设计",
+        "scenario": "客户、方案、预算与施工",
+        "categoryId": "construction",
+        "aliases": [
+          "装修",
+          "室内设计",
+          "装潢"
+        ],
+        "popular": false
+      },
+      {
+        "id": "建材",
+        "name": "建材与家居流通",
+        "scenario": "商品、门店、项目与配送",
+        "categoryId": "construction",
+        "aliases": [
+          "建筑材料",
+          "家装建材"
+        ],
+        "popular": false
+      },
+      {
+        "id": "软件信息",
+        "name": "软件与信息技术",
+        "scenario": "项目、客户、研发与服务交付",
+        "categoryId": "technology",
+        "aliases": [
+          "软件",
+          "IT",
+          "信息化",
+          "SaaS"
+        ],
+        "popular": true
+      },
+      {
+        "id": "人工智能",
+        "name": "人工智能与数据服务",
+        "scenario": "模型、数据、项目与算力服务",
+        "categoryId": "technology",
+        "aliases": [
+          "AI",
+          "大模型",
+          "数据服务"
+        ],
+        "popular": false
+      },
+      {
+        "id": "互联网",
+        "name": "互联网与平台服务",
+        "scenario": "用户、内容、交易与运营",
+        "categoryId": "technology",
+        "aliases": [
+          "互联网平台",
+          "平台经济"
+        ],
+        "popular": false
+      },
+      {
+        "id": "通信",
+        "name": "通信与数字基础设施",
+        "scenario": "客户、资源、项目与运维",
+        "categoryId": "technology",
+        "aliases": [
+          "电信",
+          "通信服务",
+          "IDC"
+        ],
+        "popular": false
+      },
+      {
+        "id": "文化传媒",
+        "name": "文化传媒与内容",
+        "scenario": "内容、版权、项目与商业合作",
+        "categoryId": "technology",
+        "aliases": [
+          "传媒",
+          "影视",
+          "出版",
+          "自媒体"
+        ],
+        "popular": false
+      },
+      {
+        "id": "广告创意",
+        "name": "广告与创意服务",
+        "scenario": "客户、项目、素材与投放",
+        "categoryId": "technology",
+        "aliases": [
+          "广告",
+          "营销",
+          "公关"
+        ],
+        "popular": false
+      },
+      {
+        "id": "科研技术",
+        "name": "科研与技术服务",
+        "scenario": "课题、项目、成果与知识资产",
+        "categoryId": "technology",
+        "aliases": [
+          "科研",
+          "检测",
+          "认证",
+          "技术服务"
+        ],
+        "popular": false
+      },
+      {
+        "id": "企业服务",
+        "name": "企业服务",
+        "scenario": "客户、项目、合同与交付",
+        "categoryId": "business-services",
+        "aliases": [
+          "B2B服务",
+          "商业服务"
+        ],
+        "popular": false
+      },
+      {
+        "id": "咨询",
+        "name": "咨询与管理服务",
+        "scenario": "客户、项目、方案与工时",
+        "categoryId": "business-services",
+        "aliases": [
+          "管理咨询",
+          "顾问"
+        ],
+        "popular": false
+      },
+      {
+        "id": "财税",
+        "name": "财税与会计服务",
+        "scenario": "客户、账期、申报与服务进度",
+        "categoryId": "business-services",
+        "aliases": [
+          "会计",
+          "税务",
+          "代理记账"
+        ],
+        "popular": false
+      },
+      {
+        "id": "法律",
+        "name": "法律服务",
+        "scenario": "客户、案件、合同与知识库",
+        "categoryId": "business-services",
+        "aliases": [
+          "律师",
+          "律所",
+          "法务"
+        ],
+        "popular": false
+      },
+      {
+        "id": "人力资源",
+        "name": "人力资源服务",
+        "scenario": "招聘、员工、考勤与薪酬",
+        "categoryId": "business-services",
+        "aliases": [
+          "HR",
+          "招聘",
+          "劳务",
+          "考勤",
+          "排班"
+        ],
+        "popular": false
+      },
+      {
+        "id": "金融",
+        "name": "金融与保险服务",
+        "scenario": "客户、产品、流程与合规",
+        "categoryId": "business-services",
+        "aliases": [
+          "银行",
+          "保险",
+          "证券",
+          "基金"
+        ],
+        "popular": false
+      },
+      {
+        "id": "租赁",
+        "name": "租赁与资产服务",
+        "scenario": "资产、合同、租期与结算",
+        "categoryId": "business-services",
+        "aliases": [
+          "设备租赁",
+          "汽车租赁"
+        ],
+        "popular": false
+      },
+      {
+        "id": "会展",
+        "name": "会展与商务活动",
+        "scenario": "客户、场地、项目与供应商",
+        "categoryId": "business-services",
+        "aliases": [
+          "展会",
+          "会议",
+          "活动执行"
+        ],
+        "popular": false
+      },
+      {
+        "id": "餐饮",
+        "name": "餐饮与门店",
+        "scenario": "门店、菜品、采购与经营分析",
+        "categoryId": "consumer-services",
+        "aliases": [
+          "饭店",
+          "餐厅",
+          "茶饮"
+        ],
+        "popular": true
+      },
+      {
+        "id": "酒店",
+        "name": "酒店与住宿",
+        "scenario": "房态、客人、服务与收益",
+        "categoryId": "consumer-services",
+        "aliases": [
+          "住宿",
+          "民宿",
+          "宾馆"
+        ],
+        "popular": false
+      },
+      {
+        "id": "旅游文体",
+        "name": "旅游、体育与娱乐",
+        "scenario": "产品、场地、会员与活动",
+        "categoryId": "consumer-services",
+        "aliases": [
+          "旅游",
+          "体育",
+          "娱乐",
+          "健身"
+        ],
+        "popular": false
+      },
+      {
+        "id": "生活服务",
+        "name": "居民与生活服务",
+        "scenario": "客户、预约、服务与结算",
+        "categoryId": "consumer-services",
+        "aliases": [
+          "本地生活",
+          "维修",
+          "洗护"
+        ],
+        "popular": false
+      },
+      {
+        "id": "美容健康",
+        "name": "美容与健康服务",
+        "scenario": "客户、预约、项目与会员",
+        "categoryId": "consumer-services",
+        "aliases": [
+          "美业",
+          "美容院",
+          "养生"
+        ],
+        "popular": false
+      },
+      {
+        "id": "家政",
+        "name": "家政与社区服务",
+        "scenario": "人员、订单、排班与评价",
+        "categoryId": "consumer-services",
+        "aliases": [
+          "保洁",
+          "家政服务",
+          "社区服务"
+        ],
+        "popular": false
+      },
+      {
+        "id": "医疗健康",
+        "name": "医疗与健康服务",
+        "scenario": "患者、预约、服务与合规",
+        "categoryId": "health-education",
+        "aliases": [
+          "医院",
+          "诊所",
+          "健康管理"
+        ],
+        "popular": false
+      },
+      {
+        "id": "教育",
+        "name": "教育与培训",
+        "scenario": "学员、课程、排课与教务",
+        "categoryId": "health-education",
+        "aliases": [
+          "学校",
+          "培训机构",
+          "职业教育"
+        ],
+        "popular": false
+      },
+      {
+        "id": "养老护理",
+        "name": "养老与护理",
+        "scenario": "长者、床位、照护与家属服务",
+        "categoryId": "health-education",
+        "aliases": [
+          "养老院",
+          "护理",
+          "康养"
+        ],
+        "popular": false
+      },
+      {
+        "id": "社会服务",
+        "name": "社会工作与服务",
+        "scenario": "服务对象、项目、活动与记录",
+        "categoryId": "health-education",
+        "aliases": [
+          "社工",
+          "公益服务"
+        ],
+        "popular": false
+      },
+      {
+        "id": "农业",
+        "name": "农业与种植",
+        "scenario": "基地、农资、生产与销售",
+        "categoryId": "agriculture-energy",
+        "aliases": [
+          "种植业",
+          "农场",
+          "农资"
+        ],
+        "popular": false
+      },
+      {
+        "id": "林牧渔业",
+        "name": "林业、牧业与渔业",
+        "scenario": "养殖、批次、投入品与销售",
+        "categoryId": "agriculture-energy",
+        "aliases": [
+          "林业",
+          "畜牧",
+          "水产",
+          "养殖"
+        ],
+        "popular": false
+      },
+      {
+        "id": "能源电力",
+        "name": "能源与电力",
+        "scenario": "项目、设备、巡检与交易",
+        "categoryId": "agriculture-energy",
+        "aliases": [
+          "电力",
+          "燃气",
+          "能源"
+        ],
+        "popular": false
+      },
+      {
+        "id": "环保水务",
+        "name": "环保与水务",
+        "scenario": "项目、监测、设备与运维",
+        "categoryId": "agriculture-energy",
+        "aliases": [
+          "环保",
+          "水处理",
+          "固废"
+        ],
+        "popular": false
+      },
+      {
+        "id": "采矿资源",
+        "name": "采矿与资源",
+        "scenario": "矿区、生产、设备与安全",
+        "categoryId": "agriculture-energy",
+        "aliases": [
+          "矿业",
+          "资源开采"
+        ],
+        "popular": false
+      },
+      {
+        "id": "政府事业",
+        "name": "政府与公共事业",
+        "scenario": "事项、项目、资产与协同",
+        "categoryId": "public-organizations",
+        "aliases": [
+          "政府",
+          "事业单位",
+          "公共服务"
+        ],
+        "popular": false
+      },
+      {
+        "id": "社会组织",
+        "name": "协会与社会组织",
+        "scenario": "会员、项目、活动与服务",
+        "categoryId": "public-organizations",
+        "aliases": [
+          "协会",
+          "商会",
+          "基金会",
+          "非营利"
+        ],
+        "popular": false
+      },
+      {
+        "id": "园区运营",
+        "name": "园区与产业服务",
+        "scenario": "企业、空间、政策与服务事项",
+        "categoryId": "public-organizations",
+        "aliases": [
+          "产业园",
+          "孵化器",
+          "开发区"
+        ],
+        "popular": false
+      },
+      {
+        "id": "公用设施",
+        "name": "公共设施运营",
+        "scenario": "设施、巡检、工单与应急",
+        "categoryId": "public-organizations",
+        "aliases": [
+          "市政",
+          "公共设施",
+          "城市服务"
+        ],
+        "popular": false
+      }
+    ]
   }
 }
