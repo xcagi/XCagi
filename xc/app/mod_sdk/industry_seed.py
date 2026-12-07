@@ -398,6 +398,16 @@ async def _install_one_industry_seed_with_fallback(
 async def install_industry_seed_with_fallback(industry_id: str) -> dict[str, Any]:
     """安装行业壳及其通用业务模块；池内 seed 优先，Catalog 兜底。"""
     iid = str(industry_id or "").strip()
+    # An explicit neutral profile package request is an additive installation,
+    # not a request to install the industry's recommended capability bundle.
+    profiles = load_industry_baseline_document().get("industry_packages") or {}
+    if any(
+        isinstance(row, dict)
+        and row.get("initialization_profile") is True
+        and row.get("mod_id") == iid
+        for row in profiles.values()
+    ):
+        return await _install_one_industry_seed_with_fallback(iid, deactivate_others=False)
     bundle_ids = industry_seed_mod_ids_for(iid)
     if iid in _system_mod_ids() or (bundle_ids and set(bundle_ids) <= _system_mod_ids()):
         return await _install_one_industry_seed_with_fallback(iid, deactivate_others=False)
