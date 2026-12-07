@@ -4,7 +4,13 @@ import navigationCatalog from '../../../config/core_navigation.json'
 
 import { clientModPolicies } from '@/stores/hostConfig'
 import { getWorkflowEmployeeModIds } from '@/constants/workflowEmployeeMods'
-import { isOfficeAuxPack1Pkg, isOfficeEmployeePkg } from '@/constants/officeEmployeePack'
+import { isHostBridgeModId, isEmployeePackListingModId, resolveMarketCollection, type MarketCatalogRow } from './marketCatalogClassification'
+export {
+  isHostBridgeModId, isEmployeePackListingModId, isAuxEmployeePackModId, isHostFoundationEmployeePackId,
+  HOST_FOUNDATION_EMPLOYEE_PACK_ID, AUX_EMPLOYEE_PACK_MOD_IDS, STORE_COLLECTION_HOST_FOUNDATION,
+  STORE_COLLECTION_WORKFLOW_EMPLOYEE, STORE_COLLECTION_OFFICE_EMPLOYEE, STORE_COLLECTION_OFFICE_AUX,
+  STORE_COLLECTION_INDUSTRY_MOD,
+} from './marketCatalogClassification'
 
 /** 空壳发行（里程碑 Q）：对话 + NeuroBus + 办公 pack，无 ERP/审批等行业 Mod */
 export const MINIMAL_HOST_MOD_IDS = ['xcagi-planner-bridge', 'xcagi-neuro-bus-bridge', 'xcagi-office-employee-pack-bridge'] as const
@@ -275,44 +281,11 @@ export function shouldAutoEnableEditionPlatformShell(installedModIds: string[]):
   return shouldAutoEnableMinimalPlatformShell(installedModIds) || shouldAutoEnablePlatformShell(installedModIds)
 }
 
-const HOST_BRIDGE_ID_SET = new Set<string>([
-  ...MINIMAL_HOST_MOD_IDS,
-  ...GENERIC_HOST_MOD_IDS,
-  'xcagi-core-workflow-employees',
-  'xcagi-planner-excel-tools',
-])
-
-/** 宿主基础设施 bridge：应作为「基础预装包」整体管理，不参与设置页「当前扩展包」单选。 */
-export function isHostBridgeModId(modId: string): boolean {
-  const id = String(modId || '').trim()
-  if (!id) return false
-  if (HOST_BRIDGE_ID_SET.has(id)) return true
-  return id.startsWith('xcagi-') && id.endsWith('-bridge')
-}
-
 /** 工作流单员工 Mod：由商店按需安装，不在「行业扩展包」单选里展示。 */
 export function isWorkflowEmployeeModId(modId: string): boolean {
   const id = String(modId || '').trim()
   if (/^xcagi-workflow-employee-/.test(id)) return true
   return (getWorkflowEmployeeModIds() as readonly string[]).includes(id)
-}
-
-/** 商店「AI 员工」上架的触点/授权类扩展（非 workflow-employee 前缀） */
-export const AUX_EMPLOYEE_PACK_MOD_IDS = ['lan-gate-ai-employee'] as const
-
-export function isAuxEmployeePackModId(modId: string): boolean {
-  const id = String(modId || '').trim()
-  return (AUX_EMPLOYEE_PACK_MOD_IDS as readonly string[]).includes(id)
-}
-
-export function isEmployeePackListingModId(modId: string): boolean {
-  const id = String(modId || '').trim()
-  if (!id) return false
-  if (id === HOST_FOUNDATION_EMPLOYEE_PACK_ID) return true
-  if (isAuxEmployeePackModId(id)) return true
-  if (/-(?:generate|full-read)-employee$/.test(id)) return true
-  if (/^(csv|excel|pdf|ppt|word)-/.test(id) && id.endsWith('-employee')) return true
-  return false
 }
 
 export function isSelectableExtensionModId(modId: string): boolean {
@@ -330,40 +303,7 @@ export function expectedHostBridgeModIds(): readonly string[] {
   return GENERIC_HOST_MOD_IDS
 }
 
-/** 商店/设置：宿主基础设施以员工包交付，不按逐项 bridge Mod 上架。 */
-export const HOST_FOUNDATION_EMPLOYEE_PACK_ID = 'xcagi-host-foundation-employee'
-
-export const STORE_COLLECTION_HOST_FOUNDATION = 'host_foundation'
-export const STORE_COLLECTION_WORKFLOW_EMPLOYEE = 'workflow_employee'
-export const STORE_COLLECTION_OFFICE_EMPLOYEE = 'office_employee_pack'
-export const STORE_COLLECTION_OFFICE_AUX = 'office_employee_aux_pack_1'
-export const STORE_COLLECTION_INDUSTRY_MOD = 'industry_mod'
-
-export function isHostFoundationEmployeePackId(modId: string): boolean {
-  return String(modId || '').trim() === HOST_FOUNDATION_EMPLOYEE_PACK_ID
-}
-
-export function catalogStoreCollection(row: {
-  store_collection?: string
-  artifact?: string
-  id?: string
-  pkg_id?: string
-  config?: { host_foundation_pack?: boolean }
-}): string {
-  const sc = String(row?.store_collection || '').trim()
-  if (sc) return sc
-  const art = String(row?.artifact || '')
-    .trim()
-    .toLowerCase()
-  if (art === 'employee_pack') {
-    if (row?.config?.host_foundation_pack) return STORE_COLLECTION_HOST_FOUNDATION
-    return STORE_COLLECTION_WORKFLOW_EMPLOYEE
-  }
-  const id = String(row?.id || row?.pkg_id || '').trim()
-  if (isHostFoundationEmployeePackId(id)) return STORE_COLLECTION_HOST_FOUNDATION
-  if (isOfficeEmployeePkg(id)) return STORE_COLLECTION_OFFICE_EMPLOYEE
-  if (isOfficeAuxPack1Pkg(id)) return STORE_COLLECTION_OFFICE_AUX
-  if (isWorkflowEmployeeModId(id)) return STORE_COLLECTION_WORKFLOW_EMPLOYEE
-  if (isHostBridgeModId(id)) return ''
-  return STORE_COLLECTION_INDUSTRY_MOD
+// 保留运行时工作流员工名单的覆盖；公开市场与桌面共享同一纯目录分类。
+export function catalogStoreCollection(row: MarketCatalogRow): string {
+  return resolveMarketCollection(row, isWorkflowEmployeeModId)
 }
