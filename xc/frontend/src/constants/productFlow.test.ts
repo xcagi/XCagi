@@ -96,9 +96,11 @@ describe('productFlow', () => {
     expect(parseFlowStepQuery('ai-demo')).toBe('first-ai-task')
   })
 
-  it('ONBOARDING_OPEN_INDUSTRY_IDS contains 涂料 and 考勤', () => {
+  it('ONBOARDING_OPEN_INDUSTRY_IDS excludes the legacy attendance choice', () => {
     expect(ONBOARDING_OPEN_INDUSTRY_IDS).toContain('涂料')
-    expect(ONBOARDING_OPEN_INDUSTRY_IDS).toContain('考勤')
+    expect(ONBOARDING_OPEN_INDUSTRY_IDS).not.toContain('考勤')
+    setRuntimeOnboardingOpenIndustryIds(['涂料', '考勤'])
+    expect(readRuntimeOnboardingOpenIndustryIds()).toEqual(['涂料'])
   })
 
   it('readRuntimeOnboardingOpenIndustryIds returns default when not set', () => {
