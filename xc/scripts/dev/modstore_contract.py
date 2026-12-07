@@ -20,11 +20,11 @@ def contract_root() -> Path:
     return root
 
 
-# The management roster migration changes the store server contract. Pin the
-# complete server tree tested with the host and keep the modman pin independent.
+# Pin the complete store server tree verified with the host, including the
+# enterprise solution handoff. The modman package has an independent contract.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    "modstore_server": "58c844c4f1088e05d5ce440d98b468c0499cd266",
+    "modstore_server": "a7d51148e47cb1812425280656d0bb7e359c7a21",
     "modman": "661aba25303d1a1b964ddb7931fd2cf0ce8632de",
 }
 
