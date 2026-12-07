@@ -150,3 +150,35 @@ class TestAllSheetsPreview:
         assert sheets[0]["sheet_name"] == "Data"
         assert "grid_preview" in sheets[0]
         assert "style_cache" in sheets[0]
+
+
+def test_logical_tables_read_one_bounded_stream(tmp_path, monkeypatch):
+    from openpyxl.worksheet._read_only import ReadOnlyWorksheet
+
+    path = tmp_path / "bounded.xlsx"
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(["Item", "Amount", "Price", "Outside"])
+    sheet.append(["A", 3, 4.5, "ignored"])
+    sheet.append([])
+    sheet.append(["Code", "Quantity", "Date"])
+    sheet.append(["B", 5, "Monday"])
+    sheet.append(["excluded", 8, "Tuesday"])
+    book.save(path)
+    passes = []
+    cells_by_row = ReadOnlyWorksheet._cells_by_row
+
+    def count_pass(self, min_col, min_row, max_col, max_row, values_only=False):
+        passes.append((min_col, min_row, max_col, max_row))
+        return cells_by_row(self, min_col, min_row, max_col, max_row, values_only)
+
+    monkeypatch.setattr(ReadOnlyWorksheet, "_cells_by_row", count_pass)
+    tables = _extract_logical_tables_from_sheet(path, sheet.title, max_scan_rows=5, max_scan_cols=3)
+    assert [table["header_row"] for table in tables] == [1, 4]
+    assert [table["sample_rows"] for table in tables] == [
+        [{"Item": "A", "Amount": 3, "Price": 4.5}],
+        [{"Code": "B", "Quantity": 5, "Date": "Monday"}],
+    ]
+    assert passes == [(1, 1, 3, 5)]
+    assert _extract_logical_tables_from_sheet(path, sheet.title, max_scan_rows=0) == []
+    assert _extract_logical_tables_from_sheet(path, sheet.title, max_scan_cols=0) == []

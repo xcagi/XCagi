@@ -182,11 +182,19 @@ def events_after(
     with _lock:
         _prune_locked(scoped)
         bucket = _events.get(scoped) or []
-        if after_int and not any(int(row["seq"]) == after_int for row in bucket):
-            raise ReplayBackendUnavailable("原事件游标已失效，请核对原任务回执")
-        if from_start and bucket and int(bucket[0]["seq"]) != 1:
-            raise ReplayBackendUnavailable("回放历史不完整，请核对原任务回执")
-        return [dict(row) for row in bucket if int(row["seq"]) > after_int][:limit]
+        first_seq = int(bucket[0]["seq"]) if bucket else 1
+        if after_int == 0:
+            if first_seq != 1:
+                raise ReplayBackendUnavailable("回放历史不完整，请核对原任务回执")
+            start = 0
+        else:
+            # Local append assigns consecutive IDs; trimming only removes a prefix.
+            cursor_index = after_int - first_seq
+            if not 0 <= cursor_index < len(bucket) or int(bucket[cursor_index]["seq"]) != after_int:
+                raise ReplayBackendUnavailable("原事件游标已失效，请核对原任务回执")
+            start = cursor_index + 1
+        stop = len(bucket) if limit is None else min(start + limit, len(bucket))
+        return [dict(bucket[index]) for index in range(start, stop)]
 
 
 def has_replay(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:

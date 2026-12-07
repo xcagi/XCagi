@@ -974,7 +974,7 @@ def test_registry_initialization_and_cache_follow_configured_database(tmp_path, 
 
     monkeypatch.setattr(store, "_DB_OVERRIDE", None)
     monkeypatch.setattr(store, "_SCHEMA_READY", None)
-    monkeypatch.setattr(store, "_CACHE", {})
+    monkeypatch.setattr(store, "_CACHE", type(store._CACHE)())
     for name in ("first", "second", "first"):
         monkeypatch.setenv("XCAGI_AGENT_TOOL_DB", str(tmp_path / f"{name}.sqlite3"))
         connection = store._connect()

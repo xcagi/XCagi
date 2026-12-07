@@ -105,6 +105,108 @@ def test_completion_cannot_read_or_notify_another_desktop(relay_queue, second_us
     relay_queue.notifications.assert_not_called()
 
 
+@pytest.mark.parametrize("keep_online", [True, False])
+def test_busy_lease_renews_without_claiming_or_replaying_offline_work(
+    relay_queue, monkeypatch, keep_online
+):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.desktop_relay import e2ee
+    from app.application.mobile_relay_ports import RelayDesktopOffline
+    from app.domain.shared_services import mobile_relay_tasks
+
+    service = relay_queue.service
+    public_key = e2ee.public_key_b64(e2ee.generate_private_key_b64())
+    desktop = service.register_desktop(
+        label="Busy synthetic desktop", device_id="busy-desktop", public_key=public_key
+    )
+    user_id = 7420
+    assert service.bind_mobile_by_account(
+        user_id=user_id, username="busy-owner", pairing_code=desktop["pairing_code"]
+    ) is not None
+    auth = {"relay_id": desktop["relay_id"], "desktop_token": desktop["desktop_token"]}
+    start = datetime.now(UTC).replace(microsecond=0)
+    elapsed = 0
+    monkeypatch.setattr(
+        mobile_relay_tasks, "_utc_now", lambda: (start + timedelta(seconds=elapsed)).isoformat()
+    )
+    assert service.poll_desktop(**auth, max_tasks=0)["task_count"] == 0
+
+    def enqueue(request_id):
+        envelope, _, _ = e2ee.seal_payload({"request": request_id}, public_key)
+        return service.create_task(
+            user_id=user_id, relay_id=desktop["relay_id"], kind="synthetic.invoke",
+            payload=envelope, client_request_id=request_id,
+        )
+
+    for elapsed in range(4, 36, 4):
+        if keep_online:
+            response = service.poll_desktop(**auth, max_tasks=0)
+            assert response["tasks"] == []
+            assert response["task_count"] == 0
+        if elapsed == 20:
+            first = enqueue("first")
+            assert first["status"] == "queued"
+        if elapsed == 32:
+            if keep_online:
+                second = enqueue("second")
+                assert second["status"] == "queued"
+            else:
+                with pytest.raises(RelayDesktopOffline):
+                    enqueue("second")
+
+    with relay_queue.database() as db:
+        seen = db.execute(
+            text("SELECT last_seen_at FROM mobile_relay_desktops WHERE relay_id = :relay"),
+            {"relay": desktop["relay_id"]},
+        ).scalar_one()
+        state = db.execute(
+            text("SELECT status FROM mobile_relay_tasks WHERE task_id = :task"),
+            {"task": first["task_id"]},
+        ).scalar_one()
+    assert seen == (start + timedelta(seconds=32 if keep_online else 0)).isoformat()
+    assert state == "queued"
+    elapsed = 36
+    response = service.poll_desktop(**auth, max_tasks=1)
+    if keep_online:
+        assert [task["task_id"] for task in response["tasks"]] == [first["task_id"]]
+        assert service.get_task(user_id=user_id, task_id=first["task_id"])["status"] == "running"
+        assert service.get_task(user_id=user_id, task_id=second["task_id"])["status"] == "queued"
+        assert [task["task_id"] for task in service.poll_desktop(**auth, max_tasks=1)["tasks"]] == [
+            second["task_id"]
+        ]
+    else:
+        assert response["tasks"] == []
+        assert service.get_task(user_id=user_id, task_id=first["task_id"])["status"] == "cancelled"
+    assert service.poll_desktop(**auth, max_tasks=1)["tasks"] == []
+
+
+def test_http_zero_capacity_is_authenticated_and_does_not_claim(relay_queue, monkeypatch):
+    from app.fastapi_routes import mobile_api_extensions as extensions
+
+    desktop = _paired(relay_queue, 7421, "Busy HTTP desktop")
+    task = _legacy_task(
+        relay_queue, user_id=7421, relay_id=desktop["relay_id"], kind="synthetic.invoke"
+    )
+    monkeypatch.setattr(extensions, "MobileRelayService", lambda: relay_queue.service)
+    app = FastAPI()
+    app.include_router(extensions.extension_router, prefix="/api/mobile/v1")
+    auth = {"relay_id": desktop["relay_id"], "desktop_token": desktop["desktop_token"]}
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        path = "/api/mobile/v1/relay/desktop/poll"
+        rejected = client.post(path, json={**auth, "desktop_token": "x" * 32, "max_tasks": 0})
+        assert rejected.status_code == 404
+        assert client.post(path, json={**auth, "max_tasks": -1}).status_code == 422
+        response = client.post(path, json={**auth, "max_tasks": 0})
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["tasks"] == []
+        assert response.json()["data"]["task_count"] == 0
+        assert relay_queue.service.get_task(user_id=7421, task_id=task["task_id"])["status"] == "queued"
+        response = client.post(path, json={**auth, "max_tasks": 1})
+        assert response.status_code == 200, response.text
+        assert [item["task_id"] for item in response.json()["data"]["tasks"]] == [task["task_id"]]
+
+
 def test_completion_does_not_publish_a_task_when_the_update_was_not_applied(relay_queue):
     desktop = _paired(relay_queue, 7403, "Synthetic device")
     service = relay_queue.service

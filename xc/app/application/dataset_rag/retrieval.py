@@ -277,12 +277,7 @@ class DatasetRetrieval:
             chunks = list(state.chunks) if state is not None else []
             documents_in_state = list(state.documents.values()) if state is not None else []
             index_snapshot = dict(state.index or {}) if state is not None else {}
-        # 问答对与文档块共用同一召回/精排链路；index 快照里不带答案正文，避免响应过大。
-        qa_pairs = (
-            []
-            if metadata_filter
-            else scoped_qa_pairs({"qa_pairs": index_snapshot.pop("qa_pairs", None)}, tenant_key)
-        )
+        qa_pairs = [] if metadata_filter else scoped_qa_pairs(index_snapshot, tenant_key)
         scope_chunks = _filter_chunks(
             chunks, tenant_id=tenant_key, version=version, metadata_filter=metadata_filter or {}
         )
@@ -321,9 +316,10 @@ class DatasetRetrieval:
         used_vector_backend = vector_candidates is not None
         if vector_candidates is not None:
             vector_candidates = _current_hits(vector_candidates, scope_chunks, dense=True)
-            index_snapshot["query_backend"] = self._vector._vector_index_backend_name()
+            query_backend = self._vector._vector_index_backend_name()
         else:
-            index_snapshot["query_backend"] = "bm25s" if mode == "keyword" else "in_memory_hybrid"
+            query_backend = "bm25s" if mode == "keyword" else "in_memory_hybrid"
+        public_index = {"query_backend": query_backend}
         chunks = scope_chunks
         if qa_pairs:
             chunks = [*chunks, *qa_chunks(qa_pairs, tenant_id=tenant_key)]
@@ -340,7 +336,7 @@ class DatasetRetrieval:
                 "tenant_id": tenant_key,
                 "version": str(version or ""),
                 "vector_backend_used": used_vector_backend,
-                "index": index_snapshot,
+                "index": public_index,
             }
         final_k = max(1, min(int(top_k), 50))
         auto_rerank = False if rerank else _auto_rerank_available()
@@ -480,7 +476,7 @@ class DatasetRetrieval:
             "metadata_filter": metadata_filter or {},
             "rerank": bool(rerank),
             "vector_backend_used": used_vector_backend,
-            "index": index_snapshot,
+            "index": public_index,
         }
         grounding = evidence_grounding(query_text, top)
         threshold = resolve_min_relevance(min_relevance)

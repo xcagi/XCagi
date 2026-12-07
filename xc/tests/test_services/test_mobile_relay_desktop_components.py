@@ -85,6 +85,30 @@ def test_poll_never_exceeds_available_capacity(relay, monkeypatch):
     assert len(relay._INFLIGHT) == 1
 
 
+@pytest.mark.parametrize("unexpected_tasks", [[], [{"task_id": "unexpected"}]])
+def test_full_desktop_polls_without_admitting_work(relay, monkeypatch, unexpected_tasks):
+    started = fake_threads(relay, monkeypatch)
+    relay._INFLIGHT.add("already-running")
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"tasks": unexpected_tasks}})
+
+    fake_transport(relay, monkeypatch, handler)
+    for _ in range(9):
+        relay._poll_once()
+    assert [request["max_tasks"] for request in requests] == [0] * 9
+    assert all(request["relay_id"] == "old-relay" for request in requests)
+    assert all(request["desktop_token"] == "old-secret" for request in requests)
+    assert relay._INFLIGHT == {"already-running"}
+    assert started == []
+
+    relay._STOP_EVENT.set()
+    relay._poll_once()
+    assert len(requests) == 9
+
+
 def test_failed_worker_start_releases_claim(relay, monkeypatch):
     fake_threads(relay, monkeypatch, fail=True)
     fake_transport(
