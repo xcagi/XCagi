@@ -584,32 +584,6 @@ restart_app_services() {
   done
 }
 
-# Hotfix hold: when production release is pinned to a SHA that is not current
-# origin/main (e.g. PR-not-yet-merged restore), do not overwrite live static /
-# market dist from the older git tip every cron tick.
-live_release_sha=""
-if [[ -f /etc/xcmax/modstore-release.env ]]; then
-  live_release_sha="$(
-    awk -F= '$1=="MODSTORE_GIT_SHA" || $1=="MODSTORE_EXPECTED_GIT_SHA" {print $2; exit}'       /etc/xcmax/modstore-release.env | tr -d " \r"
-  )"
-fi
-if [[ -n "${live_release_sha}" ]]; then
-  remote_main_sha="$(git -C "$XCMAX_ROOT" rev-parse "origin/${BRANCH}" 2>/dev/null || true)"
-  if [[ -n "${remote_main_sha}" && "${live_release_sha}" != "${remote_main_sha}"       && "${XCMAX_FORCE_AUTO_UPDATE:-0}" != "1" ]]; then
-    # The pinned release SHA may belong to a different repository than the one
-    # this script syncs. A foreign SHA never equals this repo's main tip and
-    # would freeze every cron tick forever, so hold only when the SHA is known
-    # here and genuinely diverges from main.
-    # A partial clone would fetch a missing object from the remote here; the
-    # pinned SHA may simply belongs to another repository, so probe locally only.
-    if GIT_NO_LAZY_FETCH=1 git -C "$XCMAX_ROOT" cat-file -e "${live_release_sha}^{commit}" 2>/dev/null; then
-      log "hotfix hold: live release ${live_release_sha:0:12} != origin/${BRANCH} ${remote_main_sha:0:12}; skip overwrite"
-      exit 0
-    fi
-    log "WARN: live release ${live_release_sha:0:12} is not in ${XCMAX_ROOT}; proceed with site sync"
-  fi
-fi
-
 OLD_XCMAX_SHA=""
 if [[ -f "${STATE_DIR}/xcmax.sha" ]]; then
   OLD_XCMAX_SHA="$(tr -d '[:space:]' <"${STATE_DIR}/xcmax.sha")"
@@ -630,14 +604,37 @@ else
   exit 1
 fi
 
-# All live copies, including first-start market rebuilds, share one lock with
-# desktop pointer promotion and immutable activation. The subshell closes fd8;
-# functions below never reacquire it or invoke another publication entry point.
-(
+# Serialize the pin read and all live writes with immutable release activation.
 PUBLICATION_LOCK="${XCMAX_PUBLICATION_LOCK:-/run/lock/xcmax-publication.lock}"
 mkdir -p "$(dirname "$PUBLICATION_LOCK")"
 exec 8>"$PUBLICATION_LOCK"
 flock -w 60 8 || { log "ERROR: public-site publication is busy"; exit 1; }
+# Read the active release after fetching the actual candidate and taking the
+# publication lock. A shallow checkout cannot identify the owner of an absent
+# commit. Cross-repository migration needs the existing explicit operator override.
+release_env="${MODSTORE_ENV_DIR:-/etc/xcmax}/modstore-release.env"
+if [[ -e "$release_env" || -L "$release_env" ]]; then
+  if [[ ! -f "$release_env" ]] || ! live_release_sha="$(awk -F= '
+    $1 == "MODSTORE_GIT_SHA" || $1 == "MODSTORE_EXPECTED_GIT_SHA" {
+      sub(/\r$/, "", $2)
+      if (NF != 2 || length($2) != 40 || $2 !~ /^[0-9a-f]+$/ || (length(pin) && ("x" pin) != ("x" $2))) bad = 1
+      pin = $2
+    }
+    END { if (bad || !length(pin)) exit 1; print pin }
+  ' "$release_env")"; then
+    log "ERROR: cannot verify the active release pin; skip overwrite"
+    exit 1
+  fi
+  if [[ "$live_release_sha" != "$NEW_XCMAX_SHA" ]]; then
+    if [[ "${XCMAX_FORCE_AUTO_UPDATE:-0}" != "1" ]]; then
+      log "hotfix hold: live release ${live_release_sha:0:12} != fetched ${NEW_XCMAX_SHA:0:12}; skip overwrite"
+      exit 0
+    fi
+    log "explicit update override: live release ${live_release_sha:0:12} -> ${NEW_XCMAX_SHA:0:12}"
+  fi
+fi
+
+(
 REPO_CHANGED=false
 if [[ -z "$OLD_XCMAX_SHA" || "$OLD_XCMAX_SHA" != "$NEW_XCMAX_SHA" ]]; then
   REPO_CHANGED=true

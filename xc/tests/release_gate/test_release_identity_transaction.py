@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 FHD_ROOT = Path(__file__).resolve().parents[2]
 HELPER = FHD_ROOT / "scripts/deploy/lib/apply_recovery.sh"
 GIT_SHA = "a" * 40
@@ -218,3 +220,76 @@ def test_failed_release_restores_only_its_systemd_dropins(tmp_path):
     assert {p.name: p.read_text() for p in live.iterdir()} == {
         "trust.conf": "old", "operator.conf": "local"
     }
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["known", "shallow", "stale_tracking", "foreign", "authorized_migration",
+     "current", "absent", "conflicting", "unreadable"],
+)
+def test_site_cron_checks_live_release_against_fetched_tip(tmp_path, case):
+    source = tmp_path / "origin"
+    checkout = tmp_path / "checkout"
+    source.mkdir()
+
+    def git(cwd, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(cwd), "-c", "user.name=fixture",
+             "-c", "user.email=fixture@example.invalid", *args], text=True,
+        ).strip()
+
+    git(source, "init", "-q", "--initial-branch=main")
+    git(source, "commit", "-qm", "previous", "--allow-empty")
+    old = git(source, "rev-parse", "HEAD")
+
+    def clone():
+        depth = ["--depth=1"] if case == "shallow" else []
+        git(tmp_path, "clone", "-q", *depth, source.as_uri(), str(checkout))
+
+    if case == "stale_tracking":
+        clone()
+    git(source, "commit", "-qm", "candidate", "--allow-empty")
+    tip = git(source, "rev-parse", "HEAD")
+    if case != "stale_tracking":
+        clone()
+    if case == "shallow":
+        assert subprocess.run(["git", "-C", checkout, "cat-file", "-e", old]).returncode != 0
+
+    env_dir = tmp_path / "env"
+    env_dir.mkdir()
+    release = env_dir / "modstore-release.env"
+    pinned = {"current": tip, "foreign": "f" * 40, "authorized_migration": "f" * 40}.get(case, old)
+    if case == "unreadable":
+        release.symlink_to(tmp_path / "missing")
+    elif case != "absent":
+        second = tip if case == "conflicting" else pinned
+        release.write_text(f"MODSTORE_GIT_SHA={pinned}\nMODSTORE_EXPECTED_GIT_SHA={second}\n")
+    live = tmp_path / "live"
+    live.mkdir()
+    page = live / "index.html"
+    page.write_text("preserved")
+    log = tmp_path / "cron.log"
+    state = tmp_path / "state"
+    script = FHD_ROOT.parent / "成都修茈科技有限公司/MODstore_deploy/scripts/xcmax-site-auto-update.sh"
+    result = subprocess.run(
+        ["bash", script], capture_output=True, text=True, timeout=20,
+        env={**os.environ, "XCMAX_ROOT": str(checkout), "XCMAX_SITE_ROOT": str(live),
+             "MODSTORE_ENV_DIR": str(env_dir), "XCMAX_GIT_BRANCH": "main",
+             "XCMAX_STATE_DIR": str(state), "XCMAX_DEPLOY_LOG": str(log),
+             "XCMAX_AUTO_UPDATE_LOCK": str(tmp_path / "cron.lock"),
+             "XCMAX_PUBLICATION_LOCK": str(tmp_path / "publish.lock"),
+             "XCMAX_FORCE_AUTO_UPDATE": "1" if case == "authorized_migration" else "0"},
+    )
+    message = log.read_text()
+    assert git(checkout, "rev-parse", "HEAD") == tip
+    assert page.read_text() == "preserved" and not (state / "xcmax.sha").exists()
+    if case in {"known", "shallow", "stale_tracking", "foreign"}:
+        assert result.returncode == 0 and "hotfix hold" in message
+        assert "git site tree missing" not in message
+    elif case in {"conflicting", "unreadable"}:
+        assert result.returncode != 0 and "cannot verify the active release pin" in message
+    else:
+        # The synthetic Git tree has no site. Reaching the actual publisher's
+        # missing-source check proves admission while preventing any live writes.
+        assert result.returncode != 0 and "git site tree missing" in message
+        assert ("explicit update override" in message) == (case == "authorized_migration")
