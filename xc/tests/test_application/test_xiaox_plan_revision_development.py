@@ -368,6 +368,8 @@ def test_native_development_revision_uses_real_git_files_pytest_and_new_approval
     pytest_call = completed.tool_calls[-1]
     actual = pytest_call.output["data"]["development_evidence"]
     assert actual["returncode"] == 0 and actual["junit"]["tests"] == 2
+    frozen_host = pytest_call.metadata["verification_contract"]["development"]["host_interpreter"]
+    assert actual["host_interpreter"] == frozen_host and len(frozen_host["sha256"]) == 64
     assert set(actual["junit"]["cases"]) == {
         _TEST + "::test_total_sum",
         _TEST + "::test_total_identity",
@@ -638,6 +640,50 @@ def test_native_junit_requires_consistent_suite_totals(monkeypatch, tmp_path, co
             verification._junit(tmp_path, "report.xml", [name])
 
 
+def test_replaced_host_interpreter_requires_new_approval_on_same_sql_run(
+    development_runtime, monkeypatch
+):
+    import os
+    import site
+    import venv
+    from pathlib import Path
+
+    from app.mod_sdk import employee_specialized_tools
+
+    state = development_runtime
+    prepared = _prepared_development_revision(state, monkeypatch)
+    receipt = prepared.waiting_test
+    before = state.repository.get(receipt["run_id"])
+    token = issue_approval_grant(before, principal_id=str(state.actor.user_id))["grant"]
+    alias_dir = state.root.parent / "replacement-venv"
+    venv.EnvBuilder(with_pip=False).create(alias_dir)
+    alias = alias_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    packages = Path(
+        subprocess.check_output(
+            [str(alias), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            text=True,
+        ).strip()
+    )
+    (packages / "pytest-dependencies.pth").write_text(
+        "\n".join(site.getsitepackages()) + "\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(employee_specialized_tools, "_PYTHON", str(alias))
+    with pytest.raises(ApprovalGrantError):
+        state.approve(receipt, token=token)
+    pending = state.repository.get(before.run_id)
+    assert pending.status == "waiting_user"
+    assert [call.call_id for call in pending.tool_calls] == [
+        call.call_id for call in before.tool_calls
+    ]
+    assert not list(state.root.glob(".xcagi/development/*.xml"))
+    completed = state.approve(receipt)
+    assert completed.run_id == before.run_id and completed.status == "completed"
+    evidence = completed.tool_calls[-1].output["data"]["development_evidence"]
+    assert evidence["junit"]["tests"] == 2 and Path(evidence["host_interpreter"]["path"]).samefile(
+        alias
+    )
+
+
 def test_development_approval_rejects_new_ancestor_configuration(development_runtime):
     state = development_runtime
     receipt = state.invoke("ancestor-configuration", state.operation("run_pytest"))
@@ -650,6 +696,31 @@ def test_development_approval_rejects_new_ancestor_configuration(development_run
     with pytest.raises(ApprovalGrantError):
         state.approve(receipt, token=token)
     assert not (state.root / "imported-before-approval").exists()
+    _assert_uneffected(state)
+
+
+def test_old_signed_pytest_approval_cannot_acquire_interpreter_identity_on_resume(
+    development_runtime, monkeypatch
+):
+    from app.application.agent_orchestrator import verification_development
+
+    state = development_runtime
+    receipt = state.invoke("old-host-approval", state.operation("run_pytest"))
+    pending = state.repository.get(receipt["run_id"])
+    current_scope = verification_development.development_approval_scope
+
+    def previous_scope(run, step):
+        scope = current_scope(run, step)
+        scope.pop("host_interpreter")
+        return scope
+
+    with monkeypatch.context() as old_host:
+        old_host.setattr(verification_development, "development_approval_scope", previous_scope)
+        old = issue_approval_grant(pending, principal_id=str(state.actor.user_id))["grant"]
+    with pytest.raises(ApprovalGrantError):
+        state.approve(receipt, token=old)
+    restored = state.repository.get(pending.run_id)
+    assert restored.status == "waiting_user" and not restored.tool_calls
     _assert_uneffected(state)
 
 
@@ -738,6 +809,7 @@ def test_development_test_target_can_also_be_a_verified_write(development_runtim
     assert observed["files"] == list(_development_file_commitments(frozen).values())
     assert observed["files"] == [target, source]
     assert observed["junit"]["tests"] == 1
-    assert observed["git_diff_sha256"] == hashlib.sha256(
-        development_diff(root, [_TEST, _SOURCE]).encode()
-    ).hexdigest()
+    assert (
+        observed["git_diff_sha256"]
+        == hashlib.sha256(development_diff(root, [_TEST, _SOURCE]).encode()).hexdigest()
+    )

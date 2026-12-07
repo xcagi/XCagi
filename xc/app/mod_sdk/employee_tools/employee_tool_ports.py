@@ -23,6 +23,7 @@ class RunCommand(Protocol):
         cwd: str | Path | None = None,
         timeout: int = 120,
         env: dict[str, str] | None = None,
+        approved_interpreter: dict | None = None,
     ) -> Payload: ...
 
 

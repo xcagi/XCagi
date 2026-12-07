@@ -72,6 +72,30 @@ jobs:
             KELLAI_PYTHON="$GITHUB_WORKSPACE/peer/kellai/backend/.venv/bin/python" \
             "$PWD/.venv/bin/python" -m pytest -q -o addopts= \
             --junitxml="$report/results.xml" tests/acceptance/kellai_http_contract.py
+      - name: Verify the archived send receipts and independent observations
+        run: |
+          python - <<'PYCODE'
+          import json
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "kellai-contract/results.xml")
+          for channel in ("chatwoot", "douyin"):
+              prop, = report.findall(f".//properties/property[@name='kellai.{channel}.delivery']")
+              facts = json.loads(prop.attrib["value"])
+              receipt, reads = facts["send_receipt"], facts["observations"]
+              assert all(receipt[key] for key in ("task_id", "approval_id", "request_id", "provider_message_id"))
+              assert receipt["provider_state"] == "accepted" and facts["upstream_writes"] == 1
+              assert len(reads) == 2 and all(r["request_id"] == receipt["request_id"] for r in reads)
+              assert all(r["observed_at"] and len(r["evidence_sha256"]) == 64 for r in reads)
+              assert reads[-1]["status"] == facts["expected_verification_status"]
+              if channel == "chatwoot":
+                  assert reads[0]["accepted"] is False and reads[-1]["accepted"] is True
+                  assert reads[-1]["provider_message_id"] == receipt["provider_message_id"]
+                  assert (reads[-1]["provider_source"], reads[-1]["delivery_state"]) == ("chatwoot_api", "delivered")
+              else:
+                  assert all(r["code"] == "result_provider_message_unavailable" and not r["accepted"] for r in reads)
+          PYCODE
       - name: Check that each messaging scenario actually ran
         run: |
           python - <<'PY'

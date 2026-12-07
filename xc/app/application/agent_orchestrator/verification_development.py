@@ -20,7 +20,13 @@ from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring
 
 from app.application.agent_orchestrator.development_workspace_evidence import (
-    _MAX_BYTES, _git, _git_identity, _path, _root, development_file, read_development_file,
+    _MAX_BYTES,
+    _git,
+    _git_identity,
+    _path,
+    _root,
+    development_file,
+    read_development_file,
 )
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
@@ -287,6 +293,9 @@ def development_approval_scope(run: Any, step: Any) -> dict:
     else:
         if set(params) - {"args", "timeout"}:
             raise ValueError("pytest contains unapproved controls")
+        from app.mod_sdk.employee_specialized_tools import quality_interpreter_identity
+
+        scope["host_interpreter"] = quality_interpreter_identity()
         files = _pytest_files(params, root)
         scope["test_files"] = files
         scope["files"] = [development_file(root, name) for name in files]
@@ -393,7 +402,9 @@ def development_context(params: dict, context: dict) -> dict:
     frozen = contract.get("development") or {}
     current = development_approval_scope(run, step)
     if frozen != current or frozen.get("error"):
-        raise PermissionError("development files or configuration changed after admission")
+        raise PermissionError(
+            "development files, configuration or host interpreter changed after admission"
+        )
     if tool != "read_file":
         if not approval_scope_matches(run, step):
             raise PermissionError("development operation requires its original SQL approval")
@@ -730,6 +741,11 @@ def verify_development(run: Any, step: Any, call: Any, output: dict, context: di
         if evidence.get("git_diff_sha256") != diff_digest:
             raise ValueError("development Git diff changed")
         if tool == "run_pytest":
+            if (
+                not frozen.get("host_interpreter")
+                or evidence.get("host_interpreter") != frozen["host_interpreter"]
+            ):
+                raise ValueError("native pytest lacks its approved host interpreter receipt")
             development_pytest_configuration(
                 {
                     "_development_contract": frozen,

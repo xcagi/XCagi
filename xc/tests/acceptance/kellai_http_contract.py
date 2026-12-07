@@ -170,7 +170,41 @@ def live_gateway(platform, tmp_path, monkeypatch):
         yield gateway
 
 
-def test_two_services_confirm_original_delivery_once(live_gateway, platform, request):
+def record_delivery_evidence(record, channel, receipt, observations, expected_status, writes):
+    # Store only synthetic correlation IDs, receipt status and verifier outcomes.
+    # Whole receipts, user content, request headers and credential data stay out.
+    send_fields = ("task_id", "approval_id", "request_id", "provider_message_id", "provider_state")
+    evidence_fields = ("request_id", "provider_message_id", "provider_source", "delivery_state")
+    reads = []
+    for report in observations:
+        evidence = report["checks"][0]["evidence"]
+        reads.append(
+            {
+                "accepted": report["accepted"],
+                "code": report["code"],
+                "status": report["status"],
+                "observed_at": report["observed_at"],
+                "evidence_sha256": report["evidence_sha256"],
+                **{key: evidence[key] for key in evidence_fields if key in evidence},
+            }
+        )
+    record(
+        f"kellai.{channel}.delivery",
+        json.dumps(
+            {
+                "expected_verification_status": expected_status,
+                "send_receipt": {key: receipt[key] for key in send_fields},
+                "observations": reads,
+                "upstream_writes": len(writes),
+            },
+            sort_keys=True,
+        ),
+    )
+
+
+def test_two_services_confirm_original_delivery_once(
+    live_gateway, platform, request, record_testsuite_property
+):
     # Seed the approved plan only after the isolated recipient has its real local ID.
     _, run, step, context = request.getfixturevalue("approved")
     result = kellai.execute_kellai("send", dict(PARAMS), context)
@@ -180,7 +214,8 @@ def test_two_services_confirm_original_delivery_once(live_gateway, platform, req
     assert receipt["task_id"] == run.run_id
     assert receipt["approval_id"] == run.metadata["approval_receipt"]["grant_id"]
     assert receipt["request_id"] == platform.message["content_attributes"]["kellai_request_id"]
-    assert _observe(run, step, context, result)["code"] == "result_delivery_confirmation_pending"
+    pending = _observe(run, step, context, result)
+    assert pending["code"] == "result_delivery_confirmation_pending"
     live_gateway.restart()
     assert _observe(run, step, context, result)["code"] == "result_delivery_confirmation_pending"
     platform.message["status"] = "delivered"
@@ -194,10 +229,18 @@ def test_two_services_confirm_original_delivery_once(live_gateway, platform, req
     platform.message["content_attributes"]["kellai_request_id"] = "other-request"
     assert _observe(run, step, context, result)["accepted"] is False
     assert len(platform.writes) == 1
+    record_delivery_evidence(
+        record_testsuite_property,
+        "chatwoot",
+        receipt,
+        [pending, report],
+        "verified",
+        platform.writes,
+    )
 
 
 def test_douyin_official_adapter_waits_for_independent_delivery(
-    live_gateway, platform, request, monkeypatch
+    live_gateway, platform, request, monkeypatch, record_testsuite_property
 ):
     monkeypatch.setitem(PARAMS, "channel_type", "douyin")
     monkeypatch.setitem(PARAMS, "contact_id", "isolated-recipient")
@@ -209,13 +252,18 @@ def test_douyin_official_adapter_waits_for_independent_delivery(
     assert receipt["provider_message_id"] == "simulated-douyin-message-91"
     assert receipt["task_id"] == run.run_id
     assert receipt["approval_id"] == run.metadata["approval_receipt"]["grant_id"]
+    observations = []
     for _ in range(2):
         report = _observe(run, step, context, result)
+        observations.append(report)
         assert report["code"] == "result_provider_message_unavailable"
         assert report["accepted"] is False
     assert len(platform.writes) == 1
     assert platform.writes[0]["to_user_id"] == "isolated-recipient"
     assert json.loads(platform.writes[0]["content"]) == {"text": PARAMS["content"]}
+    record_delivery_evidence(
+        record_testsuite_property, "douyin", receipt, observations, "inconclusive", platform.writes
+    )
 
 
 def stored_chatwoot_send(context, run, step):
