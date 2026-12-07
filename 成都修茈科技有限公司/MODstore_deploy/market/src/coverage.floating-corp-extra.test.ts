@@ -14,6 +14,7 @@ const mockAgentStore = vi.hoisted(() => ({
   position: { x: 20, y: 20 },
   consentGiven: false,
   isLoading: false,
+  messages: [],
   openPanel: vi.fn(function (this: UnsafeTestValue) {
     this.isOpen = true
   }),
@@ -185,7 +186,7 @@ afterEach(() => {
 })
 
 describe('floating corp and voice component coverage', () => {
-  it('handles corp butler root consent, pending intake events, resize, and auto-open', async () => {
+  it('handles corp butler root consent, pending intake events and resize', async () => {
     vi.useFakeTimers()
     const { default: CorpButlerRoot } = await import('./corp-butler/CorpButlerRoot.vue')
     const wrapper = shallowMount(CorpButlerRoot, {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getCorpQuickActions, getCorpWelcomeTitle, resolveCorpPageId } from './siteKnowledge'
+import { getCorpQuickActions, getCorpWelcomeTitle, getCorpWelcomeDesc, resolveCorpPageId } from './siteKnowledge'
 
 describe('siteKnowledge corp welcome', () => {
   it('resolves services page and returns KiKi quick actions', () => {
@@ -12,8 +12,8 @@ describe('siteKnowledge corp welcome', () => {
 
   it('returns page-specific welcome title on home', () => {
     const title = getCorpWelcomeTitle('/index.html')
-    expect(title).toContain('XCAGI')
-    expect(title).not.toBe('')
+    expect(title).toBe('小 C · 在线接待')
+    expect(getCorpWelcomeDesc('/index.html')).toBe('您好，我是修茈科技的小 C，很高兴为您服务。请问今天有什么可以帮您？')
   })
 
   it('contact page keeps intake tasks', () => {

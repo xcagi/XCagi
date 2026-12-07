@@ -843,6 +843,62 @@ class TestSafeJson:
         assert result == {}
 
 
+@pytest.mark.parametrize("page", ["home", "solutions"])
+def test_public_reception_quotes_active_software_catalog_without_model(client, monkeypatch, page):
+    from modstore_server import account_license_plans as catalog
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("catalog needs no model"))
+    monkeypatch.setattr(catalog, "account_license_plan", lambda _: {"amount_cents": 275000})
+    monkeypatch.setattr(catalog, "public_commercial_terms", lambda: {
+        "customization_from_cents": 88500, "ai_billing": "usage",
+    })
+    response = client.post("/api/agent/butler/corp-chat", json={
+        "page_id": page, "messages": [{"role": "user", "content": "请问 XCAGI 多少钱？"}],
+    })
+    assert response.status_code == 200
+    text = response.json()["content"]
+    assert "2,750 元" in text and "885 元起" in text and "按实际用量" in text
+    assert "/download" not in text
+
+
+@pytest.mark.parametrize(("question", "link"), [
+    ("了解 AI 员工", "/services.html"), ("售后与技术支持", "/market/customer-service"),
+])
+def test_reception_quick_actions_remain_available_without_inference(client, monkeypatch, question, link):
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("explicit site actions need no model"))
+    response = client.post("/api/agent/butler/corp-chat", json={
+        "page_id": "home", "messages": [{"role": "user", "content": question}],
+    })
+    assert response.status_code == 200
+    assert link in response.json()["content"]
+
+
+def test_public_reception_keeps_business_question_intact(client, monkeypatch):
+    from modstore_server import agent_butler_api as butler
+    from modstore_server.xiaoc_cs_ssot import xiaoc_system_prompt
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    question = "每天替客户用 Excel 对账两小时。XCAGI 多少钱，还能核对差额吗？"
+    captured = AsyncMock(return_value={"ok": True, "content": "您平时用哪两张表核对差额？"})
+    monkeypatch.setattr(butler, "chat_dispatch", captured)
+    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value="公开对账资料"):
+        response = client.post("/api/agent/butler/corp-chat", json={
+            "page_id": "home", "messages": [{"role": "user", "content": question}],
+        })
+    assert response.status_code == 200
+    messages = captured.await_args.kwargs["messages"]
+    assert "官网 AI 接待员小C" in messages[0]["content"]
+    assert "公开对账资料" in messages[0]["content"] and "3,000" in messages[0]["content"]
+    assert messages[-1] == {"role": "user", "content": question}
+    assert "别暴露身份" not in xiaoc_system_prompt(mode="corp")
+
+
 # ─── Tests: corp-chat credentials follow llm-ops runtime route ────
 
 

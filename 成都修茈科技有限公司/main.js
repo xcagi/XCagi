@@ -257,7 +257,7 @@ function loadCorpButler() {
     root.id = 'xc-corp-butler-root'
     document.body.appendChild(root)
   }
-  const ver = '20261103a'
+  const ver = '20261207reception1'
   const wantCss = `/corp-butler/corp-butler.css?v=${ver}`
   const wantJs = `/corp-butler/corp-butler.js?v=${ver}`
   const existingCss = document.querySelector('link[data-xc-corp-butler-css]')

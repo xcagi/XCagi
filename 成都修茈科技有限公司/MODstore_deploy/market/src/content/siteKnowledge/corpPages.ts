@@ -23,6 +23,15 @@ export const CORP_LINKS = {
   market: '/market/',
 } as const
 
+export const CORP_RECEPTION_NAME = '小 C · 在线接待'
+export const CORP_RECEPTION_GREETING = '您好，我是修茈科技的小 C，很高兴为您服务。请问今天有什么可以帮您？'
+export const CORP_RECEPTION_ACTIONS: QuickAction[] = [
+  { label: '了解 AI 员工', message: '了解 AI 员工' },
+  { label: '咨询产品价格', message: '咨询产品价格' },
+  { label: '定制企业方案', task: 'advisor_handoff' },
+  { label: '售后与技术支持', message: '售后与技术支持' },
+]
+
 const CORP_DEFAULT_WELCOME_TITLE = 'Hi，我是小C'
 
 const CORP_CONTACT_NAV: QuickAction = {
@@ -44,17 +53,11 @@ const CORP_PAGES: Record<string, PageKnowledge & { paths: string[] }> = {
     title: '成都修茈科技有限公司 | XCAGI 企业 AI 自动化',
     description:
       '成都修茈科技有限公司专注 AI 单据智能处理、Excel 识别、标签打印、出货收货管理和企业流程自动化，帮助中小企业把业务数据真正跑起来。',
-    welcomeTitle: 'Hi，想了解 XCAGI 能帮您做什么？',
-    welcomeDesc: '我可以介绍 XCAGI 桌面、行业 Mod，并引导您下载试用、查看方案或预约沟通。',
-    summary: '首页主推 XCAGI AI 员工桌面：安装行业 Mod，用对话下达目标，AI 员工自动拆解协作，交付可复核的业务成果。',
+    welcomeTitle: CORP_RECEPTION_NAME,
+    welcomeDesc: CORP_RECEPTION_GREETING,
+    summary: 'XCAGI 企业工作台支持考勤、单据和日常业务处理，可按需选用行业 Mod。',
     highlights: ['行业 Mod 即装即用', '任务过程全程留痕', '结果可人工复核', '下载 XCAGI'],
-    quickActions: [
-      { label: '介绍 XCAGI', message: 'XCAGI 是什么？能做什么？' },
-      { label: '如何下载', message: '怎么下载 XCAGI？' },
-      { label: '看看客户案例', message: '有哪些客户案例？' },
-      CORP_CONTACT_NAV,
-      CORP_MARKET_NAV,
-    ],
+    quickActions: CORP_RECEPTION_ACTIONS,
   },
   about: {
     pageId: 'about',

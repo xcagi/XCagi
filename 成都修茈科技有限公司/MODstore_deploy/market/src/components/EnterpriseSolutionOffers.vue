@@ -6,7 +6,9 @@
       <h3>{{ plan.work_order_no }} · {{ plan.enterprise_subject_id }}</h3>
       <p>{{ plan.summary }}</p>
       <p>交付范围 · {{ plan.delivery_scope }}</p>
-      <p>价格及付款待另行确认。</p>
+      <p v-if="plan.acceptance_criteria">验收条件 · {{ plan.acceptance_criteria }}</p>
+      <p v-if="plan.pricing_status === 'verified_quote' && plan.pricing_summary">原工单已确认报价 · {{ plan.pricing_summary }}。付款以原工单为准。</p>
+      <p v-else>价格及付款待另行确认。</p>
       <button v-if="plan.status === 'authorized'" type="button" :disabled="busy" @click="accept(plan)">确认以上方案并领取企业开通码</button>
       <template v-else-if="plan.status === 'issued'">
         <template v-if="issued?.id === plan.landing_contact_id">
@@ -27,6 +29,7 @@ import { get, post } from '../api/http'
 import { useAuthStore } from '../stores/auth'
 
 type Plan = {
+  acceptance_criteria?: string; pricing_summary?: string; pricing_status?: string
   landing_contact_id: number; work_order_no: string; enterprise_subject_id: string
   summary: string; delivery_scope: string; approval_digest: string; status: string; expires_at?: string
 }

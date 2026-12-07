@@ -12,8 +12,8 @@
       'butler-ball--speaking': !!props.isSpeaking,
     }"
     :style="ballStyle"
-    aria-label="小C助理"
-    title="小C助理"
+    :aria-label="label"
+    :title="label"
     @click.stop="handleClick"
     @pointerdown="onPointerDown"
   >
@@ -29,7 +29,7 @@
         @dragstart.prevent
       />
     </span>
-    <span class="butler-ball__label">小C助理</span>
+    <span class="butler-ball__label">{{ label }}</span>
     <span
       v-if="fileOverflowCount > 0 && !isOpen"
       class="butler-ball__badge butler-ball__badge--files"
@@ -40,7 +40,7 @@
     <span v-else-if="unreadCount > 0 && !isOpen" class="butler-ball__badge">
       {{ unreadCount > 9 ? '9+' : unreadCount }}
     </span>
-    <span v-if="!consentGiven" class="butler-ball__hint">点我启用</span>
+    <span v-if="!consentGiven && !reception" class="butler-ball__hint">点我启用</span>
   </button>
 </template>
 
@@ -50,6 +50,7 @@ import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../../stores/agent'
 import { useButlerWorkbenchTrayStore } from '../../stores/butlerWorkbenchTray'
 import { useWorkbenchTheme } from '../../composables/useWorkbenchTheme'
+import { CORP_RECEPTION_NAME } from '../../content/siteKnowledge'
 import { saveCorpBallPosition } from '../../corp-butler/corpBallPosition'
 
 const agentStore = useAgentStore()
@@ -61,10 +62,12 @@ const props = defineProps<{
   isSpeaking?: boolean
   forceLight?: boolean
   corpMode?: boolean
+  reception?: boolean
   /** 管理员账号使用男版；普通用户与官网统一女版小 C。 */
   maleAvatar?: boolean
 }>()
 
+const label = computed(() => props.reception ? CORP_RECEPTION_NAME : '小C助理')
 const avatarFileName = computed(() => (props.maleAvatar ? 'ai-butler-male-avatar-v1.jpg' : 'ai-butler-female-avatar-v1.png'))
 
 /** 官网固定女版；市场内按 maleAvatar 切换管理员男版 / 普通女版。 */

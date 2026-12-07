@@ -178,6 +178,22 @@ def public_commercial_terms() -> dict[str, Any]:
     return dict(data)
 
 
+def public_software_price_summary() -> str:
+    """Quote the active checkout catalog and commercial terms for public consultations."""
+    plan = account_license_plan(STANDARD_PLAN_ID)
+    terms = public_commercial_terms()
+    parts = []
+    if plan:
+        parts.append(f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，已购标准功能永久使用。")
+    minimum = terms.get("customization_from_cents")
+    if isinstance(minimum, int) and minimum >= 0:
+        parts.append(f"业务定制 {minimum / 100:,g} 元起，按确认的范围报价。")
+    if terms.get("ai_billing") == "usage":
+        parts.append("AI 使用费按实际用量另计。")
+    parts.append("查看[官网价格说明](/pricing.html)。")
+    return "".join(parts)
+
+
 __all__ = [
     "ACCOUNT_LICENSE_PLANS",
     "LEGACY_ACCOUNT_LICENSE_PLANS",

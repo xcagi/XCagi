@@ -13,6 +13,7 @@ import AgentVoiceInput from '../AgentVoiceInput.vue'
 
 const props = defineProps<{
   corpMode: boolean
+  reception?: boolean
   isLightTheme: boolean
   draft: string
   hasPendingImage: boolean
@@ -116,7 +117,7 @@ defineExpose({ autoResize })
           ref="textareaRef"
           :value="draft"
           class="panel-input"
-          placeholder="说点什么…"
+          :placeholder="reception ? '请输入您想咨询的问题…' : '说点什么…'"
           rows="1"
           aria-label="发送消息"
           @compositionstart="onCompositionStart"

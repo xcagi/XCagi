@@ -1,53 +1,9 @@
-/** 官网小C：同意后主动介绍当前页（TTS + 中文字幕）。软件工作台不挂字幕。 */
-
-import { getCorpPageKnowledge, resolveCorpPageId } from '../content/siteKnowledge'
+/** 官网会话可选的逐句朗读与字幕。 */
 import { beginTtsSubtitles, endTtsSubtitles, isTtsSubtitleSession, setTtsSubtitleIndex } from '../composables/ttsSubtitleStore'
 import { splitSentences } from '../utils/ttsSentenceSplit'
 import { cleanTextForTts } from '../utils/ttsTextClean'
 
-export const CORP_PROACTIVE_INTRO_KEY = 'xc_corp_proactive_intro'
-const SESSION_PREFIX = 'xc-corp-intro-done:'
 const CORP_TTS_PATH = '/api/agent/butler/corp-tts'
-
-export function isCorpProactiveIntroEnabled(): boolean {
-  try {
-    const v = localStorage.getItem(CORP_PROACTIVE_INTRO_KEY)
-    if (v === '0' || v === 'false') return false
-    return true
-  } catch {
-    return true
-  }
-}
-
-export function setCorpProactiveIntroEnabled(on: boolean): void {
-  try {
-    localStorage.setItem(CORP_PROACTIVE_INTRO_KEY, on ? '1' : '0')
-  } catch {
-    // ignore
-  }
-}
-
-export function hasIntroducedPageThisSession(pageId: string): boolean {
-  try {
-    return sessionStorage.getItem(SESSION_PREFIX + pageId) === '1'
-  } catch {
-    return false
-  }
-}
-
-export function markPageIntroduced(pageId: string): void {
-  try {
-    sessionStorage.setItem(SESSION_PREFIX + pageId, '1')
-  } catch {
-    // ignore
-  }
-}
-
-function clip(text: string, max: number): string {
-  const t = (text || '').replace(/\s+/g, ' ').trim()
-  if (t.length <= max) return t
-  return `${t.slice(0, Math.max(0, max - 1))}…`
-}
 
 /** 页面位置元叙述：不进官网口播，也不进字幕。 */
 const CORP_PAGE_CONTEXT_CLAUSE =
@@ -62,25 +18,6 @@ export function stripCorpPageContextNarration(text: string): string {
     .trim()
 }
 
-/** 生成适合朗读的短介绍：问候后只留产品内容，不说「你现在在…」。 */
-export function buildCorpPageIntroScript(pathname: string): {
-  pageId: string
-  text: string
-} {
-  const pageId = resolveCorpPageId(pathname)
-  const page = getCorpPageKnowledge(pageId, pathname)
-  const body = stripCorpPageContextNarration(clip(page.summary || page.welcomeDesc || '', 72))
-  const text = clip(
-    stripCorpPageContextNarration(
-      body
-        ? `嗨，我是小C。${body}有需要直接问我，或点快捷问题。`
-        : '嗨，我是小C。想了解产品、案例或预约沟通，直接跟我说，或点快捷问题就行。',
-    ),
-    140,
-  )
-  return { pageId, text }
-}
-
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false
   try {
@@ -92,6 +29,7 @@ export function prefersReducedMotion(): boolean {
 
 let corpIntroAudio: HTMLAudioElement | null = null
 let corpSubtitleGen = 0
+let finishPlayingSentence: (() => void) | undefined
 
 export function stopCorpIntroSpeech(): void {
   if (typeof window === 'undefined') return
@@ -104,6 +42,7 @@ export function stopCorpIntroSpeech(): void {
       // ignore
     }
     corpIntroAudio = null
+    finishPlayingSentence?.()
   }
   endTtsSubtitles(corpSubtitleGen)
 }
@@ -137,8 +76,10 @@ function playDataUri(uri: string, gen: number): Promise<void> {
     corpIntroAudio = a
     const done = () => {
       if (corpIntroAudio === a) corpIntroAudio = null
+      if (finishPlayingSentence === done) finishPlayingSentence = undefined
       resolve()
     }
+    finishPlayingSentence = done
     a.onended = done
     a.onerror = done
     void a.play().catch(done)

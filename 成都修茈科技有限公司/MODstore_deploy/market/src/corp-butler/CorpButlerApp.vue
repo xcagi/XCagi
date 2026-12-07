@@ -1,5 +1,5 @@
 <template>
-  <CorpButlerRoot />
+  <CorpButlerRoot reception />
 </template>
 
 <script setup lang="ts">
