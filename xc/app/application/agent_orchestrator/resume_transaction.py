@@ -27,6 +27,10 @@ from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord, AgentTas
 from app.domain.task_lifecycle.adapters import WAITING_STATES, execution_transition_allowed
 
 
+class VerificationLeaseExpired(ApprovalGrantError):
+    """The current observer needs a fresh lease before it can finalize this run."""
+
+
 def _verified_xiaox_child_effects(db: Any, run: AgentRun, effects: list[str]) -> set[str]:
     """Settle only an exact delegated step from its current independent SQL receipt."""
     from app.application.agent_orchestrator.result_verification import verified_effect_receipt
@@ -383,7 +387,6 @@ def retry_and_enqueue(
             from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 
             recovery = run.metadata.get(VERIFICATION_RECOVERY_KEY) or {}
-            now = time.time() if verification_time is None else verification_time
             resume_checkpoint = verification_can_resume_checkpoint(run)
             if resume_checkpoint and (
                 execution is None
@@ -396,9 +399,7 @@ def retry_and_enqueue(
             if (
                 execution is None
                 or recovery.get("lease_token") != verification_lease_token
-                or float(recovery.get("lease_until") or 0) <= now
                 or principal_id != run.user_id
-                or execution is None
                 or (execution.task_id, execution.user_id, execution.tenant_id)
                 != (task_id_of_run(run), run.user_id, tenant_id_of_run(run))
                 or runtime_context
@@ -412,6 +413,9 @@ def retry_and_enqueue(
             # cannot clear an outstanding effect, nor renew a login/approval.
             if SessionBook(db).get("agent", tenant_id_of_run(run), run.run_id).get("effects"):
                 raise ApprovalGrantError("原任务仍有未结清副作用，核验只能更新观察")
+            now = time.time() if verification_time is None else verification_time
+            if float(recovery.get("lease_until") or 0) <= now:
+                raise VerificationLeaseExpired("原核验观察租约已过期，需要重新核验")
             if resume_checkpoint:
                 reason = "verified_checkpoint_receipts"
             run.metadata[VERIFICATION_RECOVERY_KEY] = {

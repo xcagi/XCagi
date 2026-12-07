@@ -697,7 +697,10 @@ def recover_stopped_verification(
 ) -> dict[str, Any] | None:
     """Only read original facts; an unknown queue/effect can never be reopened."""
     from app.application.agent_orchestrator.approval_grant import ApprovalGrantError
-    from app.application.agent_orchestrator.resume_transaction import retry_and_enqueue
+    from app.application.agent_orchestrator.resume_transaction import (
+        VerificationLeaseExpired,
+        retry_and_enqueue,
+    )
     from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 
     repository = repository or get_agent_run_repository()
@@ -769,10 +772,12 @@ def recover_stopped_verification(
                                 if resume_checkpoint
                                 else "verified_completed_receipts",
                             }
+                    except VerificationLeaseExpired:
+                        result = {"status": "pending", "reason_code": "verification_lease_expired"}
                     except ApprovalGrantError:
                         # A read may confirm a fact without granting authority to
                         # clear an unknown queue/effect or restart a changed task.
-                        result["reason_code"] = "verification_finalization_blocked"
+                        result["reason_code"] = "verification_finalization_denied"
             except VerificationRecoveryError as exc:
                 result = {
                     "status": (
@@ -795,12 +800,14 @@ def recover_stopped_verification(
             not in {
                 "verification_authorization_unavailable",
                 "verification_receipt_or_queue_changed",
+                "verification_lease_expired",
             }
             and result["status"] != "not_recoverable"
         ):
             # A competing valid read can supersede our verdict before the retry
             # transaction. Its retained report determines whether to keep polling.
             result["status"] = "observed" if _observed(verification_report(current)) else "pending"
+        finished_at = time.time() if now is None else current_time
         previous = copy.deepcopy(current)
         current.metadata[_KEY] = {
             **result,
@@ -812,7 +819,7 @@ def recover_stopped_verification(
             "attempt": attempt,
             "lease_until": 0,
             "next_attempt_at": (
-                current_time + min(300, 5 * 2 ** min(attempt, 6))
+                finished_at + min(300, 5 * 2 ** min(attempt, 6))
                 if result["status"] == "pending"
                 else 0
             ),

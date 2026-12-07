@@ -398,6 +398,66 @@ def test_pending_source_backoff_then_original_graph_finalizes_without_new_call(p
     assert len(runtime.observed) == 2
 
 
+def test_expired_observer_rechecks_original_receipt_after_backoff(pending_receipt, monkeypatch):
+    from app.application.agent_orchestrator import (
+        resume_transaction,
+        verification_readback,
+        verification_recovery,
+    )
+
+    runtime = pending_receipt
+    original = runtime.repo.get(runtime.run.run_id)
+    execution = runtime.queue.get(original.run_id)
+    read = verification_readback.verify_independent_result
+    clock = SimpleNamespace(now=1000)
+    clock.time = lambda: clock.now
+    tokens = []
+
+    def slow_first_read(**kwargs):
+        state = runtime.repo.get(original.run_id).metadata[KEY]
+        tokens.append(state["lease_token"])
+        if len(tokens) == 1:
+            clock.now = state["lease_until"]
+        return read(**kwargs)
+
+    monkeypatch.setattr(verification_readback, "verify_independent_result", slow_first_read)
+    monkeypatch.setattr(verification_recovery, "time", clock)
+    monkeypatch.setattr(resume_transaction, "time", clock)
+    assert reconcile_pending_verifications(repository=runtime.repo) == 1
+    waiting = runtime.repo.get(original.run_id)
+    assert waiting.status == "blocked" and runtime.queue.get(original.run_id).state == "blocked"
+    assert waiting.metadata[KEY]["status"] == "pending"
+    assert waiting.metadata[KEY]["reason_code"] == "verification_lease_expired"
+    assert waiting.metadata[KEY]["next_attempt_at"] > clock.now
+
+    restarted = SQLAlchemyAgentRunRepository(session_factory=runtime.actor.factory)
+    assert reconcile_pending_verifications(repository=restarted) == 0
+    clock.now = waiting.metadata[KEY]["next_attempt_at"]
+    assert reconcile_pending_verifications(repository=restarted) == 1
+    assert reconcile_pending_verifications(repository=restarted) == 0
+    assert len(tokens) == 2 and tokens[0] != tokens[1]
+    assert runtime.queue.get(original.run_id).execution_count == execution.execution_count
+    dispatcher = AgentTaskDispatcher(run_repository=restarted, execution_repository=runtime.queue)
+    claim = runtime.queue.claim("finalization-only", lease_seconds=60, run_id=original.run_id)
+    dispatcher._execute_claim(claim, "finalization-only")
+    finished = restarted.get(original.run_id)
+    assert finished.status == "completed"
+    assert finished.steps[0].attempt_count == original.steps[0].attempt_count
+    assert [(c.call_id, c.output, c.cost_units) for c in finished.tool_calls] == [
+        (c.call_id, c.output, c.cost_units) for c in original.tool_calls
+    ]
+
+
+def test_legacy_blocked_finalization_is_rechecked_once(pending_receipt):
+    runtime = pending_receipt
+    run = runtime.repo.get(runtime.run.run_id)
+    run.metadata[KEY] = {"status": "observed", "reason_code": "verification_finalization_blocked"}
+    runtime.repo.save(run)
+    assert _recover(runtime) == 1
+    assert runtime.repo.get(run.run_id).status == "queued"
+    assert _recover(runtime) == 0
+
+
 def test_sql_due_filter_skips_unrelated_delayed_and_malformed_rows_before_limit(pending_receipt):
     runtime = pending_receipt
     for index in range(12):
