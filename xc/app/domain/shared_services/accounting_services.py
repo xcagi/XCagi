@@ -57,8 +57,6 @@ def query_financial_ledger(
         if end_date:
             q = q.filter(JournalEntry.journal_date <= end_date)
         q = q.order_by(JournalEntry.journal_date.desc(), JournalEntry.id.desc())
-        total = q.count()
-        entries = q.offset((page - 1) * per_page).limit(per_page).all()
 
         if account_id is not None or account_code:
             account = (
@@ -72,37 +70,57 @@ def query_financial_ledger(
             )
             if account is None:
                 return {"success": False, "message": "科目不存在", "data": []}
-            lines = []
-            for entry in entries:
-                for line in entry.lines:
-                    if account_id is not None and line.account_id != account_id:
-                        continue
-                    if account_code and line.account_code != account_code:
-                        continue
-                    lines.append(
-                        {
-                            "entry_id": entry.id,
-                            "entry_no": entry.entry_no,
-                            "journal_date": (
-                                entry.journal_date.isoformat() if entry.journal_date else None
-                            ),
-                            "description": entry.description,
-                            "account_code": line.account_code,
-                            "account_name": line.account_name,
-                            "debit": _to_float(line.debit),
-                            "credit": _to_float(line.credit),
-                            "partner_name": line.partner_name,
-                            "reference": line.reference,
-                        }
-                    )
+            # A filtered ledger page contains matching journal lines, not
+            # a page of unrelated journal entries. Keep both sides within
+            # the same tenant, including the controlled legacy NULL scope.
+            line_query = q.join(
+                JournalEntryLine,
+                (JournalEntryLine.entry_id == JournalEntry.id)
+                & JournalEntryLine.tenant_id.is_not_distinct_from(JournalEntry.tenant_id),
+            ).with_entities(
+                JournalEntryLine,
+                JournalEntry.id,
+                JournalEntry.entry_no,
+                JournalEntry.journal_date,
+                JournalEntry.description,
+            )
+            if account_id is not None:
+                line_query = line_query.filter(JournalEntryLine.account_id == account_id)
+            if account_code:
+                line_query = line_query.filter(JournalEntryLine.account_code == account_code)
+            total = line_query.order_by(None).count()
+            rows = (
+                line_query.order_by(JournalEntryLine.id.asc())
+                .offset((page - 1) * per_page)
+                .limit(per_page)
+                .all()
+            )
+            lines = [
+                {
+                    "entry_id": entry_id,
+                    "entry_no": entry_no,
+                    "journal_date": journal_date.isoformat() if journal_date else None,
+                    "description": description,
+                    "account_code": line.account_code,
+                    "account_name": line.account_name,
+                    "debit": _to_float(line.debit),
+                    "credit": _to_float(line.credit),
+                    "partner_name": line.partner_name,
+                    "reference": line.reference,
+                }
+                for line, entry_id, entry_no, journal_date, description in rows
+            ]
             return {
                 "success": True,
                 "data": lines,
-                "total": len(lines),
+                "total": total,
                 "page": page,
                 "per_page": per_page,
                 "account": account.to_dict(),
             }
+
+        total = q.count()
+        entries = q.offset((page - 1) * per_page).limit(per_page).all()
 
         return {
             "success": True,
