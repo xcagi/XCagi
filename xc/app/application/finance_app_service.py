@@ -7,7 +7,7 @@ from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import and_, case, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import contains_eager
 
@@ -517,37 +517,55 @@ class FinanceAppService:
         import calendar
 
         target_year = year or utc_now_naive().year
+        year_start = date(target_year, 1, 1)
+        year_end = date(target_year, 12, 31)
+        month_bounds = [
+            (date(target_year, m, 1), date(target_year, m, calendar.monthrange(target_year, m)[1]))
+            for m in range(1, 13)
+        ]
+        # SQLite date extraction can round the last microsecond into the next
+        # month. Use the original inclusive bounds on both database engines.
+        shipment_month = case(
+            *(
+                (
+                    and_(
+                        ShipmentRecord.created_at >= datetime.combine(start, time.min),
+                        ShipmentRecord.created_at <= datetime.combine(end, time.max),
+                    ),
+                    m,
+                )
+                for m, (start, end) in enumerate(month_bounds, 1)
+            )
+        )
+        purchase_month = case(
+            *(
+                (and_(PurchaseOrder.order_date >= start, PurchaseOrder.order_date <= end), m)
+                for m, (start, end) in enumerate(month_bounds, 1)
+            )
+        )
         with get_db() as db:
+            revenue_by_month = dict(
+                db.query(shipment_month, func.sum(ShipmentRecord.amount))
+                .filter(
+                    ShipmentRecord.created_at >= datetime.combine(year_start, time.min),
+                    ShipmentRecord.created_at <= datetime.combine(year_end, time.max),
+                )
+                .group_by(shipment_month)
+                .all()
+            )
+            cost_by_month = dict(
+                db.query(purchase_month, func.sum(PurchaseOrder.paid_amount))
+                .filter(
+                    PurchaseOrder.order_date >= year_start,
+                    PurchaseOrder.order_date <= year_end,
+                )
+                .group_by(purchase_month)
+                .all()
+            )
             months = []
             for m in range(1, 13):
-                month_start = date(target_year, m, 1)
-                last_day = calendar.monthrange(target_year, m)[1]
-                month_end = date(target_year, m, last_day)
-
-                revenue = (
-                    _to_float(
-                        db.query(func.sum(ShipmentRecord.amount))
-                        .filter(
-                            ShipmentRecord.created_at >= datetime.combine(month_start, time.min),
-                            ShipmentRecord.created_at <= datetime.combine(month_end, time.max),
-                        )
-                        .scalar()
-                    )
-                    or 0.0
-                )
-
-                cost = (
-                    _to_float(
-                        db.query(func.sum(PurchaseOrder.paid_amount))
-                        .filter(
-                            PurchaseOrder.order_date >= month_start,
-                            PurchaseOrder.order_date <= month_end,
-                        )
-                        .scalar()
-                    )
-                    or 0.0
-                )
-
+                revenue = _to_float(revenue_by_month.get(m)) or 0.0
+                cost = _to_float(cost_by_month.get(m)) or 0.0
                 months.append(
                     {
                         "month": f"{target_year}-{m:02d}",
@@ -556,7 +574,6 @@ class FinanceAppService:
                         "profit": round(revenue - cost, 2),
                     }
                 )
-
             return {"success": True, "data": months, "year": target_year}
 
 

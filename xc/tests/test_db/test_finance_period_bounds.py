@@ -5,6 +5,7 @@ from datetime import date, datetime
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from app.db.models import FinancialTransaction, PurchaseOrder, ShipmentRecord, Supplier
 from app.fastapi_routes.finance import router
@@ -120,3 +121,24 @@ def test_dashboard_manual_flows_follow_report_period(finance_client, period, rec
     assert response.status_code == 200
     data = response.json()["data"]
     assert (data["manual_receipt"], data["manual_payment"]) == (receipt, payment)
+
+
+def test_monthly_trend_uses_two_aggregate_queries(finance_client, tmp_sqlite_db):
+    engine, _ = tmp_sqlite_db
+    statements = []
+
+    def record_aggregate(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and "sum(" in statement.lower():
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record_aggregate)
+    try:
+        response = finance_client.get("/api/finance/trend", params={"year": 2024})
+    finally:
+        event.remove(engine, "before_cursor_execute", record_aggregate)
+    assert response.status_code == 200
+    months = response.json()["data"]
+    assert len(months) == 12
+    assert months[0] == {"month": "2024-01", "revenue": 0, "cost": 0, "profit": 0}
+    assert months[1] == {"month": "2024-02", "revenue": 180, "cost": 50, "profit": 130}
+    assert len(statements) == 2
