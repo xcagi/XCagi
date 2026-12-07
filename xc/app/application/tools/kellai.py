@@ -41,11 +41,22 @@ def delivery_request_id(run_id: str, step_id: str) -> str:
     return "agent_" + hashlib.sha256(f"{run_id}:{step_id}".encode()).hexdigest()[:48]
 
 
-def _approved_request_id(
+def delivery_origin(run) -> dict[str, str]:
+    """Correlate a provider receipt without disclosing a bearer grant or session."""
+    from app.application.agent_orchestrator.task_context import task_id_of_run
+
+    receipt = run.metadata.get("approval_receipt") or {}
+    return {
+        "task_id": task_id_of_run(run),
+        "approval_id": str(receipt.get("grant_id") or receipt.get("approval_request_id") or ""),
+    }
+
+
+def _approved_delivery(
     params: dict[str, Any],
     context: dict[str, Any],
     connection: dict[str, Any] | None = None,
-) -> str:
+) -> dict[str, str]:
     """Revalidate the persisted approved action, never model-supplied approval flags."""
     from app.application.agent_orchestrator.approval_grant import (
         _params_hash,
@@ -119,7 +130,10 @@ def _approved_request_id(
             raise PermissionError("发送审批计划已变化")
     else:
         raise PermissionError("缺少发送审批凭据")
-    return delivery_request_id(run.run_id, step.step_id)
+    return {
+        "client_request_id": delivery_request_id(run.run_id, step.step_id),
+        **delivery_origin(run),
+    }
 
 
 def execute_kellai(action: str, params: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
@@ -137,8 +151,9 @@ def execute_kellai(action: str, params: dict[str, Any], context: dict[str, Any])
         connection = _connection(context, action)
         body = None
         if action == "send":
-            request_id = _approved_request_id(params, context, connection)
-            body = {**params, "client_request_id": request_id}
+            origin = _approved_delivery(params, context, connection)
+            request_id = origin["client_request_id"]
+            body = {**params, **origin}
             path = "messages/send"
         elif action == "receipt":
             path = f"messages/requests/{params['client_request_id']}"
