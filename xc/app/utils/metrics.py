@@ -252,21 +252,17 @@ mod_install_total = Counter(
 )
 
 
-def _normalize_endpoint(path: str) -> str:
-    if not path or path == "/":
-        return "/"
-    parts = path.strip("/").split("/")
-    normalized: list[str] = []
-    for part in parts:
-        if part.isdigit() or (len(part) > 8 and part.replace("-", "").isalnum()):
-            normalized.append("{id}")
-        else:
-            normalized.append(part)
-    return "/" + "/".join(normalized)
+_HTTP_SLI_METHODS = frozenset(
+    ("GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH")
+)
 
 
-def record_http_request(method: str, path: str, status_code: int, duration_seconds: float) -> None:
-    endpoint = _normalize_endpoint(path)
+def record_http_request(
+    method: str, route_template: str | None, status_code: int, duration_seconds: float
+) -> None:
+    """Record a trusted router template, not the client-controlled raw URL."""
+    endpoint = route_template or "__unmatched__"
+    method = method if method in _HTTP_SLI_METHODS else "OTHER"
     try:
         api_requests_total.labels(method=method, endpoint=endpoint, status=str(status_code)).inc()
         api_request_duration_seconds.labels(method=method, endpoint=endpoint).observe(
