@@ -27,7 +27,7 @@ _PATH = re.compile(
     r"(?:channels|data-status|customers(?:\?limit=[0-9]+)?|"
     r"customers/[0-9]+/conversations(?:\?(?:limit=[0-9]+|"
     r"message_id=(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+&limit=1))?|"
-    r"messages/send|messages/requests/[A-Za-z0-9_-]{12,128}(?:/provider-message)?)"
+    r"messages/send|messages/requests/[A-Za-z0-9_-]{12,128}(?:/provider-message|/provider-reply\?message_id=[1-9][0-9]{0,18})?)"
 )
 
 
@@ -46,7 +46,7 @@ def request_kellai(
     from app.domain.shared_services.kellai_credentials import KellaiCredentialError
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
-    if path.endswith("/provider-message"):
+    if path.endswith("/provider-message") or "/provider-reply?" in path:
         scope = "customer_conversations.read"
     elif path.startswith("messages/"):
         scope = "messages.send"
@@ -78,7 +78,7 @@ def _dispatch(path, token, body, opener):
         str((body or {}).get("client_request_id") or "")
         if path == "messages/send"
         else path.removeprefix("messages/requests/")
-        if path.startswith("messages/requests/") and not path.endswith("/provider-message")
+        if path.startswith("messages/requests/") and path.count("/") == 2
         else ""
     )
     request = urllib.request.Request(
