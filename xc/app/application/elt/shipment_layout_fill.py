@@ -20,7 +20,7 @@ from typing import Any, cast
 
 from openpyxl.cell.cell import MergedCell
 from openpyxl.formula.tokenizer import Token, Tokenizer, TokenizerError
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.workbook.workbook import Workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -179,18 +179,24 @@ def _expand_formulas(
             raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式包含复杂公式引用")
         if len(parts) == 2 and all(re.fullmatch(r"\$?[1-9]\d*", part) for part in parts):
             raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式包含整行公式引用")
-        matches = [_FORMULA_REF.fullmatch(part) for part in parts]
-        if any(match is None for match in matches):
-            return value  # Named ranges and entire-column references are not A1 cells.
+        matches = []
+        for part in parts:
+            match = _FORMULA_REF.fullmatch(part)
+            if match is None or column_index_from_string(match.group(2)) > 16384 or int(match.group(4)) > 1048576:
+                return value  # Named ranges and entire-column references are not A1 cells.
+            matches.append(match)
         rows = [int(match.group(4)) for match in matches]
-        # The trailing end of a detail range grows to include the added lines.
-        expand_end = len(rows) == 2 and rows[0] <= rows[1] == last_slot
+        # A detail range's high endpoint grows, including reversed ranges.
+        expand_index = None
+        if len(rows) == 2 and max(rows) == last_slot:
+            expand_index = 1 if rows[1] >= rows[0] else 0
         shifted = []
         for index, match in enumerate(matches):
-            assert match is not None
             row_number = rows[index]
-            if row_number >= old_total_row or (expand_end and index == 1):
+            if row_number >= old_total_row or index == expand_index:
                 row_number += extra
+            if row_number > 1048576:
+                raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式公式引用超出工作表范围")
             shifted.append(f"{match.group(1)}{match.group(2)}{match.group(3)}{row_number}")
         return (prefix + separator if separator else "") + ":".join(shifted)
 
