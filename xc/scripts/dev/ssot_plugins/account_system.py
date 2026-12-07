@@ -61,14 +61,13 @@ EXPECTED_PRESET_IDS = (
     "通用",
     "饰品包装",
     "涂料",
-    "考勤",
     "批发",
     "电商",
     "餐饮",
     "物流",
     "管理端",
 )
-REGISTERABLE_INDUSTRIES = tuple(i for i in EXPECTED_PRESET_IDS if i not in {"管理端", "考勤"})
+REGISTERABLE_INDUSTRIES = tuple(i for i in EXPECTED_PRESET_IDS if i != "管理端")
 REQUIRED_DOC_SNIPPETS = (
     "## 零、产品端与分发矩阵",
     "## 一、四维真相源",
@@ -327,7 +326,8 @@ def _check_industries(errors: list[str]) -> None:
     if not isinstance(preset_map, dict):
         errors.append("industry_presets.presets 必须是 object")
         preset_map = {}
-    for industry_id in EXPECTED_PRESET_IDS:
+    # Historical runtime vocabulary is readable, never an active selection ID.
+    for industry_id in (*EXPECTED_PRESET_IDS, *(baseline.get("legacy_only_industry_ids") or [])):
         item = preset_map.get(industry_id)
         if not isinstance(item, dict):
             errors.append(f"industry_presets.presets 缺少 {industry_id}")
