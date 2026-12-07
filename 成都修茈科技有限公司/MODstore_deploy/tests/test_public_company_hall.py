@@ -157,3 +157,89 @@ def test_publicize_feed_text_hides_json_dump_instruction():
     assert "JSON" not in summary
     assert "提示词已隐藏" in summary or "事故巡检" in summary
     assert "不要直接倾倒" not in detail
+
+
+def test_hall_isolates_shanghai_days_for_actions_metrics_and_published_board(monkeypatch, tmp_path):
+    from datetime import UTC, datetime
+
+    from modstore_server import models, public_company_hall
+    from modstore_server.digest_action_items import parse_and_store_action_items
+    from modstore_server.public_action_board import write_public_action_board
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2030, 4, 1, 16, 20, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(public_company_hall, "datetime", FrozenDateTime)
+    monkeypatch.setenv("MODSTORE_DB_PATH", str(tmp_path / "hall.sqlite"))
+    monkeypatch.setenv("MODSTORE_PYTEST_USE_SQLITE", "1")
+    monkeypatch.setenv("MODSTORE_ACTION_ITEMS_KEEP_LOW_SIGNAL", "1")
+    monkeypatch.setenv("MODSTORE_PUBLIC_OUTPUT_ROOT", str(tmp_path))
+    models.init_db()
+
+    previous, today, tomorrow = "2030-04-01", "2030-04-02", "2030-04-03"
+    owner = "daily-orchestrator"
+    parse_and_store_action_items(
+        day=previous,
+        record_id=1,
+        patches_markdown="## [daily-orchestrator] 每日编排员\n- **P0** 昨日行动条目",
+        updates_markdown="",
+        rt_version="1",
+    )
+    with models.get_session_factory()() as session:
+        user = models.User(username="hall-day-test", email="hall@example.org", password_hash="x")
+        session.add(user)
+        session.flush()
+        for stamp, name in (
+            ("2030-04-01T15:59:59", "昨晚的执行"),
+            ("2030-04-01T16:00:00", "北京时间零点执行"),
+            ("2030-04-01T16:21:00", "快照之后的执行"),
+        ):
+            session.add(models.EmployeeExecutionMetric(
+                user_id=user.id, employee_id=owner, task=name, status="success",
+                created_at=datetime.fromisoformat(stamp),
+            ))
+        session.commit()
+
+    # A republished historical digest must not replace the live hall's only static file.
+    assert write_public_action_board(day=previous)["ok"]
+    stored = json.loads((tmp_path / "download-company-hall.json").read_text())
+    assert stored["day"] == today
+
+    current = build_public_company_hall()
+    worker = next(e for e in current["employees"] if e["employee_id"] == owner)
+    assert (current["day"], current["calendar_day"], current["day_stale"]) == (today, today, False)
+    assert worker["presence"] == "working"
+    assert (worker["runs_24h"], worker["open_action_items"]) == (1, 0)
+    assert current["board"]["breakpoints_total"] == 0
+    assert [(f["day"], f["ts"], f["text"]) for f in current["feed"]] == [
+        (today, "00:00", "北京时间零点执行")
+    ]
+
+    historical = build_public_company_hall(day=previous)
+    worker = next(e for e in historical["employees"] if e["employee_id"] == owner)
+    assert historical["day"] == previous
+    assert worker["presence"] == "alert"
+    assert (worker["runs_24h"], worker["open_action_items"]) == (1, 1)
+    assert historical["board"]["breakpoints_total"] == 1
+
+    empty = build_public_company_hall(day=tomorrow)
+    assert empty["day"] == tomorrow
+    assert empty["counts"]["idle"] == empty["counts"]["roster"] == 12
+    assert empty["feed"] == []
+    assert empty["report"] == {"busiest_dept": None, "mvp": None}
+
+    # Same-day static evidence is usable when the DB has no action rows.
+    item = {"day": today, "employee_id": owner, "status": "blocked", "title": "核对订单"}
+    snapshot = {"day": today, "trajectory": [item]}
+    board_file = tmp_path / "download-action-board.json"
+    board_file.write_text(json.dumps(snapshot))
+    assert build_public_company_hall()["counts"]["alert"] == 1
+    board_file.write_text(json.dumps({**snapshot, "calendar_day": previous}))
+    assert build_public_company_hall()["counts"]["alert"] == 0
+    board_file.write_text(json.dumps({**snapshot, "day_stale": True}))
+    assert build_public_company_hall()["counts"]["alert"] == 0
+    item["day"] = previous
+    board_file.write_text(json.dumps(snapshot))
+    assert build_public_company_hall()["counts"]["alert"] == 0

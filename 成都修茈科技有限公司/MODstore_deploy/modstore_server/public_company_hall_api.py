@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from datetime import date
+from typing import Annotated
 
 from fastapi import APIRouter, Query
 
@@ -16,12 +17,12 @@ router = APIRouter(prefix="/api/public/company-hall", tags=["public"])
 
 @router.get("", summary="官网世界意志公司大厅（脱敏只读）")
 async def get_public_company_hall(
-    day: Optional[str] = Query(None, description="可选日历日 YYYY-MM-DD"),
+    day: Annotated[date | None, Query(description="可选日历日 YYYY-MM-DD")] = None,
 ):
     from modstore_server.public_company_hall import build_public_company_hall
 
     try:
-        data = build_public_company_hall(day=day)
+        data = build_public_company_hall(day=day.isoformat() if day else None)
         return {"ok": True, "data": data}
     except RECOVERABLE_ERRORS:
         logger.exception("public company hall failed")
