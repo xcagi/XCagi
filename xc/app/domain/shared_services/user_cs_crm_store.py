@@ -178,8 +178,13 @@ def create_crm_invoice_for_pipeline(
     username: str = "",
 ) -> dict[str, Any]:
     _ = username
-    opp = _ensure_opportunity(int(market_user_id))
-    oid = int(opportunity_id or opp.get("id") or 0)
+    uid = int(market_user_id)
+    if uid <= 0:
+        raise ValueError("market_user_id 无效")
+    # Explicit opportunity IDs must never create a replacement customer record.
+    oid = int(opportunity_id or 0)
+    if not oid:
+        oid = int(_ensure_opportunity(uid).get("id") or 0)
     now = _now_iso()
     invoice_no = f"INV-{int(market_user_id)}-{uuid.uuid4().hex[:8].upper()}"
     with _connect() as conn:
@@ -187,10 +192,13 @@ def create_crm_invoice_for_pipeline(
             """
             INSERT INTO cs_crm_invoices
             (market_user_id, opportunity_id, invoice_no, amount_cents, status, issued_at, created_at)
-            VALUES (?, ?, ?, ?, 'issued', ?, ?)
+            SELECT market_user_id, id, ?, ?, 'issued', ?, ?
+            FROM cs_crm_opportunities WHERE id = ? AND market_user_id = ?
             """,
-            (int(market_user_id), oid, invoice_no, int(amount_cents), now, now),
+            (invoice_no, int(amount_cents), now, now, oid, uid),
         )
+        if cur.rowcount != 1:
+            raise ValueError("商机不存在或与客户不匹配")
         iid = int(cur.lastrowid)
     return {
         "id": iid,
@@ -232,6 +240,17 @@ def list_crm_invoices(
         ).fetchall()
     items = [dict(r) for r in rows]
     return {"items": items, "total": int(total), "limit": int(limit), "offset": int(offset)}
+
+
+def list_invoices_for_users(market_user_ids: set[int], *, limit: int) -> list[dict[str, Any]]:
+    """Read the newest invoices within the complete set of host-authorized accounts."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM cs_crm_invoices "
+            "WHERE market_user_id IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT ?",
+            (json.dumps(sorted(market_user_ids)), limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def summarize_invoices_for_users(market_user_ids: set[int]) -> tuple[int, int]:

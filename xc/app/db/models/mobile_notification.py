@@ -1,7 +1,8 @@
 """移动端自建推送：离线通知队列（outbox）。
 
 极光移除后,后台送达靠这条队列:notify_user 把通知入队,客户端
-`/api/notifications/pending`(WorkManager 轮询)拉取并标记 delivered。
+`/api/mobile/v1/notifications/pending/ack-required` (WorkManager 轮询)只读拉取，
+客户端通知提交后通过 `/notifications/{notification_id}/delivered` 确认。
 """
 
 from __future__ import annotations

@@ -191,3 +191,85 @@ class TestAgingReport:
         with tenant_scope(1):
             result = svc.aging_report("unknown", 200)
             assert result["success"] is False
+
+    @pytest.mark.parametrize(
+        "party_type,code,opposite,debit,credit,other_debit,other_credit",
+        [
+            ("receivable", "1122", "2201", 100, 0, 0, 40),
+            ("payable", "2201", "1122", 0, 100, 40, 0),
+        ],
+    )
+    def test_only_posted_matching_account_and_cutoff(
+        self, db_session, party_type, code, opposite, debit, credit, other_debit, other_credit
+    ):
+        as_of = date(2026, 12, 7)
+
+        def add(account_code, dr, cr, *, status="posted", days=10, partner=42):
+            result = svc.create_journal_entry(
+                {
+                    "journal_date": as_of - timedelta(days=days),
+                    "status": status,
+                    "lines": [
+                        {
+                            "account_code": account_code,
+                            "partner_id": partner,
+                            "debit": dr,
+                            "credit": cr,
+                        },
+                        {"account_code": "6001", "debit": cr, "credit": dr},
+                    ],
+                }
+            )
+            assert result["success"] is True
+            db_session.commit()
+            return result["data"]["id"]
+
+        with tenant_scope(1):
+            svc.seed_default_chart_of_accounts()
+            add(code, debit, credit)
+            add(code, debit, credit, status="draft")
+            add(opposite, other_debit, other_credit)
+            add("1001", debit, credit)
+            add(code, debit, credit, days=-1)
+            add(code, debit, credit, partner=43)
+        with tenant_scope(2):
+            add(code, debit, credit)
+        with tenant_scope(1):
+            db_session.expire_all()
+            result = svc.aging_report(party_type, 42, as_of_date=as_of)
+            assert result["success"] is True
+            assert result["total_outstanding"] == 100.0
+            assert [b["amount"] for b in result["data"]] == [100.0, 0.0, 0.0, 0.0]
+            # A posted counter-entry on the cutoff reduces the net balance,
+            # without erasing the original balance at the earlier cutoff.
+            add(code, credit, debit, days=0)
+            assert svc.aging_report(party_type, 42, as_of)["total_outstanding"] == 0.0
+            assert (
+                svc.aging_report(party_type, 42, as_of - timedelta(days=1))["total_outstanding"]
+                == 100.0
+            )
+
+    @pytest.mark.parametrize("party_type,code", [("receivable", "1122"), ("payable", "2201")])
+    def test_decimal_amounts_at_bucket_boundaries(self, db_session, party_type, code):
+        as_of = date(2026, 12, 7)
+        with tenant_scope(1):
+            for amount, days in [("0.10", 30), ("0.20", 31), ("0.30", 61), ("0.40", 91)]:
+                dr, cr = (amount, 0) if party_type == "receivable" else (0, amount)
+                result = svc.create_journal_entry(
+                    {
+                        "journal_date": as_of - timedelta(days=days),
+                        "status": "posted",
+                        "lines": [
+                            {"account_code": code, "partner_id": 42, "debit": dr, "credit": cr},
+                            {"account_code": "1001", "debit": cr, "credit": dr},
+                        ],
+                    }
+                )
+                assert result["success"] is True
+            db_session.commit()
+            db_session.expire_all()
+            result = svc.aging_report(party_type, 42, as_of)
+            assert result["success"] is True
+            assert [b["amount"] for b in result["data"]] == [0.1, 0.2, 0.3, 0.4]
+            assert result["total_outstanding"] == 1.0
+            assert all(type(b["amount"]) is float for b in result["data"])

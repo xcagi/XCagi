@@ -255,32 +255,26 @@ class ProductsService(NeuroEventPublisherMixin):
         start_time = time.perf_counter()
 
         try:
-            if self._query_optimizer and len(products_data) > 10:
-                batch_result = self._query_optimizer.batch_execute(
-                    products_data,
-                    lambda item: self._repository.create(item),
-                    batch_size=50,
-                )
-
-                duration_ms = (time.perf_counter() - start_time) * 1000
-                logger.info(
-                    f"批量添加产品完成: {batch_result.success_count} 成功, {batch_result.failed_count} 失败, 耗时 {duration_ms:.2f}ms"
-                )
-
-                self._invalidate_product_cache()
-
-                return {
-                    "success": batch_result.failed_count == 0,
-                    "data": {
-                        "success_count": batch_result.success_count,
-                        "failed_count": batch_result.failed_count,
-                        "errors": batch_result.errors[:10],
-                        "duration_ms": round(duration_ms, 2),
-                    },
-                }
-
             result = self._repository.batch_create(products_data)
             self._invalidate_product_cache()
+
+            # Preserve the legacy optimized response as a projection of the
+            # authoritative repository receipt, never a second write path.
+            if self._query_optimizer and len(products_data) > 10:
+                duration_ms = (time.perf_counter() - start_time) * 1000
+                if "success_count" in result and "failed_count" in result:
+                    result = {
+                        **result,
+                        "data": {
+                            "success_count": result["success_count"],
+                            "failed_count": result["failed_count"],
+                            "errors": [
+                                f"项目 {item['index'] + 1} 处理失败: {item['reason']}"
+                                for item in result.get("failed_products", [])[:10]
+                            ],
+                            "duration_ms": round(duration_ms, 2),
+                        },
+                    }
             return result
 
         except RECOVERABLE_ERRORS:

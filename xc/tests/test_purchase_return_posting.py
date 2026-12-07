@@ -237,6 +237,8 @@ def test_approved_return_reverses_exact_two_batches_and_one_payable(original_pur
         again = PurchaseService().post_purchase_return(data)
         assert again["success"] is True and again["idempotent"] is True
         assert again["return_id"] == result["return_id"]
+        assert again["amount"] == result["amount"]
+        assert again["bank_settlement_verified"] is False
 
         with Session(engine) as db:
             rows = db.scalars(select(PurchaseReturn)).all()
@@ -463,6 +465,8 @@ def test_partial_returns_allocate_the_original_rounded_amount(
             posted.append(Decimal(result["amount"]))
             replay = PurchaseService().post_purchase_return(payload)
             assert replay["success"] and replay["idempotent"]
+            assert replay["amount"] == result["amount"]
+            assert replay["bank_settlement_verified"] is False
         assert posted == [Decimal(amount) for amount in expected_amounts]
         with Session(engine) as db:
             returns = db.scalars(select(PurchaseReturnItem)).all()
@@ -474,3 +478,57 @@ def test_partial_returns_allocate_the_original_rounded_amount(
                 select(JournalEntry).where(JournalEntry.reference_type == "purchase_return")
             ).all()
             assert sum((row.debit_total for row in reversals), Decimal("0")) == original_amount
+
+
+@pytest.mark.parametrize("damage", ["reversed", "missing_stock", "wrong_stock", "wrong_partner"])
+def test_return_replay_refuses_invalid_original_evidence(original_purchase, monkeypatch, damage):
+    from app.domain.shared_services import accounting_services
+
+    engine, data, _ = original_purchase
+    with tenant_scope(3):
+        result = PurchaseService().post_purchase_return(data)
+        assert result["success"], result
+        if damage == "reversed":
+            monkeypatch.setattr(accounting_services, "get_db", purchase_return_posting.get_db)
+            reversal = accounting_services.journal_entry_reverse(result["journal_entry_id"])
+            assert reversal["success"], reversal
+        else:
+            with Session(engine) as db:
+                if damage == "wrong_partner":
+                    entry = db.get(JournalEntry, result["journal_entry_id"])
+                    payable = next(line for line in entry.lines if line.account_code == "2201")
+                    payable.partner_id = None
+                else:
+                    movement = db.scalars(
+                        select(InventoryTransaction).where(
+                            InventoryTransaction.reference_type == "purchase_return",
+                            InventoryTransaction.reference_id == result["return_id"],
+                        )
+                    ).first()
+                    if damage == "missing_stock":
+                        db.delete(movement)
+                    else:
+                        movement.quantity = Decimal("-99")
+                db.commit()
+        with Session(engine) as db:
+            before = (
+                db.query(InventoryTransaction).count(),
+                db.query(JournalEntry).count(),
+                db.query(PurchaseReturn).count(),
+                [(row.id, row.quantity) for row in db.scalars(
+                    select(InventoryLedger).order_by(InventoryLedger.id)
+                )],
+            )
+        replay = PurchaseService().post_purchase_return(data)
+        assert replay["success"] is False, replay
+        assert replay["reason_code"] == "return_business_conflict"
+        with Session(engine) as db:
+            after = (
+                db.query(InventoryTransaction).count(),
+                db.query(JournalEntry).count(),
+                db.query(PurchaseReturn).count(),
+                [(row.id, row.quantity) for row in db.scalars(
+                    select(InventoryLedger).order_by(InventoryLedger.id)
+                )],
+            )
+        assert after == before

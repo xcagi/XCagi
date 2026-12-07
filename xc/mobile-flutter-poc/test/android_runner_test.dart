@@ -109,7 +109,12 @@ void main() {
     expect(backgroundWork, contains('xcagi_push_poll'));
     expect(backgroundWork, contains('xcagi_lan_probe'));
     expect(backgroundWork, contains('api/mobile/v1/sync/pull'));
-    expect(backgroundWork, contains('api/mobile/v1/notifications/pending'));
+    expect(backgroundWork, contains('api/mobile/v1/notifications/pending/ack-required'));
+    expect(backgroundWork, contains(r'api/mobile/v1/notifications/$id/delivered'));
+    expect(backgroundWork, contains('|| !displayed) return Result.retry()'));
+    expect(backgroundWork, contains('areNotificationsEnabled()'));
+    expect(backgroundWork, contains('IMPORTANCE_NONE'));
+    expect(backgroundWork, contains('.setOnlyAlertOnce(true)'));
     expect(networkSecurity, contains('cleartextTrafficPermitted="true"'));
     expect(
       networkSecurity,

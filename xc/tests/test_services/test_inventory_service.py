@@ -557,6 +557,102 @@ class TestInventoryOut:
         assert test_session.query(InventoryTransaction).count() == 0
 
 
+    @pytest.mark.parametrize("status", ["active", "inactive", "deleted"])
+    @pytest.mark.parametrize("reference", ["id", "name", "default"])
+    def test_new_outbound_requires_active_warehouse(self, test_session, status, reference):
+        db = test_session
+        product = Product(name="状态核验商品")
+        warehouse = Warehouse(code="OUT-STATE", name="状态核验仓", status=status)
+        db.add_all([product, warehouse])
+        db.commit()
+        ledger = InventoryLedger(
+            product_id=product.id,
+            warehouse_id=warehouse.id,
+            quantity=Decimal("10"),
+            available_quantity=Decimal("7"),
+            reserved_quantity=Decimal("3"),
+        )
+        db.add(ledger)
+        db.commit()
+        warehouse_ref = {"id": warehouse.id, "name": warehouse.name, "default": "default"}[
+            reference
+        ]
+        with patch("app.domain.shared_services.inventory_service.get_db", _mock_get_db(db)):
+            result = InventoryService().inventory_out(product.id, warehouse_ref, 2)
+
+        assert result["success"] is (status == "active")
+        db.expire_all()
+        assert ledger.quantity == Decimal("8" if status == "active" else "10")
+        assert ledger.available_quantity == Decimal("5" if status == "active" else "7")
+        assert ledger.reserved_quantity == Decimal("3")
+        assert db.query(InventoryTransaction).count() == int(status == "active")
+
+    @pytest.mark.parametrize("status", ["inactive", "deleted"])
+    def test_historical_numeric_outbound_replay_does_not_write(self, test_session, status):
+        db = test_session
+        product = Product(name="历史出库商品")
+        warehouse = Warehouse(code="OUT-REPLAY", name="历史出库仓", status="active")
+        db.add_all([product, warehouse])
+        db.commit()
+        ledger = InventoryLedger(
+            product_id=product.id,
+            warehouse_id=warehouse.id,
+            quantity=Decimal("10"),
+            available_quantity=Decimal("10"),
+            reserved_quantity=Decimal("0"),
+        )
+        db.add(ledger)
+        db.commit()
+        service = InventoryService()
+        params = {
+            "product_id": product.id,
+            "warehouse_id": warehouse.id,
+            "quantity": 2,
+            "reference_type": "document",
+            "reference_id": 909,
+        }
+        with patch("app.domain.shared_services.inventory_service.get_db", _mock_get_db(db)):
+            assert service.inventory_out(**params)["success"]
+            warehouse.status = status
+            db.commit()
+            replay = service.inventory_out(**params)
+            assert replay["success"] and replay["data"]["already_posted"]
+            assert not service.inventory_out(**{**params, "reference_id": 910})["success"]
+        db.expire_all()
+        assert ledger.quantity == Decimal("8")
+        assert db.query(InventoryTransaction).count() == 1
+
+    def test_outbound_cas_rechecks_warehouse_status(self, test_session):
+        from app.domain.shared_services.inventory_movements import _move_available
+
+        db = test_session
+        product = Product(name="并发状态核验商品")
+        warehouse = Warehouse(code="OUT-CAS", name="并发状态核验仓", status="active")
+        db.add_all([product, warehouse])
+        db.commit()
+        ledger = InventoryLedger(
+            product_id=product.id,
+            warehouse_id=warehouse.id,
+            quantity=Decimal("10"),
+            available_quantity=Decimal("7"),
+            reserved_quantity=Decimal("3"),
+        )
+        db.add(ledger)
+        db.commit()
+        assert warehouse.status == "active"
+        warehouse.status = "inactive"
+        db.flush()
+        assert not _move_available(
+            db, ledger, -Decimal("2"), datetime.now(), require_active_warehouse=True
+        )
+        db.commit()
+        db.expire_all()
+        assert ledger.quantity == Decimal("10")
+        assert ledger.available_quantity == Decimal("7")
+        assert ledger.reserved_quantity == Decimal("3")
+        assert db.query(InventoryTransaction).count() == 0
+
+
 # ---------------------------------------------------------------------------
 # inventory_transfer
 # ---------------------------------------------------------------------------
