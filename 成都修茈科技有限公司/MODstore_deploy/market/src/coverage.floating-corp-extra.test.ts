@@ -186,7 +186,7 @@ afterEach(() => {
 })
 
 describe('floating corp and voice component coverage', () => {
-  it('handles corp butler root consent, pending intake events and resize', async () => {
+  it('handles public intake events directly without consent and resize', async () => {
     vi.useFakeTimers()
     const { default: CorpButlerRoot } = await import('./corp-butler/CorpButlerRoot.vue')
     const wrapper = shallowMount(CorpButlerRoot, {
@@ -194,9 +194,6 @@ describe('floating corp and voice component coverage', () => {
         stubs: {
           Teleport: true,
           Transition: false,
-          AgentPermissionDialog: {
-            template: `<button class="agree" @click="$emit('agree')">agree</button>`,
-          },
           FloatingAgentBall: true,
           FloatingAgentPanel: true,
           CorpContactIntakeModal: true,
@@ -206,12 +203,8 @@ describe('floating corp and voice component coverage', () => {
 
     window.dispatchEvent(new CustomEvent('xc-corp-intake-assist', { detail: { message: '填表', prompt: '公司 CRM' } }))
     await wrapper.vm.$nextTick()
-    expect(mockAgentStore.showPermissionDialog).toBe(true)
-
-    mockAgentStore.consentGiven = true
-    mockAgentStore.showPermissionDialog = false
-    window.dispatchEvent(new CustomEvent('xc-corp-intake-assist', { detail: { message: '填表', prompt: '公司 CRM' } }))
-    await wrapper.vm.$nextTick()
+    expect(mockAgentStore.showPermissionDialog).toBe(false)
+    expect(mockAgentStore.consentGiven).toBe(false)
     expect(mockAgentStore.openPanel).toHaveBeenCalled()
     expect(mockRunIntakeTask).toHaveBeenCalledWith(expect.objectContaining({ payload: { prompt: '公司 CRM' } }))
 
