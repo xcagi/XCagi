@@ -12,47 +12,7 @@ from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-
-
-def make_binding(
-    actor,
-    *,
-    runtime_config=None,
-    goal_bound=True,
-    goal_kind="write",
-    completion_mode="auto",
-    message="查询并生成报告",
-    **context,
-):
-    repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
-    run = AgentRun(user_id=str(actor.user_id), message=message, status="running")
-    run.metadata["runtime_context"] = {**actor.context, **context}
-    from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
-
-    run.metadata["runtime_completion_mode"] = completion_mode
-    # The frozen goal/subtask contract must be rebuilt against the same runtime
-    # identity the binding grant will use; otherwise child input digests differ.
-    run.metadata["runtime_type"] = "xiaox"
-    repository.save(run)
-    # Saving normalizes host task context (task/root ids); build the frozen
-    # goal contract from that persisted identity, never from the pre-save stub.
-    run = repository.get(run.run_id)
-    if goal_bound:
-        contract = build_goal_contract(run)
-        run.metadata.update(runtime_goal_contract=contract, runtime_goal_digest=contract["digest"])
-        from tests.fixtures.xiaox_goal_review import (
-            freeze_inventory,
-            official_inventory_requirements,
-        )
-
-        # Tool execution now requires the original obligations frozen before the
-        # first action; bind the same host inventory the runtime would freeze.
-        freeze_inventory(run, official_inventory_requirements(run, kind=goal_kind))
-        repository.save(run)
-    store = XiaoxBindingStore(repository)
-    grant = store.create(run.run_id, runtime_config=runtime_config)
-    store.update(run.run_id, lambda _run, metadata: metadata.update(deadline_at=time.time() + 60))
-    return store, run, grant
+from tests.fixtures.xiaox_goal_review import make_binding as make_binding
 
 
 def customer_write_options(grant, params, **budget):
