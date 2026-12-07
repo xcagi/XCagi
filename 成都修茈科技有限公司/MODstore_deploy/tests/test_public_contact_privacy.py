@@ -142,3 +142,67 @@ def test_solution_reception_requires_both_scoped_receipts_and_idempotent_origina
     assert original["partner_run_id"] == "child-partner"
     assert original["work_order_id"] == source["work_order_id"]
     assert original["assessment"] == second["assessment"]
+
+
+def test_solution_replay_is_atomic_and_plain_email_never_binds_customer(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import uuid4
+
+    from modstore_server.db.work_orders import WorkOrderEvent
+    from modstore_server.models import LandingContactSubmission, get_session_factory
+
+    client, ma = _contact_client(tmp_path, monkeypatch)
+    notifications = []
+    monkeypatch.setattr(ma, "_notify_cs_intake_webhook", notifications.append)
+    def forbid_email_binding(email):
+        raise AssertionError("public email must not identify a solutions customer")
+    monkeypatch.setattr(ma, "_resolve_market_user_id_by_email", forbid_email_binding)
+    body = _contact_payload(privacy_agreed=True, source="solutions", request_id=str(uuid4()))
+    barrier = Barrier(2)
+    def submit():
+        barrier.wait(timeout=5)
+        result = client.post("/api/public/contact", json=body)
+        assert result.status_code == 200, result.text
+        return result.json()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(submit) for _ in range(2)]
+        first, second = (f.result(timeout=10) for f in futures)
+    assert first == second
+    with get_session_factory()() as db:
+        assert db.query(LandingContactSubmission).count() == 1
+        assert db.query(WorkOrderEvent).filter_by(event="created").count() == 1
+    assert len(notifications) == 1 and notifications[0]["market_user_id"] is None
+
+
+def test_signed_solution_keeps_source_and_requires_configured_customer_link(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    import hmac
+    import time
+    from uuid import uuid4
+
+    from modstore_server import cs_intake_link
+    from modstore_server.models import LandingContactSubmission, get_session_factory
+
+    client, ma = _contact_client(tmp_path, monkeypatch)
+    monkeypatch.setattr(ma, "_notify_cs_intake_webhook", lambda _payload: None)
+    key = "isolated-contact-key"
+    monkeypatch.setenv("XCAGI_CS_INTAKE_LINK_SECRET", key)
+    monkeypatch.setattr(cs_intake_link, "_LINK_SECRET", key)
+    payload = f"11:{int(time.time()) + 300}"
+    signature = base64.urlsafe_b64encode(hmac.digest(key.encode(), payload.encode(), hashlib.sha256)).decode().rstrip("=")
+    token = base64.urlsafe_b64encode(f"{payload}:{signature}".encode()).decode().rstrip("=")
+    data = _contact_payload(privacy_agreed=True, source="solutions", cs_uid=11, cs_t=token)
+    accepted = client.post("/api/public/contact", json={**data, "request_id": str(uuid4())})
+    assert accepted.status_code == 200, accepted.text
+    monkeypatch.delenv("XCAGI_CS_INTAKE_LINK_SECRET")
+    anonymous = client.post("/api/public/contact", json={**data, "request_id": str(uuid4())})
+    assert anonymous.status_code == 200, anonymous.text
+    with get_session_factory()() as db:
+        bound = db.get(LandingContactSubmission, accepted.json()["id"])
+        assert bound.source == "cs_intake"
+        meta = json.loads(bound.meta_json)
+        assert meta["solution_origin"] is True and meta["market_user_id"] == 11
+        plain = db.get(LandingContactSubmission, anonymous.json()["id"])
+        assert plain.source == "solutions" and "market_user_id" not in json.loads(plain.meta_json)

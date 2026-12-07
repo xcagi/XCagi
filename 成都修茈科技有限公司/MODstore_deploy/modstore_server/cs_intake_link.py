@@ -8,10 +8,8 @@ import hmac
 import os
 import time
 
-_LINK_SECRET = (
-    os.environ.get("XCAGI_CS_INTAKE_LINK_SECRET", "xcagi-cs-intake-dev-secret").strip()
-    or "xcagi-cs-intake-dev-secret"
-)
+_DEV_SECRET = "xcagi-cs-intake-dev-secret"
+_LINK_SECRET = os.environ.get("XCAGI_CS_INTAKE_LINK_SECRET", _DEV_SECRET).strip() or _DEV_SECRET
 
 
 def _b64url(data: bytes) -> str:
@@ -23,7 +21,12 @@ def _b64url_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode((s + pad).encode("ascii"))
 
 
-def verify_cs_intake_token(market_user_id: int, token: str) -> bool:
+def verify_cs_intake_token(market_user_id: int, token: str, *, require_configured: bool = False) -> bool:
+    secret = _LINK_SECRET
+    if require_configured:
+        secret = (os.environ.get("XCAGI_CS_INTAKE_LINK_SECRET") or "").strip()
+        if not secret or secret == _DEV_SECRET:
+            return False
     try:
         raw = _b64url_decode((token or "").strip()).decode("utf-8")
         payload, sig = raw.rsplit(":", 1)
@@ -33,7 +36,7 @@ def verify_cs_intake_token(market_user_id: int, token: str) -> bool:
         if int(exp_s) < int(time.time()):
             return False
         expect = hmac.new(
-            _LINK_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
+            secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
         ).digest()
         return hmac.compare_digest(_b64url(expect), sig)
     except (ValueError, OSError, UnicodeDecodeError):
