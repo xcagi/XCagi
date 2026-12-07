@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 拆分自 AiStoreView.vue 模板（原第 198–318 行）；模板逐字迁移，事件改为 emits，行为不变。
 import EmployeePackTypeIcon from '../../components/store/EmployeePackTypeIcon.vue'
+import { classifyMarketItem } from '../../../../../../xc/frontend/src/constants/marketCatalogClassification'
 import { isCatalogSaved } from '../../utils/catalogSaved'
 import {
   complianceStatusLabel,
@@ -65,6 +66,7 @@ function isItemSaved(id: number | string | undefined) {
         </header>
         <p class="card-desc">{{ truncate(item.description, 88) }}</p>
         <div class="card-badges">
+          <span class="tag tag-industry">{{ classifyMarketItem(item) === 'employee' ? 'AI 员工' : '模块' }}</span>
           <span class="tag tag-industry">{{ item.industry || '通用' }}</span>
           <span
             v-if="item.license_scope === 'enterprise' && item.security_level === 'enterprise'"

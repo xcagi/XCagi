@@ -388,7 +388,11 @@ class WeBottomNavBar extends StatelessWidget {
           color: colors.surface,
           elevation: 1.5,
           shadowColor: Colors.black.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(30),
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(30),
+            side: BorderSide(color: colors.divider, width: 0.5),
+          ),
           child: SizedBox(
             height: 66,
             child: Padding(
@@ -451,8 +455,10 @@ class _WeBottomNavTile extends StatelessWidget {
                   Icon(
                     selected ? item.selectedIcon : item.icon,
                     semanticLabel: item.label,
-                    size: 23,
-                    color: Color.lerp(colors.textPrimary, colors.brand, value),
+                    size: 24,
+                    color: Color.lerp(
+                      colors.textStrongSecondary, colors.brand, value,
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Text(

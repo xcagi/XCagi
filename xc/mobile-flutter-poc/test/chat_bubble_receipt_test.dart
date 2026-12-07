@@ -45,6 +45,15 @@ Widget _bubble(
     );
 
 void main() {
+  testWidgets('assistant prose formats headings and bold without running HTML', (tester) async {
+    await tester.pumpWidget(_bubble(ChatDeliveryStatus.sent, () {},
+        body: '# 工作结果\n**已检查**\n- <script>literal</script>'));
+    await tester.pumpAndSettle();
+    expect(find.text('工作结果\n已检查\n• <script>literal</script>'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+
   testWidgets('fenced code remains selectable and horizontally scrollable',
       (tester) async {
     tester.view.devicePixelRatio = 1;

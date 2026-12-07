@@ -5,6 +5,51 @@ import 'package:xcagi_flutter_poc/src/models/conversation.dart';
 import 'package:xcagi_flutter_poc/src/theme/app_theme.dart';
 
 void main() {
+  for (final name in ['小C', '小X']) {
+    testWidgets('$name shares the canonical assistant layout', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light(),
+        home: ChatScreen(
+          conversation: ConversationItem(
+            id: 'pinned:assistant',
+            type: ConversationType.pinnedAssistant,
+            title: name,
+            subtitle: '',
+            timestampText: '',
+          ),
+          initialMessages: const [],
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('core_assistant_empty')), findsOneWidget);
+      expect(find.byKey(const ValueKey('core_assistant_composer')), findsOneWidget);
+      expect(find.text('发消息或安排工作'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('an employee with the same display name keeps IM layout',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: const ChatScreen(
+        conversation: ConversationItem(
+          id: 'employee:example:x',
+          type: ConversationType.aiTask,
+          title: '小X',
+          subtitle: '',
+          timestampText: '',
+        ),
+        initialMessages: [],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('core_assistant_empty')), findsNothing);
+    expect(find.byKey(const ValueKey('core_assistant_composer')), findsNothing);
+    expect(find.text('发消息'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('composer grows for multiline drafts on a narrow viewport',
       (tester) async {
     tester.view.devicePixelRatio = 1;

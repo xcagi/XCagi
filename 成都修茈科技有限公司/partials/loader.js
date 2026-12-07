@@ -1,7 +1,5 @@
-/**
- * Inject shared header/footer into pages that mount empty #site-header / #site-footer.
- * Homepage (index.html) depends on this. Missing partials previously fell through to
- * index.html, so the nav never appeared.
+/** Shared navigation interaction and legacy header/footer mount support.
+ * Current site pages render the canonical header at build time, so navigation does not wait on fetch.
  */
 ;(function () {
   'use strict'
@@ -12,11 +10,12 @@
     'index'
 
   function markActive(root) {
-    if (!root) return
-    root.querySelectorAll('[data-nav]').forEach(function (el) {
-      if (el.getAttribute('data-nav') === PAGE) {
-        el.classList.add('active')
-      }
+    var key = ({ index: 'product', services: 'product', 'download-releases': 'download', 'download/releases': 'download', 'download/breakpoints': 'download-breakpoints', 'download/goals': 'download-goals' })[PAGE] || PAGE
+    root.querySelectorAll('#main-nav [data-nav], #mobile-menu [data-nav]').forEach(function (el) {
+      var active = el.getAttribute('data-nav') === key
+      el.classList.toggle('active', active)
+      if (active) el.setAttribute('aria-current', 'page')
+      else el.removeAttribute('aria-current')
     })
   }
 
@@ -39,6 +38,8 @@
       toggle.classList.remove('active')
       toggle.setAttribute('aria-expanded', 'false')
       toggle.setAttribute('aria-label', '打开菜单')
+      menu.setAttribute('aria-hidden', 'true')
+      menu.setAttribute('inert', '')
       document.body.classList.remove('nav-open')
     }
 
@@ -48,9 +49,16 @@
       toggle.classList.toggle('active', open)
       toggle.setAttribute('aria-expanded', String(open))
       toggle.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单')
+      menu.setAttribute('aria-hidden', String(!open))
+      if (open) menu.removeAttribute('inert')
+      else menu.setAttribute('inert', '')
       document.body.classList.toggle('nav-open', open)
     })
     overlay.addEventListener('click', closeMenu)
+    if (window.matchMedia) {
+      var desktop = window.matchMedia('(min-width: 1101px)')
+      if (desktop.addEventListener) desktop.addEventListener('change', function (event) { if (event.matches) closeMenu() })
+    }
     menu.querySelectorAll('.mobile-menu-link').forEach(function (link) {
       link.addEventListener('click', closeMenu)
     })
@@ -89,6 +97,7 @@
 
   function boot() {
     var jobs = []
+    bindMobileMenu()
     if (document.getElementById('site-header')) {
       jobs.push(
         loadPartial('/partials/header.html').then(function (html) {

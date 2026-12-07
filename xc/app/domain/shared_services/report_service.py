@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pandas as pd  # noqa: F401 - compatibility patch point for existing tests/extensions
 from sqlalchemy import func
+from sqlalchemy.orm import lazyload
 
 from app.db.models import (
     Customer,
@@ -107,9 +108,11 @@ class ReportService(NeuroEventPublisherMixin):
         if source == "shipment":
             return self._get_sales_report_from_shipments(since, until, group_by, customer_id)
         with get_db() as db:
+            # The joined rows already contain the items used for aggregation.
+            # Suppress the otherwise redundant select-in load for this query only.
             query = db.query(SalesOrderItem, SalesOrder).join(
                 SalesOrder, SalesOrderItem.order_id == SalesOrder.id
-            )
+            ).options(lazyload(SalesOrder.items))
 
             if since:
                 query = query.filter(SalesOrder.created_at >= since)

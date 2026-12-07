@@ -282,7 +282,8 @@ services:
 
   market:
     build:
-      context: ./market
+      context: ../..
+      dockerfile: 成都修茈科技有限公司/MODstore_deploy/market/Dockerfile
     profiles: ["app"]
     depends_on:
       api:

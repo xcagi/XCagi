@@ -143,7 +143,7 @@ def validated_automation_provenance(value: Any, *, package_sha256: str) -> Dict[
         raise HTTPException(400, "自动上架必须提供 automation_provenance")
     repository = str(value.get("source_repository") or "").strip()
     expected_repository = (
-        os.environ.get("MODSTORE_AUTO_PUBLISH_REPOSITORY") or "42433422/XCMAX"
+        os.environ.get("MODSTORE_AUTO_PUBLISH_REPOSITORY") or "xcagi/XCagi"
     ).strip()
     source_sha = str(value.get("source_sha") or "").strip()
     workflow_run_id = str(value.get("workflow_run_id") or "").strip()
