@@ -27,7 +27,12 @@
     "供应链贸易",
     "汽车流通",
     "农产品流通",
-    "仓储配送"
+    "仓储配送",
+    "农业",
+    "林牧渔业",
+    "能源电力",
+    "环保水务",
+    "采矿资源"
   ],
   "industry_packages": {
     "通用": {
@@ -110,6 +115,36 @@
       "product_name": "仓储配送行业包",
       "note": "中性行业基础配置；通用业务复用 ERP，专属模块须独立实现与验收。",
       "initialization_profile": true
+    },
+    "农业": {
+      "mod_id": "agriculture-planting-industry",
+      "product_name": "农业与种植行业包",
+      "note": "独立行业基础配置；通用业务复用 ERP，专属业务模块须真实实现并验收。",
+      "initialization_profile": true
+    },
+    "林牧渔业": {
+      "mod_id": "forestry-livestock-fisheries-industry",
+      "product_name": "林业、牧业与渔业行业包",
+      "note": "独立行业基础配置；通用业务复用 ERP，专属业务模块须真实实现并验收。",
+      "initialization_profile": true
+    },
+    "能源电力": {
+      "mod_id": "energy-power-industry",
+      "product_name": "能源与电力行业包",
+      "note": "独立行业基础配置；通用业务复用 ERP，专属业务模块须真实实现并验收。",
+      "initialization_profile": true
+    },
+    "环保水务": {
+      "mod_id": "environment-water-industry",
+      "product_name": "环保与水务行业包",
+      "note": "独立行业基础配置；通用业务复用 ERP，专属业务模块须真实实现并验收。",
+      "initialization_profile": true
+    },
+    "采矿资源": {
+      "mod_id": "mining-resources-industry",
+      "product_name": "采矿与资源行业包",
+      "note": "独立行业基础配置；通用业务复用 ERP，专属业务模块须真实实现并验收。",
+      "initialization_profile": true
     }
   },
   "mod_labels": {
@@ -133,7 +168,12 @@
     "automotive-sales-service-industry": "汽车销售与服务行业包",
     "agricultural-products-distribution-industry": "农产品流通行业包",
     "logistics-transport-industry": "物流运输行业包",
-    "warehousing-distribution-industry": "仓储配送行业包"
+    "warehousing-distribution-industry": "仓储配送行业包",
+    "agriculture-planting-industry": "农业与种植行业包",
+    "forestry-livestock-fisheries-industry": "林业、牧业与渔业行业包",
+    "energy-power-industry": "能源与电力行业包",
+    "environment-water-industry": "环保与水务行业包",
+    "mining-resources-industry": "采矿与资源行业包"
   },
   "industries": {
     "通用": {
@@ -280,6 +320,61 @@
     },
     "仓储配送": {
       "summary": "仓储配送：默认通用 ERP 和独立行业配置；库位、波次、拣货、配送与盘点等专属功能按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "农业": {
+      "summary": "农业与种植：默认通用 ERP 和独立行业配置；地块、农资、农事、采收、销售等专属能力按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "林牧渔业": {
+      "summary": "林业、牧业与渔业：默认通用 ERP 和独立行业配置；养殖、投入品、批次、生长记录等专属能力按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "能源电力": {
+      "summary": "能源与电力：默认通用 ERP 和独立行业配置；设备、计量、巡检、维护、结算等专属能力按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "环保水务": {
+      "summary": "环保与水务：默认通用 ERP 和独立行业配置；监测、设备、处理、运维、报告等专属能力按实际已验收模块扩展。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "采矿资源": {
+      "summary": "采矿与资源：默认通用 ERP 和独立行业配置；矿区、生产、设备、安全、运输等专属能力按实际已验收模块扩展。",
       "host_mod_ids": [
         "xcagi-erp-domain-bridge"
       ],

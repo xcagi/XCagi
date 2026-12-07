@@ -1,0 +1,74 @@
+{
+  "id": "mining-resources-industry",
+  "name": "采矿与资源行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "采矿与资源基础业务配置，复用唯一通用 ERP；专属模块尚需实现及验收。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "采矿资源",
+    "name": "采矿与资源",
+    "description": "矿区、生产、设备、安全、运输",
+    "product_fields": {
+      "name": "矿产品名称",
+      "model": "产品编码",
+      "category": "矿产品类别",
+      "price": "单价",
+      "unit": "单位"
+    },
+    "order_types": {
+      "shipment": "销售订单",
+      "receipt": "入库单",
+      "return": "退货单"
+    },
+    "intent_keywords": {
+      "product": [
+        "矿产品",
+        "产品编码",
+        "商品",
+        "库存"
+      ],
+      "customer": [
+        "客户",
+        "联系人"
+      ]
+    }
+  },
+  "ui_labels": {
+    "entity": "矿产品",
+    "entity_plural": "矿产品",
+    "query_title": "矿产品查询",
+    "query_description": "查询矿产品及产品编码",
+    "query_placeholder": "输入产品编码或名称",
+    "records": "出货记录",
+    "entity_list": "矿产品管理"
+  },
+  "ui_starter_pack": [
+    {
+      "text": "查询矿产品库存",
+      "label": "查商品",
+      "hint": "查询矿产品库存"
+    },
+    {
+      "text": "查看销售订单",
+      "label": "查订单",
+      "hint": "查看销售订单"
+    },
+    {
+      "text": "查看库存预警",
+      "label": "库存预警",
+      "hint": "查看库存预警"
+    }
+  ],
+  "frontend": {
+    "menu": []
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

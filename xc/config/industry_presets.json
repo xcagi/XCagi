@@ -14,7 +14,12 @@
     "汽车流通",
     "农产品流通",
     "仓储配送",
-    "管理端"
+    "管理端",
+    "农业",
+    "林牧渔业",
+    "能源电力",
+    "环保水务",
+    "采矿资源"
   ],
   "presets": {
     "通用": {
@@ -640,6 +645,196 @@
         "entity": "商品",
         "model_label": "SKU",
         "shipment_order": "业务订单",
+        "records": "出货记录"
+      }
+    },
+    "农业": {
+      "id": "农业",
+      "name": "农业与种植",
+      "scenario": "地块、农资、农事、采收、销售",
+      "welcomeIntro": "你好，我是农业与种植业务助手。",
+      "welcomeBullets": [
+        "查询农产品及销售订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查询农产品库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看销售订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询农产品、销售订单或库存",
+      "menuLabels": {
+        "products": "农产品管理",
+        "customers": "客户管理",
+        "orders": "销售订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "农产品",
+        "model_label": "产品编码",
+        "shipment_order": "销售订单",
+        "records": "出货记录"
+      }
+    },
+    "林牧渔业": {
+      "id": "林牧渔业",
+      "name": "林业、牧业与渔业",
+      "scenario": "养殖、投入品、批次、生长记录",
+      "welcomeIntro": "你好，我是林业、牧业与渔业业务助手。",
+      "welcomeBullets": [
+        "查询林牧渔产品及销售订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查询林牧渔产品库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看销售订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询林牧渔产品、销售订单或库存",
+      "menuLabels": {
+        "products": "林牧渔产品管理",
+        "customers": "客户管理",
+        "orders": "销售订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "林牧渔产品",
+        "model_label": "产品编码",
+        "shipment_order": "销售订单",
+        "records": "出货记录"
+      }
+    },
+    "能源电力": {
+      "id": "能源电力",
+      "name": "能源与电力",
+      "scenario": "设备、计量、巡检、维护、结算",
+      "welcomeIntro": "你好，我是能源与电力业务助手。",
+      "welcomeBullets": [
+        "查询物资及业务订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查询物资库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看业务订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询物资、业务订单或库存",
+      "menuLabels": {
+        "products": "物资管理",
+        "customers": "客户管理",
+        "orders": "业务订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "物资",
+        "model_label": "物料编码",
+        "shipment_order": "业务订单",
+        "records": "出货记录"
+      }
+    },
+    "环保水务": {
+      "id": "环保水务",
+      "name": "环保与水务",
+      "scenario": "监测、设备、处理、运维、报告",
+      "welcomeIntro": "你好，我是环保与水务业务助手。",
+      "welcomeBullets": [
+        "查询物资及业务订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查询物资库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看业务订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询物资、业务订单或库存",
+      "menuLabels": {
+        "products": "物资管理",
+        "customers": "客户管理",
+        "orders": "业务订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "物资",
+        "model_label": "物料编码",
+        "shipment_order": "业务订单",
+        "records": "出货记录"
+      }
+    },
+    "采矿资源": {
+      "id": "采矿资源",
+      "name": "采矿与资源",
+      "scenario": "矿区、生产、设备、安全、运输",
+      "welcomeIntro": "你好，我是采矿与资源业务助手。",
+      "welcomeBullets": [
+        "查询矿产品及销售订单",
+        "采购、库存及业务记录"
+      ],
+      "quickButtons": [
+        {
+          "text": "查询矿产品库存",
+          "label": "查商品"
+        },
+        {
+          "text": "查看销售订单",
+          "label": "查订单"
+        },
+        {
+          "text": "查看库存预警",
+          "label": "库存预警"
+        }
+      ],
+      "placeholderNormal": "查询矿产品、销售订单或库存",
+      "menuLabels": {
+        "products": "矿产品管理",
+        "customers": "客户管理",
+        "orders": "销售订单管理",
+        "shipment-records": "出货记录",
+        "materials": "库存资源"
+      },
+      "uiLabels": {
+        "entity": "矿产品",
+        "model_label": "产品编码",
+        "shipment_order": "销售订单",
         "records": "出货记录"
       }
     }

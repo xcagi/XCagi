@@ -148,6 +148,11 @@ def test_industry_baseline_generic_minimal():
         ("汽车流通", "automotive-sales-service-industry"),
         ("农产品流通", "agricultural-products-distribution-industry"),
         ("仓储配送", "warehousing-distribution-industry"),
+        ("农业", "agriculture-planting-industry"),
+        ("林牧渔业", "forestry-livestock-fisheries-industry"),
+        ("能源电力", "energy-power-industry"),
+        ("环保水务", "environment-water-industry"),
+        ("采矿资源", "mining-resources-industry"),
         ("自定义行业", None),
     ],
 )
