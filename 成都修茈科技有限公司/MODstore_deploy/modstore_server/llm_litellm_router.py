@@ -560,6 +560,7 @@ def _normalize_response(
                 "代码生成路径禁止将推理链当作正文；请增大 max_tokens、换用非推理模型，或降低推理长度。"
             ),
             "content": "",
+            "finish_reason": getattr(choices[0], "finish_reason", None) if choices else None,
             "provider": provider,
             "model": used_model,
             "usage": usage,

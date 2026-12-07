@@ -60,6 +60,7 @@
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : '小X' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
               <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
+              <div v-else-if="msg.role === 'assistant' && !msg.isError" class="career-advisor-markdown" v-html="renderMarkdown(msg.content)" />
               <p v-else>{{ msg.content }}</p>
               <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && msg.content"
                 type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg.content)">整理为需求草稿</button>
@@ -101,7 +102,7 @@
         <div v-else class="career-advisor-solution-body">
           <template v-if="latestAdvisorReply">
             <h3>最近咨询建议</h3>
-            <p class="career-advisor-suggestion">{{ latestAdvisorReply.content }}</p>
+            <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderMarkdown(latestAdvisorReply.content)" />
             <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply.content)">整理为需求草稿</button>
           </template>
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。你可以将咨询建议整理为需求草稿，确认后交给顾问跟进。</p>
@@ -116,6 +117,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { renderMarkdown } from '../utils/lightMarkdown'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
@@ -411,9 +413,17 @@ onBeforeUnmount(() => {
 .career-advisor-message--user .career-advisor-bubble { border-color: #263e56; border-radius: 16px 4px 16px 16px; background: #263e56; color: #fff; }
 .career-advisor-message--user .career-advisor-bubble strong, .career-advisor-message--user .career-advisor-bubble time { color: #e2edf7; }
 .career-advisor-message--error .career-advisor-bubble { border-color: #d9b9a7; }
-.career-advisor-bubble strong { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #536274; }
+.career-advisor-bubble > strong { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #536274; }
 .career-advisor-bubble time { font-size: 11px; font-weight: 400; color: #7b8795; }
 .career-advisor-bubble p { white-space: pre-wrap; margin: 7px 0 0; line-height: 1.75; font-size: 14px; }
+.career-advisor-markdown { font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; overflow-x: auto; margin: 7px 0 12px; white-space: normal; }
+.career-advisor-markdown strong { display: inline; font-size: inherit; color: inherit; }
+.career-advisor-markdown p { white-space: normal; margin: 0 0 8px; }
+.career-advisor-markdown ul, .career-advisor-markdown ol { padding-left: 22px; margin: 8px 0; }
+.career-advisor-markdown a { color: #24558b; text-decoration: underline; }
+.career-advisor-markdown table { width: 100%; border-collapse: collapse; }
+.career-advisor-markdown th, .career-advisor-markdown td { border: 1px solid #dfe3e8; padding: 6px; text-align: left; }
+.career-advisor-markdown img { max-width: 100%; height: auto; }
 .career-advisor-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 15px; }
 .career-advisor-quick button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; text-align: left; font: inherit; font-size: 12px; color: #334e67; background: #f7f9fb; border: 1px solid #e0e6ec; border-radius: 9px; cursor: pointer; }
 .career-advisor-quick button:hover { background: #e9f0f6; }

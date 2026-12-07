@@ -99,6 +99,7 @@ async def chat_openai_compatible(
                 "ok": False,
                 "error": msg_err,
                 "content": "",
+                "finish_reason": choice0.get("finish_reason"),
                 "usage": data.get("usage") or {},
                 "raw": data,
                 "provider": provider,

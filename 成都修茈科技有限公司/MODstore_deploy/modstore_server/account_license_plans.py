@@ -190,6 +190,15 @@ def public_software_price_summary() -> str:
         parts.append(f"业务定制 {minimum / 100:,g} 元起，按确认的范围报价。")
     if terms.get("ai_billing") == "usage":
         parts.append("AI 使用费按实际用量另计。")
+    trial = account_license_plan("saas-trial-30")
+    if trial and all(
+        isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
+    ):
+        parts.append(
+            f"{trial['duration_days']} 天全功能体验 {trial['amount_cents'] / 100:,g} 元，"
+            f"含 {trial['quota_cents'] / 100:,g} 元 AI 使用额度。"
+            "这是体验商品口径，不代表自助试跑环境或无剪辑演示已经核验。"
+        )
     parts.append("查看[官网价格说明](/pricing.html)。")
     return "".join(parts)
 

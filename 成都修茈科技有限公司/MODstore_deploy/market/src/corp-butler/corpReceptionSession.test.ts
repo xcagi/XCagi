@@ -39,6 +39,17 @@ describe('public website conversation continuity', () => {
     expect(sessionStorage.getItem(RECEPTION_SESSION_KEY)).toBeNull()
   })
 
+  it('drops legacy assistant drafts and preserves complete long replies', () => {
+    const store = open('advisor')
+    const question = msg(1, 'user', '请解释价格')
+    const answer = msg(4, 'assistant', '这是完整答复。'.repeat(900))
+    store.addMessage(question)
+    store.addMessage(msg(2, 'assistant', 'We need answer based public...'))
+    store.addMessage(msg(3, 'assistant', '<think>private draft</think>'))
+    store.addMessage(answer)
+    expect(open('advisor').messages).toEqual([question, answer])
+  })
+
   it('prefills only the reviewed wording one time and never sends an advisor message', () => {
     open('reception').addMessage(msg(1, 'user', '旧的问题'))
     expect(takeCorpAdvisorDraft()).toBe('')

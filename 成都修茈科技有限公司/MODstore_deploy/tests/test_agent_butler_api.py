@@ -885,7 +885,9 @@ def test_public_reception_keeps_business_question_intact(client, monkeypatch):
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
     question = "每天替客户用 Excel 对账两小时。XCAGI 多少钱，还能核对差额吗？"
-    captured = AsyncMock(return_value={"ok": True, "content": "您平时用哪两张表核对差额？"})
+    captured = AsyncMock(return_value={
+        "ok": True, "content": "您平时用哪两张表核对差额？", "finish_reason": "stop",
+    })
     monkeypatch.setattr(butler, "chat_dispatch", captured)
     with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value="公开对账资料"):
         response = client.post("/api/agent/butler/corp-chat", json={
@@ -897,6 +899,81 @@ def test_public_reception_keeps_business_question_intact(client, monkeypatch):
     assert "公开对账资料" in messages[0]["content"] and "3,000" in messages[0]["content"]
     assert messages[-1] == {"role": "user", "content": question}
     assert "别暴露身份" not in xiaoc_system_prompt(mode="corp")
+
+
+@pytest.mark.parametrize("raw", [
+    {"ok": False, "content": "", "reasoning_trace": "private"},
+    {"ok": True, "content": "We need answer based public...", "finish_reason": "stop"},
+    {"ok": True, "content": "<think>private</think>您好", "finish_reason": "stop"},
+    {"ok": True, "content": "private", "reasoning_trace": "private", "finish_reason": "stop"},
+    {"ok": True, "content": "不完整", "finish_reason": "length"},
+    {"ok": False, "content": "", "finish_reason": "MAX_TOKENS", "reasoning_trace": "private"},
+    {"ok": True, "content": "没有终止标记"},
+])
+def test_public_consultation_rejects_draft_or_partial(client, monkeypatch, raw):
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    captured = AsyncMock(return_value=raw)
+    monkeypatch.setattr(butler, "chat_dispatch", captured)
+    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
+        response = client.post("/api/agent/butler/corp-chat", json={
+            "page_id": "home", "messages": [{"role": "user", "content": "如何部署？"}],
+        })
+    assert response.status_code == 503
+    assert "完整答复" in response.json()["detail"]
+    assert "private" not in response.text and "We need" not in response.text
+    assert all(call.kwargs["forbid_reasoning_fallback"] is True for call in captured.await_args_list)
+    incomplete = str(raw.get("finish_reason") or "").lower() in {"length", "max_tokens"}
+    assert captured.await_count == (2 if incomplete else 1)
+
+
+def test_public_consultation_retries_truncated_and_discards_trace(client, monkeypatch):
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    captured = AsyncMock(side_effect=[
+        {"ok": False, "content": "", "reasoning_trace": "private", "finish_reason": "length"},
+        {"ok": True, "content": "完整中文答复", "reasoning_trace": "private", "finish_reason": "stop"},
+    ])
+    monkeypatch.setattr(butler, "chat_dispatch", captured)
+    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
+        response = client.post("/api/agent/butler/corp-chat", json={
+            "page_id": "home", "messages": [
+                {"role": "assistant", "content": "We need answer based public..."},
+                {"role": "user", "content": "如何部署？"},
+            ],
+        })
+    assert response.status_code == 200
+    assert response.json() == {
+        "success": True, "content": "完整中文答复", "message": "完整中文答复",
+    }
+    assert [c.kwargs["max_tokens"] for c in captured.await_args_list] == [1536, 2000]
+    assert all("We need" not in str(c.kwargs["messages"]) for c in captured.await_args_list)
+
+
+def test_advisor_compound_commercial_question_preserves_catalog_and_question(client, monkeypatch):
+    from modstore_server import agent_butler_api as butler
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    captured = AsyncMock(return_value={"ok": True, "content": "完整答复", "finish_reason": "stop"})
+    monkeypatch.setattr(butler, "chat_dispatch", captured)
+    question = "999定制和3000买断收费边界？能试跑、看无剪辑演示吗？售后保障是什么？"
+    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""), patch(
+        "modstore_server.solution_advisor_catalog.advisor_catalog_items", return_value=[]
+    ):
+        response = client.post("/api/agent/butler/corp-chat", json={
+            "page_id": "solutions", "messages": [{"role": "user", "content": question}],
+        })
+    assert response.status_code == 200
+    messages = captured.await_args.kwargs["messages"]
+    assert messages[-1]["content"] == question
+    assert "999 元起" in messages[0]["content"] and "3,000 元" in messages[0]["content"]
+    assert "30 天全功能体验 99 元" in messages[0]["content"]
+    assert "无剪辑演示" in messages[0]["content"] and "待确认" in messages[0]["content"]
 
 
 # ─── Tests: corp-chat credentials follow llm-ops runtime route ────
