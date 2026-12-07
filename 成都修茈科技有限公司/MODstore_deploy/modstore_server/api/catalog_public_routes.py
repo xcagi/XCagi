@@ -39,6 +39,7 @@ from modstore_server.catalog_public_index import (
     package_row_eligible_for_public_index,
 )
 from modstore_server.catalog_publication_policy import (
+    is_market_product_artifact,
     is_private_package,
     require_public_manifest,
 )
@@ -205,7 +206,9 @@ async def api_upload_package(
         raise HTTPException(403, "公开上架必须使用自动发布专用凭证")
     if is_private_package(rec):
         raise HTTPException(403, "客户私包须走已绑定 owner 的工单生产中心，禁止通用 Catalog 上传")
-    artifact = str(rec.get("artifact") or "").strip().lower()
+    artifact = str(rec.get("artifact") or "mod").strip().lower()
+    if not is_market_product_artifact(artifact):
+        raise HTTPException(400, "商品包仅支持模块或 AI 员工；旧模板和页面请归入模块或员工")
     pkg_id = str(rec.get("id") or "").strip()
     version = str(rec.get("version") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", pkg_id):
@@ -275,6 +278,8 @@ async def api_upload_package(
     if public_listing:
         try:
             require_public_manifest(manifest)
+            if str(manifest.get("artifact") or artifact).strip().lower() != artifact:
+                raise ValueError("metadata 与包内 manifest 商品制品类型不一致")
         except ValueError as exc:
             raise HTTPException(403, str(exc)) from exc
     if str(manifest.get("id") or "") != pkg_id or str(manifest.get("version") or "") != version:

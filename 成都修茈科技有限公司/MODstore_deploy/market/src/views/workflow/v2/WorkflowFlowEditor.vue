@@ -129,7 +129,7 @@ const {
       <div v-if="saveAsTemplateModal.open" class="wf2-tplmask" @click.self="saveAsTemplateModal.open = saveAsTemplateModal.busy">
         <div class="wf2-tplcard">
           <header class="wf2-tplcard__head">
-            <h3>发布为模板</h3>
+            <h3>保存私有模板</h3>
             <button class="wf2-tb-btn" type="button" :disabled="saveAsTemplateModal.busy" @click="saveAsTemplateModal.open = false">
               关闭
             </button>
@@ -159,10 +159,7 @@ const {
                 </select>
               </label>
             </div>
-            <label class="wf2-tplfield wf2-tplfield--inline">
-              <input type="checkbox" v-model="saveAsTemplateModal.is_public" />
-              <span>公开发布到模板市场</span>
-            </label>
+            <p>模板仅本人可用；对外商品请通过模块或 AI 员工发布。</p>
           </div>
           <footer class="wf2-tplcard__foot">
             <button class="wf2-tb-btn" type="button" :disabled="saveAsTemplateModal.busy" @click="saveAsTemplateModal.open = false">

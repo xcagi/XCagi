@@ -21,13 +21,16 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, or_
+from sqlalchemy import and_, desc, false, func, or_
 from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import _get_current_user
 from modstore_server.infrastructure.db import get_db
+from modstore_server.market_shared import _optional_current_user
 from modstore_server.models import (
     CatalogItem,
+    Entitlement,
+    Purchase,
     User,
     Workflow,
     WorkflowEdge,
@@ -103,7 +106,28 @@ def _serialize_template_summary(row: CatalogItem, *, with_graph: bool = False) -
     return payload
 
 
-@router.get("", summary="模板市场列表（按类别/难度/关键字过滤）")
+def _owned_templates(db: Session, user: User | None):
+    """Private templates and historical purchases only; no new public template storefront."""
+    query = db.query(CatalogItem).filter(CatalogItem.artifact == ARTIFACT_TEMPLATE)
+    if user is None:
+        return query.filter(false())
+    if user.is_admin:
+        return query
+    purchased = db.query(Purchase.id).filter(
+        Purchase.user_id == user.id, Purchase.catalog_id == CatalogItem.id
+    ).exists()
+    entitlements = db.query(Entitlement.id).filter(
+        Entitlement.user_id == user.id, Entitlement.catalog_id == CatalogItem.id
+    )
+    return query.filter(or_(
+        CatalogItem.author_id == user.id,
+        and_(purchased, or_(~entitlements.exists(), entitlements.filter(
+            Entitlement.is_active.is_(True)
+        ).exists())),
+    ))
+
+
+@router.get("", summary="我的工作流模板与历史购买（按类别/难度/关键字过滤）")
 async def list_templates(
     q: str = Query("", max_length=128),
     category: str = Query("", max_length=32),
@@ -112,11 +136,9 @@ async def list_templates(
     limit: int = Query(40, ge=1, le=100),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
+    user: User | None = Depends(_optional_current_user),
 ):
-    query = db.query(CatalogItem).filter(
-        CatalogItem.artifact == ARTIFACT_TEMPLATE,
-        CatalogItem.is_public.is_(True),
-    )
+    query = _owned_templates(db, user)
     if q.strip():
         kw = f"%{q.strip()}%"
         query = query.filter(or_(CatalogItem.name.ilike(kw), CatalogItem.description.ilike(kw)))
@@ -138,13 +160,11 @@ async def list_templates(
 
 
 @router.get("/categories", summary="模板类别清单（含计数）")
-async def list_template_categories(db: Session = Depends(get_db)):
+async def list_template_categories(
+    db: Session = Depends(get_db), user: User | None = Depends(_optional_current_user),
+):
     rows = (
-        db.query(CatalogItem.template_category, func.count(CatalogItem.id))
-        .filter(
-            CatalogItem.artifact == ARTIFACT_TEMPLATE,
-            CatalogItem.is_public.is_(True),
-        )
+        _owned_templates(db, user).with_entities(CatalogItem.template_category, func.count(CatalogItem.id))
         .group_by(CatalogItem.template_category)
         .all()
     )
@@ -161,18 +181,10 @@ async def list_template_categories(db: Session = Depends(get_db)):
 async def get_template(
     template_id: int,
     db: Session = Depends(get_db),
+    user: User | None = Depends(_optional_current_user),
 ):
-    row = (
-        db.query(CatalogItem)
-        .filter(
-            CatalogItem.id == template_id,
-            CatalogItem.artifact == ARTIFACT_TEMPLATE,
-        )
-        .first()
-    )
+    row = _owned_templates(db, user).filter(CatalogItem.id == template_id).first()
     if not row:
-        raise HTTPException(404, "模板不存在")
-    if not row.is_public:
         raise HTTPException(404, "模板不存在")
     return _serialize_template_summary(row, with_graph=True)
 
@@ -183,15 +195,8 @@ async def install_template(
     db: Session = Depends(get_db),
     user: User = Depends(_get_current_user),
 ):
-    row = (
-        db.query(CatalogItem)
-        .filter(
-            CatalogItem.id == template_id,
-            CatalogItem.artifact == ARTIFACT_TEMPLATE,
-        )
-        .first()
-    )
-    if not row or not row.is_public:
+    row = _owned_templates(db, user).filter(CatalogItem.id == template_id).first()
+    if not row:
         raise HTTPException(404, "模板不存在")
 
     try:
@@ -316,6 +321,9 @@ async def save_workflow_as_template(
     if not workflow:
         raise HTTPException(404, "工作流不存在")
 
+    if body.is_public or body.price > 0:
+        raise HTTPException(409, "工作流模板仅可私有保存；商业发布须归入模块或 AI 员工")
+
     snapshot = _build_graph_snapshot(db, workflow)
     if not snapshot["nodes"]:
         raise HTTPException(400, "工作流为空，无法发布为模板")
@@ -330,7 +338,7 @@ async def save_workflow_as_template(
         author_id=user.id,
         artifact=ARTIFACT_TEMPLATE,
         industry=(body.industry or "通用").strip(),
-        is_public=bool(body.is_public),
+        is_public=False,
         template_category=(body.template_category or "通用").strip(),
         template_difficulty=(body.template_difficulty or "intermediate").strip(),
         graph_snapshot=json.dumps(snapshot, ensure_ascii=False),
