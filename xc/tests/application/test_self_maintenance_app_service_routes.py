@@ -8,6 +8,8 @@ import pytest
 from fastapi.responses import JSONResponse
 
 from app.fastapi_routes import xcmax_admin as admin_routes
+from tests.fixtures.xcmax_admin_routes import authenticated_admin
+from tests.fixtures.xcmax_admin_routes import client as client
 
 
 @pytest.fixture
@@ -206,7 +208,6 @@ def _merged_receipt(**changes):
     }
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload,confirmed",
     [
@@ -236,33 +237,108 @@ def _merged_receipt(**changes):
         (None, False),
     ],
 )
-async def test_force_run_requires_confirmed_execution_receipt(payload, confirmed):
-    import json
-
-    from app.fastapi_routes.admin_control.autonomy import AutonomyAdmin
-
-    errors = MagicMock()
-    errors.recoverable.return_value = (OSError, ValueError)
-    service = AutonomyAdmin(
-        errors=errors,
-        gate=MagicMock(return_value=None),
-        approver=MagicMock(),
-        duty_health=AsyncMock(),
-    )
-    request = MagicMock()
-    request.json = AsyncMock(return_value={"reason": "test"})
-    execute = AsyncMock(return_value=payload)
-    with patch.object(admin_routes, "_self_maintenance_local_or_proxy", execute):
-        response = await service.admin_force_self_maintenance_run(request)
-
-    execute.assert_awaited_once_with(
-        request, "POST", "/api/ops/self-maintenance/run", json_body={"reason": "test"}
-    )
+@pytest.mark.parametrize("via_proxy", [False, True], ids=["admin", "market-proxy"])
+def test_force_run_requires_confirmed_execution_receipt(
+    client, monkeypatch, payload, confirmed, via_proxy
+):
+    monkeypatch.delenv("MODSTORE_LOCAL_AUTOMATION", raising=False)
+    reason = {"reason": "test"}
+    base = "/api/ops/self-maintenance/run"
+    if via_proxy:
+        url = "/api/xcmax/market-proxy/ops/self-maintenance/run?trace=1"
+        upstream = base + "?trace=1"
+    else:
+        url = "/api/xcmax/admin/autonomy/self-maintenance/run"
+        upstream = base
+    with (
+        authenticated_admin(),
+        patch.object(
+            admin_routes, "_market_admin_proxy", new=AsyncMock(return_value=payload)
+        ) as send,
+    ):
+        response = client.post(url, json=reason)
+    send.assert_awaited_once()
+    assert send.await_args.args[1:] == ("POST", upstream)
+    assert send.await_args.kwargs == {"json_body": reason}
     if confirmed:
-        assert response == {"ok": True, "result": payload}
+        assert response.status_code == 200
+        assert response.json() == (payload if via_proxy else {"ok": True, "result": payload})
     else:
         assert response.status_code == 409
-        body = json.loads(response.body)
+        body = response.json()
         assert body["ok"] is False
         assert body["code"] == "maintenance_run_unconfirmed"
         assert body["result"] == payload
+
+
+def test_local_proxy_checks_run_receipt_on_exact_command_only(client, monkeypatch):
+    monkeypatch.setenv("MODSTORE_LOCAL_AUTOMATION", "1")
+    payload = {"ok": True, "result": {"run_id": "original", "status": "skipped_active_lease"}}
+    url = "/api/xcmax/market-proxy/ops/self-maintenance"
+    with (
+        authenticated_admin(),
+        patch(
+            "app.application.self_maintenance_app_service.force_run_local",
+            new=AsyncMock(return_value=payload),
+        ) as local,
+        patch.object(admin_routes, "_market_admin_proxy", new=AsyncMock()) as remote,
+    ):
+        response = client.post(url + "/run?trace=1", json={"reason": "test"})
+        unknown_path = client.post(url + "/unregistered/run", json={"reason": "test"})
+    assert response.status_code == 409
+    assert response.json()["result"] == payload
+    assert unknown_path.status_code == 404
+    local.assert_awaited_once()
+    remote.assert_not_awaited()
+
+
+@pytest.mark.parametrize("local_mode", [False, True])
+def test_run_with_trailing_slash_does_not_send_command(client, monkeypatch, local_mode):
+    monkeypatch.setenv("MODSTORE_LOCAL_AUTOMATION", "1" if local_mode else "0")
+    with (
+        authenticated_admin(),
+        patch(
+            "app.application.self_maintenance_app_service.force_run_local", new=AsyncMock()
+        ) as local,
+        patch.object(admin_routes, "_market_admin_proxy", new=AsyncMock()) as remote,
+    ):
+        response = client.post("/api/xcmax/market-proxy/ops/self-maintenance/run/?trace=1", json={})
+    assert response.status_code == 404
+    local.assert_not_awaited()
+    remote.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/api/xcmax/admin/autonomy/self-maintenance/run",
+        "/api/xcmax/market-proxy/ops/self-maintenance/run",
+    ],
+)
+@pytest.mark.parametrize(
+    "status,body,expected",
+    [
+        (403, {"message": "denied"}, 403),
+        (502, {"message": "unavailable"}, 502),
+        (202, {"result": {"status": "pending", "run_id": "original"}}, 409),
+        (200, {"result": {"status": "completed", "run_id": "original"}}, 200),
+    ],
+)
+def test_force_run_checks_success_responses_and_preserves_transport_errors(
+    client, monkeypatch, url, status, body, expected
+):
+    monkeypatch.delenv("MODSTORE_LOCAL_AUTOMATION", raising=False)
+    upstream = JSONResponse(body, status_code=status)
+    with (
+        authenticated_admin(),
+        patch.object(
+            admin_routes, "_market_admin_proxy", new=AsyncMock(return_value=upstream)
+        ) as send,
+    ):
+        response = client.post(url, json={"reason": "test"})
+    send.assert_awaited_once()
+    assert response.status_code == expected
+    if expected == 409:
+        assert response.json()["result"] == body
+    else:
+        assert response.json() == body

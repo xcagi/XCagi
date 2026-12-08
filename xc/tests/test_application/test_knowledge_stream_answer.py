@@ -113,12 +113,18 @@ async def test_stream_refusal_records_gap_once(
             "success": success,
             "chunks": chunks,
             "answer_grounded": False,
+            "message": "internal retrieval diagnostic",
             "tenant_id": "t1",
             "query": kwargs["query"],
         },
     )
     events = await _events(service, "原始问题")
-    assert events[-1]["data"]["no_answer"] is True
+    if success:
+        assert events[-1]["event"] == "done" and events[-1]["data"]["no_answer"] is True
+    else:
+        assert [item["event"] for item in events] == ["meta", "error"]
+        assert events[0]["data"]["success"] is False
+        assert events[-1]["data"]["message"] and "internal retrieval diagnostic" not in str(events)
     reopened = _service(tmp_path)
     gaps = reopened.query_gaps("kb", access_context=_ctx())
     assert gaps["total"] == expected_count
