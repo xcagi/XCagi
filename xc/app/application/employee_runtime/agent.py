@@ -254,6 +254,11 @@ class EmployeeAgent:
         trusted_context.pop("_management_skill_id", None)
         if user_id:
             trusted_context.setdefault("user_id", user_id)
+        from app.mod_sdk.data_key_audit import employee_admission_denial
+
+        if denial := employee_admission_denial(employee_id, trusted_context):
+            return denial
+
         from app.application.employee_runtime.management_skills import management_dispatch_input
 
         try:
