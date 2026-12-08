@@ -1,0 +1,46 @@
+name: Employee file patch and undo
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/employee-file-undo.yml
+      - xc/app/mod_sdk/employee_tools/workspace.py
+      - xc/app/mod_sdk/employee_tools/write_preview.py
+      - xc/app/mod_sdk/employee_tools/policy.py
+      - xc/tests/test_application/test_write_preview.py
+      - xc/tests/test_application/test_write_approval_flow.py
+
+permissions:
+  contents: read
+
+jobs:
+  patch-and-undo:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - run: >-
+          uv run --no-sync pytest -q --showlocals tests/test_application/test_write_preview.py
+          tests/test_application/test_write_approval_flow.py
+          --junitxml=employee-file-undo.xml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: employee-file-undo-${{ matrix.os }}-${{ github.sha }}
+          path: xc/employee-file-undo.xml
+          if-no-files-found: error
