@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, SupportsFloat
@@ -110,6 +112,37 @@ class BM25:
         return [t for t in tokens if t]
 
 
+class BM25IndexCache:
+    """Keep one immutable index per retrieval service, keyed by its exact ordered input."""
+
+    MAX_DOCUMENTS = 10_000
+    MAX_CHARACTERS = 2_000_000
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key: tuple[tuple, bytes] | None = None
+        self._index: BM25 | None = None
+
+    def get(self, scope: tuple, texts: list[str]) -> BM25:
+        if len(texts) > self.MAX_DOCUMENTS or sum(map(len, texts)) > self.MAX_CHARACTERS:
+            index = BM25()
+            index.fit(texts)
+            return index
+        digest = hashlib.sha256()
+        for text in texts:
+            data = text.encode("utf-8", errors="surrogatepass")
+            digest.update(len(data).to_bytes(8, "big"))
+            digest.update(data)
+        key = (scope, digest.digest())
+        with self._lock:
+            if self._key == key and self._index is not None:
+                return self._index
+            index = BM25()
+            index.fit(texts)
+            self._key, self._index = key, index
+            return index
+
+
 class HybridRetriever:
     """
     向量 + BM25 + RRF 融合检索器。
@@ -153,16 +186,22 @@ class HybridRetriever:
         self._vector_weight = _non_negative(vector_weight, self.DEFAULT_VECTOR_WEIGHT)
         self._keyword_weight = _non_negative(keyword_weight, self.DEFAULT_KEYWORD_WEIGHT)
         self._chunks: list[RetrievedChunk] = []
-        self._chunk_texts: list[str] = []
         self._bm25 = BM25()
         self._embeddings: list[list[float]] = []
         self._vector_candidates = vector_candidates
 
-    def index(self, chunks: list[RetrievedChunk]) -> None:
+    def index(
+        self, chunks: list[RetrievedChunk], *,
+        keyword_cache: BM25IndexCache | None = None, scope: tuple = (),
+    ) -> None:
         self._chunks = list(chunks)
-        self._chunk_texts = [_index_text(c) for c in chunks]
         if self._mode != "vector":
-            self._bm25.fit(self._chunk_texts)
+            texts = [_index_text(chunk) for chunk in chunks]
+            if keyword_cache is None:
+                self._bm25 = BM25()
+                self._bm25.fit(texts)
+            else:
+                self._bm25 = keyword_cache.get(scope, texts)
         self._embeddings = []
         if self._mode == "keyword" or self._vector_candidates is not None:
             return
