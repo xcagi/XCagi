@@ -50,7 +50,18 @@ elif tool == "rsync":
     key = Path(command[command.index("-i") + 1])
     assert key.resolve().parent.parent == Path(os.environ["RUNNER_TEMP"])
     assert key.read_text() == "local-test" + chr(10)
-    shutil.copytree(args[-2], args[-1].removeprefix("root@local-test:"))
+    incoming = Path(args[-1].removeprefix("root@local-test:"))
+    shutil.copytree(args[-2], incoming)
+    failure = os.environ.get("CORRUPT_UPLOAD", "")
+    installer = incoming / "installer.zip"
+    if failure == "wrong":
+        installer.write_bytes(bytes(installer.stat().st_size))
+    elif failure == "short":
+        installer.write_bytes(installer.read_bytes()[:-1])
+    elif failure == "missing":
+        installer.unlink()
+    elif failure == "extra":
+        (incoming / "unexpected.zip").write_bytes(b"unexpected")
 elif tool == "curl":
     url = urlsplit(args[-1])
     assert url.hostname == "xiu-ci.com"
@@ -58,21 +69,12 @@ elif tool == "curl":
     if public_path.startswith("releases/stable/"):
         public_path = "update/" + public_path
     if "/enterprise/" in url.path:
-        data = (server / public_path).read_bytes()
-        if url.path.startswith("/releases/stable/") and os.environ.get("FAIL_FEED") == "1":
+        assert url.path.startswith("/releases/stable/"), "publisher must not download installer bodies"
+        assert url.path.endswith(("/latest.yml", "/latest-mac.yml"))
+        if os.environ.get("FAIL_FEED") == "1":
             sys.stdout.buffer.write(b"wrong stable feed")
             sys.exit(0)
-        failure = os.environ.get("FAIL_INSTALLER", "")
-        if failure == "wrong":
-            data = bytes(len(data))  # Same length, different public bytes.
-        elif failure == "short":
-            data = data[:-1]
-        elif failure == "403":
-            sys.exit(22)
-        elif failure == "interrupted":
-            sys.stdout.buffer.write(data)
-            sys.exit(56)
-        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.write((server / public_path).read_bytes())
         sys.exit(0)
     assert url.path.endswith(("/download-release.json", "/manifest.json"))
     if url.path == "/download-release.json":
@@ -174,7 +176,7 @@ class TestPublishHandshake(unittest.TestCase):
             existing_key.parent.mkdir()
             existing_key.write_bytes(b"pre-existing relay identity")
 
-            def publish(attempt, *, fail_readback=False, stop=False, fail_installer="", fail_feed=False):
+            def publish(attempt, *, fail_readback=False, stop=False, corrupt_upload="", fail_feed=False):
                 return subprocess.run(
                     ["bash", "-c", step],
                     cwd=workspace,
@@ -183,7 +185,7 @@ class TestPublishHandshake(unittest.TestCase):
                     timeout=20,
                     env=dict(
                         env, GITHUB_RUN_ATTEMPT=str(attempt), FAIL_READBACK=str(int(fail_readback)),
-                        STOP_PUBLISH=str(int(stop)), FAIL_INSTALLER=fail_installer,
+                        STOP_PUBLISH=str(int(stop)), CORRUPT_UPLOAD=corrupt_upload,
                         FAIL_FEED=str(int(fail_feed)),
                     ),
                 )
@@ -194,15 +196,29 @@ class TestPublishHandshake(unittest.TestCase):
 
             self.assertEqual(publish(9, stop=True).returncode, 143)
             check_credential_cleanup()
-            for attempt, failure in enumerate(("wrong", "short", "403", "interrupted"), 10):
-                result = publish(attempt, fail_installer=failure)
+            for attempt, failure in enumerate(("wrong", "short", "missing", "extra"), 10):
+                result = publish(attempt, corrupt_upload=failure)
                 self.assertNotEqual(result.returncode, 0, result.stderr)
-                self.assertIn("Public installer", result.stderr)
+                self.assertIn(
+                    "installer checksum mismatch" if failure in ("wrong", "short")
+                    else "installer directory differs from checksum list",
+                    result.stderr,
+                )
                 check_credential_cleanup()
                 self.assertEqual({p: p.read_bytes() for p in targets}, originals)
                 self.assertFalse((official / "enterprise/installer.zip").exists())
                 self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
                 self.assertEqual(existing.read_bytes(), b"already published")
+            extra = official / "enterprise/unexpected.zip"
+            extra.write_bytes(b"preserve unrelated original")
+            result = publish(19)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertIn("public installer directory differs from checksum list", result.stderr)
+            self.assertEqual(extra.read_bytes(), b"preserve unrelated original")
+            self.assertEqual({p: p.read_bytes() for p in targets}, originals)
+            self.assertFalse((official / "enterprise/installer.zip").exists())
+            check_credential_cleanup()
+            extra.unlink()
             result = publish(20, fail_feed=True)
             self.assertNotEqual(result.returncode, 0, result.stderr)
             self.assertEqual({p: p.read_bytes() for p in targets}, originals)
