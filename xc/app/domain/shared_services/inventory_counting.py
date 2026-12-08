@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func
+from sqlalchemy.orm import joinedload
 
 from app.domain.task_lifecycle.write_authority import write_transaction_guard
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -255,8 +256,14 @@ class InventoryCountingMixin:
             if end_date:
                 query = query.filter(_facade().InventoryTransaction.transaction_date <= end_date)
             total = query.count()
+            transaction = _facade().InventoryTransaction
             items = (
-                query.order_by(_facade().InventoryTransaction.transaction_date.desc())
+                query.options(
+                    joinedload(transaction.product),
+                    joinedload(transaction.warehouse),
+                    joinedload(transaction.location),
+                )
+                .order_by(transaction.transaction_date.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()
