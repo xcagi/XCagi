@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from app.infrastructure.billing import model_usage as usage
+from tests.test_infrastructure.usage_summary_checks import committed_summary
 
 
 @pytest.fixture(autouse=True)
@@ -106,6 +107,7 @@ def test_concurrent_process_first_open_migrates_and_archives_once(ledger, legacy
     code = r"""
 import json, sqlite3, sys
 from app.infrastructure.billing import model_usage as usage
+from tests.test_infrastructure.usage_summary_checks import committed_summary
 
 connect = sqlite3.connect
 class ContendedConnection(sqlite3.Connection):
@@ -413,6 +415,7 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
     first = usage.record_model_usage(user_id="u", usage_key="remote-http", cost_units=7)
     assert first["billing_status"] == "market_debit_pending"
     assert first["wallet_debit"]["outcome_unknown"]
+    assert committed_summary(usage.model_usage_database_path())["entry_count"] == 0
     assert usage.refund_tool_usage(usage_key="remote-http")["refund_status"] == "debit_pending"
     with pytest.raises(RuntimeError, match="Pending market debits"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
@@ -420,12 +423,14 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "other-account")
     changed = usage.record_model_usage(user_id="other", usage_key="remote-http", cost_units=999)
     assert changed["billing_status"] == "market_debit_pending" and len(calls) == count
+    assert committed_summary(usage.model_usage_database_path())["entry_count"] == 0
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "original-test-credential")
     monkeypatch.setenv("MODEL_USAGE_MARKET_BASE_URL", "https://different-market.test")
     monkeypatch.setenv("MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT", "100.00")
     recovered = usage.record_model_usage(user_id="other", usage_key="remote-http", cost_units=999)
     assert recovered["billing_status"] == "debited" and recovered["user_id"] == "u"
     assert recovered["cost_units"] == 7 and charges == {"remote-http:settle": "0.07"}
+    assert committed_summary(usage.model_usage_database_path())["cost_units_total"] == 7
     assert all(url.startswith("https://original-market.test/") for url, _ in calls)
     assert all(
         payload["amount"] == "0.07" for url, payload in calls if url.endswith("preauthorize")
@@ -445,8 +450,11 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
         == "refunded"
     )
     assert refunds == {"refund-once": "0.07"}
+    expected = committed_summary(usage.model_usage_database_path())
+    assert expected["refund_cost_units_total"] == 7
     usage.export_model_usage_ledger(ledger, retire_database=True)
     assert json.loads(ledger.read_text())["entries"][0]["refund_status"] == "refunded"
+    assert json.loads(ledger.read_text())["summary"] == expected
 
 
 def test_known_market_rejection_is_not_an_uncertain_charge(ledger, monkeypatch):
@@ -688,7 +696,7 @@ def test_historical_complete_market_receipt_is_reconciled_read_only(ledger, monk
         "refund_entry_count": 0,
         "refund_cost_units_total": 0,
     }
-    assert usage._load_usage_state()["summary"] == expected
+    assert committed_summary(usage.model_usage_database_path()) == expected
     pending_summary = dict.fromkeys(expected, 0)
     committed = {
         "hold_no": "H",
@@ -719,19 +727,23 @@ def test_historical_complete_market_receipt_is_reconciled_read_only(ledger, monk
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "changed-account")
     first = usage.record_model_usage(usage_key="old-market", user_id="other", cost_units=999)
     assert first["billing_status"] == "market_debit_pending" and not reads
-    assert usage._load_usage_state()["summary"] == pending_summary
+    assert committed_summary(usage.model_usage_database_path()) == pending_summary
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "original")
     pending = usage.record_model_usage(usage_key="old-market")
     assert pending["billing_status"] == "market_debit_pending"
-    assert usage._load_usage_state()["summary"] == pending_summary
+    assert committed_summary(usage.model_usage_database_path()) == pending_summary
     with pytest.raises(RuntimeError, match="Pending"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
     success = usage.record_model_usage(usage_key="old-market")
     assert success["billing_status"] == "debited"
     assert success["user_id"] == "u" and success["cost_units"] == 7
     assert success["wallet_debit"]["settlement_readback"] == committed
+    assert committed_summary(usage.model_usage_database_path()) == expected
     assert usage.record_model_usage(usage_key="old-market") == success
     assert reads == ["Bearer original", "Bearer original"] and not responses
-    assert usage._load_usage_state()["summary"] == expected
+    assert committed_summary(usage.model_usage_database_path()) == expected
     with usage._usage_db() as db:
         assert db.execute("SELECT state FROM entries").fetchall() == [("complete",)]
+    exported = ledger.parent / "reconciled-export.json"
+    usage.export_model_usage_ledger(exported)
+    assert json.loads(exported.read_text())["summary"] == expected
