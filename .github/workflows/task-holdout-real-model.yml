@@ -344,7 +344,7 @@ jobs:
                       status, reason = "AUTH_BLOCKED", "provider_or_runtime_authorization_rejected"
                   elif report["startup_blocked_tasks"]:
                       reason = "runtime_admission_or_execution_unverified"
-                  elif not report["model_responses"]:
+                  elif not report["model_responses"] or report.get("missing_model_trials") != []:
                       reason = "real_model_response_missing"
                   elif os.environ["VERIFICATION"] == "success":
                       status, reason = "PASS", "independent_original_receipt_verified"

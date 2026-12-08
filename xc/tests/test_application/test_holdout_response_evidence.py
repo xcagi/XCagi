@@ -312,3 +312,53 @@ def test_classifier_uses_terminal_observation_from_runtime_qualifier(
     result = json.loads((reports / "holdout_13x3_status.json").read_text())
     assert result["status"] == expected
     assert result["passed_all_trials"] is None
+
+
+@pytest.mark.parametrize(
+    "missing,passed,verification,expected",
+    [
+        ([{"task_id": "case13", "trial": 2}], 12, "skipped", "BLOCKED"),
+        (None, 12, "skipped", "BLOCKED"),
+        ([], 12, "skipped", "FAIL"),
+        ([], 13, "success", "PASS"),
+    ],
+)
+def test_protected_run_requires_complete_model_coverage_before_scoring(
+    protected_holdout_steps, tmp_path, missing, passed, verification, expected
+):
+    marker = next(
+        s for s in protected_holdout_steps if "holdout_13x3_status.json" in s.get("run", "")
+    )
+    script = marker["run"].split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
+    reports = tmp_path / "test_reports"
+    reports.mkdir()
+    report = {
+        "source_sha": "current",
+        "ci_run_id": "123",
+        "ci_run_attempt": "1",
+        "total_tasks": 13,
+        "trials": 3,
+        "model_responses": 39 if missing == [] else 38,
+        "passed_all_trials": passed,
+        "unverified_categories": {},
+        "startup_blocked_tasks": [],
+        "score_status": "VERIFIED",
+        "gate_passed": verification == "success",
+        "execution_mode": "model_workflow",
+    }
+    if missing is not None:
+        report["missing_model_trials"] = missing
+    (reports / "task_holdout_report.json").write_text(json.dumps(report))
+    env = {
+        **os.environ,
+        "GITHUB_SHA": "current",
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "QUALIFICATION": "success",
+        "VERIFICATION": verification,
+    }
+    subprocess.run([sys.executable, "-c", script], cwd=tmp_path, env=env, check=True)
+    result = json.loads((reports / "holdout_13x3_status.json").read_text())
+    assert result["status"] == expected
+    if expected == "BLOCKED":
+        assert result["reason"] == "real_model_response_missing"
