@@ -62,7 +62,6 @@ def args():
 @pytest.mark.parametrize(
     "changes",
     [
-        {"linked_issues": []},
         {"linked_issues": None},
         {"release_ready": False},
         {"git_sha": "bad"},
@@ -442,3 +441,35 @@ def test_root_scheduled_reconciliation_preserves_manual_dry_run_and_inputs(tmp_p
         else:
             assert result.returncode == 0, result.stderr
             assert expected in result.stdout.splitlines()
+
+
+@pytest.mark.parametrize("verdict,code", [("accepted", 0), ("pending", 0), ("rejected", 1)])
+def test_unlinked_release_still_reads_real_device_verdict_without_issue_writes(monkeypatch, verdict, code):
+    m = load()
+    monkeypatch.setattr(m, "_fetch_published_release", lambda _: config([]))
+    calls = []
+
+    def readback(base, token, version, channel, sha):
+        calls.append((version, channel, sha))
+        return receipt(verdict)
+
+    monkeypatch.setattr(m, "_fetch_acceptance", readback)
+    monkeypatch.setattr(m, "_http", lambda *a: pytest.fail("no linked issue"))
+    monkeypatch.setattr(m, "_record_verdict_local", lambda *a: pytest.fail("no linked issue"))
+    assert m.run(args()) == code
+    assert calls == [("1.0.0.7", "stable", SHA)]
+
+
+def test_native_soak_aggregator_resolves_current_repository_path():
+    import yaml
+
+    workflow = yaml.safe_load((FHD.parent / ".github/workflows/fhd-desktop-soak.yml").read_text())
+    jobs = workflow["jobs"]
+    verify = next(step for step in jobs["aggregate"]["steps"]
+                  if "verify_desktop_soak.py" in step.get("run", ""))
+    assert verify["working-directory"] == "xc"
+    assert (FHD / "scripts/release/verify_desktop_soak.py").is_file()
+    for job in jobs.values():
+        for step in job["steps"]:
+            if "retention-days" in step.get("with", {}):
+                assert step["with"]["retention-days"] <= 90
