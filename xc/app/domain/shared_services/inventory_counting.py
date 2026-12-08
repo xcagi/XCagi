@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
+from app.domain.shared_services.inventory_movements import _stock_balance_matches
 from app.domain.task_lifecycle.write_authority import write_transaction_guard
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -54,7 +55,7 @@ class InventoryCountingMixin:
         self,
         product_id: int,
         warehouse_id: int,
-        actual_quantity: float,
+        actual_quantity: float | str,
         batch_no: str | None = None,
         location_id: int | None = None,
         operator: str | None = None,
@@ -62,14 +63,22 @@ class InventoryCountingMixin:
         confirmed: bool = False,
         expected_book_quantity: str | None = None,
         expected_baseline_version: str | None = None,
+        ledger_id: int | None = None,
     ) -> dict[str, Any]:
         """Preview or CAS-confirm an inventory count without consuming reservations."""
         try:
             actual = Decimal(str(actual_quantity))
-            if not actual.is_finite() or actual < 0 or actual != actual.quantize(Decimal("0.0001")):
+            if (
+                not actual.is_finite()
+                or actual < 0
+                or actual >= 10**14
+                or actual != actual.quantize(Decimal("0.0001"))
+            ):
                 raise ValueError("盘点数量必须为四位小数以内的非负数")
         except (ValueError, TypeError, InvalidOperation):
             return {"success": False, "message": "盘点数量必须为四位小数以内的非负数"}
+        if type(confirmed) is not bool:
+            return {"success": False, "message": "确认选项必须为布尔值"}
         if confirmed and not expected_baseline_version:
             return {
                 "success": False,
@@ -85,6 +94,8 @@ class InventoryCountingMixin:
                     model.warehouse_id == warehouse_id,
                     model.batch_no == batch_no,
                 )
+                if ledger_id is not None:
+                    query = query.filter(model.id == ledger_id)
                 if location_id is not None:
                     query = query.filter(model.location_id == location_id)
                 ledgers = query.limit(2).all()
@@ -137,20 +148,26 @@ class InventoryCountingMixin:
                         "message": "库存基线或实盘输入已变化，请重新预览",
                     }
                 diff = actual - book
+                snapshot = {
+                    "ledger_id": ledger.id,
+                    "product_id": product_id,
+                    "warehouse_id": warehouse_id,
+                    "location_id": ledger.location_id,
+                    "batch_no": batch_no,
+                    "baseline_version": baseline_version,
+                    "book_quantity": float(book),
+                    "actual_quantity": float(actual),
+                    "diff": float(diff),
+                    "book_quantity_exact": format(book, ".4f"),
+                    "actual_quantity_exact": format(actual, ".4f"),
+                    "diff_exact": format(diff, ".4f"),
+                }
                 if not confirmed:
                     return {
                         "success": True,
                         "confirmed": False,
                         "message": "盘点待确认",
-                        "data": {
-                            "product_id": product_id,
-                            "warehouse_id": warehouse_id,
-                            "batch_no": batch_no,
-                            "book_quantity": float(book),
-                            "baseline_version": baseline_version,
-                            "actual_quantity": float(actual),
-                            "diff": float(diff),
-                        },
+                        "data": snapshot,
                     }
                 if location_id is not None:
                     location = (
@@ -175,9 +192,9 @@ class InventoryCountingMixin:
                     .filter(
                         model.id == ledger.id,
                         model.tenant_id == ledger.tenant_id,
-                        model.quantity == book,
-                        model.available_quantity == available,
-                        model.reserved_quantity == reserved,
+                        _stock_balance_matches(db, model.quantity, book),
+                        _stock_balance_matches(db, model.available_quantity, available),
+                        _stock_balance_matches(db, model.reserved_quantity, reserved),
                         model.updated_at == ledger.updated_at,
                         model.location_id == ledger.location_id,
                         movement_query.scalar_subquery() == movement_id,
@@ -191,40 +208,49 @@ class InventoryCountingMixin:
                         "error_code": "inventory_count_stale",
                         "message": "盘点确认时库存已并发变化，未覆盖新库存",
                     }
-                db.refresh(ledger)
-                db.add(
-                    facade.InventoryTransaction(
-                        ledger_id=ledger.id,
-                        tenant_id=ledger.tenant_id,
-                        transaction_type="count",
-                        product_id=product_id,
-                        warehouse_id=warehouse_id,
-                        location_id=location_id or ledger.location_id,
-                        batch_no=batch_no,
-                        quantity=diff,
-                        before_quantity=book,
-                        after_quantity=actual,
-                        reference_type="inventory_count",
-                        transaction_date=now,
-                        operator=operator,
-                        remark=remark,
-                        created_at=now,
-                    )
+                movement = facade.InventoryTransaction(
+                    ledger_id=ledger.id,
+                    tenant_id=ledger.tenant_id,
+                    transaction_type="count",
+                    product_id=product_id,
+                    warehouse_id=warehouse_id,
+                    location_id=location_id or ledger.location_id,
+                    batch_no=batch_no,
+                    quantity=diff,
+                    before_quantity=book,
+                    after_quantity=actual,
+                    reference_type="inventory_count",
+                    transaction_date=now,
+                    operator=operator,
+                    remark=remark,
+                    created_at=now,
                 )
+                db.add(movement)
+                db.flush()
+                # SQLite stores NUMERIC as a binary float for fractional values.
+                # Detect loss at the upper end of NUMERIC(18,4) before committing it.
+                db.refresh(ledger)
+                db.refresh(movement)
+                if (
+                    ledger.quantity != actual
+                    or ledger.available_quantity != actual - reserved
+                    or movement.after_quantity != actual
+                    or movement.before_quantity != book
+                    or movement.quantity != diff
+                ):
+                    db.rollback()
+                    return {
+                        "success": False,
+                        "error_code": "inventory_count_precision_loss",
+                        "message": "当前数据库无法精确保存盘点数量，本次调整已撤销",
+                    }
+                posted_id = movement.id
                 db.commit()
                 return {
                     "success": True,
                     "confirmed": True,
                     "message": "盘点确认成功",
-                    "data": {
-                        "product_id": product_id,
-                        "warehouse_id": warehouse_id,
-                        "batch_no": batch_no,
-                        "book_quantity": float(book),
-                        "actual_quantity": float(actual),
-                        "diff": float(diff),
-                        "total_quantity": float(ledger.quantity),
-                    },
+                    "data": {**snapshot, "movement_id": posted_id, "total_quantity": float(actual)},
                 }
             except RECOVERABLE_ERRORS as e:
                 db.rollback()

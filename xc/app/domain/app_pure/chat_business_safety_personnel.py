@@ -11,6 +11,7 @@ from app.domain.app_pure.chat_business_safety_core import (
     _DB_NAME,
     BusinessActorIdentity,
     BusinessChatIntent,
+    UnverifiedAttendanceOwner,
     _connect_existing,
     _extract_employee_no,
     _extract_person_name,
@@ -18,6 +19,7 @@ from app.domain.app_pure.chat_business_safety_core import (
     _not_executed,
     _payload,
     _resolve_person_from_actor,
+    _row_scope,
     _table_exists,
 )
 
@@ -70,6 +72,9 @@ def _handle_personnel_read(
                 str(person["employee_no"] or ""),
                 str(person["user_id"] or ""),
             ]
+        scope, owner_values = _row_scope(conn, "attendance_employees", actor)
+        where = f"({where}) AND {scope}"
+        params.extend(owner_values)
         # ``where`` is selected only from the constant clauses above; all actor
         # and message-derived values remain bound parameters.
         rows = conn.execute(
@@ -82,6 +87,14 @@ def _handle_personnel_read(
                 "SELECT COUNT(*) FROM attendance_employees WHERE " + where, params
             ).fetchone()[0]
             or 0
+        )
+    except UnverifiedAttendanceOwner:
+        return _not_executed(
+            intent,
+            "人员查询未执行：无法确认当前账号的人员数据归属。",
+            reason="personnel_owner_unverified",
+            source=source,
+            status="unavailable",
         )
     except sqlite3.Error as exc:
         return _not_executed(

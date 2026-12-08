@@ -147,6 +147,7 @@ _SERVICE_EXPORTS: dict[str, str] = {
 _MODULE_EXPORTS = frozenset(_SERVICE_EXPORTS.values()) | frozenset(
     [
         "ai_chat_helpers",
+        "chat_business_safety",
         "employee_pack_runner",
         "excel_template_http_app_service",
         "facades",

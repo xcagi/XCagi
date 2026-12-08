@@ -18,7 +18,7 @@ from .access import (
     unsupported_approval_policy,
 )
 from .protocols import AuditWriter, JsonObject, WorkspaceResponse
-from .repository import ApprovalRepository
+from .repository import OA_TYPES, ApprovalRepository
 
 
 class FlowCatalog:
@@ -45,6 +45,10 @@ class FlowCatalog:
         flow_name = str(flow_payload.get("flow_name") or "").strip()
         flow_key = str(flow_payload.get("flow_key") or "").strip()
         business_type = str(flow_payload.get("business_type") or "general").strip() or "general"
+        if (business_type in OA_TYPES) != self.repository.office or (
+            flow_key.startswith("oa:") != self.repository.office
+        ):
+            raise HTTPException(403, "请通过相应的业务工作台配置流程")
         if not flow_name or not flow_key:
             raise HTTPException(status_code=400, detail="flow_name / flow_key 为必填项")
         if not nodes_payload:
@@ -129,6 +133,8 @@ class FlowCatalog:
 
     def update_flow(self, flow_id: int, body: JsonObject, actor: int) -> WorkspaceResponse:
         """更新审批流程基础信息（不含节点，节点暂由 POST /flows 重建）。"""
+        if str(body.get("business_type") or "") in OA_TYPES:
+            raise HTTPException(403, "请在 OA 工作台配置办公审批类型")
         if body.get("allow_transfer") or body.get("allow_delegate"):
             return single_step_policy_required()
         if not serial_approval_supported(body.get("node_type")):
