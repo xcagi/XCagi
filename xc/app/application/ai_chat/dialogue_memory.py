@@ -157,7 +157,12 @@ def attach_execution_mode(context: MutableMapping[str, Any]) -> str:
     return mode
 
 
-def prepare_chat_turn(message: str, context: Mapping[str, Any] | None) -> dict[str, Any] | None:
+def prepare_chat_turn(
+    message: str,
+    context: Mapping[str, Any] | None,
+    *,
+    previous_execution_identity: str | None = None,
+) -> dict[str, Any] | None:
     """同一轮重复提交不再执行。进行中的轮次不会被另一条消息覆盖。"""
 
     key = conversation_key(context)
@@ -180,15 +185,22 @@ def prepare_chat_turn(message: str, context: Mapping[str, Any] | None) -> dict[s
                 "error_code": "EXECUTION_MODE_LOCKED",
             }
         prior = _user_turn(data, turn_id)
+        matched_previous = False
         if prior is not None and not _same_input(prior, text, context):
-            return {
-                **_payload(
-                    "这一轮编号已经对应另一条消息，没有覆盖它，也没有再次执行。",
-                    "failed",
-                    replay=True,
-                ),
-                "error_code": "TURN_INPUT_CONFLICT",
-            }
+            if previous_execution_identity and prior.get("input_fingerprint"):
+                previous = {**context, "_execution_identity": previous_execution_identity}
+                matched_previous = _same_input(prior, text, previous)
+            if not matched_previous:
+                return {
+                    **_payload(
+                        "这一轮编号已经对应另一条消息，没有覆盖它，也没有再次执行。",
+                        "failed",
+                        replay=True,
+                    ),
+                    "error_code": "TURN_INPUT_CONFLICT",
+                }
+            context["_execution_identity"] = previous_execution_identity
+            context[_INPUT_FINGERPRINT_KEY] = prior["input_fingerprint"]
         if turn_id and _turn_is_live(key, turn_id):
             return _payload("这一轮正在处理，不会重复执行。", "processing", replay=True)
         _close_abandoned(key, data)
@@ -208,6 +220,9 @@ def prepare_chat_turn(message: str, context: Mapping[str, Any] | None) -> dict[s
                 return _payload(
                     str(assistant.get("content") or ""), str(assistant.get("status") or "failed")
                 )
+        if matched_previous:
+            # A previous execution identity allows receipt recovery only.
+            return _payload("原轮次回执待核对，请读取原任务。", "unknown", replay=True)
         data[CONVERSATION_KEY] = mode
         _append_user(data, text, turn_id, context)
         if turn_id:
