@@ -29,7 +29,18 @@ def inspect(fixture):
         if not front:
             print("NO_FIXTURE_WINDOW", flush=True)
             return
+        focused = api.attr(app, "AXFocusedUIElement")
+        if focused:
+            print("EDIT_FOCUS", *(api.text(focused,k) for k in ("AXRole","AXIdentifier","AXSubrole")),flush=True)
         queue = [(front, 0)]
+        for parent,key in ((app,"AXWindows"),(front,"AXSheets")):
+            items=api.attr(parent,key)
+            if items and api.cf.CFGetTypeID(items)==api.cf.CFArrayGetTypeID():
+                for idx in range(min(api.cf.CFArrayGetCount(items),10)):
+                    item=api.cf.CFArrayGetValueAtIndex(items,idx)
+                    if not api.equal(item,front): queue.append((item,0))
+                    print("EXTRA_PANEL",key,api.text(item,"AXRole"),api.text(item,"AXIdentifier"),flush=True)
+
         count = 0
         while queue and count < 230:
             node, depth = queue.pop(0)
@@ -89,6 +100,18 @@ if __name__ == "__main__":
             time.sleep(1)
             print("GO_TO_FOLDER_STRUCTURE",flush=True)
             inspect(fixture)
+            with macos_ax.session() as api:
+                actual,panel=api.foreground()
+                assert fixture==actual and api.text(panel,"AXIdentifier")=="save-panel"
+                app=api.own(api.ax.AXUIElementCreateApplication(fixture))
+                focused=api.attr(app,"AXFocusedUIElement")
+                if not focused or api.text(focused,"AXIdentifier")=="saveAsNameTextField":
+                    import pyautogui
+                    pyautogui.hotkey("command","shift","g")
+            time.sleep(1)
+            print("KEYBOARD_GOTO_STRUCTURE",flush=True)
+            inspect(fixture)
+
         finally:
             child.terminate()
             child.wait(timeout=10)
