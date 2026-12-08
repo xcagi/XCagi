@@ -29,6 +29,10 @@ class _Receipt:
     status: str
     error: str = ""
     reported_at: datetime | None = None
+    target_version: str = "1.0.0.2"
+    installed_version: str = "1.0.0.2"
+    target_build_sha: str = "b" * 40
+    installed_build_sha: str = "b" * 40
 
 
 def _receipt(
@@ -329,3 +333,50 @@ def test_acceptance_keeps_old_device_failure_beyond_global_limit(
         db.add(receipt("old", "win32", failure_status, 0))
         db.commit()
         assert verdict()["verdict"] == "rejected"
+
+
+@pytest.mark.parametrize("actual", ["", "1.0.0.1", "1.0.0.3"])
+def test_wrong_actual_version_rejected_on_write_and_historical_read(actual):
+    from fastapi import HTTPException
+    from modstore_server.update_installation_api import (
+        UpdateInstallationReceiptBody,
+        record_update_installation_receipt,
+    )
+
+    body = UpdateInstallationReceiptBody(
+        installation_id=str(uuid.uuid4()),
+        idempotency_key=uuid.uuid4().hex,
+        platform="darwin",
+        target_version="1.0.0.2",
+        installed_version=actual,
+        target_build_sha="b" * 40,
+        installed_build_sha="b" * 40,
+        status="installed",
+    )
+    # Invalid identity must be rejected before any write or duplicate lookup.
+    with pytest.raises(HTTPException) as excinfo:
+        record_update_installation_receipt(body, db=None, user=None)
+    assert excinfo.value.status_code == 422
+
+    mac = _receipt("dev-mac", "darwin", "installed")
+    mac.installed_version = actual
+    rows = [
+        _receipt("dev-win", "win32", "installed"),
+        _receipt("dev-mac", "darwin", "failed", minutes_ago=30),
+        mac,
+    ]
+    verdict = judge_release_acceptance(rows, version="1.0.0.2")
+    assert verdict["verdict"] == "rejected"
+    assert verdict["per_platform"]["mac"]["installed"] == 0
+    assert verdict["failures"][0]["status"] == "invalid_installation_receipt"
+    mac.installed_version = "1.0.0.2"
+    assert judge_release_acceptance(rows, version="1.0.0.2")["verdict"] == "accepted"
+
+
+@pytest.mark.parametrize("actual_sha", ["", "c" * 40, "x" * 40])
+def test_historical_invalid_actual_sha_is_not_accepted(actual_sha):
+    mac = _receipt("dev-mac", "darwin", "installed")
+    mac.installed_build_sha = actual_sha
+    assert judge_release_acceptance(
+        [_receipt("dev-win", "win32", "installed"), mac], version="1.0.0.2"
+    )["verdict"] == "rejected"

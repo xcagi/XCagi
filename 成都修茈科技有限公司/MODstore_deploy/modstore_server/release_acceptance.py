@@ -2,8 +2,8 @@
 
 规则（macOS 与 Windows 平级，任一端未通过真实运行验证都不能验收）：
 - accepted：win 与 mac 两个平台都至少有一台设备最新状态为 installed，
-  且该版本没有任何设备的最新状态停留在 failed / rolled_back / revoked
-- rejected：任一设备最新状态为 failed / rolled_back / revoked
+  且该版本没有任何设备的最新状态停留在 failed / rolled_back / revoked 或身份不匹配
+- rejected：任一设备最新状态为 failed / rolled_back / revoked 或 installed 身份不匹配
   （客户机安装或运行失败 → 回写重开原工单，不另起新单）
 - pending：其余（双平台回执未齐 / 无任何回执）
 
@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Iterable, Protocol
 
@@ -38,8 +39,27 @@ class _ReceiptLike(Protocol):
     installation_id: str
     platform: str
     status: str
+    target_version: str
+    installed_version: str
+    target_build_sha: str
+    installed_build_sha: str
     error: str
     reported_at: datetime | None
+
+
+def installed_receipt_matches_target(row: _ReceiptLike) -> bool:
+    """Check actual identity for both new and historical successful receipts."""
+    target = str(row.target_version or "").strip()
+    actual = str(row.installed_version or "").strip()
+    target_sha = str(row.target_build_sha or "").strip().lower()
+    actual_sha = str(row.installed_build_sha or "").strip().lower()
+    return bool(
+        target
+        and target.lower() != "unknown"
+        and target == actual
+        and re.fullmatch(r"[0-9a-f]{40}", actual_sha)
+        and (not target_sha or target_sha == actual_sha)
+    )
 
 
 def normalize_platform(raw: str) -> str:
@@ -79,16 +99,23 @@ def judge_release_acceptance(
         status = str(row.status or "").strip()
         bucket = per_platform.setdefault(platform, {"devices": 0, "installed": 0, "failed": 0})
         bucket["devices"] += 1
-        if status == "installed":
+        invalid_install = status == "installed" and (
+            str(row.target_version or "").strip() != version.strip()
+            or not installed_receipt_matches_target(row)
+        )
+        if status == "installed" and not invalid_install:
             bucket["installed"] += 1
-        if status in _FAILURE_STATUSES:
+        if status in _FAILURE_STATUSES or invalid_install:
             bucket["failed"] += 1
             failures.append(
                 {
                     "installation_id": installation_id,
                     "platform": platform,
-                    "status": status,
-                    "error": str(row.error or "")[:300],
+                    "status": "invalid_installation_receipt" if invalid_install else status,
+                    "error": (
+                        "installed identity does not match target"
+                        if invalid_install else str(row.error or "")[:300]
+                    ),
                 }
             )
 
@@ -116,6 +143,7 @@ __all__ = [
     "VERDICT_ACCEPTED",
     "VERDICT_PENDING",
     "VERDICT_REJECTED",
+    "installed_receipt_matches_target",
     "judge_release_acceptance",
     "normalize_platform",
 ]
