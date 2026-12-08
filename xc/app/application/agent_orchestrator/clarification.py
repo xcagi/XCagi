@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
+from uuid import UUID
 
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec, validate_tool_call
@@ -17,6 +18,55 @@ from app.application.workflow.clarification_inputs import (
 
 class ClarificationAnswerError(ValueError):
     """The answer does not resolve the currently pending input request."""
+
+
+def validate_workbook_upload_answer(
+    run: AgentRun, *, step_id: str, parameters: dict[str, Any], upload_id: Any
+) -> None:
+    """Preflight the explicit single-workbook answer without changing the original run."""
+    from app.application.agent_orchestrator.attachment_inputs import (
+        AttachmentInputError,
+        resolve_attachment_inputs,
+    )
+
+    try:
+        if not isinstance(upload_id, str) or str(UUID(upload_id)) != upload_id:
+            raise ValueError
+    except ValueError as exc:
+        raise ClarificationAnswerError("请使用原上传回执 ID") from exc
+    if parameters != {"file_path": upload_id} or run.status != "waiting_user":
+        raise ClarificationAnswerError("文件答案必须对应当前待补答步骤")
+    step = next((item for item in run.steps if item.step_id == step_id), None)
+    if step is None or (step.tool_id, step.action, step.status) != ("clarify", "ask", "waiting_user"):
+        raise ClarificationAnswerError("当前没有对应的待回答问题")
+    detail = step.params.get("clarification")
+    target = next((item for item in run.steps if item.node_id == step.params.get("target_node_id")), None)
+    if (
+        not isinstance(detail, dict)
+        or detail.get("reason") != "missing_required"
+        or detail.get("missing_fields") != ["file_path"]
+        or target is None
+        or (target.tool_id, target.action, target.status) != ("excel_analysis", "structure", "pending")
+        or set(missing_tool_fields(target.tool_id, target.action, target.params)) != {"file_path"}
+    ):
+        raise ClarificationAnswerError("当前问题不是待补充的单工作簿结构分析")
+    context = run.metadata.get("runtime_context")
+    if not isinstance(context, dict):
+        raise ClarificationAnswerError("原任务附件授权不可核验")
+    ids = context.get("attachment_upload_ids")
+    if "attachment_upload_ids" in context and (
+        not isinstance(ids, list) or upload_id not in ids
+    ):
+        raise ClarificationAnswerError("文件与原任务附件身份冲突")
+    # Keep the original attachment set if present; never silently replace it.
+    selected_context = {**context, "attachment_upload_ids": ids if ids is not None else [upload_id]}
+    try:
+        artifacts = resolve_attachment_inputs(selected_context)
+    except AttachmentInputError as exc:
+        raise ClarificationAnswerError("上传文件不可核验，请重新选择") from exc
+    matching = [item for item in artifacts if item.get("metadata", {}).get("upload_id") == upload_id]
+    if len(matching) != 1 or matching[0]["metadata"].get("suffix") != ".xlsx":
+        raise ClarificationAnswerError("请选择有效的 XLSX 工作簿")
 
 
 def _control_binding(run: AgentRun, step: AgentStep) -> dict[str, Any]:
