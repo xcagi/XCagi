@@ -62,7 +62,11 @@ class AccountEntitlements:
         这个接口服务管理端的“账号权益”页，不进入代管会话，也不污染桌面端当前登录态。
         """
         from app.application.session_account_meta import audit_admin_action
-        from app.application.xcmax_sync_app import push_outbox, record_change
+        from app.application.xcmax_sync_app import (
+            outbox_change_was_sent,
+            push_outbox,
+            record_change,
+        )
 
         gate = self._gate(request)
         if gate is not None:
@@ -145,12 +149,26 @@ class AccountEntitlements:
             return JSONResponse(
                 {"success": False, "message": "写入账号权益同步队列失败"}, status_code=500
             )
-        push_result = push_outbox(remote_host=self._remote_host(), remote_port=self._remote_port())
-        if int(push_result.get("failed") or 0) > 0 or int(push_result.get("sent") or 0) <= 0:
+        try:
+            push_result = push_outbox(
+                remote_host=self._remote_host(), remote_port=self._remote_port()
+            )
+            confirmed = outbox_change_was_sent(change_id)
+        except self._errors.recoverable() as exc:
+            self._errors.logger.warning("entitlements queued but push failed: %s", exc)
             return JSONResponse(
                 {
                     "success": False,
-                    "message": "账号权益已写入本地队列，但推送企业端失败，请检查云端同步服务",
+                    "message": "账号权益已写入本地队列，请检查同步对端配置和连接",
+                    "data": {"change_id": change_id},
+                },
+                status_code=502,
+            )
+        if not confirmed:
+            return JSONResponse(
+                {
+                    "success": False,
+                    "message": "账号权益已写入本地队列，此变更尚无企业端收件确认",
                     "data": {"change_id": change_id, "snapshot": snapshot, "push": push_result},
                 },
                 status_code=502,

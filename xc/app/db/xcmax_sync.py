@@ -227,7 +227,7 @@ class SyncDb:
         with _get_conn() as conn:
             rows = conn.execute(
                 "SELECT id, entity_type, entity_id, operation, payload_json, origin_node "
-                "FROM sync_inbox WHERE status='pending' LIMIT ?",
+                "FROM sync_inbox WHERE status='pending' ORDER BY id LIMIT ?",
                 (limit,),
             ).fetchall()
             return [dict(row) for row in rows]
@@ -502,6 +502,15 @@ class SyncDb:
                 d["payload"] = {}
             result.append(d)
         return result
+
+    def outbox_change_was_sent(self, change_id: int) -> bool:
+        with _get_conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sync_outbox WHERE change_id=? "
+                "AND status='sent' AND sent_at IS NOT NULL LIMIT 1",
+                (change_id,),
+            ).fetchone()
+        return row is not None
 
     def mark_outbox_sent(self, outbox_id: int) -> None:
         now = datetime.now().isoformat(timespec="seconds")

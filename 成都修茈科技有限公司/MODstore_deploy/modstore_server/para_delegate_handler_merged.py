@@ -13,6 +13,7 @@ from typing import Any
 
 from modstore_server.customer_issue_delivery_contract import (
     execution_requires_reconciliation,
+    execution_succeeded,
 )
 from modstore_server.dot_ticket_dispatch import prepare_dolt_ticket_payload
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
@@ -1612,19 +1613,37 @@ def _post_webhook(
         except RECOVERABLE_ERRORS:
             body = {"raw": resp.text[:4000]}
         body = body if isinstance(body, dict) else {}
-        accepted = body.get("accepted") is True and bool(
-            body.get("task_id") or body.get("para_task_id")
+        original_task = req.get("para_task_id") or ""
+        task_id = body.get("task_id", body.get("para_task_id"))
+        # A synchronous acceptance may introduce a task. A completion must also
+        # identify the original request or its previously bound task.
+        accepted = (
+            200 <= resp.status_code < 300
+            and body.get("accepted") is True
+            and body.get("ok") is not False
+            and body.get("success") is not False
+            and isinstance(task_id, str)
+            and bool(task_id.strip())
+            and body.get("para_task_id", task_id) == task_id
+            and (not original_task or original_task == task_id)
+            and body.get("request_id", req.get("request_id")) == req.get("request_id")
         )
-        completed = accepted and body.get("completed") is True and body.get("ok") is True
-        ok = resp.status_code < 400 and (completed or accepted)
+        bound = bool(original_task or (req.get("request_id") and "request_id" in body))
+        completed = (
+            accepted
+            and bound
+            and body.get("completed") is True
+            and body.get("ok") is True
+            and execution_succeeded(body)
+        )
         return {
             "handler": "para_delegate",
-            "ok": ok,
+            "ok": accepted,
             "status_code": resp.status_code,
             "source": "para_webhook",
             "accepted": accepted,
             "completed": completed,
-            "task_id": body.get("task_id") or body.get("para_task_id") or "",
+            "task_id": task_id if accepted else original_task,
             "status": (
                 "para_task_completed"
                 if completed
@@ -1633,9 +1652,11 @@ def _post_webhook(
             "outcome": "terminal" if completed else "unknown",
             "requires_reconciliation": not completed,
             "retryable": False,
-            "response": body,
+            ("response" if accepted else "unconfirmed_response"): body,
             "request": _facade()._public_request(req),
-            "error": "" if ok else str(body.get("error") or body.get("detail") or resp.text[:500]),
+            "error": (
+                "" if accepted else str(body.get("error") or body.get("detail") or "webhook receipt unconfirmed")
+            ),
         }
     except RECOVERABLE_ERRORS as exc:
         return _facade()._outbox_response(
