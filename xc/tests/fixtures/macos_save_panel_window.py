@@ -31,7 +31,7 @@ class Delegate(NSObject):
         if code == 1:
             destination = Path(panel.URL().path()).absolute()
             destination.relative_to(initial / "computer-use")
-            if destination.parent.name != "save-as":
+            if destination.parent.parent.name != "save-as":
                 raise ValueError("unexpected fixture output location")
             with destination.open("xb") as output:
                 output.write(b"native dialog export\n")

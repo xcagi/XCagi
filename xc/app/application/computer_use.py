@@ -518,6 +518,7 @@ class ComputerUseService:
             expected = None
             transition = None
             file_condition = None
+            mac_panel = False
             output_path = None
             baseline_at = 0.0
             if target == "desktop":
@@ -542,7 +543,12 @@ class ComputerUseService:
                 )
 
                 file_condition = output_file_condition(steps, verification)
-                if file_condition is not None and not supports_native_save_as():
+                mac_panel = (
+                    file_condition is not None and sys.platform == "darwin"
+                    and type(expected.get("window_handle")) is int
+                    and type(expected.get("process_id")) is int
+                )
+                if file_condition is not None and not supports_native_save_as() and not mac_panel:
                     return _failure(
                         "computer_save_as_unsupported",
                         "此桌面的已注册应用不支持核验过的完整路径保存对话框",
@@ -582,8 +588,9 @@ class ComputerUseService:
             if file_condition is not None:
                 from app.application.desktop_file_readback import allocate_output_path
 
-                output_path = allocate_output_path(file_condition, record["binding"], owner)
-                steps = [{"action": "type", "text": str(output_path)}, steps[1]]
+                output_path = allocate_output_path(file_condition, record["binding"], owner, native_panel=mac_panel)
+                if not mac_panel:
+                    steps = [{"action": "type", "text": str(output_path)}, steps[1]]
             self._write(path, record)
 
             def cancelled() -> bool:
@@ -610,12 +617,15 @@ class ComputerUseService:
             try:
                 if expected is not None:
                     self._write(observed_path, {**expected, "used_by": request_id})
-                result = adapter.execute(
-                    steps,
-                    None if transition is not None or file_condition is not None else verification,
-                    cancelled=cancelled,
-                    **({"expected": expected} if expected is not None else {}),
-                )
+                if mac_panel:
+                    result = adapter.execute_mac_save_panel(output_path, expected, cancelled)
+                else:
+                    result = adapter.execute(
+                        steps,
+                        None if transition is not None or file_condition is not None else verification,
+                        cancelled=cancelled,
+                        **({"expected": expected} if expected is not None else {}),
+                    )
                 if not isinstance(result, dict):
                     raise ValueError("invalid computer adapter receipt")
                 if file_condition is not None and output_path is not None:

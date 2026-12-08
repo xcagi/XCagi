@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from PIL import ImageChops
@@ -559,6 +560,41 @@ class PyAutoGuiComputer:
                     pass
             return restored, stopped
         return None, False
+
+    def execute_mac_save_panel(self, path: Path, expected: dict, cancelled: Callable[[], bool]) -> dict:
+        from app.desktop_automation.macos_save_panel import SavePanelError, save_to_slot
+
+        started = False
+        try:
+            gui = self._load()
+            if not MacDriver().accessibility_trusted():
+                return _failed("accessibility_required", "需要本机辅助功能权限")
+            before, _ = self._capture(gui)
+            if not _same_observation(before, expected):
+                return _failed("stale_observation", "已批准的存储面板发生变化", status="stale_observation")
+
+            def before_action():
+                nonlocal started
+                if cancelled() or tuple(gui.size()) != (expected["input_width"], expected["input_height"]):
+                    raise ValueError("desktop operation interrupted")
+                gui.failSafeCheck()
+                if not started:
+                    fresh, _ = self._capture(gui)
+                    if not _same_observation(fresh, expected) or cancelled():
+                        raise ValueError("approved panel changed")
+                started = True
+
+            save_to_slot(path, expected, cancelled, before_action, gui)
+            return {
+                "status": "needs_verification", "success": False, "verified": False,
+                "executed": True, "steps_completed": 2,
+            }
+        except BOUNDARY_ERRORS as exc:
+            return _failed(
+                str(exc) if isinstance(exc, SavePanelError) else "save_panel_interrupted" if started else "save_panel_unavailable",
+                "原生存储面板、控件身份或目标目录无法确认",
+                status="outcome_unknown" if started else "failed", uncertain=started,
+            )
 
     def execute(
         self,
