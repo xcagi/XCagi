@@ -43,7 +43,7 @@
               :key="row.id"
               type="button"
               class="digest-item"
-              :class="{ active: selectedDigestId === row.id }"
+              :class="{ active: selectedDigestId === Number(row.id) }"
               @click="selectDigest(row.id)"
             >
               <span class="digest-subject">{{ row.subject || `每日摘要 #${row.id}` }}</span>
@@ -61,7 +61,11 @@
             <h3>摘要全文</h3>
             <span v-if="digestDetail" class="pill">{{ digestDetail.delivered ? '已投递' : '未投递' }}</span>
           </div>
-          <p v-if="digestDetailLoading" class="empty-hint">正在读取完整摘要...</p>
+          <p v-if="digestDetailLoading" class="empty-hint" role="status">正在读取完整摘要...</p>
+          <div v-else-if="digestDetailError" class="error-hint" role="alert">
+            <p>{{ digestDetailError }}</p>
+            <button v-if="selectedDigestId !== null" type="button" class="btn btn-secondary btn-sm" @click="selectDigest(selectedDigestId)">重试读取全文</button>
+          </div>
           <template v-else-if="digestDetail">
             <div class="digest-detail-meta">
               <span>主题：{{ digestDetail.subject }}</span>
@@ -99,6 +103,7 @@ const {
   digestLoading,
   digestDetailLoading,
   digestError,
+  digestDetailError,
   digestLastSynced,
   digestApiBase,
   latestIdentityCode,
@@ -108,9 +113,8 @@ const {
   copyIdentityCode,
   loadDigestRecords,
   selectDigest,
-  stopDigestPolling,
   startDigestPolling,
-  fetchLatestIdentityCode,
+  disposeDigestPanel,
 } = useDigestPanel(activeTab)
 
 function sanitizeHtml(raw: string) {
@@ -128,12 +132,11 @@ async function refreshActiveTab() {
 
 onMounted(() => {
   void loadDigestRecords()
-  void fetchLatestIdentityCode()
   startDigestPolling()
 })
 
 onBeforeUnmount(() => {
-  stopDigestPolling()
+  disposeDigestPanel()
 })
 </script>
 

@@ -34,8 +34,6 @@ import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import {
   ADMIN_OPERATOR_AUX_MENU_ITEMS,
   ADMIN_OPERATOR_MENU_ITEMS,
-  ADMIN_OPERATOR_ATTENDANCE_MOD_IDS,
-  ADMIN_OPERATOR_HIDDEN_MOD_IDS,
 } from '@/constants/adminOperatorNav'
 
 export type VisibleNavSource = 'core' | 'mod' | 'trailing' | 'settings' | 'child'
@@ -141,7 +139,8 @@ export function useVisibleNavItems() {
     ),
   )
 
-  const coreMenuOverrides = computed(() => buildCoreMenuOverrides(mods.value || []))
+  // Platform administration must not inherit labels, icons or hidden flags from customer Mod manifests.
+  const coreMenuOverrides = computed(() => buildCoreMenuOverrides(isAdminConsoleSpa() ? [] : (mods.value || [])))
 
   const industryId = computed(() => String(industryStore.currentIndustryId || DEFAULT_INDUSTRY_ID))
 
@@ -280,7 +279,8 @@ export function useVisibleNavItems() {
 
   const modItemsResolved = computed((): ResolvedSidebarMenuItem[] =>
     memoModItemsResolved([modMenuItems.value, roleMenuProfile.value, accountProfileStore.isAdminAccount, industryId.value], () => {
-      const adminShell = isAdminConsoleSpa() && accountProfileStore.isAdminAccount
+      // The platform console has its own host navigation; no customer Mod may contribute a menu.
+      if (isAdminConsoleSpa()) return []
       const industryKeys = new Set<string>(resolveIndustryNavigationProfile(industryId.value).businessMenuKeys)
       return modMenuItems.value
         .filter((item) => {
@@ -294,10 +294,6 @@ export function useVisibleNavItems() {
           ) {
             return false
           }
-          if (!adminShell) return true
-          const modId = String(item.modId || '').trim()
-          if (modId && ADMIN_OPERATOR_HIDDEN_MOD_IDS.has(modId)) return false
-          if (modId && ADMIN_OPERATOR_ATTENDANCE_MOD_IDS.has(modId)) return false
           return true
         })
         .map((item) => ({

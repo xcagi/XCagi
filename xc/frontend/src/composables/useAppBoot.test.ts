@@ -23,7 +23,7 @@ const state = await vi.hoisted(async () => {
     },
     sync: { start: vi.fn(), stop: vi.fn() },
     runtime: { start: vi.fn(), stop: vi.fn() },
-    actualRuntime: false, runtimeGet: vi.fn(), runtimePost: vi.fn(),
+    actualRuntime: false, adminConsole: false, runtimeGet: vi.fn(), runtimePost: vi.fn(),
     stripModKeys: vi.fn(),
     loadFont: vi.fn(),
   }
@@ -48,7 +48,7 @@ vi.mock('@/utils/productReadAccountScope', () => ({ productReadAccountEpoch: sta
 vi.mock('@/composables/useStartupAuth', () => ({ useStartupAuth: () => ({ ensureStartupAuthenticated: state.ensureAuth }) }))
 vi.mock('@/composables/useAppShellBridge', () => ({ useAppShellBridge: () => state.bridge }))
 vi.mock('@/composables/useXcmaxSync', () => ({ useXcmaxSync: () => state.sync }))
-vi.mock('@/utils/adminConsoleUrl', () => ({ isAdminConsoleSpa: () => false }))
+vi.mock('@/utils/adminConsoleUrl', () => ({ isAdminConsoleSpa: () => state.adminConsole }))
 vi.mock('@/views/ImMessengerView.vue', () => ({ default: {} }))
 
 import { useAppBoot } from './useAppBoot'
@@ -97,6 +97,7 @@ beforeEach(() => {
   state.account.workspaceHydrationReady = true
   state.account.localUserId = 41; state.account.isImpersonating = false
   state.actualRuntime = false
+  state.adminConsole = false
   state.runtimeGet.mockReset().mockResolvedValue({
     success: true, managed_by: 'account', qualification: 'required',
     route: { model: 'saved-model', route_identity: 'saved-route' },
@@ -700,4 +701,91 @@ it('provides authoritative readiness before a DOM mirror exists and synchronousl
   // No nextTick: consumers cannot observe the previous account as ready.
   expect(ready.value).toBe(false)
   expect(boot.appReady.value).toBe(false)
+})
+
+describe('admin login transition recovery', () => {
+  function enterAdminFromLogin() {
+    state.adminConsole = true
+    state.route.name = 'login'
+    state.route.path = '/login'
+    state.route.fullPath = '/login'
+    state.route.meta = { hideChrome: true, publicAccess: true }
+    const boot = mountBoot()
+    state.route.name = 'xcmax-admin'
+    state.route.path = '/xcmax-admin'
+    state.route.fullPath = '/xcmax-admin'
+    state.route.meta = { hostAdmin: true, requiresAdminAccount: true }
+    return boot
+  }
+
+  it('bounds a hung auth read, keeps protection, and permits a fresh login transition', async () => {
+    const old = deferred<{ ok: boolean; entitledModIds: string[] }>()
+    state.ensureAuth.mockReturnValueOnce(old.promise)
+    const boot = enterAdminFromLogin()
+    await settle()
+    expect(boot.startupStage.value).toContain('正在确认登录')
+    expect(boot.appReady.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(boot.startupError.value).toContain('工作台准备超时')
+    expect(boot.startupVisible.value).toBe(true)
+    expect(boot.appReady.value).toBe(false)
+    expect(state.mods.initialize).not.toHaveBeenCalled()
+    expect(state.router.replace).not.toHaveBeenCalled()
+    boot.retryStartup()
+    await settle()
+    expect(boot.appReady.value).toBe(true)
+    const calls = state.mods.initialize.mock.calls.length
+    old.resolve({ ok: true, entitledModIds: ['retired-mod'] })
+    await settle()
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(state.mods.initialize).toHaveBeenCalledTimes(calls)
+    expect(boot.startupError.value).toBe('')
+    expect(boot.appReady.value).toBe(true)
+  })
+
+  it('rechecks a silently stalled workspace instead of waiting indefinitely', async () => {
+    state.account.workspaceReady = false
+    state.account.workspaceHydrationReady = false
+    state.account.refreshFromServer.mockImplementationOnce(async () => {
+      state.account.workspaceReady = true
+      state.account.workspaceHydrationReady = true
+    })
+    const boot = enterAdminFromLogin()
+    await settle()
+    expect(boot.appReady.value).toBe(false)
+    expect(state.mods.initialize).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle()
+    expect(state.account.refreshFromServer).toHaveBeenCalledOnce()
+    expect(boot.appReady.value).toBe(true)
+    expect(boot.startupError.value).toBe('')
+  })
+
+  it('keeps a never-ready workspace protected and exposes retry after the deadline', async () => {
+    state.account.workspaceHydrationReady = false
+    const boot = enterAdminFromLogin()
+    await settle()
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(state.account.refreshFromServer).toHaveBeenCalledOnce()
+    expect(boot.startupError.value).toContain('正在确认工作空间')
+    expect(boot.appReady.value).toBe(false)
+    expect(state.mods.initialize).not.toHaveBeenCalled()
+    state.account.workspaceHydrationReady = true
+    await settle()
+    expect(boot.appReady.value).toBe(false)
+    boot.retryStartup()
+    await settle()
+    expect(boot.appReady.value).toBe(true)
+  })
+
+  it('bounds repeated temporary auth outages without redirecting as logout', async () => {
+    state.ensureAuth.mockResolvedValue({ ok: false, entitledModIds: [], unavailable: true })
+    const boot = enterAdminFromLogin()
+    await settle()
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(state.ensureAuth.mock.calls.length).toBeGreaterThan(1)
+    expect(boot.startupError.value).toContain('工作台准备超时')
+    expect(boot.appReady.value).toBe(false)
+    expect(state.router.replace).not.toHaveBeenCalled()
+  })
 })
