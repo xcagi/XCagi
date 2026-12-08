@@ -17,6 +17,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app.application.sales.order_lock import lock_sales_order
 from app.db.models import SalesOrder
 
 # 商业单状态命令（只改 state 维度）
@@ -53,7 +54,7 @@ class SalesLifecycleService:
     """销售订单商业单状态命令服务。
 
     :param session: 可用的 SQLAlchemy 会话。
-    :param tenant_id: 当前租户作用域；为 ``None`` 时不校验（测试/系统态）。
+    :param tenant_id: 显式订单租户。取消操作省略该参数时使用当前租户作用域。
     :param now: 命令发生的日期（注入以便断言；默认取今天）。
     """
 
@@ -118,7 +119,12 @@ class SalesLifecycleService:
         （invoice_status != not_invoiced），取消即被拒绝。尚未出库的预留
         会退回可用库存；开票和收款字段仍不在这里改写。
         """
-        order = self._get_order(order_id)
+        # Serialize cancellation with posting before reading either status.
+        order = lock_sales_order(self._session, order_id, tenant_id=self._tenant_id)
+        if order is None:
+            self._get_order(order_id)  # Preserve existing missing/mismatch errors.
+            raise SalesLifecycleNotFound(f"销售订单不存在或无法锁定: {order_id}")
+        self._assert_tenant(order)
         if order.state == STATE_CANCEL:
             return order  # 幂等
         if order.fulfillment_state() != "unfulfilled":
