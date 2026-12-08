@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
+from importlib import import_module
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -203,15 +204,22 @@ def is_host_dependency(dependency_id: str) -> bool:
     return dependency_id == "xcagi" or dependency_id.startswith("host:")
 
 
+_HOST_API_CONTRACTS = {
+    "host:crm-workspace": ("app.mod_sdk.crm_workspace", "CRM_WORKSPACE_API_VERSION"),
+    "host:oa-workspace": ("app.mod_sdk.oa_workspace", "OA_WORKSPACE_API_VERSION"),
+}
+
+
 def _host_api_matches(dependency_id: str, version_spec: str) -> bool:
-    if dependency_id != "host:crm-workspace":
+    contract = _HOST_API_CONTRACTS.get(dependency_id)
+    if contract is None:
         return False
+    module_name, attribute = contract
     try:
-        from app.mod_sdk.crm_workspace import CRM_WORKSPACE_API_VERSION
-    except ImportError:
+        api_version = getattr(import_module(module_name), attribute)
+    except (ImportError, AttributeError):
         return False
-    # Exact API generations are independent of the product release number.
-    return version_spec == f"=={CRM_WORKSPACE_API_VERSION}"
+    return version_spec == f"=={api_version}"
 
 
 def validate_dependencies(metadata: ModMetadata, loaded_mods: list[str]) -> bool:

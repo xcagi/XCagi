@@ -10,7 +10,8 @@
   ],
   "system_mod_ids": [
     "attendance-industry",
-    "xcagi-crm"
+    "xcagi-crm",
+    "xcagi-oa"
   ],
   "bundled_system_seed_ids": ["attendance-industry"],
   "legacy_only_industry_ids": [

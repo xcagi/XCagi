@@ -260,19 +260,26 @@ def _queries() -> ApprovalQueries:
     )
 
 
-def _requests() -> RequestLifecycle:
+def _requests(repository: ApprovalRepository | None = None) -> RequestLifecycle:
     return RequestLifecycle(
-        _repository(), _access(), _audit, _request_to_dict, _ordered_nodes, _generate_request_no
+        repository or _repository(),
+        _access(),
+        _audit,
+        _request_to_dict,
+        _ordered_nodes,
+        _generate_request_no,
     )
 
 
-def _flows() -> FlowCatalog:
-    return FlowCatalog(_repository(), _audit, ApprovalFlow, ApprovalFlowNode, utc_now_naive)
+def _flows(repository: ApprovalRepository | None = None) -> FlowCatalog:
+    return FlowCatalog(
+        repository or _repository(), _audit, ApprovalFlow, ApprovalFlowNode, utc_now_naive
+    )
 
 
-def _decisions() -> ApprovalDecisions:
+def _decisions(repository: ApprovalRepository | None = None) -> ApprovalDecisions:
     return ApprovalDecisions(
-        _repository(),
+        repository or _repository(),
         _access(),
         ApprovalNodes(
             _ordered_nodes, _ai_workflow_audit_node, _next_node, _close_request_if_needed
