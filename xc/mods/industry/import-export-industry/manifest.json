@@ -1,9 +1,9 @@
 {
   "id": "import-export-industry",
   "name": "进出口贸易行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "货代装箱交接支持分批确认、差异登记与回执查询。",
+  "description": "货代装箱交接支持分批确认、差异登记与装箱原凭证核对。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -86,6 +86,12 @@
         "label": "货代装箱交接",
         "icon": "fa-briefcase",
         "path": "/mod/import-export-industry/handover"
+      },
+      {
+        "id": "import-export-industry-packing-review",
+        "label": "装箱单核对",
+        "icon": "fa-briefcase",
+        "path": "/mod/import-export-industry/packing-review"
       }
     ],
     "routes": "frontend/routes",
