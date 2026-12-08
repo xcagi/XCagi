@@ -152,17 +152,21 @@ def track_job_run(job_id: str, *, node_id: str = "") -> Iterator[None]:
     ``deferred`` and suppressed because the policy hold is expected.
     """
     started = _utcnow()
-    status = "success"
-    error = ""
+    # Cancellation and unexpected exceptions still unwind through finally.
+    # Only a normal return from the job can advance its last success.
+    status = "failed"
+    error = "scheduler_run_interrupted"
     try:
         yield
     except DeferredJobRun as exc:
         status = _DEFERRED_STATUS
         error = str(exc)
     except RECOVERABLE_ERRORS as exc:
-        status = "failed"
         error = repr(exc)
         raise
+    else:
+        status = "success"
+        error = ""
     finally:
         finished = _utcnow()
         record_job_run(
