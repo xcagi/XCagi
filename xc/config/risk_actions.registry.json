@@ -1897,6 +1897,18 @@
           ],
           "availability": "shared"
         },
+        "preview_material_requirements": {
+          "description": "按当前企业的 BOM、生产数量及仓库查询单级物料需求、可用库存和缺料数量，不写入或预留库存。",
+          "risk": "low",
+          "idempotent": true,
+          "read_only": true,
+          "required_params": [
+            "bom_id",
+            "quantity",
+            "warehouse_id"
+          ],
+          "availability": "shared"
+        },
         "create_order": {
           "risk": "medium",
           "idempotent": false,

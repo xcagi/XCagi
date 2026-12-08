@@ -1,0 +1,88 @@
+{
+  "id": "food-beverage-industry",
+  "name": "食品饮料制造行业包",
+  "version": "0.1.0",
+  "author": "XCAGI",
+  "description": "配方用料计算、批次证据、效期优先候选和追溯缺项。只读证据与业务规划初版，未提供审核放行或生产过账。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/food-beverage-industry/planning",
+    "menu": [
+      {
+        "id": "food-beverage-industry-planning",
+        "label": "食品饮料制造工作台",
+        "icon": "fa-industry",
+        "path": "/mod/food-beverage-industry/planning"
+      },
+      {
+        "id": "food-beverage-industry-handover",
+        "label": "成品批次冷链交接",
+        "icon": "fa-briefcase",
+        "path": "/mod/food-beverage-industry/handover"
+      }
+    ]
+  },
+  "industry": {
+    "id": "食品制造",
+    "name": "食品饮料制造",
+    "description": "配方用料计算、批次证据、效期优先候选和追溯缺项",
+    "subsystems": {
+      "products": {
+        "label": "食品原辅料及成品管理",
+        "entity": "食品原辅料及成品",
+        "fields": [
+          {
+            "key": "model_number",
+            "label": "编码/型号",
+            "type": "text",
+            "semantic": "model"
+          },
+          {
+            "key": "name",
+            "label": "名称",
+            "type": "text",
+            "required": true,
+            "semantic": "entity_name"
+          },
+          {
+            "key": "specification",
+            "label": "规格",
+            "type": "text",
+            "semantic": "spec"
+          },
+          {
+            "key": "unit",
+            "label": "单位",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "import_templates": [],
+  "samples": [],
+  "quantity_handover": {
+    "title": "成品批次冷链交接",
+    "subject": "食品批次及品名",
+    "source": "冷链发运单号",
+    "receiver": "收货冷库",
+    "evidence": "到仓回单号",
+    "units": [
+      "箱",
+      "千克"
+    ],
+    "instructions": "按冷链发运单号登记应交量。根据到仓回单号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  }
+}

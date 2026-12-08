@@ -24,4 +24,23 @@ def mod_source_dir(mod_id: str, *, repo_root: Path | None = None) -> Path | None
     return None
 
 
-__all__ = ["MOD_SOURCE_LAYERS", "mod_source_dir"]
+def resolve_registered_or_source_mod_dir(mod_id: str) -> Path | None:
+    """Resolve a registered manifest first, then the existing editable source.
+
+    This legacy bridge contract deliberately does not scan unregistered disk
+    directories; callers with that separate contract retain their resolver.
+    """
+    from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+    try:
+        from app.infrastructure.mods.mod_manager import get_mod_manager
+
+        meta = get_mod_manager().get_mod(mod_id)
+        if meta and meta.mod_path and (Path(meta.mod_path) / "manifest.json").is_file():
+            return Path(meta.mod_path)
+    except RECOVERABLE_ERRORS:
+        pass
+    return mod_source_dir(mod_id)
+
+
+__all__ = ["MOD_SOURCE_LAYERS", "mod_source_dir", "resolve_registered_or_source_mod_dir"]

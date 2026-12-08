@@ -162,10 +162,20 @@ abstract class _RepoServicesBase extends _RepoChatBase {
       throw MobileRepositoryException(host.message.ifEmpty('宿主基础包安装失败'));
     }
     final baseline = await loadIndustryBaseline(industry);
-    if (_stringList(baseline['missing_industry_mod_ids']).isNotEmpty) {
-      final seed = await _client.installIndustrySeed(industry);
+    final industryMissing = _stringList(baseline['missing_industry_mod_ids']);
+    final contracted = _stringList(baseline['account_custom_mod_ids']).isNotEmpty ||
+        _stringList(baseline['missing_account_custom_mod_ids']).isNotEmpty;
+    final recommended = _stringList(baseline['capability_mod_ids']).toSet();
+    final profiles = baseline.containsKey('missing_initialization_profile_mod_ids')
+        ? _stringList(baseline['missing_initialization_profile_mod_ids'])
+        : industryMissing.where((id) => !recommended.contains(id)).toList();
+    final seedTargets = contracted && industryMissing.isNotEmpty
+        ? [industry]
+        : profiles;
+    for (final target in seedTargets) {
+      final seed = await _client.installIndustrySeed(target);
       if (!seed.success) {
-        throw MobileRepositoryException(seed.message.ifEmpty('行业包安装失败'));
+        throw MobileRepositoryException(seed.message.ifEmpty('行业配置安装失败'));
       }
     }
     for (final modId in _stringList(
@@ -191,9 +201,10 @@ abstract class _RepoServicesBase extends _RepoChatBase {
       }
     }
     final after = await loadIndustryBaseline(industry);
-    final ready = _boolField(after, 'full_stack_ready') ||
-        _boolField(after, 'baseline_ready');
-    return ready ? '行业能力已装齐' : '基础能力已安装，请刷新查看剩余项';
+    final ready = _boolField(after, 'baseline_ready') &&
+        _stringList(after['missing_required_mod_ids']).isEmpty &&
+        _stringList(after['missing_initialization_profile_mod_ids']).isEmpty;
+    return ready ? '默认 ERP 与行业基础配置已就绪' : '基础能力尚未就绪，请刷新查看剩余项';
   }
 
   /// 读取桌面/云端统一任务（移动端只读入口，P0 合流）。
