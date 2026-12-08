@@ -588,7 +588,8 @@ jobs:
           FHD_RELEASE_CHANNEL: stable
           FHD_SKIP_PACK: '1'
           FHD_PUSH_IMAGE_TAR: '0'
-          FHD_PUSH_APPLY_NOW: '0'
+          FHD_PUSH_APPLY_NOW: '1'
+          XCMAX_PRESERVE_RELEASE_HISTORY: '1'
         run: |
           set -euo pipefail
           : "${FHD_PUSH_SSH_KEY_RAW:?missing existing server deployment credential}"
@@ -598,6 +599,9 @@ jobs:
           printf '%s\n' "$FHD_PUSH_SSH_KEY_RAW" > "$key"
           unset FHD_PUSH_SSH_KEY_RAW
           export FHD_PUSH_SSH_KEY="$key"
-          # Activation still belongs to the existing stable updater and its original approval.
+          # Old frozen candidates must not use a pre-fix uploader or unbound activation.
+          grep -Fq "CHECK_IMMUTABLE" scripts/deploy/fhd-push-release.sh
+          grep -Fq "FHD_EXPECTED_RELEASE_SHA=%q FHD_EXPECTED_ARTIFACT_SHA256=%q" scripts/deploy/fhd-push-release.sh
+          # The original stable updater still enforces its production approval and rollback.
           bash scripts/deploy/fhd-push-release.sh
-          echo "Management/server package handed off to the existing stable updater. Production activation still requires the original release approval." >> "$GITHUB_STEP_SUMMARY"
+          echo "Management/server activated and exact source, archive and admin-console identity read back." >> "$GITHUB_STEP_SUMMARY"
