@@ -35,7 +35,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
       - run: >-
-          uv run --no-sync pytest -q tests/test_application/test_write_preview.py
+          uv run --no-sync pytest -q --showlocals tests/test_application/test_write_preview.py
           tests/test_application/test_write_approval_flow.py
           --junitxml=employee-file-undo.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
