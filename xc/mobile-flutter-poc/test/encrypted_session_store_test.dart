@@ -41,6 +41,7 @@ void main() {
       marketRefreshToken: 'market-refresh-1',
       relaySessionToken: 'relay-1',
       fcmToken: 'fcm-1',
+      installationSecret: 'synthetic-secret',
       username: 'alice',
       userId: 7,
     );
@@ -54,6 +55,7 @@ void main() {
     expect(persisted.marketRefreshToken, startsWith('enc:v1:'));
     expect(persisted.relaySessionToken, startsWith('enc:v1:'));
     expect(persisted.fcmToken, startsWith('enc:v1:'));
+    expect(persisted.installationSecret, startsWith('enc:v1:'));
     expect(persisted.username, 'alice');
     expect(persisted.userId, 7);
 
@@ -64,6 +66,7 @@ void main() {
     expect(loaded.marketRefreshToken, 'market-refresh-1');
     expect(loaded.relaySessionToken, 'relay-1');
     expect(loaded.fcmToken, 'fcm-1');
+    expect(loaded.installationSecret, 'synthetic-secret');
   });
 
   test('历史明文会话可继续读取，不会被二次加密', () async {

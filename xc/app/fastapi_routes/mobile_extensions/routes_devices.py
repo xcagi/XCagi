@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, cast
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import Table
 
@@ -45,6 +45,7 @@ class DeviceRoutesPorts:
     ensure_mobile_device_table: EnsureMobileDeviceTableCall
     now: NowCall
     ensure_outbox_table: EnsureOutboxTableCall
+    host_database: DatabaseCall | None = None
 
 
 class DeviceRoutes:
@@ -88,7 +89,9 @@ class DeviceRoutes:
 
         @router.post("/devices/register", response_model=None)
         async def mobile_device_register(
-            body: DeviceRegisterBody, user: MobilePrincipal | None = Depends(get_user)
+            body: DeviceRegisterBody,
+            request: Request = None,
+            user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             if user is None:
                 return JSONResponse(
@@ -105,6 +108,21 @@ class DeviceRoutes:
                     format_mobile_response(None, "缺少 push_token", success=False, code=400),
                     status_code=400,
                 )
+            if body.installation_proof or body.binding_sequence or not body.binding_enabled:
+                from app.domain.shared_services.mobile_push_binding import (
+                    bind_installation,
+                    current_session_id,
+                )
+
+                sid = current_session_id(request, user.id) if request else None
+                with (ports.host_database or ports.database)() as db:
+                    bind_installation(db, body, user.id, sid, ports.now())
+                return format_mobile_response(
+                    data={
+                        "registered": body.binding_enabled,
+                        "binding_sequence": body.binding_sequence,
+                    }
+                )
             with ports.database() as db:
                 row = (
                     db.query(MobileDeviceToken)
@@ -114,6 +132,13 @@ class DeviceRoutes:
                     )
                     .first()
                 )
+                if isinstance(row, MobileDeviceToken) and row.binding_hash:
+                    return JSONResponse(
+                        format_mobile_response(
+                            None, "设备登记需要原安装凭据", success=False, code=409
+                        ),
+                        status_code=409,
+                    )
                 if row:
                     record = cast("DeviceTokenRecord", row)
                     record.device_label = body.device_label[:200]
@@ -142,6 +167,7 @@ class DeviceRoutes:
         @router.delete("/devices/unregister", response_model=None)
         async def mobile_device_unregister(
             fcm_token: str = Query(..., min_length=8),
+            request: Request = None,
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             if user is None:
@@ -152,10 +178,29 @@ class DeviceRoutes:
             ports.ensure_mobile_device_table()
             from app.db.models.mobile_device import MobileDeviceToken
 
+            if request is not None:
+                with (ports.host_database or ports.database)() as db:
+                    secured = (
+                        db.query(MobileDeviceToken)
+                        .filter(
+                            MobileDeviceToken.user_id == user.id,
+                            MobileDeviceToken.fcm_token == fcm_token.strip(),
+                            MobileDeviceToken.binding_hash.is_not(None),
+                        )
+                        .first()
+                    )
+                    if isinstance(secured, MobileDeviceToken):
+                        return JSONResponse(
+                            format_mobile_response(
+                                None, "解除登记需要原安装凭据和更新序号", success=False, code=409
+                            ),
+                            status_code=409,
+                        )
             with ports.database() as db:
                 db.query(MobileDeviceToken).filter(
                     MobileDeviceToken.user_id == user.id,
                     MobileDeviceToken.fcm_token == fcm_token.strip(),
+                    MobileDeviceToken.binding_hash.is_(None),
                 ).delete()
             return format_mobile_response(data={"unregistered": True})
 

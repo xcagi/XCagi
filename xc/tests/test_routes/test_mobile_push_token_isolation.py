@@ -17,7 +17,7 @@ def push_db(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'push.db'}")
     MobileDeviceToken.__table__.create(engine)
     factory = sessionmaker(bind=engine)
-    monkeypatch.setattr("app.db.session.get_db", factory.begin)
+    monkeypatch.setattr("app.db.session.get_host_db", factory.begin)
     sent = []
     queued = []
 
@@ -46,7 +46,7 @@ def _device(user_id, key, kind, provider="fcm"):
 
 @pytest.mark.parametrize(
     "source, other, provider, same_owner",
-    product(("primary", "legacy"), ("primary", "legacy"), ("fcm", " FCM ", "other"), (True, False)),
+    tuple(product(("primary", "legacy"), ("primary", "legacy"), ("fcm", " FCM ", "other"), (True, False))),
 )
 def test_push_target_owner_conflicts(push_db, source, other, provider, same_owner):
     factory, sent, queued = push_db
