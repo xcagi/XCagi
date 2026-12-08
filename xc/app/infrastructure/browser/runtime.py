@@ -17,7 +17,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 from uuid import uuid4
 
-from app.domain.browser_contract import BrowserAction, BrowserConfirm, BrowserObserve
+from app.domain.browser_contract import (
+    BrowserAction,
+    BrowserConfirm,
+    BrowserObserve,
+    UnsupportedDownloadCount,
+    validate_download_count,
+)
 from app.domain.browser_policy import canonical_origin, css_selector, locator_strategy
 from app.domain.browser_policy import receipt_url as _receipt_url
 from app.domain.browser_receipt import download_display_name
@@ -118,6 +124,7 @@ def _validate(plan: dict[str, Any]) -> None:
             or not isinstance(step.get("locator"), dict)
         ):
             raise ValueError("invalid_browser_action")
+        validate_download_count(step)
         locator_strategy(step["locator"])
         if step.get("frame") is not None:
             css_selector(step["frame"])
@@ -713,7 +720,9 @@ async def execute_browser_plan(
         TimeoutError,
         AssertionError,
     ) as exc:
-        if dialog_blocked:
+        if isinstance(exc, UnsupportedDownloadCount):
+            code = "browser_multi_download_unsupported"
+        elif dialog_blocked:
             code = "browser_dialog_blocked"
         elif isinstance(exc, BrowserPolicyError) or blocked:
             code = "browser_policy_denied"

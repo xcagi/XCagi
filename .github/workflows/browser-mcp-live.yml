@@ -68,6 +68,7 @@ jobs:
             -o junit_suite_name="$GITHUB_SHA" \
             --junitxml="$RUNNER_TEMP/browser-mcp-live/results.xml" \
             tests/test_infrastructure/test_browser_runtime.py::test_long_observation_query_uses_existing_privacy_boundary \
+            tests/test_infrastructure/test_browser_runtime.py::test_explicit_multiple_downloads_are_declined_before_opening_the_site \
             tests/test_application/test_browser_agent_e2e.py::test_native_observation_query_preserves_owned_receipt \
             tests/test_application/test_browser_mcp_live.py \
             tests/test_application/test_browser_agent_e2e.py::test_approved_computer_browser_checks_real_control \
