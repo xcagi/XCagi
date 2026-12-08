@@ -204,6 +204,23 @@ def _stopped_workbook_files(
         return []
 
 
+def _summaries_by_turn(run: Any, run_id: str, session_id: str) -> dict[str, list[str]]:
+    notes: dict[str, list[str]] = {}
+    for event in run.events:
+        if event.run_id != run_id or event.event_type != "runtime.xiaox.turn.completed":
+            continue
+        data = event.data
+        if not isinstance(data, dict) or data.get("protocol") != "xiaox.lifecycle.v1":
+            continue
+        binding, note = data.get("harness"), data.get("stage_summary")
+        if not isinstance(binding, dict) or binding.get("conversation_id") != session_id:
+            continue
+        turn = binding.get("turn_id")
+        if isinstance(turn, str) and isinstance(note, str) and note:
+            notes.setdefault(turn, []).append(note)
+    return notes
+
+
 def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any]) -> None:
     """Project scoped inputs, completed replies and stopped-turn files into the history response."""
     from app.application.agent_orchestrator.run_models import RunContextScope
@@ -224,6 +241,7 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
     )
     repository = get_agent_run_repository()
     runs = {}
+    summaries: dict[str, dict[str, list[str]]] = {}
     for row in page["messages"]:
         if row["role"] not in {"user", "assistant"}:
             continue
@@ -279,17 +297,9 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         # Summary text is a read-only projection of scoped, committed run events.
         # Match the chat turn in the original event envelope, not the native SDK
         # turn ID or a client-side cache. Do not reuse another turn on the same run.
-        notes = [
-            event.data["stage_summary"]
-            for event in run.events
-            if event.run_id == run_id
-            and event.event_type == "runtime.xiaox.turn.completed"
-            and event.data.get("protocol") == "xiaox.lifecycle.v1"
-            and (event.data.get("harness") or {}).get("turn_id") == turn_id
-            and (event.data.get("harness") or {}).get("conversation_id") == scope.session_id
-            and isinstance(event.data.get("stage_summary"), str)
-            and event.data["stage_summary"]
-        ]
+        if run_id not in summaries:
+            summaries[run_id] = _summaries_by_turn(run, run_id, scope.session_id)
+        notes = summaries[run_id].get(turn_id)
         if notes:
             ui = {**ui, "thinkingSteps": "\n".join(notes)}
             row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
