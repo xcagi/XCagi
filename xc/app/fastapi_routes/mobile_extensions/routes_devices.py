@@ -109,14 +109,20 @@ class DeviceRoutes:
                     status_code=400,
                 )
             if body.installation_proof or body.binding_sequence or not body.binding_enabled:
-                from app.domain.shared_services.mobile_push_binding import (
-                    bind_installation,
-                    current_session_id,
-                )
+                from app.di import get_service_registry
+                from app.domain.shared_services.mobile_push_binding import bind_installation
+                from app.fastapi_routes.mobile_extensions.backends import current_push_session_id
 
-                sid = current_session_id(request, user.id) if request else None
+                sid = current_push_session_id(request, user.id) if request else None
                 with (ports.host_database or ports.database)() as db:
-                    bind_installation(db, body, user.id, sid, ports.now())
+                    bind_installation(
+                        db,
+                        body,
+                        user.id,
+                        sid,
+                        ports.now(),
+                        is_expired=get_service_registry().session_manager.has_expired,
+                    )
                 return format_mobile_response(
                     data={
                         "registered": body.binding_enabled,

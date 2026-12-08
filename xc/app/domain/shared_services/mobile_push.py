@@ -193,9 +193,15 @@ def notify_user(
         bind = db.get_bind()
         if not sa_inspect(bind).has_table(MobileDeviceToken.__tablename__):
             cast("Table", MobileDeviceToken.__table__).create(bind, checkfirst=True)
+        from app.di import get_service_registry
         from app.domain.shared_services.mobile_push_binding import eligible
 
-        rows = [row for row in _exclusive_fcm_rows(db, user_id) if eligible(db, row)]
+        is_expired = get_service_registry().session_manager.has_expired
+        rows = [
+            row
+            for row in _exclusive_fcm_rows(db, user_id)
+            if eligible(db, row, is_expired=is_expired)
+        ]
         devices = [
             {
                 "push_provider": getattr(r, "push_provider", None) or "fcm",

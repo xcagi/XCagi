@@ -10,11 +10,13 @@ from app.db.db_base import Base
 from app.db.models.mobile_device import MobileDeviceToken
 from app.db.models.mobile_notification import MobileNotificationOutbox
 from app.db.models.user import Session, User
+from app.di import get_service_registry
 from app.domain.shared_services import mobile_push
 from app.domain.shared_services.mobile_push_binding import bind_installation, eligible
 from app.fastapi_routes.mobile_extensions.models import DeviceRegisterBody
 from app.fastapi_routes.mobile_extensions.routes_devices import DeviceRoutes, DeviceRoutesPorts
 from app.infrastructure.auth.dependencies import resolve_session_user
+from app.infrastructure.session.session_manager import session_has_expired
 from app.utils.time import utc_now_naive
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.task_admission import admission_sessions as admission_sessions
@@ -72,6 +74,12 @@ def test_formal_device_handoff_and_private_outbox(trusted_actor, monkeypatch):
         assert all(
             "private" not in str(packet) and "sensitive" not in str(packet) for packet in packets
         )
+        with monkeypatch.context() as denied:
+            manager = get_service_registry().session_manager
+            denied.setattr(manager, "has_expired", lambda db, row: True)
+            assert register(b, 3, "rotated-token").status_code == 403
+            mobile_push.notify_user(b.user_id, "blocked private", "body")
+            assert packets[-1][0] == []
         assert register(b, 3, "rotated-token").status_code == 200
         mobile_push.notify_user(b.user_id, "rotated private", "body")
         assert packets[-1][0] == ["rotated-token"]
@@ -87,7 +95,7 @@ def test_formal_device_handoff_and_private_outbox(trusted_actor, monkeypatch):
         assert register(b, 6, "rotated-token").status_code == 401
     with a.factory() as db:
         assert db.query(MobileDeviceToken).count() == 2
-        assert db.query(MobileNotificationOutbox).filter_by(user_id=b.user_id).count() == 4
+        assert db.query(MobileNotificationOutbox).filter_by(user_id=b.user_id).count() == 5
         assert (
             db.query(MobileNotificationOutbox).filter_by(user_id=a.user_id).one().body
             == "a private body"
@@ -124,6 +132,7 @@ def test_simultaneous_device_switch_keeps_newest_authorized_claim(admission_sess
                     uid,
                     f"s{uid}",
                     utc_now_naive(),
+                    is_expired=session_has_expired,
                 )
             return 200
         except HTTPException as error:
@@ -135,16 +144,21 @@ def test_simultaneous_device_switch_keeps_newest_authorized_claim(admission_sess
     assert results[0] in {200, 409} and results[1] == 200
     with factory.begin() as db:
         original = db.query(MobileDeviceToken).one()
-        assert original.user_id == 2 and original.binding_sequence == 3 and eligible(db, original)
+        assert (
+            original.user_id == 2
+            and original.binding_sequence == 3
+            and eligible(db, original, is_expired=session_has_expired)
+        )
         db.query(Session).filter_by(session_id="s2").one().expires_at = utc_now_naive() - timedelta(
             seconds=1
         )
     with factory() as db:
-        assert not eligible(db, db.query(MobileDeviceToken).one())
+        assert not eligible(db, db.query(MobileDeviceToken).one(), is_expired=session_has_expired)
 
 
 def test_migration_preserves_and_reports_historical_conflicts(admission_sessions, caplog):
     from pathlib import Path
+
     from alembic.config import Config
     from alembic.migration import MigrationContext
     from alembic.operations import Operations

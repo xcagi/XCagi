@@ -577,9 +577,20 @@ class PyAutoGuiComputer:
             if any(_uses_clipboard(step) for step in steps):
                 self._clipboard_text()
             text_query = None
-            if steps[0]["action"] == "click_visual":
-                step = steps[0]
-                observed = self.observe(grounding_query=step["query"], grounding_mode="visual")
+            step = steps[0]
+            action = step["action"]
+            if action in {"click_text", "click_visual"}:
+                visual = action == "click_visual"
+                observed = self.observe(
+                    grounding_query=step["query" if visual else "text"],
+                    grounding_mode="visual" if visual else "text",
+                )
+                if observed.get("code") == "stale_observation":
+                    return _failed(
+                        "stale_observation", "复核目标期间画面发生变化，请重新观察并审批",
+                        status="stale_observation",
+                    )
+            if action == "click_visual":
                 current = control_grounding.bind_visual_target(step["query"], observed)
                 original = expected["visual_target"]
                 if current is None or any(
@@ -600,9 +611,8 @@ class PyAutoGuiComputer:
                 if "created_at" in expected and not 0 <= time.time() - expected["created_at"] <= 120:
                     return _failed("stale_observation", "视觉复核期间快照已过期", status="stale_observation")
                 steps = [{"action": "click", "x": step["x"], "y": step["y"]}]
-            if steps[0]["action"] == "click_text":
-                text_query = steps[0]["text"]
-                observed = self.observe(grounding_query=text_query)
+            if action == "click_text":
+                text_query = step["text"]
                 current = control_grounding.bind_text_target(text_query, observed)
                 if current is None:
                     return _failed("control_unavailable", "无法重新确认唯一文字目标")
