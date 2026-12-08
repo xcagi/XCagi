@@ -113,7 +113,7 @@ import type {
   TraceToolPhase,
 } from '@/utils/agentRunTraceModel'
 import { executionObservationDetails, pendingTraceApproval } from '@/utils/agentRunTraceModel'
-import { toolDisplayName, actionDisplayName, toolIconClass, executionActivityLabel, executionProgressDisplayText, executionToolTitle } from '@/utils/toolLabels'
+import { toolDisplayName, actionDisplayName, toolIconClass, executionActivityLabel, executionProgressDisplayText, executionToolTitle, executionActorLabel } from '@/utils/toolLabels'
 import { getToolPermission, setToolPermission, type ToolPermissionScope } from '@/utils/toolPermissionCache'
 
 const props = defineProps<{
@@ -127,7 +127,7 @@ const emit = defineEmits<{
 }>()
 
 const STATUS_LABELS: Record<string, string> = {
-  running: '小C正在执行…',
+  running: executionActorLabel('小C正在执行…'),
   success: '已完成',
   failed: '执行失败',
   waiting: '等待确认',
