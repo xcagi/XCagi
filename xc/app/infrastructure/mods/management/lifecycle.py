@@ -134,15 +134,6 @@ class ModLifecycle:
             self._ports.logger.error("[ModManager] Failed to parse manifest for mod: %s", mod_id)
             self._ports.record(mod_id, "manifest", "manifest.json 无效或缺少 id")
             return False
-        # An independently installed UI and its backend share one install receipt.
-        # After uninstall, a checkout may still contain the same package in a fallback root.
-        if metadata.frontend_runtime and metadata.backend_entry:
-            from app.infrastructure.mods.install_receipts import read_verified_install
-
-            install = read_verified_install(mod_id, mods_root=self._state.mods_root)
-            if not install or Path(install["installed_root"]).resolve() != Path(mod_path).resolve():
-                self._ports.record(mod_id, "not_installed", "此扩展需要从已验证的安装包加载")
-                return False
         if canonical_mod_id(metadata.id) != canonical_mod_id(mod_id):
             self._ports.record(mod_id, "manifest", "manifest id 与请求的 Mod 身份不匹配")
             return False
@@ -163,6 +154,15 @@ class ModLifecycle:
                 return True
             self._ports.logger.warning("[ModManager] Bundle %s register_mod returned False", mod_id)
             return True
+        # An independently installed UI and its backend share one install receipt.
+        # After uninstall, a checkout may still contain the same package in a fallback root.
+        if metadata.frontend_runtime and metadata.backend_entry:
+            from app.infrastructure.mods.install_receipts import read_verified_install
+
+            install = read_verified_install(mod_id, mods_root=self._state.mods_root)
+            if not install or Path(install["installed_root"]).resolve() != Path(mod_path).resolve():
+                self._ports.record(mod_id, "not_installed", "此扩展需要从已验证的安装包加载")
+                return False
         deps = registry.list_mod_ids()
         self._ports.logger.info("[ModManager] Current loaded mods for dependency check: %s", deps)
         if not self._ports.dependencies(metadata, deps):

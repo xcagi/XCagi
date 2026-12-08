@@ -19,6 +19,15 @@ from modstore_server.duty_workforce_burnin_constants import (
 )
 from modstore_server.employee_runtime import parse_employee_config_v2
 from modstore_server.operational_errors import BOUNDARY_ERRORS
+from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+
+
+def required_management_dispatch(employee_id: str) -> dict[str, Any] | None:
+    try:
+        require_store_execution_id(employee_id)
+    except ManagementDispatchRequired as exc:
+        return exc.detail
+    return None
 
 
 def _actions_config(manifest: Dict[str, Any]) -> Dict[str, Any]:

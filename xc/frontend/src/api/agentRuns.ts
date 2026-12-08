@@ -371,7 +371,7 @@ export const agentRunsApi = {
   },
 
   getTask(taskId: string): Promise<AgentTaskResponse> {
-    return api.get<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}`)
+    return api.get<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}`, {}, { timeoutMs: 30_000, quiet: true, retry: false })
   },
 
   markTaskRead(taskId: string, observedVersion: string): Promise<AgentTaskResponse> {
@@ -389,7 +389,7 @@ export const agentRunsApi = {
   },
 
   getTaskRuntime(): Promise<ApiResponse<AgentTaskRuntime>> {
-    return api.get<ApiResponse<AgentTaskRuntime>>('/api/agent/task-runtime')
+    return api.get<ApiResponse<AgentTaskRuntime>>('/api/agent/task-runtime', {}, { timeoutMs: 30_000, quiet: true, retry: false })
   },
 
   taskEventStreamPath(): string {

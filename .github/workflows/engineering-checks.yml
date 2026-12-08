@@ -139,16 +139,16 @@ jobs:
       - name: Verify LAN branding and registered duty roster labels
         run: npm test -- src/components/lan/LanGatePanel.test.ts src/domain/yuangonDutyRoster.test.ts
         working-directory: xc/frontend
-      - name: Verify CRM package builds and optional workspaces
+      - name: Verify CRM and OA package builds and workspaces
         working-directory: .
         run: |
-          for id in xcagi-crm xcagi-crm-after-sales xcagi-crm-sales-planning
+          for id in xcagi-crm xcagi-crm-after-sales xcagi-crm-sales-planning xcagi-oa
           do
             node xc/scripts/dev/build-runtime-mod-frontend.mjs "xc/mods/$id"
             git diff --exit-code -- "xc/mods/$id/frontend/runtime"
           done
-          npm --prefix xc/frontend test -- tests/crmAfterSalesPage.test.js tests/crmSalesPlanningPage.test.js
-      - name: Verify signed CRM installation, browser workspace, tenant access and ERP sales
+          npm --prefix xc/frontend test -- tests/crmAfterSalesPage.test.js tests/crmSalesPlanningPage.test.js tests/oaWorkspace.test.js
+      - name: Verify signed CRM and OA installation, browser journeys and tenant access
         run: |
           CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome || command -v chromium)"
           export CHROMIUM_EXECUTABLE_PATH
@@ -156,7 +156,8 @@ jobs:
           test -f frontend/node_modules/playwright/package.json
           uv run --no-sync pytest -q tests/test_crm_mod_installation.py \
             tests/test_application/test_crm_core.py tests/test_deep_mods/test_crm_workspace.py \
-            tests/test_deep_mods/test_crm_after_sales.py
+            tests/test_deep_mods/test_crm_after_sales.py tests/test_deep_mods/test_oa_installation.py \
+            tests/test_deep_mods/test_oa_workspace.py tests/test_deep_mods/test_oa_browser.py
       - name: Verify Mod store and rollback controls
         run: >-
           npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts

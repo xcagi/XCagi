@@ -1,4 +1,4 @@
-"""Optional system Mods pass the real store checks using reproducible, signed build outputs."""
+"""Optional system Mods pass store checks using reproducible, signed build outputs."""
 
 import asyncio
 import hashlib
@@ -20,10 +20,9 @@ ROOT = Path(__file__).resolve().parents[3]
 CRM = "xcagi-crm"
 SUPPORT = "xcagi-crm-after-sales"
 PLANNING = "xcagi-crm-sales-planning"
-PMS = "xcagi-pms"
 
 
-@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING, PMS))
+@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING, "xcagi-fms", "xcagi-oa", "xcagi-pms"))
 def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client):
     monkeypatch.syspath_prepend(str(ROOT / "xc"))
     from app.infrastructure.mods import trusted_keys
@@ -53,7 +52,7 @@ def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client)
     digest = hashlib.sha256(first.read_bytes()).hexdigest()
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "test-only-token")
-    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "fixture/system-mod")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "fixture/crm")
     # No external embeddings or network; the review, SQL listing, hash check and
     # archive download go through the production HTTP handlers on a local TestClient.
     monkeypatch.setattr(
@@ -62,7 +61,7 @@ def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client)
     record = _metadata(
         manifest,
         package_sha256=digest,
-        source_repository="fixture/system-mod",
+        source_repository="fixture/crm",
         source_sha="a" * 40,
         workflow_run_id="123",
     )

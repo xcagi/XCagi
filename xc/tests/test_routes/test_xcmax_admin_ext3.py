@@ -269,13 +269,13 @@ class TestSyncPush:
     async def test_success(self, client: TestClient):
         with patch(
             "app.application.xcmax_sync_app.push_outbox",
-            return_value={"pushed": 5, "failed": 0},
+            return_value={"sent": 5, "failed": 0, "total_pending": 5},
         ):
             response = client.post("/api/xcmax/sync/push")
         assert response.status_code == 200
         data = response.json()
         assert data["success"] is True
-        assert data["data"]["pushed"] == 5
+        assert data["data"]["sent"] == 5
 
     @pytest.mark.asyncio
     async def test_error_returns_500(self, client: TestClient):

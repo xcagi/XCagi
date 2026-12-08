@@ -31,11 +31,20 @@ export function useXcmaxSync({ recentErrors }) {
     syncing.value = true
     try {
       const res = await api.post('/api/xcmax/sync/push', {})
-      if (res?.success) {
-        const d = res.data || {}
-        await loadSyncStatus()
-        await appAlert(`推送完成：发送 ${d.sent ?? 0} 条，失败 ${d.failed ?? 0} 条`)
+      const d = res?.data
+      if (!d || d.note || ![d.sent, d.failed, d.total_pending].every(isCount)
+        || d.sent + d.failed > d.total_pending) {
+        throw new Error('同步推送回执未确认')
       }
+      await loadSyncStatus()
+      if (res.success !== true || d.failed || d.sent !== d.total_pending) {
+        const unattempted = d.total_pending - d.sent - d.failed
+        const message = `本批推送未完成：已确认 ${d.sent} 条，失败 ${d.failed} 条，未尝试 ${unattempted} 条`
+        recentErrors.value.unshift({ time: new Date().toLocaleTimeString(), message })
+        await appAlert(message)
+        return
+      }
+      await appAlert(`本批推送完成：已确认 ${d.sent} 条`)
     } catch (e) {
       recentErrors.value.unshift({ time: new Date().toLocaleTimeString(), message: `同步推送失败: ${e.message}` })
       await appAlert('推送失败: ' + (e.message || '未知错误'))
