@@ -1,4 +1,4 @@
-name: Native Mac one-shot screen capture probe
+name: Native production macOS screenshot acceptance
 on:
   push:
     branches:
@@ -25,7 +25,6 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use
-      - run: uv pip install --python .venv/bin/python pyobjc-framework-ScreenCaptureKit==13.0
       - name: Read native permission flags without requesting access
         run: |
           uv run --no-sync python - <<'PY'
@@ -38,7 +37,12 @@ jobs:
           PY
       - name: Assert the actual private AppKit click through host approval
         run: |
-          uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" --junitxml="$RUNNER_TEMP/ax.xml" tests/test_macos_controls_live.py
+          uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" --junitxml="$RUNNER_TEMP/ax.xml" tests/test_macos_controls_live.py tests/test_macos_capture.py
+          uv run --no-sync python - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          tests = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "ax.xml")).findall(".//testcase")
+          assert len(tests) == 5 and not any(t.find("skipped") is not None for t in tests)
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

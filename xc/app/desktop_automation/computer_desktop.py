@@ -24,7 +24,7 @@ from typing import Any
 
 from PIL import ImageChops
 
-from app.desktop_automation import control_grounding, macos_controls, windows_controls
+from app.desktop_automation import control_grounding, macos_capture, macos_controls, windows_controls
 from app.desktop_automation.drivers import MacDriver
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
@@ -205,6 +205,7 @@ class PyAutoGuiComputer:
 
     def __init__(self, *, gui: Any = None, clipboard: Any = None) -> None:
         self._gui = gui
+        self._use_native_capture = gui is None
         self._clipboard = clipboard
 
     def _load(self) -> Any:
@@ -234,7 +235,14 @@ class PyAutoGuiComputer:
         for value in size:
             _number(value, 1, 32768)
         try:
-            image = gui.screenshot()
+            image = None
+            capture_method = "pyautogui"
+            if self._use_native_capture and platform.system() == "Darwin":
+                image = macos_capture.primary_image()
+                if image is not None:
+                    capture_method = "screencapturekit"
+            if image is None:
+                image = gui.screenshot()
             width, height = image.size
             if not (1 <= width <= 32768 and 1 <= height <= 32768) or width * height > 40_000_000:
                 raise _DesktopError("capture_invalid", "截图尺寸超出限制")
@@ -257,6 +265,7 @@ class PyAutoGuiComputer:
             "status": "observed",
             "backend": "pyautogui",
             "display": "primary",
+            "capture_method": capture_method,
             "coordinate_space": "input",
             "width": width,
             "height": height,
