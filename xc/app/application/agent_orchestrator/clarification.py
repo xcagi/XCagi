@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 from uuid import UUID
@@ -22,7 +23,7 @@ class ClarificationAnswerError(ValueError):
 
 def validate_workbook_upload_answer(
     run: AgentRun, *, step_id: str, parameters: dict[str, Any], upload_id: Any
-) -> None:
+) -> str:
     """Preflight the explicit single-workbook answer without changing the original run."""
     from app.application.agent_orchestrator.attachment_inputs import (
         AttachmentInputError,
@@ -53,6 +54,10 @@ def validate_workbook_upload_answer(
     context = run.metadata.get("runtime_context")
     if not isinstance(context, dict):
         raise ClarificationAnswerError("原任务附件授权不可核验")
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+
+    if actor_tool_denial(target.tool_id, target.action, context, {**target.params, **parameters}):
+        raise ClarificationAnswerError("原任务读取工作簿的授权已失效")
     ids = context.get("attachment_upload_ids")
     if "attachment_upload_ids" in context and (
         not isinstance(ids, list) or upload_id not in ids
@@ -67,6 +72,16 @@ def validate_workbook_upload_answer(
     matching = [item for item in artifacts if item.get("metadata", {}).get("upload_id") == upload_id]
     if len(matching) != 1 or matching[0]["metadata"].get("suffix") != ".xlsx":
         raise ClarificationAnswerError("请选择有效的 XLSX 工作簿")
+    item = matching[0]
+    if any(row is not item and row.get("name") == item.get("name") for row in artifacts):
+        raise ClarificationAnswerError("同名附件身份不明确，请核对原任务附件")
+    digest = item["metadata"].get("sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ClarificationAnswerError("无法核对原工作簿内容摘要")
+    confirmed = context.get("_clarification_workbook_digests") or {}
+    if upload_id in confirmed and confirmed[upload_id] != digest:
+        raise ClarificationAnswerError("原任务工作簿内容已变化")
+    return digest
 
 
 def _control_binding(run: AgentRun, step: AgentStep) -> dict[str, Any]:
@@ -616,6 +631,16 @@ def pause_for_clarification(run: AgentRun, step: AgentStep, outputs: dict | None
         for key in required_fields
         for field in [input_field_schema(spec.input_schema if spec else {}, key)]
     ]
+    if (
+        target and spec and (target.tool_id, target.action) == ("excel_analysis", "structure")
+        and detail.get("reason") == "missing_required"
+        and detail.get("missing_fields") == required_fields == ["file_path"]
+    ):
+        from app.application.agent_orchestrator.attachment_inputs import MAX_ATTACHMENT_BYTES
+
+        step.output["fields"][0].update(
+            label="工作簿", input_kind="workbook_upload", accept=".xlsx", max_bytes=MAX_ATTACHMENT_BYTES
+        )
     if target and target.tool_id == "sales" and target.action in {"quote", "create_order"}:
         from app.application.sales_quote_inputs import quote_question_fields
 
