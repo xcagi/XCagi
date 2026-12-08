@@ -1,0 +1,312 @@
+"""Disposable owner-scoped offsets into the authoritative encrypted JSONL history."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import sqlite3
+import shutil
+import tempfile
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from cryptography.fernet import InvalidToken
+
+from .common import DISPATCHER_MESSAGE_KIND, PARA_TERMINAL_TASK_STATUSES
+
+
+class HistoryIndexUnavailable(Exception):
+    """The derived index could not be opened before receipt recovery started."""
+
+
+class RecoveryRows(list):
+    """The original synchronizer may update these rows and append recovered replies."""
+
+    def __init__(self, index, db, offsets, owner, stream):
+        super().__init__()
+        self.index, self.db, self.owner, self.stream = index, db, owner, stream
+        self.originals = {}
+        for entry in offsets:
+            self.load(entry)
+
+    def load(self, entry):
+        if entry is None:
+            return None
+        ordinal, offset, width = entry
+        if ordinal in self.originals:
+            return self.originals[ordinal][0]
+        self.stream.seek(offset)
+        row = self.index.repository.decode_line(self.stream.read(width), self.index.cipher)
+        if row is None or int(row.get("user_id") or 0) != self.owner:
+            raise ValueError("history offset does not address its owner")
+        self.originals[ordinal] = (row, dict(row), offset, width)
+        self.append(row)
+        return row
+
+    def original_result(self, task_id, subtask_id):
+        entry = self.db.execute(
+            "SELECT n, pos, width FROM rows WHERE owner=? AND task=? AND subtask=? AND result=1 ORDER BY n LIMIT 1",
+            (self.index.tag(self.owner), self.index.tag(task_id), self.index.tag(subtask_id)),
+        ).fetchone()
+        return self.load(entry)
+
+
+class HistoryIndex:
+    def __init__(self, repository, profile, sync, policy):
+        self.repository, self.profile, self.sync, self.policy = repository, profile, sync, policy
+        self.path = repository.messages_path.with_suffix(".offsets-v1.sqlite")
+        self.cipher = None
+        self.salt = b""
+
+    def tag(self, value):
+        if value is None or value == "":
+            return b""
+        return hmac.digest(self.salt, str(value).encode(), hashlib.sha256)[:16]
+
+    def row_fields(self, row):
+        request = str(row.get("dispatch_request_id") or "")
+        task = str(row.get("task_id") or "")
+        kind = row.get("kind")
+        legacy = dict(row)
+        upgrade = self.sync.upgrade_legacy_dispatcher_row(legacy)
+        dispatcher = legacy.get("kind") == DISPATCHER_MESSAGE_KIND
+        pending = (
+            dispatcher
+            and row.get("dispatcher") == "para_api"
+            and row.get("status")
+            in {
+                "dispatching",
+                "dispatch_unknown",
+                "dispatch_pending",
+            }
+        )
+        direct = kind == self.profile.direct_kind
+        result = kind == self.profile.result_kind
+        blocks_reply = (
+            direct or result or (row.get("role") == "assistant" and kind != DISPATCHER_MESSAGE_KIND)
+        )
+        blocks_reply = (
+            blocks_reply
+            or row.get("reconciliation_required")
+            or row.get("status")
+            in {
+                "dispatching",
+                "dispatch_unknown",
+            }
+            or row.get("dispatcher") in {"para_api", "webhook"}
+        )
+        static = (
+            row.get("role") == "user"
+            and request
+            and bool(self.policy.direct_reply_body(str(row.get("body") or "")))
+        )
+        return (
+            self.tag(int(row.get("user_id") or 0)),
+            self.tag(request),
+            self.tag(task or legacy.get("task_id")),
+            self.tag(row.get("subtask_id")),
+            int(bool(static)),
+            int(bool(blocks_reply)),
+            int(bool(dispatcher)),
+            int(bool(pending)),
+            int(bool(upgrade)),
+            int(bool(direct)),
+            int(bool(result)),
+            int((row.get("task_status") or row.get("status")) in PARA_TERMINAL_TASK_STATUSES),
+        )
+
+    @contextmanager
+    def open(self, before, *, rebuild):
+        self.cipher = self.repository._message_cipher()
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS state(receipt BLOB)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS rows (n INTEGER PRIMARY KEY, pos INTEGER, width INTEGER, "
+                "owner BLOB, request BLOB, task BLOB, subtask BLOB, static INTEGER, blocks INTEGER, "
+                "dispatcher INTEGER, pending INTEGER, legacy INTEGER, direct INTEGER, result INTEGER, terminal INTEGER, "
+                "needs_static INTEGER, needs_dispatch INTEGER)"
+            )
+            for name, fields in (
+                ("pages", "owner,n"),
+                ("requests", "owner,request,blocks"),
+                ("direct_support", "owner,request,direct,n"),
+                ("result_support", "owner,request,result,n"),
+                ("task_support", "owner,task,result,n"),
+                ("tasks", "owner,task,result,subtask"),
+                ("pending", "owner,pending,n"),
+                ("dispatch", "owner,needs_dispatch,n"),
+                ("legacy", "owner,legacy,n"),
+                ("static", "owner,needs_static,n"),
+            ):
+                db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON rows({fields})")
+            current = db.execute("SELECT receipt FROM state").fetchone()
+            valid = False
+            if current:
+                try:
+                    version, salt = json.loads(self.cipher.decrypt(current[0]))
+                    self.salt = bytes.fromhex(salt)
+                    valid = tuple(version) == before
+                except (ValueError, InvalidToken, TypeError):
+                    pass
+            if not valid:
+                if not rebuild and before is not None:
+                    yield None
+                    return
+                db.execute("DELETE FROM rows")
+                self.salt = os.urandom(32)
+                if before is not None:
+                    with self.repository.messages_path.open("rb") as stream:
+                        offset = 0
+                        for line in stream:
+                            row = self.repository.decode_line(line, self.cipher)
+                            if row:
+                                self.add(db, offset, len(line), row)
+                            offset += len(line)
+                    self.mark(db, before)
+            yield db
+
+    def mark(self, db, version):
+        token = self.cipher.encrypt(json.dumps([version, self.salt.hex()]).encode())
+        db.execute("DELETE FROM state")
+        db.execute("INSERT INTO state VALUES (?)", (token,))
+
+    def add(self, db, pos, width, row, *, ordinal=None):
+        fields = self.row_fields(row)
+        db.execute(
+            "INSERT INTO rows VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0)",
+            (ordinal, pos, width, *fields),
+        )
+        self.update_candidates(db, *fields[:3])
+
+    @staticmethod
+    def update_candidates(db, owner, request, task):
+        # Maintain recovery eligibility on writes. The next GET only performs
+        # bounded seeks, including when every prior dispatch has already settled.
+        for field, value in (("request", request), ("task", task)):
+            if value:
+                db.execute(
+                    """UPDATE rows AS r SET
+                    needs_static=(static=1 AND NOT EXISTS (
+                        SELECT 1 FROM rows x WHERE x.owner=r.owner AND x.request=r.request AND x.blocks=1)),
+                    needs_dispatch=(dispatcher=1 AND length(r.task)>0 AND NOT EXISTS (
+                        SELECT 1 FROM rows x WHERE x.owner=r.owner AND length(r.request)>0
+                        AND x.request=r.request AND x.direct=1) AND NOT (r.terminal=1 AND (
+                            EXISTS (SELECT 1 FROM rows x WHERE x.owner=r.owner AND x.task=r.task AND x.result=1)
+                            OR EXISTS (SELECT 1 FROM rows x WHERE x.owner=r.owner AND length(r.request)>0
+                                       AND x.request=r.request AND x.result=1))))
+                    WHERE r.owner=? AND r."""
+                    + field
+                    + "=? AND (static=1 OR dispatcher=1)",
+                    (owner, value),
+                )
+
+    def appended(self, before, entries):
+        with self.open(before, rebuild=False) as db:
+            if db is not None:
+                for pos, width, row in entries:
+                    self.add(db, pos, width, row)
+                self.mark(db, self.repository._history_version())
+
+    def select(self, db, uid, stream):
+        owner = self.tag(uid)
+        predicates = ("r.pending=1", "r.legacy=1", "r.needs_static=1", "r.needs_dispatch=1")
+        entries = {}
+        related = set()
+        for predicate in predicates:
+            for n, pos, width, request, task in db.execute(
+                "SELECT n,pos,width,request,task FROM rows r WHERE r.owner=? AND "
+                + predicate
+                + " ORDER BY n DESC LIMIT 8",
+                (owner,),
+            ):
+                entries[n] = (n, pos, width)
+                if request:
+                    related.update((("request", request, "direct"), ("request", request, "result")))
+                if task:
+                    related.add(("task", task, "result"))
+        for field, value, kind in related:
+            support = db.execute(
+                f"SELECT n,pos,width FROM rows WHERE owner=? AND {field}=? AND {kind}=1 ORDER BY n LIMIT 1",
+                (owner, value),
+            ).fetchone()
+            if support:
+                entries[support[0]] = support
+        return RecoveryRows(self, db, sorted(entries.values()), uid, stream)
+
+    def store_recovery(self, db, rows):
+        originals = {id(row) for row, _, _, _ in rows.originals.values()}
+        added = [row for row in rows if id(row) not in originals]
+        changed = [
+            (n, row, pos, width)
+            for n, (row, prior, pos, width) in rows.originals.items()
+            if row != prior
+        ]
+        if not changed and not added:
+            return
+        path = self.repository.messages_path
+        if changed:
+            fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as target, path.open("rb") as source:
+                    for n, row, pos, width in sorted(changed):
+                        remaining = pos - source.tell()
+                        while remaining:
+                            chunk = source.read(min(remaining, 1024 * 1024))
+                            if not chunk:
+                                raise ValueError("history shortened")
+                            target.write(chunk)
+                            remaining -= len(chunk)
+                        source.seek(width, 1)
+                        data = self.repository._encrypted_json_line(row, self.cipher).encode()
+                        current = target.tell()
+                        target.write(data)
+                        db.execute("UPDATE rows SET pos=pos+? WHERE n>?", (len(data) - width, n))
+                        old = db.execute(
+                            "SELECT owner,request,task FROM rows WHERE n=?", (n,)
+                        ).fetchone()
+                        db.execute("DELETE FROM rows WHERE n=?", (n,))
+                        self.add(db, current, len(data), row, ordinal=n)
+                        self.update_candidates(db, *old)
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+                    self.write_new(db, target, added)
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.replace(tmp, path)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
+        else:
+            with path.open("ab") as target:
+                self.write_new(db, target, added)
+                target.flush()
+                os.fsync(target.fileno())
+        self.mark(db, self.repository._history_version())
+
+    def write_new(self, db, target, rows):
+        for row in rows:
+            data = self.repository._encrypted_json_line(row, self.cipher).encode()
+            self.add(db, target.tell(), len(data), row)
+            target.write(data)
+
+    def read(self, uid, size, synchronize):
+        version = self.repository._history_version()
+        recovery_started = False
+        try:
+            with self.open(version, rebuild=True) as db:
+                with self.repository.messages_path.open("rb") as stream:
+                    work = self.select(db, uid, stream)
+                    recovery_started = True
+                    if work:
+                        synchronize(work)
+                self.store_recovery(db, work)
+                with self.repository.messages_path.open("rb") as stream:
+                    entries = db.execute(
+                        "SELECT n,pos,width FROM rows WHERE owner=? ORDER BY n DESC LIMIT ?",
+                        (self.tag(uid), size),
+                    ).fetchall()
+                    return list(RecoveryRows(self, db, reversed(entries), uid, stream))
+        except (sqlite3.DatabaseError, OSError) as error:
+            if recovery_started:
+                raise
+            raise HistoryIndexUnavailable from error

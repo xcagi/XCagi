@@ -62,6 +62,7 @@ from .super_employee.development import DevelopmentWorkflow
 from .super_employee.devices import DeviceSelection
 from .super_employee.dispatch import EmployeeDispatcher
 from .super_employee.execution import ExecutionPolicy
+from .super_employee.history_index import HistoryIndex, HistoryIndexUnavailable, RecoveryRows
 from .super_employee.messages import MessageSynchronizer
 from .super_employee.output import CliOutput
 from .super_employee.para import ParaClient
@@ -205,9 +206,11 @@ class SuperEmployeeService:
                 direct_reply=lambda text: self._direct_reply_body(text),
                 refresh=lambda row, task: self._refresh_dispatcher_row(row, task),
                 upsert_result=lambda **kwargs: self._upsert_result_messages(**kwargs),
-                write_rows=lambda rows: self._write_all_message_rows(rows),
+                write_rows=lambda rows: None if isinstance(rows, RecoveryRows) else self._write_all_message_rows(rows),
             ),
         )
+
+        self._messages.history_index = HistoryIndex(self._messages, profile, self._sync, self._policy)
 
         # Pure compatibility helpers; effectful operations remain explicit methods.
         self._should_reply_with_cli = self._policy.should_reply_with_cli
@@ -275,47 +278,24 @@ class SuperEmployeeService:
         uid = int(user_id)
         size = max(1, min(int(limit), 200))
         with self._messages.history_lock:
-            cached = self._messages.settled_page(uid, size)
-            if cached is not None:
-                return cached
-            all_rows = self._read_all_message_rows()
-            if not all_rows:
+            if not self._messages_path.is_file():
                 return []
-            direct_changed = self._upsert_direct_reply_messages(user_id=uid, rows=all_rows)
-            self._sync_para_task_updates(user_id=uid, rows=all_rows)
-            if direct_changed:
-                self._write_all_message_rows(all_rows)
-            owned = [row for row in all_rows if int(row.get("user_id") or 0) == uid]
-            # A dispatcher or unmatched user request may acquire an independent
-            # receipt later. Those histories must keep reaching reconciliation.
-            replies = {row.get("dispatch_request_id") for row in owned if row.get("role") == "assistant"}
-            direct = {row.get("dispatch_request_id") for row in owned if row.get("kind") == self._p.direct_kind}
-            results = [row for row in owned if row.get("kind") == self._p.result_kind]
-            result_tasks = {row.get("task_id") for row in results if row.get("task_id")}
-            result_requests = {row.get("dispatch_request_id") for row in results if row.get("dispatch_request_id")}
 
-            def needs_recovery(row: dict) -> bool:
-                request_id = row.get("dispatch_request_id")
-                if row.get("reconciliation_required"):
-                    return True
-                if row.get("role") == "user":
-                    return bool(request_id and request_id not in replies)
-                if row.get("kind") != DISPATCHER_MESSAGE_KIND:
-                    return False
-                if row.get("status") in {"dispatching", "dispatch_unknown", "dispatch_pending"}:
-                    return True
-                if not row.get("task_id") or (request_id and request_id in direct):
-                    return False
-                return not (
-                    (row.get("task_status") or row.get("status")) in PARA_TERMINAL_TASK_STATUSES
-                    and (request_id in result_requests or row.get("task_id") in result_tasks)
-                )
+            def synchronize(rows):
+                changed = self._upsert_direct_reply_messages(user_id=uid, rows=rows)
+                self._sync_para_task_updates(user_id=uid, rows=rows)
+                return changed
 
-            settled = not any(needs_recovery(row) for row in owned)
-            page = [self._public_message(row) for row in owned[-(200 if settled else size):]]
-            if settled and self._messages_path.is_file():
-                self._messages.cache_settled_page(uid, page)
-            return page[-size:]
+            try:
+                page = self._messages.history_index.read(uid, size, synchronize)
+            except HistoryIndexUnavailable:
+                # Read-only media still exposes the original source. Only fallback
+                # before synchronization starts, never repeat a receipt recovery.
+                rows = self._read_all_message_rows()
+                if synchronize(rows):
+                    self._write_all_message_rows(rows)
+                page = [row for row in rows if int(row.get("user_id") or 0) == uid][-size:]
+            return [self._public_message(row) for row in page]
 
     def read_dispatch_receipt(
         self, *, user_id: int, request_id: str, task_id: str
