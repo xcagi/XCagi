@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -36,6 +38,33 @@ class TestMobileAiGroupsListSuccess:
             svc_cls.return_value.list_groups.return_value = []
             result = await mobile_api.mobile_ai_groups_list(request=MagicMock(), user=mobile_user())
         assert result is not None
+
+
+    @pytest.mark.asyncio
+    async def test_blocked_list_keeps_event_loop_available(self, mobile_api):
+        entered = threading.Event()
+        release = threading.Event()
+        event_loop_thread = threading.get_ident()
+
+        def list_groups(*, user_id):
+            assert user_id == 5
+            assert threading.get_ident() != event_loop_thread
+            entered.set()
+            assert release.wait(timeout=5)
+            return [{"id": "existing"}]
+
+        with group_actor(5), patch.object(mobile_api, "AiGroupChatService") as service:
+            service.return_value.list_groups.side_effect = list_groups
+            listing = asyncio.create_task(
+                mobile_api.mobile_ai_groups_list(request=MagicMock(), user=mobile_user())
+            )
+            try:
+                assert await asyncio.to_thread(entered.wait, 2)
+                assert not listing.done()
+            finally:
+                release.set()
+            result = await listing
+        assert result["data"]["groups"] == [{"id": "existing"}]
 
 
 class TestMobileAiGroupsCreateSuccess:
