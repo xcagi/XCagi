@@ -643,6 +643,16 @@ def runtime_model_observation(run: AgentRun) -> dict[str, Any]:
         if row.event_type == "runtime.xiaox.item.completed"
         and row.data.get("status") == "completed"
     }
+    completed.update(
+        (row.data["thread_id"], row.data["turn_id"], row.data["item_id"])
+        for row in run.events
+        if row.event_type == "runtime.xiaox.recovery_compaction.completed"
+        and row.data.get("protocol") == "xiaox.lifecycle.v1"
+        and all(
+            isinstance(row.data.get(key), str) and row.data[key].strip()
+            for key in ("thread_id", "turn_id", "item_id")
+        )
+    )
     incomplete = seen - completed
     interrupted_turns = {
         (row.data.get("thread_id"), row.data.get("turn_id"))

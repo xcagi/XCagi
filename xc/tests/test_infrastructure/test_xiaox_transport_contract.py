@@ -502,6 +502,7 @@ def test_compaction_keeps_one_native_turn_and_requires_its_completed_item(
                 assert await runtime.compact_thread() == {
                     "thread_id": "thread-1",
                     "turn_id": "turn-1",
+                    "item_id": "compact-1",
                 }
                 assert runtime._client is not None
             assert not runtime._streaming
