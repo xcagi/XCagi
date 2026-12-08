@@ -85,6 +85,59 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
 
         return related
 
+    # Each installed contract owns its parent links and completion stages.
+    chain = contract.get("project_delivery_chain", [])
+    parents = {
+        child: next(f for f in entities[child]["fields"] if f.get("target") == parent)
+        for parent, child in zip(chain, chain[1:])
+    }
+
+    def require_open_project(conn, entity_id, values):
+        while entity_id in parents:
+            link = parents[entity_id]
+            entity_id = link["target"]
+            parent = read(conn, entity_id, values[link["key"]])
+            if parent is None:
+                raise ValueError("missing or unauthorized related record")
+            if entity_id == chain[0] and parent["stage"] == len(entities[entity_id]["statuses"]) - 1:
+                raise HTTPException(409, "项目已验收，无法追加业务记录")
+            values = json.loads(parent["data"])
+
+    def require_project_delivery(conn, code):
+        # Keep each level scoped through its actual parent, inside the same write transaction.
+        parent_codes = "SELECT code FROM business_records WHERE section=? AND code=?"
+        params = [chain[0], code]
+        parent_count = 1
+        for child in chain[1:]:
+            key = parents[child]["key"]
+            child_query = (
+                " FROM business_records WHERE section=? "
+                f"AND json_extract(data, ?) IN ({parent_codes})"
+            )
+            child_params = [child, "$." + key, *params]
+            last_stage = len(entities[child]["statuses"]) - 1
+            # A failed test is immutable evidence. A later verified run of the same
+            # case on the same change can satisfy it without rewriting that history.
+            outstanding = "stage<>?"
+            if child == "tests":
+                outstanding += """ AND NOT (
+                    stage=1 AND json_extract(data, '$.outcome')='fail' AND EXISTS (
+                        SELECT 1 FROM business_records rerun WHERE rerun.section='tests'
+                        AND rerun.rowid > business_records.rowid AND rerun.stage=?
+                        AND json_extract(rerun.data, '$.development_id')=json_extract(business_records.data, '$.development_id')
+                        AND json_extract(rerun.data, '$.case_id')=json_extract(business_records.data, '$.case_id')
+                        AND json_extract(rerun.data, '$.outcome')='pass'
+                    ))"""
+            count, covered, unfinished = conn.execute(
+                "SELECT count(*), count(DISTINCT json_extract(data, ?)), "
+                f"count(*) FILTER (WHERE {outstanding})" + child_query,
+                ["$." + key, *([last_stage] * (2 if child == "tests" else 1)), *child_params],
+            ).fetchone()
+            if not count or unfinished or (child != chain[-1] and covered != parent_count):
+                raise HTTPException(409, f"请先完成本项目的{entities[child]['label']}记录")
+            parent_count = count
+            parent_codes, params = "SELECT code" + child_query, child_params
+
     def present(row: sqlite3.Row, conn) -> dict:
         value = record(row)
         entity_id = row["section"]
@@ -126,6 +179,7 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
                 if json.loads(existing["data"]) != values:
                     raise HTTPException(409, "业务编号已有不同记录")
                 return present(existing, conn)
+            require_open_project(conn, entity_id, values)
             conn.execute(
                 "INSERT INTO business_records(section,code,title,data) VALUES(?,?,?,?)",
                 (entity_id, body.code, values.get("title") or values.get("name") or body.code,
@@ -146,6 +200,8 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             states, stage = entity["statuses"], row["stage"]
             if stage + 1 >= len(states):
                 raise HTTPException(409, "已到最终状态")
+            if chain and entity_id == chain[0] and stage + 1 == len(states) - 1:
+                require_project_delivery(conn, code)
             domain.advance(
                 contract, entity_id, json.loads(row["data"]),
                 states[stage], states[stage + 1], resolve_with(conn),

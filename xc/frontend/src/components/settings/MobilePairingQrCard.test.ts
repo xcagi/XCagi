@@ -30,6 +30,8 @@ vi.mock('@/api/mobilePairing', () => ({
   resolveReachablePairingPort: (port: number) => port,
 }))
 
+import QRCode from 'qrcode'
+import { fetchHostDiscoverHint, issueMobilePairing } from '@/api/mobilePairing'
 import MobilePairingQrCard from './MobilePairingQrCard.vue'
 enableAutoUnmount(afterEach)
 
@@ -136,6 +138,44 @@ describe('MobilePairingQrCard.vue', () => {
     expect(writeText).toHaveBeenCalledWith('123456')
     expect(wrapper.find('.mobile-pairing__copy-toast').exists()).toBe(true)
   })
+
+  it.each(['ipc', 'discover', 'issue', 'encode', 'renew'] as const)(
+    'ignores an in-flight %s result after unmount',
+    async (stage) => {
+      vi.useFakeTimers()
+      try {
+        const payload = {
+          nonce: 'n1', host: 'example.test', port: 5000, shortCode: '123456',
+          exp: Math.floor(Date.now() / 1000) + 20,
+          qr_json: { kind: 'xcagi_relay_pairing', relay_id: 'r1', code: '123456' },
+        }
+        let finish!: () => void
+        function pending<T>(value: T) {
+          return new Promise<T>(resolve => { finish = () => resolve(value) })
+        }
+        vi.clearAllMocks()
+        if (stage === 'ipc') mockLoadDesktopPairingPayload.mockReturnValueOnce(pending(null))
+        if (stage === 'discover') vi.mocked(fetchHostDiscoverHint).mockReturnValueOnce(pending({ api_port: 5000 }))
+        if (stage === 'issue') vi.mocked(issueMobilePairing).mockReturnValueOnce(pending(payload))
+        if (stage === 'encode') vi.mocked(QRCode.toDataURL).mockImplementationOnce(() => pending('data:late'))
+        if (stage === 'renew') {
+          mockLoadDesktopPairingPayload.mockResolvedValueOnce(payload).mockReturnValueOnce(pending(null))
+        }
+        const wrapper = mount(MobilePairingQrCard)
+        await flushPromises()
+        if (stage === 'renew') await vi.advanceTimersByTimeAsync(5000)
+        wrapper.unmount()
+        finish()
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(mockLoadDesktopPairingPayload).toHaveBeenCalledTimes(stage === 'renew' ? 2 : 1)
+        expect(issueMobilePairing).toHaveBeenCalledTimes(['issue', 'encode'].includes(stage) ? 1 : 0)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it('clears timers on unmount', async () => {
     const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
