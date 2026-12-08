@@ -49,11 +49,13 @@ export function useXcmaxSync({ recentErrors }) {
     syncing.value = true
     try {
       const res = await api.post('/api/xcmax/sync/pull', {})
-      if (res?.success) {
-        const d = res.data || {}
-        await loadSyncStatus()
-        await appAlert(`拉取完成：获取 ${d.pull?.pulled ?? 0} 条，应用 ${d.apply?.applied ?? 0} 条，冲突 ${d.apply?.conflicts ?? 0} 条`)
+      const d = res?.data
+      if (res?.success !== true || !d?.pull || typeof d.pull !== 'object' || 'error' in d.pull
+        || !Number.isInteger(d.pull.pulled) || d.pull.pulled < 0) {
+        throw new Error('远端同步拉取未确认')
       }
+      await loadSyncStatus()
+      await appAlert(`拉取完成：获取 ${d.pull.pulled} 条，应用 ${d.apply?.applied ?? 0} 条，冲突 ${d.apply?.conflicts ?? 0} 条`)
     } catch (e) {
       recentErrors.value.unshift({ time: new Date().toLocaleTimeString(), message: `拉取失败: ${e.message}` })
       await appAlert('拉取失败: ' + (e.message || '未知错误'))
