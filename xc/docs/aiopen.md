@@ -225,6 +225,8 @@ uv run --frozen --extra server-api --extra computer-use python -m playwright ins
 }
 ```
 
+在 Computer Use 浏览器任务中，`{"kind":"checked","target":{"label":"已保存的选择"},"expected":false}` 使用 JSON 布尔值。核验提交结果时，定位服务器返回的回单控件。Agent 冻结预期，执行器读取实际选中状态，`computer_result` 可按原 `request_id` 查回。
+
 浏览器每次调用使用新的隔离 Context，首步必须为 `navigate`，不接管已有登录浏览器。支持按角色、标签、测试 ID 或 CSS 定位后点击、填值、按键、选择和勾选；使用 Playwright 的可操作性等待与后置断言。当前拦截全部 HTTP 重定向、WebSocket、Service Worker、弹窗和下载，因此依赖登录跳转或流式长连接的网站不在本版已验证范围内。单次最多 20 步、浏览器总时限 60 秒，执行后返回截图与标记为不可信外部内容的 ARIA 快照。
 
 桌面通过 PyAutoGUI 操作主显示器，保留四角 FailSafe 与任务停止；当前控制范围为已解锁的主显示器。先执行 `computer_observe`，将返回的 `snapshot_id` 传入桌面执行参数；快照 120 秒有效、只使用一次，执行前画面或尺寸变化会拒绝原坐标动作，需重新观察和审批。输入坐标使用 `input_width/input_height`，像素核验使用截图的物理尺寸。macOS 需要本机录屏和辅助功能授权；Linux 需要可用的 X11 会话与截图系统依赖。ASCII 使用键盘输入，Unicode 借助经格式检查的纯文本剪贴板；图片、文件、富文本或格式无法可靠确定时拒绝这一路径，不覆盖原内容。Linux Unicode 输入需 `xclip` 能枚举 `TARGETS`。批次前、每次复制及恢复前均重查格式；检测到剪贴板被其他程序替换时不强行恢复。
