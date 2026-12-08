@@ -322,25 +322,32 @@ async def _follow_scoped_replay(
     # Freeze primitives: mutable local cache entries cannot replace the captured proof.
     scope, stream_id = dict(scope), payload["stream_id"]
 
+    def same_revision():
+        snapshot = task_conversation_store.memory_snapshot(session_id=scope["session"], user_id=int(owner))
+        return snapshot is not None and snapshot["revision"] == scope["revision"]
+
+    def original_at_source():
+        if not same_revision():
+            return False
+        current = chat_stream_replay.events_after(turn_id, owner=owner, tenant=tenant, limit=1)
+        return bool(current) and current[0]["payload"] == {
+            "type": "stream_scope", "scope": scope, "stream_id": stream_id,
+        }
+
     async def authorized_original() -> bool:
+        guard = chat_stream_replay.generation_guard(turn_id, owner=owner, tenant=tenant)
         if not await authorize():
             return False
         try:
-            snapshot = await asyncio.to_thread(
-                task_conversation_store.memory_snapshot,
-                session_id=scope["session"],
-                user_id=int(owner),
-            )
-            if snapshot is None or snapshot["revision"] != scope["revision"]:
+            # Observe the same unique Redis marker on both sides of fresh grant and
+            # revision checks. The last source check also runs after its SQL read.
+            if not await run_in_threadpool(original_at_source) or guard.is_set():
                 return False
-            # The producer can change while SQL is awaited. Check the captured
-            # generation last, with no further await before releasing its event.
-            current = chat_stream_replay.events_after(turn_id, owner=owner, tenant=tenant, limit=1)
-            return bool(current) and current[0]["payload"] == {
-                "type": "stream_scope",
-                "scope": scope,
-                "stream_id": stream_id,
-            }
+            if not await authorize() or not await run_in_threadpool(original_at_source):
+                return False
+            # Same-process replacement between a worker's reply and coroutine
+            # continuation invalidates the captured proof before any content is yielded.
+            return not guard.is_set()
         except chat_stream_replay.ReplayBackendUnavailable:
             return False
         except RECOVERABLE_ERRORS:
