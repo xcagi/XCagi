@@ -141,10 +141,13 @@ def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
                     exclude_none=True
                 )
             elif step.params.get("target") == "desktop":
+                from app.application.desktop_file_readback import output_file_condition
                 from app.application.desktop_sales_readback import sales_transition
 
                 if sales_transition(verification) is not None:
                     scope = "live_sales_order_state"
+                elif output_file_condition(step.params.get("steps", []), verification) is not None:
+                    scope = "desktop_output_file"
             else:
                 raise ValueError("Unknown computer execution target")
             acceptance.update(
@@ -555,6 +558,40 @@ def _computer(run: Any, step: Any, call: Any, output: dict, context: dict, contr
         return _report("failed", "result_surface_binding_mismatch", "computer_effect")
     expected, observed = acceptance.get("assertion"), actual.get("verification") or {}
     matched = False
+    if acceptance["scope"] == "desktop_output_file" and isinstance(expected, dict):
+        from app.application.desktop_file_readback import (
+            output_file_condition,
+            verify_output_artifact,
+        )
+
+        condition = output_file_condition(step.params["steps"], expected)
+        evidence = None
+        if (
+            condition is not None
+            and actual.get("executed") is True
+            and actual.get("verified") is True
+            and observed.get("scope") == "desktop_output_file"
+            and observed.get("initially_absent") is True
+            and observed == output.get("verification")
+            and type(observed.get("observed_at")) in {int, float}
+            and acceptance["frozen_at"] <= observed["observed_at"] <= time.time() + 5
+            and actual.get("artifacts") == output.get("artifacts")
+        ):
+            evidence = verify_output_artifact(
+                condition, output.get("artifacts"), context, _binding(contract)
+            )
+        if not evidence:
+            return _report("inconclusive", "result_surface_assertion_unavailable", "run_artifact")
+        return _report(
+            "verified",
+            "result_verified",
+            "run_artifact",
+            **evidence,
+            verification_scope="desktop_output_file",
+            current_state_verified=True,
+            business_effect_verified=False,
+            contract_sha256=contract["contract_sha256"],
+        )
     if acceptance["scope"] == "recorded_visual_pixels" and isinstance(expected, dict):
         pixels, values = expected.get("pixels"), observed.get("actual_pixels")
         matched = bool(
