@@ -20,6 +20,8 @@ from app.application.tenant_workspace_prefs import resolve_workspace_owner_id
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.workspace import resolve_existing_file_under_root, workspace_root
 
+MOD_PERMISSIONS_API_VERSION = 1
+
 _current_owner: ContextVar[str | None] = ContextVar("mod_workspace_owner", default=None)
 _MOD_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,95}\Z")
 

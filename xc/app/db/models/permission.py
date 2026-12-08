@@ -66,7 +66,18 @@ class _RoleSeed(TypedDict):
     permissions: list[str]
 
 
+MES_PERMISSIONS = {
+    "mes.view": "查看生产工单及物料需求",
+    "mes.create_order": "创建生产工单",
+    "mes.confirm_order": "下达生产工单",
+    "mes.consume": "生产领料过账",
+    "mes.finish": "生产完工入库",
+    "mes.report": "登记生产工序报工",
+}
+
+
 DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
+    *[{"name": name, "code": code, "module": "mes"} for code, name in MES_PERMISSIONS.items()],
     {"name": "退款本人所属订单", "code": "model_payment.refund", "module": "payment"},
     {"name": "查看客户", "code": "customer.view", "module": "customer"},
     {"name": "编辑客户", "code": "customer.edit", "module": "customer"},

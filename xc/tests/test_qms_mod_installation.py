@@ -42,7 +42,7 @@ API = f"/api/mod/{MID}/inspections"
 def test_qms_requires_host_permissions_and_an_explicit_install(monkeypatch):
     manifest = parse_manifest(str(SOURCE))
     assert manifest and validate_dependencies(manifest, [])
-    monkeypatch.delattr(owner_workspace, "get_user_permissions")
+    monkeypatch.delattr(owner_workspace, "MOD_PERMISSIONS_API_VERSION")
     assert not validate_dependencies(manifest, [])
     assert MID in SOURCE_ONLY_MODS and MID in get_protected_client_mod_ids()
     assert MID not in open_industry_seed_mod_ids()
