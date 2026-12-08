@@ -22,9 +22,10 @@ _EXECUTION_PREFIX = "employee_cron:"
 def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
     """按 job 汇总的调度器运行时真相；``stale_after_seconds`` 可覆盖停摆阈值。"""
     runtime = get_runtime_status(stale_after_seconds=stale_after_seconds)
+    jobs = runtime.get("jobs") or []
     registrations = {
         str(item.get("job_id") or "").removeprefix(REGISTRATION_PREFIX): item
-        for item in runtime.get("jobs") or []
+        for item in jobs
         if str(item.get("job_id") or "").startswith(REGISTRATION_PREFIX)
     }
     registered_ids = {
@@ -42,11 +43,24 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         for employee_id, item in registrations.items()
         if str(item.get("last_status") or "") == DEFERRED_STATUS
     }
-    observed = {
-        str(item.get("job_id") or "").removeprefix(_EXECUTION_PREFIX): item
-        for item in runtime.get("jobs") or []
-        if str(item.get("job_id") or "").startswith(_EXECUTION_PREFIX)
+    # Registration uses owner.skill, while management handoffs use owner:skill.
+    # Relate a receipt only to its exact registration. Keep original job IDs in
+    # the ledger and use append order when both historical spellings exist.
+    receipt_assignments = {
+        assignment.replace(".", ":", 1): assignment for assignment in registrations
     }
+    observed: dict[str, dict] = {}
+    for item in jobs:
+        job_id = str(item.get("job_id") or "")
+        if not job_id.startswith(_EXECUTION_PREFIX):
+            continue
+        receipt = job_id.removeprefix(_EXECUTION_PREFIX)
+        assignment = (
+            receipt if receipt in registrations else receipt_assignments.get(receipt, receipt)
+        )
+        previous = observed.get(assignment)
+        if previous is None or item["last_run_id"] > previous["last_run_id"]:
+            observed[assignment] = item
     observed_registered = registered_ids.intersection(observed)
     failing = {
         employee_id
@@ -58,45 +72,47 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         for employee_id in observed_registered
         if str(observed[employee_id].get("state") or "") == "stale"
     }
+    successful = {
+        employee_id
+        for employee_id in observed_registered
+        if observed[employee_id].get("last_status") == "success"
+    }
+    deferred = {
+        employee_id
+        for employee_id in observed_registered
+        if observed[employee_id].get("last_status") == DEFERRED_STATUS
+    }
     failure_code_counts: dict[str, int] = {}
     for employee_id in failing:
         code = str(observed[employee_id].get("last_error_code") or "").strip()
         if code:
             failure_code_counts[code] = failure_code_counts.get(code, 0) + 1
     deferred_observed = approval_required.intersection(observed)
-    policy_held_execution_ids = {
-        f"{_EXECUTION_PREFIX}{employee_id}" for employee_id in deferred_observed
-    }
-    policy_held_failed_execution_ids = {
-        job_id
-        for job_id in policy_held_execution_ids
-        if str(observed[job_id.removeprefix(_EXECUTION_PREFIX)].get("state") or "") == "failing"
-    }
-    policy_held_stale_execution_ids = {
-        job_id
-        for job_id in policy_held_execution_ids
-        if str(observed[job_id.removeprefix(_EXECUTION_PREFIX)].get("state") or "") == "stale"
-    }
-
-    # Keep the raw scheduler ledger summary intact: historical executions are
-    # still evidence. Expose current policy context separately so callers alert
-    # only on failures or stale duties actionable without human approval.
-    jobs = runtime.get("jobs") or []
+    # Raw rows remain available, including older failures. Current action is
+    # based on the latest receipt for each assignment and its approval policy.
+    actionable_jobs = [
+        item for item in jobs if not str(item.get("job_id") or "").startswith(_EXECUTION_PREFIX)
+    ] + [item for assignment, item in observed.items() if assignment not in approval_required]
+    # Publish the same selection used for the counters. Consumers can still
+    # inspect every original receipt without rebuilding the assignment join.
+    scopes = {item["job_id"]: "current" for item in actionable_jobs}
+    scopes.update({observed[key]["job_id"]: "policy_held" for key in deferred_observed})
+    runtime["jobs"] = [
+        {**item, "diagnostic_scope": scopes.get(item["job_id"], "historical")}
+        for item in jobs
+    ]
 
     def _actionable_count(state: str) -> int:
-        return sum(
-            1
-            for item in jobs
-            if isinstance(item, dict)
-            and str(item.get("state") or "") == state
-            and str(item.get("job_id") or "") not in policy_held_execution_ids
-        )
+        return sum(item.get("state") == state for item in actionable_jobs)
+
+    held_failures = sum(observed[key].get("state") == "failing" for key in deferred_observed)
+    held_stale = sum(observed[key].get("state") == "stale" for key in deferred_observed)
 
     summary_value = runtime.get("summary")
     summary: dict[str, Any] = summary_value if isinstance(summary_value, dict) else {}
     runtime["summary"] = summary
-    summary["policy_held_failures"] = len(policy_held_failed_execution_ids)
-    summary["policy_held_stale"] = len(policy_held_stale_execution_ids)
+    summary["policy_held_failures"] = held_failures
+    summary["policy_held_stale"] = held_stale
     summary["actionable_failing"] = _actionable_count("failing")
     summary["actionable_stale"] = _actionable_count("stale")
     summary["actionable_never_run"] = len(registered_ids - observed_registered)
@@ -107,13 +123,14 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         "registration_failing_count": len(registration_failing),
         "approval_required_count": len(approval_required),
         "observed_cron_count": len(observed_registered),
-        "last_success_count": len(observed_registered - failing),
+        "last_success_count": len(successful),
+        "deferred_count": len(deferred),
         "failing_count": len(failing),
         "failure_code_counts": dict(sorted(failure_code_counts.items())),
         "never_run_count": len(registered_ids - observed_registered),
         "approval_required_observed_execution_count": len(deferred_observed),
-        "policy_held_observed_failure_count": len(policy_held_failed_execution_ids),
-        "policy_held_observed_stale_count": len(policy_held_stale_execution_ids),
+        "policy_held_observed_failure_count": held_failures,
+        "policy_held_observed_stale_count": held_stale,
         "unregistered_observed_count": len(set(observed) - registered_ids - approval_required),
     }
     runtime["employee_duty_details"] = {
@@ -121,7 +138,8 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         "registration_failing_employee_ids": sorted(registration_failing),
         "approval_required_employee_ids": sorted(approval_required),
         "observed_employee_ids": sorted(observed_registered),
-        "successful_employee_ids": sorted(observed_registered - failing - stale),
+        "successful_employee_ids": sorted(successful - stale),
+        "deferred_employee_ids": sorted(deferred),
         "failing_employee_ids": sorted(failing),
         "stale_employee_ids": sorted(stale),
         "never_run_employee_ids": sorted(registered_ids - observed_registered),

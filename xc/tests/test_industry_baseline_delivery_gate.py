@@ -1,10 +1,12 @@
 """Account-scoped deferral is not proof of delivery or runtime readiness."""
 
+import json
 from unittest.mock import patch
 
 import pytest
 
 from app.application import private_mod_delivery_state as state
+from app.mod_sdk import customer_delivery, industry_baseline
 from app.mod_sdk.industry_baseline_plans import (
     build_industry_baseline_plan,
     delivery_statuses_for_session,
@@ -230,3 +232,27 @@ def test_delivery_progress_sync_and_industry_gate_read_one_file(monkeypatch, tmp
     other = state.account_projects("market:8", {"mine"}, strict=True)[0]
     assert other["tracks"]["modules"]["status"] == "testing"
     assert state.export_account_state(scope) == delivery.export_account_state(scope)
+
+
+@pytest.mark.parametrize(
+    ("filename", "load"),
+    [
+        ("customer_delivery.json", customer_delivery.load_customer_delivery_document),
+        ("industry_baseline.json", industry_baseline.load_industry_baseline_document),
+    ],
+)
+@pytest.mark.parametrize("value", [["unexpected"], "unexpected", 1, True])
+def test_non_object_config_uses_same_defaults_as_missing_config(
+    tmp_path, monkeypatch, filename, load, value
+):
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setenv("XCAGI_FHD_ROOT", str(tmp_path))
+    load.cache_clear()
+    try:
+        default = load()
+        (config / filename).write_text(json.dumps(value), encoding="utf-8")
+        load.cache_clear()
+        assert load() == default
+    finally:
+        load.cache_clear()
