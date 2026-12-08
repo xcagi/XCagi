@@ -51,7 +51,13 @@ class LocalEmployees:
         job_id: str,
         body: dict[str, Any] = Body(default_factory=dict),
     ):
-        """手动触发本机员工定时任务，供管理端立即验证 daily 员工是否能跑。"""
+        """登记或手动触发本机员工定时任务。
+
+        在 `schedule_enabled: true` 的登记请求中，负责人可用
+        `notify_on_execution_failure: true` 订阅每个新轮次的已确认执行失败。
+        连续两轮因相同原因失败时，每轮各提醒一次。同一轮重启或重复核对不会再次提醒。
+        传 `false` 可退订，重新订阅仅对之后登记执行的新轮次生效。
+        """
         from app.application.auth_permission_resolver import require_allowed
         from app.application.employee_runtime.scheduler import run_employee_cron_job
         from app.infrastructure.tenant_scope import owned_tenant_scope, tenant_scope
