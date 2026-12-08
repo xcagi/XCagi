@@ -169,3 +169,43 @@ window.dispose = await mod.mount(document.querySelector('#mount'),
         finally:
             server.should_exit = True
             thread.join(timeout=5)
+
+def test_won_quote_retry_reports_committed_erp_cancellation(workspace, mod_accounts):
+    from app.application.sales_lifecycle_service import SalesLifecycleService
+    from app.infrastructure.tenant_scope import owned_tenant_scope
+
+    with TestClient(workspace) as client:
+        client.cookies.set("session_id", "mod-session-1")
+        lead = client.post(PREFIX + "/leads", json={"name": "确认后取消"}).json()["data"]
+        converted = client.post(f"{PREFIX}/leads/{lead['id']}/convert", json={}).json()["data"]
+        path = f"{PREFIX}/opportunities/{converted['opportunity']['id']}"
+        response = client.post(
+            path + "/quote",
+            json={"items": [{"product_name": "样品", "quantity": 2, "unit_price": 20}]},
+        )
+        assert response.status_code == 200, response.text
+        order_id = response.json()["data"]["quote"]["id"]
+        confirm = path + "/quotes/1/confirm"
+        for _ in range(2):
+            response = client.post(confirm)
+            assert response.status_code == 200 and response.json()["success"] is True
+            assert response.json()["data"]["quote"]["state"] == "confirmed"
+        with owned_tenant_scope(1), mod_accounts.sessions.begin() as db:
+            SalesLifecycleService(db, tenant_id=1).cancel(order_id)
+        client.cookies.set("session_id", "mod-session-2")
+        hidden = client.post(confirm)
+        assert hidden.status_code == 404
+        client.cookies.set("session_id", "mod-session-1")
+        response = client.post(confirm)
+        assert response.status_code == 409 and response.json().get("success") is not True
+        assert response.json()["detail"] == {
+            "message": "已保留历史成交记录，关联销售单当前未确认，请核对原订单",
+            "code": "crm_quote_confirmation_conflict",
+            "opportunity_stage": "won",
+            "order_id": order_id,
+            "order_state": "cancel",
+            "quote_version": 1,
+        }
+        receipt = client.get(path + "/quote").json()["data"]
+        assert receipt["state"] == "cancel" and receipt["confirm_date"] and receipt["cancel_date"]
+        assert client.get(PREFIX + "/summary").json()["data"]["won_opportunities"] == 1
