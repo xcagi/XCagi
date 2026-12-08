@@ -931,3 +931,27 @@ def test_unchanged_time_fold_rechecks_concurrent_child_and_parent_facts(
     assert persisted.to_dict() == settled.run.to_dict()
     assert persisted.updated_at != before["updated_at"]
     assert original_get(child.run_id).tool_calls == []
+
+
+@pytest.mark.parametrize(
+    "status", ["queued", "blocked", "unknown", "timed_out", "succeeded", "rejected"]
+)
+def test_archive_respects_stored_terminal_state(admission_sessions, status):
+    from app.application.agent_orchestrator import InMemoryAgentRunRepository
+
+    for repo in (
+        InMemoryAgentRunRepository(),
+        SQLAlchemyAgentRunRepository(session_factory=admission_sessions),
+    ):
+        run = _scope_run("owner", "archive-task", "mod")
+        run.status = status
+        repo.save(run)
+        key = {"user_id": "owner", "tenant_id": "tenant-1", "task_id": "archive-task"}
+        archived = repo.archive_task(**key, archived_at="2026-12-08T01:00:00Z")
+        current = repo.get_task(**key)
+        if status in {"timed_out", "succeeded", "rejected"}:
+            assert archived is not None and current.archived_at == "2026-12-08T01:00:00Z"
+            assert repo.list_tasks(user_id="owner", tenant_id="tenant-1") == []
+        else:
+            assert archived is None and not current.archived_at
+            assert repo.list_tasks(user_id="owner", tenant_id="tenant-1") == [current]

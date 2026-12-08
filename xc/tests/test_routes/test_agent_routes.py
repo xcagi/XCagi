@@ -2935,3 +2935,18 @@ def test_finance_enum_clarification_survives_reopen_without_authorizing_a_write(
         assert client.post(url, json=valid).status_code in {400, 409}
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("status", ["succeeded", "timed_out", "rejected", "unknown"])
+def test_archive_uses_canonical_terminal_status(status):
+    run = AgentRun(user_id="owner", message="archive", status=status)
+    run.metadata["runtime_context"] = {"tenant_id": "tenant"}
+    repo = get_agent_run_repository()
+    repo.save(run)
+    response = _client("owner", tenant_id="tenant").post(f"/api/agent/tasks/{run.run_id}/archive")
+    task = repo.get_task(user_id="owner", tenant_id="tenant", task_id=run.run_id)
+    if status == "unknown":
+        assert response.status_code == 409 and not task.archived_at
+    else:
+        assert response.status_code == 200
+        assert task.archived_at and response.json()["data"]["archived_at"] == task.archived_at

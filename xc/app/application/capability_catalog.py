@@ -299,7 +299,7 @@ def _employee_execution_facts(
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
-    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+    from app.application.agent_orchestrator.task_execution_models import same_execution_run
     from app.application.agent_orchestrator.task_execution_repository import (
         get_task_execution_repository,
     )
@@ -429,7 +429,7 @@ def _employee_execution_facts(
         try:
             phases = run_state_dimensions(run)
             execution = leases.get(run.run_id) if leases is not None else None
-            if execution is not None and not _same_execution_run(run, execution):
+            if execution is not None and not same_execution_run(run, execution):
                 item["status"], item["workload"]["leased"] = "partial", None
                 execution = None
             if execution is not None and execution.state in {"claimed", "running"}:

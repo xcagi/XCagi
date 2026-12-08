@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import re
 from dataclasses import replace
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.redecomposition import (
     RedecompositionBlocked,
     recovery_learning_candidate,
@@ -28,6 +28,7 @@ from app.application.agent_orchestrator.result_verification import (
 )
 from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
 from app.application.agent_orchestrator.run_repository import AgentRunRepository
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.agent_runtime_results import ACTIVE_STATES
 from app.domain.task_lifecycle.results import (
     execution_result_outcome_unknown,
@@ -655,6 +656,17 @@ def _qualified(
     }
 
 
+def _advice_rank(advice: dict[str, Any]) -> tuple[float, str, str]:
+    """Rank already-qualified methods by the Wilson lower bound on holdout success."""
+    count = advice["independent_sample_count"]
+    rate = advice["recovery_success_rate"]
+    z = 1.96
+    correction = z * z / count
+    margin = z * math.sqrt((rate * (1 - rate) + correction / 4) / count)
+    lower = (rate + correction / 2 - margin) / (1 + correction)
+    return lower, str(advice.get("promoted_at") or ""), advice["candidate_id"]
+
+
 def _reconcile_source(
     repository: AgentRunRepository,
     source_id: str,
@@ -750,16 +762,16 @@ def _reconcile_source(
             assert sample is not None
             qualified = bool(score["qualified"] and not _invalidated(sample, rows))
             active = previous.get("status") == "active" and bool(promotion)
-            previous_advice = sorted(
-                [
+            previous_advice = max(
+                (
                     advice
                     for row in rows
                     if row.run_id != source_id
                     and (advice := _qualified(row, rows, samples, repository))
                     and advice.get("basis_digest") == sample["basis_digest"]
-                ],
-                key=lambda advice: (str(advice.get("promoted_at") or ""), advice["candidate_id"]),
-                reverse=True,
+                ),
+                key=_advice_rank,
+                default={},
             )
             evaluation = {
                 "protocol": "xcagi.recovery-advice.v1",
@@ -773,7 +785,7 @@ def _reconcile_source(
                 "withdrawn": False,
                 "policy_version": previous.get("policy_version", ""),
                 "previous_candidate_id": previous.get("previous_candidate_id")
-                or (previous_advice[0]["candidate_id"] if previous_advice else ""),
+                or previous_advice.get("candidate_id", ""),
                 **score,
             }
             if active:
@@ -939,11 +951,7 @@ def effective_recovery_strategy(
         if (qualified := _qualified(row, rows, samples, repository))
         and qualified.get("basis_digest") == baseline["basis_digest"]
     ]
-    return max(
-        advice,
-        key=lambda row: (str(row.get("promoted_at") or ""), row["candidate_id"]),
-        default={},
-    )
+    return max(advice, key=_advice_rank, default={})
 
 
 def bind_recovery_strategy(

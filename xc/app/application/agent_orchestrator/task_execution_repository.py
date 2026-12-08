@@ -24,9 +24,9 @@ from app.application.agent_orchestrator.task_execution_models import (
     TaskExecutionRepository,
     _approval_timeout_run,
     _deadline,
-    _same_execution_run,
     approval_deadline_elapsed,
     approval_request_time,
+    same_execution_run,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
@@ -550,7 +550,7 @@ class InMemoryTaskExecutionRepository:
             elapsed = True
             run = self._run_repository.get(row.run_id) if self._run_repository is not None else None
             if (
-                _same_execution_run(run, row)
+                same_execution_run(run, row)
                 and run is not None
                 and run.metadata.get("runtime_type") == "xiaox"
             ):

@@ -86,3 +86,28 @@ def test_stream_drops_data_when_authorization_expires(monkeypatch, kind, valid_b
 
     assert asyncio.run(consume()) == ["event: stream.closed\ndata: {}\n\n"]
     assert fetch.call_count == int(valid_before_read)
+
+
+@pytest.mark.parametrize(
+    "status", ["succeeded", "timed_out", "rejected", "completed", "failed", "cancelled"]
+)
+async def test_terminal_stream_drains_final_event_before_closing(monkeypatch, status):
+    from app.fastapi_routes.domains.agent import event_routes
+
+    run = SimpleNamespace(status=status)
+    event = SimpleNamespace(event_id="last", event_type="run.observed")
+    reads = Mock(side_effect=[[event], []])
+    service = SimpleNamespace(list_events=reads, get_run=lambda run_id: run)
+    monkeypatch.setattr(event_routes, "AgentOrchestrator", lambda: service)
+    monkeypatch.setattr(event_routes, "_owned_run", lambda *args: (run, None))
+    monkeypatch.setattr(event_routes, "_public_event_dict", lambda event: {"status": status})
+    monkeypatch.setattr(event_routes.asyncio, "sleep", AsyncMock())
+    response = await event_routes.stream_agent_run_events(
+        "run",
+        after_event_id=None,
+        principal=AgentPrincipal(user_id="owner"),
+        authorize=AsyncMock(return_value=True),
+    )
+    chunks = [chunk async for chunk in response.body_iterator]
+    assert len(chunks) == 2 and "id: last" in chunks[0] and "stream.closed" in chunks[1]
+    assert [call.kwargs["after_event_id"] for call in reads.call_args_list] == [None, "last"]

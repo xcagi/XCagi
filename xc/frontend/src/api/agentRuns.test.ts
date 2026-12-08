@@ -92,6 +92,7 @@ describe('agentRunsApi', () => {
     await agentRunsApi.getTask('task-1')
     await agentRunsApi.markTaskRead('task/1', 'observed-1')
     await agentRunsApi.getTaskRuntime()
+    apiMock.post.mockResolvedValueOnce({ success: true, data: { task_id: 'task-1', archived_at: '2026-12-08T01:02:03Z' } })
     await agentRunsApi.archiveTask('task-1')
 
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/tasks', {
@@ -103,6 +104,16 @@ describe('agentRunsApi', () => {
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/task-runtime')
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task-1/archive', {})
     expect(agentRunsApi.taskEventStreamPath()).toBe('/api/agent/tasks/events/stream')
+  })
+
+  it.each([
+    { success: false, data: { task_id: 'task-1', archived_at: 'now' } },
+    { success: true, data: { task_id: 'other', archived_at: 'now' } },
+    { success: true, data: { task_id: 'task-1', archived_at: '' } },
+    { success: true },
+  ])('requires a confirmed archive of the requested task', async response => {
+    apiMock.post.mockResolvedValueOnce(response)
+    await expect(agentRunsApi.archiveTask('task-1')).rejects.toThrow('归档回执')
   })
 
   it('binds delivery review and explicit acceptance to one version and the current Mod', async () => {
