@@ -9,6 +9,7 @@ ENTERPRISE_ASSIGNABLE_MODS: dict[str, str] = {
     "xcagi-qms": "QMS 质量管理",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-hrm": "HRM 人力资源管理",
+    "xcagi-wms": "WMS 仓储管理",
     "xcagi-fms": "FMS 财务管理",
     "xcagi-crm-sales-planning": "CRM 销售目标与预测",
     "xcagi-crm-after-sales": "CRM 售后工单",

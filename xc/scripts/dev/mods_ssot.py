@@ -78,6 +78,7 @@ SOURCE_ONLY_MODS = frozenset(
         "xcagi-pms",
         "xcagi-crm-after-sales",
         "xcagi-crm-sales-planning",
+        "xcagi-wms",
         "xcagi-fms",
         "xcagi-tms",
         "xcagi-data-key-audit",
