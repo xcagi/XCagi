@@ -228,3 +228,17 @@ def test_stable_auto_update_rejects_untrusted_manifest_approval(tmp_path: Path) 
     log = (tmp_path / "deploy.log").read_text(encoding="utf-8")
     assert "autonomy_guard 拒绝稳定通道发布" in log
     assert "artifact 不存在" not in log
+
+
+def test_official_release_flag_alone_cannot_authorize_unbound_archive(tmp_path: Path) -> None:
+    _, manifest, env = _runtime(tmp_path)
+    archive = tmp_path / "candidate.tar.gz"
+    archive.write_bytes(b"isolated candidate")
+    doc = {**_manifest(approved=False), "artifact": archive.name, "git_sha": "a" * 40,
+           "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
+    manifest.write_text(json.dumps(doc), encoding="utf-8")
+    result = subprocess.run([ "bash", str(SCRIPT)], env={**env, "FHD_OFFICIAL_MAIN_RELEASE": "1",
+                            "FHD_EXPECTED_RELEASE_SHA": "", "FHD_EXPECTED_ARTIFACT_SHA256": ""},
+                            text=True, capture_output=True)
+    assert result.returncode == 77
+    assert "official release lacks verified root" in (tmp_path / "deploy.log").read_text()
