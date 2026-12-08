@@ -293,9 +293,6 @@ class InMemoryAgentRunRepository:
 
         if not valid_control_update(run, previous):
             return False
-        if run.status != "paused":
-            return self._save_if_unchanged(run, previous)
-
         from app.application.agent_orchestrator.worker_repository import execution_queue_for_runs
 
         queue = execution_queue_for_runs(self)

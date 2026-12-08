@@ -639,3 +639,113 @@ def test_other_execution_errors_keep_control_idle_and_resource_cleanup(
     assert [scope["run_id"] for scope in released] == [run.run_id]
     assert current.status == "failed" and current.error == "original failure"
     assert current.metadata["execution"]["state"] == "idle"
+
+
+@pytest.mark.parametrize(
+    ("action", "scope_field"),
+    [("pause", "task_id"), ("cancel", "user_id"), ("resume", "tenant_id"), ("enqueue", "task_id")],
+)
+def test_queue_controls_require_the_original_run_identity(
+    repository, paired_queue, action, scope_field
+):
+    from app.application.agent_orchestrator.task_execution_models import ExecutionIdentityConflict
+    from app.db.models.agent import AgentTaskExecutionRecord
+
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "retain original receipt", status="queued"))
+    paired_queue.enqueue(run)
+    if action == "resume":
+        assert service.pause_run(run.run_id, requested_by="owner").status == "paused"
+    if isinstance(repository, SQLAlchemyAgentRunRepository):
+        with repository.transaction() as db:
+            setattr(db.get(AgentTaskExecutionRecord, run.run_id), scope_field, "different")
+    else:
+        with paired_queue._lock:
+            setattr(paired_queue._rows[run.run_id], scope_field, "different")
+
+    before = repository.get(run.run_id).to_dict()
+    receipt = paired_queue.get(run.run_id).to_dict()
+    lifecycle = paired_queue.lifecycle(run.run_id)
+    with pytest.raises(ExecutionIdentityConflict):
+        if action == "enqueue":
+            paired_queue.enqueue(run)
+        elif action == "resume":
+            service.resume_run(run.run_id, requested_by="owner", execution_queue=paired_queue)
+        else:
+            getattr(service, action + "_run")(run.run_id, requested_by="owner")
+    assert repository.get(run.run_id).to_dict() == before
+    assert paired_queue.get(run.run_id).to_dict() == receipt
+    assert paired_queue.lifecycle(run.run_id) == lifecycle
+    if action in {"pause", "cancel"}:
+        assert repository.latest_task_control(run.run_id).status == "rejected"
+    assert not service.executed
+
+
+def test_cancel_rolls_back_run_and_queue_together(repository, paired_queue, monkeypatch):
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "cancel rollback", status="queued"))
+    queued = paired_queue.enqueue(run)
+    target = type(paired_queue)
+    method = "_transition" if isinstance(repository, SQLAlchemyAgentRunRepository) else "transition"
+    original = getattr(target, method)
+
+    def interrupt(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("cancel interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(target, method, interrupt)
+        with pytest.raises(RuntimeError, match="cancel interrupted"):
+            service.cancel_run(run.run_id, requested_by="owner")
+    assert repository.get(run.run_id).to_dict() == run.to_dict()
+    assert paired_queue.get(run.run_id).to_dict() == queued.to_dict()
+    assert repository.latest_task_control(run.run_id).status == "requested"
+    assert service.cancel_run(run.run_id, requested_by="owner").status == "cancelled"
+    assert paired_queue.get(run.run_id).state == "cancelled"
+    assert repository.latest_task_control(run.run_id).status == "applied"
+
+
+@pytest.mark.parametrize("receipt_state", ["succeeded", "unknown", "open_effect", "missing"])
+def test_cancellation_honors_existing_business_receipts(repository, paired_queue, receipt_state):
+    from app.application.agent_orchestrator.task_execution_models import ExecutionControlConflict
+    from app.application.agent_orchestrator.task_models import run_outcome_uncertain
+    from app.fastapi_routes.domains.agent.route_support import project_execution_failure
+
+    service = Lifecycle(repository)
+    run = repository.save(
+        AgentRun("owner", "stop without replacing business evidence", status="queued")
+    )
+    if receipt_state != "missing":
+        paired_queue.enqueue(run)
+        lease = paired_queue.claim("worker", run_id=run.run_id, lease_seconds=60)
+        assert lease is not None
+        if receipt_state in {"unknown", "open_effect"}:
+            assert paired_queue.mark_open_effect(
+                run.run_id, "original-effect", owner_id="worker", execution_count=lease.execution_count
+            )
+        if receipt_state != "open_effect":
+            assert paired_queue.finish(
+                run.run_id, "worker", receipt_state, execution_count=lease.execution_count
+            )
+    if receipt_state == "succeeded":
+        before = paired_queue.get(run.run_id)
+        with pytest.raises(ExecutionControlConflict):
+            service.cancel_run(run.run_id, requested_by="owner")
+        assert paired_queue.get(run.run_id) == before
+        assert repository.get(run.run_id).to_dict() == run.to_dict()
+        assert repository.latest_task_control(run.run_id).status == "rejected"
+        return
+
+    stopped = service.cancel_run(run.run_id, requested_by="owner")
+    assert stopped.status == "cancelled"
+    assert repository.latest_task_control(run.run_id).status == "applied"
+    receipt = paired_queue.get(run.run_id)
+    if receipt_state == "missing":
+        assert receipt is None
+    else:
+        assert receipt.state == "unknown"
+        assert "original-effect" in paired_queue.lifecycle(run.run_id)["effects"]
+        public_run = project_execution_failure(stopped, receipt)
+        assert public_run.metadata["reconciliation_required"] and run_outcome_uncertain(public_run)
+        assert paired_queue.claim("later-worker", run_id=run.run_id, lease_seconds=60) is None
+    assert not service.executed
