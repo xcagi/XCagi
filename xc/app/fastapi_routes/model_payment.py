@@ -375,7 +375,7 @@ def diagnostics():
 
 
 @router.get("/entitlements")
-def entitlements():
+def entitlements(request: Request):
     """已购权益列表（按 last_paid_at 倒序）。"""
     if is_modstore_payment_sot():
         return JSONResponse(
@@ -387,7 +387,10 @@ def entitlements():
             status_code=409,
         )
     require_local_payment_backend()
-    items = mp_orders.list_entitlements()
+    from app.infrastructure.auth.dependencies import get_logged_in_user
+
+    user = get_logged_in_user(request)
+    items = mp_orders.list_owned_entitlements(local_user_id=user.id, tenant_id=user.tenant_id)
     return JSONResponse(
         {"success": True, "data": {"entitlements": items, "backend": model_payment_backend()}}
     )

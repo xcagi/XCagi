@@ -248,8 +248,8 @@ def apply_notify_paid(
         o["status"] = "paid"
         ent_snapshot: dict[str, Any] | None = None
         if plan_id:
-            ent_snapshot = _grant_entitlement_inplace(
-                data,
+            ent_snapshot = _accumulate_purchase(
+                data["entitlements"],
                 plan_id=plan_id,
                 out_trade_no=out_trade_no,
                 trade_no=trade_no,
@@ -317,17 +317,16 @@ def _apply_saas_subscription_if_needed(*, plan_id: str, local_user_id: Any, paid
         return False
 
 
-def _grant_entitlement_inplace(
-    data: dict[str, Any],
+def _accumulate_purchase(
+    entitlements: dict[str, Any],
     *,
     plan_id: str,
     out_trade_no: str,
     trade_no: str,
     paid_at: str,
 ) -> dict[str, Any]:
-    """在同一份 data 上累加一次已购权益。调用方负责最终 _atomic_write。"""
-    ents: dict[str, Any] = data.setdefault("entitlements", {})
-    cur = ents.get(plan_id) or {}
+    """Add one fulfilled order to the supplied purchase summary."""
+    cur = entitlements.get(plan_id) or {}
     purchase_count = int(cur.get("purchase_count") or 0) + 1
     record = {
         "plan_id": plan_id,
@@ -337,12 +336,56 @@ def _grant_entitlement_inplace(
         "last_out_trade_no": out_trade_no,
         "last_trade_no": trade_no,
     }
-    ents[plan_id] = record
+    entitlements[plan_id] = record
     return dict(record)
 
 
+def order_matches_owner(
+    order: dict[str, Any], out_trade_no: str, *, local_user_id: int, tenant_id: int | None
+) -> bool:
+    owner, tenant = order.get("local_user_id"), order.get("tenant_id")
+    return (
+        bool(out_trade_no)
+        and order.get("out_trade_no") == out_trade_no
+        and type(owner) is int
+        and owner > 0
+        and owner == local_user_id
+        and "tenant_id" in order
+        and (tenant is None or (type(tenant) is int and tenant > 0))
+        and tenant == tenant_id
+    )
+
+
+def list_owned_entitlements(*, local_user_id: int, tenant_id: int | None) -> list[dict[str, Any]]:
+    """Project purchase history from the caller's fulfilled original orders without writing."""
+    with _lock:
+        orders = _load()["orders"]
+    # Refund processing has historically retained the original purchase receipt.
+    settled = {"paid", "refund_pending_reconciliation", "partially_refunded", "refunded"}
+    rows = [
+        row
+        for number, row in orders.items()
+        if isinstance(row, dict)
+        and order_matches_owner(row, number, local_user_id=local_user_id, tenant_id=tenant_id)
+        and row.get("status") in settled
+        and all(
+            isinstance(row.get(key), str) and row[key] for key in ("plan_id", "paid_at", "trade_no")
+        )
+    ]
+    projection: dict[str, Any] = {}
+    for row in sorted(rows, key=lambda item: item["paid_at"]):
+        _accumulate_purchase(
+            projection,
+            plan_id=row["plan_id"],
+            paid_at=row["paid_at"],
+            out_trade_no=row["out_trade_no"],
+            trade_no=row["trade_no"],
+        )
+    return sorted(projection.values(), key=lambda item: item["last_paid_at"], reverse=True)
+
+
 def list_entitlements() -> list[dict[str, Any]]:
-    """返回已购权益（按 last_paid_at 倒序）。"""
+    """Legacy whole-ledger summary for offline reconciliation."""
     with _lock:
         data = _load()
     ents: dict[str, Any] = data.get("entitlements") or {}
