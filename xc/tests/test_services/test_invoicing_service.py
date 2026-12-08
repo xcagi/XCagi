@@ -455,3 +455,77 @@ def test_concurrent_invoice_replays_one_committed_posting(db_session, monkeypatc
     with make_session() as db, tenant_scope(1):
         assert len(_sale_entries(db, order_id)) == 1
         assert db.get(SalesOrder, order_id).invoice_status == "invoiced"
+
+
+@pytest.fixture
+def invoice_tenant():
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    with tenant_scope(1):
+        yield
+
+
+@pytest.mark.parametrize(
+    "history",
+    ["missing_credit", "wrong_lines", "other_tenant", "credit_note", "invoiced", "invoiced_partial"],
+)
+def test_invoice_blocks_inconsistent_historical_reversal(db_session, invoice_tenant, history):
+    svc.seed_default_chart_of_accounts()
+    order = _make_order(db_session)
+    order_id = order.id
+    if history in {"credit_note", "invoiced", "invoiced_partial"}:
+        order.invoice_status = history
+    else:
+        sale = invoicing_service.invoice(order_id)
+        assert sale["success"]
+        credit = invoicing_service.credit_note(order_id)
+        assert credit["success"]
+        reversal = db_session.get(JournalEntry, credit["data"]["id"])
+        if history == "missing_credit":
+            db_session.delete(reversal)
+        elif history == "wrong_lines":
+            reversal.lines[0].debit, reversal.lines[0].credit = (
+                reversal.lines[0].credit,
+                reversal.lines[0].debit,
+            )
+        else:
+            reversal.tenant_id = 2
+    db_session.commit()
+    prior_status = db_session.get(SalesOrder, order_id).invoice_status
+    before = [(row.id, row.reversed_at) for row in _sale_entries(db_session, order_id)]
+    for _ in range(2):
+        result = invoicing_service.invoice(order_id, db=db_session)
+        assert result.get("error_code") == "invoice_reconciliation_required", result
+        assert result["success"] is False
+        db_session.commit()
+        assert [(row.id, row.reversed_at) for row in _sale_entries(db_session, order_id)] == before
+        assert db_session.get(SalesOrder, order_id).invoice_status == prior_status
+
+
+@pytest.mark.parametrize("reversal_type", ["credit-note", "reversal"])
+def test_invoice_reposts_once_after_a_complete_historical_pair(db_session, invoice_tenant, reversal_type):
+    svc.seed_default_chart_of_accounts()
+    order_id = _make_order(db_session).id
+    original = invoicing_service.invoice(order_id)
+    assert original["success"]
+    first_id = original["data"]["id"]
+    db_session.commit()  # The independent reversal reads a previously committed posting.
+    if reversal_type == "credit-note":
+        reversal = invoicing_service.credit_note(order_id)
+    else:
+        reversal = svc.journal_entry_reverse(first_id)
+    assert reversal["success"]
+    db_session.commit()
+    reversed_at = db_session.get(JournalEntry, first_id).reversed_at
+    assert reversed_at is not None
+
+    replacement = invoicing_service.invoice(order_id, db=db_session)
+    assert replacement["success"] and not replacement.get("duplicate")
+    replacement_id = replacement["data"]["id"]
+    assert replacement_id != first_id
+    db_session.commit()
+    replay = invoicing_service.invoice(order_id, db=db_session)
+    assert replay["duplicate"] and replay["entry_id"] == replacement_id
+    assert len(_sale_entries(db_session, order_id)) == 2
+    assert db_session.get(JournalEntry, first_id).reversed_at == reversed_at
+    assert db_session.get(JournalEntry, reversal["data"]["id"]).reversed_of_id == first_id
