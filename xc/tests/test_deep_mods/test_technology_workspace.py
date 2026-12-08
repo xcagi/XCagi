@@ -1,5 +1,6 @@
 """Installed package routes, tenant isolation, persisted transitions and business metrics."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,83 @@ def test_software_delivery_requires_verified_passing_test(enterprise):
     with client_for(mod) as restarted:
         row, = restarted.get(base + "/deliveries", headers=owner.headers).json()["records"]
         assert row["revision"] == 3 and row["status"] == "accepted"
+
+
+@pytest.mark.parametrize("first,second,budget,expected", [
+    ("60", "60", "100", 422),
+    ("60", "40", "100", 200),
+    ("0.1", "0.2", "0.3", 200),
+    ("100", "1e-35", "100", 422),
+    ("60", "60", "100", None),  # concurrent approvals
+])
+def test_advertising_commitments_share_only_their_own_plan_budget(
+    enterprise, first, second, budget, expected
+):
+    owner, other, _ = enterprise
+    mod = "advertising-creative-industry"
+    base = f"/api/mod/{mod}/workspace"
+    with client_for(mod) as client:
+        entities = {e["id"]: e for e in client.get(base, headers=owner.headers).json()["entities"]}
+
+        def create(headers, entity, code, **changes):
+            data = {**values_for(entities[entity]), **changes}
+            response = client.post(
+                f"{base}/{entity}", headers=headers, json={"code": code, "data": data}
+            )
+            assert response.status_code == 201, response.text
+
+        def advance(headers, entity, code, revision=1):
+            return client.patch(
+                f"{base}/{entity}/{code}/advance", headers=headers, json={"revision": revision}
+            )
+
+        def seed(headers, plan):
+            customer, asset = plan + "-client", plan + "-asset"
+            create(headers, "clients", customer)
+            assert advance(headers, "clients", customer).status_code == 200
+            create(headers, "plans", plan, client_id=customer, budget=budget)
+            for revision in (1, 2):
+                assert advance(headers, "plans", plan, revision).status_code == 200
+            create(headers, "assets", asset, plan_id=plan)
+            for revision in (1, 2):
+                assert advance(headers, "assets", asset, revision).status_code == 200
+
+        def placement(headers, plan, code, amount):
+            create(headers, "placements", code, plan_id=plan,
+                   asset_id=plan + "-asset", planned_spend=amount)
+
+        seed(owner.headers, "p1")
+        placement(owner.headers, "p1", "a", first)
+        placement(owner.headers, "p1", "b", second)
+        if expected is None:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(
+                    lambda code: advance(owner.headers, "placements", code).status_code, ("a", "b")
+                ))
+            assert sorted(results) == [200, 422]
+        else:
+            assert advance(owner.headers, "placements", "a").status_code == 200
+            assert advance(owner.headers, "placements", "a", 2).status_code == 200
+            assert advance(owner.headers, "placements", "b").status_code == expected
+
+        # Same record identifiers in another tenant and a separate plan are independent.
+        seed(owner.headers, "p2")
+        placement(owner.headers, "p2", "c", budget)
+        assert advance(owner.headers, "placements", "c").status_code == 200
+        seed(other.headers, "p1")
+        placement(other.headers, "p1", "a", budget)
+        assert advance(other.headers, "placements", "a").status_code == 200
+
+    with client_for(mod) as restarted:
+        rows = {row["code"]: row for row in restarted.get(
+            f"{base}/placements", headers=owner.headers
+        ).json()["records"]}
+        if expected is None:
+            assert sorted((rows[code]["status"], rows[code]["revision"]) for code in ("a", "b")) == [
+                ("approved", 2), ("planned", 1)
+            ]
+        else:
+            assert (rows["a"]["status"], rows["a"]["revision"]) == ("reported", 3)
+            assert (rows["b"]["status"], rows["b"]["revision"]) == (
+                ("approved", 2) if expected == 200 else ("planned", 1)
+            )
