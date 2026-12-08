@@ -51,6 +51,7 @@ def session_has_expired(db, row: UserSession) -> bool:
 
 
 class SessionManager:
+    has_expired = staticmethod(session_has_expired)
     SESSION_EXPIRE_HOURS = int(os.environ.get("SESSION_EXPIRE_HOURS", "87600"))
 
     def __init__(self):
