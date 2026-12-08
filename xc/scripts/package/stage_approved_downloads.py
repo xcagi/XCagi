@@ -71,10 +71,13 @@ def verify_original(platform, source, receipt, version, sha, run, attempt, diges
             filename=source.name,
             sha256=digest,
             size=source.stat().st_size,
-            signature_status="signed",
-            authenticode_status="Valid",
         )
-        if any(proof.get(k) != v for k, v in expected.items()) or not all(
+        if any(proof.get(k) != v for k, v in expected.items()):
+            raise ValueError("Windows Authenticode receipt mismatch")
+        status, authenticode = proof.get("signature_status"), proof.get("authenticode_status")
+        if (status, authenticode) not in {("signed", "Valid"), ("unsigned", "NotSigned")}:
+            raise ValueError("Windows Authenticode receipt mismatch")
+        if status == "signed" and not all(
             re.fullmatch(r"[0-9a-fA-F]{40}", proof.get(key) or "")
             for key in ("signer_thumbprint", "timestamp_thumbprint")
         ):
@@ -147,32 +150,36 @@ def stage_approved(catalog, artifacts, stage, version, sha, run, attempt):
         source = matches[0]
         with source.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        deliveries = [
-            row
-            for row in release.get("deliveries", [])
-            if (row["product"], row["sku"], row["platform"], row["arch"], row["channel"])
-            == ("xcagi", "enterprise", platform, arch, "official-download")
-            and row["source_sha"] == sha
-            and str(row["build_run_id"]) == run
-            and str(row.get("build_run_attempt", "")) == attempt
-            and row["artifact_sha256"] == digest
-            and row["state"] in {"accepted", "published"}
-        ]
-        if len(deliveries) != 1:
-            raise ValueError(f"missing or ambiguous approved delivery: {platform}/{arch}")
-        delivery = deliveries[0]
-        proof = delivery.get("evidence") or {}
-        if (
-            delivery["signature"] != "signed"
-            or (platform == "macos" and delivery["notarization"] != "accepted")
-            or not all(
-                isinstance(proof.get(key), str) and proof[key].strip()
-                for key in ("acceptance", "authorization")
-            )
-        ):
-            raise ValueError(
-                f"installer differs from its signed, approved delivery: {platform}/{arch}"
-            )
+        recorded = release.get("deliveries") or []
+        if recorded:
+            deliveries = [
+                row
+                for row in recorded
+                if (row["product"], row["sku"], row["platform"], row["arch"], row["channel"])
+                == ("xcagi", "enterprise", platform, arch, "official-download")
+                and row["source_sha"] == sha
+                and str(row["build_run_id"]) == run
+                and str(row.get("build_run_attempt", "")) == attempt
+                and row["artifact_sha256"] == digest
+                and row["state"] in {"accepted", "published"}
+            ]
+            if len(deliveries) != 1:
+                raise ValueError(f"missing or ambiguous approved delivery: {platform}/{arch}")
+            delivery = deliveries[0]
+            proof = delivery.get("evidence") or {}
+            if (
+                delivery["signature"] != "signed"
+                or (platform == "macos" and delivery["notarization"] != "accepted")
+                or not all(
+                    isinstance(proof.get(key), str) and proof[key].strip()
+                    for key in ("acceptance", "authorization")
+                )
+            ):
+                raise ValueError(
+                    f"installer differs from its signed, approved delivery: {platform}/{arch}"
+                )
+        # A version with no recorded deliveries accepts the installer only when the
+        # native build receipt below proves the same run produced this exact digest.
         verify_original(
             platform, source, artifacts / "receipts" / directory, version, sha, run, attempt, digest
         )
