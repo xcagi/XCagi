@@ -163,6 +163,46 @@ def test_url_verification_exhausted_budget_fails_closed(tmp_path: Path, monkeypa
         verifier.verify_url("http://127.0.0.1:1/admin/", git_sha, identity["sha256"], tmp_path)
 
 
+def test_cli_terminates_outstanding_http_check_at_its_deadline(tmp_path):
+    import subprocess
+    import sys
+
+    verifier = _verifier()
+    git_sha = "c" * 40
+    _fake_dist(tmp_path, git_sha)
+    identity = verifier.stamp_root(tmp_path, git_sha)
+    entered, finish = threading.Event(), threading.Event()
+
+    class WaitingServer(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            entered.set()
+            finish.wait(12)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), WaitingServer) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            launcher = (
+                "import sys; sys.path.insert(0, sys.argv.pop(1)); import verify_admin_console as v; "
+                "v._URL_VERIFY_BUDGET_SECONDS = 1.5; raise SystemExit(v.main())"
+            )
+            result = subprocess.run(
+                [
+                    sys.executable, "-c", launcher, str(VERIFY_PATH.parent),
+                    "--base-url", f"http://127.0.0.1:{server.server_port}/admin/",
+                    "--root", str(tmp_path), "--expected-git-sha", git_sha,
+                    "--expected-sha256", identity["sha256"],
+                ],
+                capture_output=True, text=True, timeout=8,
+            )
+            assert entered.is_set() and result.returncode == 1
+            assert "exceeded its time budget" in result.stderr and not result.stdout
+        finally:
+            finish.set()
+            server.shutdown()
+            thread.join(3)
+
+
 def test_fhd_release_chain_carries_and_verifies_admin_identity() -> None:
     pack = (FHD_ROOT / "scripts" / "deploy" / "fhd-pack-release.sh").read_text()
     apply_tar = (FHD_ROOT / "scripts" / "deploy" / "fhd-apply-release.sh").read_text()
