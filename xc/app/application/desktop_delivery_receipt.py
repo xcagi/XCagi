@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import platform
@@ -36,7 +37,7 @@ def desktop_installation_id() -> str:
 
 
 async def report_desktop_login_delivery_receipt(market_token: str) -> dict[str, Any]:
-    """Fail open after login while reporting one idempotent receipt per installation."""
+    """Fail open after login while reporting one idempotent receipt per installation and build."""
     token = str(market_token or "").strip()
     if not token:
         return {"reported": False, "reason": "missing_market_token"}
@@ -49,10 +50,9 @@ async def report_desktop_login_delivery_receipt(market_token: str) -> dict[str, 
     ).strip()
     build_sha = str(
         os.environ.get("XCAGI_BUILD_SHA") or os.environ.get("GIT_SHA") or identity["git_sha"]
-    ).strip()
+    ).strip().lower()
     payload = {
         "installation_id": installation_id,
-        "idempotency_key": hashlib.sha256(f"desktop_login:{installation_id}".encode()).hexdigest(),
         "channel": ("staging" if os.environ.get("XCAGI_UPDATE_CHANNEL") == "staging" else "stable"),
         "platform": (platform.system() or platform.platform()).lower()[:32],
         "target_version": version,
@@ -63,6 +63,10 @@ async def report_desktop_login_delivery_receipt(market_token: str) -> dict[str, 
         "error": "",
         "source": "desktop_login",
     }
+    # Bind replay to the exact build and channel without changing device identity.
+    payload["idempotency_key"] = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     try:
         from app.fastapi_routes.market_account import _proxy_json
 
@@ -80,8 +84,15 @@ async def report_desktop_login_delivery_receipt(market_token: str) -> dict[str, 
         return {"reported": False, "reason": "market_unreachable"}
     if not isinstance(response, dict) or response.get("__proxy_error__"):
         return {"reported": False, "reason": "market_rejected"}
+    receipt = response.get("receipt")
+    if response.get("ok") is not True or not isinstance(receipt, dict) or any(
+        receipt.get(key) != value
+        for key, value in payload.items()
+        if key != "idempotency_key"
+    ):
+        return {"reported": False, "reason": "market_receipt_unverified"}
     return {
-        "reported": bool(response.get("ok", True)),
+        "reported": True,
         "duplicate": bool(response.get("duplicate")),
         "source": "desktop_login",
     }
