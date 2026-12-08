@@ -76,7 +76,7 @@ def observed(monkeypatch):
     monkeypatch.setattr(controls.sys, "platform", "darwin")
     monkeypatch.setattr(controls.macos_ax, "session", lambda: nullcontext(api))
     monkeypatch.setattr(controls, "_size", lambda: (80, 60))
-    monkeypatch.setattr(controls, "_onscreen_windows", lambda: [_window_row(42)])
+    monkeypatch.setattr(controls.macos_ax, "onscreen_windows", lambda: [_window_row(42)])
     view = controls.inspect_window_controls()
     assert view["source"] == "ax" and not view["truncated"]
     return api, view
@@ -157,10 +157,45 @@ def test_same_window_can_execute_in_an_independent_ax_session(observed, monkeypa
 @pytest.mark.parametrize("numbers", [[81], [42, 81], []])
 def test_replaced_or_ambiguous_quartz_windows_reject_old_snapshot(observed, monkeypatch, numbers):
     api, view = observed
-    monkeypatch.setattr(controls, "_onscreen_windows", lambda: [_window_row(n) for n in numbers])
+    monkeypatch.setattr(
+        controls.macos_ax, "onscreen_windows", lambda: [_window_row(n) for n in numbers]
+    )
     changed = controls.inspect_window_controls()
     assert changed["truncated"] == (len(numbers) != 1)
     if changed["truncated"]:
         assert all(not row["automation_id"] for row in changed["controls"])
     assert not press(view)
     api.press.assert_not_called()
+
+
+@pytest.mark.parametrize("visible_owner", [73, 86])
+def test_transient_system_ax_requires_matching_focused_element_owner(monkeypatch, visible_owner):
+    from app.desktop_automation import macos_ax
+
+    calls = []
+    api = Mock()
+    api.own.side_effect = lambda obj: obj
+    api.ax.AXUIElementCreateSystemWide.side_effect = ["system1", "system2"]
+    api.checked_pid.return_value = 73
+    api.text.side_effect = lambda obj, key: "AXButton" if obj == "element" else "AXWindow"
+
+    def onscreen():
+        calls.append("quartz")
+        return [{"kCGWindowLayer": 0, "kCGWindowOwnerPID": visible_owner}]
+
+    def attr(obj, key):
+        calls.append(key)
+        if key == "AXFocusedApplication":
+            raise macos_ax.AXReadError(key, -25204)
+        return {("system2", "AXFocusedUIElement"): "element", ("element", "AXWindow"): "window"}[
+            obj, key
+        ]
+
+    monkeypatch.setattr(macos_ax, "onscreen_windows", onscreen)
+    api.attr.side_effect = attr
+    if visible_owner == 73:
+        assert macos_ax.AXSession.foreground(api) == (73, "window")
+    else:
+        with pytest.raises(macos_ax.AXReadError, match="not_onscreen"):
+            macos_ax.AXSession.foreground(api)
+    assert calls == ["quartz", "AXFocusedApplication", "AXFocusedUIElement", "AXWindow"]
