@@ -153,7 +153,7 @@
   animation-duration: 0.9s;
 }
 
-/* ── 标签页：底部滑动指示 + 分区切换视图过渡 ───────────────────────────── */
+/* ── 标签页：底部滑动指示 ───────────────────────────── */
 #view-xcmax-admin .admin-tab {
   position: relative;
   transition:
@@ -186,26 +186,6 @@
 #view-xcmax-admin .admin-tab:not(.active):hover {
   color: var(--admin-text);
   background: rgba(22, 119, 255, 0.06);
-}
-
-/* 视图过渡：仅在支持 View Transitions 的 Chromium 生效，其余浏览器直接切换 */
-#view-xcmax-admin .admin-grid.admin-pane {
-  view-transition-name: admin-overview-pane;
-}
-
-::view-transition-old(admin-overview-pane),
-::view-transition-new(admin-overview-pane) {
-  animation-duration: var(--admin-dur-base);
-  animation-timing-function: var(--admin-ease-out);
-}
-
-::view-transition-old(admin-overview-pane) {
-  animation-name: admin-fade;
-  animation-direction: reverse;
-}
-
-::view-transition-new(admin-overview-pane) {
-  animation-name: admin-fade;
 }
 
 /* ── 管理端外壳：侧栏与顶栏（仅 admin 作用域） ─────────────────────────── */
