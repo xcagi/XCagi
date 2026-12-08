@@ -8,7 +8,7 @@ from alembic.config import Config
 from app.db.models.permission import Permission, Role, role_permissions
 
 ROOT = Path(__file__).resolve().parents[2]
-PRIOR = "2026_12_09_mes_work_reports"
+PRIOR = "2026_12_09_scm_plan_rbac"
 REVISION = "2026_12_09_qms_permissions"
 
 

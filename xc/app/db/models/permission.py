@@ -77,6 +77,9 @@ MES_PERMISSIONS = {
 
 
 DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
+    {"name": "查看供应链补货计划", "code": "scm.plan.view", "module": "scm"},
+    {"name": "查看采购订单", "code": "tool.purchase.query_orders", "module": "purchase"},
+    {"name": "创建采购订单", "code": "tool.purchase.create_order", "module": "purchase"},
     *[{"name": name, "code": code, "module": "mes"} for code, name in MES_PERMISSIONS.items()],
     {"name": "退款本人所属订单", "code": "model_payment.refund", "module": "payment"},
     {"name": "查看客户", "code": "customer.view", "module": "customer"},
@@ -200,6 +203,7 @@ DEFAULT_ROLES: list[_RoleSeed] = [
         "name": "admin",
         "description": "管理员",
         "permissions": [
+            "scm.plan.view",
             "customer.view",
             "customer.edit",
             "product.view",
