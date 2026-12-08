@@ -79,3 +79,40 @@ def test_receipt_url_omits_redirect_tokens_but_retains_document_path():
     assert _receipt_url(
         "https://allowed.example/finish?code=synthetic-token#access_token=secret"
     ) == ("https://allowed.example/finish")
+
+
+def test_observation_query_filters_redacted_lines_before_output_limit():
+    from app.infrastructure.browser.snapshot import observation_snapshot
+
+    snapshot = redact_snapshot(
+        "\n".join(["- text: " + "x" * 65] * 450 + [
+            '- text: "ORDER-42 Café"',
+            '- text: "ORDER-42 alone"',
+            '- text: "Café alone"',
+            '- textbox: "synthetic-secret"',
+            '- text: "synthetic-secret"',
+        ]),
+        ["synthetic-secret"],
+    )
+    plain = observation_snapshot(snapshot, None, max_chars=30_000)
+    assert plain["truncated"] and "ORDER-42" not in plain["snapshot"]
+    assert observation_snapshot(snapshot, "  ", max_chars=30_000) == plain
+    matched = observation_snapshot(snapshot, "order-42 CAFE\u0301", max_chars=30_000)
+    assert matched["snapshot_match_count"] == 1
+    assert "ORDER-42 Café" in matched["snapshot"]
+    assert matched["snapshot_scope"] == "redacted_body_aria_snapshot"
+    assert not matched["truncated"]
+    secret = observation_snapshot(snapshot, "synthetic-secret", max_chars=30_000)
+    assert secret["snapshot"] == "" and secret["snapshot_match_count"] == 0
+
+
+def test_observation_query_counts_all_matches_with_bounded_whole_line_output():
+    from app.infrastructure.browser.snapshot import observation_snapshot
+
+    snapshot = "\n".join(["order x"] * 120)
+    result = observation_snapshot(snapshot, "order", max_chars=30_000)
+    assert result["snapshot_match_count"] == 120 and result["truncated"]
+    assert len(result["snapshot"].splitlines()) == 100
+    bounded = observation_snapshot(snapshot, "order", max_chars=10)
+    assert bounded["snapshot"] == "order x" and bounded["truncated"]
+    assert bounded["snapshot_match_count"] == 120

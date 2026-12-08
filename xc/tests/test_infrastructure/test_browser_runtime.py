@@ -967,3 +967,18 @@ def test_authorized_direct_attachment_requires_matching_http_and_download_event(
         assert len(checks) == 3 and state["requests"].count(target) == 1
     else:
         assert not result["artifacts"] and result["outcome"] == "unknown"
+
+
+def test_long_observation_query_uses_existing_privacy_boundary(website, browser_executable, tmp_path):
+    origin, state = website
+    plan = {"url": origin + "/long-observation", "observe": True}
+    plain = run(plan, tmp_path, origin, browser_executable)
+    assert plain["success"] and plain["truncated"] and "ORDER-42" not in plain["snapshot"]
+    matched = run({**plan, "query": "order-42 CAFE\u0301"}, tmp_path, origin, browser_executable)
+    assert matched["success"] and not matched["verified"] and not matched["truncated"]
+    assert matched["snapshot_match_count"] == 1
+    assert "ORDER-42 Café" in matched["snapshot"]
+    assert matched["snapshot_scope"] == "redacted_body_aria_snapshot"
+    secret = run({**plan, "query": "synthetic-secret"}, tmp_path, origin, browser_executable)
+    assert secret["success"] and secret["snapshot_match_count"] == 0
+    assert not secret["snapshot"] and not state["submissions"]

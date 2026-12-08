@@ -81,6 +81,12 @@ def website():
                     "document.querySelector('#state').textContent='saved'; } else {"
                     "document.querySelector('#state').textContent='dismissed'; } };</script>"
                 )
+            if self.path == "/long-observation":
+                return self.send(
+                    "<main>" + ("<p>" + "y" * 65 + "</p>") * 450 +
+                    '<p>ORDER-42 Café</p><input aria-label="Token" value="synthetic-secret">'
+                    "<p>synthetic-secret</p></main>"
+                )
             if self.path == "/work-orders":
                 return self.send("""<button id="menu">Work orders</button>
                     <button hidden id="open">Open work list</button>
