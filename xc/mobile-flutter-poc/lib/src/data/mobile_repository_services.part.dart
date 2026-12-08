@@ -163,8 +163,22 @@ abstract class _RepoServicesBase extends _RepoChatBase {
     }
     final baseline = await loadIndustryBaseline(industry);
     final industryMissing = _stringList(baseline['missing_industry_mod_ids']);
-    final contracted = _stringList(baseline['account_custom_mod_ids']).isNotEmpty ||
-        _stringList(baseline['missing_account_custom_mod_ids']).isNotEmpty;
+    final deferred = _stringList(baseline['deferred_account_custom_mod_ids']).toSet();
+    final privatePackages = <String>{};
+    for (final group in _objectList(baseline['groups'])) {
+      for (final row in _objectList(group['items'])) {
+        final id = _stringField(row, 'mod_id').trim();
+        final runtime = _stringField(row, 'runtime_mod_id').trim();
+        if (runtime.isNotEmpty) privatePackages.add(id);
+        if (_boolField(row, 'delivery_deferred') || deferred.contains(id) || deferred.contains(runtime)) {
+          if (id.isNotEmpty) deferred.add(id);
+          if (runtime.isNotEmpty) deferred.add(runtime);
+        }
+      }
+    }
+    final missing = _stringList(baseline['missing_account_custom_mod_ids'])
+        .where((id) => !deferred.contains(id)).toSet();
+    final contracted = _stringList(baseline['account_custom_mod_ids']).isNotEmpty || missing.isNotEmpty;
     final recommended = _stringList(baseline['capability_mod_ids']).toSet();
     final profiles = baseline.containsKey('missing_initialization_profile_mod_ids')
         ? _stringList(baseline['missing_initialization_profile_mod_ids'])
@@ -178,18 +192,18 @@ abstract class _RepoServicesBase extends _RepoChatBase {
         throw MobileRepositoryException(seed.message.ifEmpty('行业配置安装失败'));
       }
     }
-    for (final modId in _stringList(
-      baseline['missing_account_custom_mod_ids'],
-    )) {
-      final install = await _client.installMod(
-        modId: modId,
-        industryId: industry,
-      );
+    for (final modId in missing) {
+      final install = privatePackages.contains(modId)
+          ? await _client.installPrivateMod(modId)
+          : await _client.installMod(modId: modId, industryId: industry);
       if (!install.success) {
         throw MobileRepositoryException(install.message.ifEmpty('$modId 安装失败'));
       }
     }
-    for (final modId in _stringList(baseline['account_custom_mod_ids'])) {
+    final seedIds = _objectList(baseline['account_delivery_seed_packages'])
+        .map((row) => _stringField(row, 'mod_id').trim())
+        .where((id) => id.isNotEmpty && !deferred.contains(id)).toSet();
+    for (final modId in seedIds) {
       final seed = await _client.installCustomerDeliverySeed(
         modId: modId,
         industryId: industry,

@@ -307,6 +307,11 @@ abstract class _ApiPairingBase extends _ApiCsAuthBase {
     return MobileEnvelope.fromJson(json, _asObjectMap);
   }
 
+  Future<MobileEnvelope<Map<String, Object?>>> installPrivateMod(String modId) async {
+    final json = await postJson('/api/mod-store/private-mod/update', {'mod_id': modId.trim()});
+    return MobileEnvelope.fromJson(json, _asObjectMap);
+  }
+
   Future<MobileEnvelope<Map<String, Object?>>> installCustomerDeliverySeed({
     required String modId,
     required String industryId,
