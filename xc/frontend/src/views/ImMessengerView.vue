@@ -534,7 +534,9 @@ function knownLocalUserId(): number | null {
   }
 }
 
+let imViewActive = false
 onMounted(() => {
+  imViewActive = true
   const knownId = knownLocalUserId()
   if (knownId) localUserId.value = knownId
   const contactsPromise = loadContacts()
@@ -542,9 +544,10 @@ onMounted(() => {
   void (async () => {
     if (!localUserId.value || !isDesktopShell()) {
       const id = await identityPromise
+      if (!imViewActive) return
       if (id) localUserId.value = id
     } else {
-      void identityPromise.then((id) => { if (id) localUserId.value = id })
+      void identityPromise.then((id) => { if (imViewActive && id) localUserId.value = id })
     }
     if (!localUserId.value) {
       showAppToast('请先登录后使用信息功能', 'warning')
@@ -568,6 +571,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  imViewActive = false
   restoreOverlappingAssistantFloat()
   stopCodexPolling()
   stopCodexTypewriter(true)

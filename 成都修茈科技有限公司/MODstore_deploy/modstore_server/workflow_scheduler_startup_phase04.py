@@ -13,6 +13,27 @@ def _facade():
     return importlib.import_module("modstore_server.workflow_scheduler")
 
 
+def _run_scheduled_burn_in():
+    from modstore_server.duty_workforce_burnin import burn_in_execution_enabled, run_burn_in
+    from modstore_server.scheduler_runtime import DeferredJobRun
+
+    out = run_burn_in(dry_run=not burn_in_execution_enabled())
+    _facade().logger.info(
+        "duty workforce burn-in dry_run=%s selected=%s accepted=%s blocked=%s",
+        out.get("dry_run"),
+        out.get("selected_count"),
+        out.get("accepted_receipt_count", 0),
+        out.get("execution_blocked", False),
+    )
+    if out.get("dry_run"):
+        raise DeferredJobRun("duty_burnin_dry_run")
+    if out.get("executed") is False:
+        raise DeferredJobRun(out.get("blocked_reason") or out.get("reason") or "duty_burnin_held")
+    if out.get("ok") is not True:
+        raise RuntimeError("duty_burnin_receipt_rejected")
+    return out
+
+
 def _register_scheduler_phase_04():
     from apscheduler.triggers.cron import CronTrigger
     from apscheduler.triggers.interval import IntervalTrigger
@@ -56,26 +77,14 @@ def _register_scheduler_phase_04():
             max_instances=1,
         )
     try:
-        from modstore_server.duty_workforce_burnin import (
-            burn_in_execution_enabled,
-            burn_in_scheduler_enabled,
-            run_burn_in,
-        )
+        from modstore_server.duty_workforce_burnin import burn_in_scheduler_enabled
 
         if burn_in_scheduler_enabled():
 
             def _duty_workforce_burn_in_job() -> None:
                 try:
-                    out = _facade()._run_tracked_scheduler_job(
-                        "duty_workforce_burnin",
-                        lambda: run_burn_in(dry_run=not burn_in_execution_enabled()),
-                    )
-                    _facade().logger.info(
-                        "duty workforce burn-in dry_run=%s selected=%s accepted=%s blocked=%s",
-                        out.get("dry_run"),
-                        out.get("selected_count"),
-                        out.get("accepted_receipt_count", 0),
-                        out.get("execution_blocked", False),
+                    _facade()._run_tracked_scheduler_job(
+                        "duty_workforce_burnin", _run_scheduled_burn_in
                     )
                 except RECOVERABLE_ERRORS:
                     _facade().logger.exception("duty workforce burn-in failed")

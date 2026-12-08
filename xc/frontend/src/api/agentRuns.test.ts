@@ -99,9 +99,9 @@ describe('agentRunsApi', () => {
       limit: 25,
       include_archived: false,
     }, { timeoutMs: 30000, quiet: true })
-    expect(apiMock.get).toHaveBeenCalledWith('/api/agent/tasks/task-1')
+    expect(apiMock.get).toHaveBeenCalledWith('/api/agent/tasks/task-1', {}, { timeoutMs: 30_000, quiet: true, retry: false })
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' })
-    expect(apiMock.get).toHaveBeenCalledWith('/api/agent/task-runtime')
+    expect(apiMock.get).toHaveBeenCalledWith('/api/agent/task-runtime', {}, { timeoutMs: 30_000, quiet: true, retry: false })
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task-1/archive', {})
     expect(agentRunsApi.taskEventStreamPath()).toBe('/api/agent/tasks/events/stream')
   })

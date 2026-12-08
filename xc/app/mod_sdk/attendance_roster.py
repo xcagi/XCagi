@@ -72,12 +72,17 @@ def ordered_employee_rows(conn, owner: str):
     exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name='attendance_employee_order'"
     ).fetchone()
-    query = (
-        "SELECT e.* FROM attendance_employees e LEFT JOIN attendance_employee_order o "
-        "ON o.employee_id=e.id AND o.owner_user_id=e.owner_user_id "
-        "WHERE e.owner_user_id=? ORDER BY o.rank IS NULL, o.rank, e.id"
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(attendance_employees)")}
+    active = " AND e.hrm_departed_at IS NULL" if "hrm_departed_at" in columns else ""
+    order_join = (
+        "LEFT JOIN attendance_employee_order o ON o.employee_id=e.id AND o.owner_user_id=e.owner_user_id"
         if exists
-        else "SELECT * FROM attendance_employees WHERE owner_user_id=? ORDER BY id"
+        else ""
+    )
+    ordering = "o.rank IS NULL, o.rank, e.id" if exists else "e.id"
+    query = (
+        f"SELECT e.* FROM attendance_employees e {order_join} "
+        f"WHERE e.owner_user_id=?{active} ORDER BY {ordering}"
     )
     return conn.execute(query, (owner,)).fetchall()
 

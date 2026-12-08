@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from modstore_server import duty_workforce_burnin as burnin
 from modstore_server.mod_employee_agent_runner import EmployeeAgentRunner
@@ -459,6 +461,89 @@ def test_run_defaults_to_dry_run_when_runtime_switch_is_off(monkeypatch) -> None
 
     assert result["execution_blocked"] is True
     assert result["dry_run"] is True
+
+
+def test_management_refusal_rotates_reviewed_roster_without_executing(monkeypatch, tmp_path):
+    from modstore_server import models
+
+    monkeypatch.setenv("MODSTORE_DB_PATH", str(tmp_path / "burnin.sqlite"))
+    monkeypatch.setattr(models, "_engine", None)
+    monkeypatch.setattr(models, "_SessionFactory", None)
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_BURN_IN_AUDIT_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_BURN_IN_ENABLED", "1")
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_BURN_IN_MAX_PER_RUN", "8")
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_BURN_IN_COOLDOWN_HOURS", "6")
+    models.init_db()
+
+    def must_not_dispatch(*args, **kwargs):
+        pytest.fail("a management roster employee reached the store executor")
+
+    plan = burnin.build_burn_in_plan(limit=8)
+    assert plan["management_required_count"] == 11
+    assert plan["selected_management_required_count"] == 8
+    assert plan["estimated_new_receipts"] == plan["max_eventual_new_receipts"] == 0
+    assert all(
+        item["management_dispatch"]["employee_id"] == item["employee_id"]
+        for item in plan["candidates"]
+    )
+    first = burnin.run_burn_in(dry_run=False, limit=8, _executor=must_not_dispatch)
+    second = burnin.run_burn_in(dry_run=False, limit=8, _executor=must_not_dispatch)
+    assert [first["management_blocked_count"], second["management_blocked_count"]] == [8, 3]
+    ids = []
+    for wave in (first, second):
+        assert wave["ok"] is False and wave["executed"] is False
+        assert wave["processed_count"] == wave["selected_count"] and wave["completed_count"] == 0
+        assert wave["rejected_or_failed_count"] == 0
+        assert wave["blocked_reason"] == "management_dispatch_required"
+        assert wave["accepted_receipt_count"] == 0
+        for row in wave["results"]:
+            ids.append(row["employee_id"])
+            assert row["status"] == "blocked" and row["receipt_accepted"] is False
+            assert row["management_dispatch"]["employee_id"] == row["employee_id"]
+            assert row["management_dispatch"]["management_endpoint"] == "/api/agent/tasks"
+    assert len(set(ids)) == 11
+    with models.get_session_factory()() as session:
+        assert session.query(models.EmployeeExecutionMetric).count() == 0
+
+    cooled = burnin.build_burn_in_plan(limit=8)
+    assert cooled["selected_count"] == cooled["fresh_proven_count"] == 0
+    skip = {row["employee_id"]: row["reason"] for row in cooled["skipped"]}
+    assert all(skip[owner] == "attempt_cooldown" for owner in ids)
+    assert skip["deploy-release-officer"].startswith("dangerous_handler:")
+    idle = burnin.run_burn_in(dry_run=False, limit=8, _executor=must_not_dispatch)
+    assert idle["status"] == "idle" and idle["reason"] == "no_candidates"
+    assert idle["executed"] is False and idle["accepted_receipt_count"] == 0
+    assert idle["skip_reason_counts"]["attempt_cooldown"] == 11
+    later = burnin.build_burn_in_plan(limit=8, now=datetime.now(timezone.utc) + timedelta(hours=7))
+    assert later["candidate_count_before_limit"] == 11
+    assert later["fresh_proven_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_status"),
+    [
+        ({"dry_run": True}, "deferred"),
+        ({"executed": False, "blocked_reason": "management_dispatch_required"}, "deferred"),
+        ({"executed": False, "reason": "no_candidates"}, "deferred"),
+        ({"executed": True, "ok": False}, "failed"),
+        ({"executed": True, "ok": True, "accepted_receipt_count": 1}, "success"),
+    ],
+)
+def test_scheduled_burn_in_records_actual_outcome(monkeypatch, outcome, expected_status):
+    from modstore_server import scheduler_runtime
+    from modstore_server.workflow_scheduler_startup_phase04 import _run_scheduled_burn_in
+
+    recorded = []
+    monkeypatch.setattr(burnin, "run_burn_in", lambda **kwargs: outcome)
+    monkeypatch.setattr(scheduler_runtime, "record_job_run", lambda **row: recorded.append(row))
+    if expected_status == "failed":
+        with pytest.raises(RuntimeError, match="duty_burnin_receipt_rejected"):
+            with scheduler_runtime.track_job_run("duty_workforce_burnin"):
+                _run_scheduled_burn_in()
+    else:
+        with scheduler_runtime.track_job_run("duty_workforce_burnin"):
+            _run_scheduled_burn_in()
+    assert [row["status"] for row in recorded] == [expected_status]
 
 
 def test_enabled_run_is_bounded_and_keeps_only_accepted_receipt(monkeypatch, tmp_path) -> None:

@@ -1,0 +1,49 @@
+/* xc/mods/xcagi-pms/frontend/src/workspace.css */
+.xcagi-pms {
+  padding: 1rem;
+}
+.xcagi-pms fieldset {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.xcagi-pms [role=status]:empty {
+  display: none;
+}
+.xcagi-pms nav,
+.xcagi-pms form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem;
+  margin-block: 1rem;
+  align-items: end;
+}
+.xcagi-pms h3 {
+  flex-basis: 100%;
+  margin: 0;
+}
+.xcagi-pms nav button[aria-pressed=true] {
+  font-weight: bold;
+  border-bottom: 3px solid currentColor;
+}
+.xcagi-pms label {
+  display: grid;
+  gap: .2rem;
+}
+.xcagi-pms button,
+.xcagi-pms input {
+  padding: .4rem .65rem;
+}
+.xcagi-pms table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.xcagi-pms th,
+.xcagi-pms td {
+  text-align: left;
+  padding: .55rem;
+  border-bottom: 1px solid var(--xc-color-border, #aaa);
+}
+.xcagi-pms .pms-records {
+  overflow-x: auto;
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -15,10 +16,13 @@ from app.db.models.approval import ApprovalFlow, ApprovalFlowNode, ApprovalReque
 
 from .protocols import SessionFactory
 
+OA_TYPES = frozenset({"oa_leave", "oa_travel", "oa_expense", "oa_seal"})
+
 
 @dataclass(frozen=True)
 class ApprovalRepository:
     session: SessionFactory
+    office: bool = False
 
     @contextmanager
     def receipt_session(self, identity: dict[str, int | str]) -> Iterator[Session]:
@@ -39,19 +43,33 @@ class ApprovalRepository:
                 },
             ) from exc
 
-    @staticmethod
-    def request(db: Session, request_id: int) -> ApprovalRequest | None:
+    def request(self, db: Session, request_id: int) -> ApprovalRequest | None:
         from app.infrastructure.tenant_scope import current_tenant_id
 
-        query = db.query(ApprovalRequest).filter(ApprovalRequest.id == request_id)
+        query = db.query(ApprovalRequest).filter(
+            ApprovalRequest.id == request_id, self.business_scope(ApprovalRequest)
+        )
         tenant_id = current_tenant_id()
         if tenant_id is not None:
             query = query.filter(ApprovalRequest.tenant_id == tenant_id)
         return cast(ApprovalRequest | None, query.first())
 
-    @staticmethod
-    def flow(db: Session, flow_id: int, *, include_deleted: bool = False) -> ApprovalFlow | None:
-        query = db.query(ApprovalFlow).filter(ApprovalFlow.id == flow_id)
+    def business_scope(self, model):
+        kind = model.business_type
+        if self.office:
+            return kind.in_(OA_TYPES)
+        return general_approval_scope(model)
+
+    def flow(
+        self, db: Session, flow_id: int, *, include_deleted: bool = False
+    ) -> ApprovalFlow | None:
+        query = db.query(ApprovalFlow).filter(
+            ApprovalFlow.id == flow_id, self.business_scope(ApprovalFlow)
+        )
+        if self.office:
+            from app.infrastructure.tenant_scope import current_tenant_id
+
+            query = query.filter(ApprovalFlow.flow_key.startswith(f"oa:{current_tenant_id()}:"))
         if not include_deleted:
             query = query.filter(ApprovalFlow.is_deleted == False)
         return cast(ApprovalFlow | None, query.first())
@@ -75,3 +93,18 @@ def workflow_audit_node(db: Session, req: ApprovalRequest) -> ApprovalFlowNode |
         .order_by(ApprovalFlowNode.node_order.asc())
         .first(),
     )
+
+
+def office_reviewer_id(node: ApprovalFlowNode) -> int | None:
+    try:
+        ids = json.loads(node.approver_ids or "[]")
+    except (ValueError, TypeError):
+        return None
+    if isinstance(ids, list) and len(ids) == 1 and type(ids[0]) is int and ids[0] > 0:
+        return ids[0]
+    return None
+
+
+def general_approval_scope(model):
+    """Licensed OA records are accessible through their own party-scoped workspace."""
+    return model.business_type.is_(None) | model.business_type.not_in(OA_TYPES)

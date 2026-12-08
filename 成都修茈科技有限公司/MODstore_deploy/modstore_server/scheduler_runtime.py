@@ -482,8 +482,50 @@ def _replay_tail(session: Any, through: int, snapshot_max: int) -> bool:
     return True
 
 
+def _scheduler_sqlstate(exc: BaseException) -> str:
+    # Only emit known PostgreSQL condition codes. Driver text/parameters may contain secrets.
+    original = getattr(exc, "orig", None)
+    code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    if isinstance(code, str) and code in {
+        "08001", "08003", "08006", "23505", "25006", "40001", "40P01", "42501", "42703",
+        "42P01", "53300", "55P03", "57014", "57P01",
+    }:
+        return code
+    return "unknown"
+
+
+def _other_worker_rebuilt_health(session: Any, exc: BaseException, target_id: int) -> bool:
+    from modstore_server.db.scheduler_ops import JobHealth, JobRun, SchedulerHealthCheckpoint
+
+    if session.get_bind().dialect.name != "postgresql" or _scheduler_sqlstate(exc) != "23505":
+        return False
+    diag = getattr(getattr(exc, "orig", None), "diag", None)
+    identity = (getattr(diag, "table_name", None), getattr(diag, "constraint_name", None))
+    if identity not in {
+        ("scheduler_job_health", "scheduler_job_health_pkey"),
+        ("scheduler_health_checkpoint", "scheduler_health_checkpoint_pkey"),
+    }:
+        return False
+    # A concurrent API worker can have committed the cold rebuild first. Start a
+    # fresh transaction and verify its checkpoint and original receipt before accepting it.
+    session.rollback()
+    checkpoint = session.get(SchedulerHealthCheckpoint, 1)
+    if checkpoint is None or checkpoint.summarized_through_id < target_id:
+        return False
+    if target_id == 0:
+        return True
+    return (
+        session.query(JobHealth.last_run_id)
+        .join(JobRun, JobRun.job_id == JobHealth.job_id)
+        .filter(JobRun.id == target_id, JobHealth.last_run_id >= target_id)
+        .first()
+        is not None
+    )
+
+
 def _ensure_job_health(session: Any) -> None:
     from sqlalchemy import func
+    from sqlalchemy.exc import IntegrityError
 
     from modstore_server.db.scheduler_ops import JobRun, SchedulerHealthCheckpoint
 
@@ -493,15 +535,17 @@ def _ensure_job_health(session: Any) -> None:
         through = int(checkpoint.summarized_through_id) if checkpoint is not None else 0
         if checkpoint is not None and through >= snapshot_max:
             return
-        if (
-            checkpoint is not None
-            and snapshot_max - through <= _REPLAY_ROW_LIMIT
-            and _replay_tail(session, through, snapshot_max)
-        ):
+        try:
+            if not (
+                checkpoint is not None
+                and snapshot_max - through <= _REPLAY_ROW_LIMIT
+                and _replay_tail(session, through, snapshot_max)
+            ):
+                _rebuild_job_health(session)
             session.commit()
-            return
-        _rebuild_job_health(session)
-        session.commit()
+        except IntegrityError as exc:
+            if not _other_worker_rebuilt_health(session, exc, snapshot_max):
+                raise
 
 
 def _summary_from_health(
@@ -551,6 +595,7 @@ def get_runtime_status(
     )
     bounded_scan = max(1, min(int(scan_limit), _MAX_SCAN_LIMIT))
     now = _utcnow()
+    stage = "open_session"
 
     try:
         from modstore_server.db.scheduler_ops import JobHealth
@@ -558,10 +603,15 @@ def get_runtime_status(
 
         sf = get_session_factory()
         with sf() as session:
+            stage = "reconcile_health"
             _ensure_job_health(session)
+            stage = "read_health"
             rows = session.query(JobHealth).order_by(JobHealth.job_id).all()
     except RECOVERABLE_ERRORS as exc:
-        logger.error("get_runtime_status 读取失败: error_type=%s", public_exception_type(exc))
+        logger.error(
+            "get_runtime_status 读取失败: error_type=%s stage=%s sqlstate=%s",
+            public_exception_type(exc), stage, _scheduler_sqlstate(exc),
+        )
         return {
             "generated_at": now.isoformat(),
             "stale_after_seconds": stale_after,
