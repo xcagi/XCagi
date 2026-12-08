@@ -698,11 +698,11 @@ def refund_query(request: Request, out_trade_no: str, out_request_no: str | None
     """Read the original gateway refund and settle only exact confirmed identity."""
     if not out_trade_no:
         return JSONResponse({"success": False, "message": "out_trade_no 必填"}, status_code=400)
-    owned_payment_order(request, out_trade_no, permission="model_payment.refund")
+    local = owned_payment_order(request, out_trade_no, permission="model_payment.refund")
     request_no = (out_request_no or "").strip() or out_trade_no
     provider = mp_ali.query_refund(out_trade_no=out_trade_no, out_request_no=request_no)
     raw = provider.get("raw") if isinstance(provider, dict) else None
-    if not provider.get("success") or not isinstance(raw, dict):
+    if not isinstance(raw, dict) or not provider.get("success"):
         return JSONResponse(
             {
                 "success": False,
@@ -712,10 +712,17 @@ def refund_query(request: Request, out_trade_no: str, out_request_no: str | None
             status_code=503,
         )
     # Never treat an API HTTP 200 or provider code=10000 alone as a refund.
+    merchant_order = raw.get("out_trade_no")
+    provider_trade = raw.get("trade_no")
+    bound_trade = local.get("trade_no")
+    order_matches = merchant_order == out_trade_no or (
+        merchant_order in (None, "") and bool(bound_trade) and provider_trade == bound_trade
+    )
     if (
-        str(raw.get("refund_status") or "") != "REFUND_SUCCESS"
-        or (raw.get("out_trade_no") and str(raw["out_trade_no"]) != out_trade_no)
-        or (raw.get("out_request_no") and str(raw["out_request_no"]) != request_no)
+        raw.get("refund_status") != "REFUND_SUCCESS"
+        or not order_matches
+        or (provider_trade and bound_trade and provider_trade != bound_trade)
+        or raw.get("out_request_no") != request_no
     ):
         return JSONResponse(
             {"success": False, "requires_reconciliation": True, "message": "渠道尚未确认原退款"},

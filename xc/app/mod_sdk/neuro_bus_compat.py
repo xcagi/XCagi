@@ -10,7 +10,7 @@ from typing import Any
 from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .mod_source_paths import mod_source_dir
+from .mod_views_compat import _resolve_mod_dir as _resolve_physical_mod_dir
 
 NEURO_BUS_BRIDGE_MOD_ID = "xcagi-neuro-bus-bridge"
 
@@ -21,20 +21,7 @@ FACADE_PREFIX = f"/api/mod/{NEURO_BUS_BRIDGE_MOD_ID}"
 
 
 def _resolve_mod_dir() -> Path | None:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager
-
-        mm = get_mod_manager()
-        meta = mm.get_mod(NEURO_BUS_BRIDGE_MOD_ID)
-        if meta and meta.mod_path and (Path(meta.mod_path) / "manifest.json").is_file():
-            return Path(meta.mod_path)
-        # registry may be unloaded (tests / pre-startup): fall back to on-disk scan of all roots
-        disk = mm.resolve_mod_directory(NEURO_BUS_BRIDGE_MOD_ID)
-        if disk and (Path(disk) / "manifest.json").is_file():
-            return Path(disk)
-    except RECOVERABLE_ERRORS:
-        pass
-    return mod_source_dir(NEURO_BUS_BRIDGE_MOD_ID)
+    return _resolve_physical_mod_dir(NEURO_BUS_BRIDGE_MOD_ID)
 
 
 def _read_manifest() -> dict[str, Any]:

@@ -81,6 +81,7 @@ def test_task_run_queue_and_command_share_one_snapshot(state_book):
             pool.submit(_finish, runs, run).result(timeout=10)
         # Each repository method opens/closes its own Session; all readers must
         # nevertheless retain the owning transaction's original SQL snapshot.
+        assert reader.get_many([run.run_id, "missing"])[run.run_id].status == "running"
         assert reader.get(run.run_id).status == "running"
         assert (
             reader.get_task(user_id="owner", tenant_id="tenant", task_id="task").status == "running"
@@ -599,3 +600,22 @@ def test_task_archive_applies_only_to_the_observed_attempt(
         fresh = task_routes.archive_agent_task(task_id, principal=principal)
         assert fresh["data"]["archived_at"] == runs.get_task(**scope).archived_at
         assert fresh["data"]["archived_at"]
+
+def test_one_run_lookup_for_a_full_mobile_page(state_book, admission_sessions):
+    runs, queue, run = state_book
+    statements = []
+    engine = admission_sessions.kw["bind"]
+
+    def trace(_conn, _cursor, statement, _parameters, _context, _many):
+        if AgentRunRecord.__tablename__.lower() in statement.lower() and statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    with task_state_snapshot(runs, queue) as (reader, _):
+        event.listen(engine, "before_cursor_execute", trace)
+        try:
+            ids = [run.run_id] + [f"missing-{i}" for i in range(199)]
+            assert set(reader.get_many(ids)) == {run.run_id}
+            assert reader.get_many([]) == {}
+        finally:
+            event.remove(engine, "before_cursor_execute", trace)
+    assert len(statements) == 1

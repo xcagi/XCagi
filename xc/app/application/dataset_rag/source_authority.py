@@ -238,7 +238,11 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
-from app.application.dataset_rag.document_acl import document_visible_to
+from app.application.dataset_rag.document_acl import (
+    ACL_METADATA_KEY,
+    document_acl,
+    document_visible_to,
+)
 from app.application.dataset_rag.models import _source_synced_at
 from app.infrastructure.document_parsing.request_budget import source_request_budget
 
@@ -430,6 +434,7 @@ def rollback_document_version_impl(
         _clean_key,
         _document_text_locked,
         _resolve_document_for_version,
+        _resolve_document_version,
         _resolve_tenant_for_access,
         _utc_now_iso,
     )
@@ -445,14 +450,47 @@ def rollback_document_version_impl(
     )
     if denied is not None:
         return denied
+
+    def rollback_snapshot(state: Any, version: str | int) -> tuple[dict, tuple] | None:
+        target = _resolve_document_for_version(
+            state, source=source_label, tenant_id=tenant_key, version=version
+        )
+        if (
+            target is None
+            or target.disabled_chunk_keys
+            or not document_visible_to(target.metadata, access_context)
+        ):
+            return None
+        chunks = [
+            chunk
+            for chunk in state.chunks
+            if (chunk.metadata or {}).get("document_id") == target.document_id
+        ]
+        acl = document_acl(target.metadata)
+        # Rechunking a mixed-ACL version can copy restricted text into a public
+        # chunk. Require matching original ACLs before reading any of its text.
+        if (
+            not chunks
+            or len(chunks) != target.chunk_count
+            or any(
+                chunk.metadata.get("tenant_id") != tenant_key
+                or chunk.metadata.get("document_version") != target.version
+                or not document_visible_to(chunk.metadata, access_context)
+                or document_acl(chunk.metadata) != acl
+                for chunk in chunks
+            )
+        ):
+            return None
+        return copy.deepcopy(target.to_dict()), tuple(
+            (chunk.char_start, chunk.char_end, chunk.text) for chunk in chunks
+        )
+
     with service._repository.lock:
         state = service._repository.datasets.get(dataset_key)
         if state is None:
             return {"success": False, "dataset_id": dataset_key, "message": "dataset not found"}
-        target_doc = _resolve_document_for_version(
-            state, source=source_label, tenant_id=tenant_key, version=target_version
-        )
-        if target_doc is None:
+        original = rollback_snapshot(state, target_version)
+        if original is None:
             return {
                 "success": False,
                 "dataset_id": dataset_key,
@@ -461,17 +499,34 @@ def rollback_document_version_impl(
                 "message": "document version not found",
                 "target_version": str(target_version),
             }
-        rollback_text = _document_text_locked(state, target_doc.document_id)
-        rollback_metadata = dict(target_doc.metadata or {})
-        rollback_metadata.update(dict(metadata or {}))
-        rollback_metadata.update(
-            {
-                "rollback": True,
-                "rollback_from_version": target_doc.version,
-                "rollback_from_document_id": target_doc.document_id,
-                "rollback_at": _utc_now_iso(),
-            }
+        target_doc = original[0]
+        rollback_text = _document_text_locked(state, target_doc["document_id"])
+        supplied_metadata = dict(metadata or {})
+        if ACL_METADATA_KEY in supplied_metadata and (
+            supplied_metadata.pop(ACL_METADATA_KEY) != target_doc["metadata"].get(ACL_METADATA_KEY)
+        ):
+            return {"success": False, "error_code": "dataset_rollback_acl_conflict"}
+        rollback_metadata = {
+            **target_doc["metadata"],
+            **supplied_metadata,
+            "rollback": True,
+            "rollback_from_version": target_doc["version"],
+            "rollback_from_document_id": target_doc["document_id"],
+            "rollback_at": _utc_now_iso(),
+        }
+        initial_version = (
+            _resolve_document_version(
+                state, source=source_label, tenant_id=tenant_key, requested=None
+            )
+            - 1
         )
+
+    def guard_original_version() -> None:
+        # Called under ingest's authoritative writer lock after any intervening edit.
+        state = service._repository.datasets.get(dataset_key)
+        if state is None or rollback_snapshot(state, target_doc["version"]) != original:
+            raise ValueError("rollback target changed or became unavailable")
+
     result = service.ingest_document(
         dataset_id=dataset_key,
         source=source_label,
@@ -482,8 +537,11 @@ def rollback_document_version_impl(
         # An explicit rollback must restore this source, not reuse a different document.
         allow_duplicate=True,
         access_context=access_context,
+        expected_source_version=initial_version,
+        source_write_guard=guard_original_version,
     )
-    result["rolled_back_from"] = target_doc.to_dict()
+    if result.get("success"):
+        result["rolled_back_from"] = target_doc
     return cast("dict[str, Any]", result)
 
 

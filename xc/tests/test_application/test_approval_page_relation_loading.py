@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker, with_loader_criteria
+from sqlalchemy.orm import sessionmaker
 
 from app.application.approval_workspace.presentation import request_to_dict
 from app.application.approval_workspace.queries import ApprovalQueries
@@ -13,6 +13,7 @@ from app.application.approval_workspace.repository import ApprovalRepository
 from app.db.db_base import Base
 from app.db.models import User
 from app.db.models.approval import ApprovalFlow, ApprovalFlowNode, ApprovalRequest
+from app.infrastructure.tenant_scope import tenant_scope
 
 
 @pytest.fixture(scope="module")
@@ -64,14 +65,7 @@ def _read(approval_pages, tenant, page_size, *, page=1, approver=None):
 
     @contextmanager
     def scoped_session():
-        with sessions() as db:
-            # Explicit scope for this isolated test; production scope is unchanged.
-            @event.listens_for(db, "do_orm_execute")
-            def scope(execute_state):
-                if execute_state.is_select and not execute_state.is_relationship_load:
-                    execute_state.statement = execute_state.statement.options(
-                        with_loader_criteria(ApprovalRequest, ApprovalRequest.tenant_id == tenant)
-                    )
+        with tenant_scope(tenant), sessions() as db:
             yield db
 
     access = SimpleNamespace(
