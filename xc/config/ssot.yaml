@@ -317,7 +317,7 @@ domains:
     ssot: xc/docs/desktop_platform_parity_ssot.md
     derived:
       - xc/.github/workflows/release-desktop.yml
-      - xc/.github/workflows/desktop-soak.yml
+      - .github/workflows/fhd-desktop-soak.yml
       - xc/scripts/release/desktop_soak.py
       - xc/scripts/release/verify_desktop_soak.py
     mode: lint

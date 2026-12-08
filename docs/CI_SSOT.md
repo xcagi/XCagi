@@ -22,6 +22,8 @@ Mod 宿主独立回归保留全部 12 个原测试选择器，并单独保存 `h
 
 真实模型留出集由根工作流 `task-holdout-real-model.yml` 手动派发。工作流限定本仓受保护的 main 和首次运行，沿用所选模型验收环境、13 项任务、3 轮试验和 140 分钟上限。39 次任务全部通过才满足该套件的 1.0 工程门槛。部署方须在本仓配置原有的受审环境和授权模型配额，按对应 SHA、数据集与原始试验回执验收。
 
+桌面八小时采样由根级 [Desktop native eight-hour soak](../.github/workflows/fhd-desktop-soak.yml) 在本仓 main 手动派发，输入发布目录已登记的产品版本和完整发布 SHA。Windows x64、macOS arm64 与 macOS x64 各使用一台已登记的物理验收机及对应的已安装应用。三台设备的原始测量由 [发布闭环工作流](../.github/workflows/fhd-closure-evidence-report.yml) 按原 run、attempt、设备身份和制品摘要独立核验。公开 Actions 的保留期受仓库上限约束，超期原件须由受控归档方提供。
+
 ## 仓库公开准入与脱敏
 
 沿用原仓 Gitleaks、明文凭据检查、客户运行数据准入、已排除文件指纹和嵌套压缩包检查。根工作流 `.github/workflows/gitleaks.yml` 在 PR 和 main push 上检查新增凭据，并检查 Git 索引中的现有私有路径和文件；手动运行额外扫描当前工作树凭据。公开仓取消原私有仓对整类 Markdown、测试目录、工作流和环境变量样例的全局 Gitleaks 放行。输出不包含命中凭据值，公开 CI 不输出私有压缩包成员名单。旧客户原件不迁入，只保留文件级摘要拒绝规则。
@@ -29,3 +31,9 @@ Mod 宿主独立回归保留全部 12 个原测试选择器，并单独保存 `h
 本地安装：`pre-commit install`（仓库根目录）。独立复验：`python3 xc/scripts/ci/test_guard_customer_data.py`、`python3 xc/scripts/ci/test_private_data.py`；受控本地执行 `python3 xc/scripts/ci/guard_customer_data.py`、`python3 xc/scripts/ci/check_private_data.py` 以定位存量问题。扫描通过仅代表对应范围通过；不表示历史提交已脱敏。曾经公开的凭据须轮换或撤销，历史清理另按安全事件处置，不能依赖删除现有文件。
 
 公开日报由根工作流 `.github/workflows/fhd-security-metrics-collect.yml` 每天 UTC 00:30 或手动触发。Gitleaks 扫描检出历史，Trivy 核查依赖与秘密。仅发布来源 SHA 与命中计数。扫描器出错或原件与退出状态不一致时作业失败，Trivy 存在中、高或严重项时先保存有效计数再失败。公开仓 Actions 制品最多保留 90 天。Gitleaks SARIF、Trivy 原始 JSON 与诊断日志只留在临时执行环境；受控 120 天原件归档由安全和基础设施负责人单独验收（#407）。
+
+## Vue 长列表 Chromium 比较
+
+[Frontend long-list Chromium comparison](../.github/workflows/frontend-long-list.yml) 在一次作业内依次检出基线与候选，运行各自原有的 Playwright 组件基准。涉及列表组件、夹具或相关构建配置的 PR 和 main 推送自动比较事件中的两个固定提交。手动运行时填写两侧完整的 40 位提交 SHA。基线须含 1,000 行和 10,000 行加载、清空以及连续 30 轮 10,000 行采样。候选还须提供每次全选的数据并满足挂载行数上限。
+
+构件保存 14 天，包括每侧的原始 `memory-curve.json`、运行环境和日志，以及同标签对齐的 JSON、Markdown 和 SVG。旧基线缺少全选耗时采样时，对应变化率显示为 `n/a`。这项组件比较独立于桌面及移动设备的 8 小时和 72 小时耐久验收。
