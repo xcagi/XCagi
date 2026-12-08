@@ -40,6 +40,7 @@ async function collectPlan(source, readPage) {
     const result = await readPage(after)
     if (!result || !Array.isArray(result.records) || result.records.length > 50 ||
         !(result.next_after === null || typeof result.next_after === 'string')) throw new Error('分页回执无效')
+    if (after && result.records.length === 0) throw new Error('续页缺少已声明的收储单，请重新核对计划')
     for (const row of result.records) {
       if (!row || typeof row.code !== 'string' || row.code <= after || seen.has(row.code)) throw new Error('重复或倒序分页回执')
       seen.add(row.code); after = row.code; rows.push(row)
@@ -64,7 +65,8 @@ function resolutionMatches(detail, row, receipt, body) {
   if (matches.length !== 1) return false
   const r = matches[0], s = r.resolution
   return r.evidence === receipt.evidence && r.accepted === receipt.accepted && r.rejected === receipt.rejected &&
-    r.reason === receipt.reason && !!s && s.receipt === receipt.code && typeof s.recorded_at === 'string' && !!s.recorded_at &&
+    r.reason === receipt.reason && typeof receipt.recorded_at === 'string' && !!receipt.recorded_at &&
+    r.recorded_at === receipt.recorded_at && !!s && s.receipt === receipt.code && typeof s.recorded_at === 'string' && !!s.recorded_at &&
     s.outcome === body.outcome && s.evidence === body.evidence && s.note === body.note
 }
 

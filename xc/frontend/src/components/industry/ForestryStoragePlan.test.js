@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { summarizePlan, collectPlan, resolutionBody, resolutionMatches } from '../../../../mods/industry/forestry-livestock-fisheries-industry/frontend/views/storagePlan.js'
 
 const row = {"code":"A","source_ref":"PLAN","unit":"千克","expected":"10.015","accepted":"8","rejected":"1","outstanding":"1.015","revision":2,"unresolved_receipts":1,"status":"partial"}
-const receipt = {"code":"R","evidence":"WEIGH","accepted":"8","rejected":"1","reason":"损耗","resolution":null}
+const receipt = {"code":"R","evidence":"WEIGH","accepted":"8","rejected":"1","reason":"损耗","recorded_at":"2026-12-08 09:10:00","resolution":null}
 const form = {"outcome":"variance_agreed","evidence":"SIGNED","note":"已确认差异"}
 describe('forestry storage plan reconciliation', () => {
   it('keeps units, pending quantity and unresolved discrepancies separate', () => {
@@ -25,6 +25,8 @@ describe('forestry storage plan reconciliation', () => {
   it('accepts exact cursor and rejects duplicate, malformed and truncated pagination', async () => {
     const first = Array.from({ length: 50 }, (_, i) => ({ ...row, code: String(i).padStart(3, '0') }))
     expect((await collectPlan('PLAN', async after => after ? { records: [{ ...row, code: '050' }], next_after: null } : { records: first, next_after: '049' })).rows).toHaveLength(51)
+    expect((await collectPlan('PLAN', async () => ({ records: [], next_after: null }))).rows).toEqual([])
+    await expect(collectPlan('PLAN', async after => after ? { records: [], next_after: null } : { records: first, next_after: '049' })).rejects.toThrow('续页')
     await expect(collectPlan('PLAN', async () => ({ records: [row, row], next_after: null }))).rejects.toThrow()
     await expect(collectPlan('PLAN', async () => ({ records: [row], next_after: 'A' }))).rejects.toThrow()
     let i = 0
@@ -43,6 +45,7 @@ describe('forestry storage plan reconciliation', () => {
     const record = { ...receipt, resolution: { ...body, receipt: 'R', recorded_at: 'now' } }
     const detail = { ...row, receipts: [record] }
     expect(resolutionMatches(detail, row, receipt, body)).toBe(true)
+    expect(resolutionMatches({ ...detail, receipts: [{ ...record, recorded_at: 'changed' }] }, row, receipt, body)).toBe(false)
     expect(resolutionMatches({ ...detail, source_ref: 'OTHER' }, row, receipt, body)).toBe(false)
     expect(resolutionMatches({ ...detail, receipts: [record, record] }, row, receipt, body)).toBe(false)
     expect(resolutionMatches({ ...detail, receipts: [{ ...record, resolution: { ...record.resolution, receipt: 'WRONG' } }] }, row, receipt, body)).toBe(false)
