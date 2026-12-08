@@ -21,7 +21,17 @@ from urllib.parse import urlsplit
 args = sys.argv[1:]
 tool = Path(sys.argv[0]).name
 server = Path(os.environ["TEST_SERVER"])
+if tool in ("ssh", "scp"):
+    key = Path(args[args.index("-i") + 1])
+    assert key.is_file() and key.stat().st_mode & 0o777 == 0o600
+    assert key.parent.parent == Path(os.environ["RUNNER_TEMP"])
+    assert key.read_text() == "local-test" + chr(10)
+    assert "SERVER_SSH_KEY" not in os.environ
 if tool == "ssh":
+    if os.environ.get("STOP_PUBLISH") == "1":
+        import signal
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(0)
     host = args.index("root@local-test")
     remote_command, = args[host + 1:]
     if remote_command.startswith("test -d") and "-n" not in args[:host]:
@@ -35,6 +45,11 @@ elif tool == "scp":
     for source in args:
         shutil.copy(source, dest)
 elif tool == "rsync":
+    import shlex
+    command = shlex.split(args[args.index("-e") + 1])
+    key = Path(command[command.index("-i") + 1])
+    assert key.resolve().parent.parent == Path(os.environ["RUNNER_TEMP"])
+    assert key.read_text() == "local-test" + chr(10)
     shutil.copytree(args[-2], args[-1].removeprefix("root@local-test:"))
 elif tool == "curl":
     url = urlsplit(args[-1])
@@ -120,7 +135,14 @@ class TestPublishHandshake(unittest.TestCase):
                 SITE_ROOT=",".join(map(str, sites)),
             )
 
-            def publish(attempt, *, fail_readback=False):
+            runner_temp = workspace / "runner temp"
+            runner_temp.mkdir()
+            env["RUNNER_TEMP"] = str(runner_temp)
+            existing_key = workspace / ".ssh/id_ci"
+            existing_key.parent.mkdir()
+            existing_key.write_bytes(b"pre-existing relay identity")
+
+            def publish(attempt, *, fail_readback=False, stop=False):
                 return subprocess.run(
                     ["bash", "-c", step],
                     cwd=workspace,
@@ -128,13 +150,20 @@ class TestPublishHandshake(unittest.TestCase):
                     text=True,
                     timeout=20,
                     env=dict(
-                        env, GITHUB_RUN_ATTEMPT=str(attempt), FAIL_READBACK=str(int(fail_readback))
+                        env, GITHUB_RUN_ATTEMPT=str(attempt), FAIL_READBACK=str(int(fail_readback)),
+                        STOP_PUBLISH=str(int(stop)),
                     ),
                 )
 
+            def check_credential_cleanup():
+                self.assertEqual(list(runner_temp.iterdir()), [])
+                self.assertEqual(existing_key.read_bytes(), b"pre-existing relay identity")
+
+            self.assertEqual(publish(9, stop=True).returncode, 143)
+            check_credential_cleanup()
             for attempt in (1, 2):
                 result = publish(attempt, fail_readback=attempt == 1)
-                self.assertFalse(list(workspace.glob("xcagi-publish.*")))
+                check_credential_cleanup()
                 self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
                 self.assertEqual(existing.read_bytes(), b"already published")
                 if attempt == 1:
@@ -160,7 +189,7 @@ class TestPublishHandshake(unittest.TestCase):
             result = publish(3)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("existing public installer differs", result.stderr)
-            self.assertFalse(list(workspace.glob("xcagi-publish.*")))
+            check_credential_cleanup()
             self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
             self.assertEqual(existing.read_bytes(), b"already published")
             self.assertEqual({p: p.read_bytes() for p in targets}, stable_bytes)
