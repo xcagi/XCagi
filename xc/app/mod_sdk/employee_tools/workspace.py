@@ -15,10 +15,14 @@ from .employee_tool_ports import Payload, WorkspacePorts
 from .results import _err, _ok
 from .write_preview import (
     SnapshotBudgetBlocked,
+    SnapshotTargetBlocked,
     prepare_snapshot,
+    require_same_target,
     restore_snapshot,
+    single_link_stat,
     snapshot_payload,
     snapshot_write_lock,
+    write_snapshot_bytes,
 )
 
 
@@ -127,7 +131,7 @@ async def write_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
             return _write_locked(
                 rel_path, content, target, ctx, str(params.get("undo_snapshot_id") or "").strip()
             )
-    except SnapshotBudgetBlocked as exc:
+    except (SnapshotBudgetBlocked, SnapshotTargetBlocked) as exc:
         return _err(str(exc), **exc.receipt)
     except Timeout:
         return _err(
@@ -141,7 +145,12 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
     if undo_id:
         restored = restore_snapshot(undo_id, target, context=ctx)
         if not restored.get("ok"):
-            return _err(str(restored.get("error") or "撤销失败"))
+            details = {
+                key: restored[key]
+                for key in ("snapshot_status", "snapshot_reason")
+                if key in restored
+            }
+            return _err(str(restored.get("error") or "撤销失败"), **details)
         scope = restored["restored_scope"]
         message = (
             f"已撤销 {rel_path} 的本次写入"
@@ -149,11 +158,12 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
             else f"已恢复 {rel_path} 的内容，未核验原权限"
         )
         return _ok(message, path=rel_path, undo_snapshot_id=undo_id, restored_scope=scope)
-    before = target.read_bytes() if target.is_file() else None
+    expected = single_link_stat(target)
+    before = target.read_bytes() if expected is not None else None
     prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
     target.parent.mkdir(parents=True, exist_ok=True)
     after = content.encode("utf-8")
-    target.write_bytes(after)
+    write_snapshot_bytes(target, after, before=before, expected=expected)
     preview = snapshot_payload(
         rel_path, before, after, target=target, context=ctx, prepared=prepared
     )
@@ -239,7 +249,7 @@ async def _development_file(
                 **preview,
                 development_evidence=development_observation(bound),
             )
-    except SnapshotBudgetBlocked as exc:
+    except (SnapshotBudgetBlocked, SnapshotTargetBlocked) as exc:
         return _err(str(exc), **exc.receipt, retryable=False, outcome_unknown=False)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return _err(
@@ -274,7 +284,7 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
     try:
         with snapshot_write_lock(target, ctx):
             return await _patch_locked(ports, ctx, root, target, rel_path, patch)
-    except SnapshotBudgetBlocked as exc:
+    except (SnapshotBudgetBlocked, SnapshotTargetBlocked) as exc:
         return _err(str(exc), **exc.receipt)
     except Timeout:
         return _err(
@@ -289,7 +299,8 @@ async def _patch_locked(
 ) -> Payload:
     if re.search(r"^(?:old|new) mode[ \t]+[0-7]+[ \t]*\r?$", patch, re.MULTILINE):
         return _err("可撤销补丁不支持修改文件权限")
-    if not target.is_file():
+    expected = single_link_stat(target)
+    if expected is None:
         return _err(f"目标文件不存在: {rel_path}")
     try:
         before = target.read_bytes()
@@ -318,10 +329,12 @@ async def _patch_locked(
             return _err(f"patch 校验失败: {check.get('stderr', '')[:500]}")
         if not _patch_targets_requested_file(str(check.get("stdout") or ""), root, target):
             return _err("patch 只能修改 params.path 指定的单个文件")
+        require_same_target(expected, single_link_stat(target))
         prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
         if os.name == "posix":
-            apply = await _apply_private_patch(ports, root, target, before, patch_tmp)
+            apply = await _apply_private_patch(ports, root, target, before, patch_tmp, expected)
         else:
+            require_same_target(expected, single_link_stat(target))
             apply = await ports.run(
                 ["git", "apply", str(patch_tmp)],
                 cwd=root,
@@ -344,10 +357,15 @@ async def _patch_locked(
 
 
 async def _apply_private_patch(
-    ports: WorkspacePorts, root: Path, target: Path, before: bytes, patch_file: Path
+    ports: WorkspacePorts,
+    root: Path,
+    target: Path,
+    before: bytes,
+    patch_file: Path,
+    original: os.stat_result,
 ) -> Payload:
     """Apply in private on the same filesystem and publish only the approved file mode."""
-    original = target.stat()
+    require_same_target(original, single_link_stat(target))
     if not stat.S_ISREG(original.st_mode) or stat.S_IMODE(original.st_mode) > 0o777:
         return {"ok": False, "stderr": "不支持此类文件或特殊权限"}
     with tempfile.TemporaryDirectory(prefix=".xc-patch-", dir=target.parent) as name:
@@ -364,12 +382,8 @@ async def _apply_private_patch(
         )
         if not result.get("ok"):
             return result
-        current = target.lstat()
-        if (original.st_dev, original.st_ino, original.st_ctime_ns) != (
-            current.st_dev,
-            current.st_ino,
-            current.st_ctime_ns,
-        ) or target.read_bytes() != before:
+        require_same_target(original, single_link_stat(target))
+        if target.read_bytes() != before:
             return {"ok": False, "stderr": "补丁准备期间原文件已更改"}
         try:
             replacement = staged.lstat()
@@ -377,6 +391,7 @@ async def _apply_private_patch(
             creator = directory.stat()
             if (creator.st_uid, creator.st_gid) != (original.st_uid, original.st_gid):
                 return {"ok": False, "stderr": "无法保证还原原文件的所属用户和组"}
+            require_same_target(original, single_link_stat(target))
             target.unlink()
             return result
         if not stat.S_ISREG(replacement.st_mode):
@@ -391,6 +406,7 @@ async def _apply_private_patch(
         os.utime(staged, ns=(original.st_atime_ns, replacement.st_mtime_ns))
         if stat.S_IMODE(staged.stat().st_mode) != stat.S_IMODE(original.st_mode):
             return {"ok": False, "stderr": "补丁产物权限不匹配"}
+        require_same_target(original, single_link_stat(target))
         os.replace(staged, target)
         return result
 
