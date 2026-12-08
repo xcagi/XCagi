@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
+from app.mod_sdk.host_profile import read_config_object as _read_json
 from app.mod_sdk.host_profile import resolve_fhd_config_dir
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.modstore_catalog import (
     candidate_duty_registry_paths as _candidate_duty_registry_paths,
 )
@@ -105,16 +104,6 @@ def load_duty_employee_records() -> list[dict[str, Any]]:
         except (OSError, json.JSONDecodeError):
             continue
     return []
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    try:
-        if not path.is_file():
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except RECOVERABLE_ERRORS:
-        return None
 
 
 __all__ = [
