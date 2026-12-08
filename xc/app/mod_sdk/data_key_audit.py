@@ -56,7 +56,9 @@ def is_audit_employee(employee_id: str) -> bool:
     return normalized in {EMPLOYEE_ID, EMPLOYEE_ID.removesuffix("-employee")}
 
 
-def employee_admission_denial(employee_id: str, context: dict) -> dict | None:
+def employee_admission_denial(
+    employee_id: str, context: dict, *, payload: dict | None = None
+) -> dict | None:
     if not is_audit_employee(employee_id):
         return None
     try:
@@ -66,6 +68,15 @@ def employee_admission_denial(employee_id: str, context: dict) -> dict | None:
             "success": False,
             "error_code": "data_key_audit_entitlement_required",
             "error": "请核对当前企业账号的模块与员工授权，以及已验证的模块安装状态",
+            "retryable": False,
+        }
+    # This SKU has only a deterministic audit handler. Do not let a caller
+    # divert the employee to the generic specialized-tool dispatcher.
+    if (payload or {}).get("handler") == "specialized":
+        return {
+            "success": False,
+            "error_code": "data_key_audit_action_unsupported",
+            "error": "主键质检员仅支持主键审计，不支持专属工具转发",
             "retryable": False,
         }
     return None

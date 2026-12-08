@@ -132,3 +132,19 @@ def test_http_other_tenant_install_is_denied(boundary):
         bridge.audit_request(None, boundary.payload)
     assert exc.value.status_code == 403
     assert boundary.control.imports == 0
+
+
+def test_employee_admission_rejects_specialized_dispatch(boundary):
+    result = bridge.employee_admission_denial(
+        bridge.EMPLOYEE_ID, boundary.actor, payload={"handler": "specialized"}
+    )
+    assert result["success"] is False
+    assert result["error_code"] == "data_key_audit_action_unsupported"
+    assert result["retryable"] is False
+    assert boundary.control.imports == 0
+    assert bridge.employee_admission_denial(
+        bridge.EMPLOYEE_ID, boundary.actor, payload=boundary.payload
+    ) is None
+    assert bridge.employee_admission_denial(
+        "another-employee", boundary.actor, payload={"handler": "specialized"}
+    ) is None
