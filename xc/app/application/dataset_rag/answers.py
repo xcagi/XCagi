@@ -384,7 +384,11 @@ class DatasetAnswers:
         max_context_chars: int | None = None,
     ) -> tuple[str, CitationTracker, list[RetrievedChunk]] | None:
         """构造带引用编号与预算的证据提示词；拒答场景返回 None。"""
-        if not result.get("chunks") or result.get("answer_grounded") is False:
+        if (
+            result.get("success") is False
+            or not result.get("chunks")
+            or result.get("answer_grounded") is False
+        ):
             return None
         retrieved = [_dict_to_retrieved_chunk(row) for row in result["chunks"]]
         prompt_chunks: list[RetrievedChunk] = []
@@ -510,12 +514,11 @@ class DatasetAnswers:
             self._prepare_answer_prompt, result, max_context_chars=max_context_chars
         )
         query_text = str(result.get("query") or query)
+        if not result.get("success"):
+            yield {"event": "error", "data": {"message": "知识库检索失败，请检查访问权限和查询条件"}}
+            return
         if prepared is None:
-            refusal = (
-                "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
-                if result.get("success")
-                else str(result.get("message") or "知识库检索失败")
-            )
+            refusal = "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
             yield {"event": "delta", "data": {"text": refusal}}
             yield {
                 "event": "done",
