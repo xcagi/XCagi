@@ -637,7 +637,9 @@ def verify_independent_result(
     # 发货单文档生成：结果为受控 shipment_outputs 下的 xlsx，生成时登记为 run 产物，
     # 走 artifact 完整性核验，而不是落入「无核验器」被判 blocked。
     shipment_generate = action == ("shipment_orders", "generate")
-    stock_movement = step.tool_id == "inventory" and step.action in {"stock_in", "stock_out"}
+    inventory_action = step.tool_id == "inventory" and step.action in {
+        "stock_in", "stock_out", "setup_warehouse"
+    }
     dataset_ingest = action in {
         ("dataset_rag", "ingest_document"),
         ("dataset_rag", "rollback_version"),
@@ -687,7 +689,7 @@ def verify_independent_result(
         or business_read
         or shipment_mutation
         or shipment_generate
-        or stock_movement
+        or inventory_action
         or dataset_ingest
         or dataset_rebuild
         or customer_write
@@ -827,7 +829,11 @@ def verify_independent_result(
             from app.application.shipment_app_service import verify_agent_shipment_mutation
 
             return verify_agent_shipment_mutation(step, output, context)
-        if stock_movement:
+        if action == ("inventory", "setup_warehouse"):
+            from app.application.inventory_default_warehouse import verify_warehouse_setup
+
+            return verify_warehouse_setup(step, output, context)
+        if inventory_action:
             from app.application.inventory_app_service import verify_agent_stock_movement
 
             return verify_agent_stock_movement(step, output, context)
