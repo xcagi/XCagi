@@ -247,6 +247,15 @@ jobs:
             echo "::error::Build $build did not succeed; publishing skipped"
             exit 1
           fi
+          # Read the completed attempt after watching; a rerun may have advanced it.
+          run=$(gh api "repos/${REPO}/actions/runs/${build}")
+          build_attempt=$(jq -er --arg repo "$REPO" --arg id "$build" --arg sha "$SOURCE_SHA" '
+            select(.status == "completed" and .conclusion == "success" and
+              .head_repository.full_name == $repo and .head_branch == "main" and
+              .path == ".github/workflows/build-all-packages.yml" and .event == "workflow_dispatch" and
+              (.id | tostring) == $id and .head_sha == $sha) |
+            .run_attempt | select(type == "number" and . >= 1 and . == floor)
+          ' <<< "$run")
           gh workflow run publish-release.yml --repo "$REPO" --ref main \
-            -f "run_id=$build" -f "run_attempt=1"
-          echo "已触发发布（构建 ${build}），由中继下载并上传安装包。" >> "$GITHUB_STEP_SUMMARY"
+            -f "run_id=$build" -f "run_attempt=$build_attempt"
+          echo "已触发发布（构建 ${build}，尝试 ${build_attempt}），由中继下载并上传安装包。" >> "$GITHUB_STEP_SUMMARY"
