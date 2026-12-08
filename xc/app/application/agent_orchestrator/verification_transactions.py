@@ -176,7 +176,7 @@ def _journal_lines_match(row, tenant, customer_id, kind, amount) -> bool:
     )
 
 
-def _invoice_journals_match(db, tenant, order, current) -> bool:
+def invoice_journals_match(db, tenant, order, *, active_invoice_id: int | None) -> bool:
     """Reconcile active invoices with their original posted credit/reversal pairs."""
     posted = list(
         db.scalars(
@@ -243,7 +243,10 @@ def _invoice_journals_match(db, tenant, order, current) -> bool:
             )
         ):
             return False
-    expected = {current.id} if current.reference_type == "sale" else set()
+    # A previously posted order must have its original journal even when no invoice remains active.
+    if not invoices and order.invoice_status in {"invoiced", "invoiced_partial", "credit_note"}:
+        return False
+    expected = {active_invoice_id} if active_invoice_id is not None else set()
     return not credits and active == expected
 
 
@@ -270,7 +273,9 @@ def _journal(db, tenant, entry_id, order_id, kind, amount, *, reference_id=None)
         or not _journal_lines_match(row, tenant, order.customer_id, kind, amount)
     ):
         return None
-    if kind in {"sale", "credit-note"} and not _invoice_journals_match(db, tenant, order, row):
+    if kind in {"sale", "credit-note"} and not invoice_journals_match(
+        db, tenant, order, active_invoice_id=row.id if kind == "sale" else None
+    ):
         return None
     return row
 

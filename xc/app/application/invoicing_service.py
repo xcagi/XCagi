@@ -74,6 +74,11 @@ def invoice(
     - 可选 ``db``：调用方持有的会话，提供时使用该精确对象且**不**调用 ``get_db()``，
       也**不** commit/rollback/close（由调用方负责）；缺省时沿用 ``get_db()`` 自带事务。
     """
+    from app.application.agent_orchestrator.verification_transactions import (
+        _journal,
+        invoice_journals_match,
+    )
+
     owned = db is None
     cm = nullcontext(db) if not owned else get_db()
     with cm as ctx:
@@ -87,8 +92,6 @@ def invoice(
         if existing is not None:
             # A previous posting is a successful replay only if the original
             # ledger still agrees with the order and the requested parameters.
-            from app.application.agent_orchestrator.verification_transactions import _journal
-
             try:
                 expected = Decimal(str(amount if amount is not None else order.total_amount))
                 matching = (
@@ -129,6 +132,19 @@ def invoice(
             return {
                 "success": False,
                 "message": f"订单 {order_id} 存在未过账销售凭证，请核对后再开票",
+            }
+
+        # With the order lock held, validate even a ledger with no currently active invoice.
+        # A genuinely reversed sale may be invoiced again once its exact counter-entry is present.
+        try:
+            history_matches = invoice_journals_match(ctx, order.tenant_id, order, active_invoice_id=None)
+        except (InvalidOperation, TypeError, ValueError):
+            history_matches = False
+        if not history_matches:
+            return {
+                "success": False,
+                "error_code": "invoice_reconciliation_required",
+                "message": "订单历史开票或冲销凭证不一致，须核对后再开票",
             }
 
         result = create_sale_invoice_entry(
