@@ -120,6 +120,15 @@ jobs:
           set -euo pipefail
           rm -rf artifacts stage
           mkdir -p artifacts
+          # The direct cross-border link saturates near 0.3 MB/s regardless of
+          # how many connections are opened. A local forward proxy, when it is
+          # running, scales with concurrency, so prefer it for the range reads.
+          unset no_proxy NO_PROXY
+          if curl -fs -o /dev/null --max-time 3 -x http://127.0.0.1:7890 \
+            "${GITHUB_API_URL}/rate_limit"; then
+            export https_proxy=http://127.0.0.1:7890 http_proxy=http://127.0.0.1:7890
+            echo "Range reads use the local forward proxy"
+          fi
           # One stream to GitHub sustains about 0.3 MB/s from this relay, so
           # every artifact is fetched as small byte ranges over a bounded set
           # of connections and accepted only when the reassembled archive
@@ -147,11 +156,11 @@ jobs:
               printf '%d %d %d\n' "$start" "$end" "$i" >> "$parts_dir/ranges"
               i=$(( i + 1 ))
             done
-            # Eight range requests at a time; a stalled connection times out
-            # and is retried instead of holding the whole artifact back.
+            # 48 range requests at a time; a stalled connection times out and
+            # is retried instead of holding the whole artifact back.
             if ! RANGE_URL="${GITHUB_API_URL}/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
               RANGE_TOKEN="$GH_TOKEN" RANGE_PARTS="$parts_dir" \
-              xargs -P 8 -n 3 sh -c '
+              xargs -P 48 -n 3 sh -c '
                 curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
                   --connect-timeout 20 --max-time 300 \
                   -H "Authorization: Bearer $RANGE_TOKEN" \
