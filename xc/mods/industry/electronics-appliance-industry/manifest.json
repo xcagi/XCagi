@@ -1,7 +1,7 @@
 {
   "id": "electronics-appliance-industry",
   "name": "电子与电器制造行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -40,7 +40,7 @@
   "backend": {
     "entry": "industry_business"
   },
-  "description": "装配批次送检支持分批确认、差异登记与回执查询。",
+  "description": "装配批次送检支持分批确认、差异登记与回执查询。 支持按序列号逐件测试点收及原凭证核对。",
   "frontend": {
     "routes": "frontend/routes",
     "pro_entry_path": "/mod/electronics-appliance-industry/handover",
@@ -50,6 +50,12 @@
         "label": "装配批次送检",
         "icon": "fa-briefcase",
         "path": "/mod/electronics-appliance-industry/handover"
+      },
+      {
+        "id": "electronics-appliance-industry-serial-receipt",
+        "label": "装配送检序列号点收",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/electronics-appliance-industry/serial-receipt"
       }
     ]
   }
