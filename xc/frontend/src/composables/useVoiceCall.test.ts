@@ -3,6 +3,9 @@ import { effectScope, ref } from 'vue'
 import { apiFetch, apiUrl } from '@/utils/apiBase'
 import { speakText, stopSpeaking, createChineseUtterance, pauseSpeaking, resumeSpeaking } from '@/utils/tts'
 import { useVoiceCall } from './useVoiceCall'
+import { readDroppedRoundOutcome } from '@/utils/droppedRoundPresentation'
+
+vi.mock('@/utils/droppedRoundPresentation', () => ({ readDroppedRoundOutcome: vi.fn() }))
 import type { ChatMessage } from './useChatMessages'
 
 vi.mock('@/utils/apiBase', () => ({
@@ -63,8 +66,8 @@ vi.mock('@ricky0123/vad-web', () => ({
 
 vi.mock('onnxruntime-web', () => ({ env: { wasm: { numThreads: 0 } } }))
 
-const sendMessageMock = vi.fn<(message: string) => Promise<void>>()
-const refreshMessagesMock = vi.fn<() => Promise<void>>()
+const sendMessageMock = vi.fn<(text: string) => Promise<void>>()
+const origin = { sessionId: 'voice-session', turnId: 'voice-turn', isCurrent: vi.fn(() => true) }
 const messages = ref<ChatMessage[]>([])
 
 let micLevel = 0
@@ -229,7 +232,14 @@ async function flush(): Promise<void> {
 
 async function startCall(getUserMedia?: () => Promise<MediaStream>) {
   if (getUserMedia) installSupport(getUserMedia)
-  call = useVoiceCall({ sendMessage: sendMessageMock, messages, refreshMessages: refreshMessagesMock })
+  call = useVoiceCall({
+    sendMessage: (text, onStarted) => {
+      onStarted?.(origin)
+      messages.value.push({ role: 'user', content: text, time: '10:00', turnId: origin.turnId })
+      return sendMessageMock(text)
+    },
+    messages,
+  })
   call.start()
   await vi.advanceTimersByTimeAsync(400)
   await flush()
@@ -269,8 +279,9 @@ describe('useVoiceCall', () => {
     scriptProcessors.length = 0
     messages.value = []
     call = null
+    origin.isCurrent.mockReset().mockReturnValue(true)
     sendMessageMock.mockReset().mockResolvedValue(undefined)
-    refreshMessagesMock.mockReset().mockResolvedValue(undefined)
+    vi.mocked(readDroppedRoundOutcome).mockReset().mockResolvedValue({ status: 'unknown', text: '', workflowAction: 'unknown' })
     vi.mocked(speakText).mockReset().mockResolvedValue(true)
     vi.mocked(stopSpeaking).mockReset()
     vi.mocked(createChineseUtterance).mockReset().mockImplementation((text: string) => ({ text, onend: null, onerror: null }))
@@ -493,30 +504,94 @@ describe('useVoiceCall', () => {
 
   it('没有回复时回读服务端确认已成功', async () => {
     vi.stubGlobal('WebSocket', undefined as unknown as typeof WebSocket)
-    refreshMessagesMock.mockImplementation(async () => {
-      messages.value = [...messages.value, { role: 'ai', content: '稍后回复你', time: '10:00' }]
+    vi.mocked(readDroppedRoundOutcome).mockResolvedValue({
+      status: 'completed', workflowAction: 'completed', text: '服务端已完成',
+      savedMessage: { content: '稍后回复你', durable: true },
     })
     await startCall()
     await speakAndStop()
     await completeTurn()
 
-    expect(sendMessageMock).toHaveBeenCalledTimes(2)
-    expect(refreshMessagesMock).toHaveBeenCalledTimes(1)
+    expect(sendMessageMock).toHaveBeenCalledTimes(1)
+    expect(readDroppedRoundOutcome).toHaveBeenCalledWith('voice-session', 'voice-turn', '', expect.any(Function))
     expect(call!.replyText.value).toBe('稍后回复你')
     expect(vi.mocked(speakText)).toHaveBeenCalledWith('稍后回复你', expect.anything())
   })
 
-  it('确实没有回复时提示重说一次', async () => {
+  it('其他轮次的回复不会冒充原请求回执', async () => {
+    vi.stubGlobal('WebSocket', undefined)
+    sendMessageMock.mockImplementation(async () => {
+      messages.value.push({ role: 'user', content: '另一个问题', time: '10:02', turnId: 'next-turn' })
+      messages.value.push({ role: 'ai', content: '另一个答案', time: '10:02' })
+    })
+    vi.mocked(readDroppedRoundOutcome).mockResolvedValue({
+      status: 'queued', workflowAction: 'queued', text: '原任务仍在排队。',
+    })
+    await startCall()
+    await speakAndStop()
+    await completeTurn()
+    expect(sendMessageMock).toHaveBeenCalledTimes(1)
+    expect(call!.replyText.value).toBe('原任务仍在排队。')
+    expect(readDroppedRoundOutcome).toHaveBeenCalledWith(origin.sessionId, origin.turnId, '', expect.any(Function))
+  })
+
+  it('核对期间切换对话时不再播报原会话的内容', async () => {
+    vi.stubGlobal('WebSocket', undefined)
+    let finishRead = () => {}
+    vi.mocked(readDroppedRoundOutcome).mockImplementation(() => new Promise(resolve => {
+      finishRead = () => resolve({ status: 'completed', workflowAction: 'completed', text: '原会话答案' })
+    }))
+    await startCall()
+    await speakAndStop()
+    expect(readDroppedRoundOutcome).toHaveBeenCalledTimes(1)
+    origin.isCurrent.mockReturnValue(false)
+    finishRead()
+    await completeTurn()
+    expect(sendMessageMock).toHaveBeenCalledTimes(1)
+    expect(call!.replyText.value).toBe('')
+    expect(speakText).not.toHaveBeenCalled()
+  })
+
+  it('挂断后重拨时旧回执不会抢占新通话的麦克风', async () => {
+    vi.stubGlobal('WebSocket', undefined)
+    let finishRead = () => {}
+    vi.mocked(readDroppedRoundOutcome).mockImplementationOnce(() => new Promise(resolve => {
+      finishRead = () => resolve({ status: 'completed', workflowAction: 'completed', text: '旧回执' })
+    }))
+    await startCall()
+    await speakAndStop()
+    expect(readDroppedRoundOutcome).toHaveBeenCalledTimes(1)
+    call!.hangUp()
+    let finishNewSend = () => {}
+    sendMessageMock.mockImplementationOnce(() => new Promise(resolve => { finishNewSend = resolve }))
+    call!.start()
+    await completeTurn(400)
+    await speakAndStop()
+    expect(call!.stage.value).toBe('thinking')
+    const recorderCount = MockMediaRecorder.instances.length
+
+    finishRead()
+    await completeTurn(400)
+    expect(call!.stage.value).toBe('thinking')
+    expect(MockMediaRecorder.instances).toHaveLength(recorderCount)
+    expect(call!.replyText.value).not.toBe('旧回执')
+    messages.value.push({ role: 'ai', content: '新答案', time: '10:00', turnId: origin.turnId })
+    finishNewSend()
+    await completeTurn(400)
+    expect(call!.replyText.value).toBe('新答案')
+    expect(call!.stage.value).toBe('listening')
+  })
+
+  it('原回执缺失时提示待核对并继续聆听', async () => {
     vi.stubGlobal('WebSocket', undefined as unknown as typeof WebSocket)
     await startCall()
     await speakAndStop()
     await vi.advanceTimersByTimeAsync(600)
     await flush()
 
-    expect(sendMessageMock).toHaveBeenCalledTimes(2)
-    expect(call!.replyText.value).toBe('这次没拿到回复，请再说一次')
-    expect(call!.errorText.value).toContain('网络有点慢')
-    expect(vi.mocked(speakText)).toHaveBeenCalledWith('网络有点慢，我没收到回复，请再说一次。', expect.anything())
+    expect(sendMessageMock).toHaveBeenCalledTimes(1)
+    expect(call!.replyText.value).toContain('请先不要重复操作')
+    expect(vi.mocked(speakText)).toHaveBeenCalledWith(expect.stringContaining('不要重复操作'), expect.anything())
 
     await completeTurn(400)
     expect(call!.stage.value).toBe('listening')
@@ -525,15 +600,15 @@ describe('useVoiceCall', () => {
   it('执行结果未知时提示不要重复操作', async () => {
     vi.stubGlobal('WebSocket', undefined as unknown as typeof WebSocket)
     sendMessageMock.mockImplementation(async () => {
-      messages.value = [...messages.value, { role: 'ai', content: '', time: '10:00', workflowAction: 'unknown' }]
+      messages.value = [...messages.value, { role: 'ai', content: '可能已经提交', time: '10:00', workflowAction: 'unknown' }]
     })
     await startCall()
     await speakAndStop()
     await vi.advanceTimersByTimeAsync(600)
     await flush()
 
-    expect(call!.replyText.value).toContain('正在核对执行结果')
-    expect(call!.errorText.value).toContain('结果待核对')
+    expect(sendMessageMock).toHaveBeenCalledTimes(1)
+    expect(call!.replyText.value).toContain('请先不要重复操作')
     expect(vi.mocked(speakText)).toHaveBeenCalledWith(expect.stringContaining('不要重复操作'), expect.anything())
   })
 
@@ -543,7 +618,8 @@ describe('useVoiceCall', () => {
     await startCall()
     await speakAndStop()
 
-    expect(call!.errorText.value).toContain('网络连接中断')
+    expect(readDroppedRoundOutcome).toHaveBeenCalledTimes(1)
+    expect(call!.errorText.value).toContain('结果待核对')
 
     await completeTurn(400)
     expect(call!.stage.value).toBe('listening')

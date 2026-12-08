@@ -407,9 +407,8 @@ describe('useChatPersistence — coverage ramp', () => {
 
     it('extracts keyword from 查询 pattern', () => {
       expect(extractLikelyProductQueryKeyword('查询XCD-100')).toBe('XCD-100')
-      expect(extractLikelyProductQueryKeyword('查询产品 DEMO-001 的名称、单价和库存。')).toBe('DEMO-001')
+      expect(extractLikelyProductQueryKeyword('查询产品 DEMO-001 的名称、单价。')).toBe('DEMO-001')
       expect(extractLikelyProductQueryKeyword('查询产品 DEMO-001 的价格')).toBe('DEMO-001')
-      expect(extractLikelyProductQueryKeyword('查询产品 DEMO-001 的价格历史')).toBe('DEMO-001 的价格历史')
     })
 
     it('strips quotes from extracted keyword (「」)', () => {
@@ -425,7 +424,6 @@ describe('useChatPersistence — coverage ramp', () => {
     })
 
     it('strips 产品 prefix from extracted keyword (with separator)', () => {
-      // Regex requires separator after prefix: /^(产品|型号|货号)[是为：:\s]+/
       expect(extractLikelyProductQueryKeyword('查询产品：XCD-100')).toBe('XCD-100')
     })
 
@@ -437,10 +435,9 @@ describe('useChatPersistence — coverage ramp', () => {
       expect(extractLikelyProductQueryKeyword('查询货号：XCD-100')).toBe('XCD-100')
     })
 
-    it('does not strip 产品 prefix when no separator follows', () => {
-      // Without separator, prefix is not stripped
+    it('extracts the actual SKU when the product label touches the code', () => {
       const result = extractLikelyProductQueryKeyword('查询产品XCD-100')
-      expect(result).toBe('产品XCD-100')
+      expect(result).toBe('XCD-100')
     })
 
     it('strips trailing punctuation from extracted keyword', () => {

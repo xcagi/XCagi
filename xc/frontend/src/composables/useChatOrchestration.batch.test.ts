@@ -232,6 +232,19 @@ describe('useChatOrchestration batch/json', () => {
     expect(addAndSaveMessage).not.toHaveBeenCalled()
   })
 
+  it('语音结束后按原轮次立即提交并等待回复', async () => {
+    const api = useChatOrchestration({ sessionId: ref('voice-session') })
+    const onStarted = vi.fn()
+    await api.sendMessage('帮我查一下库存', undefined, onStarted)
+    expect(onStarted).toHaveBeenCalledTimes(1)
+    const [origin] = onStarted.mock.calls[0]
+    expect(origin.sessionId).toBe('voice-session')
+    expect(origin.isCurrent()).toBe(true)
+    expect(addMessage).toHaveBeenCalledWith('帮我查一下库存', 'user', { turnId: origin.turnId })
+    expect(enqueueChatBatchMessage).not.toHaveBeenCalled()
+    expect(requestChatByModeWithTimeout).toHaveBeenCalledTimes(1)
+  })
+
   it('single json path handles workflow confirmation response', async () => {
     enqueueChatBatchMessage.mockImplementation((_m: string, _d: number, cb: (msgs: string[]) => void) => {
       cb(['only-one'])

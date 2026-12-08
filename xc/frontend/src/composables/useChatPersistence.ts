@@ -160,36 +160,22 @@ export function resolveLinkedSheetGridPreview(ctx: unknown, linkedSheet: LinkedE
   }
 }
 
-/** 从常见「查价/查型号」话术里抽关键词，用于在等 AI 完整响应前先打开产品副窗并行查库 */
+/** 只有产品预览能完整回答的单品查询才直接查库，其他请求保留原文交给会话。 */
 export function extractLikelyProductQueryKeyword(raw: string): string | null {
-  const t = String(raw || '').trim()
-  if (t.length < 2 || t.length > 200) return null
-  if (/^(什么|怎么|如何|为什么|能否|请|帮)/.test(t)) return null
-  if (/(出货单|发货单|订单列表|客户列表|工作流|批量|导入|上传|数据库|打印标签|打印\s|有哪些客户|今天.*单)/.test(t)) {
-    return null
-  }
-  // 全量列表交给服务端；不要将字段选择并入产品型号。
-  if (/^(?:查询|查一下|查下|查看|看看|看下|查)?\s*(?:当前|现有|全部|所有)?\s*产品(?:列表|库)?\s*[。！？…]*$/u.test(t)) {
-    return null
-  }
-  const patterns: RegExp[] = [
-    /^查询\s*(.+)$/u,
-    /^查一下\s*(.+?)\s*的?(?:价格|价钱|多少钱)?\s*[。！？…]*$/iu,
-  ]
-  for (const re of patterns) {
-    const m = t.match(re)
-    if (m?.[1]) {
-      let k = String(m[1]).trim().replace(/[。！？…]+$/g, '').trim()
-      if ((k.startsWith('「') && k.endsWith('」')) || (k.startsWith('"') && k.endsWith('"')) || (k.startsWith('『') && k.endsWith('』'))) {
-        k = k.slice(1, -1).trim()
-      }
-      k = k.replace(/^(产品|型号|货号)[是为：:\s]+/i, '').trim()
-      k = k.replace(/^([a-z0-9][a-z0-9._/-]*)\s*的(?:名称|单价|价格|库存)(?:(?:[、，,和及与\s]+)(?:名称|单价|价格|库存))*$/i, '$1')
-      if (!/(产品|型号|货号|价格|价钱|单价|库存|多少钱)/.test(t) && !/^[a-z0-9][a-z0-9._/-]*$/i.test(k)) return null
-      if (k.length >= 1 && k.length <= 120) return k
-    }
-  }
-  return null
+  const text = String(raw || '').trim()
+  if (text.length > 200) return null
+  const request = /^(?:查询|查一下)\s*(.+)$/u.exec(text)
+  if (!request) return null
+  const body = request[1].replace(/[。！？…!?]+$/u, '').trim().replace(/^(?:产品|型号|货号)\s*[是为：:]?\s*/u, '')
+  const product = /^(?:([a-z0-9][a-z0-9._/-]*)|「([^「」]+)」|『([^『』]+)』|"([^"]+)"|“([^“”]+)”)/iu.exec(body)
+  if (!product) return null
+  const keyword = product.slice(1).find(Boolean)?.trim()
+  if (!keyword || keyword.length > 120) return null
+
+  const remainder = body.slice(product[0].length).trim()
+  if (!remainder) return keyword
+  const fields = remainder.replace(/^的\s*/u, '').split(/\s*[、，,和及与]\s*/u)
+  return fields.every(field => /^(?:名称|单价|价格|价钱|多少钱)$/u.test(field)) ? keyword : null
 }
 
 export function readPersistedTaskPanelState(sessionKey: string): PersistedTaskPanelState | null {

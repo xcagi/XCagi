@@ -43,7 +43,7 @@ describe('useChatPersistence exports', () => {
   })
 
   it('extractLikelyProductQueryKeyword finds product terms', () => {
-    expect(extractLikelyProductQueryKeyword('查一下 ABC-123 库存')).toBeTruthy()
+    expect(extractLikelyProductQueryKeyword('查一下 ABC-123 单价')).toBe('ABC-123')
     expect(extractLikelyProductQueryKeyword('')).toBeNull()
   })
 

@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref, type Ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { ChatMessage } from '@/composables/useChatMessages'
+import { voiceChatBridge } from '@/composables/voiceCallHost'
 import type { AgentStepView } from '@/utils/agentStepChain'
 
 let chatSessionId: Ref<string>
@@ -332,6 +333,37 @@ describe('FloatingChatAssistant', () => {
     const wrapper = await openAssistant()
     await flushPromises()
     expect(wrapper.get('.floating-chat-bubble .msg-body strong').text()).toBe('核对完成')
+  })
+
+  it('follows the same chat for progress, streaming text and final Markdown', async () => {
+    const wrapper = await openAssistant()
+    const previous = voiceChatBridge.value
+    const turns = ref<ChatMessage[]>([{ role: 'user', content: '把刚才的答复缩短', time: '10:00' }])
+    const streaming = ref(false)
+    const loading = ref(true)
+    loadingProgressTextMock.value = '另一段会话的状态'
+    try {
+      voiceChatBridge.value = {
+        messages: turns, sendMessage: vi.fn(), isLoading: loading, isStreamingReply: streaming,
+        loadingProgressText: ref('正在生成精简版'),
+      }
+      await nextTick()
+      expect(wrapper.get('.floating-chat-message[role="status"]').text()).toBe('正在生成精简版')
+      turns.value.push({ role: 'ai', content: '**精简版**', time: '10:01' })
+      streaming.value = true
+      await nextTick()
+      expect(wrapper.find('.floating-chat-message[role="status"]').exists()).toBe(false)
+      expect(wrapper.getComponent({ name: 'MessageBody' }).props('streaming')).toBe(true)
+      loading.value = streaming.value = false
+      await flushPromises()
+      expect(wrapper.get('.msg-body strong').text()).toBe('精简版')
+      voiceChatBridge.value = previous
+      isLoadingMock.value = true
+      await nextTick()
+      expect(wrapper.get('.floating-chat-message[role="status"]').text()).toBe('另一段会话的状态')
+    } finally {
+      voiceChatBridge.value = previous
+    }
   })
 
   it('shows loading message when isLoading and not streaming', async () => {

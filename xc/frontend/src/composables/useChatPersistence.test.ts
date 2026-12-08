@@ -176,6 +176,22 @@ describe('useChatPersistence', () => {
       expect(extractLikelyProductQueryKeyword('打印标签')).toBeNull()
     })
 
+    it.each([
+      '查询产品 DEMO-001 的价格历史',
+      '查询产品 DEMO-001 的名称、单价和库存。',
+      '查一下 ABC-123 库存',
+      '查询 XCD-200 的价格，和上月比较，整理成表格',
+      '查一下刚才那个产品的价格',
+      '查询库存周报应该怎么写？',
+      '查一下「底漆」和「面漆」的价格',
+    ])('leaves the whole request to the agent when a product preview cannot answer it: %s', message => {
+      expect(extractLikelyProductQueryKeyword(message)).toBeNull()
+    })
+
+    it('uses the literal quoted product name for a simple price lookup', () => {
+      expect(extractLikelyProductQueryKeyword('查一下产品「水性底漆」的单价')).toBe('水性底漆')
+    })
+
     it('extracts keyword from 查询 pattern', () => {
       const result = extractLikelyProductQueryKeyword('查询 XCD-100')
       expect(result).toBe('XCD-100')

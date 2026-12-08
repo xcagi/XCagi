@@ -524,6 +524,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           streamPlain = value
           if (!canUpdateStream()) return
           scheduleStreamFrame()
+          if (replaying) return
           if (streamMessage?.waitingHint) delete streamMessage.waitingHint
           if (!textProgressNotified) {
             textProgressNotified = true
@@ -670,16 +671,19 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
             streamRunId = ev.run_id || streamRunId
             const hint = String(ev.text || ev.label || '').trim()
             const hasLiveTool = streamMessage?.liveSteps?.some(step => step.state === 'running')
-            if (canUpdateStream() && streamMessage && hint && !hasLiveTool) {
-              streamMessage.waitingHint = hint
-              // 执行链的流式占位步骤：轮到哪个动作就显示哪个，不等整轮结束。
-              streamMessage.toolProgressLabel = hint
+            if (!hasLiveTool) {
+              const phase = ev.phase === 'accepted' || ev.phase === 'started' ? 'waiting' : 'progress'
+              const shown = setLoadingProgress(hint || '正在执行任务…', requestScope.sessionId, phase)
+              if (shown && canUpdateStream() && streamMessage && hint) {
+                streamMessage.waitingHint = hint
+                streamMessage.toolProgressLabel = hint
+              }
             }
-            if (!hasLiveTool) setLoadingProgress(hint || '正在执行任务…', requestScope.sessionId)
             if (streamRunId) syncStreamRun({ run_id: streamRunId })
           } else if (ev.type === 'thinking') {
             const delta = String(ev.delta || '').trim()
             if (canUpdateStream() && streamMessage && delta) {
+              setLoadingProgress('模型正在分析任务…', requestScope.sessionId)
               const prev = String(streamMessage.thinkingSteps || '')
               streamMessage.thinkingSteps = prev ? `${prev}\n${delta}` : delta
               delete streamMessage.waitingHint
@@ -688,10 +692,9 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
             // 工具 parts 由 AI SDK 组装；旁路只处理控制面与既有业务刷新。
             if (canUpdateStream() && streamMessage) {
               if (ev.phase !== 'finished') delete streamMessage.waitingHint
-              if (ev.label) {
-                streamMessage.toolProgressLabel = ev.label
-                setLoadingProgress(ev.label, requestScope.sessionId)
-              }
+              const label = ev.label || (ev.phase === 'finished' ? '正在核对工具结果…' : '正在调用工具…')
+              streamMessage.toolProgressLabel = label
+              setLoadingProgress(label, requestScope.sessionId)
             }
             // 模板库已在页面上时不重新挂载，用窗口事件让它按服务端真实状态刷新。
             if (isDocumentTemplateChange(ev)) {
@@ -704,8 +707,8 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           } else if (ev.type === 'token') {
             if (ev.ephemeral) {
               const hint = String(ev.text || '').replace(/\s+/g, ' ').trim()
-              if (canUpdateStream() && streamMessage && hint) streamMessage.waitingHint = hint
-              setLoadingProgress(hint || '仍在等待模型响应…', requestScope.sessionId)
+              const shown = setLoadingProgress(hint || '仍在等待模型响应…', requestScope.sessionId, 'waiting')
+              if (shown && canUpdateStream() && streamMessage && hint) streamMessage.waitingHint = hint
             } else if (canUpdateStream() && streamMessage) {
               delete streamMessage.waitingHint
             }
@@ -776,6 +779,9 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           || /failed to fetch|network\s*error|econnrefused|econnreset|err_connection|socket hang up|load failed|网络中断|连接中断/i.test(errText))
         if (dropped && canUpdateStream() && requestScope.turnId && !requestScope.signal?.aborted && handlePlannerEventRef) {
           // 只读回放按原 turn 取事件，提交端点不会再次收到原指令。
+          const recoveryHint = '连接已中断，正在恢复本轮回复…'
+          setLoadingProgress(recoveryHint, requestScope.sessionId)
+          if (streamMessage) streamMessage.waitingHint = recoveryHint
           let resumed = false
           replaying = true
           sseError = null

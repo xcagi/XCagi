@@ -617,11 +617,13 @@ describe('ChatView interactions', () => {
   it('通话轮复用当前消息与发送通道，卸载后清空登记', async () => {
     const wrapper = await mountChatView()
     expect(voiceChatBridge.value?.messages).toBe(messagesRef)
-    await voiceChatBridge.value?.send?.('帮我查一下库存')
+    expect(voiceChatBridge.value?.isStreamingReply).toBe(mockChatViewApi.isStreamingReply)
+    expect(voiceChatBridge.value?.loadingProgressText).toBe(mockChatViewApi.loadingProgressText)
+    await voiceChatBridge.value?.sendMessage('帮我查一下库存')
     expect(mockChatViewApi.sendMessage).toHaveBeenCalledWith('帮我查一下库存')
     wrapper.unmount()
     mounted.length = 0
-    expect(voiceChatBridge.value?.messages).toBeNull()
+    expect(voiceChatBridge.value).toBeNull()
   })
 
   it('任务工作区显示任务标题并保留未读', async () => {

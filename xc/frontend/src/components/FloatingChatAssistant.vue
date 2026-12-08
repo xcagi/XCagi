@@ -242,7 +242,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useChatView } from '@/composables/useChatView'
 import { assistants } from '../../../config/ai_workforce.json'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
@@ -322,7 +322,7 @@ const DRAG_THRESHOLD_PX = 4
 const EDGE_PADDING_PX = 8
 const ROOT_MARGIN_PX = 22
 
-const { messages, isLoading, isStreamingReply, loadingProgressText, sendMessage, syncSessionMessages } = useChatView({
+const localChat = useChatView({
   sessionId: currentSessionId,
 })
 
@@ -337,16 +337,12 @@ function setAdaptive(event: Event) {
   saveVoiceTurnSettings({ adaptive: (event.target as HTMLInputElement).checked })
 }
 
-/** 通话轮优先复用智能对话页的消息与发送通道，保证语音对话直接出现在当前对话里。 */
-const voiceBridgeMessages = ref<ChatMessage[]>([])
-watchEffect(() => {
-  voiceBridgeMessages.value = voiceChatBridge.value?.messages?.value ?? messages.value
-})
-const sendVoiceMessage = (text: string) =>
-  voiceChatBridge.value?.send ? voiceChatBridge.value.send(text) : sendMessage(text)
-/** 悬浮窗与智能对话页共用同一份消息源（通话轮直接写进当前对话列表）。 */
-const activeMessages = computed(() => voiceBridgeMessages.value)
-const activeIsLoading = computed(() => voiceChatBridge.value?.isLoading?.value ?? isLoading.value)
+// Display, submission and recovery must follow the same conversation.
+const activeChat = computed(() => voiceChatBridge.value ?? localChat)
+const activeMessages = computed(() => activeChat.value.messages.value)
+const activeIsLoading = computed(() => activeChat.value.isLoading.value)
+const isStreamingReply = computed(() => activeChat.value.isStreamingReply.value)
+const loadingProgressText = computed(() => activeChat.value.loadingProgressText.value)
 
 /** 语音通话：复用当前悬浮窗会话的发送与消息流，界面留在悬浮窗内。 */
 const {
@@ -367,11 +363,14 @@ const {
   toggleSpeaker: toggleVoiceCallSpeaker,
   toggleSpeechPause: toggleVoiceCallSpeechPause,
 } = useVoiceCall({
-  sendMessage: sendVoiceMessage,
-  messages: voiceBridgeMessages,
+  sendMessage: (text, onStarted) => {
+    const chat = activeChat.value
+    return chat.sendMessage(text, undefined, turn => {
+      onStarted({ ...turn, isCurrent: () => activeChat.value === chat && turn.isCurrent() })
+    })
+  },
+  messages: activeMessages,
   title: assistantName,
-  // 语音轮失败时先回读服务端会话，确认是否其实已经成功。
-  refreshMessages: async () => { await syncSessionMessages() },
 })
 
 function toolBadge(state: ToolStatus, toolId: string, action: string, title: string) {
@@ -641,7 +640,7 @@ const submitMessage = async () => {
   if (!text || activeIsLoading.value) return
   draft.value = ''
   followingLatest.value = true
-  await sendVoiceMessage(text)
+  await activeChat.value.sendMessage(text)
   await scrollToBottom()
 }
 
@@ -670,13 +669,13 @@ const openDesktopMain = () => {
 
 const desktopSessionSyncPending = ref(false)
 const syncDesktopSession = () => {
-  if (isLoading.value || !desktopSessionSyncPending.value) return
+  if (localChat.isLoading.value || !desktopSessionSyncPending.value) return
   desktopSessionSyncPending.value = false
   const nextSessionId = readAiSessionIdFromStorage()
   if (nextSessionId && nextSessionId !== currentSessionId.value) {
     draft.value = ''
     currentSessionId.value = nextSessionId
-    if (isOpen.value) void syncSessionMessages().catch(() => undefined)
+    if (isOpen.value) void localChat.syncSessionMessages().catch(() => undefined)
   }
 }
 
@@ -685,14 +684,14 @@ const resetDesktopPanel = () => {
   desktopSessionSyncPending.value = true
   syncDesktopSession()
 }
-watch(isLoading, syncDesktopSession)
+watch(localChat.isLoading, syncDesktopSession)
 
 defineExpose({ resetDesktopPanel })
 
 watch(isOpen, (openNow) => {
   if (desktop) {
     void desktop.setExpanded(openNow).catch(() => { if (openNow) closeFloatingChatPanel() })
-    if (openNow) void syncSessionMessages().catch(() => undefined)
+    if (openNow) void localChat.syncSessionMessages().catch(() => undefined)
     return
   }
   if (openNow) void ensurePanelInViewport()

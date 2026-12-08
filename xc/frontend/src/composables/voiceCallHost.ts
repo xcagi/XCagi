@@ -1,6 +1,7 @@
 /** 语音通话宿主：通话界面固定在小C悬浮窗内，不再单独占一页。 */
 import { ref, shallowRef, type Ref } from 'vue'
 import type { ChatMessage } from './useChatMessages'
+import type { useChatView } from './useChatView'
 
 /** 通话进行中时，主框架要保留小C悬浮窗，保证静音/挂断始终可见。 */
 export const voiceCallActive = ref(false)
@@ -10,16 +11,14 @@ export const voiceCallActive = ref(false)
  * 用单对象 shallowRef 承载注册项：悬浮窗可能先于对话页挂载，注册发生时必须能触发订阅方更新。
  */
 export interface VoiceChatBridge {
-  messages: Ref<ChatMessage[]> | null
-  send: ((text: string) => Promise<void>) | null
-  isLoading: Ref<boolean> | null
+  messages: Ref<ChatMessage[]>
+  sendMessage: ReturnType<typeof useChatView>['sendMessage']
+  isLoading: Ref<boolean>
+  isStreamingReply: Ref<boolean>
+  loadingProgressText: Ref<string>
 }
 
-export const voiceChatBridge = shallowRef<VoiceChatBridge>({
-  messages: null,
-  send: null,
-  isLoading: null,
-})
+export const voiceChatBridge = shallowRef<VoiceChatBridge | null>(null)
 
 /** 其它页面（如智能对话输入框）只发起点话，界面与通话状态都由悬浮窗承载。 */
 export function requestVoiceCallStart(options: { expandPanel?: boolean } = {}): void {
