@@ -133,8 +133,11 @@ def parse_file(path: str | Path, *, name: str | None = None) -> ArtifactRecord:
     if suffix in {".xlsx", ".xlsm"}:
         sheets = _parse_excel(file_path)
     elif suffix == ".csv":
-        rows = csv.reader(io.StringIO(_decode_csv(body)))
-        sheets = [_build_sheet(Path(display_name).stem, rows)]
+        try:
+            rows = csv.reader(io.StringIO(_decode_csv(body)))
+            sheets = [_build_sheet(Path(display_name).stem, rows)]
+        except csv.Error as exc:
+            raise AttachmentParseError("CSV 文件解析失败，字段可能超过长度限制") from exc
     else:
         sheets = [_parse_docx(file_path)]
 
