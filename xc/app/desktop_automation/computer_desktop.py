@@ -25,7 +25,12 @@ from typing import Any
 
 from PIL import ImageChops
 
-from app.desktop_automation import control_grounding, macos_capture, macos_controls, windows_controls
+from app.desktop_automation import (
+    control_grounding,
+    macos_capture,
+    macos_controls,
+    windows_controls,
+)
 from app.desktop_automation.drivers import MacDriver
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
