@@ -16,7 +16,11 @@ from app.application.group_chat.constants import (
     PUBLIC_ACCEPTANCE_BODY_MAX_CHARS,
     PUBLIC_CHAT_BODY_MAX_CHARS,
 )
-from app.application.group_chat.employee_registry import _member_public_shape, _utc_now
+from app.application.group_chat.employee_registry import (
+    _active_group_members,
+    _member_public_shape,
+    _utc_now,
+)
 from app.application.group_chat.message_formatting import ChatFormatting
 from app.application.group_chat.storage import group_row_visible
 
@@ -46,7 +50,7 @@ class ChatProjection:
 
     @staticmethod
     def public_group(group: dict[str, Any], preview: dict[str, Any] | None) -> dict[str, Any]:
-        members = [m for m in group.get("members", []) if isinstance(m, dict)]
+        members = _active_group_members(group.get("members", []))
         return {
             "id": str(group.get("id")),
             "name": ChatProjection.canonical_group_name(group),
