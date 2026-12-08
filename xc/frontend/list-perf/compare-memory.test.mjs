@@ -30,10 +30,12 @@ function fixture(side, selection = side === 'candidate') {
     add('soak-cleared-' + i, 0)
   }
   return { evidence_type: 'measured', completed: true,
+    runner: { node: process.version, browser: 'chromium' },
     source_sha: (side === 'baseline' ? 'a' : 'b').repeat(40),
     baseline_or_candidate: side, point_count: points.length, points, page_errors: [] }
 }
-function run(t, mutate, expected, mutateBaseline = () => {}) {
+const referenceShas = ['a'.repeat(40), 'b'.repeat(40)]
+function run(t, mutate, expected, mutateBaseline = () => {}, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-memory-test-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const baseline = fixture('baseline'), candidate = fixture('candidate')
@@ -43,8 +45,18 @@ function run(t, mutate, expected, mutateBaseline = () => {}) {
     const dir = path.join(root, side, 'long-list')
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(dir, 'memory-curve.json'), JSON.stringify(data))
+    if (options.duplicate && side === 'candidate') {
+      fs.mkdirSync(path.join(dir, 'old'))
+      fs.writeFileSync(path.join(dir, 'old', 'memory-curve.json'), JSON.stringify(data))
+    }
+    if (options.shas) {
+      const environment = { source_sha: data.source_sha, node: process.version, chromium: '123.0.0.0',
+        platform: 'linux', architecture: 'x64', lock_sha256: 'a'.repeat(64), run_id: '123', attempt: '1' }
+      if (side === 'candidate') Object.assign(environment, options.environment)
+      fs.writeFileSync(path.join(root, side, 'environment.json'), JSON.stringify(environment))
+    }
   }
-  const result = spawnSync(process.execPath, [comparator, root], { encoding: 'utf8' })
+  const result = spawnSync(process.execPath, [comparator, root, ...(options.shas ?? [])], { encoding: 'utf8' })
   assert.equal(result.status, expected, result.stderr)
   const output = path.join(root, 'long-list-comparison.json')
   assert.equal(fs.existsSync(output), expected === 0)
@@ -101,3 +113,17 @@ for (const [name, mutate] of Object.entries(negatives)) {
   test('reject ' + name, t => run(t, mutate, 1))
 }
 test('reject baseline page error', t => run(t, () => {}, 1, d => d.page_errors.push('error')))
+
+test('bind each curve to the requested commits and actual runtime', t =>
+  run(t, () => {}, 0, undefined, { shas: referenceShas }))
+test('reject swapped, syntactically valid commits', t =>
+  run(t, () => {}, 1, undefined, { shas: [...referenceShas].reverse() }))
+test('reject the same commit on both sides', t =>
+  run(t, () => {}, 1, undefined, { shas: [referenceShas[0], referenceShas[0]] }))
+test('reject multiple raw curves under one side', t =>
+  run(t, () => {}, 1, undefined, { shas: referenceShas, duplicate: true }))
+for (const [key, value] of Object.entries({ source_sha: referenceShas[0], chromium: '122.0',
+  node: 'v18', run_id: '124', attempt: '2', platform: 'darwin', architecture: 'arm64', lock_sha256: 'x' })) {
+  test('reject mismatched or invalid environment ' + key, t =>
+    run(t, () => {}, 1, undefined, { shas: referenceShas, environment: { [key]: value } }))
+}

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, func, literal_column, null, select, text
 
 INDEX = "ix_agent_runs_cron_job_v1"
 FUNCTION = "xcagi_cron_job_v1"
@@ -97,16 +97,19 @@ def indexed_due_candidates(db, job_ids):
     if (len(job_ids) > 400 or any(not isinstance(job, str) for job in job_ids)
             or not installed(connection)):
         return None
-    key = _key(connection.dialect.name)
-    # Resolve the two searches from the covering expression index before the
-    # active-task join, including ambiguous old payloads even for a new job.
-    statement = text(f"""
-        WITH found(run_id, job) AS MATERIALIZED (
-            SELECT run_id, {key} FROM agent_runs WHERE {key} IN :wanted
-            UNION ALL SELECT run_id, NULL FROM agent_runs WHERE {key} IS NULL
-        )
-        SELECT task.id, found.job FROM found JOIN agent_tasks AS task
-        ON task.active_run_id = found.run_id WHERE task.source = :source
-    """).bindparams(bindparam("wanted", expanding=True))
+    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+
+    runs, tasks = AgentRunRecord.__table__.c, AgentTaskRecord.__table__
+    # SQLite must use the same fixed expression as the index definition.
+    key = (literal_column(_SQLITE_KEY) if connection.dialect.name == "sqlite"
+           else func.xcagi_cron_job_v1(runs.payload_json))
+    matched = select(runs.run_id, key.label("job")).where(key.in_(bindparam("wanted", expanding=True)))
+    ambiguous = select(runs.run_id, null().label("job")).where(key.is_(None))
+    found = matched.union_all(ambiguous).cte("found").prefix_with("MATERIALIZED")
+    statement = (
+        select(tasks.c.id, found.c.job)
+        .select_from(found.join(tasks, tasks.c.active_run_id == found.c.run_id))
+        .where(tasks.c.source == bindparam("source"))
+    )
     rows = db.execute(statement, {"wanted": ["=" + job for job in job_ids], "source": "employee_cron"})
     return ((row_id, job[1:] if job is not None else None) for row_id, job in rows)
