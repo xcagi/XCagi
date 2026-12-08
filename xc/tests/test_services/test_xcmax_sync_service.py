@@ -706,6 +706,41 @@ def test_push_transient_http_status_keeps_original_outbox_pending(status):
     db.mark_outbox_sent.assert_not_called()
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_peer_authorization_failure_preserves_batch_until_recovery(status, tmp_path, monkeypatch):
+    import urllib.error
+
+    from app.db.xcmax_sync import SyncDb
+
+    monkeypatch.setattr("app.db.xcmax_sync._db_path", tmp_path / "sync.db")
+    db = SyncDb()
+    db.append_change("personnel", "1", "insert", {"v": 1})
+    db.append_change("department", "2", "insert", {"v": 1})
+    original_ids = {row["id"] for row in db.get_pending_outbox(limit=10)}
+    assert len(original_ids) == 2
+
+    rejected = _mock_http_opener(
+        side_effect=urllib.error.HTTPError("url", status, "unauthorized", {}, None)
+    )
+    with _shared_scope_push_0(rejected, db):
+        result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
+    assert result == {"sent": 0, "failed": 1, "total_pending": 2}
+    assert rejected.open.call_count == 1
+    assert {row["id"] for row in db.get_pending_outbox(limit=10)} == original_ids
+    assert db.get_status()["outbox_count"] == 2
+
+    response = MagicMock()
+    response.read.return_value = b'{"success": true, "received": 1}'
+    response.__enter__.return_value = response
+    accepted = _mock_http_opener(response)
+    with _shared_scope_push_0(accepted, db):
+        result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
+    assert result == {"sent": 2, "failed": 0, "total_pending": 2}
+    assert accepted.open.call_count == 2
+    assert db.get_pending_outbox(limit=10) == []
+    assert db.get_status()["outbox_count"] == 0
+
+
 @pytest.mark.parametrize("body", [b'{"success": false, "received": 1}', b'{"success": true, "received": 0}', b"not json"])
 def test_push_rejects_missing_durable_acknowledgement(body):
     db = MagicMock()
