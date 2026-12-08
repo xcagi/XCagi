@@ -682,8 +682,10 @@ async def test_device_update_persists_scoped_row_and_leaves_other_user_token(dat
     with database.begin() as db:
         db.add_all(
             [
+                MobileDeviceToken(
+                    user_id=72, fcm_token="fixture-token", push_token="other-push", device_label="other"
+                ),
                 MobileDeviceToken(user_id=71, fcm_token="fixture-token", device_label="old"),
-                MobileDeviceToken(user_id=72, fcm_token="other-token", device_label="other"),
             ]
         )
     now = utc_now_naive()
@@ -700,13 +702,14 @@ async def test_device_update_persists_scoped_row_and_leaves_other_user_token(dat
         routes.DeviceRegisterBody(
             fcm_token="fixture-token", push_token="new-push", device_label="new"
         ),
-        Principal(),
+        request=_request(),
+        user=Principal(),
     )
     assert _payload(result)["success"] is True
     with database() as db:
         rows = db.query(MobileDeviceToken).order_by(MobileDeviceToken.user_id).all()
         assert [(row.user_id, row.device_label) for row in rows] == [(71, "new"), (72, "other")]
-        assert rows[0].push_token == "new-push"
+        assert [row.push_token for row in rows] == ["new-push", "other-push"]
         assert rows[0].updated_at == now
 
 
