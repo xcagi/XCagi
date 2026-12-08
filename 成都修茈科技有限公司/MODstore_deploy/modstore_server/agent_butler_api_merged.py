@@ -959,6 +959,35 @@ def _reject_conflicting_software_quote(text: str) -> None:
                 raise RuntimeError("模型报价与现售条款不一致")
 
 
+async def _semantic_solution_requirements(db, questions: list[str]) -> str:
+    """Reuse public consultation credentials, never give the planner execution tools."""
+    from modstore_server.solution_manifest import semantic_planning_messages, semantic_requirements
+
+    messages = semantic_planning_messages(questions)
+    try:
+        provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
+        async with asyncio.timeout(90):
+            for budget in (4096, 8192):
+                raw = await _facade().chat_dispatch(
+                    provider, api_key=api_key, base_url=base_url, model=model,
+                    messages=messages, max_tokens=budget,
+                    response_format={"type": "json_object"}, forbid_reasoning_fallback=True,
+                )
+                try:
+                    return semantic_requirements(questions, _public_final_answer(raw))
+                except (RuntimeError, ValueError):
+                    # Retry from the same original requirements, never publish a partial draft.
+                    messages = [
+                        {**messages[0], "content": messages[0]["content"] + "\n上一轮未满足结构或需求覆盖校验，请完整重做。"},
+                        *messages[1:],
+                    ]
+    except TimeoutError as exc:
+        raise _facade().HTTPException(504, "企业方案规划超时，请重试。") from exc
+    except RECOVERABLE_ERRORS as exc:
+        raise _facade().HTTPException(503, "本轮未收到完整企业方案，请重试。") from exc
+    raise _facade().HTTPException(503, "本轮企业方案结构或需求覆盖不完整，请重试。")
+
+
 @_facade().router.post("/corp-chat")
 async def butler_corp_chat(
     request: _facade().Request,
@@ -1005,31 +1034,36 @@ async def butler_corp_chat(
             return {"success": True, "content": text, "message": text}
     from modstore_server.xiaoc_cs_ssot import last_user_text
 
-    recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
+    user_turns = [last_user_text([message]) for message in body.messages if message.role == "user"]
+    recent = user_turns[-2:]
     commerce_question = recent[-1] if latest and latest.role == "user" and asks_software_terms(recent) else ""
     include_terms = bool(commerce_question or (recent and re.search(r"试跑|试用|体验|演示|售后|保障|退款", recent[-1])))
     if body.page_id == "solutions":
         from modstore_server.solution_advisor_catalog import build_solution_manifest
         from modstore_server.solution_manifest import (
-            WorkflowTooLarge, requests_workflow, workflow_actions, workflow_reply,
+            WorkflowTooLarge, requests_enterprise_plan, requests_workflow, workflow_actions, workflow_reply,
         )
 
-        if latest and latest.role == "user" and recent and requests_workflow(recent[-1]):
+        semantic = bool(recent and requests_enterprise_plan(recent[-1], user_turns[:-1]))
+        if latest and latest.role == "user" and recent and (semantic or requests_workflow(recent[-1])):
             try:
-                requirements = recent[-1]
-                if not workflow_actions(requirements) and len(recent) > 1:
-                    requirements = recent[-2]
-                elif len(recent) > 1 and re.search(r"^(?:另外|在此基础上|基于(?:刚才|上面)|还(?:需要|要)|再加)", requirements):
-                    requirements = "\n".join(recent)
-                if not workflow_actions(requirements):
-                    text = "请描述客户要完成的业务，按先后写出输入、操作和期望结果。小X会逐步匹配可交付的包并标出待定制项。"
-                    return {"success": True, "content": text, "message": text}
+                if semantic:
+                    requirements = await _semantic_solution_requirements(db, user_turns)
+                else:
+                    requirements = recent[-1]
+                    if not workflow_actions(requirements) and len(recent) > 1:
+                        requirements = recent[-2]
+                    elif len(recent) > 1 and re.search(r"^(?:另外|在此基础上|基于(?:刚才|上面)|还(?:需要|要)|再加)", requirements):
+                        requirements = "\n".join(recent)
+                    if not workflow_actions(requirements):
+                        text = "请描述客户要完成的业务，按先后写出输入、操作和期望结果。小X会逐步匹配可交付的包并标出待定制项。"
+                        return {"success": True, "content": text, "message": text}
                 draft = build_solution_manifest(db, requirements)
+                text = workflow_reply(draft, db=db, requirements=requirements)
             except WorkflowTooLarge as exc:
                 raise _facade().HTTPException(422, str(exc)) from exc
             except CatalogLookupUnavailable as exc:
                 raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
-            text = workflow_reply(draft)
             if include_terms:
                 text = public_commercial_answer(text, recent[-1])
             return {"success": True, "content": text, "message": text,
