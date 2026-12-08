@@ -2,10 +2,16 @@ name: Computer Use live desktop acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_ax_live:
+        description: Exercise native AX controls on the enrolled Mac with a logged-in desktop and Accessibility and Screen Recording grants
+        type: boolean
+        default: false
   pull_request:
     paths:
       - ".github/workflows/computer-use-desktop.yml"
-      - "xc/app/application/computer_use.py"
+      - "xc/app/application/computer_use*.py"
+      - "xc/app/application/desktop_sales_readback.py"
       - "xc/app/application/agent_orchestrator/result_verification.py"
       - "xc/app/application/agent_orchestrator/tool_executor.py"
       - "xc/app/application/agent_orchestrator/verification_surface.py"
@@ -20,6 +26,8 @@ on:
       - "xc/app/mod_sdk/employee_tools/quality.py"
       - "xc/app/mod_sdk/employee_tools/host_interpreter.py"
       - "xc/tests/test_mod_sdk/test_host_interpreter.py"
+      - "xc/tests/fixtures/macos_controls*"
+      - "xc/tests/test_macos_controls_live.py"
       - "xc/tests/test_computer_use_macos_live.py"
       - "xc/tests/test_computer_use_x11_live.py"
       - "xc/tests/test_windows_controls_live.py"
@@ -37,7 +45,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            expected_tests: 1
+            expected_tests: 2
             extras: --extra computer-use --extra pdf-ocr
           - os: windows-latest
             expected_tests: 4
@@ -108,6 +116,52 @@ jobs:
         with:
           name: desktop-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desktop.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-accessibility:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.macos_ax_live
+    name: Native AX on enrolled Mac
+    runs-on: [self-hosted, macOS, xcagi-physical]
+    timeout-minutes: 25
+    concurrency:
+      group: computer-use-macos-accessibility
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      PYTHONPATH: .
+      XCAGI_SKIP_INTENT_LLM: "1"
+      XCAGI_TEST_MACOS_AX_LIVE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install locked desktop and test dependencies
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use
+      - name: Exercise native accessibility actions against the frontmost fixture window
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$RUNNER_TEMP/macos-ax.xml" tests/test_macos_controls_live.py
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"], "macos-ax.xml")).findall("./testsuite")
+          assert suite.get("name") == os.environ["GITHUB_SHA"] and int(suite.attrib["tests"]) >= 1
+          assert all(suite.get(key) == "0" for key in ("errors", "failures", "skipped"))
+          PYTHON
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: desktop-macos-ax-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/macos-ax.xml
           if-no-files-found: error
           retention-days: 7
 

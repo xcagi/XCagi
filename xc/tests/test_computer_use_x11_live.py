@@ -5,7 +5,9 @@ from __future__ import annotations
 import importlib
 import os
 import re
+import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -148,3 +150,72 @@ def test_approved_text_click_reobserves_moved_button_and_refuses_duplicate(
     refused = approve(ambiguous_params, ambiguous_run)
     assert refused.get("executed") is False and refused["steps_completed"] == 0
     assert effects() == ["save"]
+
+
+def test_approved_click_confirms_only_the_requested_sales_order(form, agent_setup, monkeypatch):
+    from app import db as host_db
+    from app.application.sales_lifecycle_service import SalesLifecycleService
+    from app.db.models.sales import SalesOrder
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    root, save, _, _ = form
+    agent, _, actor = agent_setup
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    # All observations and GUI effects use the test account's real, private database.
+    tenant = int(actor["tenant_id"])
+    factory = host_db.HostSessionLocal
+    monkeypatch.setattr(host_db, "SessionLocal", factory)
+    with tenant_scope(tenant), factory.begin() as session:
+        order = SalesOrder(tenant_id=tenant, order_no="X11-target", state="quote")
+        other = SalesOrder(tenant_id=tenant, order_no="X11-untouched", state="quote")
+        session.add_all([order, other])
+        session.flush()
+        order_id, other_id = order.id, other.id
+
+    clicks = []
+
+    def confirm_order():
+        with tenant_scope(tenant), factory.begin() as session:
+            SalesLifecycleService(session, tenant_id=tenant).confirm(order_id)
+        clicks.append(order_id)
+
+    save.configure(command=confirm_order)
+    root.update()
+    service = ComputerUseService()
+    observation = service.invoke("computer_observe", {"grounding_query": "Save"}, actor)
+    assert observation["grounding"]["status"] == "candidate"
+    params = {
+        "request_id": "confirm-x11-order",
+        "target": "desktop",
+        "snapshot_id": observation["snapshot_id"],
+        "steps": [{"action": "click_text", "text": "Save"}],
+        "verification": {
+            "sales_order_state": {"order_id": order_id, "from": "quote", "to": "confirmed"}
+        },
+    }
+    waiting = request_desktop_effect(agent, actor, params)
+    assert not clicks
+    step_id = waiting.steps[0].step_id
+    # Tk must pump real X11 events while the worker performs the click and SQL readback.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        approval = executor.submit(
+            agent.continue_run, waiting.run_id, approved_by="reviewer", approved_step_id=step_id
+        )
+        deadline = time.monotonic() + 120
+        while not approval.done() and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.005)
+        completed = approval.result(timeout=1)
+    assert completed.status == "completed", completed.error
+    receipt = service.invoke("computer_result", {"request_id": params["request_id"]}, actor)
+    assert receipt["executed"] and receipt["verified"]
+    assert receipt["verification"]["business_state_verified"] is True
+    assert receipt["verification"]["business_effect_verified"] is False
+    with tenant_scope(tenant), factory() as session:
+        assert session.get(SalesOrder, order_id).state == "confirmed"
+        assert session.get(SalesOrder, other_id).state == "quote"
+    replay = service.invoke(
+        "computer_execute", params, {**actor, "run_id": waiting.run_id, "step_id": step_id}
+    )
+    root.update()
+    assert replay["replayed"] and clicks == [order_id]

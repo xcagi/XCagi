@@ -1,0 +1,166 @@
+"""AX policy and desktop routing contracts that also run on non-Mac builders."""
+
+from contextlib import nullcontext
+from unittest.mock import Mock
+
+import pytest
+
+from app.desktop_automation import control_grounding
+from app.desktop_automation import macos_controls as controls
+
+
+class FakeAX:
+    def __init__(self):
+        self.window = 1
+        self.pid = 73
+        self.nodes = {
+            1: {"AXRole": "AXWindow", "children": [2, 3]},
+            2: {
+                "AXRole": "AXButton",
+                "AXIdentifier": "save",
+                "AXTitle": "存盘",
+                "enabled": True,
+            },
+            3: {
+                "AXRole": "AXTextField",
+                "AXSubrole": "AXSecureTextField",
+                "children": [4],
+            },
+            4: {"AXRole": "AXButton", "AXTitle": "private", "AXIdentifier": "private"},
+        }
+        self.hit = Mock(return_value=True)
+        self.press = Mock()
+
+    def checked_pid(self, node):
+        return self.pid
+
+    def foreground(self):
+        return self.pid, self.window
+
+    def equal(self, first, second):
+        return first is not None and first == second
+
+    def attr(self, node, key):
+        assert key == "AXWindow"
+        return self.window
+
+    def text(self, node, key):
+        assert key != "AXValue" and node != 4
+        return self.nodes[node].get(key, "")
+
+    def enabled(self, node):
+        return self.nodes[node].get("enabled")
+
+    def children(self, node, limit):
+        children = self.nodes[node].get("children", [])
+        if len(children) > limit:
+            raise ValueError
+        return children
+
+    def pair(self, node, key, kind):
+        return (2, 3) if kind == 1 else (6, 4)
+
+
+def _window_row(number):
+    return {
+        "kCGWindowOwnerPID": 73,
+        "kCGWindowLayer": 0,
+        "kCGWindowNumber": number,
+        "kCGWindowBounds": {"X": 2, "Y": 3, "Width": 6, "Height": 4},
+    }
+
+
+@pytest.fixture
+def observed(monkeypatch):
+    api = FakeAX()
+    monkeypatch.setattr(controls.sys, "platform", "darwin")
+    monkeypatch.setattr(controls.macos_ax, "session", lambda: nullcontext(api))
+    monkeypatch.setattr(controls, "_size", lambda: (80, 60))
+    monkeypatch.setattr(controls, "_onscreen_windows", lambda: [_window_row(42)])
+    view = controls.inspect_window_controls()
+    assert view["source"] == "ax" and not view["truncated"]
+    return api, view
+
+
+def press(view, before=lambda: True):
+    return controls.invoke_observed_button(
+        view["window_handle"],
+        view["process_id"],
+        "save",
+        before_invoke=before,
+        expected_name="存盘",
+    )
+
+
+def test_foreground_observe_bind_and_press(observed):
+    api, view = observed
+    assert "private" not in repr(view)
+    grounding = control_grounding.native_grounding(view, "存盘")
+    binding = control_grounding.bind_text_target(
+        "存盘",
+        {"success": True, "native_controls": view, "grounding": grounding},
+    )
+    assert binding["source"] == "ax" and binding["window_handle"] == view["window_handle"]
+    assert press(view)
+    api.press.assert_called_once_with(2)
+
+
+@pytest.mark.parametrize("change", ["window", "duplicate", "name", "disabled", "covered", "cancel"])
+def test_live_target_changes_prevent_input(observed, change):
+    api, view = observed
+
+    def changed():
+        if change == "window":
+            api.nodes[5] = api.nodes[1]
+            api.window = 5
+        elif change == "duplicate" and 5 not in api.nodes:
+            api.nodes[5] = {**api.nodes[2], "enabled": False}
+            api.nodes[1]["children"].append(5)
+        elif change == "name":
+            api.nodes[2]["AXTitle"] = "不同按钮"
+        elif change == "disabled":
+            api.nodes[2]["enabled"] = False
+        elif change == "covered":
+            api.hit.return_value = False
+        return change != "cancel"
+
+    assert not press(view, changed)
+    api.press.assert_not_called()
+    if change == "duplicate":
+        assert all(
+            not row["automation_id"] for row in controls.inspect_window_controls()["controls"]
+        )
+
+
+def test_truncated_scan_cannot_bind_and_incomplete_effect_cannot_retry(observed, monkeypatch):
+    api, view = observed
+    monkeypatch.setattr(controls, "_MAX_ELEMENTS", 2)
+    assert controls.inspect_window_controls()["truncated"]
+    assert not press(view)
+    api.press.assert_not_called()
+    monkeypatch.setattr(controls, "_MAX_ELEMENTS", 160)
+    api.press.side_effect = OSError("lost response")
+    with pytest.raises(RuntimeError, match="unknown"):
+        press(view)
+    api.press.assert_called_once()
+
+
+def test_same_window_can_execute_in_an_independent_ax_session(observed, monkeypatch):
+    _, view = observed
+    other = FakeAX()
+    monkeypatch.setattr(controls.macos_ax, "session", lambda: nullcontext(other))
+    assert controls.inspect_window_controls()["window_handle"] == view["window_handle"] == 42
+    assert press(view)
+    other.press.assert_called_once_with(2)
+
+
+@pytest.mark.parametrize("numbers", [[81], [42, 81], []])
+def test_replaced_or_ambiguous_quartz_windows_reject_old_snapshot(observed, monkeypatch, numbers):
+    api, view = observed
+    monkeypatch.setattr(controls, "_onscreen_windows", lambda: [_window_row(n) for n in numbers])
+    changed = controls.inspect_window_controls()
+    assert changed["truncated"] == (len(numbers) != 1)
+    if changed["truncated"]:
+        assert all(not row["automation_id"] for row in changed["controls"])
+    assert not press(view)
+    api.press.assert_not_called()

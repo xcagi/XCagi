@@ -1121,7 +1121,7 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_observe")] = {
     "properties": {
         "include_controls": {
             "type": "boolean",
-            "description": "可选。Windows 桌面可同时观察前台窗口的 UI Automation 控件。",
+            "description": "可选。观察前台窗口的 Windows UI Automation 或 macOS 辅助功能控件。",
         },
         "grounding_query": {
             "type": "string",
@@ -1132,7 +1132,7 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_observe")] = {
         "grounding_mode": {
             "type": "string",
             "enum": ["text", "visual"],
-            "description": "默认 text 检查 UIA 和本机 OCR。visual 需要 grounding_query，可用本地 UI-TARS 提供只读坐标建议。",
+            "description": "默认 text 检查原生控件和本机 OCR。visual 需要 grounding_query，可用本地 UI-TARS 提供只读坐标建议。",
         },
     },
     "additionalProperties": False,
@@ -1161,11 +1161,11 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_execute")] = {
                     "required": ["action"],
                     "properties": {"action": {"type": "string"}},
                 },
-                "description": 'browser: navigate(url), click(target), hover(target) 展开悬停菜单，dblclick(target) 双击表格单元格等控件，fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；唯一文字目标可单步 click_text(text)，使用同一文字查询的快照；目标移动时检查 recovery.snapshot_id 并发起新的审批。Windows 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。坐标使用截图返回的 input_width/input_height。',
+                "description": 'browser: navigate(url), click(target), hover(target) 展开悬停菜单，dblclick(target) 双击表格单元格等控件，fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；唯一文字目标可单步 click_text(text)，使用同一文字查询的快照；目标移动时检查 recovery.snapshot_id 并发起新的审批。Windows 和 macOS 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。本地视觉模型给出候选点后，可单步 click_visual(query,x,y)，提交原查询和已审核的输入坐标；界面变化后需要重新观察和审批。坐标使用截图返回的 input_width/input_height。',
             },
             "verification": {
                 "type": "object",
-                "description": 'browser 后置回读 {"kind":"text|value|url|visible|checked","target":{...},"expected":...}，url 不带 target，visible/checked 的 expected 为布尔值。desktop 为 {"pixels":[{"x":0,"y":0,"rgb":[0,0,0],"tolerance":0}]}，像素为截图物理坐标，仅证明视觉条件。未提供时任务保持未核验。',
+                "description": 'browser 后置回读 {"kind":"text|value|url|visible|checked","target":{...},"expected":...}，url 不带 target，visible/checked 的 expected 为布尔值。desktop 为 {"pixels":[{"x":0,"y":0,"rgb":[0,0,0],"tolerance":0}]}，像素为截图物理坐标，仅证明视觉条件。也可独立声明 {"sales_order_state":{"order_id":42,"from":"quote","to":"confirmed"}}，按当前租户和销售权限核对指定订单的前后状态。未提供时任务保持未核验。',
             },
         },
     ),
