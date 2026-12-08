@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 from typing import Any
 
 from filelock import Timeout
@@ -29,6 +30,8 @@ class MessageSynchronizer:
         ports: MessageSyncPorts,
     ) -> None:
         self._p, self._repository, self._ports = profile, repository, ports
+        # Only used when the disposable disk index is unavailable.
+        self._fallback_pending_offsets: OrderedDict[int, int] = OrderedDict()
 
     def read_dispatch_receipt(
         self, *, user_id: int, request_id: str, task_id: str
@@ -130,17 +133,35 @@ class MessageSynchronizer:
             },
         }
 
-    def _reconcile_pending_dispatches(self, *, user_id: int, rows: list[dict[str, Any]]) -> None:
-        changed = False
+    def _pending_observations(self, user_id: int, rows: list[dict[str, Any]]):
+        owner = int(user_id)
+        # The index has already selected a bounded, owner-scoped round. Do not
+        # truncate a second time based on unrelated candidate rows.
+        if isinstance(rows, RecoveryRows):
+            return rows.pending_rows
         pending = [
-            row
-            for row in rows
-            if int(row.get("user_id") or 0) == int(user_id)
+            (position, row)
+            for position, row in enumerate(rows)
+            if int(row.get("user_id") or 0) == owner
             and row.get("kind") == DISPATCHER_MESSAGE_KIND
             and row.get("dispatcher") == "para_api"
             and row.get("status") in {"dispatching", "dispatch_unknown", "dispatch_pending"}
         ]
-        for row in pending[-8:]:
+        before = self._fallback_pending_offsets.get(owner)
+        eligible = [entry for entry in pending if before is None or entry[0] < before]
+        selected = (eligible or pending)[-8:]
+        if selected:
+            self._fallback_pending_offsets[owner] = selected[0][0]
+            self._fallback_pending_offsets.move_to_end(owner)
+            if len(self._fallback_pending_offsets) > 128:
+                self._fallback_pending_offsets.popitem(last=False)
+        else:
+            self._fallback_pending_offsets.pop(owner, None)
+        return [row for _, row in reversed(selected)]
+
+    def _reconcile_pending_dispatches(self, *, user_id: int, rows: list[dict[str, Any]]) -> None:
+        changed = False
+        for row in self._pending_observations(user_id, rows):
             recovered = self.read_dispatch_receipt(
                 user_id=user_id,
                 request_id=str(row.get("dispatch_request_id") or ""),
