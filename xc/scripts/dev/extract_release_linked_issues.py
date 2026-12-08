@@ -35,7 +35,8 @@ def _gh_compare_messages(from_ref: str, to_ref: str, repo: str) -> list[str]:
     cmd = [
         "gh",
         "api",
-        f"repos/{repo}/compare/{from_ref}...{to_ref}",
+        f"repos/{repo}/compare/{from_ref}...{to_ref}?per_page=100",
+        "--paginate",
         "--jq",
         ".commits[].commit.message",
     ]

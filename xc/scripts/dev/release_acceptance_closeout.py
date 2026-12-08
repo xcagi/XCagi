@@ -380,7 +380,6 @@ def run(args: argparse.Namespace) -> int:
         return 1
     if (
         not isinstance(issues, list)
-        or not issues
         or any(type(n) is not int or n <= 0 for n in issues)
         or len(issues) != len(set(issues))
     ):
@@ -422,6 +421,10 @@ def run(args: argparse.Namespace) -> int:
             ):
                 logger.error("accepted verdict has incomplete %s evidence", platform)
                 return 1
+
+    if not issues:
+        logger.info("No linked work orders; installation readback only, verdict=%s", verdict)
+        return 1 if verdict == "rejected" else 0
 
     if args.dry_run:
         logger.info("[dry-run] would write back verdict=%s to issues %s", verdict, issues)
