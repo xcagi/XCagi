@@ -821,6 +821,7 @@ def test_new_requests_require_single_step_policy_and_keep_inflight(tmp_path, ret
     def session():
         with Session(engine) as db:
             yield db
+            db.commit()
 
     audit = MagicMock()
     lifecycle = RequestLifecycle(

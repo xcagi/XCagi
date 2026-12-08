@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any, cast
 
@@ -12,6 +13,13 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 _PROVIDER_IMPORT_LOCK = threading.RLock()
+
+
+# Bound by the committed applicant receipt only. Untrusted event payloads cannot
+# choose an event identity or cause an unrelated observation to be deduplicated.
+_approval_creation: ContextVar[tuple[str, str] | None] = ContextVar(
+    "committed_approval_creation", default=None
+)
 
 
 def is_neuro_bus_runtime_via_mod_enabled() -> bool:
@@ -101,6 +109,18 @@ def publish_host_neuro_event(event_type: str, payload: dict[str, Any], domain: s
     )
     metadata = EventMetadata(correlation_id=correlation_id) if correlation_id else None
     preserve = False
+    creation = _approval_creation.get()
+    stable_approval = (
+        creation is not None
+        and correlation_id == creation[0]
+        and (event_type, domain, payload.get("action"))
+        == ("application.approval.changed", "safety", "created")
+    )
+    if stable_approval and creation is not None:
+        metadata = EventMetadata(
+            event_id=creation[1], correlation_id=correlation_id, dedup_key=creation[1]
+        )
+        preserve = True
     if event_type == "shipment.created" and domain == "shipment":
         from app.infrastructure.persistence.shipment_creation_receipt import (
             SHIPMENT_EVENT_ID,
@@ -121,6 +141,8 @@ def publish_host_neuro_event(event_type: str, payload: dict[str, Any], domain: s
         preserve_queue_identity=preserve,
     )
     ev.with_domain(domain)
+    if stable_approval:
+        return bool(bus.publish(ev, _preserve_queue_identity=True))
     return bool(bus.publish(ev))
 
 

@@ -912,17 +912,18 @@ class AutoIngestService:
         public["status"] = "running"
         return public
 
-    def cancel_unreleased_batch(self, *, batch_id: str, tenant_id: int) -> None:
+    def cancel_unreleased_batch(self, *, batch_id: str, tenant_id: int) -> bool:
         with _ledger_lock(tenant_id):
             ledger = _load_ledger(tenant_id)
             batch = (ledger.get("batches") or {}).get(batch_id)
             if not isinstance(batch, dict) or int(batch.get("tenant_id") or 0) != int(tenant_id):
-                return
+                return False
             if str(batch.get("status") or "") != "awaiting_approval":
-                return
+                return batch.get("status") == "rejected"
             batch["status"] = "rejected"
             batch["updated_at"] = _utcnow()
             _save_ledger(tenant_id, ledger)
+            return True
 
     def start_background(
         self,

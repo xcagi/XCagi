@@ -431,9 +431,9 @@ def neuro_notify_approval_changed(
     decision: str = "",
     *,
     persisted_identity: dict[str, Any] | None = None,
-) -> None:
+) -> bool:
     """审批服务：审批请求创建/决议后广播（action=created|approved|rejected|timeout）。"""
-    _publish(
+    return _publish(
         "application.approval.changed",
         {
             "flow_id": str(flow_id),
@@ -533,23 +533,47 @@ def _approval_run_identity(row: Any, identity: dict[str, Any]) -> dict[str, Any]
     return result
 
 
-def notify_committed_approval(row: Any, *, actor_id: int, action: str | None = None) -> None:
+def approval_creation_event_id(identity: dict[str, Any]) -> str | None:
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    if identity.get("request_id") and identity.get("approval_row_id"):
+        return canonical_digest(
+            {
+                "kind": "approval.created",
+                "request_id": identity["request_id"],
+                "row_id": identity["approval_row_id"],
+            }
+        )
+    return None
+
+
+def notify_committed_approval(row: Any, *, actor_id: int, action: str | None = None) -> bool:
     """Observe an already committed workspace decision without affecting it."""
     from app.utils.operational_errors import BOUNDARY_ERRORS
 
     if not _stack_on():
-        return
+        return False
     try:
-        identity = approval_event_identity(row, include_run=True)
+        from app.mod_sdk.neuro_bus_runtime import _approval_creation
+
+        keyed_creation = action == "created" and str(row.request_no).startswith("APRI-")
+        identity = approval_event_identity(row, include_run=not keyed_creation)
         if type(actor_id) is int and actor_id > 0:
             identity["actor_id"] = str(actor_id)
-        neuro_notify_approval_changed(
-            action or str(row.status),
-            approval_id=identity.get("approval_row_id", ""),
-            persisted_identity=identity,
-        )
+        event_id = approval_creation_event_id(identity) if keyed_creation else None
+        binding = (identity["request_id"], event_id) if event_id else None
+        token = _approval_creation.set(binding)
+        try:
+            return neuro_notify_approval_changed(
+                action or str(row.status),
+                approval_id=identity.get("approval_row_id", ""),
+                persisted_identity=identity,
+            )
+        finally:
+            _approval_creation.reset(token)
     except BOUNDARY_ERRORS:
         logger.debug("committed approval observation unavailable")
+        return False
 
 
 def neuro_notify_products_imported(

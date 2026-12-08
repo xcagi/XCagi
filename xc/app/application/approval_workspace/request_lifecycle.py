@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from datetime import datetime
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import inspect
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models.approval import (
@@ -19,7 +22,12 @@ from app.db.models.approval import (
     ApprovalStatus,
 )
 from app.db.models.user import User
-from app.neuro_bus.application_neuro_bridge import notify_committed_approval
+from app.infrastructure.tenant_scope import current_tenant_id
+from app.neuro_bus.application_neuro_bridge import (
+    approval_creation_event_id,
+    approval_event_identity,
+    notify_committed_approval,
+)
 
 from .access import (
     FINAL_STATUSES,
@@ -66,7 +74,18 @@ class RequestLifecycle:
         applicant_name = str(body.get("applicant_name") or "").strip() or None
         applicant_department = str(body.get("applicant_department") or "").strip() or None
         priority = str(body.get("priority") or "normal").strip() or "normal"
-        with self.repository.session() as db:
+        header = request.headers.get("Idempotency-Key")
+        key = header.strip() if isinstance(header, str) else ""
+        scope = current_tenant_id()
+        if len(key) > 256:
+            raise HTTPException(status_code=400, detail="审批提交标识过长")
+        if key:
+            binding = json.dumps([scope, actor, key], separators=(",", ":"))
+            request_no = "APRI-" + hashlib.sha256(binding.encode()).hexdigest()[:48]
+        else:
+            request_no = self.request_number()
+        identity: dict[str, int | str] = {}
+        with self.repository.receipt_session(identity) as db:
             flow = (
                 db.query(ApprovalFlow)
                 .filter(ApprovalFlow.flow_key == flow_key, ApprovalFlow.is_active == True)
@@ -96,7 +115,7 @@ class RequestLifecycle:
                 return single_step_policy_required()
             first_node = nodes[0]
             req = ApprovalRequest(
-                request_no=self.request_number(),
+                request_no=request_no,
                 flow_id=flow.id,
                 business_type=business_type,
                 business_id=int(business_id)
@@ -115,8 +134,75 @@ class RequestLifecycle:
                 status=ApprovalStatus.PENDING.value,
                 priority=priority,
             )
+
+            def replay_existing() -> WorkspaceResponse | None:
+                prior = (
+                    db.query(ApprovalRequest)
+                    .filter_by(request_no=request_no, applicant_id=actor, tenant_id=scope)
+                    .first()
+                )
+                if prior is None:
+                    return None
+                fields = (
+                    "flow_id",
+                    "business_type",
+                    "business_id",
+                    "applicant_name",
+                    "applicant_department",
+                    "title",
+                    "description",
+                    "priority",
+                )
+                if any(getattr(prior, field) != getattr(req, field) for field in fields) or (
+                    json.loads(prior.business_data or "null")
+                    != json.loads(req.business_data or "null")
+                ):
+                    raise HTTPException(status_code=409, detail="审批提交标识已绑定不同的申请")
+                response: JsonObject = {
+                    "success": True,
+                    "replayed": True,
+                    "data": self.view(prior, include_records=True),
+                }
+                if request.headers.get("X-Reconcile-Approval-Event") == "1":
+                    from app.db.models.neuro_event_log import NeuroEventLog
+
+                    original = approval_event_identity(prior)
+                    event_id = approval_creation_event_id(original)
+                    observed = None
+                    if event_id and inspect(db.get_bind()).has_table(NeuroEventLog.__tablename__):
+                        observed = (
+                            db.query(NeuroEventLog.id)
+                            .filter_by(
+                                event_id=event_id,
+                                correlation_id=original["request_id"],
+                                event_type="application.approval.changed",
+                                domain="safety",
+                            )
+                            .first()
+                        )
+                    status = "consumed" if observed else "unconfirmed"
+                    if not observed and event_id and notify_committed_approval(
+                        prior, actor_id=actor, action="created"
+                    ):
+                        status = "queued"
+                    response["event_delivery"] = {
+                        "status": status, "request_no": request_no, "event_id": event_id,
+                    }
+                return response
+
+            if key:
+                existing = replay_existing()
+                if existing is not None:
+                    return existing
             db.add(req)
-            db.flush()
+            try:
+                db.flush()
+            except IntegrityError:
+                db.rollback()
+                existing = replay_existing() if key else None
+                if existing is None:
+                    raise
+                return existing
             self.audit(
                 db,
                 actor=actor,
@@ -131,10 +217,21 @@ class RequestLifecycle:
                     "first_node_id": first_node.id,
                 },
             )
-            db.commit()
-            db.refresh(req)
-            notify_committed_approval(req, actor_id=actor, action="created")
-            return {"success": True, "data": self.view(req, include_records=True)}
+            data = self.view(req, include_records=True)
+            # Freeze the original ORM identity while it is still loaded. The
+            # repository commits on exit; neither the receipt nor notification
+            # needs a new database read after that point.
+            db.expunge(req)
+            identity.update(request_id=req.id, request_no=req.request_no)
+        queued = notify_committed_approval(req, actor_id=actor, action="created")
+        return {
+            "success": True,
+            "data": data,
+            "event_delivery": {
+                "status": "queued" if queued else "unconfirmed",
+                "request_no": req.request_no,
+            },
+        }
 
     def cleanup_requests(
         self, request: Request, body: JsonObject, x_user_id: str | None

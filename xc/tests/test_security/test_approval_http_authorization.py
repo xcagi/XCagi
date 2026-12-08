@@ -85,6 +85,7 @@ def approval_http(request, monkeypatch):
     def database():
         with Session(engine) as db:
             yield db
+            db.commit()
 
     monkeypatch.setattr(service, "get_db", database)
     monkeypatch.setattr(session_manager, "get_host_db", database)
@@ -226,3 +227,31 @@ def test_disabled_user_cannot_retain_identified_access_or_fall_back_to_header(
     inactive = client.get("/identified")
     assert inactive.status_code == 403
     assert inactive.json()["detail"]["message"]["code"] == "ACCOUNT_DISABLED"
+
+
+def test_original_approval_submission_is_shared_across_host_and_mod(approval_http):
+    client, prefix, engine = approval_http
+    client.cookies.set("session_id", "session-1")
+    client.headers["Idempotency-Key"] = "original-submission"
+    with Session(engine) as db:
+        flow = db.get(ApprovalFlow, 1)
+        flow.allow_transfer = flow.allow_delegate = False
+        db.add(
+            ApprovalFlowNode(
+                flow_id=1,
+                node_order=1,
+                node_name="Review",
+                approver_type="user",
+                approver_ids="[1]",
+            )
+        )
+        db.commit()
+    body = {"flow_key": "existing", "title": "Independent review"}
+    first = client.post(prefix + "/requests", json=body)
+    assert first.status_code == 200, first.text
+    alternate = "/api/approval" if "/mod/" in prefix else "/api/mod/xcagi-approval-bridge"
+    second = client.post(alternate + "/requests", json=body)
+    assert second.status_code == 200 and second.json()["replayed"], second.text
+    assert first.json()["data"]["id"] == second.json()["data"]["id"]
+    with Session(engine) as reader:
+        assert reader.query(ApprovalRequest).count() == 1
