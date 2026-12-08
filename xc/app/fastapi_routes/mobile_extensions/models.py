@@ -13,6 +13,9 @@ class DeviceRegisterBody(BaseModel):
     push_token: str = Field(default="", max_length=512)
     product_sku: str = Field(default="personal", max_length=32)
     device_label: str = Field(default="", max_length=200)
+    installation_proof: str = Field(default="", pattern=r"^(?:[A-Za-z0-9_-]{43})?$")
+    binding_enabled: bool = Field(default=True, strict=True)
+    binding_sequence: int = Field(default=0, ge=0, le=9_007_199_254_740_991, strict=True)
     platform: str = Field(default="android", max_length=32)
 
 
