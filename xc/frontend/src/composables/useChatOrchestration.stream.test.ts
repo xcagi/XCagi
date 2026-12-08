@@ -172,7 +172,7 @@ vi.mock('./useChatRequest', () => ({
     requestChatByMode: vi.fn(),
     requestChatByModeBatch: vi.fn(),
     getChatBatchDebounceMs: () => 0,
-    setLoadingProgress: vi.fn(),
+    setLoadingProgress: vi.fn().mockReturnValue(true),
     startWaitProgressTimer: vi.fn(),
     stopLoadingProgress: vi.fn(),
     requestChatByModeWithTimeout,

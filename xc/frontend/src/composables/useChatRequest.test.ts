@@ -282,6 +282,30 @@ describe('useChatRequest', () => {
     vi.useRealTimers()
   })
 
+  it('stops elapsed waiting notices only for the session with observed progress', () => {
+    vi.useFakeTimers()
+    const deps = makeDeps()
+    const scoped = useChatRequest(deps)
+    try {
+      scoped.startWaitProgressTimer('session-1')
+      scoped.startWaitProgressTimer('session-2')
+      scoped.setLoadingProgress('正在读取文件', 'session-1')
+      vi.advanceTimersByTime(9000)
+      expect(scoped.loadingProgressText.value).toBe('正在读取文件')
+      deps.sessionId.value = 'session-2'
+      expect(scoped.loadingProgressText.value).toContain('9s')
+      scoped.stopLoadingProgress('session-1')
+      scoped.startWaitProgressTimer('session-1')
+      deps.sessionId.value = 'session-1'
+      vi.advanceTimersByTime(1000)
+      expect(scoped.loadingProgressText.value).toContain('1s')
+    } finally {
+      scoped.stopLoadingProgress('session-1')
+      scoped.stopLoadingProgress('session-2')
+      vi.useRealTimers()
+    }
+  })
+
   it('stopLoadingProgress resets text', () => {
     vi.useFakeTimers()
     request.startWaitProgressTimer()

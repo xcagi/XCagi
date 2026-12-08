@@ -30,6 +30,8 @@ import {
 } from '@/utils/voiceDiagnostics'
 import { effectivePendingMaxMs, effectiveTurnThreshold } from './voiceTurnSettings'
 import type { ChatMessage } from './useChatMessages'
+import type { ChatTurnOrigin } from './useChatRequest'
+import { readDroppedRoundOutcome } from '@/utils/droppedRoundPresentation'
 
 export type VoiceCallStage =
   | 'connecting'
@@ -41,18 +43,15 @@ export type VoiceCallStage =
   | 'ended'
 
 interface UseVoiceCallDeps {
-  sendMessage: (message: string) => Promise<void>
+  sendMessage: (text: string, onStarted: (turn: ChatTurnOrigin) => void) => Promise<void>
   messages: Ref<ChatMessage[]>
   title?: Ref<string> | string
-  /** 语音轮失败后回读服务端会话，避免把「已成功但前端没收到」误报成失败。 */
-  refreshMessages?: () => Promise<void>
 }
 
 const SILENCE_MS = 800
 /** 朗读结束后留一点余量，避免扬声器尾音被麦克风当成新一轮开口。 */
 const SPEAK_TAIL_MS = 250
 const FAILURE_NOTICE = /请求超时|尚未收到完成回执|连接中断|未标记为成功|请核对原任务|服务暂不可用|处理失败|network error|Network Error|服务暂时不可用/
-const SPOKEN_RETRY_HINT = '网络有点慢，我没收到回复，请再说一次。'
 /** 思考超过这个时长才补一句口头确认，回复快的时候不打扰。 */
 const ACK_DELAY_MS = 1_200
 /** 等待模型时的口头垫场词：随机挑一句，避免每次都是同一句显得机械。 */
@@ -88,7 +87,7 @@ const INTENT_HINT_RE =
 const BARGE_CONFIRM_MS = 1_200
 const STREAM_READY_TIMEOUT_MS = 1_500
 const STREAM_FINAL_TIMEOUT_MS = 1_800
-const TURN_UNKNOWN_LINE = '这次我已经提交了，正在核对执行结果，请先不要重复操作。'
+const TURN_UNKNOWN_LINE = '暂时无法确认这轮的结果，请先不要重复操作。可以在原对话中查看进度。'
 /** 同一句转写在该窗口内重复出现视为回声/抖动，直接丢弃。 */
 const DUPLICATE_TRANSCRIPT_MS = 3_000
 
@@ -198,7 +197,7 @@ function downsampleToPcm16(samples: Float32Array, sampleRate: number): ArrayBuff
   return floatToPcm16(out)
 }
 
-export function useVoiceCall({ sendMessage, messages, title = '通用助手', refreshMessages }: UseVoiceCallDeps) {
+export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: UseVoiceCallDeps) {
   const open = ref(false)
   const stage = ref<VoiceCallStage>('connecting')
   const seconds = ref(0)
@@ -222,7 +221,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手', re
   let tickTimer: number | undefined
   let chunks: Blob[] = []
   let cycleToken = 0
-  let handlingTurn = false
+  let handlingTurn: { turn?: ChatTurnOrigin } | null = null
   let speechStartedAt = 0
   let lastVoiceAt = 0
   let calibratedUntil = 0
@@ -988,68 +987,60 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手', re
   }
 
   async function handleUtterance(text: string) {
-    handlingTurn = true
+    const request: { turn?: ChatTurnOrigin } = {}
+    handlingTurn = request
     stage.value = 'thinking'
-    const before = messages.value.length
+    const token = cycleToken
+    const isCurrent = () => handlingTurn === request && open.value && token === cycleToken && (request.turn?.isCurrent() ?? true)
     // 模型思考常常要好几秒，纯静音会让人以为断线：超过 1.2s 还没回复就先垫一句口头确认。
     let ack: Promise<unknown> | null = null
     const ackTimer = speakerOn.value
       ? window.setTimeout(() => {
-        if (open.value && !muted.value && speakerOn.value) ack = speakText(randomAckLine())
+        if (isCurrent() && !muted.value && speakerOn.value) ack = speakText(randomAckLine())
       }, ACK_DELAY_MS)
       : null
     try {
-      // 模型/网络偶发失败：同一句自动重发一次，仍失败再播报“再说一次”。
-      let reply = ''
-      let failed = true
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        await sendMessage(text)
-        if (!open.value) return
-        const candidate = latestAssistantReply(before)
-        if (candidate && !FAILURE_NOTICE.test(candidate)) {
-          reply = candidate
-          failed = false
-          break
-        }
-        reply = candidate || ''
-        if (attempt === 0) {
-          clearError()
-          await new Promise(resolve => window.setTimeout(resolve, 500))
-          if (!open.value) return
-        }
+      try {
+        await sendMessage(text, turn => { request.turn = turn })
+      } catch (error) {
+        if (!request.turn) throw error
+        // The transport can fail after the server received this turn.
       }
-      // 文本轮失败时会回读服务端再判断；语音轮复用同一闭环：
-      // 先确认后端是否其实已经成功（只是前端没收到），再决定要不要让用户重说。
-      if (failed && refreshMessages) {
-        try { await refreshMessages() } catch { /* 回读失败时按原判断处理 */ }
-        if (!open.value) return
-        const refreshed = latestAssistantReply(before)
-        if (refreshed && !FAILURE_NOTICE.test(refreshed)) {
-          reply = refreshed
-          failed = false
+      if (!isCurrent()) return
+      let reply = ''
+      const turn = request.turn
+      if (turn) {
+        const message = assistantForTurn(turn.turnId)
+        const candidate = plainTextFromChatHtml(message?.content || '').trim()
+        const uncertain = message?.workflowAction === 'unknown' || message?.execution?.outcome === 'unknown' || message?.streamStatus === 'error'
+        const completed = message?.workflowAction === 'completed' || message?.execution?.outcome === 'succeeded'
+        if (candidate && !uncertain && (completed || !FAILURE_NOTICE.test(candidate))) {
+          reply = candidate
+        } else {
+          const receipt = await readDroppedRoundOutcome(turn.sessionId, turn.turnId, '', isCurrent)
+          if (!isCurrent()) return
+          if (receipt.status === 'completed' && typeof receipt.savedMessage?.content === 'string') {
+            reply = receipt.savedMessage.content.trim()
+          }
+          if (!reply && (receipt.status !== 'unknown' || receipt.activeTurn)) reply = receipt.text.trim()
         }
       }
       if (ackTimer) window.clearTimeout(ackTimer)
       if (ack) await ack
-      if (!open.value) return
-      // 已执行但结果未知：不要让用户重复提交，也不要说「再说一次」。
-      const outcomeUnknown = failed && lastAssistantOutcome(before) === 'unknown'
-      if (failed) {
-        replyText.value = outcomeUnknown ? TURN_UNKNOWN_LINE : '这次没拿到回复，请再说一次'
-        setError(outcomeUnknown ? '本轮结果待核对' : '网络有点慢，请再说一次')
-      } else {
-        replyText.value = reply
-      }
+      if (!isCurrent()) return
+      const line = reply || (turn ? TURN_UNKNOWN_LINE : '当前无法开始新的对话，请查看聊天窗口。')
+      replyText.value = line
+      if (!reply) setError(turn ? '本轮结果待核对' : '本轮未开始')
       if (speakerOn.value) {
-        const line = failed ? (outcomeUnknown ? TURN_UNKNOWN_LINE : SPOKEN_RETRY_HINT) : reply
         stage.value = 'speaking'
         speechPaused.value = false
         // 不阻塞朗读：VAD 模型加载期间先正常播报，加载完成后自动生效。
         void armBargeIn()
         let speakFailed = false
         await speakText(line, { onError: () => { speakFailed = true } })
+        if (!isCurrent()) return
         disarmBargeIn()
-        if (speakFailed && open.value) {
+        if (speakFailed && isCurrent()) {
           recordVoiceCount('tts_online_failed')
           recordVoiceEvent('tts_fallback')
           const speech = getVoiceSupport().speechSynthesis
@@ -1061,45 +1052,37 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手', re
         }
       }
     } catch (error) {
-      if (ackTimer) window.clearTimeout(ackTimer)
-      if (open.value) setError(error instanceof Error ? error.message.slice(0, 60) : '通话暂时不可用')
+      if (isCurrent()) setError(error instanceof Error ? error.message.slice(0, 60) : '通话暂时不可用')
     } finally {
-      disarmBargeIn()
-      speechPaused.value = false
-      partialText.value = ''
-      handlingTurn = false
-      // 插话轮由 VAD 音频独立转写，旧轮不再抢占麦克风。
-      if (!bargeUtteranceActive && open.value && !muted.value) {
-        await new Promise(resolve => window.setTimeout(resolve, SPEAK_TAIL_MS))
-        if (open.value && !muted.value && !handlingTurn) {
-          stage.value = 'listening'
-          beginListening()
+      if (ackTimer) window.clearTimeout(ackTimer)
+      if (handlingTurn === request) {
+        handlingTurn = null
+        disarmBargeIn()
+        speechPaused.value = false
+        partialText.value = ''
+        // 插话轮由 VAD 音频独立转写，旧轮不再抢占麦克风。
+        if (!bargeUtteranceActive && open.value && !muted.value) {
+          const listenCycle = cycleToken
+          await new Promise(resolve => window.setTimeout(resolve, SPEAK_TAIL_MS))
+          if (listenCycle === cycleToken && !handlingTurn) beginListening()
         }
       }
     }
   }
 
-  function latestAssistantReply(fromIndex: number): string {
+  function assistantForTurn(turnId: string): ChatMessage | undefined {
     const list = messages.value
-    for (let i = list.length - 1; i >= Math.max(0, fromIndex); i -= 1) {
-      const item = list[i]
-      if (item?.role !== 'ai' || item.streamingShell) continue
-      const plain = plainTextFromChatHtml(String(item.content || '')).trim()
-      if (plain) return plain
+    let localReply: ChatMessage | undefined
+    let inOriginalTurn = false
+    let exactReply: ChatMessage | undefined
+    for (const item of list) {
+      if (item.role === 'user' || item.turnId) inOriginalTurn = item.turnId === turnId
+      if (item.role !== 'ai' || item.streamingShell) continue
+      if (item.turnId === turnId) exactReply = item
+      // Local tools can append an untagged answer directly after the original question.
+      if (!item.turnId && inOriginalTurn) localReply = item
     }
-    return ''
-  }
-
-  /** 本轮 AI 回执是否标记为「已执行结果未知」，用于区分「重说」和「勿重复提交」。 */
-  function lastAssistantOutcome(fromIndex: number): string {
-    const list = messages.value
-    for (let i = list.length - 1; i >= Math.max(0, fromIndex); i -= 1) {
-      const item = list[i]
-      if (item?.role !== 'ai' || item.streamingShell) continue
-      if (item.workflowAction === 'unknown') return 'unknown'
-      return String(item.execution?.outcome || '')
-    }
-    return ''
+    return exactReply ?? localReply
   }
 
   function speakWithSystemVoice(text: string): Promise<void> {
@@ -1138,7 +1121,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手', re
     asrStartedAt = 0
     clearError()
     muted.value = false
-    handlingTurn = false
+    handlingTurn = null
     bargeDebug.speechStarts = 0
     bargeDebug.interrupts = 0
     bargeDebug.frames = 0

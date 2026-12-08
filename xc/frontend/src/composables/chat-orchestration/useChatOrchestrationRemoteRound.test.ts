@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref, watch } from 'vue'
 import type { UiChatMessage } from '@/types/chat-ui'
 import type { PlannerSseEvent } from '@/utils/chatSseStream'
-import type { ChatRequestScope } from '../useChatRequest'
+import { useChatRequest, type ChatRequestScope } from '../useChatRequest'
 import { useChatSessionActivity } from '../useChatSessionActivity'
 import { useChatOrchestrationRemoteRound } from './useChatOrchestrationRemoteRound'
 
@@ -68,10 +68,14 @@ vi.mock('@/utils/adminConsoleUrl', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/adminConsoleUrl')>()),
   isAdminConsoleSpa: () => h.state.adminConsole,
 }))
-vi.mock('../useChatPersistence', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../useChatPersistence')>()),
-  extractLikelyProductQueryKeyword: () => h.state.productKeyword,
-}))
+vi.mock('../useChatPersistence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../useChatPersistence')>()
+  return {
+    ...actual,
+    extractLikelyProductQueryKeyword: (text: string) =>
+      h.state.productKeyword ?? actual.extractLikelyProductQueryKeyword(text),
+  }
+})
 vi.mock('../useChatSessionActivity', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../useChatSessionActivity')>()),
   recordProductFastPathTask: h.recordProductFastPathTask,
@@ -124,7 +128,7 @@ function setup(options: { tts?: boolean; multimodal?: number; excelContext?: boo
   const flushMessagesCache = vi.fn()
 
   const chatRequest = {
-    setLoadingProgress: vi.fn(),
+    setLoadingProgress: vi.fn().mockReturnValue(true),
     startWaitProgressTimer: vi.fn(),
     buildPlannerChatRequestPayload: vi.fn((message: string, _opts?: unknown, requestScope?: ChatRequestScope) => ({
       body: { message, context: { turn_id: requestScope?.turnId || '', session_id: requestScope?.sessionId || '' } },
@@ -265,6 +269,26 @@ describe('maybePrefetchProductAssistantFloat 产品副窗预开', () => {
 })
 
 describe('executeRemoteChatRound 产品快路径', () => {
+  it('同一会话先查单价，再把历史价格追问原文送给 Agent', async () => {
+    const { round, deps } = setup()
+    h.state.streamEnabled = false
+    h.searchProducts.mockResolvedValue({
+      success: true, total: 1, data: [{ model_number: 'XCD-200', name: '底漆', price: 88 }],
+    })
+    deps.chatRequest.requestChatByModeWithTimeout.mockResolvedValue({ success: true, response: '需要查询历史报价。' })
+
+    await round.executeRemoteChatRound(['查一下 XCD-200 的价格'], undefined, scope())
+    const followup = '查询刚才那个产品的价格历史，和上月比较，整理成表格'
+    await round.executeRemoteChatRound([followup], undefined, scope({ turnId: 'turn-2' }))
+
+    expect(h.searchProducts).toHaveBeenCalledExactlyOnceWith('XCD-200')
+    expect(deps.saveMessage).toHaveBeenCalledWith('user', '查一下 XCD-200 的价格', 'session-1')
+    expect(deps.chatRequest.requestChatByModeWithTimeout).toHaveBeenCalledExactlyOnceWith(
+      followup, 30_000, undefined, expect.objectContaining({ sessionId: 'session-1', turnId: 'turn-2' }),
+    )
+    expect(deps.handleAutoAction.mock.calls.filter(([action]) => action?.type === 'show_products_float')).toHaveLength(1)
+  })
+
   it('命中产品库时写回执、记录任务并注入副窗数据', async () => {
     const { round, deps, messages, currentTask } = setup()
     h.state.productKeyword = '5003A'
@@ -492,8 +516,8 @@ describe('executeRemoteChatRound 流式回合', () => {
     expect(messages.value[0].routeMetadata).toEqual(route)
     expect(messages.value[0].liveSteps).toHaveLength(1)
     expect(messages.value[0].liveSteps?.[0]).toMatchObject({ toolId: 'crm', action: 'create_customer', state: 'success' })
-    expect(deps.chatRequest.setLoadingProgress).toHaveBeenCalledWith('正在查询客户', 'session-1')
-    expect(deps.chatRequest.setLoadingProgress).toHaveBeenCalledWith('正在执行任务…', 'session-1')
+    expect(deps.chatRequest.setLoadingProgress).toHaveBeenCalledWith('正在查询客户', 'session-1', 'progress')
+    expect(deps.chatRequest.setLoadingProgress).toHaveBeenCalledWith('正在执行任务…', 'session-1', 'waiting')
     expect(deps.chatRequest.setLoadingProgress).toHaveBeenCalledWith('正在生成回复…', 'session-1')
     expect(deps.stateSteps).toBeDefined()
     expect(stateSteps.value).toEqual([{ node_id: 'n1', status: 'succeeded', output_summary: '客户创建成功' }])
@@ -756,6 +780,51 @@ describe('executeRemoteChatRound 断线续传与超时', () => {
     expect(messages.value[0]).toMatchObject({ content: '当前预演 8/21', workflowAction: 'running' })
     expect(deps.observeActiveTurn).toHaveBeenCalledWith(expect.objectContaining({ turnId: 'turn-1', runId: 'run-1' }))
     expect(h.sendChatStream).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves observed tool progress through idle ticks and heartbeats, then shows read-only recovery', async () => {
+    vi.useFakeTimers()
+    const { sessionId, messages, deps } = setup()
+    const request = useChatRequest({
+      sessionId, messages, lastRequestContextSummary: ref(''),
+      injectExcelContextPayload: () => false, consumeMultimodalIntoPlannerContext: () => {},
+    })
+    const round = useChatOrchestrationRemoteRound({
+      ...deps, chatRequest: { ...deps.chatRequest, setLoadingProgress: request.setLoadingProgress,
+        startWaitProgressTimer: request.startWaitProgressTimer, stopLoadingProgress: request.stopLoadingProgress },
+    } as unknown as Parameters<typeof useChatOrchestrationRemoteRound>[0])
+    const progress: string[] = [], hints: (string | undefined)[] = []
+    let attempts = 0
+    h.state.sseScript = async emit => {
+      if (++attempts === 1) {
+        emit({ type: 'tool_progress', phase: 'accepted', text: '请求已受理' })
+        await vi.advanceTimersByTimeAsync(9000)
+        progress.push(request.loadingProgressText.value)
+        emit({ type: 'tool_progress', phase: 'running', text: '正在查询客户', run_id: 'run-t' })
+        await vi.advanceTimersByTimeAsync(2000)
+        progress.push(request.loadingProgressText.value)
+        emit({ type: 'token', ephemeral: true, text: '正在等待模型响应' })
+        emit({ type: 'tool_progress', phase: 'accepted', text: '请求已受理' })
+        progress.push(request.loadingProgressText.value)
+        hints.push(messages.value[0].waitingHint)
+        throw new TypeError('network error')
+      }
+      emit({ type: 'token', text: '已查到' })
+      await vi.advanceTimersByTimeAsync(1000)
+      progress.push(request.loadingProgressText.value)
+      hints.push(messages.value[0].waitingHint)
+      emit({ type: 'done', result: { success: true, response: '已查到两家客户' } })
+    }
+
+    await round.executeRemoteChatRound(['查询客户'], undefined, scope())
+
+    expect(progress[0]).toContain('9s')
+    expect(progress.slice(1)).toEqual(['正在查询客户', '正在查询客户', '连接已中断，正在恢复本轮回复…'])
+    expect(hints).toEqual(['正在查询客户', '连接已中断，正在恢复本轮回复…'])
+    expect(messages.value[0].content).toBe('已查到两家客户')
+    expect(h.sendChatStream).toHaveBeenCalledTimes(1)
+    expect(h.resumeChatStream).toHaveBeenCalledTimes(1)
+    expect(request.loadingProgressText.value).toBe('处理中...')
   })
 
   it('超时后只读续传原 turn 并收敛为完成', async () => {

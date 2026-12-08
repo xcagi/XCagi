@@ -20,6 +20,8 @@ export type ChatRequestScope = {
   turnId?: string
   taskId?: string
 }
+export type ChatTurnOrigin = Required<Pick<ChatRequestScope, 'sessionId' | 'turnId' | 'isCurrent'>>
+
 export type PlannerChatOptions = {
   expectedWorkflowPlanId?: string
   retryOf?: string
@@ -242,16 +244,20 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     return Number.isFinite(n) && n >= 0 ? n : 0
   }
 
-  function setLoadingProgress(step: string, targetSessionId?: string) {
+  function setLoadingProgress(step: string, targetSessionId?: string, source: 'progress' | 'waiting' = 'progress'): boolean {
     const key = progressKey(targetSessionId)
+    // Timers and transport heartbeats describe only the wait for the first real update.
+    if (source === 'waiting' && !waitingSince.has(key)) return false
+    if (source === 'progress' && waitingSince.delete(key)) syncWaitProgressTicker()
     const text = String(step || '').trim() || '处理中...'
-    if (progressBySession.value[key] === text) return
+    if (progressBySession.value[key] === text) return true
     const next = { ...progressBySession.value }
     // LRU-ish cap: a long-lived desktop shell must not retain every task label.
     delete next[key]
     next[key] = text
     while (Object.keys(next).length > 24) delete next[Object.keys(next)[0]]
     progressBySession.value = next
+    return true
   }
 
   function updateWaitProgress() {
@@ -260,7 +266,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       const elapsedSec = Math.floor((now - startedAt) / 1000)
       if (elapsedSec < 1) continue
       const hint = elapsedSec >= 8 ? ' 等待较久，可点击“停止回复”；操作可能仍在执行，请先到任务面板核对，勿重复提交。网络异常时请恢复连接后重试（故障编号：CHAT_WAIT）。' : ''
-      setLoadingProgress(`已发送请求，正在等待服务端响应（${elapsedSec}s）...${hint}`, key)
+      setLoadingProgress(`已发送请求，正在等待服务端响应（${elapsedSec}s）...${hint}`, key, 'waiting')
     }
   }
 
@@ -281,10 +287,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   }
 
   function stopLoadingProgress(targetSessionId?: string) {
-    const key = progressKey(targetSessionId)
-    waitingSince.delete(key)
-    syncWaitProgressTicker()
-    setLoadingProgress('处理中...', key)
+    setLoadingProgress('处理中...', targetSessionId)
   }
 
   function pauseWaitProgress(): void {
