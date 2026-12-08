@@ -75,6 +75,20 @@ if __name__ == "__main__":
                 if pid==fixture or "Open and Save" in owner or "openAndSavePanel" in owner:
                     print("WINDOWSERVER",pid,owner,row.get("kCGWindowNumber"),row.get("kCGWindowLayer"),flush=True)
             inspect(fixture)
+            from Quartz import (
+                CGEventCreateKeyboardEvent, CGEventSetFlags, CGEventPostToPid,
+                kCGEventFlagMaskCommand, kCGEventFlagMaskShift,
+            )
+            with macos_ax.session() as api:
+                actual, panel = api.foreground()
+                assert actual == fixture and api.text(panel, "AXIdentifier") == "save-panel"
+                for pressed in (True,False):
+                    event=CGEventCreateKeyboardEvent(None,5,pressed)
+                    CGEventSetFlags(event,kCGEventFlagMaskCommand | kCGEventFlagMaskShift)
+                    CGEventPostToPid(fixture,event)
+            time.sleep(1)
+            print("GO_TO_FOLDER_STRUCTURE",flush=True)
+            inspect(fixture)
         finally:
             child.terminate()
             child.wait(timeout=10)
