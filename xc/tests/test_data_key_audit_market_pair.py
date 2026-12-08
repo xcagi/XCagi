@@ -52,18 +52,15 @@ def test_invalid_or_oversized_input_fails_closed(raw, keys):
         audit({"csv_text": raw, "key_columns": keys})
 
 
-def test_employee_calls_module_and_reports_failure(monkeypatch):
-    from app.mod_sdk import data_key_audit
-
-    monkeypatch.setattr(data_key_audit, "run_installed", audit)
+def test_employee_calls_module_and_reports_failure():
     worker = load("mods/_employees/data-key-audit-employee/backend/employees/data_key_audit_employee.py", "business_key_worker")
     payload = {"csv_text": "id\n1\n1", "key_columns": ["id"]}
-    result = worker.run(payload, {})
+    result = worker.run(payload, {"run_data_key_audit": audit})
     assert result["ok"] and result["items"] == [audit(payload)]
     assert result["warnings"]
+    assert worker.run(payload, {})["ok"] is False
 
     def unavailable(_):
         raise PermissionError("not installed")
 
-    monkeypatch.setattr(worker, "run_installed", unavailable)
-    assert worker.run(payload, {})["ok"] is False
+    assert worker.run(payload, {"run_data_key_audit": unavailable})["ok"] is False
