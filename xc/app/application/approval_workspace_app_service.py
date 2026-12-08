@@ -100,6 +100,10 @@ def _audit(db: Session, *, actor: int | None, action: str, payload: JsonObject) 
 
     from app.domain.shared_services.ai_action_audit_service import write_ai_action
 
+    if action == "approval.submit":
+        # The original application and its creation audit share one commit.
+        write_ai_action(db, str(actor), action, payload)
+        return
     try:
         with db.begin_nested():
             write_ai_action(db, str(actor) if actor is not None else None, action, payload)

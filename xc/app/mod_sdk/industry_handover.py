@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -41,6 +41,13 @@ class Receipt(BaseModel):
     revision: int = Field(strict=True, ge=1)
 
 
+class DiscrepancyResolution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: Literal["replacement_received", "return_confirmed", "variance_agreed"]
+    evidence: Label
+    note: Label
+
+
 def units(value: str) -> int:
     return int(Decimal(value) * 1000)
 
@@ -65,12 +72,20 @@ def transaction(path: Path):
             evidence TEXT NOT NULL, accepted INTEGER NOT NULL, rejected INTEGER NOT NULL,
             reason TEXT NOT NULL, recorded_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
             PRIMARY KEY(dispatch,code), UNIQUE(dispatch,evidence))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS discrepancy_resolution(
+            dispatch TEXT NOT NULL, receipt TEXT NOT NULL, outcome TEXT NOT NULL,
+            evidence TEXT NOT NULL, note TEXT NOT NULL,
+            recorded_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            PRIMARY KEY(dispatch,receipt), UNIQUE(dispatch,evidence),
+            FOREIGN KEY(dispatch,receipt) REFERENCES receipt(dispatch,code))""")
         yield conn
 
 
 _SUMMARY = """SELECT d.*, COALESCE(SUM(r.accepted),0) AS accepted,
-              COALESCE(SUM(r.rejected),0) AS rejected, COUNT(r.code)+1 AS revision
-              FROM dispatch AS d LEFT JOIN receipt AS r ON r.dispatch=d.code"""
+              COALESCE(SUM(r.rejected),0) AS rejected, COUNT(r.code)+1 AS revision,
+              COUNT(CASE WHEN r.rejected>0 AND s.receipt IS NULL THEN 1 END) AS unresolved_receipts
+              FROM dispatch AS d LEFT JOIN receipt AS r ON r.dispatch=d.code
+              LEFT JOIN discrepancy_resolution AS s ON s.dispatch=r.dispatch AND s.receipt=r.code"""
 
 
 def summary(row: sqlite3.Row) -> dict:
@@ -138,7 +153,11 @@ def register_handover(app, mod_id: str, manifest_path: Path):
             receipts = [dict(r) for r in conn.execute(
                 "SELECT code,evidence,accepted,rejected,reason,recorded_at FROM receipt WHERE dispatch=? ORDER BY rowid",
                 (code,))]
+            resolutions = {r["receipt"]: dict(r) for r in conn.execute(
+                "SELECT receipt,outcome,evidence,note,recorded_at FROM discrepancy_resolution "
+                "WHERE dispatch=?", (code,))}
             for receipt in receipts:
+                receipt["resolution"] = resolutions.get(receipt["code"])
                 for key in ("accepted", "rejected"):
                     receipt[key] = display(receipt[key])
             return {**row, "receipts": receipts}
@@ -161,6 +180,29 @@ def register_handover(app, mod_id: str, manifest_path: Path):
                 raise HTTPException(409, "单据已变更或本次确认量超过未交接量")
             conn.execute("INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES(?,?,?,?,?,?)",
                          (code, *values))
+            return lookup(conn, code)
+
+    @router.post("/{code}/receipts/{receipt_code}/resolution", status_code=201)
+    def resolve(code: Code, receipt_code: Code, body: DiscrepancyResolution,
+                path: Path = Depends(storage)) -> dict:
+        with transaction(path) as conn:
+            receipt = conn.execute("SELECT rejected,evidence FROM receipt WHERE dispatch=? AND code=?",
+                                   (code, receipt_code)).fetchone()
+            if receipt is None:
+                raise HTTPException(404, "找不到对应的交接回执")
+            if not receipt["rejected"] or receipt["evidence"] == body.evidence:
+                raise HTTPException(422, "只可对有差异的回执登记处置，须提供独立的处置凭证")
+            values = (code, receipt_code, body.outcome, body.evidence, body.note)
+            prior = conn.execute(
+                "SELECT dispatch,receipt,outcome,evidence,note FROM discrepancy_resolution "
+                "WHERE dispatch=? AND (receipt=? OR evidence=?)",
+                (code, receipt_code, body.evidence),
+            ).fetchone()
+            if prior and tuple(prior) != values:
+                raise HTTPException(409, "此差异已处置或处置凭证已使用")
+            if not prior:
+                conn.execute("INSERT INTO discrepancy_resolution(dispatch,receipt,outcome,evidence,note) "
+                             "VALUES(?,?,?,?,?)", values)
             return lookup(conn, code)
 
     app.include_router(router)

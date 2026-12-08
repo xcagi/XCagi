@@ -21,6 +21,8 @@
         <button :disabled="busy">登记记录</button>
       </form>
       <div class="records">
+        <IndustryReferenceFilter :key="selected" :fields="section.fields" :busy="busy"
+          :active="filter" @filter="filterRecords" />
         <table>
           <thead><tr><th>编号</th><th>名称</th><th v-for="field in section.fields" :key="field.key">{{ field.label }}</th><th>状态</th><th>操作</th></tr></thead>
           <tbody><tr v-for="row in rows" :key="row.code">
@@ -43,6 +45,7 @@
 import { computed, ref, watch } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import IndustryReferenceFilter from './IndustryReferenceFilter.vue'
 
 type Field = { key: string; label: string; type: string; ref?: string; choices?: string[] }
 type Section = { id: string; label: string; states: string[]; fields: Field[]; allow_cancel_booking?: boolean }
@@ -54,6 +57,7 @@ const selected = ref('')
 const section = computed(() => config.value?.sections.find(item => item.id === selected.value))
 const rows = ref<Row[]>([])
 const next = ref<string | null>(null)
+const filter = ref<Record<string, string>>({})
 const code = ref('')
 const title = ref('')
 const values = ref<Record<string, string>>({})
@@ -79,17 +83,26 @@ async function run(action: (current: number) => Promise<void>) {
   finally { if (current === generation) busy.value = false }
 }
 async function readRows(current: number, more = false) {
-  const data = await request('/' + selected.value + (more && next.value ? '?after=' + encodeURIComponent(next.value) : ''))
+  const params = new URLSearchParams(filter.value)
+  if (more && next.value) params.set('after', next.value)
+  const data = await request('/' + selected.value + (params.size ? '?' + params.toString() : ''))
   if (current !== generation) return
   rows.value = more ? [...rows.value, ...data.records] : data.records
   next.value = data.next_after
 }
 function load(more = false) { return run(current => readRows(current, more)) }
+function filterRecords(params: Record<string, string>) {
+  filter.value = params
+  rows.value = []
+  next.value = null
+  void load()
+}
 function resetForm() {
   code.value = ''; title.value = ''; values.value = {}
   for (const field of section.value?.fields || []) values.value[field.key] = ''
 }
 function select(id: string) {
+  filter.value = {}
   selected.value = id; rows.value = []; next.value = null; resetForm()
   void load()
 }
@@ -115,6 +128,7 @@ watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
   const active = controller
   cleanup(() => active.abort())
   config.value = undefined; selected.value = ''; rows.value = []; next.value = null; resetForm()
+  filter.value = {}
   void run(async current => {
     const data = await request('')
     if (current !== generation) return

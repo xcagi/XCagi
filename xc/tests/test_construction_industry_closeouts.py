@@ -79,6 +79,9 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
 
     receipt = new_record(sections[receipts])
     assert client.post(receipt_url, json=receipt).status_code == 201
+    params = {"ref_field": link, "ref_code": current}
+    assert [r["code"] for r in client.get(receipt_url, params=params).json()["records"]] == [receipts]
+    assert client.get(receipt_url, params={**params, "after": receipts}).json()["records"] == []
     assert advance(current, current, 2).status_code == 409
     assert advance(receipts, receipts, 1).status_code == 200
     assert advance(current, current, 2).status_code == 200

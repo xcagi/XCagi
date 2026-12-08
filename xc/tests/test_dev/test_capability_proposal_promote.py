@@ -232,7 +232,7 @@ class TestCustomTrackGate:
     def _patch_wo(self, monkeypatch: pytest.MonkeyPatch, view: dict[str, Any] | None) -> None:
         from app.services import work_order_ssot as wo
 
-        monkeypatch.setattr(wo, "find_by_issue", lambda _n: view)
+        monkeypatch.setattr(wo, "find_by_issue", lambda _n, *, require_authority: view)
 
     def test_custom_track_without_approval_label_blocked(
         self, monkeypatch: pytest.MonkeyPatch
@@ -265,12 +265,38 @@ class TestCustomTrackGate:
         blocked, _ = promote._custom_track_blocked(_issue(), 42)
         assert blocked is False
 
-    def test_lookup_failure_not_blocking(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_lookup_failure_blocks_dispatch(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.services import work_order_ssot as wo
 
-        def _boom(_n: int) -> None:
+        def _boom(_n: int, *, require_authority: bool) -> None:
+            assert require_authority is True
             raise OSError("store unavailable")
 
         monkeypatch.setattr(wo, "find_by_issue", _boom)
         blocked, _ = promote._custom_track_blocked(_issue(), 42)
-        assert blocked is False
+        assert blocked is True
+
+
+@pytest.mark.parametrize(
+    "remote", [None, {"wo_id": "WO-123456789abc", "track": "product_line", "issue_number": 999}]
+)
+def test_shared_track_uncertainty_stops_promotion_before_github_writes(monkeypatch, remote):
+    from app.domain.shared_services import ssot
+
+    monkeypatch.setattr(ssot, "_remote_enabled", lambda: True)
+
+    def shared(*_args):
+        if remote is None:
+            raise ssot.WorkOrderSourceUnavailable()
+        return remote
+
+    monkeypatch.setattr(ssot, "_remote_request", shared)
+    monkeypatch.setattr(
+        promote,
+        "_gh_get",
+        lambda url, _: (
+            _comment() if url.endswith("/88") else _issue() if url.endswith("/42") else []
+        ),
+    )
+    monkeypatch.setattr(promote, "_gh_post", lambda *_: pytest.fail("unverified track dispatched"))
+    assert promote.run(_args()) == 1

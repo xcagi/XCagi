@@ -70,6 +70,10 @@ def test_persisted_closeout_with_linked_evidence(workspace, industry):
             assert client.post(url, json=invalid).status_code == 422
         assert client.post(url, json=doc).status_code == 201
         assert client.post(url, json=doc).status_code == 201
+        if field:
+            params = {"ref_field": field["key"], "ref_code": doc["data"][field["key"]]}
+            assert [r["code"] for r in client.get(url, params=params).json()["records"]] == [doc["code"]]
+            assert client.get(url, params={**params, "ref_code": "missing"}).json()["records"] == []
         if section.get("unique_fields"):
             assert client.post(url, json={**doc, "code": "alternate"}).status_code == 409
     for section in sections:

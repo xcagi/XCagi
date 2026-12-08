@@ -22,7 +22,7 @@ import logging
 import time
 from typing import Any
 
-from app.services import work_order_ssot as ssot
+from app.domain.shared_services import ssot
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,9 @@ def attach_issue(wo_id: str, *, issue_number: int, issue_url: str = "") -> dict[
     number = int(issue_number or 0)
     if not ssot._WO_ID_RE.match(str(wo_id or "")) or number <= 0:
         return {"ok": False, "reason": "bad_arguments", "wo_id": wo_id}
+    if ssot._remote_base() or ssot._remote_enabled():
+        # The shared API supports candidate routing via link_issue, not a late local attachment.
+        return {"ok": False, "wo_id": wo_id, "reason": "remote_attachment_unsupported"}
     result = _append_checked(
         wo_id,
         {
@@ -79,30 +82,27 @@ def record_gate(
     if not name:
         return {"ok": False, "reason": "empty_gate", "wo_id": wo_id}
     gate_status = str(status or "")
-    if ssot._remote_enabled():
-        try:
-            remote = ssot._remote_request(
-                "POST",
-                "/api/work-orders/gate",
-                {
-                    "wo_id": wo_id,
-                    "gate": name,
-                    "gate_status": gate_status,
-                    "evidence": dict(evidence or {}),
-                    "note": str(note or "")[:500],
-                    "source": str(source or "self_heal_loop"),
-                },
-            )
-        except ssot._RemoteUnavailable:
-            logger.warning("work_order remote gate write failed: %s", wo_id, exc_info=True)
-            return {"ok": False, "reason": "remote_unavailable", "wo_id": wo_id}
-        if not remote.get("ok"):
-            return {
-                "ok": False,
-                "reason": str(remote.get("reason") or "remote_gate_rejected"),
-                "wo_id": wo_id,
-            }
-        logger.info("work_order remote gate %s: %s=%s", wo_id, name, gate_status)
+    remote = ssot._post_authority(
+        "gate",
+        {
+            "wo_id": wo_id,
+            "gate": name,
+            "gate_status": gate_status,
+            "evidence": dict(evidence or {}),
+            "note": str(note or "")[:500],
+            "source": str(source or "self_heal_loop"),
+        },
+    )
+    if remote is not None:
+        if remote.get("ok") is False:
+            return {**remote, "wo_id": wo_id}
+        if (
+            remote.get("ok") is not True
+            or remote.get("wo_id") != wo_id
+            or remote.get("gate") != name
+            or remote.get("gate_status") != gate_status
+        ):
+            return {**ssot._unconfirmed_write("remote_invalid_receipt"), "wo_id": wo_id}
         return {"ok": True, "wo_id": wo_id, "gate": name, "status": gate_status, "remote": True}
     result = _append_checked(
         wo_id,
@@ -126,10 +126,7 @@ def record_gate(
 
 def gate_receipts(wo_id: str) -> dict[str, dict[str, Any]]:
     """按闸门名取最近一次收据（后写覆盖先写），供 fail-closed 判定。"""
-    if ssot._remote_enabled():
-        view = ssot.get_work_order(wo_id)
-    else:
-        view = ssot._fold(ssot._load_events()).get(wo_id)
+    view = ssot.get_work_order(wo_id, require_authority=True)
     if view is None:
         return {}
     out: dict[str, dict[str, Any]] = {}

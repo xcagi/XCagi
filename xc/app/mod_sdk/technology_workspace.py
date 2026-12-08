@@ -16,7 +16,7 @@ from app.application.tenant_workspace_prefs import enterprise_intelligence_scope
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.mods.mod_auth import get_mod_context
 from app.mod_sdk import industry_business_contract as domain
-from app.mod_sdk.construction_business import connect, record
+from app.mod_sdk.construction_business import connect, record, record_page
 from app.mod_sdk.owner_workspace import owner_workspace
 
 
@@ -153,16 +153,14 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
         return {"name": contract["name"], "entities": contract["entities"]}
 
     @router.get("/{entity_id}")
-    def list_records(entity_id: str, after: str = "", path: Path = Depends(storage)):
-        entity_for(entity_id)
+    def list_records(entity_id: str, after: str = "", ref_field: str = "", ref_code: str = "",
+                     path: Path = Depends(storage)):
+        entity = entity_for(entity_id)
         if len(after) > 64:
             raise HTTPException(422, "分页参数过长")
         with closing(connect(path)) as conn, conn, contract_errors():
             conn.execute("BEGIN")
-            rows = conn.execute(
-                "SELECT * FROM business_records WHERE section=? AND code>? ORDER BY code LIMIT 101",
-                (entity_id, after),
-            ).fetchall()
+            rows = record_page(conn, entity, after, ref_field, ref_code)
             return {
                 "records": [present(row, conn) for row in rows[:100]],
                 "next_after": rows[99]["code"] if len(rows) > 100 else None,

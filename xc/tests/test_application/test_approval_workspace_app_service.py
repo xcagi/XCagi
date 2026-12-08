@@ -660,6 +660,7 @@ class TestListRequests:
         mock_db.query.return_value = mock_query
         mock_query.filter.return_value = mock_query
         mock_query.order_by.return_value = mock_query
+        mock_query.options.return_value = mock_query
         mock_query.count.return_value = 1
         mock_query.offset.return_value = mock_query
         mock_query.limit.return_value = mock_query
@@ -688,6 +689,7 @@ class TestListRequests:
         mock_db.query.return_value = mock_query
         mock_query.filter.return_value = mock_query
         mock_query.order_by.return_value = mock_query
+        mock_query.options.return_value = mock_query
         mock_query.count.return_value = 1
         mock_query.offset.return_value = mock_query
         mock_query.limit.return_value = mock_query
@@ -920,7 +922,11 @@ class TestSubmitRequest:
         request = Mock()
         mock_db = MagicMock()
         mock_query = MagicMock()
-        mock_db.query.return_value = mock_query
+        user_query = MagicMock()
+        user_query.filter.return_value.with_for_update.return_value.first.return_value = User(
+            id=1, tenant_id=1, is_active=True
+        )
+        mock_db.query.side_effect = lambda model: user_query if model is User else mock_query
         mock_query.filter.return_value = mock_query
         mock_query.first.return_value = None
 
@@ -937,7 +943,11 @@ class TestSubmitRequest:
         request = Mock()
         mock_db = MagicMock()
         mock_query = MagicMock()
-        mock_db.query.return_value = mock_query
+        user_query = MagicMock()
+        user_query.filter.return_value.with_for_update.return_value.first.return_value = User(
+            id=1, tenant_id=1, is_active=True
+        )
+        mock_db.query.side_effect = lambda model: user_query if model is User else mock_query
         mock_query.filter.return_value = mock_query
         flow = Mock()
         flow.id = 1
@@ -960,7 +970,11 @@ class TestSubmitRequest:
         request = Mock()
         mock_db = MagicMock()
         mock_query = MagicMock()
-        mock_db.query.return_value = mock_query
+        user_query = MagicMock()
+        user_query.filter.return_value.with_for_update.return_value.first.return_value = User(
+            id=1, tenant_id=1, is_active=True
+        )
+        mock_db.query.side_effect = lambda model: user_query if model is User else mock_query
         mock_query.filter.return_value = mock_query
         flow = Mock(node_type="serial", allow_transfer=False, allow_delegate=False)
         flow.id = 1
@@ -995,7 +1009,9 @@ class TestSubmitRequest:
             )
             assert result["success"] is True
             mock_db.add.assert_called()
-            mock_db.commit.assert_called()
+            # The repository commits on context exit after the response is frozen.
+            mock_get_db.return_value.__exit__.assert_called_once()
+            mock_db.refresh.assert_not_called()
 
     def test_submit_with_empty_flow_key(self):
         request = Mock()

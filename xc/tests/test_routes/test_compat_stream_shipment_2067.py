@@ -77,10 +77,6 @@ def _no_llm(monkeypatch: pytest.MonkeyPatch) -> None:
         "app.domain.shared_services.conversation.modstore_adapter.create_modstore_openai_client_from_request",
         fail_if_called,
     )
-    monkeypatch.setattr(
-        "app.fastapi_routes.xcagi_compat_chat_stream._classify_and_submit_client_issue",
-        lambda *_a, **_k: None,
-    )
 
 
 def test_stream_entry_stages_order_with_explicit_quantity_and_price(
