@@ -487,8 +487,23 @@ class PyAutoGuiComputer:
         _require_plain_text_clipboard()
         return previous
 
+    @staticmethod
+    def _require_keyboard_target(expected: dict) -> None:
+        # Unbound/X11 plans retain the initial screen and per-coordinate guards.
+        if "window_handle" not in expected and "process_id" not in expected:
+            return
+        target = expected.get("window_handle"), expected.get("process_id")
+        provider = {"Windows": windows_controls, "Darwin": macos_controls}.get(platform.system())
+        try:
+            if provider and all(type(value) is int and value > 0 for value in target):
+                if provider.foreground_identity() == target:
+                    return
+        except BOUNDARY_ERRORS:
+            pass
+        raise _DesktopError("foreground_changed", "无法确认原审批窗口仍在前台，已停止键盘输入")
+
     def _step(
-        self, gui: Any, step: dict, previous: str | None, *, cancelled: Callable[[], bool]
+        self, gui: Any, step: dict, previous: str | None, expected: dict, *, cancelled: Callable[[], bool]
     ) -> tuple[bool | None, bool]:
         action = step["action"]
         if action == "click":
@@ -532,6 +547,7 @@ class PyAutoGuiComputer:
                         raise _DesktopError("clipboard_changed", "剪贴板已更改，已停止粘贴")
                     stopped = cancelled()
                 if not stopped:
+                    self._require_keyboard_target(expected)
                     self._press(gui, keys)
                     time.sleep(0.15)
             finally:
@@ -679,8 +695,10 @@ class PyAutoGuiComputer:
                     return _failed(
                         "cancelled", "桌面操作已停止", status="cancelled", completed=completed
                     )
+                if step["action"] in {"type", "press"}:
+                    self._require_keyboard_target(expected)
                 started = True
-                restored, stopped = self._step(gui, step, previous, cancelled=cancelled)
+                restored, stopped = self._step(gui, step, previous, expected, cancelled=cancelled)
                 if restored is not None:
                     clipboard_restored = (
                         restored if clipboard_restored is None else clipboard_restored and restored
@@ -745,7 +763,10 @@ class PyAutoGuiComputer:
             return _failed(
                 exc.code,
                 str(exc),
-                status="outcome_unknown" if started else "failed",
+                status=(
+                    "outcome_unknown" if started else "stale_observation"
+                    if exc.code == "foreground_changed" else "failed"
+                ),
                 completed=completed,
                 uncertain=started,
             )

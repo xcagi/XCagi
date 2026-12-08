@@ -595,7 +595,9 @@ jobs:
           tests/test_scripts/test_task_benchmark_assertions.py
           tests/test_windows_controls.py
           tests/test_macos_controls.py
+          tests/test_computer_use_focus.py
           tests/test_computer_use_sales_readback.py
+          tests/test_computer_use_output_file.py
           tests/test_computer_use_desktop.py
           tests/test_computer_use_visual_grounding.py
           tests/test_computer_use_reapproval.py

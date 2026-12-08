@@ -351,7 +351,9 @@ class ComputerUseService:
                     set(params) - {"include_controls", "grounding_query", "grounding_mode"}
                     or not isinstance(params.get("include_controls", False), bool)
                     or params.get("grounding_mode", "text") not in ("text", "visual")
-                    or (params.get("grounding_mode") == "visual" and "grounding_query" not in params)
+                    or (
+                        params.get("grounding_mode") == "visual" and "grounding_query" not in params
+                    )
                 ):
                     return _failure(
                         "computer_params_invalid", "桌面观察参数无效；视觉定位需要目标描述"
@@ -393,17 +395,15 @@ class ComputerUseService:
             if visual is not None:
                 snapshot["visual_target"] = visual
         controls = observation.get("native_controls")
-        if controls and not controls["truncated"]:
-            # Only bind action identifiers. Control labels and screen contents
-            # belong to the observation, not the durable device fence.
+        # Focus identity can remain available when the control tree is incomplete.
+        if controls and all(type(controls.get(k)) is int and controls[k] > 0 for k in ("window_handle", "process_id")):
             snapshot["window_handle"] = controls["window_handle"]
             snapshot["process_id"] = controls["process_id"]
+        if "window_handle" in snapshot and not controls["truncated"]:
             snapshot["button_ids"] = [
                 item["automation_id"]
                 for item in controls["controls"]
-                if item["control_type"] == "Button"
-                and item["enabled"]
-                and item["automation_id"]
+                if item["control_type"] == "Button" and item["enabled"] and item["automation_id"]
             ]
         self._write(
             self._path(owner, "observation", snapshot_id),
@@ -446,19 +446,18 @@ class ComputerUseService:
                 "执行中或终态未回写；请核对原执行，禁止自动重放",
                 uncertain=True,
             )
-        elif (
-            isinstance(result.get("verification"), dict)
-            and result["verification"].get("scope") == "sales_order_state"
-        ):
+        elif isinstance(result.get("verification"), dict) and result["verification"].get(
+            "scope"
+        ) in {"sales_order_state", "desktop_output_file"}:
             from app.application.desktop_sales_readback import read_order_state
 
             original_scope = (record.get("binding") or {}).get("scope") or {}
             active_mod = (context.get("_mod_authorization") or {}).get("mod_id") or ""
-            if (
-                original_scope.get("mod_id") != active_mod
-                or read_order_state(result["verification"], context) is None
+            if original_scope.get("mod_id") != active_mod or (
+                result["verification"]["scope"] == "sales_order_state"
+                and read_order_state(result["verification"], context) is None
             ):
-                raise PermissionError("原订单回执不在当前查询权限范围")
+                raise PermissionError("原桌面回执不在当前查询权限范围")
         return {
             **result,
             "request_id": request_id,
@@ -518,6 +517,8 @@ class ComputerUseService:
             self._approved(params, context)
             expected = None
             transition = None
+            file_condition = None
+            output_path = None
             baseline_at = 0.0
             if target == "desktop":
                 snapshot_id = params.get("snapshot_id")
@@ -531,11 +532,21 @@ class ComputerUseService:
                     or not 0 <= time.time() - expected.get("created_at", 0) <= 120
                 ):
                     return _failure("stale_observation", "请重新观察桌面后再批准动作")
+                from app.application.desktop_file_readback import (
+                    output_file_condition,
+                    supports_native_save_as,
+                )
                 from app.application.desktop_sales_readback import (
                     read_order_state,
                     sales_transition,
                 )
 
+                file_condition = output_file_condition(steps, verification)
+                if file_condition is not None and not supports_native_save_as():
+                    return _failure(
+                        "computer_save_as_unsupported",
+                        "此桌面的已注册应用不支持核验过的完整路径保存对话框",
+                    )
                 transition = sales_transition(verification)
                 if transition is not None:
                     if read_order_state(transition, context) != transition["from"]:
@@ -564,9 +575,17 @@ class ComputerUseService:
 
             run = get_agent_run_repository().get(str(context.get("run_id") or ""))
             record["binding"] = execution_surface_binding(run, params, context) if run else {}
-            if transition is not None and not record["binding"]:
-                return _failure("computer_sales_contract_unavailable", "无法绑定原订单核验契约")
+            if (transition is not None or file_condition is not None) and not record["binding"]:
+                return _failure(
+                    "computer_verification_contract_unavailable", "无法绑定原桌面核验契约"
+                )
+            if file_condition is not None:
+                from app.application.desktop_file_readback import allocate_output_path
+
+                output_path = allocate_output_path(file_condition, record["binding"], owner)
+                steps = [{"action": "type", "text": str(output_path)}, steps[1]]
             self._write(path, record)
+
             def cancelled() -> bool:
                 from app.application.agent_orchestrator.business_write_guard import (
                     recheck_worker_claim,
@@ -593,13 +612,23 @@ class ComputerUseService:
                     self._write(observed_path, {**expected, "used_by": request_id})
                 result = adapter.execute(
                     steps,
-                    None if transition is not None else verification,
+                    None if transition is not None or file_condition is not None else verification,
                     cancelled=cancelled,
                     **({"expected": expected} if expected is not None else {}),
                 )
                 if not isinstance(result, dict):
                     raise ValueError("invalid computer adapter receipt")
-                if transition is not None:
+                if file_condition is not None and output_path is not None:
+                    from app.application.desktop_file_readback import finish_output_file
+
+                    result = finish_output_file(
+                        result,
+                        file_condition,
+                        output_path,
+                        {**context, **record["binding"]},
+                        cancelled,
+                    )
+                elif transition is not None:
                     from app.application.desktop_sales_readback import finish_sales_readback
 
                     result = finish_sales_readback(

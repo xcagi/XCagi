@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import time
 
 import pytest
@@ -10,7 +11,10 @@ import pytest
 from app.application.agent_orchestrator.plan_revision import PlanRevision, goal_digest
 from app.application.agent_orchestrator.plan_revision_storage import prepare_plan_revision
 from app.application.agent_orchestrator.redecomposition import (
+    RedecompositionBlocked,
     build_redecomposition_context,
+    recovery_learning_candidate,
+    recovery_learning_metadata,
     reserve_redecomposition_attempt,
 )
 from app.application.agent_orchestrator.verification_surface import attested_stale_desktop_result
@@ -35,7 +39,8 @@ def moved_target(agent_setup, monkeypatch, request):
     monkeypatch.setattr(computer_desktop, "_capture_allowed", lambda: None)
     monkeypatch.setattr(computer_desktop.windows_controls, "inspect_window_controls", lambda: None)
     monkeypatch.setattr(computer_desktop.MacDriver, "accessibility_trusted", lambda _: True)
-    visual = getattr(request, "param", None) == "visual"
+    scenario = getattr(request, "param", None)
+    visual = scenario in {"visual", "visual_sales"}
 
     def ground(image, query, size):
         return {
@@ -68,7 +73,7 @@ def moved_target(agent_setup, monkeypatch, request):
         monkeypatch.setattr(visual_grounding, "ground_visual", ground)
     else:
         monkeypatch.setattr(computer_desktop.control_grounding, "ground_text", ground)
-    if getattr(request, "param", None) == "uncertain_io":
+    if scenario == "uncertain_io":
         from app.application.tool_execution_deadline import invocation_deadline
 
         execute = desktop.execute
@@ -99,6 +104,30 @@ def moved_target(agent_setup, monkeypatch, request):
         "snapshot_id": snapshot["snapshot_id"],
         "steps": [input_step],
     }
+    if scenario == "visual_sales":
+        from app.db.models import SalesOrder
+        from app.db.session import SessionLocal
+        from app.infrastructure.tenant_scope import tenant_scope
+
+        monkeypatch.setattr("app.db.SessionLocal", SessionLocal)
+        tenant = int(actor["tenant_id"])
+        with tenant_scope(tenant), SessionLocal.begin() as db:
+            order = SalesOrder(order_no="REAPPROVAL-31", state="quote")
+            db.add(order)
+            db.flush()
+            order_id = order.id
+        params["verification"] = {
+            "sales_order_state": {"order_id": order_id, "from": "quote", "to": "confirmed"}
+        }
+        click = gui.click
+
+        def confirm_order(*args, **kwargs):
+            click(*args, **kwargs)
+            with tenant_scope(tenant), SessionLocal.begin() as db:
+                db.get(SalesOrder, order_id).state = "confirmed"
+
+        monkeypatch.setattr(gui, "click", confirm_order)
+
     waiting = request_desktop_effect(agent, actor, params)
     gui.image.putpixel((0, 0), (0, 0, 0))
     failed = agent.continue_run(
@@ -108,8 +137,16 @@ def moved_target(agent_setup, monkeypatch, request):
     return agent, repo, actor, service, gui, failed
 
 
-@pytest.mark.parametrize("moved_target", ["text", "visual"], indirect=True)
-def test_stale_grounded_click_revises_same_run_and_requires_distinct_approval(moved_target):
+@pytest.mark.parametrize("moved_target", ["text", "visual", "visual_sales"], indirect=True)
+def test_stale_grounded_click_revises_same_run_and_requires_distinct_approval(
+    moved_target, monkeypatch
+):
+    published = []
+    monkeypatch.setattr(
+        "app.mod_sdk.neuro_bus_runtime.publish_neuro_event_runtime",
+        lambda *args: published.append(args) or True,
+    )
+
     agent, repo, actor, _, gui, failed = moved_target
     original = failed.steps[0]
     assert execution_result_proven_not_executed(original.output)
@@ -137,7 +174,7 @@ def test_stale_grounded_click_revises_same_run_and_requires_distinct_approval(mo
         {
             "base_version": 0,
             "goal_digest": goal_digest(failed),
-            "reason": "Target moved before input",
+            "reason": "Record moved to (9, 5); preview data:image/png;base64,private-preview",
             "replacements": {original.node_id: ["relocated_button"]},
             "output_sources": {original.node_id: "relocated_button"},
             "nodes": [
@@ -184,8 +221,32 @@ def test_stale_grounded_click_revises_same_run_and_requires_distinct_approval(mo
     )
     assert executed and len(executed.tool_calls) == 2
     assert [call[:2] for call in gui.calls] == [("click", (9, 5))]
-    # The real input has no business readback in this fixture. It must not get the no-effect exemption.
-    assert executed.metadata["recovery"]["state"] == "manual_reconciliation_required"
+    from app.application.agent_orchestrator.run_knowledge import RunKnowledge
+
+    RunKnowledge(repo)._propose_recovery_learning(executed)
+    memory = recovery_learning_metadata(executed)
+    if "verification" in params:
+        assert executed.status == "completed"
+        assert executed.steps[-1].output["verification"]["business_state_verified"] is True
+        candidate = recovery_learning_candidate(executed)
+        assert candidate["source"]["verified_replacement_call_ids"] == [
+            executed.tool_calls[-1].call_id
+        ]
+        assert candidate["source"]["observed_outcome"] == "verified_local_effect"
+        assert candidate["acceptance"] == "BLOCKED" and candidate["automatically_applied"] is False
+        proposals = [
+            payload["proposal"] for event, payload, _ in published if event == "evolution.reflect"
+        ]
+        assert proposals == [candidate]
+    else:
+        assert executed.metadata["recovery"]["state"] == "manual_reconciliation_required"
+        with pytest.raises(RedecompositionBlocked) as rejection:
+            recovery_learning_candidate(executed)
+        assert rejection.value.code in {"recovery_outcome_unknown", "recovery_outcome_pending"}
+        assert not any(event == "evolution.reflect" for event, *_ in published)
+    durable = json.dumps([memory, published], sort_keys=True)
+    for private in ("Record", "(9, 5)", "data:image", "private-preview", hint["snapshot_id"]):
+        assert private not in durable
 
 
 def test_stale_shape_without_original_receipt_or_current_binding_never_proves_zero_input(

@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from app.desktop_automation.visual_grounding import ground_visual
+from app.application.computer_use import ComputerUseService
+from app.desktop_automation import computer_desktop
+from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
+from tests.fixtures.computer_use_runtime import request_desktop_effect
+from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
+from tests.test_computer_use_desktop import FakeGui
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("XCAGI_COMPUTER_USE_VLM_LIVE") != "1",
@@ -15,7 +20,9 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.parametrize("trash_on_left", [True, False], ids=["trash-left", "trash-right"])
-def test_real_model_finds_the_trash_button_after_layout_change(trash_on_left):
+def test_real_model_finds_the_trash_button_after_layout_change(
+    trash_on_left, agent_setup, monkeypatch
+):
     model_path = Path(os.environ.get("XCAGI_COMPUTER_USE_VLM_PATH", ""))
     assert model_path.is_absolute() and model_path.is_dir(), (
         "Set a local absolute UI-TARS model path"
@@ -48,7 +55,41 @@ def test_real_model_finds_the_trash_button_after_layout_change(trash_on_left):
     draw.rectangle((print_icon - 21, 168, print_icon + 21, 193), fill="white", outline=ink, width=4)
     draw.ellipse((print_icon + 16, 153, print_icon + 21, 158), fill=ink)
 
-    result = ground_visual(image, "the button showing a trash can", image.size)
+    query = "the button showing a trash can"
+    gui = FakeGui()
+    gui.image, gui.input_size = image, image.size
+    desktop = computer_desktop.PyAutoGuiComputer(gui=gui)
+    # Exercise the real local model on a known synthetic screen without sending OS input.
+    monkeypatch.setattr(computer_desktop.platform, "system", lambda: "Linux")
+    monkeypatch.setenv("DISPLAY", ":synthetic")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(
+        computer_desktop.control_grounding,
+        "ground_text",
+        lambda *_: {"source": "local_ocr", "status": "no_reliable_match"},
+    )
+    monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: desktop))
+    agent, _, actor = agent_setup
+    host = ComputerUseService()
+    observed = host.invoke(
+        "computer_observe", {"grounding_query": query, "grounding_mode": "visual"}, actor
+    )
+    result = observed["grounding"]
     assert result["status"] == "candidate", result
     x, y = result["candidate"]["x"], result["candidate"]["y"]
     assert trash - 65 < x < trash + 65 and 96 < y < 224, (x, y, trash)
+    params = {
+        "request_id": "approved-icon",
+        "target": "desktop",
+        "snapshot_id": observed["snapshot_id"],
+        "steps": [{"action": "click_visual", "query": query, "x": x, "y": y}],
+        "verification": {"pixels": [{"x": 4, "y": 6, "rgb": [10, 20, 30]}]},
+    }
+    waiting = request_desktop_effect(agent, actor, params)
+    assert not gui.calls
+    agent.continue_run(
+        waiting.run_id, approved_by="reviewer", approved_step_id=waiting.steps[0].step_id
+    )
+    receipt = host.invoke("computer_result", {"request_id": params["request_id"]}, actor)
+    assert receipt["verified"] is True and receipt["steps_completed"] == 1
+    assert [event[:2] for event in gui.calls] == [("click", (x, y))]

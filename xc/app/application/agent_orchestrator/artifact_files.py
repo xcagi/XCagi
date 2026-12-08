@@ -108,7 +108,7 @@ def artifact_path(run_id: str, artifact_id: str) -> Path:
     return path
 
 
-def _read_artifact(path: Path) -> bytes:
+def _read_artifact(path: Path, *, max_bytes: int | None = None) -> bytes:
     root = Path(get_app_data_dir()).resolve()
     name = re.fullmatch(r"[A-Za-z0-9_-]{1,160}\.[a-z]{2,4}", path.name)
     if name is None:
@@ -128,7 +128,14 @@ def _read_artifact(path: Path) -> bytes:
             metadata = os.fstat(stream.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 raise ValueError("artifact must be a single-link regular file")
-            return stream.read()
+            if max_bytes is None:
+                return stream.read()
+            if metadata.st_size > max_bytes:
+                raise ValueError("artifact exceeds its approved byte limit")
+            content = stream.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise ValueError("artifact exceeded its byte limit during read")
+            return content
     finally:
         os.close(parent_fd)
 
@@ -154,7 +161,7 @@ def store_run_file(
     artifact_id = f"{suffix[1:]}_{digest[:32]}"
     path = artifact_path(run_id, artifact_id)
     try:
-        previous = _read_artifact(path)
+        previous = _read_artifact(path, max_bytes=len(content))
     except FileNotFoundError:
         # Reuse the cross-platform pinned-directory writer; a replaced parent
         # or leaf cannot redirect publication between validation and opening.
@@ -213,9 +220,11 @@ def store_scoped_run_file(content: bytes, *, name: str, context: dict[str, Any])
 store_spreadsheet = store_run_file
 
 
-def read_verified_run_file(run_id: str, artifact: dict[str, Any]) -> bytes:
+def read_verified_run_file(
+    run_id: str, artifact: dict[str, Any], *, max_bytes: int | None = None
+) -> bytes:
     path = artifact_path(run_id, artifact["artifact_id"])
-    content = _read_artifact(path)
+    content = _read_artifact(path, max_bytes=max_bytes)
     metadata = artifact.get("metadata") or {}
     digest = hashlib.sha256(content).hexdigest()
     if (

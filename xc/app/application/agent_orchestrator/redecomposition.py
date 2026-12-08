@@ -366,6 +366,24 @@ def build_redecomposition_context(run: AgentRun) -> dict[str, Any]:
     }
 
 
+def _has_desktop_effect(run: AgentRun) -> bool:
+    return any(
+        (step.tool_id, step.action) == ("desktop_automation", "computer_execute")
+        and step.params.get("target") == "desktop"
+        for step in run.steps
+    )
+
+
+def _learning_quality(run: AgentRun) -> dict[str, Any]:
+    from app.application.agent_orchestrator.strategy_assessment import candidate_quality
+
+    quality = candidate_quality(run)
+    if _has_desktop_effect(run):
+        # Revision link labels come from the planner and can repeat screen contents.
+        quality.pop("revision_links", None)
+    return quality
+
+
 def recovery_learning_metadata(run: AgentRun) -> dict[str, Any]:
     """Project verified lineage to the existing memory path, never publish a policy."""
     state, attempts, _limits = _state(run)
@@ -373,36 +391,40 @@ def recovery_learning_metadata(run: AgentRun) -> dict[str, Any]:
     if not attempts and not state.get("history") and not has_candidates:
         return {}
     history = state.get("history") or []
+    if _has_desktop_effect(run):
+        # A revision's explanation, node labels and selection reason are free text.
+        # Retain comparable lineage and counts without exporting desktop content.
+        strategy_history = [
+            {
+                "version": row["version"],
+                "revision_sha256": _digest(row),
+                "replaced_nodes": len((row.get("proposal") or {}).get("replacements") or {}),
+            }
+            for row in history
+            if isinstance(row, dict) and type(row.get("version")) is int
+        ]
+    else:
+        strategy_history = [
+            {
+                key: row.get(key, (row.get("proposal") or {}).get(key))
+                for key in ("version", "reason", "replacements", "fingerprint", "selected_strategy")
+                if key in row or key in (row.get("proposal") or {})
+            }
+            for row in history
+            if isinstance(row, dict)
+        ]
     metadata = {
         "recovery_attempt_count": len(attempts),
         "recovery_plan_version": state.get("version", 0),
         "recovery_lineage_sha256": _digest(state),
         "recovery_strategy_history": json.dumps(
-            [
-                {
-                    key: row.get(key, (row.get("proposal") or {}).get(key))
-                    for key in (
-                        "version",
-                        "reason",
-                        "replacements",
-                        "fingerprint",
-                        "selected_strategy",
-                    )
-                    if key in row or key in (row.get("proposal") or {})
-                }
-                for row in history
-                if isinstance(row, dict)
-            ],
-            ensure_ascii=False,
-            sort_keys=True,
+            strategy_history, ensure_ascii=False, sort_keys=True
         ),
         "recovery_policy_promotion": "independent_evaluation_required",
     }
     if has_candidates:
-        from app.application.agent_orchestrator.strategy_assessment import candidate_quality
-
         metadata["recovery_strategy_quality"] = json.dumps(
-            candidate_quality(run), ensure_ascii=False, sort_keys=True
+            _learning_quality(run), ensure_ascii=False, sort_keys=True
         )
     return metadata
 
@@ -477,9 +499,7 @@ def recovery_learning_candidate(run: AgentRun) -> dict[str, Any]:
         "fingerprints": [row.get("fingerprint") for row in history],
     }
     if run.metadata.get("strategy_candidates"):
-        from app.application.agent_orchestrator.strategy_assessment import candidate_quality
-
-        source["strategy_quality"] = candidate_quality(run)
+        source["strategy_quality"] = _learning_quality(run)
     return {
         "candidate_id": _digest(source),
         "kind": "local_recovery_strategy",
