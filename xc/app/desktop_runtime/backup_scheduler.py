@@ -196,6 +196,7 @@ def _sync_to_external(backup_file: Path) -> None:
             if (
                 source_stat.st_size == target_stat.st_size
                 and source_stat.st_mtime_ns == target_stat.st_mtime_ns
+                and _same_backup_bytes(backup_file, destination)
             ):
                 return
         _copy_backup_atomic(backup_file, destination)
@@ -203,6 +204,18 @@ def _sync_to_external(backup_file: Path) -> None:
     except OSError as exc:
         # USB 未插入 / 权限不足 / 磁盘满 —— 仅警告，本地备份已成功
         logger.warning("external backup sync failed (non-fatal): %s", exc)
+
+
+def _same_backup_bytes(source: Path, copy: Path) -> bool:
+    """Compare current contents without caching file metadata or loading whole snapshots."""
+    block_size = 1024 * 1024
+    with source.open("rb") as original, copy.open("rb") as replica:
+        while True:
+            block = original.read(block_size)
+            if block != replica.read(block_size):
+                return False
+            if not block:
+                return True
 
 
 def _copy_backup_atomic(source: Path, destination: Path) -> None:
@@ -214,6 +227,8 @@ def _copy_backup_atomic(source: Path, destination: Path) -> None:
         shutil.copy2(source, temporary)
         with temporary.open("rb") as stream:
             os.fsync(stream.fileno())
+        if not _same_backup_bytes(source, temporary):
+            raise OSError("staged backup does not match its source")
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
