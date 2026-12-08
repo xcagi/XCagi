@@ -66,7 +66,7 @@ export function useLoginViewSession(state: LoginViewState, options: { router: Ro
       return
     }
     await router.replace(
-      isAdminConsoleSpa() && (redirectPath.value === '/' || !redirectPath.value) ? `/${ADMIN_OPERATOR_HOME_ROUTE}` : redirectPath.value,
+      isAdminConsoleSpa() && (redirectPath.value === '/' || !redirectPath.value) ? { name: ADMIN_OPERATOR_HOME_ROUTE } : redirectPath.value,
     )
     if (!currentAttempt()) return
     // The login payload does not include effective RBAC permissions.
