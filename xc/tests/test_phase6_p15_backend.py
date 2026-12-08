@@ -3856,7 +3856,7 @@ class TestCCFetchMarketCatalogRows:
             assert rows == []
 
     @pytest.mark.asyncio
-    async def test_fetch_market_catalog_rows_skips_non_dict(self) -> None:
+    async def test_fetch_market_catalog_rows_rejects_non_dict(self) -> None:
         with patch(
             "app.infrastructure.mods.catalog_client._http_get_json", new_callable=AsyncMock
         ) as mock_get:
@@ -3864,11 +3864,12 @@ class TestCCFetchMarketCatalogRows:
                 "items": [{"pkg_id": "p1"}, "not_dict", 42],
                 "total": 3,
             }
-            rows = await cc._fetch_market_catalog_rows()
-            assert len(rows) == 1
+            with pytest.raises(HTTPException) as exc_info:
+                await cc._fetch_market_catalog_rows()
+            assert exc_info.value.status_code == 502
 
     @pytest.mark.asyncio
-    async def test_fetch_market_catalog_rows_skips_no_pkg_id(self) -> None:
+    async def test_fetch_market_catalog_rows_rejects_no_pkg_id(self) -> None:
         with patch(
             "app.infrastructure.mods.catalog_client._http_get_json", new_callable=AsyncMock
         ) as mock_get:
@@ -3876,8 +3877,9 @@ class TestCCFetchMarketCatalogRows:
                 "items": [{"pkg_id": "p1"}, {"name": "no id"}],
                 "total": 2,
             }
-            rows = await cc._fetch_market_catalog_rows()
-            assert len(rows) == 1
+            with pytest.raises(HTTPException) as exc_info:
+                await cc._fetch_market_catalog_rows()
+            assert exc_info.value.status_code == 502
 
     @pytest.mark.asyncio
     async def test_fetch_market_catalog_rows_items_not_list_raises(self) -> None:

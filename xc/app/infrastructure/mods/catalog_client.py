@@ -219,6 +219,8 @@ async def _fetch_market_catalog_rows() -> list[dict[str, Any]]:
     """拉取与市场页一致的已上架商品（分页合并）。"""
     base = market_catalog_list_url()
     out: list[dict[str, Any]] = []
+    seen_packages: set[str] = set()
+    seen_catalog_ids: set[int] = set()
     offset = 0
     limit = 200
     total = None
@@ -245,10 +247,22 @@ async def _fetch_market_catalog_rows() -> list[dict[str, Any]]:
                 raise HTTPException(status_code=502, detail="市场 Catalog 提前返回空页")
             for raw in items:
                 if not isinstance(raw, dict):
-                    continue
+                    raise HTTPException(status_code=502, detail="市场 Catalog 商品行不是对象")
+                pkg_id = raw.get("pkg_id")
+                if not isinstance(pkg_id, str) or not pkg_id.strip():
+                    raise HTTPException(status_code=502, detail="市场 Catalog 商品身份无效")
                 row = _market_item_to_package_row(raw)
-                if row:
-                    out.append(row)
+                if row is None:
+                    raise HTTPException(status_code=502, detail="市场 Catalog 商品身份无效")
+                catalog_id = raw.get("id")
+                if row["pkg_id"] in seen_packages or (
+                    type(catalog_id) is int and catalog_id > 0 and catalog_id in seen_catalog_ids
+                ):
+                    raise HTTPException(status_code=502, detail="市场 Catalog 商品身份重复")
+                seen_packages.add(row["pkg_id"])
+                if type(catalog_id) is int and catalog_id > 0:
+                    seen_catalog_ids.add(catalog_id)
+                out.append(row)
             offset += len(items)
             if offset == total:
                 return out
