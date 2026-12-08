@@ -941,3 +941,15 @@ it('shows pending document versions in the original conversation with exact down
   expect(targets).toEqual(files.map(f => ({ run_id: f.run_id, artifact_id: f.artifact_id, sha256: f.metadata.sha256 })))
   expect(wrapper.text()).not.toContain('已核验中间成果')
 })
+
+it('redacts historical database failure in bubble, folded diagnostics and recovery', () => {
+  const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [
+    { role: 'ai', content: '处理失败：(psycopg2.errors.UndefinedColumn) private_table.secret [SQL: SELECT secret FROM private_table] [parameters: {"user_id_1": 1}]',
+      time: '12:00', workflowAction: 'failed' },
+  ] } })
+  expect(wrapper.text()).toContain('CHAT_DATABASE_ERROR')
+  expect(wrapper.text()).not.toContain('private_table')
+  expect(wrapper.text()).not.toContain('user_id_1')
+  expect(wrapper.text()).not.toContain('已执行但结果未知')
+  expect(wrapper.get('[data-testid="chat-safe-diagnostic"]').attributes('open')).toBeUndefined()
+})

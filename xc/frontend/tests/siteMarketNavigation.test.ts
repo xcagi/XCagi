@@ -219,3 +219,27 @@ it('customer-first navigation retains original technical records through the dev
   expect(hall.querySelector('#hall-customer-progress')?.closest('details')).toBeNull()
   expect(hall.querySelector('#hall-customer-team')?.closest('details')).toBeNull()
 })
+
+
+it('customer case page separates product evidence and scenarios from authorized customer outcomes', () => {
+  const page = parse(readFileSync(join(site, 'cases.html'), 'utf8'))
+  const scenarios = page.querySelector('#scenarios')!
+  expect(scenarios.textContent).toContain('并非客户实绩')
+  expect(scenarios.querySelectorAll('[data-industry]')).toHaveLength(4)
+  const evidence = page.querySelector('section[aria-labelledby="product-evidence-title"]')!
+  expect(evidence.textContent).toContain('不代表客户签收')
+  expect(Array.from(evidence.querySelectorAll('a'), a => a.getAttribute('href'))).toEqual(['/verify.html', '/download', '/download/releases', '/market/ai-store', '/solutions.html#online-consultation'])
+  const authorized = page.querySelector('section[aria-labelledby="verified-title"]')!
+  expect(authorized.textContent).toContain('暂无获准公开的客户案例')
+  expect(authorized.querySelectorAll('.case-card')).toHaveLength(0)
+})
+
+it('the shared market distinguishes pending and failed counts from a verified empty display', () => {
+  const surface = readFileSync(join(process.cwd(), 'src/views/mod-store/MarketStoreSurface.vue'), 'utf8')
+  const marketView = readFileSync(join(site, 'MODstore_deploy/market/src/views/AiStoreView.vue'), 'utf8')
+  expect(surface.match(/v-if="loading && !items.length">正在读取目录/g)).toHaveLength(2)
+  expect(surface.match(/v-else-if="loadError && !items.length">结果数量待确认/g)).toHaveLength(2)
+  expect(surface).toContain('v-else-if="items.length === 0" class="state-msg muted"><slot name="empty">')
+  expect(marketView).toContain('!appliedQ && !advancedFilterCount && !filterPurchased" #empty')
+  expect(marketView).toContain('/solutions.html#online-consultation')
+})

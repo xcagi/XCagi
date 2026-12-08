@@ -437,6 +437,8 @@ def _persist_compat_chat_turn(body: XcagiCompatChatBody, payload: dict[str, Any]
 
 
 async def execute_compat_chat(request: Request, body: XcagiCompatChatBody) -> Payload:
+    from app.application.agent_runtime.runtime_error_surface import redact_chat_database_errors
+
     body = await asyncio.to_thread(_prepare_compat_chat_body, request, body)
     try:
         with (
@@ -456,6 +458,8 @@ async def execute_compat_chat(request: Request, body: XcagiCompatChatBody) -> Pa
                 else "对话执行失败"
             )
         )
+        safe_detail = redact_chat_database_errors(exc.detail)
+        message = redact_chat_database_errors(message)
         failure = {"success": False, "response": message}
         if metadata:
             failure["route_metadata"] = metadata
@@ -467,7 +471,11 @@ async def execute_compat_chat(request: Request, body: XcagiCompatChatBody) -> Pa
                 detail={"message": message, "route_metadata": metadata},
                 headers=exc.headers,
             ) from None
+        if safe_detail != exc.detail:
+            raise HTTPException(status_code=exc.status_code, detail=safe_detail, headers=exc.headers) from None
         raise
+    if payload.get("success") is False:
+        payload = redact_chat_database_errors(payload)
     metadata = request_route_metadata(request)
     if metadata:
         payload["route_metadata"] = metadata
@@ -483,12 +491,25 @@ async def execute_compat_chat_batch(request: Request, body: XcagiCompatChatBatch
         request_llm_mode(body.mode),
         llm_client_factory_scope(lambda: create_modstore_openai_client_from_request(request)),
     ):
-        return await _execute_compat_chat_batch_impl(request, body)
+        from app.application.agent_runtime.runtime_error_surface import redact_chat_database_errors
+
+        payload = await _execute_compat_chat_batch_impl(request, body)
+        if payload.get("success") is False:
+            return redact_chat_database_errors(payload)
+        if isinstance(payload.get("results"), list):
+            payload["results"] = [
+                redact_chat_database_errors(item)
+                if isinstance(item, dict) and item.get("success") is False else item
+                for item in payload["results"]
+            ]
+        return payload
 
 
 async def compat_chat_stream_async(
     request: Request, body: XcagiCompatChatBody, *, ai_tier: str | None = None
 ) -> AsyncGenerator[bytes, None]:
+    from app.application.agent_runtime.runtime_error_surface import redact_chat_database_errors
+
     body = await asyncio.to_thread(_prepare_compat_chat_body, request, body)
     assert_p2_elevated_claim_or_raise(request)
     stream = CompatStream(
@@ -537,6 +558,12 @@ async def compat_chat_stream_async(
                                 continue
                             if not isinstance(item, dict):
                                 continue
+                            if item.get("type") == "error" or (
+                                item.get("type") == "done"
+                                and isinstance(item.get("result"), dict)
+                                and item["result"].get("success") is False
+                            ):
+                                item = redact_chat_database_errors(item)
                             item["turn_id"] = turn_id
                             nested = item.get("result")
                             observed_run_id = str(

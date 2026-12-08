@@ -3,6 +3,13 @@
  *
  * 与 AgentRunTrace 共用，避免两套渲染各写一份映射后逐渐漂移。
  */
+import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
+
+/** P004/P005: shared implementation, deployment-specific assistant identity. */
+export function executionActorLabel(text: string, admin = isAdminConsoleSpa()): string {
+  return text.replace(/^小[CX](?=正在|等待)/, admin ? '小X' : '小C')
+}
+
 const HOST_TOOL_LABELS = new Map<string, string>([
   ['execute_action', '执行任务'],
   ['assess_task', '评估任务'],
@@ -92,7 +99,7 @@ export function executionProgressDisplayText(raw: unknown, fallback = '执行记
   const exact = HOST_TOOL_LABELS.get(key)
   if (exact) return exact
   const text = value.replace(/(?:[\w.-]+__)*\bexecute[ _-]+action\b/gi, '执行任务')
-  return HAS_CHINESE.test(text) ? text : fallback
+  return executionActorLabel(HAS_CHINESE.test(text) ? text : fallback)
 }
 
 function activityKey(raw: unknown): string {
@@ -105,6 +112,10 @@ export function isToolActivityLabel(raw: unknown): boolean {
 }
 
 export function executionActivityLabel(raw: unknown, fallback = '小C正在执行…'): string {
+  return executionActorLabel(rawExecutionActivityLabel(raw, fallback))
+}
+
+function rawExecutionActivityLabel(raw: unknown, fallback: string): string {
   const value = String(raw ?? '').trim()
   const key = activityKey(value)
   const active = new Map<string, string>([
@@ -132,9 +143,9 @@ export function executionActivityLabel(raw: unknown, fallback = '小C正在执�
 
 export function executionToolTitle(toolId: string, action: string, state: string, fallback: string): string {
   if (![toolId, action].some(value => labelKey(value) === 'execute_action')) return fallback
-  if (state === 'running') return '小C正在执行…'
-  if (state === 'waiting') return '小C正在等待确认'
-  if (state === 'unknown') return '小C等待结果核对'
+  if (state === 'running') return executionActorLabel('小C正在执行…')
+  if (state === 'waiting') return executionActorLabel('小C正在等待确认')
+  if (state === 'unknown') return executionActorLabel('小C等待结果核对')
   return '执行任务'
 }
 

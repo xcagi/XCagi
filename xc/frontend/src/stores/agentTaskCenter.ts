@@ -61,6 +61,11 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   const stale = ref(true)
   const lastVerifiedAt = ref(0)
   const error = ref('')
+  type DetailRead = { taskId: string; status: 'idle' | 'loading' | 'ready' | 'failed'; message: string }
+  const detailRead = ref<DetailRead>({ taskId: '', status: 'idle', message: '' })
+  const selectedDetailRead = computed<DetailRead>(() => detailRead.value.taskId === selectedTaskId.value
+    ? detailRead.value
+    : { taskId: selectedTaskId.value, status: 'idle', message: '' })
   const runtime = ref<AgentTaskRuntime>({ running: false, max_workers: 4, active_count: 0 })
   let stream: AuthenticatedEventStream | null = null
   let reconnectTimer: number | null = null
@@ -174,17 +179,23 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     const requestedTaskId = selectedTaskId.value
     const requestedScopeVersion = scopeVersion
     const requestVersion = ++detailRequestVersion
+    detailRead.value = { taskId: requestedTaskId, status: 'loading', message: '' }
     const isCurrent = () =>
       requestedScopeVersion === scopeVersion && requestedTaskId === selectedTaskId.value && requestVersion === detailRequestVersion
     try {
       const response = await agentRunsApi.getTask(requestedTaskId)
       if (!isCurrent()) return
-      if (response.success === false || !response.data) throw new Error('任务详情读取失败，请刷新核对')
+      if (response.success === false || response.data?.task_id !== requestedTaskId || typeof response.data.status !== 'string') {
+        throw new Error('任务详情读取失败，请刷新核对')
+      }
       const summary = tasks.value.find((task) => task.task_id === requestedTaskId)
       selectedTask.value = mergeTaskSnapshot(mergeTaskSnapshot(response.data, summary), selectedTask.value)
+      detailRead.value = { taskId: requestedTaskId, status: 'ready', message: '' }
       error.value = ''
     } catch (reason) {
       if (!isCurrent()) return
+      const message = reason instanceof Error && reason.message ? reason.message : '任务详情读取失败，请刷新核对'
+      detailRead.value = { taskId: requestedTaskId, status: 'failed', message }
       error.value = errorMessage(reason)
     }
   }
@@ -225,6 +236,8 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function showTaskList(): void {
+    detailRequestVersion += 1
+    detailRead.value = { taskId: '', status: 'idle', message: '' }
     selectedTask.value = null
     selectedTaskId.value = ''
   }
@@ -357,6 +370,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     if (authPaused) return
     authPaused = true
     scopeVersion += 1
+    detailRead.value = { taskId: '', status: 'idle', message: '' }
     error.value = ''
     tasks.value = []
     selectedTask.value = null
@@ -438,6 +452,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     const shouldRestart = started
     stop()
     scopeVersion += 1
+    detailRead.value = { taskId: '', status: 'idle', message: '' }
     refreshInFlight = null
     snapshotRevision += 1
     lastVerifiedAt.value = 0
@@ -467,6 +482,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     stale,
     lastVerifiedAt,
     error,
+    selectedDetailRead,
     runtime,
     attentionCount,
     unreadCount,

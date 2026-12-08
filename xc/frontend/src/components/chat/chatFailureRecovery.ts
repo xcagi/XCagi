@@ -61,7 +61,7 @@ export function chatFailureRecoveryText(execution?: ChatExecutionLike): string {
     case 'succeeded':
       return '请先核对上方错误和任务状态。重试只会重新请求模型，已提交的业务操作不会再次执行，也不会撤销。'
     default:
-      return '已执行但结果未知，请先核对业务结果，不要重复提交。'
+      return '本轮执行结果未知，请先核对业务结果，不要重复提交。'
   }
 }
 
@@ -72,4 +72,18 @@ export function modelOutcomeFromText(text: string): 'healthy' | 'degraded' | 'ig
     return 'degraded'
   }
   return 'healthy'
+}
+
+
+const CHAT_DB_DIAGNOSTIC = /(?:\b(?:psycopg2?|sqlalchemy)\.(?:errors|exc)\.|\b(?:sqlite3|asyncpg)\.(?:[A-Za-z]+Error|exceptions\.)|\[\s*(?:SQL|parameters)\s*:|\bsqlalche\.me\/e\/)/i
+export const CHAT_DATABASE_ERROR = 'CHAT_DATABASE_ERROR'
+export const CHAT_DATABASE_ERROR_TEXT = 'CHAT_DATABASE_ERROR：数据库服务异常，请联系管理员核对。'
+
+export function hasChatDatabaseFailure(raw: string): boolean {
+  return raw.includes(CHAT_DATABASE_ERROR) || CHAT_DB_DIAGNOSTIC.test(raw)
+}
+
+/** History may contain unsanitized legacy exceptions. Never display or copy their details. */
+export function safeChatFailureBody(raw: string): string {
+  return hasChatDatabaseFailure(raw) ? CHAT_DATABASE_ERROR_TEXT : raw
 }
