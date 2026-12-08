@@ -97,7 +97,9 @@ function load() {
   clear()
   const key = source.value
   return run(async signal => {
-    plan.value = await collectPlan(key, after => request('?' + new URLSearchParams({ source_ref: key, after }), signal))
+    const result = await collectPlan(key, after => request('?' + new URLSearchParams({ source_ref: key, after }), signal))
+    signal.throwIfAborted()
+    plan.value = result
   })
 }
 function openDetail() {
@@ -107,6 +109,7 @@ function openDetail() {
   if (!row) return
   return run(async signal => {
     const result = await request('/' + encodeURIComponent(row.code), signal)
+    signal.throwIfAborted()
     if (result.code !== row.code || !Array.isArray(result.receipts)) throw new Error('收储批次回执不匹配')
     summarizePlan([result], source.value)
     detail.value = result
@@ -127,6 +130,7 @@ function submit() {
     try {
       await request(path + '/receipts/' + encodeURIComponent(receipt.code) + '/resolution', signal, body)
       const result = await request(path, signal)
+      signal.throwIfAborted()
       if (!resolutionMatches(result, row, receipt, body)) throw new Error('处置凭证读回不一致')
       detail.value = result; resetTarget()
       notice.value = '已登记并读回核对处置凭证；请重新核对整个计划。'
