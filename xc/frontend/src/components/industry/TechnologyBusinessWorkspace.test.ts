@@ -36,3 +36,41 @@ it('submits industry fields and shows a rejected transition without advancing th
     wrapper.unmount()
   }
 })
+
+it('keeps the original draft visible and reloads its signed replacement receipt', async () => {
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  const mod = 'software-information-industry'
+  const draft = { code: 'old', data: {}, metrics: {}, stage: 0, status: 'prepared', revision: 1 }
+  const supersession = { replacement_code: 'signed', reason: '复测通过且客户签收', recorded_at: '2026-12-08T00:00:00Z', actor_id: 7 }
+  const linked = { ...draft, revision: 2, supersession }
+  fetch.mockResolvedValueOnce(Response.json({ name: '工作区', entities: [{
+    id: 'deliveries', label: '交付', fields: [], statuses: ['prepared', 'submitted', 'accepted'],
+    metrics: {}, supersede_failed_drafts: true,
+  }] }))
+    .mockResolvedValueOnce(Response.json({ records: [draft], next_after: null }))
+    .mockResolvedValueOnce(Response.json(linked))
+    .mockResolvedValueOnce(Response.json({ records: [linked], next_after: null }))
+
+  const wrapper = mount(Workspace, { props: { modId: mod } })
+  try {
+    await flushPromises()
+    const form = wrapper.get('details form')
+    expect(form.get('button').attributes('disabled')).toBeDefined()
+    const [code, reason] = form.findAll('input')
+    await code.setValue('signed')
+    await reason.setValue('复测通过且客户签收')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(fetch.mock.calls[2][0]).toBe('/api/mod/software-information-industry/workspace/deliveries/old/supersede')
+    expect(JSON.parse(fetch.mock.calls[2][1]!.body as string)).toEqual({
+      revision: 1, replacement_code: 'signed', reason: '复测通过且客户签收',
+    })
+    expect(wrapper.get('tbody').text()).toContain('替代交付 signed')
+    expect(wrapper.get('tbody').text()).toContain('经办人 7')
+    expect(wrapper.get('tbody').text()).toContain('复测通过且客户签收')
+    expect(wrapper.find('tbody button').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
