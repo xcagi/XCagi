@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from typing import Literal, cast
 
 from fastapi import Request
@@ -31,14 +32,19 @@ def client_shell_from_request(request: HTTPConnection) -> str:
     return ENTERPRISE_SHELL
 
 
-def session_cookie_name_for_shell(shell: str) -> str:
+def session_cookie_name_for_shell(
+    shell: str, *, environ: Mapping[str, str] | None = None
+) -> str:
+    env = os.environ if environ is None else environ
     if shell == ADMIN_SHELL:
-        return (os.environ.get("ADMIN_SESSION_COOKIE_NAME") or "admin_session_id").strip()
-    return (os.environ.get("SESSION_COOKIE_NAME") or "session_id").strip()
+        return (env.get("ADMIN_SESSION_COOKIE_NAME") or "admin_session_id").strip()
+    return (env.get("SESSION_COOKIE_NAME") or "session_id").strip()
 
 
-def session_cookie_name_for_request(request: HTTPConnection) -> str:
-    return session_cookie_name_for_shell(client_shell_from_request(request))
+def session_cookie_name_for_request(
+    request: HTTPConnection, *, environ: Mapping[str, str] | None = None
+) -> str:
+    return session_cookie_name_for_shell(client_shell_from_request(request), environ=environ)
 
 
 def _allow_bearer_as_session_id() -> bool:
@@ -63,23 +69,27 @@ def resolve_session_id_from_request(request: Request) -> str:
 def attach_session_cookie(
     response: Response,
     session_id: str | None,
-    request: Request,
+    request: Request | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
 ) -> Response:
     sid = (session_id or "").strip()
     if not sid:
         return response
-    cookie_name = session_cookie_name_for_request(request)
-    max_age = int(os.environ.get("SESSION_COOKIE_MAX_AGE", "315360000"))
+    env = os.environ if environ is None else environ
+    shell = client_shell_from_request(request) if request is not None else ENTERPRISE_SHELL
+    cookie_name = session_cookie_name_for_shell(shell, environ=env)
+    max_age = int(env.get("SESSION_COOKIE_MAX_AGE", "315360000"))
     response.set_cookie(
         key=cookie_name,
         value=sid,
         max_age=max_age,
-        httponly=os.environ.get("SESSION_COOKIE_HTTPONLY", "1") not in ("0", "false", "False"),
-        secure=os.environ.get("SESSION_COOKIE_SECURE", "").lower() in ("1", "true", "yes"),
+        httponly=env.get("SESSION_COOKIE_HTTPONLY", "1") not in ("0", "false", "False"),
+        secure=env.get("SESSION_COOKIE_SECURE", "").lower() in ("1", "true", "yes"),
         samesite=cast(
             "Literal['lax', 'strict', 'none']",
-            os.environ.get("SESSION_COOKIE_SAMESITE", "lax").strip().lower()
-            if os.environ.get("SESSION_COOKIE_SAMESITE", "lax").strip().lower()
+            env.get("SESSION_COOKIE_SAMESITE", "lax").strip().lower()
+            if env.get("SESSION_COOKIE_SAMESITE", "lax").strip().lower()
             in {"lax", "strict", "none"}
             else "lax",
         ),
@@ -88,8 +98,14 @@ def attach_session_cookie(
     return response
 
 
-def clear_session_cookie(response: Response, request: Request) -> Response:
-    cookie_name = session_cookie_name_for_request(request)
+def clear_session_cookie(
+    response: Response,
+    request: Request | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> Response:
+    shell = client_shell_from_request(request) if request is not None else ENTERPRISE_SHELL
+    cookie_name = session_cookie_name_for_shell(shell, environ=environ)
     response.delete_cookie(cookie_name, path="/")
     return response
 

@@ -433,7 +433,7 @@ async def test_password_flow_forwards_verified_invitation_inputs_and_late_helper
     auth = MagicMock()
     jit = MagicMock(return_value=True)
     email = MagicMock(return_value="late@example.test")
-    cookie = MagicMock(side_effect=lambda response, _sid: response)
+    cookie = MagicMock(side_effect=lambda response, _sid, _request: response)
     monkeypatch.setattr("app.application.auth_app_service.get_auth_app_service", lambda: auth)
     monkeypatch.setattr(routes, "_jit_create_local_user_for_enterprise", jit)
     monkeypatch.setattr(routes, "_market_user_email_from_raw", email)

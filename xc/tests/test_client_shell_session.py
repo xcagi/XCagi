@@ -74,3 +74,70 @@ def test_attach_session_cookie_writes_separate_names() -> None:
     assert admin_resp.headers.get("set-cookie", "").startswith("admin_session_id=")
     assert ent_resp.headers.get("set-cookie", "").startswith("session_id=")
     assert session_cookie_name_for_shell(ADMIN_SHELL) == "admin_session_id"
+
+
+
+def test_password_login_cookie_roundtrip_and_logout_are_shell_isolated(monkeypatch) -> None:
+    """Exercise the real route wiring, not just the cookie helper."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from app.fastapi_routes.domains.auth import routes
+
+    monkeypatch.delenv("SESSION_COOKIE_NAME", raising=False)
+    monkeypatch.delenv("ADMIN_SESSION_COOKIE_NAME", raising=False)
+    monkeypatch.delenv("SESSION_COOKIE_SECURE", raising=False)
+    monkeypatch.setattr("app.mod_sdk.product_skus.resolve_product_sku", lambda: "enterprise")
+
+    async def login(**kwargs):
+        kind = kwargs["account_kind"]
+        return {"success": True, "session_id": f"{kind}-session", "account_kind": kind}, None
+
+    monkeypatch.setattr("app.application.enterprise_login_flow.run_market_first_login", AsyncMock(side_effect=login))
+    service = MagicMock()
+    service.logout.return_value = True
+    monkeypatch.setattr("app.application.auth_app_service.get_auth_app_service", lambda: service)
+    monkeypatch.setattr("app.fastapi_routes.market_account.clear_session_market_token", MagicMock())
+    monkeypatch.setattr("app.enterprise.mod_entitlements.clear_session_entitlements", MagicMock())
+
+    app = FastAPI()
+    app.add_api_route("/api/auth/login", routes.auth_login, methods=["POST"])
+    app.add_api_route("/api/auth/logout", routes.auth_logout, methods=["POST"])
+
+    @app.get("/session-readback")
+    def readback(request: Request):
+        return {"session_id": session_id_from_request(request)}
+
+    with TestClient(app) as client:
+        enterprise = {"X-XCMAX-Client-Shell": "enterprise"}
+        admin = {"X-XCMAX-Client-Shell": "admin"}
+        for shell, headers in (("enterprise", enterprise), ("admin", admin)):
+            response = client.post(
+                "/api/auth/login",
+                headers=headers,
+                json={"username": "fixture", "password": "fixture-password", "account_kind": shell},
+            )
+            assert response.status_code == 200
+            assert response.json()["success"] is True
+            cookie = "admin_session_id" if shell == "admin" else "session_id"
+            assert client.cookies.get(cookie) == f"{shell}-session"
+            assert "HttpOnly" in response.headers["set-cookie"]
+            assert client.get("/session-readback", headers=headers).json() == {
+                "session_id": f"{shell}-session"
+            }
+
+        assert client.get("/session-readback", headers=enterprise).json() == {
+            "session_id": "enterprise-session"
+        }
+        assert client.get("/session-readback", headers=admin).json() == {
+            "session_id": "admin-session"
+        }
+        response = client.post("/api/auth/logout", headers=admin)
+        assert response.status_code == 200
+        service.logout.assert_called_once_with("admin-session")
+        assert client.get("/session-readback", headers=admin).json() == {"session_id": ""}
+        assert client.get("/session-readback", headers=enterprise).json() == {
+            "session_id": "enterprise-session"
+        }

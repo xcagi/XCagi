@@ -301,7 +301,7 @@ class Registration:
             username, "enterprise" if sku == "enterprise" else "personal", industry_id, budget_range
         )
         payload = {"success": True, **result}
-        return self.attach_cookie(JSONResponse(payload), result.get("session_id"))
+        return self.attach_cookie(JSONResponse(payload), result.get("session_id"), request)
 
 
 def market_user_email(raw: object) -> str:
