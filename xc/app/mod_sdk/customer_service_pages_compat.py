@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
+from app.mod_sdk.mod_views_compat import _manifest_config_flag_enabled
 from app.utils.deployment import env_flag as _truthy_env
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -26,16 +26,7 @@ def is_customer_service_pages_via_mod_enabled() -> bool:
         return False
     if _truthy_env("XCAGI_CUSTOMER_SERVICE_PAGES_VIA_MOD"):
         return True
-    mod_dir = _resolve_mod_dir()
-    if not mod_dir:
-        return False
-    try:
-        cfg = (
-            json.loads((mod_dir / "manifest.json").read_text(encoding="utf-8")).get("config") or {}
-        )
-        return isinstance(cfg, dict) and cfg.get("customer_service_pages_via_mod") is True
-    except RECOVERABLE_ERRORS:
-        return False
+    return _manifest_config_flag_enabled(_resolve_mod_dir(), "customer_service_pages_via_mod")
 
 
 def list_customer_service_pages_registry() -> dict[str, Any]:
