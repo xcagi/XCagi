@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
+from anyio import CancelScope, CapacityLimiter
+from anyio.lowlevel import RunVar
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
 
@@ -23,6 +27,11 @@ router = APIRouter(prefix="/api/attachments", tags=["attachments"])
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_BATCH_FILES = 200
 _CHUNK_BYTES = 1024 * 1024
+
+
+# Keep at most two decoded workbooks resident per event loop while one is writing.
+# Both jobs still use the host's existing shared thread pool.
+_UPLOAD_WORKERS: RunVar[CapacityLimiter] = RunVar("attachment_ingest_workers")
 
 
 class _TooLarge(Exception):
@@ -126,17 +135,57 @@ async def _ingest(
     except _TooLarge:
         target.unlink(missing_ok=True)
         return {**base, "status": "too_large", "message": "文件超过 50MB 上限"}
+    limiter = _UPLOAD_WORKERS.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(2)
+        _UPLOAD_WORKERS.set(limiter)
+    async with limiter:
+        stopped = threading.Event()
+        worker = asyncio.create_task(
+            run_in_threadpool(
+                _parse_and_save, target, name, upload.content_type, store, identity, stopped
+            )
+        )
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            stopped.set()
+            # The caller owns target's temporary directory. Preserve it until the reader
+            # exits or a save already in progress has finished its original ELT registration.
+            with CancelScope(shield=True):
+                while not worker.done():
+                    try:
+                        await asyncio.wait({worker})
+                    except asyncio.CancelledError:
+                        continue
+            if not worker.cancelled():
+                worker.exception()
+            raise
+
+
+def _parse_and_save(
+    target: Path,
+    name: str,
+    content_type: str | None,
+    store: ArtifactStore,
+    identity: tuple[int | None, int] | None,
+    stopped: threading.Event,
+) -> dict[str, Any]:
+    if stopped.is_set():
+        raise asyncio.CancelledError
+    base = {"name": name}
     try:
-        # Parsing is synchronous; use the existing bounded ASGI worker pool.
-        record = await run_in_threadpool(parse_file, target, name=name)
+        record = parse_file(target, name=name)
     except TemporaryDocument as exc:
         return {**base, "status": "skipped", "message": str(exc)}
     except UnsupportedDocument as exc:
         return {**base, "status": "unsupported", "message": str(exc)}
     except (OSError, ValueError) as exc:
         return {**base, "status": "failed", "message": f"解析失败: {exc}"}
+    if stopped.is_set():
+        raise asyncio.CancelledError
     store.save(record, uploaded=True)
-    elt_upload_id = _register_elt_upload(target, name, upload.content_type, identity)
+    elt_upload_id = _register_elt_upload(target, name, content_type, identity)
     return {
         **base,
         "status": "ok",
