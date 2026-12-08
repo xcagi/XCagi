@@ -26,6 +26,8 @@ from app.application.agent_orchestrator.task_execution_models import (
     _deadline,
     approval_deadline_elapsed,
     approval_request_time,
+    cancellation_preserves_unknown,
+    require_execution_identity,
     same_execution_run,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -79,6 +81,8 @@ class InMemoryTaskExecutionRepository:
     ) -> AgentTaskExecution:
         now = utc_now_iso()
         with self._lock:
+            row = self._rows.get(run.run_id)
+            require_execution_identity(run, row)
             if idempotency_key:
                 prior = self._book.claim_key(
                     "agent",
@@ -89,7 +93,6 @@ class InMemoryTaskExecutionRepository:
                 )
                 if prior and prior in self._rows:
                     return copy.deepcopy(self._rows[prior])
-            row = self._rows.get(run.run_id)
             previous = row.state if row is not None else "created"
             if row is None:
                 row = AgentTaskExecution(
@@ -148,6 +151,7 @@ class InMemoryTaskExecutionRepository:
             key = ("agent", tenant_id_of_run(run), run.run_id)
             previous = copy.deepcopy(self._book.rows.get(key))
             row = copy.deepcopy(self._rows.get(run.run_id))
+            require_execution_identity(run, row)
             if initial and (row is not None or (previous is not None and any(previous.values()))):
                 raise ValueError("原任务已存在执行记录，不能再次首次入队")
             if run.status == "paused":
@@ -159,7 +163,15 @@ class InMemoryTaskExecutionRepository:
                     # The current worker settles a claimed execution. Terminal receipts stay final.
                     yield
                     return
-            if row is not None and (
+            if run.status == "cancelled":
+                from app.application.agent_orchestrator.task_dispatcher import (
+                    current_worker_execution_repository,
+                )
+
+                if current_worker_execution_repository() is not None:
+                    yield
+                    return
+            if run.status != "cancelled" and row is not None and (
                 row.state in LEASED_STATES or row.lease_owner or row.lease_expires_at
             ):
                 raise LegacyTransitionError("任务执行器仍持有执行权，请等待结果核对")
@@ -173,6 +185,10 @@ class InMemoryTaskExecutionRepository:
                         raise LegacyTransitionError("当前执行状态不能恢复入队")
                     if self.enqueue(run, requested_by=run.user_id).state != "queued":
                         raise LegacyTransitionError("执行队列未接受恢复请求")
+                elif row is not None and run.status == "cancelled":
+                    self.transition(
+                        run.run_id, "cancelled", error_code="cancelled", expected_run=run
+                    )
                 elif row is not None:
                     target = "waiting_approval" if run.status == "waiting_user" else run.status
                     if self.transition(run.run_id, target) is None:
@@ -345,11 +361,20 @@ class InMemoryTaskExecutionRepository:
         state: str,
         *,
         error_code: str = "",
+        expected_run: AgentRun | None = None,
     ) -> AgentTaskExecution | None:
         with self._lock:
             row = self._rows.get(str(run_id or ""))
+            if expected_run is not None:
+                require_execution_identity(expected_run, row)
             if row is None:
                 return None
+            if (
+                expected_run is not None
+                and state == "cancelled"
+                and cancellation_preserves_unknown(row)
+            ):
+                return copy.deepcopy(row)
             return self._transition_locked(row, state, error_code=error_code)
 
     def _transition_locked(

@@ -18,7 +18,10 @@ from app.application.agent_orchestrator.run_models import AgentRun, agent_run_fr
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.runtime_context import merge_runtime_context
 from app.application.agent_orchestrator.session_renewal import renew_approval_session
-from app.application.agent_orchestrator.task_execution_models import xiaox_queue_outcome
+from app.application.agent_orchestrator.task_execution_models import (
+    require_execution_identity,
+    xiaox_queue_outcome,
+)
 from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
@@ -339,6 +342,9 @@ def retry_and_enqueue(
                 states.add("queued")
             fence = db.query(AgentTaskExecutionRecord).filter(
                 AgentTaskExecutionRecord.run_id == run_id,
+                AgentTaskExecutionRecord.task_id == execution.task_id,
+                AgentTaskExecutionRecord.tenant_id == execution.tenant_id,
+                AgentTaskExecutionRecord.user_id == execution.user_id,
                 AgentTaskExecutionRecord.state.in_(states),
                 AgentTaskExecutionRecord.execution_count == execution.execution_count,
                 or_(
@@ -369,13 +375,13 @@ def retry_and_enqueue(
             return None
         old_payload = record.payload_json
         run = agent_run_from_dict(json.loads(old_payload))
+        require_execution_identity(run, execution)
         if run.status not in {"failed", "blocked"}:
             return run
         if error := safe_continuation_error(run):
             raise ApprovalGrantError(error)
         if verification_lease_token:
             from app.application.agent_orchestrator.stale_run_reconciler import _owns_current_task
-            from app.application.agent_orchestrator.task_context import task_id_of_run
             from app.application.agent_orchestrator.task_models import tenant_id_of_run
             from app.application.agent_orchestrator.verification_recovery import (
                 VERIFICATION_RECOVERY_KEY,
@@ -400,8 +406,6 @@ def retry_and_enqueue(
                 execution is None
                 or recovery.get("lease_token") != verification_lease_token
                 or principal_id != run.user_id
-                or (execution.task_id, execution.user_id, execution.tenant_id)
-                != (task_id_of_run(run), run.user_id, tenant_id_of_run(run))
                 or runtime_context
                 or authenticated_binding is not None
                 or authenticated_actor_binding is not None
@@ -489,6 +493,9 @@ def resume_and_enqueue(
                 db.query(AgentTaskExecutionRecord)
                 .filter(
                     AgentTaskExecutionRecord.run_id == run_id,
+                    AgentTaskExecutionRecord.task_id == execution.task_id,
+                    AgentTaskExecutionRecord.tenant_id == execution.tenant_id,
+                    AgentTaskExecutionRecord.user_id == execution.user_id,
                     AgentTaskExecutionRecord.state == execution.state,
                     AgentTaskExecutionRecord.execution_count == execution.execution_count,
                     AgentTaskExecutionRecord.lease_owner == execution.lease_owner,
@@ -506,6 +513,7 @@ def resume_and_enqueue(
             return None
         old_payload = record.payload_json
         run = agent_run_from_dict(json.loads(old_payload))
+        require_execution_identity(run, execution)
         if run.status != "paused":
             return run
         if requires_retry_reconciliation(run):

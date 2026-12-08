@@ -233,11 +233,11 @@ def _planning_generation(run: AgentRun) -> str:
 
 
 def _valid_planning_replacement(run: AgentRun, previous: AgentRun) -> bool:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.clarification import (
         find_waiting_step,
         is_planning_clarification,
     )
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     waiting = find_waiting_step(previous)
     event = run.events[-1] if run.events else None
@@ -1152,6 +1152,12 @@ class SQLAlchemyAgentRunRepository:
         from sqlalchemy import inspect
 
         from app.application.agent_orchestrator.run_state_dimensions import control_command_matches
+        from app.application.agent_orchestrator.task_dispatcher import (
+            current_worker_execution_repository,
+        )
+        from app.application.agent_orchestrator.task_execution_models import (
+            require_execution_identity,
+        )
         from app.db.models.agent import (
             AgentRunRecord,
             AgentTaskExecutionRecord,
@@ -1160,7 +1166,7 @@ class SQLAlchemyAgentRunRepository:
         with self.transaction() as db:
             # Dispatch/recovery take the queue fence before the run. Historical runs
             # may predate the queue schema or have no execution row.
-            has_queue = run.status == "paused" and inspect(db.connection()).has_table(
+            has_queue = inspect(db.connection()).has_table(
                 AgentTaskExecutionRecord.__tablename__
             )
             if has_queue:
@@ -1168,6 +1174,7 @@ class SQLAlchemyAgentRunRepository:
                     {AgentTaskExecutionRecord.updated_at: AgentTaskExecutionRecord.updated_at},
                     synchronize_session=False,
                 )
+                require_execution_identity(run, db.get(AgentTaskExecutionRecord, run.run_id))
             # Command publication takes this same fence. A newer pause/resume
             # must not be overwritten by an earlier cancellation observation.
             db.query(AgentRunRecord).filter_by(run_id=run.run_id).update(
@@ -1182,13 +1189,14 @@ class SQLAlchemyAgentRunRepository:
                     execution_queue_for_runs,
                 )
 
-                execution_queue_for_runs(self).park_unclaimed_in_session(db, run.run_id)
-            if (
-                saved
-                and run.status == "paused"
-                and command is not None
-                and command.status == "requested"
-            ):
+                queue = execution_queue_for_runs(self)
+                if run.status == "paused":
+                    queue.park_unclaimed_in_session(db, run.run_id)
+                elif current_worker_execution_repository() is None:
+                    queue._transition(
+                        run.run_id, "cancelled", error_code="cancelled", session=db, expected_run=run
+                    )
+            if saved and command is not None and command.status == "requested":
                 command.status = "applied"
                 command.applied_at = utc_now_iso()
             return saved

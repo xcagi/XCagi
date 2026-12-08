@@ -27,7 +27,10 @@ from app.application.agent_orchestrator.run_repository import get_agent_run_repo
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.runtime_context import RuntimeContextOwnershipError
 from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
-from app.application.agent_orchestrator.task_execution_models import same_execution_run
+from app.application.agent_orchestrator.task_execution_models import (
+    ExecutionControlConflict,
+    same_execution_run,
+)
 from app.application.agent_orchestrator.task_execution_repository import (
     get_task_execution_repository,
 )
@@ -751,10 +754,16 @@ def _control_agent_run(
 
     # Pause/cancel must be able to persist their command while another worker is
     # executing the run. Resume remains serialized with approval/retry mutations.
-    if action in {"pause", "cancel"}:
-        return apply_control()
-    with run_operation_lock(run_id):
-        return apply_control()
+    try:
+        if action in {"pause", "cancel"}:
+            return apply_control()
+        with run_operation_lock(run_id):
+            return apply_control()
+    except ExecutionControlConflict as exc:
+        return JSONResponse(
+            {"success": False, "message": str(exc), "reconciliation_required": True},
+            status_code=409,
+        )
 
 
 @router.post("/api/agent/runs/{run_id}/pause", response_model=None)

@@ -134,6 +134,13 @@ def project_execution_failure(
     current_run: AgentRun | None = None,
 ) -> _TaskResult:
     """Expose a stopped lease without rewriting business receipts or stored state."""
+    if (
+        execution is not None
+        and result.status == "cancelled"
+        and canonical_execution_state(execution.state) == "unknown"
+    ):
+        # The local stop is effective while already-started business effects await readback.
+        return replace(result, metadata={**result.metadata, "reconciliation_required": True})
     state = execution_stop_state(result, execution)
     if execution is None or not state:
         return result
@@ -407,6 +414,8 @@ def run_response(
             else None
         )
         extra: dict[str, Any] = {"capabilities": task_capabilities(run)}
+        if run.status == "cancelled" and run.metadata.get("reconciliation_required") is True:
+            extra["reconciliation_required"] = True
         if target := _feedback_target(run):
             extra["feedback_target"] = target
         command = repository.latest_task_control(run.run_id)
