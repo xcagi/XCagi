@@ -638,7 +638,7 @@ def verify_independent_result(
     # 走 artifact 完整性核验，而不是落入「无核验器」被判 blocked。
     shipment_generate = action == ("shipment_orders", "generate")
     inventory_action = step.tool_id == "inventory" and step.action in {
-        "stock_in", "stock_out", "setup_warehouse"
+        "stock_in", "stock_out", "setup_warehouse", "inventory_count"
     }
     dataset_ingest = action in {
         ("dataset_rag", "ingest_document"),

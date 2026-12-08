@@ -4,8 +4,8 @@ from sqlalchemy import func
 
 from app.db.models.mrp import ManufacturingOrder, ManufacturingWorkReport
 from app.db.session import get_db
+from app.domain.context.current_request import current_tenant_id
 from app.domain.task_lifecycle.write_authority import write_transaction_guard
-from app.infrastructure.tenant_scope import current_tenant_id
 
 
 def _records(db, order):

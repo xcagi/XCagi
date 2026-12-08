@@ -72,14 +72,24 @@ def ordered_employee_rows(conn, owner: str):
     exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name='attendance_employee_order'"
     ).fetchone()
-    query = (
-        "SELECT e.* FROM attendance_employees e LEFT JOIN attendance_employee_order o "
-        "ON o.employee_id=e.id AND o.owner_user_id=e.owner_user_id "
-        "WHERE e.owner_user_id=? ORDER BY o.rank IS NULL, o.rank, e.id"
-        if exists
-        else "SELECT * FROM attendance_employees WHERE owner_user_id=? ORDER BY id"
-    )
-    return conn.execute(query, (owner,)).fetchall()
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(attendance_employees)")}
+    # Scope the original rows first, including any additional columns in the roster.
+    if "hrm_departed_at" in columns:
+        roster = (
+            "WITH employees AS (SELECT * FROM attendance_employees "
+            "WHERE owner_user_id=? AND hrm_departed_at IS NULL) "
+        )
+    else:
+        roster = "WITH employees AS (SELECT * FROM attendance_employees WHERE owner_user_id=?) "
+    if exists:
+        ordered = (
+            "SELECT e.* FROM employees e LEFT JOIN attendance_employee_order o "
+            "ON o.employee_id=e.id AND o.owner_user_id=e.owner_user_id "
+            "ORDER BY o.rank IS NULL, o.rank, e.id"
+        )
+    else:
+        ordered = "SELECT * FROM employees ORDER BY id"
+    return conn.execute(roster + ordered, (owner,)).fetchall()
 
 
 def order_revision(rows) -> str:
