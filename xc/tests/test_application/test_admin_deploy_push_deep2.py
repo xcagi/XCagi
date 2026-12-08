@@ -178,7 +178,7 @@ class TestFetchJsonUrlDeep:
 class TestProbeEnterpriseRuntimeDeep:
     def test_runtime_error_returns_unreachable(self) -> None:
         with patch(
-            "app.domain.app_pure.admin_deploy_push.urllib.request.urlopen",
+            "app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open",
             side_effect=RuntimeError("unexpected"),
         ):
             result = _probe_enterprise_runtime()
@@ -187,7 +187,7 @@ class TestProbeEnterpriseRuntimeDeep:
 
     def test_timeout_returns_unreachable(self) -> None:
         with patch(
-            "app.domain.app_pure.admin_deploy_push.urllib.request.urlopen",
+            "app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open",
             side_effect=TimeoutError("timed out"),
         ):
             result = _probe_enterprise_runtime()
@@ -200,23 +200,23 @@ class TestProbeEnterpriseRuntimeDeep:
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)
         with patch(
-            "app.domain.app_pure.admin_deploy_push.urllib.request.urlopen",
+            "app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open",
             return_value=mock_resp,
         ):
             result = _probe_enterprise_runtime()
         assert result["reachable"] is False
 
-    def test_reachable_with_empty_body_fields(self) -> None:
+    def test_empty_object_is_not_an_enterprise_health_reply(self) -> None:
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps({}).encode()
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)
         with patch(
-            "app.domain.app_pure.admin_deploy_push.urllib.request.urlopen",
+            "app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open",
             return_value=mock_resp,
         ):
             result = _probe_enterprise_runtime()
-        assert result["reachable"] is True
+        assert result["reachable"] is False
         assert result["version"] == ""
         assert result["deploy_sha256"] == ""
 
