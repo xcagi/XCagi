@@ -9,6 +9,7 @@ from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
 
 import openpyxl
 
@@ -67,14 +68,17 @@ def _build_sheet(name: str, rows: Iterable[Sequence[Any]]) -> SheetInfo:
 
 
 def _parse_excel(path: Path) -> list[SheetInfo]:
-    workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
-        return [
-            _build_sheet(worksheet.title, worksheet.iter_rows(values_only=True))
-            for worksheet in workbook.worksheets
-        ]
-    finally:
-        workbook.close()
+        workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        try:
+            return [
+                _build_sheet(worksheet.title, worksheet.iter_rows(values_only=True))
+                for worksheet in workbook.worksheets
+            ]
+        finally:
+            workbook.close()
+    except BadZipFile as exc:
+        raise AttachmentParseError("Excel 文件损坏，无法读取工作簿") from exc
 
 
 def _decode_csv(body: bytes) -> str:

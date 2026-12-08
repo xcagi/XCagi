@@ -583,23 +583,31 @@ export const knowledgeBaseApi = {
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
-    let finished = false
+    let terminal: Record<string, unknown> | null = null
     const dispatch = (block: string) => {
       const event = /^event:\s*(.+)$/m.exec(block)?.[1]?.trim() || 'message'
+      if (!['meta', 'delta', 'done', 'error'].includes(event)) return
+      if (terminal !== null) throw new Error('stream event after done')
       const dataLine = /^data:\s*(.+)$/m.exec(block)?.[1] || ''
-      let data: Record<string, unknown> = {}
+      let decoded: unknown
       try {
-        data = dataLine ? JSON.parse(dataLine) : {}
+        decoded = JSON.parse(dataLine)
       } catch {
-        data = {}
+        throw new Error(`invalid stream ${event} data`)
       }
+      if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+        throw new Error(`invalid stream ${event} data`)
+      }
+      const data = decoded as Record<string, unknown>
       if (event === 'meta') handlers.onMeta?.(data)
       else if (event === 'delta') handlers.onDelta?.(String(data.text || ''))
       else if (event === 'done') {
-        finished = true
-        handlers.onDone?.(data)
+        if ((data.success !== undefined && typeof data.success !== 'boolean') ||
+            (data.success !== false && typeof data.answer !== 'string')) {
+          throw new Error('invalid stream done receipt')
+        }
+        terminal = data
       } else if (event === 'error') {
-        finished = true
         throw new Error(String(data.message || 'stream error'))
       }
     }
@@ -615,8 +623,11 @@ export const knowledgeBaseApi = {
         boundary = buffer.indexOf('\n\n')
       }
     }
+    buffer += decoder.decode()
     if (buffer.trim()) dispatch(buffer)
-    if (!finished) throw new Error('stream ended before done')
+    if (terminal === null) throw new Error('stream ended before done')
+    // Do not publish a terminal receipt until the entire stream is validated.
+    handlers.onDone?.(terminal)
   },
 
   async submitFeedback(payload: KnowledgeFeedbackPayload): Promise<KnowledgeFeedbackResponse> {
