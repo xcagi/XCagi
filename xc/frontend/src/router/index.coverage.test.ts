@@ -7,7 +7,7 @@
  * 3. beforeEach 守卫各分支：
  *    - admin console blocked route names
  *    - workflow-visualization 访问控制（try/catch）
- *    - admin console 冷启动 chat 重定向（START_LOCATION）
+ *    - admin console 冷启动 chat 保留对话首页
  *    - 未匹配 /mod/ 路径（customer service host、planner bridge protected、fallback）
  *    - 已匹配 planner bridge + protected mod
  *    - LAN gate 守卫（hostAdmin meta、enabled && !authorized、catch）
@@ -511,7 +511,7 @@ describe('router/index 覆盖率补齐', () => {
       mockIsAdminConsoleSpa.mockReturnValue(true)
       mockAccountProfileStore.isAdminAccount = true
       await router.push('/mod/xcagi-planner-bridge/')
-      expect(router.currentRoute.value.name).toBe('admin-home')
+      expect(router.currentRoute.value.name).toBe('chat')
     })
 
     it('admin console 中 blocked route name 重定向到 operator home', async () => {
@@ -521,7 +521,7 @@ describe('router/index 覆盖率补齐', () => {
       expect(router.currentRoute.value.name).toBe('admin-home')
     })
 
-    it('admin console 冷启动 chat 重定向 admin 到 operator home', async () => {
+    it('admin console 冷启动 chat 保留对话首页', async () => {
       mockIsAdminConsoleSpa.mockReturnValue(true)
       mockAccountProfileStore.loaded = false
       mockAccountProfileStore.isAdminAccount = true
@@ -539,7 +539,7 @@ describe('router/index 覆盖率补齐', () => {
         })
       }
       await freshRouter.push('/')
-      expect(freshRouter.currentRoute.value.name).toBe('admin-home')
+      expect(freshRouter.currentRoute.value.name).toBe('chat')
     })
 
     it('admin console 冷启动 chat 非 admin 闭锁到登录页', async () => {
@@ -551,7 +551,7 @@ describe('router/index 覆盖率补齐', () => {
       const { default: freshRouter } = await import('./index')
       await freshRouter.push('/')
       expect(freshRouter.currentRoute.value.name).toBe('login')
-      expect(freshRouter.currentRoute.value.query.redirect).toBe('/xcmax-admin')
+      expect(freshRouter.currentRoute.value.query.redirect).toBe('/')
     })
 
     it('admin console 冷启动瞬态异常取消导航，不误称账号失效', async () => {

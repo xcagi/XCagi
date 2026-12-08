@@ -2,6 +2,7 @@ import hashlib
 import json
 import zipfile
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import create_engine
@@ -29,6 +30,10 @@ def catalogue(tmp_path, monkeypatch, signing_key):
     with Session(engine) as db:
         for mid, name, extra in (
             ("xcagi-wms", "WMS 仓储管理", {"scope": "global"}),
+            ("finance-test", "FMS 财务管理", {"mod_category": "system"}),
+            ("procurement-test", "采购管理", {"mod_category": "system"}),
+            ("service-test", "客服专员", {"artifact": "employee_pack"}),
+            ("apparel-test", "服装电商", {"industry": {"id": "服装电商"}}),
             ("parcel-industry", "快递配送行业包", {"industry": {"id": "快递配送"}}),
             ("table-summary", "表格汇总", {"mod_category": "foundation"}),
             ("reconcile-employee", "对账专员", {"artifact": "employee_pack"}),
@@ -56,7 +61,9 @@ def catalogue(tmp_path, monkeypatch, signing_key):
             packages.append({**manifest, "stored_filename": archive.name, "sha256": sha})
             db.add(CatalogItem(pkg_id=mid, name=name, version=manifest["version"], artifact=manifest["artifact"],
                                description="支持试验读取" if "tags" in manifest else "",
-                               is_public=True, compliance_status="approved", price=0,
+                               is_public=True, compliance_status="approved",
+                               price={"xcagi-wms": 1000, "finance-test": 1200, "procurement-test": 800,
+                                      "service-test": 500, "apparel-test": 100}.get(mid, 0),
                                stored_filename=archive.name, sha256=sha))
             if mid == "broken-release":
                 archive.write_bytes(b"changed after listing")
@@ -145,3 +152,154 @@ def test_trust_rotation_and_ambiguous_release_fail_closed(catalogue, monkeypatch
     monkeypatch.setattr(trusted_keys, "TRUSTED_MOD_PUBLIC_KEYS_PEM", ())
     result = build_solution_manifest(catalogue, "WMS 仓储管理")
     assert result["steps"][0]["items"][0]["status"] == "pending_custom"
+
+
+# A real customer does not need to know the implementation's trigger words.
+CUSTOMER_QUESTION = (
+    "我开了一家服装电商公司，有20个员工、3个网店和一个仓库。"
+    "现在订单、库存、采购、财务都是分开管理的，经常出现库存对不上、发货错误、利润算不清楚的问题。"
+    "客服每天也有很多重复工作。\n\n"
+    "我想把这些业务统一起来，尽可能交给AI员工处理，你们能帮我设计一套方案吗？预算1万元左右。"
+)
+
+
+def _semantic_fixture(questions):
+    from modstore_server.solution_manifest import planning_sources
+
+    count = len(planning_sources(questions))
+    steps = []
+    for index, (action, terms) in enumerate((
+        ("复用已有ERP接收三个网店订单，核对库存和出货", ["WMS 仓储管理"]),
+        ("核对采购需求和收货", ["采购管理"]),
+        ("汇总收入、成本和利润", ["FMS 财务管理"]),
+        ("将重复咨询交给对应岗位，异常转人工", ["客服专员"]),
+        ("核对服装电商专属需求与已有模块的差异", ["服装电商"]),
+    ), 1):
+        steps.append({
+            "action": action, "input": "脱敏业务数据", "output": "经核对的处理清单",
+            "acceptance": "逐项核对业务结果并确认异常", "search_terms": terms,
+            "sources": [min(index, count)], "requires": [index - 1] if index > 1 else [],
+        })
+    return {"steps": steps, "context_sources": list(range(1, count + 1))}
+
+
+@pytest.mark.asyncio
+async def test_natural_enterprise_solution_and_budget_revision_round_trip(catalogue, monkeypatch):
+    import modstore_server.agent_butler_api as facade
+    from modstore_server.solution_manifest import requests_enterprise_plan
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    revision = "我的预算只有5000元了，帮我重新设计。"
+    assert requests_workflow(CUSTOMER_QUESTION)
+    assert requests_enterprise_plan(revision, [CUSTOMER_QUESTION])
+    assert not requests_enterprise_plan("标准软件多少钱？", [CUSTOMER_QUESTION])
+
+    for turns, budget in (([CUSTOMER_QUESTION], "10000.00"), ([CUSTOMER_QUESTION, revision], "5000.00")):
+        dispatch = AsyncMock(return_value={
+            "ok": True, "finish_reason": "stop",
+            "content": json.dumps(_semantic_fixture(turns), ensure_ascii=False),
+        })
+        monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+        request = CorpChatDTO(page_id="solutions", messages=[
+            ButlerMessageDTO(role="user", content=turn) for turn in turns
+        ])
+        response = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
+        draft = response["manifest_draft"]
+        submitted = response["manifest_requirements"]
+        assert build_solution_manifest(catalogue, submitted) == draft
+        from modstore_server.enterprise_solution_manifest import SolutionManifest
+        SolutionManifest.model_validate(draft)
+        assert len(draft["steps"]) == 5
+        ready = {item["package_id"] for step in draft["steps"] for item in step["items"] if item["status"] == "ready"}
+        assert {"xcagi-wms", "finance-test", "procurement-test", "service-test", "apparel-test"} <= ready
+        assert "3个网店" in submitted and "利润算不清楚" in submitted
+        assert "验收：" in submitted and "前置环节：" in submitted
+        assert f"客户预算 ¥{budget}" in response["content"]
+        assert "已匹配公开商品去重标价合计：¥3600.00" in response["content"]
+        assert "领取本方案对应的企业邀请码" in response["content"] and "MXE1-" not in response["content"]
+        if len(turns) == 2:
+            assert "已超过预算" in response["content"] and revision in submitted
+        else:
+            assert "不能认定总价已在预算内" in response["content"]
+        dispatch.assert_awaited_once()
+
+
+def test_semantic_plan_rejects_missing_source_invalid_dependencies_and_partial_text():
+    from modstore_server.solution_manifest import semantic_requirements
+
+    questions = [CUSTOMER_QUESTION]
+    data = _semantic_fixture(questions)
+    data["context_sources"] = []
+    data["steps"] = data["steps"][:1]
+    with pytest.raises(ValueError, match="遗漏"):
+        semantic_requirements(questions, json.dumps(data))
+    data = _semantic_fixture(questions)
+    data["steps"][0]["requires"] = [1]
+    with pytest.raises(ValueError, match="引用"):
+        semantic_requirements(questions, json.dumps(data))
+    with pytest.raises(ValueError):
+        semantic_requirements(questions, "预算1万可行，建议分阶段验收。")
+
+
+@pytest.mark.asyncio
+async def test_incomplete_enterprise_plan_retries_without_publishing_generic_answer(catalogue, monkeypatch):
+    import modstore_server.agent_butler_api as facade
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    dispatch = AsyncMock(return_value={"ok": True, "finish_reason": "stop", "content": "建议分阶段实施。"})
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    request = CorpChatDTO(page_id="solutions", messages=[ButlerMessageDTO(role="user", content=CUSTOMER_QUESTION)])
+    with pytest.raises(HTTPException) as error:
+        await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
+    assert error.value.status_code == 503
+    assert dispatch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_model_semantic_intent_routes_implicit_enterprise_request(catalogue, monkeypatch):
+    import modstore_server.agent_butler_api as facade
+    from modstore_server.solution_manifest import requests_enterprise_plan
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    monkeypatch.setattr("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", lambda *a, **kw: "")
+    question = "三个网店各用不同的单据，仓库和会计对不上数，我希望所有部门可以接起来。"
+    assert not requests_enterprise_plan(question)
+    dispatch = AsyncMock(side_effect=[
+        {"ok": True, "finish_reason": "stop", "content": '{"intent":"enterprise_plan"}'},
+        {"ok": True, "finish_reason": "stop", "content": json.dumps(_semantic_fixture([question]), ensure_ascii=False)},
+    ])
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    request = CorpChatDTO(page_id="solutions", messages=[ButlerMessageDTO(role="user", content=question)])
+    result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
+    assert result["manifest_draft"]["steps"]
+    assert question in result["manifest_requirements"]
+    assert '{"intent":"enterprise_plan"}' not in result["content"]
+    assert dispatch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_insufficient_requirement_asks_one_question_without_fake_manifest(catalogue, monkeypatch):
+    import modstore_server.agent_butler_api as facade
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    dispatch = AsyncMock(return_value={
+        "ok": True, "finish_reason": "stop",
+        "content": json.dumps({"clarifying_question": "您最希望先解决哪一项业务问题？"}, ensure_ascii=False),
+    })
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    request = CorpChatDTO(page_id="solutions", messages=[
+        ButlerMessageDTO(role="user", content="帮我制定企业解决方案")
+    ])
+    result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
+    assert result["content"] == "您最希望先解决哪一项业务问题？"
+    assert "manifest_draft" not in result
+    dispatch.assert_awaited_once()

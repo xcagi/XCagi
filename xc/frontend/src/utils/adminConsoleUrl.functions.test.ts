@@ -87,7 +87,7 @@ describe('adminConsoleUrl', () => {
   describe('resolveAdminConsoleHomeUrl', () => {
     it('returns admin home URL', () => {
       vi.stubEnv('VITE_ADMIN_CONSOLE_ORIGIN', 'https://admin.example.com')
-      expect(resolveAdminConsoleHomeUrl()).toBe('https://admin.example.com/admin/xcmax-admin')
+      expect(resolveAdminConsoleHomeUrl()).toBe('https://admin.example.com/admin/')
     })
   })
 })

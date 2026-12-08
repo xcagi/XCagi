@@ -793,6 +793,9 @@ def _build_corp_messages(
         system_content += (
             "\n\n以下市场目录只涵盖员工与 Mod 单品。官网软件价格及权益独立于市场单品查询。"
             "只推荐实际列出的单品，企业项目总价按实施范围确认。\n" + market_context
+            + "\n若用户的实际意图是设计、修改或补充完整企业实施方案，而不是普通答疑或单品询价，"
+            '只返回路由JSON {"intent":"enterprise_plan"}，服务端将转入完整规划和商品核验。'
+            "不要直接输出只有原则性建议的企业方案；普通咨询仍正常回答。"
         )
     msgs: _facade().List[_facade().Dict[str, _facade().Any]] = [
         {"role": "system", "content": system_content}
@@ -959,6 +962,55 @@ def _reject_conflicting_software_quote(text: str) -> None:
                 raise RuntimeError("模型报价与现售条款不一致")
 
 
+async def _semantic_solution_requirements(db, questions: list[str]) -> str:
+    """Reuse public consultation credentials, never give the planner execution tools."""
+    from modstore_server.solution_manifest import semantic_planning_messages, semantic_requirements
+
+    messages = semantic_planning_messages(questions)
+    try:
+        provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
+        async with asyncio.timeout(90):
+            for budget in (4096, 8192):
+                raw = await _facade().chat_dispatch(
+                    provider, api_key=api_key, base_url=base_url, model=model,
+                    messages=messages, max_tokens=budget,
+                    response_format={"type": "json_object"}, forbid_reasoning_fallback=True,
+                )
+                try:
+                    return semantic_requirements(questions, _public_final_answer(raw))
+                except (RuntimeError, ValueError):
+                    # Retry from the same original requirements, never publish a partial draft.
+                    messages = [
+                        {**messages[0], "content": messages[0]["content"] + "\n上一轮未满足结构或需求覆盖校验，请完整重做。"},
+                        *messages[1:],
+                    ]
+    except TimeoutError as exc:
+        raise _facade().HTTPException(504, "企业方案规划超时，请重试。") from exc
+    except RECOVERABLE_ERRORS as exc:
+        raise _facade().HTTPException(503, "本轮未收到完整企业方案，请重试。") from exc
+    raise _facade().HTTPException(503, "本轮企业方案结构或需求覆盖不完整，请重试。")
+
+
+def _public_solution_intent(text: str) -> bool:
+    """A model may recognize planning language missed by the fast lexical route."""
+    try:
+        return _facade().json.loads(text) == {"intent": "enterprise_plan"}
+    except ValueError:
+        return False
+
+
+def _render_public_solution(db, requirements: str, *, include_terms: bool, question: str) -> dict:
+    from modstore_server.solution_advisor_catalog import build_solution_manifest, public_commercial_answer
+    from modstore_server.solution_manifest import workflow_reply
+
+    draft = build_solution_manifest(db, requirements)
+    text = workflow_reply(draft, db=db, requirements=requirements)
+    if include_terms:
+        text = public_commercial_answer(text, question)
+    return {"success": True, "content": text, "message": text,
+            "manifest_draft": draft, "manifest_requirements": requirements}
+
+
 @_facade().router.post("/corp-chat")
 async def butler_corp_chat(
     request: _facade().Request,
@@ -1005,35 +1057,37 @@ async def butler_corp_chat(
             return {"success": True, "content": text, "message": text}
     from modstore_server.xiaoc_cs_ssot import last_user_text
 
-    recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
+    user_turns = [last_user_text([message]) for message in body.messages if message.role == "user"]
+    recent = user_turns[-2:]
     commerce_question = recent[-1] if latest and latest.role == "user" and asks_software_terms(recent) else ""
     include_terms = bool(commerce_question or (recent and re.search(r"试跑|试用|体验|演示|售后|保障|退款", recent[-1])))
     if body.page_id == "solutions":
-        from modstore_server.solution_advisor_catalog import build_solution_manifest
         from modstore_server.solution_manifest import (
-            WorkflowTooLarge, requests_workflow, workflow_actions, workflow_reply,
+            PlanClarification, WorkflowTooLarge, requests_enterprise_plan, requests_workflow, workflow_actions,
         )
 
-        if latest and latest.role == "user" and recent and requests_workflow(recent[-1]):
+        semantic = bool(recent and requests_enterprise_plan(recent[-1], user_turns[:-1]))
+        if latest and latest.role == "user" and recent and (semantic or requests_workflow(recent[-1])):
             try:
-                requirements = recent[-1]
-                if not workflow_actions(requirements) and len(recent) > 1:
-                    requirements = recent[-2]
-                elif len(recent) > 1 and re.search(r"^(?:另外|在此基础上|基于(?:刚才|上面)|还(?:需要|要)|再加)", requirements):
-                    requirements = "\n".join(recent)
-                if not workflow_actions(requirements):
-                    text = "请描述客户要完成的业务，按先后写出输入、操作和期望结果。小X会逐步匹配可交付的包并标出待定制项。"
-                    return {"success": True, "content": text, "message": text}
-                draft = build_solution_manifest(db, requirements)
+                if semantic:
+                    requirements = await _semantic_solution_requirements(db, user_turns)
+                else:
+                    requirements = recent[-1]
+                    if not workflow_actions(requirements) and len(recent) > 1:
+                        requirements = recent[-2]
+                    elif len(recent) > 1 and re.search(r"^(?:另外|在此基础上|基于(?:刚才|上面)|还(?:需要|要)|再加)", requirements):
+                        requirements = "\n".join(recent)
+                    if not workflow_actions(requirements):
+                        text = "请描述客户要完成的业务，按先后写出输入、操作和期望结果。小X会逐步匹配可交付的包并标出待定制项。"
+                        return {"success": True, "content": text, "message": text}
+                return _render_public_solution(db, requirements, include_terms=include_terms, question=recent[-1])
+            except PlanClarification as exc:
+                text = str(exc)
+                return {"success": True, "content": text, "message": text}
             except WorkflowTooLarge as exc:
                 raise _facade().HTTPException(422, str(exc)) from exc
             except CatalogLookupUnavailable as exc:
                 raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
-            text = workflow_reply(draft)
-            if include_terms:
-                text = public_commercial_answer(text, recent[-1])
-            return {"success": True, "content": text, "message": text,
-                    "manifest_draft": draft, "manifest_requirements": requirements}
 
         # Compound software/implementation questions must not be hijacked by
         # the employee/Mod-only quote shortcut.
@@ -1117,6 +1171,19 @@ async def butler_corp_chat(
         if commerce_question:
             return public_terms_fallback(commerce_question)
         raise _facade().HTTPException(503, "本轮未收到完整答复，请重试。") from exc
+    if body.page_id == "solutions" and latest and latest.role == "user" and _public_solution_intent(text):
+        from modstore_server.solution_manifest import PlanClarification, WorkflowTooLarge
+
+        try:
+            requirements = await _semantic_solution_requirements(db, user_turns)
+            return _render_public_solution(db, requirements, include_terms=include_terms, question=recent[-1])
+        except PlanClarification as exc:
+            text = str(exc)
+            return {"success": True, "content": text, "message": text}
+        except WorkflowTooLarge as exc:
+            raise _facade().HTTPException(422, str(exc)) from exc
+        except CatalogLookupUnavailable as exc:
+            raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
     if include_terms:
         advice = public_business_advice(text, recent[-1])
         try:

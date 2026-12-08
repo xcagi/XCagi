@@ -33,6 +33,7 @@ from modstore_server.xiaoc_life_store import (
     _event_dict,
     _mutate,
     manage_operating_goal,
+    read_intelligence,
     read_state,
     update_settings,
     wake,
@@ -44,6 +45,10 @@ router = APIRouter(prefix="/life", tags=["xiaoc-life"])
 class RevisionBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_revision: int = Field(ge=1)
+
+
+class IntelligenceUpdate(RevisionBody):
+    level: int = Field(ge=1, le=6)
 
 
 class ReviewExperience(RevisionBody):
@@ -84,6 +89,23 @@ def _call(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
 @router.get("")
 def get_life(_admin: User = Depends(require_admin)) -> dict[str, Any]:
     return read_state()
+
+
+@router.get("/intelligence")
+def get_intelligence(_admin: User = Depends(require_admin)) -> dict[str, Any]:
+    return _call(read_intelligence)
+
+
+@router.put("/intelligence")
+def put_intelligence(
+    body: IntelligenceUpdate, admin: User = Depends(require_admin)
+) -> dict[str, Any]:
+    return _call(
+        update_settings,
+        LifeUpdate(expected_revision=body.expected_revision, level=body.level),
+        actor_user_id=int(admin.id),
+        intelligence_only=True,
+    )
 
 
 @router.get("/self-model")
