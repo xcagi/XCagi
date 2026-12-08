@@ -18,6 +18,12 @@ from app.infrastructure.mods.mod_auth import get_mod_context
 from app.mod_sdk import industry_business_contract as domain
 from app.mod_sdk.construction_business import connect, record, record_page
 from app.mod_sdk.owner_workspace import owner_workspace
+from app.mod_sdk.software_delivery import (
+    VERIFIED_RETESTS,
+    SupersedeDraft,
+    prepare_evidence,
+    register_supersession,
+)
 
 
 class CreateRecord(BaseModel):
@@ -69,16 +75,6 @@ def check_commitment_limit(
     )
     domain.validate_commitment_budget(
         values[amount], parent.get(limit["maximum"]), (row[0] for row in committed)
-    )
-
-
-def prepare_test_execution_order(conn: sqlite3.Connection) -> None:
-    """Migrate owner-local software records inside the existing write transaction."""
-    if not any(row["name"] == "executed_seq" for row in conn.execute("PRAGMA table_info(business_records)")):
-        conn.execute("ALTER TABLE business_records ADD COLUMN executed_seq INTEGER")
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS business_test_execution_order "
-        "ON business_records(executed_seq) WHERE executed_seq IS NOT NULL"
     )
 
 
@@ -139,7 +135,7 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             values = json.loads(parent["data"])
 
     def require_project_delivery(conn, code):
-        prepare_test_execution_order(conn)
+        prepare_evidence(conn)
         # Keep each level scoped through its actual parent, inside the same write transaction.
         parent_codes = "SELECT code FROM business_records WHERE section=? AND code=?"
         params = [chain[0], code]
@@ -155,17 +151,22 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             # A failed test is immutable evidence. A later verified run of the same
             # case on the same change can satisfy it without rewriting that history.
             count, covered, unfinished = conn.execute(
-                """SELECT count(*), count(DISTINCT json_extract(data, ?)),
+                VERIFIED_RETESTS + """SELECT count(*), count(DISTINCT json_extract(data, ?)),
                     count(*) FILTER (WHERE stage<>? AND NOT (
-                        section='tests' AND stage=1 AND json_extract(data, '$.outcome')='fail' AND EXISTS (
-                            SELECT 1 FROM business_records rerun WHERE rerun.section='tests'
-                            AND rerun.executed_seq > business_records.executed_seq AND rerun.stage=?
-                            AND json_extract(rerun.data, '$.development_id')=json_extract(business_records.data, '$.development_id')
-                            AND json_extract(rerun.data, '$.case_id')=json_extract(business_records.data, '$.case_id')
-                            AND json_extract(rerun.data, '$.outcome')='pass'
+                        (section='tests' AND EXISTS (
+                            SELECT 1 FROM verified_retests WHERE failed_code=business_records.code
+                        )) OR (section='deliveries' AND stage=0 AND delivery_supersession IS NOT NULL
+                            AND EXISTS (
+                                SELECT 1 FROM business_records replacement
+                                JOIN verified_retests ON passed_code=json_extract(replacement.data, '$.test_id')
+                                WHERE replacement.section='deliveries' AND replacement.stage=2
+                                AND replacement.code=json_extract(business_records.delivery_supersession, '$.replacement_code')
+                                AND replacement.revision=json_extract(business_records.delivery_supersession, '$.replacement_revision')
+                                AND failed_code=json_extract(business_records.data, '$.test_id')
+                            )
                         )
                     ))""" + child_query,
-                ["$." + key, last_stage, last_stage, *child_params],
+                ["$." + key, last_stage, *child_params],
             ).fetchone()
             if not count or unfinished or (child != chain[-1] and covered != parent_count):
                 raise HTTPException(409, f"请先完成本项目的{entities[child]['label']}记录")
@@ -175,6 +176,9 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
     def present(row: sqlite3.Row, conn) -> dict:
         value = record(row)
         value.pop("executed_seq", None)
+        receipt = value.pop("delivery_supersession", None)
+        if receipt:
+            value["supersession"] = json.loads(receipt)
         entity_id = row["section"]
         value["status"] = entities[entity_id]["statuses"][row["stage"]]
         value["metrics"] = (
@@ -230,6 +234,8 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
                 raise HTTPException(404, "记录不存在")
             if row["revision"] != body.revision:
                 raise HTTPException(409, "记录版本已变更，请刷新")
+            if "delivery_supersession" in row.keys() and row["delivery_supersession"]:
+                raise HTTPException(409, "已关联替代签收，原草稿保留")
             states, stage = entity["statuses"], row["stage"]
             if stage + 1 >= len(states):
                 raise HTTPException(409, "已到最终状态")
@@ -244,7 +250,7 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
                 conn, entity, code, proposed["fields"], proposed["status"], resolve
             )
             if chain and entity_id == "tests" and proposed["status"] == "executed":
-                prepare_test_execution_order(conn)
+                prepare_evidence(conn)
                 # BEGIN IMMEDIATE orders executions across connections. Legacy NULLs
                 # have no proven execution order and cannot clear a failed test.
                 conn.execute(
@@ -258,5 +264,18 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
                 (entity_id, code),
             )
             return present(read(conn, entity_id, code), conn)
+
+    if entities.get("deliveries", {}).get("supersede_failed_drafts"):
+        @router.patch("/deliveries/{code}/supersede")
+        def supersede(code: str, body: SupersedeDraft, request: Request, path: Path = Depends(storage)):
+            with closing(connect(path)) as conn, conn, contract_errors():
+                conn.execute("BEGIN IMMEDIATE")
+                prepare_evidence(conn)
+                draft = read(conn, "deliveries", code)
+                replacement = read(conn, "deliveries", body.replacement_code)
+                if draft is not None and not draft["delivery_supersession"]:
+                    require_open_project(conn, "deliveries", json.loads(draft["data"]))
+                register_supersession(conn, draft, replacement, body, get_logged_in_user(request).id)
+                return present(read(conn, "deliveries", code), conn)
 
     app.include_router(router)

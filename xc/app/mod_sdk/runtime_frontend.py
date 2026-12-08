@@ -76,6 +76,18 @@ def authorize_manifest_scope(
     """Check the same local owner and session entitlement for a verified manifest."""
     if installed_owner and installed_owner != owner:
         raise HTTPException(403, "当前账号无权使用此扩展安装")
+    required = manifest.get("required_entitlement_mod_ids", [])
+    if not isinstance(required, list) or any(
+        not isinstance(mid, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,95}", mid)
+        for mid in required
+    ):
+        raise HTTPException(409, "扩展权益清单无效")
+    if required:
+        binding = load_session_private_delivery_binding(session_id_from_request(request))
+        if not binding.get("market_user_id") or not set(required).issubset(
+            binding.get("mod_ids") or ()
+        ):
+            raise HTTPException(403, "当前账号尚未开通此扩展所需的模块")
     if manifest.get("scope") != "global":
         if installed_owner != owner:
             raise HTTPException(403, "定制扩展尚未绑定当前账号")

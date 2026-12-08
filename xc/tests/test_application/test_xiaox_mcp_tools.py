@@ -401,7 +401,7 @@ def test_mcp_concurrent_initialization_and_tool_calls_keep_sessions_isolated(bri
         original = dict(base_headers)
         original_id = _initialize_mcp(client, MCP_PATH, original)
 
-        def describe(headers, request_id):
+        def call(headers, request_id, name, arguments):
             response = client.post(
                 MCP_PATH,
                 headers=headers,
@@ -409,17 +409,23 @@ def test_mcp_concurrent_initialization_and_tool_calls_keep_sessions_isolated(bri
                     "jsonrpc": "2.0",
                     "id": request_id,
                     "method": "tools/call",
-                    "params": {
-                        "name": "capability_describe",
-                        "arguments": {"tool_id": "customers", "action": "query"},
-                    },
+                    "params": {"name": name, "arguments": arguments},
                 },
             )
             assert response.status_code == 200, response.text
             payload = response.json()
             assert payload["id"] == request_id
             result = payload["result"]["structuredContent"]
-            assert result["success"] is True
+            assert result["success"] is True, result.get("error_code")
+            return result
+
+        def describe(headers, request_id):
+            result = call(
+                headers,
+                request_id,
+                "capability_describe",
+                {"tool_id": "customers", "action": "query"},
+            )
             assert result["capability"]["schema_digest"]
             return result["capability"]["schema_digest"]
 
@@ -463,8 +469,11 @@ def test_mcp_concurrent_initialization_and_tool_calls_keep_sessions_isolated(bri
             json={"jsonrpc": "2.0", "id": 11, "method": "ping"},
         )
         assert stale.status_code == 404
-        assert describe(original, 11) == expected_digest
-        assert describe(third, 11) == expected_digest
+        # All sessions share the run's observation budget. Read its durable plan
+        # after repeated schema observations, using the two surviving sessions.
+        for headers in (original, third):
+            plan = call(headers, 11, "task_plan_read", {})
+            assert plan["original_goal"] == setup.run.message
         assert app.state.xiaox_mcp_manager is manager
 
     assert app.state.xiaox_mcp_manager is None

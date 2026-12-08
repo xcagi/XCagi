@@ -48,7 +48,10 @@ def open_industry_seed_mod_ids() -> list[str]:
         mid = str(row.get("mod_id") or "").strip()
         if mid.endswith("-industry") and mid not in host_foundation_ids:
             out.append(mid)
-    return _dedupe(out + sorted(_system_mod_ids()))
+    # Classification alone does not grant a free offline installation.
+    system = _system_mod_ids()
+    bundled = system.intersection(doc.get("bundled_system_seed_ids", system))
+    return _dedupe([mid for mid in out if mid not in system or mid in bundled] + sorted(bundled))
 
 
 def industry_mod_id_for(industry_id: str) -> str | None:
@@ -97,7 +100,7 @@ def resolve_industry_or_mod_id(raw: str) -> tuple[str | None, str | None]:
         return key, mid
     open_ids = set(open_industry_seed_mod_ids())
     if key in _system_mod_ids():
-        return None, key
+        return (None, key) if key in open_ids else (None, None)
     if key in open_ids:
         for iid in load_industry_baseline_document().get("onboarding_open_industry_ids") or []:
             if industry_mod_id_for(str(iid)) == key:

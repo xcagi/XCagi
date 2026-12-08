@@ -50,7 +50,10 @@ void main() {
     await first.saveFcmToken('rotated-device');
     expect((await writable.load()).fcmToken, 'rotated-device');
     expect(sent.last['push_token'], 'rotated-device');
-    await first.clearActiveAuth();
+    final logout = first.clearActiveAuth();
+    final readAfterLogout = first.loadSession();
+    await logout;
+    expect((await readAfterLogout).hasAuth, isFalse);
     expect(sent.map((p) => p['binding_sequence']), [1, 2, 3, 4]);
     expect(sent.map((p) => p['owner_session']),
         ['session-a', 'session-b', 'session-b', 'session-b']);

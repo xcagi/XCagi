@@ -449,6 +449,23 @@ describe('ProductOnboardingView three-step configuration contracts', () => {
     expect(wrapper.text()).not.toContain('即将开放')
   })
 
+  it('shows industry selection as the fourth act and resolves a unique alias without saving until confirmation', async () => {
+    const { wrapper, router } = await mountComponent({ route: { step: 'industry' }, catalog: { open_industry_ids: [], open_packages: [] } })
+    expect(wrapper.get('[data-studio-act]').attributes('data-studio-act')).toBe('4')
+    expect(wrapper.get('.industry-step .eyebrow').text()).toContain('第 4 幕')
+    const search = wrapper.get('#onboarding-industry-search')
+    await search.setValue('SaaS')
+    const canonical = wrapper.get('[role="option"]').get('.industry-chip-name').text()
+    await search.trigger('keydown.enter')
+    await flushPromises()
+    expect(wrapper.get('[role="option"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('.industry-understanding').text()).toContain(canonical)
+    expect(wrapper.text()).not.toContain('使用「SaaS」作为行业')
+    expect(router.currentRoute.value.query.step).toBe('industry')
+    expect(mockContainer.patchWorkspacePrefs).not.toHaveBeenCalled()
+    expect(mockContainer.seedOnboardingDemo).not.toHaveBeenCalled()
+  })
+
   it('supports a custom industry and clears the previous dedicated package binding without seeding', async () => {
     const { wrapper, router } = await mountComponent({ route: { step: 'industry' }, industry: { currentIndustryId: '涂料' } })
     await wrapper.get('#onboarding-industry-search').setValue('智能硬件服务')

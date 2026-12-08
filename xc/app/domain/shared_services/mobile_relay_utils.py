@@ -55,6 +55,8 @@ def _token_hash(token: str) -> str:
 
 def _row_dict(row: Any) -> dict[str, Any]:
     data = dict(row or {})
+    if "task_id" in data:
+        data.pop("presence_scope", None)  # The authorization snapshot stays in the task ledger.
     for key in ("capabilities_json", "payload_json", "result_json"):
         if key in data:
             data[key.removesuffix("_json")] = _json_loads(data.pop(key))

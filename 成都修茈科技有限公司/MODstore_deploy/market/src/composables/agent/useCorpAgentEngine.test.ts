@@ -51,6 +51,16 @@ describe('useCorpAgentEngine', () => {
     expect(useAgentStore().messages.at(-1)?.content).toBe('公开咨询答复')
   })
 
+  it('uses only the existing public reception path for guest customer support on solutions', async () => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    vi.mocked(api.agentCorpChat).mockResolvedValue({ success: true, content: '公开客服答复' })
+    await useCorpAgentEngine({ publicSupport: () => true }).handleInput('我想了解安装流程')
+    const [request] = vi.mocked(api.agentCorpChat).mock.calls[0]
+    expect(request.page_id).toBe('customer-service')
+    expect(request.page_context).toContain('无个人工单权限')
+    expect(request.messages).toEqual([{ role: 'user', content: '我想了解安装流程' }])
+  })
+
   it('prefers intake skill on contact page when matched', async () => {
     const intake = await import('./skills/corpIntakeSkill')
     vi.mocked(intake.matchCorpIntakeIntent).mockReturnValue({ kind: 'review' })

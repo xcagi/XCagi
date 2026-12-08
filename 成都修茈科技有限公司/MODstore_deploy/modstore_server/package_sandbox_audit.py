@@ -461,6 +461,29 @@ async def run_package_audit_async(
         }
 
         ftests = _functional_checks(manifest, root, manifest_err)
+        frontend = manifest.get("frontend")
+        runtime_ready = True
+        if (
+            normalize_artifact(manifest) == ARTIFACT_MOD
+            and isinstance(frontend, dict)
+            and "runtime" in frontend
+        ):
+            # A runtime package must carry a valid, non-empty local SDK entry.
+            # Only resolve the path after the manifest validator has confined it.
+            runtime = frontend["runtime"]
+            runtime_ready = not validate_manifest_dict(manifest) and isinstance(runtime, dict)
+            if runtime_ready:
+                asset = mp.parent / runtime["entry"]
+                runtime_ready = asset.is_file() and asset.stat().st_size > 0
+            ftests.append(
+                {
+                    "name": "SDK 页面入口",
+                    "ok": runtime_ready,
+                    "detail": "已验证包内编译入口"
+                    if runtime_ready
+                    else "运行时声明无效或缺少入口文件",
+                }
+            )
 
         phone = _wf_phone_path(manifest)
         eff_mod_id = probe_mod_id or (
@@ -473,7 +496,12 @@ async def run_package_audit_async(
 
         scores = [v["score"] for v in dims.values()]
         avg = round(sum(scores) / len(scores), 1) if scores else 0.0
-        passed = avg >= 60 and dims["manifest_compliance"]["score"] >= 40 and not manifest_err
+        passed = (
+            avg >= 60
+            and dims["manifest_compliance"]["score"] >= 40
+            and not manifest_err
+            and runtime_ready
+        )
 
         return {
             "ok": True,

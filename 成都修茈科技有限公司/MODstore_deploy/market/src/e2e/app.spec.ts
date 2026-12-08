@@ -190,11 +190,20 @@ test('wallet shows stub balance for logged-in users', async ({ page }) => {
   await expect(page.getByRole('main').getByText('¥0.00')).toBeVisible()
 })
 
-test('customer service page renders hero for logged-in users', async ({ page }) => {
+test('legacy customer service route hands off its original context to the official workspace', async ({ page }) => {
   await stubCommonApis(page)
   await page.addInitScript(() => localStorage.setItem('modstore_token', 'token-e2e'))
-
-  await page.goto('/customer-service')
-
-  await expect(page.getByRole('heading', { level: 1, name: 'AI 客服' })).toBeVisible()
+  // Market dev server does not serve the independent official-site bundle.
+  // Assert the real cross-document target, not a fabricated service result.
+  await page.route('**/solutions.html?*', route => route.fulfill({ contentType: 'text/html', body: '<h1>Official workspace target</h1>' }))
+  await page.goto('/customer-service?order_no=ORD-21&scene=refund&ticket_id=17').catch(error => {
+    if (!String(error).includes('ERR_ABORTED')) throw error
+  })
+  await page.waitForURL(url => url.pathname === '/solutions.html')
+  const url = new URL(page.url())
+  expect(url.searchParams.get('role')).toBe('c')
+  expect(url.searchParams.get('order_no')).toBe('ORD-21')
+  expect(url.searchParams.get('scene')).toBe('refund')
+  expect(url.searchParams.get('ticket_id')).toBe('17')
+  expect(url.hash).toBe('#online-consultation')
 })

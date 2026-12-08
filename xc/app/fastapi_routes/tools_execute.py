@@ -32,7 +32,7 @@ def _resolve_tool_request(body: dict[str, Any]) -> tuple[str, str, dict[str, Any
     tool_id = str(payload.get("tool_id") or payload.get("skill_id") or "").strip()
     action = str(payload.get("action") or params.get("action") or "").strip()
     if not tool_id and name:
-        specs = build_tool_specs_v2()
+        specs = build_tool_specs_v2(include_mcp=name.startswith("mcp__"))
         matches = [(tool, verb) for tool, verb in specs if name == f"{tool}_{verb}"]
         if len(matches) == 1:
             tool_id, action = matches[0]

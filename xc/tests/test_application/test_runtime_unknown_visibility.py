@@ -43,7 +43,7 @@ def test_static_tool_catalog_avoids_authorization_and_is_cached(monkeypatch):
         builds.append(pairs)
         return render(pairs)
 
-    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda: catalog)
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **_options: catalog)
     monkeypatch.setattr(xi, "mcp_tool_definitions", counted)
     monkeypatch.setattr(xi, "_STATIC_TOOL_DEFINITIONS", ((), []))
 

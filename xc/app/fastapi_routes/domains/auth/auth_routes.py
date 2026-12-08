@@ -88,7 +88,7 @@ def _sessions() -> SessionAccess:
         refresh_tokens=lambda token: web_jwt.refresh_web_access_token(token),
         clear_market_token=lambda sid: market_account.clear_session_market_token(sid),
         clear_entitlements=lambda: mod_entitlements.clear_session_entitlements(),
-        remove_cookie=lambda response: SessionCookies(os.environ).remove(response),
+        remove_cookie=lambda response, request: SessionCookies(os.environ).remove(response, request),
         infra_errors=lambda: INFRA_TRANSIENT,
         logger=logger,
     )
@@ -193,7 +193,7 @@ def _registration() -> Registration:
         ),
         hash_password=lambda password: password_hash.generate_password_hash(password),
         utc_now=lambda: utc_clock.utc_now_naive(),
-        attach_cookie=lambda response, sid: _attach_session_cookie(response, sid),
+        attach_cookie=lambda response, sid, request: _attach_session_cookie(response, sid, request),
         infra_errors=lambda: INFRA_TRANSIENT,
         logger=logger,
     )
@@ -222,7 +222,7 @@ def _credentials() -> CredentialLogin:
         issue_tokens=lambda uid, username, kind, sid: web_jwt.issue_web_tokens(
             user_id=uid, username=username, account_kind=kind, session_id=sid
         ),
-        attach_cookie=lambda response, sid: _attach_session_cookie(response, sid),
+        attach_cookie=lambda response, sid, request: _attach_session_cookie(response, sid, request),
         clock=lambda: time.perf_counter(),
         observe_login=lambda method, duration: metrics.auth_login_duration_seconds.labels(
             auth_method=method
@@ -252,7 +252,7 @@ def _federated() -> FederatedLogin:
         issue_qr=auth_qr_login.issue_auth_qr,
         poll_qr=lambda qid, secret: auth_qr_login.poll_auth_qr(qid, secret),
         consume_qr=lambda qid, secret: auth_qr_login.consume_confirmed_qr(qid, secret),
-        attach_cookie=lambda response, sid: _attach_session_cookie(response, sid),
+        attach_cookie=lambda response, sid, request: _attach_session_cookie(response, sid, request),
         infra_errors=lambda: INFRA_TRANSIENT,
         logger=logger,
     )
@@ -344,8 +344,10 @@ def _open_registration_allowed(sku: str) -> bool:
     return open_registration_allowed(sku, os.environ)
 
 
-def _attach_session_cookie(response: Response, session_id: str | None) -> Response:
-    return SessionCookies(os.environ).attach(response, session_id)
+def _attach_session_cookie(
+    response: Response, session_id: str | None, request: Request | None = None
+) -> Response:
+    return SessionCookies(os.environ).attach(response, session_id, request)
 
 
 # Public handlers are also mounted directly by compatibility consumers.
