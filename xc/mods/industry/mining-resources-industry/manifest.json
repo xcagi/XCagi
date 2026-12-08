@@ -1,9 +1,9 @@
 {
   "id": "mining-resources-industry",
   "name": "采矿与资源行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "矿料运输磅单核销支持分批确认、差异登记与回执查询。",
+  "description": "矿料运输磅单核销支持分批确认、复磅净重校验、差异登记与原凭证查询。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -85,6 +85,12 @@
         "label": "矿料运输磅单核销",
         "icon": "fa-briefcase",
         "path": "/mod/mining-resources-industry/handover"
+      },
+      {
+        "id": "mining-resources-industry-weigh-receipt",
+        "label": "运输复磅净重核销",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/mining-resources-industry/weigh-receipt"
       }
     ],
     "routes": "frontend/routes",
