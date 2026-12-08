@@ -172,20 +172,20 @@ def next_node(nodes: list[ApprovalFlowNode], current_order: int) -> ApprovalFlow
 
 
 def normalize_statuses(raw: Any) -> list[str]:
-    """标准化前端传入的状态过滤参数。"""
+    """Normalize terminal cleanup filters without broadening invalid input."""
     if raw is None:
         return list(FINAL_STATUSES)
     if isinstance(raw, str):
         raw = raw.strip()
-        if not raw or raw in ("all", "completed", "final"):
+        if raw in ("all", "completed", "final"):
             return list(FINAL_STATUSES)
-        raw = [s.strip() for s in raw.split(",") if s.strip()]
-    if not isinstance(raw, list):
-        return list(FINAL_STATUSES)
+        raw = raw.split(",")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("statuses 必须指定有效终态或明确的全部终态")
     allowed = set(FINAL_STATUSES)
-    result = [s for s in (str(x).strip() for x in raw) if s in allowed]
-    return result or list(FINAL_STATUSES)
-
+    if any(not isinstance(item, str) or item.strip() not in allowed for item in raw):
+        raise ValueError("statuses 包含无效或非终态状态")
+    return [item.strip() for item in raw]
 
 def resolve_actor(
     request: Request, *, session_user: Callable[[Request], User | None]

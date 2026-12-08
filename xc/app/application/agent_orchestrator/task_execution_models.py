@@ -72,7 +72,10 @@ def xiaox_queue_outcome(result: dict[str, Any]) -> tuple[str, str]:
     A stopped worker is not evidence of failure, approval, or completion.
     Preserve known waits and fence unresolved outcomes against automatic replay.
     """
-    from app.domain.task_lifecycle.results import execution_result_outcome_unknown
+    from app.domain.task_lifecycle.results import (
+        execution_result_outcome_unknown,
+        execution_result_pending_state,
+    )
 
     state = str(result.get("execution_state") or "").strip()
     if state in {"unknown", "partial"} or execution_result_outcome_unknown(
@@ -82,7 +85,9 @@ def xiaox_queue_outcome(result: dict[str, Any]) -> tuple[str, str]:
     if state in {"cancelled", "rejected"}:
         return state, ""
     if state == "completed":
-        if result.get("ok") is True:
+        # Like the graph executor, read the original nested execution envelopes.
+        # A contradictory completion is not a new approval or retry permission.
+        if result.get("ok") is True and not execution_result_pending_state(result):
             return "succeeded", ""
         return "unknown", "needs_verification"
     if state in {"paused", "blocked", "waiting_input", "waiting_auth", "waiting_approval"}:
@@ -99,6 +104,35 @@ def xiaox_queue_outcome(result: dict[str, Any]) -> tuple[str, str]:
         return "waiting_approval", ""
     if state == "failed":
         return "failed", str(result.get("error_code") or "xiaox_request_failed")
+    return "unknown", "needs_verification"
+
+
+def cross_module_queue_outcome(run: AgentRun, receipt: dict[str, Any]) -> tuple[str, str]:
+    """Use the same settlement rules for HTTP-driven and background cross-module runs.
+
+    A verified import with reported row anomalies is still a completed execution;
+    the business verification status remains separate from the queue lifecycle.
+    """
+    from app.domain.task_lifecycle.results import (
+        execution_result_outcome_unknown,
+        execution_result_pending_state,
+    )
+
+    if (
+        execution_result_outcome_unknown(receipt, include_execution=True)
+        or execution_result_pending_state(receipt)
+        or receipt.get("workflow_executed") is not True
+    ):
+        return "unknown", "needs_verification"
+    if receipt.get("success") is True and run.status == "completed":
+        return "succeeded", ""
+    if receipt.get("success") is False:
+        context = run.metadata.get("runtime_context")
+        checkpoint = context.get("cross_module_checkpoint") if isinstance(context, dict) else None
+        if run.status == "rejected" or not isinstance(checkpoint, dict):
+            return "failed", "approval_rejected"
+        if run.status == "failed":
+            return "failed", "cross_module_failed"
     return "unknown", "needs_verification"
 
 
@@ -359,6 +393,7 @@ __all__ = [
     "AgentTaskExecution",
     "ExecutionState",
     "TaskExecutionRepository",
+    "cross_module_queue_outcome",
     "dispatched_run_state",
     "ensure_execution_schema",
     "record_to_execution",

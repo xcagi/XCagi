@@ -143,6 +143,38 @@ def test_software_delivery_requires_verified_passing_test(enterprise):
         row, = restarted.get(base + "/deliveries", headers=owner.headers).json()["records"]
         assert row["revision"] == 3 and row["status"] == "accepted"
 
+def test_project_acceptance_is_scoped_to_completed_work_and_preserves_replays(enterprise):
+    owner, _, _ = enterprise
+    mod = "software-information-industry"
+    with client_for(mod) as client:
+        client.headers.update(owner.headers)
+        base = f"/api/mod/{mod}/workspace"
+        entities = client.get(base).json()["entities"]
+
+        def create(entity, code, **values):
+            return client.post(f"{base}/{entity['id']}", json={"code": code, "data": {**values_for(entity), **values}})
+
+        def advance(entity, code, revision):
+            return client.patch(f"{base}/{entity}/{code}/advance", json={"revision": revision})
+
+        project, requirement, development, test, delivery = entities
+        for code in ("projects-1", "empty"):
+            assert create(project, code).status_code == 201
+            assert advance("projects", code, 1).status_code == 200
+            assert advance("projects", code, 2).status_code == 409
+        for entity in (requirement, development, test, delivery):
+            assert create(entity, entity["id"] + "-1").status_code == 201
+            assert advance("projects", "projects-1", 2).status_code == 409
+        for entity in (requirement, development, test, delivery):
+            for revision in (1, 2):
+                assert advance(entity["id"], entity["id"] + "-1", revision).status_code == 200
+        assert advance("projects", "empty", 2).status_code == 409
+        assert advance("projects", "projects-1", 2).json()["status"] == "accepted"
+        assert create(requirement, "late").status_code == 409
+        assert create(development, "late-change").status_code == 409
+        assert create(requirement, "requirements-1").status_code == 201
+        assert len(client.get(base + "/requirements").json()["records"]) == 1
+
 
 @pytest.mark.parametrize("first,second,budget,expected", [
     ("60", "60", "100", 422),
