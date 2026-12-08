@@ -42,6 +42,7 @@ class RecoveryRows(list):
         super().__init__()
         self.index, self.db, self.owner, self.stream = index, db, owner, stream
         self.originals = {}
+        self.pending_rows = []
         for entry in offsets:
             self.load(entry)
 
@@ -137,6 +138,9 @@ class HistoryIndex:
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS state(receipt BLOB)")
             db.execute(
+                "CREATE TABLE IF NOT EXISTS pending_cursor (owner BLOB PRIMARY KEY, before_n INTEGER NOT NULL)"
+            )
+            db.execute(
                 "CREATE TABLE IF NOT EXISTS rows (n INTEGER PRIMARY KEY, pos INTEGER, width INTEGER, "
                 "owner BLOB, request BLOB, task BLOB, subtask BLOB, static INTEGER, blocks INTEGER, "
                 "dispatcher INTEGER, pending INTEGER, legacy INTEGER, direct INTEGER, result INTEGER, terminal INTEGER, "
@@ -169,6 +173,7 @@ class HistoryIndex:
                     yield None
                     return
                 db.execute("DELETE FROM rows")
+                db.execute("DELETE FROM pending_cursor")
                 self.salt = os.urandom(32)
                 if before is not None:
                     with self.repository.messages_path.open("rb") as stream:
@@ -223,28 +228,63 @@ class HistoryIndex:
                     self.add(db, pos, width, row)
                 self.mark(db, self.repository._history_version())
 
+    @staticmethod
+    def select_pending(db, owner):
+        """Rotate bounded ACK observations, using only disposable index state."""
+        query = "SELECT n,pos,width,request,task FROM rows WHERE owner=? AND pending=1"
+        tail = " ORDER BY n DESC LIMIT 8"
+        cursor = db.execute(
+            "SELECT before_n FROM pending_cursor WHERE owner=?", (owner,)
+        ).fetchone()
+        selected = (
+            db.execute(query + " AND n<?" + tail, (owner, cursor[0])).fetchall()
+            if cursor
+            else []
+        )
+        if not selected:
+            selected = db.execute(query + tail, (owner,)).fetchall()
+        if selected:
+            db.execute(
+                "INSERT INTO pending_cursor(owner,before_n) VALUES (?,?) "
+                "ON CONFLICT(owner) DO UPDATE SET before_n=excluded.before_n",
+                (owner, selected[-1][0]),
+            )
+        elif cursor:
+            db.execute("DELETE FROM pending_cursor WHERE owner=?", (owner,))
+        return selected
+
     def select(self, db, uid, stream):
         owner = self.tag(uid)
-        predicates = ("r.pending=1", "r.legacy=1", "r.needs_static=1", "r.needs_dispatch=1")
+        predicates = ("r.legacy=1", "r.needs_static=1", "r.needs_dispatch=1")
+        pending = self.select_pending(db, owner)
         entries = {}
         related = set()
-        for predicate in predicates:
-            for n, pos, width, request, task in db.execute(
-                "SELECT n,pos,width,request,task FROM rows r WHERE r.owner=? AND "
-                + predicate
-                + " ORDER BY n DESC LIMIT 8",
-                (owner,),
-            ):
+
+        def include(candidates):
+            for n, pos, width, request, task in candidates:
                 entries[n] = (n, pos, width)
                 if request:
                     related.update((("request", request, "direct"), ("request", request, "result")))
                 if task:
                     related.add(("task", task, "result"))
+
+        include(pending)
+        for predicate in predicates:
+            include(db.execute(
+                "SELECT n,pos,width,request,task FROM rows r WHERE r.owner=? AND "
+                + predicate
+                + " ORDER BY n DESC LIMIT 8",
+                (owner,),
+            ))
         for field, value, kind in related:
             support = db.execute(_RELATED_ROW_QUERIES[field, kind], (owner, value)).fetchone()
             if support:
                 entries[support[0]] = support
-        return RecoveryRows(self, db, sorted(entries.values()), uid, stream)
+        work = RecoveryRows(self, db, sorted(entries.values()), uid, stream)
+        # Other candidate classes may include newer pending rows. They must not
+        # displace this round's explicitly selected ACK observations.
+        work.pending_rows = [work.originals[entry[0]][0] for entry in pending]
+        return work
 
     def store_recovery(self, db, rows):
         originals = {id(row) for row, _, _, _ in rows.originals.values()}
