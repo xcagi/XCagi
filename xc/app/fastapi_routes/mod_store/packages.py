@@ -193,8 +193,8 @@ class PackageInstaller:
     ) -> ModStoreInstallResult:
         closed = False
         try:
-            if not (file.filename or "").lower().endswith((".xcemp", ".zip")):
-                raise HTTPException(status_code=400, detail="仅支持 .xcemp 或 .zip 格式的 Mod 包")
+            if not (file.filename or "").lower().endswith((".xcmod", ".xcemp", ".zip")):
+                raise HTTPException(status_code=400, detail="仅支持 .xcmod、.xcemp 或 .zip 格式的扩展包")
             with self._temporary_package("xcagi-upload-") as files:
                 total_size = 0
                 with open(files.source, "wb") as target:

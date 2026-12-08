@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
+from modstore_server.duty_roster import is_retired_duty_employee_id
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -55,6 +56,10 @@ def load_workforce_contracts(path: Optional[Path] = None) -> Dict[str, Any]:
         employee_id = str(raw.get("employee_id") or "").strip()
         if not employee_id:
             raise RuntimeError("duty work contract missing employee_id")
+        # A mounted pre-migration contract can still name a retired employee.
+        # Only the active owner's nested skill may schedule or subscribe now.
+        if is_retired_duty_employee_id(employee_id):
+            continue
         if employee_id in seen:
             raise RuntimeError(f"duplicate duty work contract: {employee_id}")
         seen.add(employee_id)

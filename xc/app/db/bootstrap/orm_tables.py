@@ -145,6 +145,7 @@ def table_group(name: GroupName, orm_table: Callable[[type[Base]], Table]) -> Ta
             m.BomLine,
             m.ManufacturingOrder,
             m.ManufacturingOrderLine,
+            m.ManufacturingWorkReport,
             m.CustomerAddress,
             m.CrmContact,
             m.CrmLead,

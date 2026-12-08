@@ -1,0 +1,27 @@
+{
+  "id": "xcagi-oa",
+  "name": "OA 办公自动化",
+  "version": "1.0.0",
+  "artifact": "mod",
+  "author": "成都修茈科技有限公司",
+  "description": "办理请假、出差、费用报销和用印申请，配置审批人，查看本人申请、审批待办和办理记录。",
+  "scope": "global",
+  "public_listing": true,
+  "primary": false,
+  "required_entitlement_mod_ids": ["xcagi-oa"],
+  "dependencies": {"xcagi": ">=1.0.1.1", "host:oa-workspace": "==1"},
+  "backend": {"entry": "blueprints", "init": "mod_init"},
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-oa/workspace",
+    "menu": [
+      {"id": "mod-oa-workspace", "label": "OA 办公自动化", "icon": "fa-briefcase", "path": "/mod/xcagi-oa/workspace"}
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [{"path": "/mod/xcagi-oa/workspace", "title": "OA 办公自动化"}]
+    }
+  },
+  "delivery_verification": {"handler": "verify_delivery", "case_id": "oa-workspace-tenant-read-v1"}
+}

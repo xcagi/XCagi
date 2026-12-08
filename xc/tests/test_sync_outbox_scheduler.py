@@ -25,6 +25,7 @@ def test_push_skips_network_when_outbox_empty(monkeypatch):
 
 
 def test_push_delegates_when_outbox_has_pending(monkeypatch):
+    monkeypatch.setenv("XCMAX_REMOTE_HOST", "peer.example.test")
     monkeypatch.setattr(
         "app.db.xcmax_sync.SyncDb",
         lambda: _FakeSyncDb([{"id": 1, "entity_type": "private_mod_delivery"}]),
@@ -39,7 +40,7 @@ def test_push_delegates_when_outbox_has_pending(monkeypatch):
     result = scheduler.push_pending_outbox_once()
     assert result["sent"] == 1
     assert len(calls) == 1
-    assert calls[0]["remote_host"]
+    assert calls[0]["remote_host"] == "peer.example.test"
 
 
 def test_scheduler_does_not_start_under_pytest():
