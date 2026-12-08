@@ -1,6 +1,6 @@
 // Mod 库 / 员工包上架域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
 import { fetchZipBlob } from '../../infrastructure/http/client'
-import { authHeaders, catalogWriteHeaders, req } from './shared'
+import { authHeaders, catalogWriteHeaders, req } from '../shared'
 
 export const modEndpoints = {
   /** 传 true 时追加查询参数，避免 CDN/浏览器对 GET /api/mods 的缓存导致「删了仍显示」 */

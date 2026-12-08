@@ -7,6 +7,7 @@ Arbitrary page text is still untrusted and may contain other sensitive informati
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 import yaml
@@ -119,6 +120,34 @@ def redact_snapshot(snapshot: str, values: list[str]) -> str:
         )
     except yaml.YAMLError:
         raise ValueError("browser_snapshot_privacy_invalid") from None
+
+
+def observation_snapshot(snapshot: str, query: str | None, *, max_chars: int) -> dict:
+    """Filter only the already redacted body snapshot, never raw DOM or values."""
+    terms = [unicodedata.normalize("NFC", term).casefold() for term in (query or "").split()]
+    if not terms:
+        return {"snapshot": snapshot[:max_chars], "truncated": len(snapshot) > max_chars}
+
+    lines = []
+    count = size = 0
+    truncated = False
+    for line in snapshot.splitlines():
+        folded = unicodedata.normalize("NFC", line).casefold()
+        if not all(term in folded for term in terms):
+            continue
+        count += 1
+        additional = len(line) + bool(lines)
+        if truncated or len(lines) >= 100 or size + additional > max_chars:
+            truncated = True
+            continue
+        lines.append(line)
+        size += additional
+    return {
+        "snapshot": "\n".join(lines),
+        "truncated": truncated,
+        "snapshot_match_count": count,
+        "snapshot_scope": "redacted_body_aria_snapshot",
+    }
 
 
 def _frames(page: Any) -> list[Any]:

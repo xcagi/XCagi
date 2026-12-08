@@ -346,6 +346,7 @@ class TestPullFromRemote:
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps(
             {
+                "success": True,
                 "data": [
                     {
                         "id": 10,
@@ -377,7 +378,7 @@ class TestPullFromRemote:
     def test_pull_sends_shared_sync_secret(self, monkeypatch):
         monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "node-secret")
         mock_resp = MagicMock()
-        mock_resp.read.return_value = b'{"data": []}'
+        mock_resp.read.return_value = b'{"success": true, "data": []}'
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
         with (
@@ -397,7 +398,7 @@ class TestPullFromRemote:
         mock_db.get_status.return_value = {"remote_cursor": 0}
 
         mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps({"data": []}).encode("utf-8")
+        mock_resp.read.return_value = json.dumps({"success": True, "data": []}).encode("utf-8")
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
@@ -433,7 +434,7 @@ class TestPullFromRemote:
         mock_db.get_status.return_value = {"remote_cursor": 0}
 
         mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps({"data": []}).encode("utf-8")
+        mock_resp.read.return_value = json.dumps({"success": True, "data": []}).encode("utf-8")
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
@@ -453,7 +454,7 @@ class TestPullFromRemote:
         mock_db.get_status.return_value = {"remote_cursor": 100}
 
         mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps({"data": []}).encode("utf-8")
+        mock_resp.read.return_value = json.dumps({"success": True, "data": []}).encode("utf-8")
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 

@@ -9,7 +9,6 @@ responsible for its authority and actual spend.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import math
 import time
@@ -21,6 +20,7 @@ from app.application.agent_runtime.verification_budget import (
     extract_ai_cost_budget_units,
 )
 from app.application.workflow.workflow_types import PlanGraph, plan_from_dict, plan_to_dict
+from app.utils.path_io.json_records import canonical_digest as _digest
 
 _MAX_ATTEMPTS = 4
 _MAX_WITHOUT_PROGRESS = 2
@@ -33,14 +33,6 @@ class RedecompositionBlocked(ValueError):
         super().__init__(message)
         self.code = code
         self.message = message
-
-
-def _digest(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-    ).hexdigest()
 
 
 def _state(run: AgentRun) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, int]]:

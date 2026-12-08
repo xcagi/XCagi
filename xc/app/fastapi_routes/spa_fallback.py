@@ -68,39 +68,20 @@ _VUE_DIST_ROOT_FILES: dict[str, str] = {
 }
 
 
-def _vue_dist_dir() -> str:
-    return os.path.join(get_base_dir(), "templates", "vue-dist")
-
-
-def _workflow_employees_json_candidates() -> list[str]:
-    base = get_base_dir()
-    return [
-        os.path.join(_vue_dist_dir(), "workflow-employees.json"),
-        os.path.join(base, "frontend", "public", "workflow-employees.json"),
-        os.path.join(base, "frontend", "src", "data", "workflow-employees.json"),
-    ]
-
-
-def _try_serve_vue_dist_root_file(fallback: str) -> FileResponse | None:
-    media = _VUE_DIST_ROOT_FILES.get(fallback)
-    if not media:
-        return None
-    safe_name = next((name for name in _VUE_DIST_ROOT_FILES if fallback == name), "")
-    if not safe_name:
-        return None
-    if safe_name == "workflow-employees.json":
-        for p in _workflow_employees_json_candidates():
-            if os.path.isfile(p):
-                return FileResponse(p, media_type=media)
-        return None
-    candidates = [
-        os.path.join(_vue_dist_dir(), safe_name),
-        os.path.join(get_base_dir(), "frontend", "public", safe_name),
-    ]
-    for p in candidates:
-        if os.path.isfile(p):
-            return FileResponse(p, media_type=media)
-    return None
+def vue_root_file_response(
+    filename: str, base_dir: str, *, built_only: bool = False
+) -> FileResponse | JSONResponse:
+    # Only fixed root asset names have a registered media type.
+    media_type = _VUE_DIST_ROOT_FILES[filename]
+    candidates = [os.path.join(base_dir, "templates", "vue-dist", filename)]
+    if not built_only:
+        candidates.append(os.path.join(base_dir, "frontend", "public", filename))
+        if filename == "workflow-employees.json":
+            candidates.append(os.path.join(base_dir, "frontend", "src", "data", filename))
+    for path in candidates:
+        if os.path.isfile(path):
+            return FileResponse(path, media_type=media_type)
+    return JSONResponse({"success": False, "message": f"{filename} 不存在"}, status_code=404)
 
 
 def register_spa_history_fallback(app: FastAPI) -> None:
@@ -124,14 +105,13 @@ def register_spa_history_fallback(app: FastAPI) -> None:
                     )
             except RECOVERABLE_ERRORS:
                 pass
-        root_file = _try_serve_vue_dist_root_file(fallback)
-        if root_file is not None:
-            return root_file
+        if fallback in _VUE_DIST_ROOT_FILES:
+            return vue_root_file_response(fallback, get_base_dir())
         if any(fallback.startswith(p) for p in _EXCLUDED_PREFIXES):
             return JSONResponse(
                 {"success": False, "message": f"资源不存在：/{fallback}"}, status_code=404
             )
-        vue_index = os.path.join(_vue_dist_dir(), "index.html")
+        vue_index = os.path.join(get_base_dir(), "templates", "vue-dist", "index.html")
         if os.path.exists(vue_index):
             return FileResponse(
                 vue_index,
@@ -143,7 +123,7 @@ def register_spa_history_fallback(app: FastAPI) -> None:
         )
 
 
-__all__ = ["register_spa_history_fallback", "ensure_spa_fallback_last"]
+__all__ = ["register_spa_history_fallback", "ensure_spa_fallback_last", "vue_root_file_response"]
 
 
 def ensure_spa_fallback_last(app: FastAPI) -> None:

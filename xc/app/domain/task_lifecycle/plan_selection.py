@@ -8,13 +8,14 @@ optimality claims concern the frozen candidate set and explicit objective only.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import math
 from graphlib import CycleError, TopologicalSorter
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.utils.path_io.json_records import canonical_digest as selection_digest
 
 Metric = Literal[
     "quality", "success", "risk", "cost", "time", "recovery", "resource", "reuse", "adaptability"
@@ -32,13 +33,6 @@ WEIGHTS: dict[Metric, float] = {
 }
 _HASH = r"^[a-f0-9]{64}$"
 _MAX_INT = 2_000_000_000
-
-
-def selection_digest(value: Any) -> str:
-    encoded = json.dumps(
-        value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-    )
-    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 class _Contract(BaseModel):

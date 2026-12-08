@@ -133,7 +133,7 @@ async def _ingest(
         return {**base, "status": "unsupported", "message": str(exc)}
     except (OSError, ValueError) as exc:
         return {**base, "status": "failed", "message": f"解析失败: {exc}"}
-    store.save(record)
+    store.save(record, uploaded=True)
     elt_upload_id = _register_elt_upload(target, name, upload.content_type, identity)
     return {
         **base,

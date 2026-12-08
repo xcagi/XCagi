@@ -1,6 +1,6 @@
 // 创作素材域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
 import { requestBlob } from '../../infrastructure/http/client'
-import { req } from './shared'
+import { req } from '../shared'
 
 export const studioAssetEndpoints = {
   listStudioAssets: (params?: { offset?: number; limit?: number }) => {

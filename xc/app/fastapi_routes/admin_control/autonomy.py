@@ -258,9 +258,12 @@ class AutonomyAdmin:
         gate = self._gate(request)
         if gate is not None:
             return gate
+        from starlette.concurrency import run_in_threadpool
+
         from app.application.autonomy.admin_overview import read_cross_tier_audit
 
-        return {"ok": True, **read_cross_tier_audit(tier=tier, limit=limit)}
+        audit = await run_in_threadpool(read_cross_tier_audit, tier=tier, limit=limit)
+        return {"ok": True, **audit}
 
     async def admin_force_self_maintenance_run(self, request: Request):
         """Admin break-glass through the same configured target as runtime status."""

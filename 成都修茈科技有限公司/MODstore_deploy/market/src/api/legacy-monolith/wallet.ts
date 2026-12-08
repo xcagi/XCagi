@@ -1,5 +1,5 @@
 // 钱包 / 支付 / 退款域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
-import { req } from './shared'
+import { req } from '../shared'
 import type {
   PaymentCheckoutBody,
   PaymentCheckoutInput,

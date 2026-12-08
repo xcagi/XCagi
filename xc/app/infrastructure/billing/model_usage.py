@@ -633,7 +633,11 @@ def _record_usage_entry(
                 if legacy_readback:
                     previous_debit["legacy_readback_only"] = True
                 entry["market_attempts"] = _coerce_int(entry.get("market_attempts")) + 1
-                _save_entry(db, entry, state="pending")
+                # Only a previously complete row contributed to the summary.
+                # Pending retries must not subtract that contribution again.
+                _save_entry(
+                    db, entry, previous=existing if state == "complete" else None, state="pending"
+                )
             else:
                 wallet = _read_wallet(db, uid)
                 state = {"wallets": {uid: wallet} if wallet is not None else {}}

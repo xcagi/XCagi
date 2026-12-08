@@ -1,5 +1,5 @@
 // 脚本工作流域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
-import { authHeaders, req } from './shared'
+import { authHeaders, req } from '../shared'
 
 export const scriptWorkflowEndpoints = {
   // ----- 脚本即工作流（替代节点图）-----

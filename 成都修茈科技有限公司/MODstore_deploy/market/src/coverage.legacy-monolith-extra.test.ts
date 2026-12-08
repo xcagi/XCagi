@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { admin } from './api/admin'
+import { developer, notifications, templates } from './api/developer'
+import { employees } from './api/employees'
 import { legacyApi } from './api/legacyMonolith'
 import { llm } from './api/llm'
-import { butler } from './api/workbench'
+import { butler, knowledge, openApiConnectors } from './api/workbench'
+import { workflow } from './api/workflow'
 
 const mocks = vi.hoisted(() => ({
   clearAuthTokens: vi.fn(),
@@ -39,6 +43,13 @@ afterEach(() => {
 })
 
 describe('legacyMonolith focused branch coverage', () => {
+  it.each(Object.entries({ admin, developer, employees, knowledge, notifications, openApiConnectors, templates, workflow }))(
+    'shares the canonical %s handlers with compatibility callers',
+    (_name, endpoints) => {
+      expect(legacyApi).toMatchObject(endpoints)
+    },
+  )
+
   it('keeps every compatibility endpoint callable through the shared transport contract', async () => {
     const transportPayload = {
       ok: true,

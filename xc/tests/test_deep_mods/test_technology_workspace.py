@@ -345,3 +345,95 @@ def test_project_uses_execution_order_for_verified_retest(
         row = next(row for row in rows if row["code"] == "projects-1")
         assert row["revision"] == (2 if blocked else 3)
         assert "executed_seq" not in row
+
+
+@pytest.mark.parametrize("executed", [False, True])
+def test_research_subject_closure_preserves_experiment_lifecycle(enterprise, executed):
+    owner, other, member = enterprise
+    mod = "research-technology-industry"
+    base = f"/api/mod/{mod}/workspace"
+    with client_for(mod) as client:
+        entities = {e["id"]: e for e in client.get(base, headers=owner.headers).json()["entities"]}
+
+        def create(headers, kind, code, **changes):
+            body = {"code": code, "data": {**values_for(entities[kind]), **changes}}
+            return client.post(f"{base}/{kind}", headers=headers, json=body)
+
+        def advance(headers, kind, code, revision):
+            return client.patch(
+                f"{base}/{kind}/{code}/advance", headers=headers, json={"revision": revision}
+            )
+
+        for headers, code in (
+            (owner.headers, "subjects-1"), (owner.headers, "unrelated"), (other.headers, "subjects-1")
+        ):
+            assert create(headers, "subjects", code).status_code == 201
+            assert advance(headers, "subjects", code, 1).status_code == 200
+
+        assert create(owner.headers, "experiments", "experiments-1").status_code == 201
+        assert create(other.headers, "experiments", "experiments-1").status_code == 201
+        if executed:
+            assert advance(owner.headers, "experiments", "experiments-1", 1).status_code == 200
+        assert advance(owner.headers, "subjects", "subjects-1", 2).status_code == 409
+        assert advance(owner.headers, "subjects", "unrelated", 2).status_code == 200
+        assert advance(member.headers, "subjects", "subjects-1", 2).status_code == 403
+
+    with client_for(mod) as restarted:
+        def advance(kind, code, revision):
+            return restarted.patch(
+                f"{base}/{kind}/{code}/advance", headers=owner.headers, json={"revision": revision}
+            )
+
+        rows = restarted.get(f"{base}/subjects", headers=owner.headers).json()["records"]
+        subject = next(row for row in rows if row["code"] == "subjects-1")
+        assert (subject["status"], subject["revision"]) == ("approved", 2)
+        if not executed:
+            assert advance("experiments", "experiments-1", 1).status_code == 200
+        assert advance("experiments", "experiments-1", 2).json()["status"] == "verified"
+        assert advance("subjects", "subjects-1", 2).json()["status"] == "closed"
+        body = {"code": "experiments-1", "data": values_for(entities["experiments"])}
+        replay = restarted.post(f"{base}/experiments", headers=owner.headers, json=body)
+        assert replay.status_code == 201 and replay.json()["status"] == "verified"
+        late = restarted.post(
+            f"{base}/experiments", headers=owner.headers, json={**body, "code": "late"}
+        )
+        assert late.status_code == 409
+        rows = restarted.get(f"{base}/experiments", headers=owner.headers).json()["records"]
+        assert [(row["code"], row["revision"]) for row in rows] == [("experiments-1", 3)]
+        # The other enterprise's same identifiers still have their own lifecycle.
+        other_rows = restarted.get(f"{base}/subjects", headers=other.headers).json()["records"]
+        assert other_rows[0]["status"] == "approved"
+        assert restarted.patch(
+            f"{base}/subjects/subjects-1/advance", headers=other.headers, json={"revision": 2}
+        ).status_code == 409
+
+
+def test_research_closure_and_experiment_creation_are_atomic(enterprise):
+    owner, _, _ = enterprise
+    mod = "research-technology-industry"
+    base = f"/api/mod/{mod}/workspace"
+    with client_for(mod) as client:
+        client.headers.update(owner.headers)
+        entities = {e["id"]: e for e in client.get(base).json()["entities"]}
+        for index in range(5):
+            code = f"subject-{index}"
+            assert client.post(
+                f"{base}/subjects", json={"code": code, "data": values_for(entities["subjects"])}
+            ).status_code == 201
+            endpoint = f"{base}/subjects/{code}/advance"
+            assert client.patch(endpoint, json={"revision": 1}).status_code == 200
+            data = {**values_for(entities["experiments"]), "subject_id": code}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                close = pool.submit(client.patch, endpoint, json={"revision": 2})
+                create = pool.submit(
+                    client.post, f"{base}/experiments", json={"code": code, "data": data}
+                )
+                pair = (close.result().status_code, create.result().status_code)
+            assert pair in {(409, 201), (200, 409)}
+            rows = client.get(f"{base}/experiments", params={
+                "ref_field": "subject_id", "ref_code": code,
+            }).json()["records"]
+            assert len(rows) == int(pair[1] == 201)
+            subjects = client.get(f"{base}/subjects").json()["records"]
+            subject = next(row for row in subjects if row["code"] == code)
+            assert subject["status"] == ("closed" if pair[0] == 200 else "approved")

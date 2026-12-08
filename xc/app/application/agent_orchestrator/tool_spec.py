@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
@@ -67,6 +65,7 @@ from app.application.agent_orchestrator.tool_spec_data.constants import (
 from app.application.agent_orchestrator.tool_spec_data.contract_samples import _default_fixture
 from app.domain.workflow_tool_action import _normalize_action as _normalize_tool_action
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.path_io.json_records import canonical_digest
 
 RiskLevel = Literal["low", "medium", "high"]
 
@@ -101,11 +100,7 @@ class ToolActionSpecV2:
             for key, value in self.to_dict().items()
             if key not in {"description", "contract_samples", "test_fixtures"}
         }
-        return hashlib.sha256(
-            json.dumps(
-                contract, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-            ).encode()
-        ).hexdigest()
+        return canonical_digest(contract)
 
     def is_read_only_call(self, params: dict[str, Any]) -> bool:
         """Resolve host-declared effects from the validated call, before dispatch."""

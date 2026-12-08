@@ -6,6 +6,8 @@ import os
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
+from starlette.concurrency import run_in_threadpool
+
 from app.application.dataset_rag.models import (
     DatasetAccessContext,
     _chunk_to_dict,
@@ -465,32 +467,37 @@ class DatasetAnswers:
         llm_stream: Callable[[str, str], Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """SSE 事件流：meta → 若干 delta → done（拒答时直接 delta+done）。"""
-        result = self._query(
-            dataset_id=dataset_id,
-            query=query,
-            top_k=top_k,
-            tenant_id=tenant_id,
-            version=version,
-            metadata_filter=metadata_filter,
-            rerank=rerank,
-            access_context=access_context,
-            context_window=1,
-            history=history,
-            min_relevance=min_relevance,
-            mmr_lambda=mmr_lambda,
-            retrieval_mode=retrieval_mode,
-            vector_weight=vector_weight,
-            keyword_weight=keyword_weight,
-            expand_section=expand_section,
-        )
-        # query() already records successful empty results. Record nonempty
-        # low-relevance refusals before emitting meta, even if SSE disconnects.
-        if (
-            result.get("success")
-            and result.get("chunks")
-            and result.get("answer_grounded") is False
-        ):
-            self._record_query_gap(dataset_id, query, str(result.get("tenant_id") or tenant_id))
+        def retrieve() -> dict[str, Any]:
+            result = self._query(
+                dataset_id=dataset_id,
+                query=query,
+                top_k=top_k,
+                tenant_id=tenant_id,
+                version=version,
+                metadata_filter=metadata_filter,
+                rerank=rerank,
+                access_context=access_context,
+                context_window=1,
+                history=history,
+                min_relevance=min_relevance,
+                mmr_lambda=mmr_lambda,
+                retrieval_mode=retrieval_mode,
+                vector_weight=vector_weight,
+                keyword_weight=keyword_weight,
+                expand_section=expand_section,
+            )
+            # query() already records successful empty results. Record nonempty
+            # low-relevance refusals before emitting meta, even if SSE disconnects.
+            if (
+                result.get("success")
+                and result.get("chunks")
+                and result.get("answer_grounded") is False
+            ):
+                self._record_query_gap(dataset_id, query, str(result.get("tenant_id") or tenant_id))
+            return result
+
+        # Share the existing bounded ASGI worker pool and retain request context.
+        result = await run_in_threadpool(retrieve)
         yield {
             "event": "meta",
             "data": {
@@ -503,7 +510,9 @@ class DatasetAnswers:
                 "chunks": result.get("chunks") or [],
             },
         }
-        prepared = self._prepare_answer_prompt(result, max_context_chars=max_context_chars)
+        prepared = await run_in_threadpool(
+            self._prepare_answer_prompt, result, max_context_chars=max_context_chars
+        )
         query_text = str(result.get("query") or query)
         if not result.get("success"):
             yield {"event": "error", "data": {"message": "知识库检索失败，请检查访问权限和查询条件"}}

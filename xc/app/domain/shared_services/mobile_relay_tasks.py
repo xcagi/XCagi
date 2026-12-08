@@ -565,6 +565,7 @@ class RelayTaskQueue:
                     SELECT 1 FROM mobile_relay_desktops d
                     WHERE d.relay_id = mobile_relay_tasks.relay_id
                       AND d.mobile_user_id = :user_id AND d.status = 'paired'
+                      AND COALESCE(d.presence_scope, '') = COALESCE(mobile_relay_tasks.presence_scope, '')
                       AND d.desktop_token_hash = :token_hash
                 )
             """
@@ -600,7 +601,8 @@ class RelayTaskQueue:
                         result_json = :result_json,
                         completed_at = :completed_at,
                         updated_at = :now
-                    WHERE status NOT IN ('completed', 'failed', 'cancelled') AND
+                    WHERE status NOT IN ('completed', 'failed', 'cancelled')
+                      AND NOT (status = :status AND result_json = :result_json) AND
                     """
                     + owned
                 ),
@@ -620,7 +622,14 @@ class RelayTaskQueue:
             if not changed:
                 return (
                     task_row
-                    if task_row and task_row.get("status") in {"completed", "failed", "cancelled"}
+                    if task_row
+                    and (
+                        task_row.get("status") in {"completed", "failed", "cancelled"}
+                        or (
+                            task_row.get("status") == final_status
+                            and task_row.get("result") == result
+                        )
+                    )
                     else None
                 )
         # 终态主动推送创建者手机（FCM + 离线队列轮询补发）——在 DB 事务收尾后再发，
