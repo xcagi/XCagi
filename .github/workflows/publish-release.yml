@@ -341,3 +341,10 @@ jobs:
           publisher=
           ssh "${SSH_OPTS[@]}" "$remote" "rm -f -- '$incoming'/enterprise/*" || \
             echo "::warning::Published and verified; temporary package cleanup needs attention"
+      - name: Clean relay workspace
+        if: always()
+        run: |
+          set -euo pipefail
+          cd -P -- "${GITHUB_WORKSPACE:?}"
+          [[ "$PWD" != / ]]
+          rm -rf -- artifacts stage
