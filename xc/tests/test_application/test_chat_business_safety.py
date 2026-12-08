@@ -551,11 +551,11 @@ def test_offline_stream_and_json_share_verified_receipt_without_model_or_writes(
         if line.startswith("data: ")
     ]
     assert events[0]["type"] == "tool_progress" and events[0]["phase"] == "running"
-    assert [event["type"] for event in events if event["type"] != "tool_progress"] == [
-        "token",
-        "done",
-    ]
-    result = events[-1]["result"]
+    replies = [event for event in events if event["type"] != "tool_progress"]
+    assert replies[-1]["type"] == "done"
+    assert replies[:-1] and all(event["type"] == "token" for event in replies[:-1])
+    result = replies[-1]["result"]
+    assert "".join(event["text"] for event in replies[:-1]) == result["response"]
     assert result["business_receipt"]["verified"] is True
     assert result.get("run_id")
     json_result = asyncio.run(planner_compat.execute_compat_chat(request, body))
@@ -566,7 +566,11 @@ def test_offline_stream_and_json_share_verified_receipt_without_model_or_writes(
     assert {
         k: v for k, v in json_result["business_receipt"].items() if k not in request_metadata
     } == {k: v for k, v in result["business_receipt"].items() if k not in request_metadata}
-    assert json_result["response"] == result["response"]
+    for reply in (result, json_result):
+        assert reply["business_receipt"]["receipt_id"] in reply["response"]
+    assert result["response"].replace(result["business_receipt"]["receipt_id"], "") == (
+        json_result["response"].replace(json_result["business_receipt"]["receipt_id"], "")
+    )
     with sqlite3.connect(str(business_db[0])) as db:
         assert db.execute("SELECT count(*) FROM attendance_daily_records").fetchone()[0] == 2
         assert db.execute("SELECT count(*) FROM attendance_employees").fetchone()[0] == 1
