@@ -839,7 +839,9 @@ async def test_acceptance_followup_reports_pending_work_order_progress(tmp_path:
     assert not any(m.get("kind") == "work_acceptance" for m in messages)
 
 
-def test_duplicate_super_development_groups_are_merged_and_alias_resolves(tmp_path: Path):
+def test_duplicate_super_development_groups_are_merged_and_alias_resolves(
+    tmp_path: Path, monkeypatch
+):
     svc = make_service(tmp_path)
     first = svc.create_group(
         user_id=1, name="小C助理、超级员工-Codex、超级员工-Cursor、超级员工-Claude"
@@ -897,6 +899,40 @@ def test_duplicate_super_development_groups_are_merged_and_alias_resolves(tmp_pa
     alias_messages = svc.get_messages(user_id=1, group_id=str(hidden_alias["id"]))
     assert {m["body"] for m in alias_messages} == {"旧群消息", "新群消息"}
     assert any(g["id"] == visible_super[0]["id"] for g in all_groups)
+
+    original_read = svc._read_messages
+    reads = 0
+
+    def counted_read():
+        nonlocal reads
+        reads += 1
+        return original_read()
+
+    monkeypatch.setattr(svc, "_read_messages", counted_read)
+    assert svc.list_groups(user_id=1, include_hidden=True) == all_groups
+    assert reads == 1
+
+    # A late message written under the old ID still takes the migration path.
+    late = svc._message_row(
+        user_id=1,
+        group_id=str(hidden_alias["id"]),
+        role="ai",
+        sender_id="xcagi-assistant",
+        sender_name="小C助理",
+        sender_avatar="",
+        body="迟到旧群消息",
+    )
+    late["created_at"] = "2000-01-01T00:00:00Z"
+    svc._append_messages([late])
+    reads = 0
+    refreshed = svc.list_groups(user_id=1)
+    assert reads == 2  # Migration retains a read-back from storage.
+    keeper = next(g for g in refreshed if g["id"] == visible_super[0]["id"])
+    assert keeper["last_message_preview"] == "小C助理：迟到旧群消息"
+    assert next(r for r in original_read() if r["id"] == late["id"])["group_id"] == keeper["id"]
+    reads = 0
+    assert svc.list_groups(user_id=1) == refreshed
+    assert reads == 1
 
 
 def test_append_relay_work_report_adds_final_group_report_idempotently(tmp_path: Path):

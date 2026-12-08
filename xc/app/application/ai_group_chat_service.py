@@ -306,7 +306,7 @@ class AiGroupChatService:
         return self._catalog.ensure_special_group_names(user_id)
 
     def _merge_duplicate_super_development_groups(self, user_id: int) -> None:
-        return self._catalog.merge_duplicate_super_development_groups(user_id)
+        self._catalog.merge_duplicate_super_development_groups(user_id)
 
     _canonical_group_name = staticmethod(ChatProjection.canonical_group_name)
 
