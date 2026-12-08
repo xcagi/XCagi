@@ -390,3 +390,90 @@ def test_bridge_manifest_is_not_cached(tmp_path):
     first["v"] = 99
     manifest.write_text('{"v":2}', encoding="utf-8")
     assert read_bridge_manifest(tmp_path) == {"v": 2}
+
+
+@pytest.mark.parametrize(
+    ("module_name", "stem", "mod_id"),
+    [
+        ("app.mod_sdk.approval_compat", "approval", "xcagi-approval-bridge"),
+        ("app.mod_sdk.model_payment_compat", "model_payment", "xcagi-model-payment-bridge"),
+        ("app.mod_sdk.erp_domain_compat", "erp_domain", "xcagi-erp-domain-bridge"),
+        ("app.application.lan_app_service", "lan", "xcagi-lan-license-bridge"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("case", "expected", "calls"),
+    [
+        ("disabled", False, ["disabled"]),
+        ("hit", True, ["disabled", "manager", "list"]),
+        ("trimmed_hit", True, ["disabled", "manager", "list"]),
+        ("miss_present", True, ["disabled", "manager", "list", "resolve"]),
+        ("miss_absent", False, ["disabled", "manager", "list", "resolve"]),
+        ("disabled_io", True, ["disabled", "resolve"]),
+        ("manager_io", True, ["disabled", "manager", "resolve"]),
+        ("list_io", True, ["disabled", "manager", "list", "resolve"]),
+        ("bad_row", AttributeError, ["disabled", "manager", "list"]),
+        ("manager_type", TypeError, ["disabled", "manager"]),
+        ("resolver_io", OSError, ["disabled", "manager", "list", "resolve"]),
+        ("resolver_type", TypeError, ["disabled", "manager", "list", "resolve"]),
+        ("empty_id", True, ["disabled", "manager", "list", "resolve"]),
+        ("hit_then_bad_row", True, ["disabled", "manager", "list"]),
+    ],
+)
+def test_bridge_installed_preserves_probe_order(
+    monkeypatch, tmp_path, module_name, stem, mod_id, case, expected, calls
+):
+    from importlib import import_module
+
+    module = import_module(module_name)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+    events = []
+    manager = MagicMock()
+
+    def disabled():
+        events.append("disabled")
+        if case == "disabled_io":
+            raise OSError("disabled")
+        return case == "disabled"
+
+    def get_manager():
+        events.append("manager")
+        if case == "manager_io":
+            raise OSError("manager")
+        if case == "manager_type":
+            raise TypeError("manager")
+        return manager
+
+    def list_mods():
+        events.append("list")
+        if case == "list_io":
+            raise OSError("list")
+        return {
+            "hit": [{"id": mod_id}],
+            "trimmed_hit": [{"id": f" {mod_id} "}],
+            "bad_row": [None],
+            "hit_then_bad_row": [{"id": mod_id}, None],
+            "empty_id": [{"id": None}, {}],
+        }.get(case, [{"id": "other"}])
+
+    def resolve():
+        events.append("resolve")
+        if case == "resolver_io":
+            raise OSError("resolver")
+        if case == "resolver_type":
+            raise TypeError("resolver")
+        return None if case == "miss_absent" else tmp_path
+
+    manager.list_all_mods.side_effect = list_mods
+    monkeypatch.setattr("app.infrastructure.mods.mod_manager.is_mods_disabled", disabled)
+    monkeypatch.setattr("app.infrastructure.mods.mod_manager.get_mod_manager", get_manager)
+    monkeypatch.setattr(module, "_resolve_mod_dir", resolve)
+    probe = getattr(module, f"is_{stem}_mod_installed")
+    if isinstance(expected, type):
+        with pytest.raises(expected):
+            probe()
+    else:
+        assert probe() is expected
+    assert events == calls
+    assert manifest.read_text(encoding="utf-8") == "{}"
