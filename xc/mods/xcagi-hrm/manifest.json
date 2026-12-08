@@ -1,0 +1,29 @@
+{
+  "id": "xcagi-hrm",
+  "name": "HRM 人力资源管理",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "查询企业员工花名册、部门和岗位，按权限登记人工确认的入职、调岗和离职记录，查阅员工异动历史。",
+  "artifact": "mod",
+  "scope": "global",
+  "primary": false,
+  "public_listing": true,
+  "library_industry": "通用",
+  "tags": ["HRM", "人事", "员工花名册"],
+  "required_entitlement_mod_ids": ["xcagi-hrm"],
+  "dependencies": {"xcagi": ">=1.0.1.0", "host:hrm-workspace": "==1"},
+  "backend": {"entry": "blueprints", "init": "mod_init"},
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-hrm/workspace",
+    "menu": [
+      {"id": "hrm-workspace", "label": "HRM 人力资源管理", "icon": "fa-id-card", "path": "/mod/xcagi-hrm/workspace"}
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [{"path": "/mod/xcagi-hrm/workspace", "title": "HRM 人力资源管理"}]
+    }
+  },
+  "delivery_verification": {"handler": "verify_delivery", "case_id": "hrm-owner-roster-v1"}
+}

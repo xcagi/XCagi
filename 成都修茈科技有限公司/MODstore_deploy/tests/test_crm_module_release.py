@@ -1,4 +1,4 @@
-"""Both CRM products pass the real store checks using reproducible, signed build outputs."""
+"""Public CRM and HRM packages pass store review with reproducible, signed build outputs."""
 
 import asyncio
 import hashlib
@@ -20,10 +20,11 @@ ROOT = Path(__file__).resolve().parents[3]
 CRM = "xcagi-crm"
 SUPPORT = "xcagi-crm-after-sales"
 PLANNING = "xcagi-crm-sales-planning"
+HRM = "xcagi-hrm"
 
 
-@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING))
-def test_signed_crm_release_candidate(mid, monkeypatch, tmp_path, client):
+@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING, HRM))
+def test_signed_module_release_candidate(mid, monkeypatch, tmp_path, client):
     monkeypatch.syspath_prepend(str(ROOT / "xc"))
     from app.infrastructure.mods import trusted_keys
     from scripts.build_mod import build_xcemp
@@ -49,10 +50,13 @@ def test_signed_crm_release_candidate(mid, monkeypatch, tmp_path, client):
     assert first.read_bytes() == second.read_bytes()
     assert package_manifest_alignment_errors(meta, first) == []
     verify_delivery_package(first.read_bytes())
+    with zipfile.ZipFile(first) as package:
+        assert package.read(f"backend/{manifest['backend']['entry']}.py")
+        assert package.read(manifest["frontend"]["runtime"]["entry"])
     digest = hashlib.sha256(first.read_bytes()).hexdigest()
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "test-only-token")
-    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "fixture/crm")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "fixture/modules")
     # No external embeddings or network; the review, SQL listing, hash check and
     # archive download go through the production HTTP handlers on a local TestClient.
     monkeypatch.setattr(
@@ -61,7 +65,7 @@ def test_signed_crm_release_candidate(mid, monkeypatch, tmp_path, client):
     record = _metadata(
         manifest,
         package_sha256=digest,
-        source_repository="fixture/crm",
+        source_repository="fixture/modules",
         source_sha="a" * 40,
         workflow_run_id="123",
     )
