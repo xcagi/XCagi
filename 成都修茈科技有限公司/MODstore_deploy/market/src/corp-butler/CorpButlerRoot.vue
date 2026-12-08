@@ -67,7 +67,7 @@
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
               <button v-if="publicRole === 'x' && msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
-                type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg.content)">整理为需求草稿</button>
+                type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">整理为需求草稿</button>
               <div v-if="msg.isError && msg.id === failedAdvisorTurn?.reply.id" class="career-advisor-recovery">
                 <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorTurn">重新发送</button>
                 <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="editAdvisorQuestion">编辑问题</button>
@@ -109,7 +109,7 @@
           <template v-if="latestAdvisorReply">
             <h3>最近咨询建议</h3>
             <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderMarkdown(latestAdvisorReply.content)" />
-            <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply.content)">整理为需求草稿</button>
+            <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply)">整理为需求草稿</button>
           </template>
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。你可以将咨询建议整理为需求草稿，确认后交给顾问跟进。</p>
         </div>
@@ -320,6 +320,7 @@ watch(
 )
 const reviewingPlan = ref(false)
 const planSummary = ref('')
+const reviewingWorkflow = ref(false)
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
 const handoffError = ref('')
@@ -335,8 +336,9 @@ function clearAdvisor() {
   }
 }
 
-async function reviewAdvisorPlan(content: string) {
-  planSummary.value = content
+async function reviewAdvisorPlan(message: AgentMessage) {
+  reviewingWorkflow.value = Boolean(message.manifestRequirements)
+  planSummary.value = message.manifestRequirements || message.content
   reviewingPlan.value = true
   advisorPane.value = 'plan'
   handoffError.value = planLength.value > MAX_PUBLIC_REPLY_LENGTH
@@ -357,7 +359,10 @@ function transferAdvisorPlan() {
     handoffError.value = '需求表正在加载，请稍后重试。'
     return
   }
-  if (!form.applyAdvisorSummary(summary)) {
+  const applied = reviewingWorkflow.value
+    ? form.applyAdvisorSummary(summary, 'workflow')
+    : form.applyAdvisorSummary(summary)
+  if (!applied) {
     handoffError.value = '请在当前问卷中核对或编辑已有说明。'
     return
   }

@@ -137,3 +137,314 @@ async def test_enterprise_login_routes_only_verified_new_company_invitation(host
         assert market.await_args.args == ("POST", "/api/enterprise-solutions/redeem")
     else:
         market.assert_not_called()
+
+
+def configured_plan():
+    item = {"kind": "system", "status": "ready", "name": "入库", "package_id": "inventory",
+            "version": "1.0", "sha256": "b" * 64}
+    pending = {"kind": "custom", "status": "pending_custom", "name": "批次校验"}
+    return dict(market_plan(), landing_contact_id=14, approval_digest="a" * 64,
+                package_access={"inventory": True}, package_install_modes={"inventory": "workspace"},
+                manifest={"steps": [{"action": "入库", "items": [item, pending]},
+                                    {"action": "复核", "items": [item]}]})
+
+
+def test_apply_deduplicates_checks_entitlement_and_recovers_receipt(
+    host, workspace_prefs_app, monkeypatch,
+):
+    from app.application import enterprise_solution_configuration as config
+    from app.fastapi_routes import mod_store_routes
+
+    plan = configured_plan()
+    attempts = []
+    receipt_writes = []
+    available = False
+    drop_reply = True
+
+    async def market(method, path, **kw):
+        nonlocal drop_reply
+        if method == "GET":
+            return {"ok": True, "plans": [plan]}
+        body = kw["json_body"]
+        assert path == "/api/enterprise-solutions/14/receipt"
+        assert body["previous_receipt_id"] == (plan.get("configuration_receipt") or {}).get("receipt_id")
+        receipt_writes.append(body)
+        plan["configuration_receipt"] = body.copy()
+        if drop_reply:
+            drop_reply = False
+            raise OSError("connection interrupted after commit")
+        return {"ok": True, "receipt": body}
+
+    async def install(item, authorization, authorize):
+        nonlocal available
+        assert await authorize({"id": item["package_id"], "scope": "global"}) == ""
+        assert authorization == "Bearer market-test-account"
+        attempts.append(item["package_id"])
+        available = True
+        return mod_store_routes.ModStoreInstallResult(success=True, message="ok")
+
+    class Packages:
+        from_solution = staticmethod(install)
+
+    def proof(request, scope, item):
+        return ("verified", "已核验") if available else ("pending", "待配置")
+
+    monkeypatch.setattr(market_account, "_proxy_json", market)
+    monkeypatch.setattr(mod_store_routes, "_packages", Packages)
+    monkeypatch.setattr(config, "_proof", proof)
+    base = "/api/workspace/enterprise-solutions/WO-test"
+    with TestClient(workspace_prefs_app) as client:
+        def call(method, verb):
+            response = client.request(method, base + "/" + verb, headers={"X-Session-ID": SID})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        initial = call("GET", "verification")
+        assert [x["status"] for x in initial["items"]] == ["pending", "pending_custom", "pending"]
+        assert not receipt_writes and not attempts
+        first = call("POST", "apply")
+        assert [x["status"] for x in first["items"]] == ["verified", "pending_custom", "verified"]
+        assert first["reported"] is False
+        assert call("POST", "apply")["reported"] is True
+        assert attempts == ["inventory"]
+        plan["package_access"]["inventory"] = False
+        revoked = call("GET", "verification")
+        assert [x["status"] for x in revoked["items"]] == ["failed", "pending_custom", "failed"]
+        assert len(receipt_writes) == 1
+        call("POST", "apply")
+        assert attempts == ["inventory"]
+
+
+@pytest.mark.parametrize("corrupt", ["duplicate", "unsafe_id", "pending_with_package", "bad_digest"])
+def test_invalid_manifest_never_reaches_installer(host, workspace_prefs_app, monkeypatch, corrupt):
+    from copy import deepcopy
+
+    from app.fastapi_routes import mod_store_routes
+
+    plan = configured_plan()
+    steps = deepcopy(plan["manifest"]["steps"])
+    plan["manifest"]["steps"] = steps
+    if corrupt == "duplicate":
+        steps[-1]["items"] = [dict(steps[0]["items"][0], version="2.0")]
+    elif corrupt == "unsafe_id":
+        steps[0]["items"][0]["package_id"] = "../other"
+    elif corrupt == "bad_digest":
+        steps[0]["items"][0]["sha256"] = "unverified"
+    else:
+        steps[0]["items"][1]["package_id"] = "forged"
+    monkeypatch.setattr(market_account, "_proxy_json", AsyncMock(return_value={"ok": True, "plans": [plan]}))
+    monkeypatch.setattr(mod_store_routes, "_packages", lambda: pytest.fail("invalid plan reached installer"))
+    with TestClient(workspace_prefs_app) as client:
+        response = client.post("/api/workspace/enterprise-solutions/WO-test/apply", headers={"X-Session-ID": SID})
+        assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_employee_archive_checked_against_real_installed_tree(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import logging
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.fastapi_routes.mod_store.packages import PackageInstaller
+    from app.infrastructure.mods import solution_employee_proof
+    from app.infrastructure.mods.artifact_package import peek_artifact
+    from app.infrastructure.mods.employee_registry import EmployeeRegistry
+    from app.infrastructure.mods.package import ModPackage
+    from app.mod_sdk import tenant_employee_packs
+
+    registry = EmployeeRegistry(str(tmp_path / "mods"))
+    monkeypatch.setattr(solution_employee_proof, "get_employee_registry", lambda: registry)
+    monkeypatch.setattr(tenant_employee_packs, "_record_path", lambda: tmp_path / "employee-owners.json")
+    monkeypatch.setattr("app.mod_sdk.employee_runtime.refresh_employee_pack_runtime", lambda pid: {})
+    key = Ed25519PrivateKey.generate()
+    private = tmp_path / "key.pem"
+    private.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    monkeypatch.setattr("app.infrastructure.mods.trusted_keys.load_trusted_public_keys", lambda: [key.public_key()])
+    source = tmp_path / "source"
+    source.mkdir()
+    manifest = {"id": "inventory-worker", "name": "库管", "version": "1.0", "artifact": "employee_pack",
+                "scope": "global", "employee": {"id": "inventory-worker"}}
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    from pathlib import Path
+    archive = ModPackage(str(source)).create_package(str(tmp_path), private_key=str(private))
+    raw = Path(archive).read_bytes()
+    item = {"kind": "employee", "package_id": manifest["id"], "version": "1.0",
+            "sha256": hashlib.sha256(raw).hexdigest()}
+
+    async def download(path, target, *, headers):
+        assert path.startswith("/packages/inventory-worker/")
+        target.write_bytes(raw)
+        return {}
+
+    async def authorize(received):
+        assert received == manifest
+        return ""
+
+    packages = PackageInstaller(get_json=AsyncMock(), download=download, normalize_catalog=str,
+                                normalize_upload=str, artifact=peek_artifact, mods=lambda: None,
+                                employees=lambda: registry, foundation=AsyncMock(), logger=logging.getLogger(__name__))
+    with pytest.raises(ValueError):
+        await packages.from_solution(dict(item, version="2.0"), "Bearer test", authorize)
+    assert not registry.list_packs()
+    assert (await packages.from_solution(item, "Bearer test", authorize)).success
+    assert solution_employee_proof.verified_employee_manifest(item) == manifest
+    (tmp_path / "mods/_employees/inventory-worker/manifest.json").write_text("{}")
+    assert solution_employee_proof.verified_employee_manifest(item) is None
+
+
+def test_entitlement_revoked_during_download_prevents_public_install(host, workspace_prefs_app, monkeypatch):
+    from app.application import enterprise_solution_configuration as config
+    from app.fastapi_routes import mod_store_routes
+
+    plan = configured_plan()
+    events = []
+
+    async def market(method, path, **kw):
+        if method == "GET":
+            return {"ok": True, "plans": [plan]}
+        events.extend(kw["json_body"]["items"])
+        return {"ok": True, "receipt": kw["json_body"]}
+
+    class Packages:
+        async def from_solution(self, item, token, authorize):
+            plan["package_access"] = {}
+            await authorize({"id": item["package_id"], "scope": "global"})
+            pytest.fail("installer mutated storage after entitlement disappeared")
+
+    monkeypatch.setattr(market_account, "_proxy_json", market)
+    monkeypatch.setattr(mod_store_routes, "_packages", Packages)
+    monkeypatch.setattr(config, "_proof", lambda *args: ("pending", "尚未安装"))
+    with TestClient(workspace_prefs_app) as client:
+        res = client.post("/api/workspace/enterprise-solutions/WO-test/apply", headers={"X-Session-ID": SID})
+        assert res.status_code == 200
+        assert [row["status"] for row in events] == ["failed", "pending_custom", "failed"]
+
+
+def test_live_verification_detects_unload_and_does_not_create_missing_receipts(
+    tmp_path, monkeypatch,
+):
+    import hashlib
+    from types import SimpleNamespace
+
+    from app.application.enterprise_solution_configuration import _proof
+    from app.application.enterprise_solution_handoff import _Scope
+    from app.infrastructure.mods import install_receipts, mod_manager
+
+    root = tmp_path / "mods"
+    pid = "sample-system"
+    installed = root / pid
+    receipt_dir = root / ".install-receipts" / pid
+    item = {"package_id": pid, "kind": "system", "version": "1.0", "sha256": "a" * 64}
+    scope = _Scope(1, "life", "tenant:1", "token")
+    active = SimpleNamespace(version=item["version"], mod_path=str(installed))
+    manager = SimpleNamespace(mods_root=str(root), get_mod=lambda _: active)
+    monkeypatch.setattr(mod_manager, "get_mod_manager", lambda: manager)
+    assert _proof(None, scope, item)[0] == "pending"
+    assert not receipt_dir.exists()
+    receipt_dir.mkdir(parents=True)
+    (receipt_dir / "receipt.json").write_text("{}")
+    installed.mkdir()
+    manifest = b'{"id":"sample-system","scope":"global"}'
+    (installed / "manifest.json").write_bytes(manifest)
+    proof = {"package_version": item["version"], "package_sha256": item["sha256"], "requires_restart": False,
+             "owner_scope": "", "runtime_process_id": install_receipts.PROCESS_ID, "runtime_status": "backend_loaded",
+             "file_sha256": {"manifest.json": hashlib.sha256(manifest).hexdigest()}, "installed_root": str(installed)}
+    monkeypatch.setattr(install_receipts, "read_verified_install", lambda *args, **kwargs: proof)
+    assert _proof(None, scope, item)[0] == "verified"
+    runtime_ui = b'{"id":"sample-system","scope":"global","frontend":{"runtime":{"sdk_version":1}},"backend":{"entry":"http_api"}}'
+    (installed / "manifest.json").write_bytes(runtime_ui)
+    proof["file_sha256"]["manifest.json"] = hashlib.sha256(runtime_ui).hexdigest()
+    assert _proof(None, scope, item)[0] == "http_pending"
+    proof["runtime_status"] = "running"
+    assert _proof(None, scope, item)[0] == "verified"
+    active = None
+    assert _proof(None, scope, item)[0] == "pending"
+
+
+
+@pytest.mark.parametrize("kind", ["system", "employee"])
+@pytest.mark.parametrize("mode", ["market_managed", None])
+def test_shared_paid_or_unclassified_preinstall_stays_pending(
+    host, workspace_prefs_app, monkeypatch, kind, mode
+):
+    from app.application import enterprise_solution_configuration as config
+    from app.fastapi_routes import mod_store_routes
+
+    plan = configured_plan()
+    plan["manifest"]["steps"][0]["items"][0]["kind"] = kind
+    plan["package_install_modes"] = {"inventory": mode} if mode else {}
+    assert plan["package_access"]["inventory"] is True
+    def must_not_run(*args, **kwargs):
+        pytest.fail("a host-global installation cannot confer this workspace's paid rights")
+    monkeypatch.setattr(config, "_proof", must_not_run)
+    monkeypatch.setattr(mod_store_routes, "_packages", must_not_run)
+    async def market(method, path, **kwargs):
+        if method == "GET":
+            return {"ok": True, "plans": [plan]}
+        return {"ok": True, "receipt": kwargs["json_body"]}
+    monkeypatch.setattr(market_account, "_proxy_json", market)
+    with TestClient(workspace_prefs_app, headers={"X-Session-ID": SID}) as client:
+        base = "/api/workspace/enterprise-solutions/WO-test"
+        for response in (client.get(base + "/verification"), client.post(base + "/apply")):
+            assert response.status_code == 200
+            rows = response.json()["items"]
+            assert [row["status"] for row in rows] == ["pending", "pending_custom", "pending"]
+            assert ("已购资产" if mode else "尚未确认") in rows[0]["detail"]
+
+
+@pytest.mark.asyncio
+async def test_conversion_to_paid_while_downloading_defers_before_install(
+    host, workspace_prefs_app, monkeypatch
+):
+    from app.application import enterprise_solution_configuration as config
+    from app.fastapi_routes import mod_store_routes
+
+    plan = configured_plan()
+    async def market(method, path, **kwargs):
+        return {"ok": True, "plans": [plan]} if method == "GET" else {"ok": True, "receipt": kwargs["json_body"]}
+    class Packages:
+        async def from_solution(self, item, token, authorize):
+            plan["package_install_modes"]["inventory"] = "market_managed"
+            await authorize({"id": item["package_id"], "scope": "global"})
+            pytest.fail("changed market delivery policy must stop local publication")
+    monkeypatch.setattr(market_account, "_proxy_json", market)
+    monkeypatch.setattr(mod_store_routes, "_packages", Packages)
+    monkeypatch.setattr(config, "_proof", lambda *args: ("pending", "尚未安装"))
+    with TestClient(workspace_prefs_app, headers={"X-Session-ID": SID}) as client:
+        result = client.post("/api/workspace/enterprise-solutions/WO-test/apply").json()
+    assert result["items"][0]["status"] == "pending" and "已购资产" in result["items"][0]["detail"]
+
+
+
+def test_apply_registers_required_http_api_and_verify_is_read_only(host, workspace_prefs_app, monkeypatch):
+    from app.application import enterprise_solution_configuration as config
+    from app.fastapi_routes import mod_store_routes
+    from app.infrastructure.mods import mod_manager
+
+    plan = configured_plan()
+    calls = []
+    ready = False
+    def mount(pid, sid):
+        calls.append((pid, sid))
+        # A mount-attempt result alone cannot be reported as runtime proof.
+        return True
+    def proof(*args):
+        return ("verified", "后端已注册") if ready else ("http_pending", "后端接口尚未就绪")
+    async def market(method, path, **kwargs):
+        return {"ok": True, "plans": [plan]} if method == "GET" else {"ok": True, "receipt": kwargs["json_body"]}
+    monkeypatch.setattr(market_account, "_proxy_json", market)
+    monkeypatch.setattr(config, "_proof", proof)
+    monkeypatch.setattr(mod_manager, "ensure_mod_api_ready", mount)
+    monkeypatch.setattr(mod_store_routes, "_packages", lambda: pytest.fail("published package must not download again"))
+    with TestClient(workspace_prefs_app, headers={"X-Session-ID": SID}) as client:
+        base = "/api/workspace/enterprise-solutions/WO-test"
+        assert client.get(base + "/verification").json()["items"][0]["status"] == "pending"
+        assert not calls
+        assert client.post(base + "/apply").json()["items"][0]["status"] == "pending"
+        assert calls == [("inventory", SID)]
+        ready = True
+        assert client.get(base + "/verification").json()["items"][0]["status"] == "verified"
+        assert calls == [("inventory", SID)]

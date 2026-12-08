@@ -235,6 +235,20 @@ def seed_industry_mod(
     从 industry-seeds 池复制单个行业 Mod 到 userData/mods 并 load_mod。
     industry_id 可为行业名或 mod_id。
     """
+    from app.enterprise.mod_entitlements import (
+        PERSONAL_MOD_INSTALL_DENIED,
+        personal_mod_install_blocked,
+    )
+
+    if personal_mod_install_blocked():
+        return {
+            "success": False,
+            "status": "personal_mod_denied",
+            "industry_id": str(industry_id or ""),
+            "mod_id": None,
+            "source": None,
+            "message": PERSONAL_MOD_INSTALL_DENIED,
+        }
     iid, requested_mod_id = resolve_industry_or_mod_id(industry_id)
     mod_id = next(
         (candidate for candidate in open_industry_seed_mod_ids() if candidate == requested_mod_id),

@@ -193,7 +193,9 @@ class ModContextMiddleware:
                         sync_entitlements_for_session,
                     )
 
-                    if personal_plan or enterprise_mod_filter_active():
+                    from app.mod_sdk.product_skus import resolve_product_sku
+
+                    if personal_plan or resolve_product_sku() == "personal" or enterprise_mod_filter_active():
                         from app.mod_sdk.industry_seed import open_industry_seed_mod_ids
 
                         if sid:

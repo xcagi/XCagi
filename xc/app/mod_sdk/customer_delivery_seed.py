@@ -130,6 +130,13 @@ async def install_customer_delivery_seed_package(
     account_username: str = "",
 ) -> dict[str, Any]:
     """Authentication and entitlement precede download, with no global seed fallback."""
+    from app.enterprise.mod_entitlements import (
+        PERSONAL_MOD_INSTALL_DENIED,
+        personal_mod_install_blocked,
+    )
+
+    if personal_mod_install_blocked():
+        raise HTTPException(403, PERSONAL_MOD_INSTALL_DENIED)
     owner = authenticated_owner(request)
     require_attendance_conversion(request)
     mid = str(mod_id or "").strip()

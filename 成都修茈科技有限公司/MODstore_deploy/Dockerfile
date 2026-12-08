@@ -44,7 +44,7 @@ RUN pip install --no-cache-dir --upgrade pip \
        fi
 
 # --- runtime：复制 venv + 源码树；仅 libpq5；无 gcc ---
-FROM python:3.11-slim
+FROM python:3.11-slim AS market-runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -70,3 +70,14 @@ RUN if [ -n "$MODSTORE_GIT_BRANCH$MODSTORE_GIT_COMMIT" ]; then \
 EXPOSE 8765
 
 CMD ["python", "-m", "uvicorn", "modstore_server.app:app", "--host", "0.0.0.0", "--port", "8765", "--workers", "4"]
+
+# Compose supplies the checked-out host source as the xc_host build context.
+# Only the canonical verifier and its Python dependencies enter the API image.
+FROM market-runtime AS trusted-market-runtime
+COPY --from=xc_host ["app/infrastructure/mods/package.py", "app/infrastructure/mods/package_hashing.py", "app/infrastructure/mods/package_signing.py", "app/infrastructure/mods/trusted_keys.py", "/app/app/infrastructure/mods/"]
+COPY --from=xc_host ["app/utils/operational_errors.py", "app/utils/time.py", "/app/app/utils/"]
+RUN python -c "from app.infrastructure.mods.package_signing import verify_signed_package_bytes; from app.infrastructure.mods.trusted_keys import load_trusted_public_keys; assert load_trusted_public_keys()"
+
+# Preserve single-context builds; without a host trust SDK, signed release
+# operations report the unavailable verifier. Compose selects the stage above.
+FROM market-runtime AS standalone

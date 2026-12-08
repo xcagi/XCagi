@@ -43,3 +43,38 @@ it('discards a late private response when the signed-in account changes', async 
   expect(view.text()).not.toContain(offer.summary)
   view.unmount()
 })
+
+it('shows the package version and remaining custom work before accepting the whole offer', async () => {
+  const plan = { ...offer, package_access: { receiving: true }, package_install_modes: { receiving: 'market_managed' }, manifest: { steps: [{ action: '核对到货单', items: [
+    { kind: 'system', status: 'ready', name: '收货管理', package_id: 'receiving', version: '1.2' },
+    { kind: 'custom', status: 'pending_custom', name: '供应商专用标签' },
+  ] }] } }
+  get.mockResolvedValue({ ok: true, plans: [plan] })
+  const view = mount(EnterpriseSolutionOffers)
+  await flushPromises()
+  expect(view.text()).toContain('核对到货单')
+  expect(view.text()).toContain('receiving · v1.2')
+  expect(view.text()).toContain('请在市场「已购资产」管理')
+  expect(view.text()).toContain('供应商专用标签')
+  expect(view.text()).toContain('待定制')
+  expect(view.find('output').exists()).toBe(false)
+  expect(post).not.toHaveBeenCalled()
+  view.unmount()
+})
+
+it('maps desktop configuration receipts back to the exact step and item', async () => {
+  const item = { kind: 'system', name: '收货管理', status: 'ready', package_id: 'receiving', version: '1.2' }
+  get.mockResolvedValue({ ok: true, plans: [{ ...offer, status: 'redeemed',
+    manifest: { steps: [{ action: '收货', items: [item] }, { action: '报送', items: [item] }] },
+    configuration_receipt: { items: [
+      { step_index: 1, item_index: 0, status: 'failed' }, { step_index: 0, item_index: 0, status: 'verified' },
+    ] },
+  }] })
+  const view = mount(EnterpriseSolutionOffers)
+  await flushPromises()
+  const rows = view.findAll('ol > li')
+  expect(rows[0].text()).toContain('桌面已核验配置')
+  expect(rows[1].text()).toContain('配置失败')
+  expect(view.find('button').exists()).toBe(false)
+  view.unmount()
+})

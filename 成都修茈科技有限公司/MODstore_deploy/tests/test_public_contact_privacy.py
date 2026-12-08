@@ -220,3 +220,33 @@ def test_signed_solution_keeps_source_and_requires_configured_customer_link(tmp_
         assert meta["solution_origin"] is True and meta["market_user_id"] == 11
         plain = db.get(LandingContactSubmission, anonymous.json()["id"])
         assert plain.source == "solutions" and "market_user_id" not in json.loads(plain.meta_json)
+
+
+def test_reviewed_workflow_is_the_original_work_order_input_and_retains_questionnaire(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    from modstore_server.models import LandingContactSubmission, get_session_factory
+    from modstore_server.public_contact_payloads import landing_submission_payload
+
+    client, ma = _contact_client(tmp_path, monkeypatch)
+    monkeypatch.setattr(ma, "_notify_cs_intake_webhook", lambda _: None)
+    monkeypatch.setattr(ma, "_public_contact_client_key", lambda _: "workflow-questionnaire-source")
+    monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "source-receipt-test")
+    source = "核对销售订单与回款，有差额通知会计"
+    questionnaire = "【修茈科技 · 客户需求问卷】\n岗位角色：财务\n姓名：张三\n■ 补充\n" + source
+    data = _contact_payload(source="solutions", message=source, questionnaire=questionnaire,
+                            privacy_agreed=True, request_id=str(uuid4()))
+    result = client.post("/api/public/contact", json=data)
+    assert result.status_code == 200, result.text
+    sid = result.json()["id"]
+    assert client.post("/api/public/contact", json=data).json() == result.json()
+    assert client.post("/api/public/contact", json={**data, "questionnaire": "更改答案"}).status_code == 409
+    with get_session_factory()() as db:
+        lead = db.get(LandingContactSubmission, sid)
+        assert lead.message == source
+        assert landing_submission_payload(lead)["questionnaire"] == questionnaire
+    opened = client.post(
+        f"/api/internal/solution-receptions/{sid}/progress",
+        headers={"X-Internal-Api-Key": "source-receipt-test"}, json={"actor": "c" * 64}
+    )
+    assert opened.json()["requirements"] == source
