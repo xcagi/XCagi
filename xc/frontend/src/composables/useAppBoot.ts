@@ -13,6 +13,11 @@ import { getAuthSessionEpoch } from '@/utils/authSessionCache'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { buildLoginLocation } from '@/utils/startupRedirect'
 
+// The independent web admin must have an actionable terminal state even when a
+// required backend read never settles. Desktop startup retains its existing policy.
+const ADMIN_STARTUP_TIMEOUT_MS = 45_000
+const ADMIN_HYDRATION_RECHECK_MS = 5_000
+
 export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
   const route = useRoute()
   const router = useRouter()
@@ -40,13 +45,21 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
   const xcmaxSync = useXcmaxSync()
   let mounted = false
 
-  async function waitUntil(ready: () => boolean, signal: AbortSignal) {
+  async function waitUntil(ready: () => boolean, signal: AbortSignal, wakeAfterMs?: number) {
     await nextTick()
     if (ready() || signal.aborted) return
     await new Promise<void>(resolve => {
-      const finish = () => { stop(); signal.removeEventListener('abort', finish); resolve() }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = () => {
+        if (timer !== undefined) clearTimeout(timer)
+        stop()
+        signal.removeEventListener('abort', finish)
+        resolve()
+      }
       const stop = watch(ready, done => { if (done) finish() }, { flush: 'post' })
       signal.addEventListener('abort', finish, { once: true })
+      if (wakeAfterMs !== undefined) timer = setTimeout(finish, wakeAfterMs)
+      if (ready() || signal.aborted) finish()
     })
   }
 
@@ -64,11 +77,19 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
     // read; if it stays unreachable, say so — never the workspace-not-ready text.
     const ready = () => account.workspaceReady && account.workspaceHydrationReady
     let retries = 0
+    let silentRecheck = false
     while (current() && !signal.aborted) {
       if (ready()) return true
       if (!account.sessionCheckUnavailable) {
-        await waitUntil(() => ready() || account.sessionCheckUnavailable, signal)
+        // A superseded/unfinished profile can be neither ready nor unavailable.
+        // Give the admin one fresh read instead of waiting forever for a flag change.
+        const wakeAfter = isAdminConsoleSpa() && !silentRecheck ? ADMIN_HYDRATION_RECHECK_MS : undefined
+        await waitUntil(() => ready() || account.sessionCheckUnavailable, signal, wakeAfter)
         if (!current() || signal.aborted) return false
+        if (wakeAfter !== undefined && !ready() && !account.sessionCheckUnavailable) {
+          silentRecheck = true
+          try { await account.refreshFromServer() } catch { /* the store records the outage */ }
+        }
         continue
       }
       await pause(Math.min(400 * 2 ** retries++, 30_000), signal)
@@ -99,6 +120,7 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
       const auth = await authenticate(current, signal)
       if (!current()) return
       if (!auth.ok) throw new Error('登录未确认，请返回登录后重试')
+      stage('正在确认工作空间…')
       // Another mount-time profile refresh can supersede the helper's request.
       // Its early return does not mean the current workspace has finished hydrating.
       if (!await waitForWorkspace(current, signal)) return
@@ -120,6 +142,7 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
       if (modsStore.clientModsUiOff) useWorkflowAiEmployeesStore().stripModWorkflowEmployeeKeys()
       stage('正在准备图标和页面…')
       await fontsReady
+      if (!current()) return
       if (fontError) throw fontError
       // Keep the route mounted while blocked: its onMounted hooks must be able to finish.
       await waitUntil(() => !viewPending.value, signal)
@@ -129,12 +152,12 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
         try { await prepare(signal) }
         catch (error) { if (pagePreparations.has(prepare)) throw error }
       }
-      if (!await waitForWorkspace(current, signal)) return
+      if (!await waitForWorkspace(current, signal) || !current()) return
       // Read qualification behind the usable workspace; opening it never starts
       // a model check. The server remains the gate for every actual task.
       void accountRuntime.start()
       await nextTick()
-    })
+    }, isAdminConsoleSpa() ? ADMIN_STARTUP_TIMEOUT_MS : undefined)
   }
 
   async function cancelStartup() {

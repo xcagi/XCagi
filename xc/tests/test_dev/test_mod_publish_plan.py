@@ -253,3 +253,61 @@ def test_public_source_plan_covers_entire_push_without_authorizing_publication(r
         assert result.returncode != 0
         assert "no eligible public canonical release" in result.stderr
         assert not output.exists()
+
+
+@pytest.mark.parametrize("mode", ["manual", "push"])
+@pytest.mark.parametrize(
+    "canonical,public,allowed",
+    [
+        ("xc/mods/_employees/paired", False, False),
+        ("xc/mods_admin/_employees/paired", True, False),
+        ("xc/mods/paired", True, True),
+    ],
+)
+def test_public_mirror_cannot_override_canonical_eligibility(
+    repository, mode, canonical, public, allowed
+):
+    mirror = "xc/mods/tools/paired"
+    roster = repository / "xc/config/duty_roster.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text("{}")
+
+    def write(source, version, listing):
+        write_mod(repository, source, version)
+        path = repository / source / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["public_listing"] = listing
+        path.write_text(json.dumps(manifest))
+
+    write(canonical, "1.0.0", public)
+    write(mirror, "1.0.0", True)
+    before = commit_main(repository, "canonical and mirror")
+    if mode == "push":
+        write(canonical, "1.0.1", public)
+        write(mirror, "1.0.1", True)
+        sha = commit_main(repository, "update both sources")
+        extra = ["--base-sha", before]
+    else:
+        git(repository, "commit", "--allow-empty", "-qm", "unrelated")
+        git(repository, "update-ref", "refs/remotes/origin/main", "HEAD")
+        sha = git(repository, "rev-parse", "HEAD")
+        extra = ["--mod-id", "paired"]
+    output = repository / "plan.json"
+    result = subprocess.run(
+        [
+            sys.executable, str(SCRIPT), "--source-sha", sha,
+            "--repository", "test/repo", "--public-only", "--plan-only",
+            "--output", str(output), *extra,
+        ],
+        cwd=repository, capture_output=True, text=True,
+    )
+    if allowed:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(output.read_text())["include"] == [{
+            "id": "paired", "source": canonical,
+            "version": "1.0.1" if mode == "push" else "1.0.0",
+        }]
+    else:
+        assert result.returncode != 0
+        assert "canonical source is not eligible for publication" in result.stderr
+        assert not output.exists()
