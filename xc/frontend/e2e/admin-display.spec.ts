@@ -531,11 +531,10 @@ test.describe('admin mobile shell and chat', () => {
   async function openMobileChat(page: Page) {
     await installAdminDisplayMocks(page)
     await page.setViewportSize({ width: 390, height: 844 })
-    // A fresh admin login opens the overview; enter chat through the real navigation.
-    await page.goto('/admin/xcmax-admin', { waitUntil: 'domcontentloaded' })
+    // The authenticated admin landing page is the canonical chat home.
+    await page.goto('/admin/', { waitUntil: 'domcontentloaded' })
     await expect(page.locator('.app-shell.is-ready')).toBeVisible({ timeout: 25_000 })
-    await page.getByRole('button', { name: '打开管理端导航', exact: true }).click()
-    await page.locator('.mobile-sidebar-drawer [data-view="chat"]').click()
+    await expect(page).toHaveURL(/\/admin\/$/)
     await expect(page.locator('#messageInput')).toBeVisible()
     await expect(page.locator('.mobile-sidebar-drawer')).not.toBeVisible()
   }
