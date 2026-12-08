@@ -5,8 +5,8 @@ const HOST_TRACKS: TutorialTrackMeta[] = [
   {
     id: 'basic',
     title: '宿主入门',
-    summary: '认识XC → 行业定型 → 准备菜单（三步引导）',
-    description: '打开首次设置向导：默认只有智能对话与智能生态，先定行业，再一键装齐侧栏菜单。',
+    summary: '你好 → 认识小C → 企业名称 → 选择行业 → 准备工作空间',
+    description: '打开与首次初始化相同的五幕引导；选择行业后按已有授权准备默认 ERP 与轻量行业配置。进阶实训独立于初始化。',
     kind: 'curated',
     recommended: true,
   },

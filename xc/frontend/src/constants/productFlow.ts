@@ -18,7 +18,7 @@ export const LS_PRODUCT_FLOW_PENDING_PROMPT = 'xcagi_product_flow_pending_prompt
 export const LS_PRODUCT_FLOW_FIRST_TASK_PENDING = 'xcagi_product_flow_first_task_pending'
 export const LS_PRODUCT_FLOW_FIRST_TASK_RUN_ID = 'xcagi_product_flow_first_task_run_id'
 
-/** 副窗「新手教程」默认路线 id（宿主三步引导，原基础教程） */
+/** 副窗「新手教程」默认路线 id（与首次初始化共用五幕引导） */
 export const DEFAULT_TUTORIAL_TRACK_ID = 'basic'
 
 export function isTutorialReplayQuery(raw: unknown): boolean {
