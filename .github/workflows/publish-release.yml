@@ -322,12 +322,30 @@ jobs:
           python3 xc/scripts/package/stage_approved_downloads.py \
             --catalog xc/config/download_release.json --artifacts artifacts --stage "$stage" \
             --version "$VERSION" --sha "$RELEASE_SHA" --run "$RUN_ID" --attempt "$RUN_ATTEMPT" ${approval[@]+"${approval[@]}"}
+          # Bind work-order links to the previous actual public pointer, not
+          # the source candidate catalog. On same-build retries retain original links.
+          linked_issues=""
+          previous=$(curl --disable -fsSL --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 -H 'Cache-Control: no-cache' \
+            "https://xiu-ci.com/download-release.json?reconcile=$GITHUB_RUN_ID") || exit 1
+          prev_sha=$(jq -er '.git_sha | select(type=="string" and test("^[0-9a-f]{40}$"))' <<< "$previous") || prev_sha=""
+          if [[ "$prev_sha" == "$RELEASE_SHA" ]]; then
+            linked_issues=$(jq -er '(.linked_issues // []) | select(type=="array") | map(select(type=="number" and . > 0 and . == floor)) | unique | join(",")' <<< "$previous")
+          elif [[ -n "$prev_sha" ]]; then
+            if comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$prev_sha...$RELEASE_SHA" --jq .status) && [[ "$comparison" == ahead ]]; then
+              linked_issues=$(python3 xc/scripts/dev/extract_release_linked_issues.py \
+                --from "$prev_sha" --to "$RELEASE_SHA" --repo "$GITHUB_REPOSITORY" --format csv)
+            else
+              echo "::warning::Previous public SHA cannot be linked to this exact main build; no work-order closures inferred."
+            fi
+          fi
           python3 xc/scripts/package/generate-download-manifest.py \
             --version "$VERSION" --official-download-only --generated-at "$BUILT_AT" \
             --release-dir stage \
             --release-subdir "xcagi-v${VERSION}" \
             --git-sha "$RELEASE_SHA" \
             --build-workflow-run-id "$RUN_ID" \
+            --linked-issues "$linked_issues" \
             --android-version "$VERSION" \
             --android-git-sha "$RELEASE_SHA" \
             --release-metadata-source xc/config/download_release.json \
