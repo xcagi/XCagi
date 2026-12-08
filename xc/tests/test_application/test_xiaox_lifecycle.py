@@ -58,6 +58,36 @@ def _events(run):
     return [e for e in run.events if e.data.get("protocol") == PROTOCOL]
 
 
+def test_recovery_compaction_survives_reopen_without_changing_dispatch(lifecycle):
+    from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
+    from app.infrastructure.xiaox.lifecycle import record_recovery_compaction
+
+    state = lifecycle
+    key = state.run.run_id
+    state.store.begin_runtime_attempt(key, generation=state.generation, host_attempt=1)
+    _record(state, _notice("turn/started", "inProgress"))
+    _record(state, _notice("item/completed", type="contextCompaction"))
+    _record(state, _notice("turn/completed", "completed"))
+    before = state.store.get(key)
+    receipt = {"thread_id": "thread-one", "turn_id": "repair-turn", "item_id": "item-one"}
+
+    def save(item):
+        return state.store.update(
+            key, lambda run, metadata: record_recovery_compaction(run, metadata, item),
+            generation=state.generation,
+        )
+
+    for invalid in ({"thread_id": "other"}, {"turn_id": "turn-one"}, {"item_id": ""}):
+        with pytest.raises(XiaoxBindingError):
+            save({**receipt, **invalid})
+    save(receipt)
+    after = _reopen(state).get(key)
+    assert after.metadata["runtime_attempt"] == before.metadata["runtime_attempt"]
+    assert after.metadata["lifecycle"] == before.metadata["lifecycle"]
+    assert runtime_model_observation(after.run)["context_compression"]["completed_count"] == 2
+    assert after.run.llm_calls == before.run.llm_calls
+
+
 def test_duplicate_and_late_start_survive_reopen_without_writes(lifecycle):
     state = lifecycle
     notices = [

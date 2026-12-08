@@ -842,7 +842,7 @@ class XiaoxTransport:
             raise XiaoxTransportError("xiaox_session_invalid", "No idle scoped thread")
         self._streaming = True
         compact_turn = ""
-        compact_item_seen = False
+        compact_item_id = ""
         client = self._client
         completed = False
         # 0.171 routes every turn-scoped notice away from next_notification().
@@ -876,17 +876,34 @@ class XiaoxTransport:
                         notice.method == "item/completed"
                         and payload.get("item", {}).get("type") == "contextCompaction"
                     ):
-                        compact_item_seen = True
+                        item_id = payload["item"].get("id")
+                        if (
+                            not isinstance(item_id, str)
+                            or not item_id.strip()
+                            or len(item_id) > 256
+                            or payload.get("itemId", item_id) != item_id
+                            or (compact_item_id and compact_item_id != item_id)
+                        ):
+                            raise XiaoxTransportError(
+                                "xiaox_invalid_event",
+                                "Ambiguous compaction item",
+                                outcome_unknown=True,
+                            )
+                        compact_item_id = item_id
                     if notice.method == "turn/completed":
                         turn = payload.get("turn", {})
-                        if turn.get("status") != "completed" or not compact_item_seen:
+                        if turn.get("status") != "completed" or not compact_item_id:
                             raise XiaoxTransportError(
                                 "xiaox_compaction_failed",
                                 "Runtime compaction did not complete",
                                 outcome_unknown=True,
                             )
                         completed = True
-                        return {"thread_id": self.thread_id, "turn_id": compact_turn}
+                        return {
+                            "thread_id": self.thread_id,
+                            "turn_id": compact_turn,
+                            "item_id": compact_item_id,
+                        }
         except TimeoutError:
             raise XiaoxTransportError(
                 "xiaox_timeout",

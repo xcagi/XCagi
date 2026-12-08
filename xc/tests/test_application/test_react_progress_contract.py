@@ -22,7 +22,12 @@ from tests.fixtures.xiaox_runtime import Bridge, Store, Transport, completed, re
 from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
 
 
-def test_repeated_memory_json_stops_without_verification_or_host_execution(setup_runtime):
+@pytest.mark.parametrize("item_id,expected_count", [("repair-item", 1), (None, 0)])
+def test_repeated_memory_json_stops_without_verification_or_host_execution(
+    setup_runtime, item_id, expected_count
+):
+    from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
+
     invoke, _ = setup_runtime
     store, bridge = Store(), Bridge()
     candidate = '{"capability":"memory_v2.propose_candidate","params":{"head_fact":"done"}}'
@@ -31,6 +36,10 @@ def test_repeated_memory_json_stops_without_verification_or_host_execution(setup
         async def compact_thread(self):
             assert self.store.run.metadata["xiaox_runtime"]["thread_id"] == "thread-one"
             self.store.log.append("native-compaction")
+            receipt = {"thread_id": "thread-one", "turn_id": "repair-turn"}
+            if item_id:
+                receipt["item_id"] = item_id
+            return receipt
 
     transport = Compacting(store, completed(candidate))
     result = asyncio.run(invoke(store, transport, tool_bridge=bridge))
@@ -40,6 +49,9 @@ def test_repeated_memory_json_stops_without_verification_or_host_execution(setup
     assert events.count("runtime.recovery.strategy_changed") == 2
     assert len(transport.inputs) == 3 and bridge.calls == []
     assert store.log.count("native-compaction") == 1
+    compression = runtime_model_observation(store.run)["context_compression"]
+    assert compression["completed_count"] == expected_count
+    assert compression["tokens_saved"] is None and compression["failed_count"] is None
     assert result["error_code"] == "react_no_progress_exhausted"
     assert not result["ok"] and not result["business_completed"]
     saved = store.run.metadata["xiaox_runtime"][CONTROL_KEY]

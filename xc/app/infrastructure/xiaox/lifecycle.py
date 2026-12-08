@@ -20,6 +20,7 @@ _MAX_EXECUTED_CALLS = 256
 _MAX_CALL_RECEIPT_IDENTITIES = 1024
 _ATTEMPT_ADMITTED = "runtime.xiaox.attempt.admitted"
 _HOST_EXIT = "runtime.xiaox.attempt.interrupted"
+_RECOVERY_COMPACT = "runtime.xiaox.recovery_compaction.completed"
 # Status-less SDK ThreadItem variants cannot invent tool-style successful completion.
 _STATUSLESS_ITEMS = frozenset(
     {
@@ -400,6 +401,33 @@ def reduce_runtime_event(
     return run.add_event("runtime.xiaox." + fact["method"].replace("/", "."), data=fact)
 
 
+def _validate_recovery_compaction(metadata: dict[str, Any], fact: dict[str, Any]) -> None:
+    attempt = metadata.get("runtime_attempt") or {}
+    if (
+        _identity(fact.get("thread_id")) != metadata.get("thread_id")
+        or _identity(fact.get("turn_id")) == attempt.get("turn_id")
+        or not native_terminal_observed(metadata)
+        or fact.get("generation") != metadata.get("generation")
+        or any(fact.get(key) != attempt.get(key) for key in ("generation", "host_attempt"))
+    ):
+        _conflict("恢复压缩回执与已结束的原执行轮次不匹配")
+    _identity(fact.get("item_id"))
+
+
+def record_recovery_compaction(run: Any, metadata: dict[str, Any], receipt: dict[str, Any]) -> None:
+    # SDK maintenance uses a distinct turn. It is evidence for the original
+    # run, without admitting another execution attempt or advancing its tools.
+    fact = {key: receipt.get(key) for key in ("thread_id", "turn_id", "item_id")}
+    attempt = metadata.get("runtime_attempt") or {}
+    fact.update(
+        protocol=PROTOCOL,
+        generation=attempt.get("generation"),
+        host_attempt=attempt.get("host_attempt"),
+    )
+    _validate_recovery_compaction(metadata, fact)
+    run.add_event(_RECOVERY_COMPACT, data=fact)
+
+
 def preserve_lifecycle_evidence(run: Any, previous: Any, *, cas: bool) -> None:
     """Ordinary stale saves cannot manufacture or erase native lifecycle history."""
     previous_metadata = previous.metadata.get("xiaox_runtime") or {}
@@ -407,7 +435,9 @@ def preserve_lifecycle_evidence(run: Any, previous: Any, *, cas: bool) -> None:
     current = (run.metadata.get("xiaox_runtime") or {}).get("lifecycle")
 
     def lifecycle_event(event: Any) -> bool:
-        return bool(event.data.get("protocol") == PROTOCOL or event.event_type in {_ATTEMPT_ADMITTED, _HOST_EXIT})
+        return event.data.get("protocol") == PROTOCOL or event.event_type in {
+            _ATTEMPT_ADMITTED, _HOST_EXIT, _RECOVERY_COMPACT
+        }
 
     persisted = {event.event_id: event for event in previous.events if lifecycle_event(event)}
     incoming = [event for event in run.events if lifecycle_event(event)]
@@ -436,6 +466,11 @@ def preserve_lifecycle_evidence(run: Any, previous: Any, *, cas: bool) -> None:
         fact = copy.deepcopy(event.data)
         if event.run_id != run.run_id or fact.get("run_id") != run.run_id:
             _conflict("新增运行事件没有绑定原任务")
+        if event.event_type == _RECOVERY_COMPACT:
+            if fact.get("protocol") != PROTOCOL:
+                _conflict("恢复压缩回执协议无效")
+            _validate_recovery_compaction(expected, fact)
+            continue
         if event.event_type == _HOST_EXIT:
             _reduce_host_exit(expected, fact)
             continue
