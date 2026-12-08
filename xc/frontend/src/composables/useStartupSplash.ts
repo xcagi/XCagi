@@ -54,7 +54,7 @@ export async function waitForCriticalFonts(): Promise<void> {
   }
 }
 
-/** Slow startup stays pending; only completion admits the workspace, cancellation retires it. */
+/** Only completion admits the workspace; cancellation or a caller deadline retires the attempt. */
 export function useStartupSplash() {
   const startupVisible = ref(true)
   const appReady = ref(false)
@@ -70,9 +70,13 @@ export function useStartupSplash() {
     attempt = undefined
   }
 
-  async function runStartup(task: (current: () => boolean, stage: (text: string) => void, signal: AbortSignal) => Promise<void>) {
+  async function runStartup(
+    task: (current: () => boolean, stage: (text: string) => void, signal: AbortSignal) => Promise<void>,
+    timeoutMs?: number,
+  ) {
     retire()
-    attempt = new AbortController()
+    const controller = new AbortController()
+    attempt = controller
     const request = generation
     const current = () => !disposed && request === generation
     if (routeChunkErrorPath.value) {
@@ -83,8 +87,24 @@ export function useStartupSplash() {
     appReady.value = false
     startupError.value = ''
     startupStage.value = '正在准备工作台…'
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    const stage = (text: string) => { if (current()) startupStage.value = text }
     try {
-      await task(current, text => { if (current()) startupStage.value = text }, attempt.signal)
+      if (timeoutMs !== undefined) {
+        // Race the entire attempt, not just its retry delay: even a hung read must
+        // expose the existing recovery controls without admitting protected content.
+        const deadline = new Promise<void>((resolve, reject) => {
+          onAbort = () => resolve()
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+          timer = setTimeout(() => reject(new Error(
+            `工作台准备超时（${startupStage.value}），请重试或重新加载`,
+          )), timeoutMs)
+        })
+        await Promise.race([deadline, task(current, stage, controller.signal)])
+      } else {
+        await task(current, stage, controller.signal)
+      }
       if (!current()) return
       // Keep this successful session current for optional background handoff.
       // The next attempt, account change, cancellation or teardown retires it.
@@ -94,6 +114,9 @@ export function useStartupSplash() {
       if (!current()) return
       retire()
       startupError.value = error instanceof Error ? error.message : '工作台准备失败，请重试'
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      if (onAbort) controller.signal.removeEventListener('abort', onAbort)
     }
   }
 

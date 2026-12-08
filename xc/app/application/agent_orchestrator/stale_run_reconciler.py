@@ -27,11 +27,12 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict, utc_now_iso
 from app.application.agent_orchestrator.stale_handoff_authority import (
     _declares_handoff,
+    _handoff_actor_grant,
     _handoff_recovery_grant,
     _handoff_retry_witness,
     _load_payload,
+    _matches_recovery_parent,
     _registered_handoff_anchor,
-    _registered_handoff_child,
     _startup_handoff_witness,
 )
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
@@ -201,14 +202,13 @@ def _approved_unsubmitted_step(db: Any, run: AgentRun) -> str:
 
 
 def _owns_current_task(
-    db: Any, repository: Any, run: AgentRun, *, allow_parked: bool = False
+    db: Any, repository: Any, run: AgentRun, *, allow_parked: bool = False, fence: bool = True
 ) -> bool:
     """Fence the active attempt or an originally registered same-task handoff."""
     from app.application.agent_orchestrator.resume_transaction import unresolved_effects
     from app.application.agent_orchestrator.run_audit_scope import _result_scope
     from app.application.agent_orchestrator.task_context import task_context_of
     from app.application.agent_orchestrator.task_models import task_from_run
-    from app.application.employee_runtime.handoff_commit import is_handoff_bridge
     from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord, AgentTaskRecord
 
     task = task_from_run(run)
@@ -265,9 +265,10 @@ def _owns_current_task(
         if child.run_id == target:
             # Follow the ordinary repository's run -> Task lock order. A new
             # attempt admitted while ancestors were read invalidates this chain.
-            current = repository._lock_task_record(db, task)
+            current = repository._lock_task_record(db, task) if fence else observed
             return (
-                current.active_run_id == child.run_id
+                current is not None
+                and current.active_run_id == child.run_id
                 and current.attempt == task_from_run(child).attempt
                 and current.status in live_states
             )
@@ -290,7 +291,7 @@ def _owns_current_task(
         if record is None:
             return False
         raw = record.payload_json
-        if (
+        if fence and (
             db.query(AgentRunRecord)
             .filter_by(run_id=parent_id, payload_json=raw)
             .update({AgentRunRecord.status: record.status}, synchronize_session=False)
@@ -298,45 +299,7 @@ def _owns_current_task(
         ):
             return False
         parent = agent_run_from_dict(_load_payload(raw))
-        original = parent.metadata.get("runtime_context") or {}
-        receipt = (parent.metadata.get("child_results") or {}).get(child.run_id)
-        # 合同冻结会为子任务补写 root_run_id；根父任务的原始上下文没有该字段，
-        # 因此按父任务自身的根身份归一比较，仍拒绝指向其他根的伪造值。
-        expected_root = str(original.get("root_run_id") or parent.run_id)
-        child_root = str(context.get("root_run_id") or "")
-        if (
-            scope != _result_scope(parent)
-            or task_context_of(parent).get("task_id") != task.task_id
-            or not isinstance(receipt, dict)
-            or not context.get("employee_id")
-            or child_root not in {"", expected_root}
-            or any(
-                receipt.get(key) != value
-                for key, value in {
-                    "parent_run_id": parent.run_id,
-                    "parent_task_id": task.task_id,
-                    "tenant_id": scope[1],
-                    "user_id": scope[0],
-                    "mod_id": scope[2],
-                    "employee_id": context.get("employee_id"),
-                }.items()
-            )
-            or any(
-                context.get(key) != original.get(key)
-                for key in (
-                    "_actor_authorization",
-                    "_mod_authorization",
-                    "_credential_authorization",
-                    "workspace_id",
-                    "workspace_path",
-                    "user_id",
-                )
-            )
-        ):
-            return False
-        if (is_handoff_bridge(parent) or _declares_handoff(child.metadata)) and not (
-            _registered_handoff_child(parent, child)
-        ):
+        if not _matches_recovery_parent(parent, child, task.task_id, scope):
             return False
         child = parent
     return False
@@ -556,6 +519,32 @@ def collect_startup_handoff_witnesses(
     return observed
 
 
+def _handoff_probe_candidate(
+    db: Any, repository: Any, retry_handoff: tuple[str, str]
+) -> AgentRun | None:
+    from app.application.agent_orchestrator.resume_transaction import unresolved_effects
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    run_id, witness = retry_handoff
+    record = db.get(AgentRunRecord, run_id)
+    if (
+        record is None
+        or record.status not in IN_FLIGHT_RUN_STATUSES
+        or db.get(AgentTaskExecutionRecord, run_id) is not None
+        or _startup_handoff_witness(db, record) != witness
+    ):
+        return None
+    child = agent_run_from_dict(_load_payload(record.payload_json))
+    proof = _checkpoint_recovery_steps(
+        db,
+        child,
+        None,
+        owned=_owns_current_task(db, repository, child, fence=False),
+        effects=unresolved_effects(db, child),
+    )
+    return child if proof is not None else None
+
+
 def reconcile_stale_running_runs(
     *,
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
@@ -590,6 +579,8 @@ def reconcile_stale_running_runs(
     current_time = _parse_timestamp(current) or datetime.now(UTC)
     desktop = _desktop_single_process()
     reconciled = 0
+    if retry_handoff is not None and stopped is not None and stopped():
+        return 0
     # A former synchronous entry has no queue lease to reclaim. Only an expired
     # original grant can be parked for the existing independent-review scanner.
     # Read/authority checks run outside the reconciliation write transaction.
@@ -623,6 +614,13 @@ def reconcile_stale_running_runs(
             inventory_ready = not verification and inventory.get("state") in {"running", "frozen"}
             if verification_ready or inventory_ready:
                 direct_ids.append(record.run_id)
+        probe = _handoff_probe_candidate(db, repository, retry_handoff) if retry_handoff else None
+    # An external authority pool can remain unavailable while unrelated tasks need
+    # to commit. Only defer here. The fenced transaction still rechecks every grant.
+    if retry_handoff is not None and probe is not None and _handoff_actor_grant(probe) is None:
+        if deferred_handoffs is not None:
+            deferred_handoffs[probe.run_id] = retry_handoff[1]
+        return 0
     for run_id in direct_ids:
         try:
             if recover_abandoned_goal_verification(

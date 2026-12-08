@@ -30,10 +30,10 @@
         </div>
       </div>
 
-      <AdminSectionNav v-model="overviewSection" view-transition label="总览内容" :items="[{ value: 'health', label: '服务健康' }, { value: 'release', label: '版本发布' }, { value: 'sync', label: '同步与冲突' }, { value: 'modules', label: '扩展注册' }]" />
+      <AdminSectionNav v-model="overviewSection" label="总览内容" :items="[{ value: 'health', label: '服务健康' }, { value: 'release', label: '版本发布' }, { value: 'sync', label: '同步与冲突' }, { value: 'modules', label: '扩展注册' }]" />
       <div class="admin-grid admin-pane" :class="{ 'is-entering': overviewEntering }" tabindex="0" aria-label="总览内容区">
         <!-- 本地节点 -->
-        <div v-show="overviewSection === 'health'" class="admin-card">
+        <div :hidden="overviewSection !== 'health'" class="admin-card">
           <div class="card-header">
             <i class="fa fa-desktop card-icon" aria-hidden="true"></i>
             <h3>本地服务健康</h3>
@@ -55,7 +55,7 @@
         </div>
 
         <!-- 远端服务器 -->
-        <div v-show="overviewSection === 'health'" class="admin-card">
+        <div :hidden="overviewSection !== 'health'" class="admin-card">
           <div class="card-header">
             <i class="fa fa-server card-icon" aria-hidden="true"></i>
             <h3>远端服务器</h3>
@@ -76,14 +76,14 @@
           </dl>
         </div>
 
-        <AdminReleaseStatusCard v-show="overviewSection === 'release'"
+        <AdminReleaseStatusCard :hidden="overviewSection !== 'release'"
           ref="releaseStatusCard"
           :local-version="localStatus.version"
           @open-deploy="openDeployModal"
         />
 
         <!-- 自治健康 -->
-        <div v-show="overviewSection === 'health'" class="admin-card">
+        <div :hidden="overviewSection !== 'health'" class="admin-card">
           <div class="card-header">
             <i class="fa fa-heartbeat card-icon" aria-hidden="true"></i>
             <h3>自治健康</h3>
@@ -110,7 +110,7 @@
         </div>
 
         <!-- 同步状态 -->
-        <div v-show="overviewSection === 'sync'" class="admin-card">
+        <div :hidden="overviewSection !== 'sync'" class="admin-card">
           <div class="card-header">
             <i class="fa fa-refresh card-icon" aria-hidden="true"></i>
             <h3>双向同步</h3>
@@ -141,7 +141,7 @@
         </div>
 
         <!-- 宿主与扩展注册清单（不是业务模块目录） -->
-        <div v-show="overviewSection === 'modules'" class="admin-card admin-card--wide">
+        <div :hidden="overviewSection !== 'modules'" class="admin-card admin-card--wide">
           <div class="card-header">
             <i class="fa fa-puzzle-piece card-icon" aria-hidden="true"></i>
             <h3>宿主与扩展注册清单</h3>
@@ -196,7 +196,7 @@
         </div>
 
         <!-- 冲突列表 -->
-        <div v-show="overviewSection === 'sync'" class="admin-card admin-card--wide" v-if="syncStatus.conflictCount > 0">
+        <div :hidden="overviewSection !== 'sync'" class="admin-card admin-card--wide" v-if="syncStatus.conflictCount > 0">
           <div class="card-header">
             <i class="fa fa-exclamation-circle card-icon card-icon--warn" aria-hidden="true"></i>
             <h3>同步冲突</h3>
@@ -231,7 +231,7 @@
         </div>
 
         <!-- 最近错误 -->
-        <div v-show="overviewSection === 'health'" class="admin-card admin-card--wide" v-if="recentErrors.length">
+        <div :hidden="overviewSection !== 'health'" class="admin-card admin-card--wide" v-if="recentErrors.length">
           <div class="card-header">
             <i class="fa fa-exclamation-triangle card-icon" aria-hidden="true"></i>
             <h3>最近错误</h3>
@@ -276,7 +276,6 @@ export default { name: 'XCmaxAdminView' }
 
 <script setup>
 import AdminSectionNav from '../components/admin/AdminSectionNav.vue'
-const overviewSection = ref('health')
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import XCmaxAdminInfraTab from '@/components/admin/XCmaxAdminInfraTab.vue'
@@ -291,6 +290,7 @@ import { useXcmaxOverview } from './xcmaxAdmin/useXcmaxOverview'
 import { useXcmaxSync } from './xcmaxAdmin/useXcmaxSync'
 import { useXcmaxAutonomyHealth } from './xcmaxAdmin/useXcmaxAutonomyHealth'
 
+const overviewSection = ref('health')
 const adminTabs = [
   { id: 'overview', label: '总览' },
   { id: 'orders', label: '订单经营' },
@@ -362,7 +362,7 @@ const {
 
 const refreshing = ref(false)
 const deployModalOpen = ref(false)
-/** 仅首屏播放卡片级联入场；之后的分区切换交给原生 View Transition，避免快照截到半透明卡片。 */
+/** 仅首屏播放卡片级联入场；分区直接切换，不保留旧面板的视图快照。 */
 const overviewEntering = ref(true)
 let enterTimer = null
 onMounted(() => {
