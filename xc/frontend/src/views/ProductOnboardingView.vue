@@ -17,7 +17,7 @@
           class="step-rail-item"
           :class="{ active: step.id === currentStep, done: step.index < currentIndex }"
         >
-          <span class="step-num">{{ step.index }}</span>
+          <span class="step-num">{{ step.index + 2 }}</span>
           <span class="step-label">{{ step.title }}</span>
         </div>
       </nav>
@@ -221,7 +221,7 @@ const { loginRequired, createWorkspace, refreshStatus, runBootstrap, prepareDemo
 // continue to use the existing state, route and action composables.
 const studioThemes = [{ id: 'porcelain', label: '瓷白' }, { id: 'emboss', label: '浮雕' }, { id: 'midnight', label: '极夜' }]
 const studioTheme = ref('porcelain')
-const introAct = ref(currentStep.value === 'welcome' && !fromTutorial.value ? 1 : 0)
+const introAct = ref(currentStep.value === 'welcome' ? 1 : 0)
 const studioAct = computed(() => introAct.value || ({ welcome: 3, industry: 4, 'host-pack': 5 }[currentStep.value] || 5))
 let introTimer
 function finishIntro() {
@@ -240,7 +240,6 @@ function playIntro() {
   }, 2200)
 }
 watch(currentStep, (step) => { if (step !== 'welcome') finishIntro() })
-watch(fromTutorial, (tutorial) => { if (tutorial) finishIntro() })
 onMounted(playIntro)
 onBeforeUnmount(finishIntro)
 
@@ -252,7 +251,7 @@ watch(
 )
 
 watch(currentStep, (step) => {
-  saveProductFlowLastStep(step)
+  if (!fromTutorial.value) saveProductFlowLastStep(step)
   if (step === 'host-pack') {
     void refreshStatus()
   }
