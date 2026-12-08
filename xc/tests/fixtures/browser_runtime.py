@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -329,6 +330,44 @@ def website():
 
 def text_check(selector, expected):
     return {"kind": "text", "locator": {"selector": selector}, "expected": expected}
+
+
+def run(plan, tmp_path, origin, executable, seconds=10, *, additional_origins=()):
+    from app.infrastructure.browser.runtime import execute_browser_plan
+
+    result = asyncio.run(
+        execute_browser_plan(
+            plan,
+            artifact_dir=tmp_path,
+            allowed_origins=frozenset((origin, *additional_origins)),
+            executable_path=executable,
+            deadline_monotonic=time.monotonic() + seconds,
+        )
+    )
+    if not result["success"]:
+        # Synthetic fixtures only: preserve the failing action instead of pytest's
+        # abbreviated dictionary repr, without exposing production exception text.
+        print(json.dumps(result, indent=2))
+    return result
+
+
+def computer_observation(origin, executable):
+    from app.desktop_automation.computer_browser import PlaywrightComputer
+
+    result = PlaywrightComputer((origin,), executable_path=executable).execute(
+        [{"action": "navigate", "url": origin + "/prefilled"}],
+        {
+            "kind": "visible",
+            "target": {"role": "button", "name": "Continue"},
+            "expected": True,
+        },
+        lambda: False,
+    )
+    assert result["success"] and result["verified"], json.dumps(
+        {key: result.get(key) for key in ("status", "error_code", "message", "steps_completed")},
+        ensure_ascii=False,
+    )
+    return result["observation"]
 
 
 def resource_worker(control, start, deadline, origin, executable, artifact_dir):
