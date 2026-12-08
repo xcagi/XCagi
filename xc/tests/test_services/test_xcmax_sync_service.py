@@ -800,3 +800,89 @@ def test_sync_peer_transport(host, expected):
 def test_sync_peer_rejects_embedded_url_components(host):
     with pytest.raises(ValueError):
         _peer_base_url(host, 9443)
+
+
+def test_ecosystem_locked_inbox_preserves_original_order(tmp_path, monkeypatch):
+    from app.db import xcmax_sync
+    from app.domain.shared_services import xcmax_sync_service as service
+
+    path = tmp_path / "inbox-lock.db"
+    monkeypatch.setattr(xcmax_sync, "_db_path", path)
+    db = xcmax_sync.SyncDb()
+    db.enqueue_inbox(
+        [
+            {
+                "entity_type": "ecosystem",
+                "entity_id": "eco",
+                "operation": "sync",
+                "payload": {"enabled": enabled},
+                "origin_node": "remote",
+            }
+            for enabled in (True, False)
+        ]
+    )
+    original_ids = [row["id"] for row in db.get_pending_inbox()]
+    assert len(original_ids) == 2
+    attempts = []
+    real_write = service._write_sync_meta
+
+    @contextlib.contextmanager
+    def no_wait_connection():
+        conn = sqlite3.connect(str(path), timeout=0)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def write_with_first_lock(key, value):
+        attempts.append(value["enabled"])
+        if len(attempts) != 1:
+            return real_write(key, value)
+        with no_wait_connection() as other:
+            other.execute("BEGIN IMMEDIATE")
+            try:
+                with patch.object(xcmax_sync, "_get_conn", no_wait_connection):
+                    real_write(key, value)
+            finally:
+                other.rollback()
+
+    monkeypatch.setattr(service, "_write_sync_meta", write_with_first_lock)
+    assert service.apply_inbox() == {"applied": 0, "conflicts": 0, "errors": 1}
+    assert [row["id"] for row in db.get_pending_inbox()] == original_ids
+    assert xcmax_sync.SyncDb.read_meta("ecosystem:eco") == {}
+    assert attempts == [True]
+    assert service.apply_inbox() == {"applied": 2, "conflicts": 0, "errors": 0}
+    assert db.get_pending_inbox() == []
+    assert xcmax_sync.SyncDb.read_meta("ecosystem:eco") == {"enabled": False}
+    assert attempts == [True, True, False]
+    assert service.apply_inbox() == {"applied": 0, "conflicts": 0, "errors": 0}
+
+
+@pytest.mark.parametrize("origin", ["remote", "mobile"])
+def test_ecosystem_non_lock_failure_remains_conflict(tmp_path, monkeypatch, origin):
+    from app.db import xcmax_sync
+    from app.domain.shared_services import xcmax_sync_service as service
+
+    path = tmp_path / "inbox-conflict.db"
+    monkeypatch.setattr(xcmax_sync, "_db_path", path)
+    db = xcmax_sync.SyncDb()
+    db.enqueue_inbox(
+        [
+            {
+                "entity_type": "ecosystem",
+                "entity_id": "eco",
+                "operation": "sync",
+                "payload": {"enabled": True},
+                "origin_node": origin,
+            }
+        ]
+    )
+    writer = MagicMock(side_effect=sqlite3.OperationalError("unclassified failure"))
+    monkeypatch.setattr(service, "_write_sync_meta", writer)
+    assert service.apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
+    assert db.get_pending_inbox() == []
+    if origin == "mobile":
+        writer.assert_not_called()
+    else:
+        writer.assert_called_once()

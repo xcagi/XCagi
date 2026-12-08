@@ -211,7 +211,9 @@ def test_explicit_product_defect_is_not_an_attendance_export() -> None:
 
 
 def test_natural_employee_lookup_uses_real_personnel_store(business_db: tuple[Path, Path]) -> None:
-    result = safety.try_handle_business_chat_action("1001号员工叫什么名字？", runtime_context=LEGACY_OWNER_CONTEXT)
+    result = safety.try_handle_business_chat_action(
+        "1001号员工叫什么名字？", runtime_context=LEGACY_OWNER_CONTEXT
+    )
     assert result is not None
     assert "李四" in result["response"]
     assert result["execution_receipt"]["executed"] is True
@@ -222,7 +224,10 @@ def test_natural_employee_lookup_uses_real_personnel_store(business_db: tuple[Pa
 def test_personal_late_query_is_grounded_in_imported_record(
     business_db: tuple[Path, Path],
 ) -> None:
-    result = safety.try_handle_business_chat_action("我2026年7月13日有没有迟到？", runtime_context={**LEGACY_OWNER_CONTEXT, "authenticated_local_user_id": "u-1001"})
+    result = safety.try_handle_business_chat_action(
+        "我2026年7月13日有没有迟到？",
+        runtime_context={**LEGACY_OWNER_CONTEXT, "authenticated_local_user_id": "u-1001"},
+    )
     assert result is not None
     assert "有迟到标记" in result["response"]
     assert "08:03:00" in result["response"]
@@ -233,7 +238,9 @@ def test_personal_late_query_is_grounded_in_imported_record(
 def test_department_attendance_query_does_not_treat_department_as_person_name(
     business_db: tuple[Path, Path],
 ) -> None:
-    result = safety.try_handle_business_chat_action("研发部2026年7月13日谁出勤", runtime_context=LEGACY_OWNER_CONTEXT)
+    result = safety.try_handle_business_chat_action(
+        "研发部2026年7月13日谁出勤", runtime_context=LEGACY_OWNER_CONTEXT
+    )
     assert result is not None
     assert result["execution_receipt"]["affected_rows"] == 2
     assert result["execution_receipt"]["details"]["department"] == "研发部"
@@ -373,7 +380,8 @@ def test_approved_leave_is_written_with_idempotent_receipt(
 
 def test_negative_approval_wording_stays_pending(business_db: tuple[Path, Path]) -> None:
     result = safety.try_handle_business_chat_action(
-        "帮李四登记2026年7月15日下午事假半天，主管还没有审批通过。", runtime_context=LEGACY_OWNER_CONTEXT
+        "帮李四登记2026年7月15日下午事假半天，主管还没有审批通过。",
+        runtime_context=LEGACY_OWNER_CONTEXT,
     )
     assert result is not None
     assert result["execution_receipt"]["details"]["approval_status"] == "pending"
@@ -386,7 +394,8 @@ def test_unknown_employee_leave_is_not_written(
     prefix: str,
 ) -> None:
     result = safety.try_handle_business_chat_action(
-        f"{prefix}帮赵六登记2026年7月14日上午事假半天，主管已审批通过", runtime_context=LEGACY_OWNER_CONTEXT
+        f"{prefix}帮赵六登记2026年7月14日上午事假半天，主管已审批通过",
+        runtime_context=LEGACY_OWNER_CONTEXT,
     )
     assert result is not None
     assert "没有找到“赵六”" in result["response"]
@@ -415,7 +424,11 @@ def test_leave_cancel_is_blocked_instead_of_creating_or_claiming_cancelled(
 def test_export_creates_verified_downloadable_xlsx(business_db: tuple[Path, Path]) -> None:
     result = safety.try_handle_business_chat_action(
         "导出2026年7月13日考勤表",
-        runtime_context={**LEGACY_OWNER_CONTEXT, "authenticated_local_user_id": "1", "tenant_id": 11},
+        runtime_context={
+            **LEGACY_OWNER_CONTEXT,
+            "authenticated_local_user_id": "1",
+            "tenant_id": 11,
+        },
     )
     assert result is not None
     receipt = result["execution_receipt"]
@@ -466,7 +479,9 @@ def test_print_without_printer_is_not_reported_as_success(
     business_db: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(safety, "_get_printer_service", lambda: _NoPrinterService())
-    result = safety.try_handle_business_chat_action("直接把2026年7月13日考勤表打出来", runtime_context=LEGACY_OWNER_CONTEXT)
+    result = safety.try_handle_business_chat_action(
+        "直接把2026年7月13日考勤表打出来", runtime_context=LEGACY_OWNER_CONTEXT
+    )
     assert result is not None
     assert "打印未执行" in result["response"]
     assert result["execution_receipt"]["executed"] is False
@@ -600,7 +615,7 @@ async def test_batch_path_applies_receipt_policy_to_every_protected_message(
     monkeypatch.setattr(planner_compat, "resolve_ai_tier", lambda _request: "P0")
     monkeypatch.setattr(
         "app.infrastructure.auth.dependencies.resolve_session_user",
-        lambda _request: SimpleNamespace(id=77, username="SUNBIRD", display_name="李四"),
+        lambda _request: SimpleNamespace(id=77, username="SUNBIRD", display_name="未绑定档案"),
     )
     request = Request(
         {
@@ -1042,7 +1057,9 @@ def test_assistant_alias_does_not_open_personnel_store(prefix, monkeypatch):
 
 
 def test_explanation_prefix_does_not_bypass_personnel_receipt(business_db):
-    result = safety.try_handle_business_chat_action("先介绍考勤制度，再查询1001号员工的姓名", runtime_context=LEGACY_OWNER_CONTEXT)
+    result = safety.try_handle_business_chat_action(
+        "先介绍考勤制度，再查询1001号员工的姓名", runtime_context=LEGACY_OWNER_CONTEXT
+    )
     assert result is not None
     assert "李四" in result["response"]
     assert result["execution_receipt"]["verified"] is True
@@ -1063,11 +1080,14 @@ def test_shared_offline_reads_scope_name_number_self_and_daily_facts(business_db
         )
         db.execute("ALTER TABLE attendance_daily_records ADD COLUMN owner_user_id TEXT")
         db.execute("UPDATE attendance_daily_records SET owner_user_id='beta', employee_no='1001'")
-        db.execute("UPDATE attendance_daily_records SET owner_user_id='alpha' WHERE employee_name='李四'")
+        db.execute(
+            "UPDATE attendance_daily_records SET owner_user_id='alpha' WHERE employee_name='李四'"
+        )
 
     request = Request({"type": "http", "headers": []})
     monkeypatch.setattr(
-        safety, "_authenticated_user_from_request",
+        safety,
+        "_authenticated_user_from_request",
         lambda _: SimpleNamespace(id=77, username="alpha", display_name="李四"),
     )
     for message in ("查询人员名单", "查询工号1001", "我是什么部门"):
@@ -1076,7 +1096,9 @@ def test_shared_offline_reads_scope_name_number_self_and_daily_facts(business_db
         assert "研发部" in result["response"]
         assert "另一企业部门" not in result["response"] and "离职部门" not in result["response"]
     for message in ("研发部2026年7月13日谁出勤", "我2026年7月13日有没有迟到？"):
-        receipt = safety.try_handle_business_chat_action(message, request=request)["execution_receipt"]
+        receipt = safety.try_handle_business_chat_action(message, request=request)[
+            "execution_receipt"
+        ]
         assert receipt["verified"] and receipt["affected_rows"] == 1
 
     leave = safety.try_handle_business_chat_action("李四2026年7月16日下午病假半天", request=request)
@@ -1104,11 +1126,12 @@ def test_unmigrated_roster_http_reads_require_legacy_owner(business_db, monkeypa
         )
     for owner, expected in (("new-account", False), ("SUNBIRD", True)):
         monkeypatch.setattr(
-            safety, "_authenticated_user_from_request",
+            safety,
+            "_authenticated_user_from_request",
             lambda _, owner=owner: SimpleNamespace(id=77, username=owner),
         )
         result = safety.try_handle_business_chat_action("查询人员名单", request=request)
-        assert result["execution_receipt"]["verified"] is expected
+        assert result["execution_receipt"]["executed"] is expected
         assert ("李四" in result["response"]) is expected
         assert "未知归属" not in result["response"]
 

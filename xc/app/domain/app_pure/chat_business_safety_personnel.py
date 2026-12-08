@@ -90,8 +90,11 @@ def _handle_personnel_read(
         )
     except UnverifiedAttendanceOwner:
         return _not_executed(
-            intent, "人员查询未执行：无法确认当前账号的人员数据归属。",
-            reason="personnel_owner_unverified", source=source, status="unavailable",
+            intent,
+            "人员查询未执行：无法确认当前账号的人员数据归属。",
+            reason="personnel_owner_unverified",
+            source=source,
+            status="unavailable",
         )
     except sqlite3.Error as exc:
         return _not_executed(

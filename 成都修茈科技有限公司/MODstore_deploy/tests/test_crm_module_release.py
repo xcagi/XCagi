@@ -23,8 +23,8 @@ PLANNING = "xcagi-crm-sales-planning"
 HRM = "xcagi-hrm"
 
 
-@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING, HRM))
-def test_signed_module_release_candidate(mid, monkeypatch, tmp_path, client):
+@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING, "xcagi-fms", HRM))
+def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client):
     monkeypatch.syspath_prepend(str(ROOT / "xc"))
     from app.infrastructure.mods import trusted_keys
     from scripts.build_mod import build_xcemp

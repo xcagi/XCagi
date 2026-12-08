@@ -160,7 +160,10 @@ def _handle_leave_write(
             )
         # This historical leave ledger is keyed by name and date only. It cannot
         # record or safely replay a leave decision for a shared owner roster.
-        if any(row[1] == "owner_user_id" for row in conn.execute("PRAGMA table_info(attendance_employees)")):
+        if any(
+            row[1] == "owner_user_id"
+            for row in conn.execute("PRAGMA table_info(attendance_employees)")
+        ):
             return _not_executed(
                 intent,
                 "请假未登记：请通过当前企业授权的业务模块登记请假。",
@@ -252,7 +255,10 @@ def _handle_leave_write(
             status = "created"
     except UnverifiedAttendanceOwner:
         return _not_executed(
-            intent, "请假未登记：无法确认人员数据归属。", reason="personnel_owner_unverified", source=source,
+            intent,
+            "请假未登记：无法确认人员数据归属。",
+            reason="personnel_owner_unverified",
+            source=source,
         )
     except sqlite3.Error as exc:
         conn.rollback()
