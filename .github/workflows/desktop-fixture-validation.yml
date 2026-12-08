@@ -1,0 +1,47 @@
+name: Native Mac foreground verification
+on:
+  push:
+    branches:
+      - 'ci/desktop-foreground-evidence-*'
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      PYTHONPATH: .
+      XCAGI_SKIP_INTENT_LLM: '1'
+      XCAGI_TEST_MACOS_AX_LIVE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use
+      - name: Read native permission flags without requesting access
+        run: |
+          uv run --no-sync python - <<'PY'
+          import ctypes as C
+          from Quartz import CGPreflightScreenCaptureAccess
+          from app.desktop_automation.drivers import MacDriver
+          f = C.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices').AXIsProcessTrusted
+          f.argtypes, f.restype = [], C.c_bool
+          print('Accessibility:', f(), 'driver:', MacDriver().accessibility_trusted(), 'Screen Recording:', bool(CGPreflightScreenCaptureAccess()))
+          PY
+      - name: Assert the actual private AppKit click through host approval
+        run: |
+          uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" --junitxml="$RUNNER_TEMP/ax.xml" tests/test_macos_controls_live.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: macOS-AX-${{ github.sha }}
+          path: ${{ runner.temp }}/ax.xml
+          if-no-files-found: error
+          retention-days: 7

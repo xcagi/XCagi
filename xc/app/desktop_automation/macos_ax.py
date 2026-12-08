@@ -12,6 +12,15 @@ _ABSENT = {-25205, -25212}  # kAXErrorAttributeUnsupported, kAXErrorNoValue
 _UTF8 = 0x08000100
 
 
+class AXReadError(ValueError):
+    """Diagnostics contain only API attribute names and status codes, never AX values."""
+
+    def __init__(self, stage, code=None):
+        self.stage = stage
+        self.code = code
+        super().__init__(stage)
+
+
 @lru_cache(maxsize=1)
 def _frameworks():
     root = "/System/Library/Frameworks"
@@ -21,6 +30,7 @@ def _frameworks():
     for lib, name, result, args in (
         (ax, "AXIsProcessTrusted", C.c_bool, []),
         (ax, "AXUIElementCreateSystemWide", P, []),
+        (ax, "AXUIElementCreateApplication", P, [C.c_int32]),
         (
             ax,
             "AXUIElementCopyElementAtPosition",
@@ -61,7 +71,7 @@ class AXSession:
 
     def own(self, pointer):
         if not pointer:
-            raise ValueError("missing Core Foundation object")
+            raise AXReadError("empty_cf_object")
         self.stack.callback(self.cf.CFRelease, pointer)
         return pointer
 
@@ -78,7 +88,7 @@ class AXSession:
         if code in _ABSENT:
             return None
         if code:
-            raise ValueError("AX attribute unreadable")
+            raise AXReadError(name, code)
         return self.own(value.value)
 
     def text(self, node, name):
@@ -111,12 +121,14 @@ class AXSession:
 
     def checked_pid(self, node):
         if not node or self.cf.CFGetTypeID(node) != self.ax.AXUIElementGetTypeID():
-            raise ValueError("invalid AX element")
+            raise AXReadError("element_type")
         pid = C.c_int32()
-        if self.ax.AXUIElementGetPid(node, C.byref(pid)):
-            raise ValueError("AX element owner unavailable")
-        if self.ax.AXUIElementSetMessagingTimeout(node, 0.2):
-            raise ValueError("AX messaging timeout unavailable")
+        code = self.ax.AXUIElementGetPid(node, C.byref(pid))
+        if code:
+            raise AXReadError("element_pid", code)
+        code = self.ax.AXUIElementSetMessagingTimeout(node, 0.2)
+        if code:
+            raise AXReadError("element_timeout", code)
         return pid.value
 
     def children(self, node, limit):
@@ -145,16 +157,29 @@ class AXSession:
         # event loop for updates. Host workers may never run that loop.
         system = self.own(self.ax.AXUIElementCreateSystemWide())
         app = self.attr(system, "AXFocusedApplication")
-        if not app:
-            raise ValueError("no focused application")
-        pid = self.checked_pid(app)
-        window = self.attr(app, "AXFocusedWindow")
-        if (
-            not window
-            or self.checked_pid(window) != pid
-            or self.text(window, "AXRole") != "AXWindow"
-        ):
-            raise ValueError("no focused window")
+        app_pid = self.checked_pid(app) if app else None
+        window = self.attr(app, "AXFocusedWindow") if app else None
+        # Some applications expose a focused UI element without setting the
+        # application-level focused window. Its owning window is independently
+        # bound to the element's native PID; never substitute the main window.
+        if not window:
+            element = self.attr(system, "AXFocusedUIElement")
+            if not element:
+                raise AXReadError("no_focused_window_or_element")
+            pid = self.checked_pid(element)
+            if app_pid is not None and pid != app_pid:
+                raise AXReadError("focused_element_pid_changed")
+            window = (
+                element
+                if self.text(element, "AXRole") == "AXWindow"
+                else self.attr(element, "AXWindow")
+            )
+        else:
+            pid = app_pid
+        if not window:
+            raise AXReadError("no_focused_element_window")
+        if self.checked_pid(window) != pid or self.text(window, "AXRole") != "AXWindow":
+            raise AXReadError("focused_window_identity")
         return pid, window
 
     def equal(self, a, b):
@@ -180,5 +205,5 @@ def session():
     with ExitStack() as stack:
         api = AXSession(stack)
         if not api.ax.AXIsProcessTrusted():
-            raise ValueError("accessibility permission required")
+            raise AXReadError("permission")
         yield api

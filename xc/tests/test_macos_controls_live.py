@@ -18,6 +18,46 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _fixture_focus_diagnostics(fixture_pid):
+    """Read native metadata only; never print titles, control text or screen contents."""
+    from app.desktop_automation import macos_ax, macos_controls
+
+    report = {
+        "onscreen_fixture_window": any(
+            row.get("kCGWindowOwnerPID") == fixture_pid and row.get("kCGWindowLayer") == 0
+            for row in macos_controls._onscreen_windows()
+        )
+    }
+
+    def probe(stage, read):
+        try:
+            value = read()
+            report[stage] = bool(value)
+            return value
+        except macos_ax.AXReadError as exc:
+            report[stage] = (exc.stage, exc.code)
+        except (OSError, ValueError, AttributeError) as exc:
+            report[stage] = type(exc).__name__
+        return None
+
+    try:
+        with macos_ax.session() as api:
+            system = api.own(api.ax.AXUIElementCreateSystemWide())
+            for key in ("AXFocusedApplication", "AXFocusedUIElement"):
+                element = probe(key, lambda: api.attr(system, key))
+                if element:
+                    probe(key + "_fixture_owner", lambda: api.checked_pid(element) == fixture_pid)
+            app = api.own(api.ax.AXUIElementCreateApplication(fixture_pid))
+            for key in ("AXFocusedWindow", "AXMainWindow"):
+                window = probe(key, lambda: api.attr(app, key))
+                if window:
+                    probe(key + "_fixture_owner", lambda: api.checked_pid(window) == fixture_pid)
+                    probe(key + "_window_role", lambda: api.text(window, "AXRole") == "AXWindow")
+    except macos_ax.AXReadError as exc:
+        report["session"] = (exc.stage, exc.code)
+    return report
+
+
 def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_path, monkeypatch):
     from Quartz import CGPreflightScreenCaptureAccess
 
@@ -53,6 +93,9 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                         pid, _ = api.foreground()
                     diagnostics["foreground_pid_match"] = pid == fixture_pid
                     diagnostics["provider"] = "focused_window_read"
+                except macos_ax.AXReadError as exc:
+                    diagnostics["provider"] = (exc.stage, exc.code)
+                    diagnostics["foreground_pid_match"] = False
                 except (OSError, ValueError, AttributeError) as exc:
                     diagnostics["provider"] = type(exc).__name__
                     diagnostics["foreground_pid_match"] = False
@@ -70,6 +113,7 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                         break
                 time.sleep(0.1)
             else:
+                diagnostics.update(_fixture_focus_diagnostics(fixture_pid))
                 pytest.fail(f"private fixture observation failed: {diagnostics}")
             assert (
                 result["grounding"]["source"] == "ax"
