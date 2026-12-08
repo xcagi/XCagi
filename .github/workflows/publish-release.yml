@@ -184,72 +184,26 @@ jobs:
           incoming="/var/www/.xcagi-promotion/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           remote="root@${HOST}"
           current_catalog() {
-            test "$(gh api "repos/${GITHUB_REPOSITORY}/contents/xc/config/download_release.json?ref=main" --jq .sha)" = \
-              "$(git hash-object xc/config/download_release.json)"
+            local approved checked
+            approved=$(gh api "repos/${GITHUB_REPOSITORY}/contents/xc/config/download_release.json?ref=main" --jq .sha) || return 1
+            checked=$(git hash-object xc/config/download_release.json) || return 1
+            [[ "$approved" =~ ^[0-9a-f]{40}$ && "$approved" == "$checked" ]]
           }
           current_catalog
-          ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p -m 0700 '$incoming'"
-          (cd "stage/xcagi-v${VERSION}/enterprise" && sha256sum -- * > "$GITHUB_WORKSPACE/stage/SHA256SUMS")
+          # An attempt directory is immutable once used. Transfer only the recovery
+          # code first so a failed package upload cannot strand an older transaction.
+          ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p -m 0700 '${incoming%/*}' && mkdir -m 0700 '$incoming'"
+          scp "${SSH_OPTS[@]}" xc/scripts/package/public_release_{pointer,transaction,installers,legacy}.py "$remote:$incoming/"
+          transaction="python3 '$incoming/public_release_transaction.py' --incoming '$incoming' --publication-lock /run/lock/xcmax-publication.lock"
+          ssh "${SSH_OPTS[@]}" "$remote" "$transaction --recover-only"
+
+          (cd "stage/xcagi-v${VERSION}/enterprise" && shasum -a 256 -- * > "$GITHUB_WORKSPACE/stage/SHA256SUMS")
           rsync -a --timeout=300 -e "ssh ${SSH_OPTS[*]}" \
             "stage/xcagi-v${VERSION}/enterprise/" "$remote:$incoming/enterprise/"
-          scp "${SSH_OPTS[@]}" stage/SHA256SUMS xc/scripts/package/public_release_pointer.py \
-            "stage/xcagi-v${VERSION}/manifest.json" stage/download-release.json "$remote:$incoming/"
-          snapshots_ready=0
-          rollback() {
-            local code=$? restored=1
-            trap - EXIT
-            if ((code)); then
-              if ((snapshots_ready)); then
-                for i in "${!targets[@]}"; do
-                  guard "$i" --restore || { restored=0; echo "::error::Check pointer ${targets[i]}"; }
-                done
-              fi
-              if ((restored)); then
-                ssh "${SSH_OPTS[@]}" "$remote" bash -s -- "$official" "$incoming" <<'UNDO'
-          set -euo pipefail
-          official=$1; incoming=$2
-          if [[ -f "$incoming/links" ]]; then
-            while read -r package; do
-              destination="$official/enterprise/$package"
-              if [[ "$incoming/enterprise/$package" -ef "$destination" ]]; then rm -- "$destination"; fi
-            done < "$incoming/links"
-          fi
-          UNDO
-              fi
-            fi
-            exit "$code"
-          }
-          trap rollback EXIT
-          trap 'exit 143' TERM
-          trap 'exit 130' INT
-          ssh "${SSH_OPTS[@]}" "$remote" bash -s -- "$official" "$incoming" <<'REMOTE'
-          set -euo pipefail
-          official=$1; incoming=$2
-          cd "$incoming/enterprise"
-          sha256sum --check ../SHA256SUMS
-          mkdir -p "$official/enterprise"
-          for package in *; do
-            dest="$official/enterprise/$package"
-            if [[ -e "$dest" || -L "$dest" ]]; then
-              test -f "$dest" && test ! -L "$dest" && cmp -- "$package" "$dest" || exit 1
-            fi
-          done
-          for package in *; do
-            dest="$official/enterprise/$package"
-            if [[ ! -e "$dest" ]]; then
-              printf '%s\n' "$package" >> "$incoming/links"
-            fi
-            if ! ln -- "$package" "$dest" 2>/dev/null; then
-              test -f "$dest" && test ! -L "$dest" && cmp -- "$package" "$dest" || exit 1
-            fi
-          done
-          REMOTE
-          while read -r digest name; do
-            curl -fsSL --max-time 900 "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name" \
-              | sha256sum | cut -d' ' -f1 | grep -Fx "$digest"
-          done < stage/SHA256SUMS
+          scp "${SSH_OPTS[@]}" stage/SHA256SUMS "stage/xcagi-v${VERSION}/manifest.json" \
+            stage/download-release.json "$remote:$incoming/"
 
-          # Snapshot each consumer's current pointer before changing any of them.
+          # Include each existing website consumer in the durable transaction.
           printf '%s\n' "$official/manifest.json" "$official/download-release.json" \
             "$stable/download-release.json" > stage/targets
           export XCMAX_PUBLIC_SITE_LIVE_ROOTS="${SITE_ROOT:-/opt/xcmax/current/成都修茈科技有限公司}"
@@ -257,7 +211,7 @@ jobs:
           while IFS= read -r target; do
             root=${target%/download-release.json}
             for directory in "$root" "$root/MODstore_deploy/market/public" "$root/MODstore_deploy/market/dist"; do
-              if ssh "${SSH_OPTS[@]}" "$remote" "test -d '$directory'"; then
+              if ssh -n "${SSH_OPTS[@]}" "$remote" "test -d '$directory'"; then
                 printf '%s/download-release.json\n' "$directory" >> stage/targets
               else
                 probe=$?
@@ -268,26 +222,59 @@ jobs:
               fi
             done
           done < stage/site-targets
-          targets=()
-          while IFS= read -r target; do targets+=("$target"); done < <(awk '!seen[$0]++' stage/targets)
-          guard() {
-            local index=$1; shift
-            ssh "${SSH_OPTS[@]}" "$remote" \
-              "python3 '$incoming/public_release_pointer.py' --pointer-target '${targets[index]}' --archive-dir '$incoming/pointer-$index' --publication-lock /run/lock/xcmax-publication.lock $*"
-          }
-          ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p '$stable'"
-          for i in "${!targets[@]}"; do guard "$i" --snapshot; done
-          snapshots_ready=1
+          awk '!seen[$0]++' stage/targets > stage/unique-targets
+          scp "${SSH_OPTS[@]}" stage/unique-targets "$remote:$incoming/targets"
+          ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p '$stable' '$official'"
           current_catalog
-          for i in "${!targets[@]}"; do
-            guard "$i" "--promote-source '$incoming/${targets[i]##*/}'"
-          done
-          curl -fsSL --retry 3 "https://xiu-ci.com/download-release.json?run=$GITHUB_RUN_ID" | cmp - stage/download-release.json
-          curl -fsSL --retry 3 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json?run=$GITHUB_RUN_ID" \
+          # The relay's native Bash 3.2 has no coproc or dynamic descriptors.
+          channel=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/xcagi-publish.XXXXXXXX")
+          publisher=
+          connected=0
+          finish_channel() {
+            local rc=$?
+            trap - EXIT
+            exec 3>&-
+            if [[ -n "$publisher" ]]; then
+              if [[ "$connected" == 0 ]]; then kill "$publisher" 2>/dev/null || true; fi
+              wait "$publisher" || rc=1
+            fi
+            exec 4<&-
+            rm -rf -- "$channel"
+            exit "$rc"
+          }
+          trap finish_channel EXIT
+          trap 'exit 143' TERM
+          trap 'exit 130' INT
+          mkfifo "$channel/commands" "$channel/events"
+          ssh -T "${SSH_OPTS[@]}" "$remote" \
+            "$transaction --targets-file '$incoming/targets' --installers-dir '$official/enterprise'" \
+            <"$channel/commands" >"$channel/events" &
+          publisher=$!
+          exec 3>"$channel/commands"
+          exec 4<"$channel/events"
+          connected=1
+          # Remove the names after both ends are open. EOF then aborts an
+          # unacknowledged transaction when the controller disconnects.
+          rm -- "$channel/commands" "$channel/events"
+          IFS= read -r phase <&4
+          [[ "$phase" == PACKAGES_READY ]]
+          while read -r digest name; do
+            curl -fsSL --max-time 900 "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name" \
+              | shasum -a 256 | cut -d' ' -f1 | grep -Fx "$digest"
+          done < stage/SHA256SUMS
+          current_catalog
+          printf 'PROMOTE\n' >&3
+          IFS= read -r phase <&4
+          [[ "$phase" == PROMOTED ]]
+          cache_key="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/download-release.json?run=$cache_key" \
+            | cmp - stage/download-release.json
+          curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json?run=$cache_key" \
             | cmp - "stage/xcagi-v${VERSION}/manifest.json"
-          trap - EXIT
+          current_catalog
+          printf 'COMMIT\n' >&3
+          exec 3>&-
+          wait "$publisher"
+          publisher=
           ssh "${SSH_OPTS[@]}" "$remote" "rm -f -- '$incoming'/enterprise/*" || \
             echo "::warning::Published and verified; temporary package cleanup needs attention"
-      - name: Clean relay workspace
-        if: always()
-        run: rm -rf "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/stage"
