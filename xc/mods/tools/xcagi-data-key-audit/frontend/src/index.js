@@ -1,4 +1,29 @@
 // Signed Runtime Mod SDK v1. No local storage, external scripts or HTML interpolation.
+function validReceipt(result, columns) {
+  if (result?.schema !== 'business_key_audit.v1' || !['pass', 'review_required'].includes(result.verdict)
+      || !Number.isInteger(result.record_count) || result.record_count < 1 || result.record_count > 2000
+      || !Array.isArray(result.key_columns) || result.key_columns.length !== columns.length
+      || result.key_columns.some((key, index) => key !== columns[index])
+      || result.record_index_base !== 1 || result.source_modified !== false
+      || typeof result.source_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(result.source_sha256)
+      || !Array.isArray(result.missing_key_records) || !Array.isArray(result.duplicate_groups)
+      || !Number.isInteger(result.duplicate_record_count)) return false
+  const seen = new Set()
+  const record = (index) => {
+    if (!Number.isInteger(index) || index < 1 || index > result.record_count || seen.has(index)) return false
+    seen.add(index)
+    return true
+  }
+  if (!result.missing_key_records.every(record)) return false
+  let duplicates = 0
+  for (const group of result.duplicate_groups) {
+    if (!Array.isArray(group) || group.length < 2 || !group.every(record)) return false
+    duplicates += group.length
+  }
+  return duplicates === result.duplicate_record_count
+    && result.verdict === (seen.size ? 'review_required' : 'pass')
+}
+
 export function mount(root, sdk) {
   const node = (tag, text = '') => {
     const el = document.createElement(tag)
@@ -83,10 +108,7 @@ export function mount(root, sdk) {
       if (!active(token)) return
       const result = body?.data
       if (!response.ok || body.success !== true) throw new Error(typeof body?.detail === 'string' ? body.detail : '审计失败，请核对授权与安装状态')
-      if (result?.schema !== 'business_key_audit.v1' || !['pass', 'review_required'].includes(result.verdict)
-          || !Number.isInteger(result.record_count) || !Array.isArray(result.missing_key_records)
-          || !Array.isArray(result.duplicate_groups) || result.source_modified !== false
-          || !/^[a-f0-9]{64}$/.test(result.source_sha256)) throw new Error('审计回执不完整，无法确认结果')
+      if (!validReceipt(result, columns)) throw new Error('审计回执不完整，无法确认结果')
       status.textContent = result.verdict === 'pass' ? '审计通过' : '存在异常，待复核'
       output.textContent = [
         '数据记录：' + result.record_count,
