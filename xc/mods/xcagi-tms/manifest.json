@@ -1,0 +1,35 @@
+{
+  "id": "xcagi-tms",
+  "name": "TMS 运输管理",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "登记运输委托与线路，指派承运商和车辆，跟踪发车、在途异常、恢复运输及签收回单。",
+  "artifact": "mod",
+  "scope": "global",
+  "primary": false,
+  "public_listing": true,
+  "library_industry": "通用",
+  "tags": ["TMS", "运输管理", "派车", "运单", "回单"],
+  "required_entitlement_mod_ids": ["xcagi-tms"],
+  "dependencies": {"xcagi": ">=1.0.1.0", "host:workspace-permissions": "==1"},
+  "backend": {"entry": "blueprints"},
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-tms/workspace",
+    "menu": [{
+      "id": "mod-tms-workspace",
+      "label": "TMS 运输管理",
+      "icon": "fa-truck",
+      "path": "/mod/xcagi-tms/workspace"
+    }],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "compiler": "vue",
+      "routes": [{"path": "/mod/xcagi-tms/workspace", "title": "TMS 运输管理"}]
+    }
+  },
+  "hooks": {},
+  "comms": {"exports": []},
+  "delivery_verification": {"handler": "verify_delivery", "case_id": "tms-waybill-tenant-read-v1"}
+}

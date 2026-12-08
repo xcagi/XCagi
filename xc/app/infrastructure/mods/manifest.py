@@ -205,11 +205,16 @@ def is_host_dependency(dependency_id: str) -> bool:
 
 
 _HOST_WORKSPACE_APIS = {
+    "host:workspace-permissions": (
+        "app.mod_sdk.owner_workspace",
+        "WORKSPACE_PERMISSIONS_API_VERSION",
+    ),
     "host:hrm-workspace": ("app.mod_sdk.hrm_workspace", "HRM_WORKSPACE_API_VERSION"),
     "host:crm-workspace": ("app.mod_sdk.crm_workspace", "CRM_WORKSPACE_API_VERSION"),
     "host:fms-workspace": ("app.mod_sdk.fms_workspace", "FMS_WORKSPACE_API_VERSION"),
     "host:oa-workspace": ("app.mod_sdk.oa_workspace", "OA_WORKSPACE_API_VERSION"),
     "host:mes-workspace": ("app.mod_sdk.mes_workspace", "MES_WORKSPACE_API_VERSION"),
+    "host:scm-workspace": ("app.mod_sdk.scm_workspace", "SCM_WORKSPACE_API_VERSION"),
 }
 
 
