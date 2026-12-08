@@ -48,7 +48,7 @@
 | 金融与保险服务 | 金融保险服务受理、申请材料核对、机构回执交接 | [financial-insurance-services-industry](../../mods/industry/financial-insurance-services-industry/manifest.json) |
 | 租赁与资产服务 | 租赁资产、资产租期、交付单、归还验收单 | [asset-rental-services-industry](../../mods/industry/asset-rental-services-industry/manifest.json) |
 | 会展与商务活动 | 可预订场地、活动排期、现场服务工单、服务验收记录 | [event-convention-services-industry](../../mods/industry/event-convention-services-industry/manifest.json) |
-| 餐饮与门店 | 餐桌档案、订桌单、翻台交接 | [restaurant-dining-industry](../../mods/industry/restaurant-dining-industry/manifest.json) |
+| 餐饮与门店 | 餐桌档案、订桌单、点餐厨房单（下单、制作、出餐）、翻台交接；未完成厨房单阻止清台，历史无点餐记录沿原流程结案 | [restaurant-dining-industry](../../mods/industry/restaurant-dining-industry/manifest.json) |
 | 酒店与住宿 | 客房档案、客房预订、退房查房 | [hotel-accommodation-industry](../../mods/industry/hotel-accommodation-industry/manifest.json) |
 | 旅游、体育与娱乐 | 包场场地档案、场地包场预订、场地交还 | [tourism-sports-venue-industry](../../mods/industry/tourism-sports-venue-industry/manifest.json) |
 | 居民与生活服务 | 维修班组档案、维修派工单、维修验收 | [resident-repair-industry](../../mods/industry/resident-repair-industry/manifest.json) |
@@ -95,3 +95,5 @@
 工作区保存本企业填写的源单编号、服务结果与回执。交接回执可以记录差异，库存过账、收付款及开票由现有 ERP 办理。合同签署、第三方发布、银行清算、临床操作、外部凭据真实性，以及客户生产环境的使用结果需要各自系统的授权与证据。
 
 同一目录的 63 项覆盖描述的是每个行业至少一条有持久化结果的业务。各行业仍可另有待交付的专业子系统，见相应 manifest。
+
+餐饮点餐厨房单使用原企业授权与原工作区记录存储；菜品编号仅为业务登记，尚不代表已验证 ERP 商品、食材扣减、收银或实际厨房设备出餐。未开始的厨房单可撤销并保留记录；已开始的单据不得以撤销绕过履约门禁。专项回归入口为 `tests/test_consumer_service_bookings.py::test_restaurant_kitchen_orders_gate_table_turnover`。

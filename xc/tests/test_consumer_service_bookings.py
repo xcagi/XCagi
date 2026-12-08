@@ -191,3 +191,52 @@ def test_hotel_booking_receipts_filter_before_pagination(mount_service):
     assert second["next_after"] is None
     scope.owner = "tenant:2"
     assert client.get(api + "/bookings", params=params).json() == {"records": [], "next_after": None}
+
+
+def test_restaurant_kitchen_orders_gate_table_turnover(mount_service):
+    client, api, scope = mount_service("restaurant-dining-industry")
+    resources, bookings, kitchen, deliveries = [
+        api + "/" + name for name in ("resources", "bookings", "kitchen_orders", "deliveries")
+    ]
+    assert client.post(resources, json=record("R1", location="门店 A", specialty="堂食")).status_code == 201
+    assert client.post(bookings, json=booking("B1")).status_code == 201
+    assert client.patch(bookings + "/B1/advance", json={"revision": 1}).status_code == 200
+
+    order = record("K1", booking="B1", menu_item="DISH-1", quantity="2", preparation="少盐")
+    assert client.post(kitchen, json={**order, "data": {**order["data"], "booking": "missing"}}).status_code == 422
+    for invalid in ("0", "-1", "1.5"):
+        assert client.post(kitchen, json={**order, "data": {**order["data"], "quantity": invalid}}).status_code == 422
+    created = client.post(kitchen, json=order)
+    assert created.status_code == 201 and created.json()["stage"] == 0
+    assert client.post(kitchen, json=order).json() == created.json()
+    assert client.post(kitchen, json={**order, "data": {**order["data"], "quantity": "3"}}).status_code == 409
+    second = record("K2", booking="B1", menu_item="DISH-2", quantity="1", preparation="无")
+    assert client.post(kitchen, json=second).status_code == 201
+    voided = client.patch(kitchen + "/K2/cancel", json={"revision": 1})
+    assert voided.status_code == 200 and voided.json()["stage"] == -1
+    assert client.patch(kitchen + "/K2/cancel", json={"revision": 1}).json() == voided.json()
+
+    proof = record("P1", booking="B1", accepted_by="OP1", outcome="清台复核")
+    assert client.post(deliveries, json=proof).status_code == 201
+    assert client.patch(deliveries + "/P1/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(bookings + "/B1/advance", json={"revision": 2}).status_code == 409
+    assert client.patch(kitchen + "/K1/advance", json={"revision": 1}).json()["stage"] == 1
+    assert client.patch(kitchen + "/K1/cancel", json={"revision": 2}).status_code == 409
+    assert client.patch(bookings + "/B1/advance", json={"revision": 2}).status_code == 409
+    assert client.patch(kitchen + "/K1/advance", json={"revision": 2}).json()["stage"] == 2
+    assert client.patch(bookings + "/B1/advance", json={"revision": 2}).json()["stage"] == 2
+    assert client.post(kitchen, json={**order, "code": "K3"}).status_code == 409
+
+    # Re-register the actual package against the same owner workspace and read the persisted receipts.
+    client, api, scope = mount_service("restaurant-dining-industry")
+    kitchen = api + "/kitchen_orders"
+    params = {"ref_field": "booking", "ref_code": "B1"}
+    rows = client.get(kitchen, params=params).json()["records"]
+    assert [(row["code"], row["stage"]) for row in rows] == [("K1", 2), ("K2", -1)]
+    assert rows[0]["data"] == order["data"]
+    assert client.get(kitchen, params={**params, "ref_code": "B10"}).json()["records"] == []
+    scope.owner = "tenant:2"
+    assert client.get(kitchen, params=params).json()["records"] == []
+    assert client.post(kitchen, json=order).status_code == 422
+    scope.authorized = False
+    assert client.get(kitchen).status_code == 403

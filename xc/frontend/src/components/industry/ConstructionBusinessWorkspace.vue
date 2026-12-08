@@ -30,7 +30,7 @@
             <td v-for="field in section.fields" :key="field.key">{{ field.type === 'datetime' ? new Date(row.data[field.key]).toLocaleString() : row.data[field.key] }}</td>
             <td>{{ row.stage === -1 ? '已撤销' : section.states[row.stage] }}</td>
             <td><button v-if="row.stage >= 0 && row.stage + 1 < section.states.length" :disabled="busy" @click="transition(row, 'advance')">{{ section.states[row.stage + 1] }}</button>
-              <button v-if="section.allow_cancel_booking && row.stage === 0" :disabled="busy" @click="transition(row, 'cancel')">撤销预订</button>
+              <button v-if="section.allow_cancel_booking && row.stage === 0" :disabled="busy" @click="transition(row, 'cancel')">撤销记录</button>
             </td>
           </tr></tbody>
         </table>
