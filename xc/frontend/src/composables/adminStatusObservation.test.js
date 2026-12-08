@@ -34,6 +34,23 @@ afterEach(() => {
 })
 describe('admin status observations', () => {
   it.each([
+    [false, {sent: 0, failed: 1, total_pending: 3}, '本批推送未完成：已确认 0 条，失败 1 条，未尝试 2 条'],
+    [true, {sent: 1, failed: 1, total_pending: 2}, '本批推送未完成：已确认 1 条，失败 1 条，未尝试 0 条'],
+    [true, {sent: 1, failed: 0, total_pending: 1}, '本批推送完成：已确认 1 条'],
+    [true, {sent: 0, failed: 0, total_pending: 0}, '本批推送完成：已确认 0 条'],
+    [true, {}, '推送失败: 同步推送回执未确认'],
+    [true, {sent: 0, failed: 0, total_pending: 0, note: 'server-side noop'}, '推送失败: 同步推送回执未确认'],
+  ])('reports the push receipt for this batch', async (success, data, expected) => {
+    const recentErrors = ref([])
+    const sync = useXcmaxSync({ recentErrors })
+    mocks.post.mockResolvedValue({ success, data })
+    await sync.triggerPush()
+    expect(mocks.alert).toHaveBeenCalledWith(expected)
+    expect(recentErrors.value).toHaveLength(expected.startsWith('本批推送完成') ? 0 : 1)
+    expect(sync.syncing.value).toBe(false)
+  })
+
+  it.each([
     { success: false, message: 'upstream unavailable' },
     { success: true, data: { pull: { pulled: 0, error: 'internal peer detail' } } },
     { success: true, data: {} },

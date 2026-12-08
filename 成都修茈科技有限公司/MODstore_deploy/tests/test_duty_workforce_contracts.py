@@ -423,6 +423,64 @@ def test_explicit_contract_mount_is_authoritative_after_removal(tmp_path, monkey
         workforce_contract_map()
 
 
+@pytest.mark.parametrize("migrated_skill", [False, True])
+def test_reload_ignores_retired_contract_owners_but_keeps_current_assignments(
+    tmp_path, monkeypatch, migrated_skill
+):
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    retired = "retention-officer"
+    owner = "doc-knowledge-curator"
+    product = "independent-store-employee"
+    duty = {"risk_level": "low", "trigger": {"cron": "0 3 * * *", "events": ["archive.ready"]}}
+    contracts = [
+        {"employee_id": retired, **duty},
+        {"employee_id": owner, **duty, "skills": {retired: duty} if migrated_skill else {}},
+    ]
+    mounted = tmp_path / "mounted-duty-contracts.json"
+    mounted.write_text(json.dumps({"contracts": contracts}), encoding="utf-8")
+    monkeypatch.setenv("MODSTORE_DUTY_WORK_CONTRACTS_PATH", str(mounted))
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED", "1")
+    monkeypatch.setattr(
+        task_router, "_load_all_employee_profiles", lambda: [{"id": retired}, {"id": product}]
+    )
+    monkeypatch.setattr(
+        employee_runtime,
+        "load_employee_pack",
+        lambda _db, _id: {"manifest": {"schedule": {"cron": "0 2 * * *"}}},
+    )
+    monkeypatch.setattr(models, "get_session_factory", lambda: lambda: nullcontext(object()))
+    writes = []
+    monkeypatch.setattr(
+        "modstore_server.scheduler_runtime.record_job_run", lambda **row: writes.append(row)
+    )
+    monkeypatch.setattr(
+        "modstore_server.scheduler_runtime.get_runtime_status", lambda **_: {"jobs": []}
+    )
+
+    scheduler = BackgroundScheduler()
+    monkeypatch.setattr(workflow_scheduler, "_scheduler", scheduler)
+    scheduler.start(paused=True)
+    try:
+        scheduler.add_job(lambda: None, "interval", hours=1, id=f"emp_cron_{retired}")
+        jobs = workflow_scheduler.reload_employee_cron_jobs()["active_jobs"]
+        expected = {owner, product}
+        if migrated_skill:
+            expected.add(f"{owner}.{retired}")
+        assert {row["job_id"] for row in jobs} == {f"emp_cron_{name}" for name in expected}
+        assert {r["job_id"] for r in writes} == {
+            f"employee_cron_registered:{name}" for name in expected
+        }
+    finally:
+        scheduler.shutdown()
+
+    assert {row["employee_id"] for row in workforce_event_bindings()} == {owner}
+    assert matching_duty_event_contract(retired, "archive.ready") == {}
+    if migrated_skill:
+        assert matching_duty_event_contract(owner, "archive.ready", management_skill_id=retired)
+    assert json.loads(mounted.read_text(encoding="utf-8"))["contracts"] == contracts
+
+
 def test_explicit_pack_mount_is_authoritative_after_removal(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[3]
     monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(root))

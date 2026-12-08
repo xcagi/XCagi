@@ -1,0 +1,30 @@
+{
+  "id": "xcagi-fms",
+  "name": "FMS 财务管理",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "企业财务看板、应收凭证与采购应付查询、按币种的收付款汇总及财务凭证登记。",
+  "scope": "global",
+  "public_listing": true,
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.1.0",
+    "host:fms-workspace": "==1"
+  },
+  "backend": {"entry": "blueprints", "init": "mod_init"},
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-fms/workspace",
+    "menu": [
+      {"id": "mod-fms-workspace", "label": "FMS 财务管理", "icon": "fa-calculator", "path": "/mod/xcagi-fms/workspace"}
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [{"path": "/mod/xcagi-fms/workspace", "title": "FMS 财务管理"}]
+    }
+  },
+  "artifact": "mod",
+  "required_entitlement_mod_ids": ["xcagi-fms"],
+  "delivery_verification": {"handler": "verify_delivery", "case_id": "fms-tenant-ledger-read-v1"}
+}
