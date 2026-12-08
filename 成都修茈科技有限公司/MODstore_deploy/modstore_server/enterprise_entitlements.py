@@ -10,6 +10,7 @@ ENTERPRISE_ASSIGNABLE_MODS: dict[str, str] = {
     "coating-industry": "涂料行业包",
     "taiyangniao-pro": "太阳鸟 PRO",
     "sz-qsm-pro": "深圳国商茂 PRO",
+    "xcagi-mes": "MES 生产执行管理",
 }
 
 

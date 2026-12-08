@@ -74,6 +74,7 @@ SOURCE_ONLY_MODS = frozenset(
         "xcagi-crm-after-sales",
         "xcagi-crm-sales-planning",
         "xcagi-data-key-audit",
+        "xcagi-mes",
     }
 ) | _store_employee_ids()
 
