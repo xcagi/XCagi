@@ -160,6 +160,9 @@ def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, 
 
     async def git_run(args, *, cwd, timeout, env=None):
         if "--check" not in args:
+            assert cwd.resolve() != tmp_path.resolve()
+            assert (cwd / target.name).read_bytes() == target.read_bytes() == b"old\n"
+            assert Path(args[-1]).read_bytes() == patch.encode("utf-8")
             snapshots = list(preview.snapshot_root(target, ctx).glob("*.bak"))
             assert len(snapshots) == 1
             assert snapshots[0].read_bytes() == b"old\n"
@@ -601,7 +604,6 @@ def test_write_reports_committed_file_and_unavailable_undo(tmp_path, monkeypatch
     assert not undo["ok"] and target.read_bytes() == b"new"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
 @pytest.mark.parametrize("action", ["write", "patch", "undo", "undo_new"])
 def test_multi_link_target_is_not_modified_or_detached(tmp_path, action):
     target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
@@ -638,7 +640,6 @@ def test_multi_link_target_is_not_modified_or_detached(tmp_path, action):
     assert target.stat().st_nlink == 2
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
 def test_link_added_while_opening_target_is_refused_before_truncation(tmp_path, monkeypatch):
     target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
     target.write_bytes(b"old")
@@ -662,7 +663,6 @@ def test_link_added_while_opening_target_is_refused_before_truncation(tmp_path, 
     assert target.read_bytes() == alias.read_bytes() == b"old"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
 def test_link_added_during_private_patch_is_refused(tmp_path):
     target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
     target.write_bytes(b"old\n")
@@ -710,7 +710,6 @@ def test_undo_refuses_a_replacement_with_identical_bytes_and_mode(tmp_path, new_
     assert target.read_bytes() == b"recorded"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="requires an unprivileged symlink fixture")
 @pytest.mark.parametrize("action", ["write", "patch", "undo"])
 def test_lexical_symbolic_link_is_refused_by_employee_entrypoint(tmp_path, action):
     target = tmp_path / "document"
@@ -720,7 +719,12 @@ def test_lexical_symbolic_link_is_refused_by_employee_entrypoint(tmp_path, actio
         write_file(None, {"confirm": True, "path": target.name, "content": "recorded"}, ctx)
     )
     alias = tmp_path / "alias"
-    alias.symlink_to(target.name)
+    try:
+        alias.symlink_to(target.name)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows host does not grant symbolic link creation")
+        raise
     params = {"confirm": True, "path": alias.name, "content": "changed"}
     if action == "undo":
         params["undo_snapshot_id"] = written["snapshot_id"]
