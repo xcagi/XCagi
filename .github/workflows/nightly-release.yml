@@ -100,8 +100,22 @@ jobs:
               sleep 5
             done
             gh pr merge "$number" --repo "$REPO" --merge
+            # A successful merge request may only have added the PR to a merge queue.
+            for attempt in $(seq 1 60); do
+              state=$(gh pr view "$number" --repo "$REPO" --json state --jq .state)
+              [ "$state" = "OPEN" ] || break
+              [ "$attempt" = 60 ] || sleep 10
+            done
           fi
-          echo "number=$number" >> "$GITHUB_OUTPUT"
+          case "$state" in
+            MERGED) echo "number=$number" >> "$GITHUB_OUTPUT" ;;
+            CLOSED)
+              echo "日志 PR #$number 已关闭且未合入，跳过本次升版。"
+              echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::日志 PR #$number 的状态为 $state，请在确认合入 main 后重跑。"
+              exit 1 ;;
+          esac
 
       - name: Prepare the release candidate
         id: prepare
