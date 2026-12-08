@@ -66,10 +66,28 @@ class _RoleSeed(TypedDict):
     permissions: list[str]
 
 
+MES_PERMISSIONS = {
+    "mes.view": "查看生产工单及物料需求",
+    "mes.create_order": "创建生产工单",
+    "mes.confirm_order": "下达生产工单",
+    "mes.consume": "生产领料过账",
+    "mes.finish": "生产完工入库",
+    "mes.report": "登记生产工序报工",
+}
+
+
 DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
+    {"name": "查看供应链补货计划", "code": "scm.plan.view", "module": "scm"},
+    {"name": "查看采购订单", "code": "tool.purchase.query_orders", "module": "purchase"},
+    {"name": "创建采购订单", "code": "tool.purchase.create_order", "module": "purchase"},
+    *[{"name": name, "code": code, "module": "mes"} for code, name in MES_PERMISSIONS.items()],
     {"name": "退款本人所属订单", "code": "model_payment.refund", "module": "payment"},
+    {"name": "查看项目工作台", "code": "project.view", "module": "project"},
+    {"name": "更新项目与验收记录", "code": "project.edit", "module": "project"},
     {"name": "查看客户", "code": "customer.view", "module": "customer"},
     {"name": "编辑客户", "code": "customer.edit", "module": "customer"},
+    {"name": "查看质量检验", "code": "qms.view", "module": "qms"},
+    {"name": "办理质量检验与整改", "code": "qms.edit", "module": "qms"},
     {"name": "查看产品", "code": "product.view", "module": "product"},
     {"name": "编辑产品", "code": "product.edit", "module": "product"},
     {"name": "查看出货单", "code": "shipment.view", "module": "shipment"},
@@ -101,6 +119,7 @@ DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
     {"name": "审批 AI 工作流", "code": "approval.workflow", "module": "approval"},
     {"name": "创建销售订单", "code": "tool.sales.create_order", "module": "sales"},
     {"name": "销售出库", "code": "tool.inventory.stock_out", "module": "inventory"},
+    {"name": "确认库存盘点", "code": "tool.inventory.inventory_count", "module": "inventory"},
     {"name": "登记财务流水", "code": "tool.finance.create_transaction", "module": "finance"},
     {"name": "查看财务流水", "code": "tool.finance.ledger_query", "module": "finance"},
 ]
@@ -187,10 +206,13 @@ DEFAULT_ROLES: list[_RoleSeed] = [
         "name": "admin",
         "description": "管理员",
         "permissions": [
+            "scm.plan.view",
             "customer.view",
             "customer.edit",
             "product.view",
             "product.edit",
+            "qms.view",
+            "qms.edit",
             "shipment.view",
             "shipment.create",
             "shipment.edit",

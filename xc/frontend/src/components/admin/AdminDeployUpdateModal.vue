@@ -39,6 +39,8 @@
             <td>③ 企业运行态（只读）</td>
             <td>
               {{ checkData.enterprise.reachable ? checkData.enterprise.version || '—' : '不可达' }}
+              <span v-if="checkData.enterprise.reachable && checkData.enterprise.health_status === 'degraded'">（服务降级）</span>
+              <span v-if="checkData.enterprise.reachable && checkData.enterprise.health_status === 'unhealthy'">（服务异常）</span>
             </td>
             <td>
               <code>{{ checkData.enterprise.deploy_sha256?.slice(0, 12) || '—' }}</code>

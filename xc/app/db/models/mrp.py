@@ -9,14 +9,25 @@ Task 3（upgrade-erp-modules-odoo18）：
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import ForeignKey, Integer, Numeric, String
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.db_base import Base
 from app.db.mixins import IntegerPrimaryKeyMixin, TenantScopedMixin, TimestampMixin
+from app.utils.time import utc_now_naive
 
 # 生产工单状态
 ORDER_STATUSES = {"draft", "confirmed", "in_progress", "done", "cancelled"}
@@ -141,4 +152,38 @@ class ManufacturingOrderLine(IntegerPrimaryKeyMixin, TenantScopedMixin, Base):
                 float(self.consumed_quantity) if self.consumed_quantity is not None else 0.0
             ),
             "unit": self.unit,
+        }
+
+
+class ManufacturingWorkReport(IntegerPrimaryKeyMixin, TenantScopedMixin, Base):
+    """Append-only good output reported against an existing production operation."""
+
+    __tablename__ = "manufacturing_work_reports"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "order_id", "request_id", name="uq_mrp_report_request"),
+        Index("ix_mrp_report_operation", "tenant_id", "order_id", "operation"),
+        CheckConstraint("good_quantity > 0", name="ck_mrp_report_positive"),
+    )
+
+    tenant_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    order_id: Mapped[int] = mapped_column(ForeignKey("manufacturing_orders.id"), nullable=False)
+    request_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    operation: Mapped[str] = mapped_column(String(80), nullable=False)
+    work_center: Mapped[str] = mapped_column(String(80), nullable=False)
+    shift: Mapped[str] = mapped_column(String(80), nullable=False)
+    good_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    operator: Mapped[str] = mapped_column(String(200), nullable=False)
+    reported_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now_naive)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "order_id": self.order_id,
+            "request_id": self.request_id,
+            "operation": self.operation,
+            "work_center": self.work_center,
+            "shift": self.shift,
+            "good_quantity": self.good_quantity,
+            "operator": self.operator,
+            "reported_at": self.reported_at.isoformat() + "Z",
         }

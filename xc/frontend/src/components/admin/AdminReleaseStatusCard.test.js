@@ -105,6 +105,12 @@ it('does not let success flags mask observed update-hub unreachability', async (
   expect(wrapper.find('.status-badge').classes()).toContain('badge-error')
 })
 
+it.each([['degraded', '在线，服务降级'], ['unhealthy', '在线，服务异常']])('shows runtime health separately from reachability', async (state, label) => {
+  xcmaxAdminApi.checkDeployUpdates.mockResolvedValue({ data: { ...data, enterprise: { reachable: true, health_status: state } } })
+  await refresh()
+  expect(wrapper.text()).toContain(label)
+})
+
 it.each([undefined, null, 0, 'false'])('does not coerce unknown reachability %s into unreachable', async reachable => {
   xcmaxAdminApi.checkDeployUpdates.mockResolvedValue({ data: { ...data, enterprise: { reachable } } })
   await refresh()

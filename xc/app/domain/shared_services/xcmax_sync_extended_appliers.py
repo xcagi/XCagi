@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import sys
 from typing import Any
 
@@ -21,6 +22,15 @@ def _apply_ecosystem(item: dict[str, Any]) -> str | None:
         key = f"ecosystem:{item.get('entity_id', 'default')}"
         _facade()._write_sync_meta(key, payload)
     except _facade().RECOVERABLE_ERRORS as exc:
+        code = getattr(exc, "sqlite_errorcode", None)
+        # write_meta uses one SQLite transaction; connection close rolls back
+        # a failed statement/commit. Only typed lock contention is retryable.
+        if (
+            isinstance(exc, sqlite3.OperationalError)
+            and isinstance(code, int)
+            and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        ):
+            raise _facade()._InboxApplyDeferred() from exc
         _facade().logger.debug("apply_ecosystem non-fatal: %s", exc)
         return type(exc).__name__
 
