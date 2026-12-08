@@ -20,7 +20,7 @@ from app.application.tenant_workspace_prefs import resolve_workspace_owner_id
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.workspace import resolve_existing_file_under_root, workspace_root
 
-MOD_PERMISSIONS_API_VERSION = 1
+WORKSPACE_PERMISSIONS_API_VERSION = 1
 
 _current_owner: ContextVar[str | None] = ContextVar("mod_workspace_owner", default=None)
 _MOD_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,95}\Z")
@@ -32,19 +32,20 @@ def validate_mod_id(mod_id: str) -> str:
     return mod_id
 
 
+def workspace_actor_permissions(request: Request):
+    """Resolve the active session and its current host RBAC grants."""
+    from app.application.facades.session_facade import get_auth_service
+
+    user = get_logged_in_user(request)
+    return user, set(get_auth_service().get_user_permissions(user))
+
+
 def authenticated_owner(request: Request) -> str:
     user = get_logged_in_user(request)
     owner = resolve_workspace_owner_id(request, user)
     if not owner:
         raise HTTPException(403, "无法确认数据归属，请重新登录")
     return owner
-
-
-def get_user_permissions(user) -> set[str]:
-    """Resolve the host's current permissions for a session user."""
-    from app.application.facades.session_facade import get_auth_service
-
-    return set(get_auth_service().get_user_permissions(user))
 
 
 async def require_owner_workspace(request: Request) -> AsyncIterator[str]:

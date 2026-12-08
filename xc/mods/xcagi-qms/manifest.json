@@ -16,7 +16,7 @@
   "public_listing": true,
   "artifact": "mod",
   "dependencies": {
-    "host:mod-permissions": "==1"
+    "host:workspace-permissions": "==1"
   },
   "required_entitlement_mod_ids": [
     "xcagi-qms"

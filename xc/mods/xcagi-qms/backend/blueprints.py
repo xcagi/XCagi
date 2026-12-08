@@ -8,9 +8,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi import Path as PathParameter
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
-from app.mod_sdk.host_services import resolve_session_user
 from app.mod_sdk.mods_bus import import_mod_backend_py
-from app.mod_sdk.owner_workspace import get_user_permissions, owner_workspace
+from app.mod_sdk.owner_workspace import owner_workspace, workspace_actor_permissions
 from app.mod_sdk.runtime_frontend import authorized_install
 
 MOD_ID = "xcagi-qms"
@@ -88,14 +87,13 @@ InspectionAction = Annotated[Inspect | Contain | Correct | Verify, Field(discrim
 
 def _access(request, *, write=False):
     _, _, owner = authorized_install(request, MOD_ID)
-    user = resolve_session_user(request)
+    user, permissions = workspace_actor_permissions(request)
     tenant = getattr(user, "tenant_id", None)
     user_id = getattr(user, "id", None)
     if type(tenant) is not int or tenant < 1 or type(user_id) is not int or user_id < 1:
         raise HTTPException(403, "质量管理需要已绑定企业的具名账号")
     if owner != f"tenant:{tenant}":
         raise HTTPException(403, "当前会话的企业归属与账号不一致")
-    permissions = get_user_permissions(user)
     if "qms.view" not in permissions or (write and "qms.edit" not in permissions):
         raise HTTPException(403, "当前账号缺少质量管理权限")
     workspace = owner_workspace(MOD_ID, owner_id=owner)
