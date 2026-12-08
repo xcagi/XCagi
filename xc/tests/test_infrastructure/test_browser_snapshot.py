@@ -119,3 +119,61 @@ def test_observation_query_counts_all_matches_with_bounded_whole_line_output():
     bounded = observation_snapshot(snapshot, "order", max_chars=10)
     assert bounded["snapshot"] == "order x" and bounded["truncated"]
     assert bounded["snapshot_match_count"] == 120
+
+
+@pytest.mark.parametrize(
+    "raw,values",
+    [
+        ('- textbox "Account": changed\n- text: 00123\n- text: "😀 Café 00123"', ["00123"]),
+        ('- row "alpha beta"\n- text: "alpha"', ["alpha", "alpha beta"]),
+        ('- text: "a\\t b"\n- text: "a\t b"', ["a\t b"]),
+        ('- &value text\n- *value', ["text"]),
+        ('!!python/object/apply:os.system ["synthetic text"]', []),
+        ('- paragraph: "a\\u200bb"\n- paragraph: ab', ["a\u200bb"]),
+        ('', []),
+    ],
+)
+def test_snapshot_fast_loader_preserves_output_and_python_fallback(monkeypatch, raw, values):
+    actual = redact_snapshot(raw, values)
+    monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+    assert redact_snapshot(raw, values) == actual
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '- [malformed',
+        '- &cycle [*cycle]',
+        '- {a: one, a: two}',
+        '- {[a, b]: value}',
+        '- text: a\tb',
+        '- text: "a\\q"',
+        '- ' + '[' * 60 + '0' + ']' * 60,
+        '\n'.join(['- text'] * 5001),
+        '- text: ' + 'x' * 120_000,
+        '- a\n---\n- b',
+    ],
+)
+def test_snapshot_fast_loader_retains_privacy_rejections(monkeypatch, raw):
+    with pytest.raises(ValueError, match="browser_snapshot_privacy"):
+        redact_snapshot(raw, [])
+    monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+    with pytest.raises(ValueError, match="browser_snapshot_privacy"):
+        redact_snapshot(raw, [])
+
+
+def test_snapshot_uses_native_safe_loader_when_available(monkeypatch):
+    native_loader = getattr(yaml, "CSafeLoader", None)
+    if native_loader is None:
+        pytest.skip("optional LibYAML unavailable")
+    original_compose = yaml.compose
+    used = []
+
+    def capture(stream, Loader):
+        used.append(Loader)
+        return original_compose(stream, Loader=Loader)
+
+    monkeypatch.setattr(yaml, "compose", capture)
+    redact_snapshot('- text: "public"', [])
+    redact_snapshot('- text: "with\ttab"', [])
+    assert used == [native_loader, yaml.SafeLoader]

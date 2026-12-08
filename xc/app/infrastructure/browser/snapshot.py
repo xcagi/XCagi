@@ -114,7 +114,13 @@ def redact_snapshot(snapshot: str, values: list[str]) -> str:
         raise ValueError("browser_snapshot_privacy_invalid")
 
     try:
-        tree = yaml.compose(snapshot, Loader=yaml.SafeLoader)
+        # LibYAML accelerates node composition without constructing page objects.
+        # The Python parser rejects some unquoted tabs that LibYAML accepts;
+        # preserve that validation, and keep the existing serializer unchanged.
+        loader = (
+            yaml.SafeLoader if "\t" in snapshot else getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        )
+        tree = yaml.compose(snapshot, Loader=loader)
         return (
             yaml.safe_dump(scrub(tree), allow_unicode=True, sort_keys=False).strip() if tree else ""
         )
