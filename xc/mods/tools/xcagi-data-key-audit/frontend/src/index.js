@@ -47,6 +47,7 @@ export function mount(root, sdk) {
     const token = generation
     const selected = file.files?.[0]
     if (!selected) return
+    csv.value = ''
     if (selected.size > 800000) { status.textContent = '文件过大，请分批审计'; return }
     run.disabled = true
     try {
