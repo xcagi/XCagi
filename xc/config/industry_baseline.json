@@ -15,6 +15,7 @@
     "attendance-industry",
     "xcagi-tms",
     "xcagi-hrm",
+    "xcagi-qms",
     "xcagi-crm",
     "xcagi-fms",
     "xcagi-oa"
@@ -539,6 +540,7 @@
     "attendance-industry": "通用考勤模块",
     "xcagi-tms": "TMS 运输管理",
     "xcagi-bi": "BI 商业智能分析",
+    "xcagi-qms": "QMS 质量管理",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-fms": "FMS 财务管理",
     "xcagi-hrm": "HRM 人力资源管理",

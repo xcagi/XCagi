@@ -23,7 +23,7 @@ SUPPORT = "xcagi-crm-after-sales"
 PLANNING = "xcagi-crm-sales-planning"
 
 
-@pytest.mark.parametrize("mid", ("xcagi-bi", CRM, "xcagi-hrm", SUPPORT, PLANNING, "xcagi-pms", "xcagi-fms", "xcagi-oa", "xcagi-mes"))
+@pytest.mark.parametrize("mid", ("xcagi-qms", "xcagi-bi", CRM, "xcagi-hrm", SUPPORT, PLANNING, "xcagi-pms", "xcagi-fms", "xcagi-oa", "xcagi-mes"))
 def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client):
     monkeypatch.syspath_prepend(str(ROOT / "xc"))
     from app.infrastructure.mods import trusted_keys

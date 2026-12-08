@@ -26,6 +26,8 @@ TENANT_PERMISSION_CODES = frozenset(
         "project.view",
         "project.edit",
         "customer.view",
+        "qms.view",
+        "qms.edit",
     }
 )
 

@@ -73,6 +73,7 @@ SOURCE_ONLY_MODS = frozenset(
         "xcagi-oa",
         "xcagi-hrm",
         "xcagi-bi",
+        "xcagi-qms",
         "xcagi-crm",
         "xcagi-pms",
         "xcagi-crm-after-sales",
