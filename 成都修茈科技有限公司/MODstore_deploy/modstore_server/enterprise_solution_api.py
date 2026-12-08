@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from modstore_server import solution_advisor_catalog
 from modstore_server.account_license_plans import PERSONAL_PLAN_ID
 from modstore_server.account_lifecycle import lifecycle_for_user
 from modstore_server.api.deps import get_current_user, get_db, require_admin
@@ -23,6 +24,9 @@ from modstore_server.customer_service_tools import begin_immediate_write
 from modstore_server.db.enterprise_solutions import EnterpriseSolution
 from modstore_server.db.identity import LandingContactSubmission, User
 from modstore_server.db.work_orders import WorkOrderEvent
+from modstore_server.enterprise_solution_manifest import SolutionManifest, WorkspaceReport, workspace_package_rights
+from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.solution_manifest import WorkflowTooLarge
 from modstore_server.production_line_business import BusinessScope, MissingEvidence, accepted_prospect_quote
 from modstore_server.public_contact_payloads import format_contact_audit_code
 from modstore_server.work_order_api import _append_event
@@ -53,6 +57,8 @@ class Approve(BaseModel):
     summary: str = Field(min_length=1, max_length=3000)
     delivery_scope: str = Field(min_length=1, max_length=3000)
     quote_ticket_id: int | None = Field(default=None, gt=0)
+    manifest: SolutionManifest | None = None
+    expected_approval_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class Accept(BaseModel):
@@ -95,7 +101,32 @@ def _stored_evidence(plan: EnterpriseSolution) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _view(db: Session, plan: EnterpriseSolution, *, for_update=False) -> dict:
+def _manifest_draft(db: Session, requirements: str, owner_id: int | None) -> dict:
+    value = solution_advisor_catalog.build_solution_manifest(db, requirements, owner_id=owner_id)
+    return SolutionManifest.model_validate(value).model_dump()
+
+
+def _reports(plan: EnterpriseSolution):
+    return select(WorkOrderEvent).where(
+        WorkOrderEvent.wo_id == plan.work_order_no,
+        WorkOrderEvent.event == "config_report",
+        WorkOrderEvent.source == "enterprise_solution_desktop",
+    )
+
+
+def _report_view(event: WorkOrderEvent) -> dict:
+    return {**json.loads(event.ref), "recorded_at": _time(event.at)}
+
+
+def _current_access(db: Session, plan: EnterpriseSolution, manifest: SolutionManifest) -> dict:
+    try:
+        return workspace_package_rights(db, plan.market_user_id, manifest)
+    except RECOVERABLE_ERRORS:
+        # No installation authority while current publication or account rights are unavailable.
+        return {"package_access": {}, "package_install_modes": {}}
+
+
+def _view(db: Session, plan: EnterpriseSolution, *, for_update=False, with_access=False) -> dict:
     snapshot = _stored_evidence(plan)
     review = snapshot.get("review")
     acceptance = review.get("acceptance") if isinstance(review, dict) else None
@@ -118,7 +149,18 @@ def _view(db: Session, plan: EnterpriseSolution, *, for_update=False) -> dict:
             price = {"pricing_status": "quote_changed"}
             if state != "redeemed":
                 state = "awaiting_quote_review"
+    latest_report = None
+    if plan.redeemed_at and snapshot.get("manifest"):
+        latest_report = db.scalar(_reports(plan).order_by(WorkOrderEvent.id.desc()).limit(1))
+    current_access = {}
+    if with_access and snapshot.get("manifest"):
+        current_access = _current_access(
+            db, plan, SolutionManifest.model_validate(snapshot["manifest"])
+        )
     return {
+        **current_access,
+        "manifest": snapshot.get("manifest"),
+        "configuration_receipt": _report_view(latest_report) if latest_report else None,
         "landing_contact_id": plan.landing_contact_id,
         "work_order_no": plan.work_order_no,
         "market_user_id": plan.market_user_id,
@@ -249,7 +291,19 @@ def admin_solution(sid: int, db: MarketDB, admin: Admin):
                 "enterprise_legal_name": candidate.enterprise_legal_name,
             }
     plan = db.get(EnterpriseSolution, sid)
+    draft_owner_id = None
+    if target and _eligible(db, candidate, candidate.enterprise_subject_id or ""):
+        bound_id = json.loads(lead.meta_json or "{}").get("market_user_id")
+        if not bound_id or bound_id == candidate.id:
+            draft_owner_id = candidate.id
+    try:
+        draft = _manifest_draft(db, lead.message or "", draft_owner_id)
+        draft_error = ""
+    except (WorkflowTooLarge, solution_advisor_catalog.CatalogLookupUnavailable) as exc:
+        draft, draft_error = None, str(exc)
     return {
+        "manifest_draft": draft,
+        "manifest_draft_error": draft_error,
         "ok": True,
         "plan": _view(db, plan) if plan else None,
         "reception": reception,
@@ -286,8 +340,32 @@ def approve(
         or (bound_user_id and bound_user_id != target.id)
     ):
         raise HTTPException(409, "目标市场账号与原需求的已验证联系邮箱或账号绑定不一致")
-    if body.quote_ticket_id is not None:
-        scope = BusinessScope(landing_contact_id=sid, customer_user_id=target.id, ticket_id=body.quote_ticket_id)
+    if body.expected_approval_digest and (
+        plan is None or plan.approval_digest != body.expected_approval_digest
+    ):
+        raise HTTPException(409, "方案版本已更新，请重新载入并复核。")
+    old_snapshot = _stored_evidence(plan) if plan else {}
+    old_manifest = old_snapshot.get("manifest")
+    if plan is None or body.manifest is not None:
+        try:
+            draft = _manifest_draft(db, lead.message or "", target.id)
+        except WorkflowTooLarge as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except solution_advisor_catalog.CatalogLookupUnavailable as exc:
+            raise HTTPException(503, "暂时无法核实配置清单，请稍后再试。") from exc
+        if body.manifest is not None and body.manifest.model_dump() != draft:
+            raise HTTPException(409, "原需求对应的目录、版本或配置步骤已变化，请重新载入并复核。")
+        receipt["manifest"] = draft
+    elif old_manifest is not None:
+        receipt["manifest"] = old_manifest
+    manifest_changed = plan is not None and old_manifest != receipt.get("manifest")
+    quote_ticket_id = body.quote_ticket_id
+    if manifest_changed and quote_ticket_id is None and "quote_ticket_id" not in body.model_fields_set:
+        old_quote = old_snapshot.get("approved_quote")
+        if isinstance(old_quote, dict):
+            quote_ticket_id = old_quote.get("ticket_id")
+    if quote_ticket_id is not None:
+        scope = BusinessScope(landing_contact_id=sid, customer_user_id=target.id, ticket_id=quote_ticket_id)
         try:
             receipt["approved_quote"] = accepted_prospect_quote(db, scope, for_update=True)
         except MissingEvidence as exc:
@@ -299,7 +377,7 @@ def approve(
             body.enterprise_subject_id,
             body.summary,
             body.delivery_scope,
-            "verified_quote" if body.quote_ticket_id else "pending_quote",
+            "verified_quote" if quote_ticket_id else "pending_quote",
         ],
         sort_keys=True,
         ensure_ascii=False,
@@ -311,11 +389,12 @@ def approve(
         db.add(plan)
     else:
         previous = _view(db, plan, for_update=True)
-        old_snapshot = _stored_evidence(plan)
         if previous["status"] != "awaiting_quote_review" and old_snapshot.get("terms_sha256", plan.approval_digest) == digest:
             return {"ok": True, "plan": previous}
-        quote_added = previous["pricing_status"] == "pending_quote" and body.quote_ticket_id is not None
-        if (not (previous["status"] == "awaiting_quote_review" or quote_added)
+        quote_added = previous["pricing_status"] == "pending_quote" and quote_ticket_id is not None
+        if manifest_changed and body.expected_approval_digest != plan.approval_digest:
+            raise HTTPException(409, "修订配置清单前须确认原方案版本。")
+        if (not (previous["status"] == "awaiting_quote_review" or quote_added or manifest_changed)
                 or plan.market_user_id != target.id or plan.enterprise_subject_id != body.enterprise_subject_id
                 or plan.redeemed_at or plan.summary != body.summary or plan.delivery_scope != body.delivery_scope):
             raise HTTPException(409, "该原始需求已有不同的正式方案，请核对")
@@ -325,7 +404,7 @@ def approve(
         receipt["terms_sha256"] = digest
         digest = hashlib.sha256(f"{plan.approval_digest}:{digest}".encode()).hexdigest()
         _append_event(db, commit=False, event={
-            "wo_id": plan.work_order_no, "event": "quote_revised", "source": "enterprise_solution",
+            "wo_id": plan.work_order_no, "event": "manifest_revised" if manifest_changed else "quote_revised", "source": "enterprise_solution",
             "dedup_key": plan.approval_digest,
             "ref": {"previous_digest": plan.approval_digest, "new_digest": digest,
                     "approved_by": plan.approved_by, "approved_at": _time(plan.approved_at),
@@ -388,7 +467,7 @@ def _own_plans(db: Session, user_id: int, *, redeemed: bool, workspace: str | No
     if workspace:
         query = query.where(EnterpriseSolution.workspace_life_id == workspace)
     return [
-        _view(db, plan)
+        _view(db, plan, with_access=True)
         for plan in db.scalars(query.order_by(EnterpriseSolution.approved_at.desc()))
     ]
 
@@ -421,7 +500,7 @@ def accept(sid: int, body: Accept, db: MarketDB, user: Customer):
         "ok": True,
         "code": code,
         "expires_at": _time(plan.expires_at),
-        "plan": _view(db, plan),
+        "plan": _view(db, plan, with_access=True),
     }
 
 
@@ -445,7 +524,7 @@ def redeem(body: Redeem, db: MarketDB, user: Customer):
     plan.workspace_life_id = str(body.workspace_life_id)
     plan.code_hash = None
     db.commit()
-    return {"ok": True, "plan": _view(db, plan)}
+    return {"ok": True, "plan": _view(db, plan, with_access=True)}
 
 
 @router.get("/mine")
@@ -454,3 +533,46 @@ def mine(workspace_life_id: UUID, db: MarketDB, user: Customer):
         "ok": True,
         "plans": _own_plans(db, user.id, redeemed=True, workspace=str(workspace_life_id)),
     }
+
+
+@router.post("/{sid}/receipt")
+def record_configuration(sid: int, body: WorkspaceReport, db: MarketDB, user: Customer):
+    """Record the owner's desktop observations against the exact redeemed offer."""
+    plan = _locked_plan(db, sid, user.id)
+    _check_target(db, user.id, plan.enterprise_subject_id)
+    if (not plan.redeemed_at or plan.workspace_life_id != str(body.workspace_life_id)
+            or plan.approval_digest != body.approval_digest):
+        raise HTTPException(409, "工作区或已核销方案版本不一致。")
+    manifest = _stored_evidence(plan).get("manifest")
+    parsed_manifest = SolutionManifest.model_validate(manifest) if manifest else None
+    if not parsed_manifest or not body.matches(parsed_manifest):
+        raise HTTPException(422, "回执须按方案逐项核对。待定制项不能标记为已配置。")
+    snapshot = body.model_dump(mode="json")
+    key = str(body.receipt_id)
+    existing = db.scalar(_reports(plan).where(WorkOrderEvent.dedup_key == key))
+    if existing:
+        if json.loads(existing.ref) != snapshot:
+            raise HTTPException(409, "该回执编号已关联不同的配置结果。")
+        return {"ok": True, "receipt": _report_view(existing)}
+    latest = db.scalar(_reports(plan).order_by(WorkOrderEvent.id.desc()).limit(1))
+    prior_id = str(body.previous_receipt_id) if body.previous_receipt_id else None
+    if prior_id != (latest.dedup_key if latest else None):
+        raise HTTPException(409, "已有新的配置回执，请重新读取本机状态再回传。")
+    verified_ids = {
+        parsed_manifest.steps[item.step_index].items[item.item_index].package_id
+        for item in body.items if item.status == "verified"
+    }
+    if verified_ids:
+        rights = _current_access(db, plan, parsed_manifest)
+        if not all(
+            rights["package_access"].get(mid) and rights["package_install_modes"].get(mid) == "workspace"
+            for mid in verified_ids
+        ):
+            raise HTTPException(409, "有配置项的版本、权益或安装方式不允许本工作区直接配置，请重新核对。")
+    _append_event(db, commit=False, event={
+        "wo_id": plan.work_order_no, "event": "config_report",
+        "source": "enterprise_solution_desktop", "dedup_key": key, "ref": snapshot,
+    })
+    db.commit()
+    recorded = db.scalar(_reports(plan).where(WorkOrderEvent.dedup_key == key))
+    return {"ok": True, "receipt": _report_view(recorded)}

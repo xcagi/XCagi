@@ -7,6 +7,7 @@ upstream XiaoX SDK/model and network transport between apps run in test fixtures
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -24,6 +25,7 @@ from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_ch
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_admin_duty_dispatch import _platform_account, drain_original
+from tests.test_infrastructure.test_mod_bundle_lifecycle import bundle_library as bundle_library
 
 
 def _ok(response):
@@ -32,7 +34,7 @@ def _ok(response):
 
 
 def test_one_original_order_from_contact_to_desktop(
-    dynamic_chat_runtime, trusted_actor, local_tools, tmp_path, monkeypatch
+    dynamic_chat_runtime, trusted_actor, local_tools, bundle_library, tmp_path, monkeypatch
 ):
     root = Path(__file__).resolve().parents[3]
     monkeypatch.syspath_prepend(str(root / "成都修茈科技有限公司" / "MODstore_deploy"))
@@ -43,7 +45,8 @@ def test_one_original_order_from_contact_to_desktop(
     monkeypatch.setenv("MODSTORE_INTERNAL_API_KEY", "local-solution-integration")
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
 
-    from modstore_server import enterprise_solution_api, market_auth_api, models
+    from modstore_server import agent_butler_api, enterprise_solution_api, market_auth_api, models
+    from modstore_server.api import catalog_public_routes
     from modstore_server.api.csrf import CSRFMiddleware
     from modstore_server.api.health import router as health_router
     from modstore_server.auth_service import create_access_token, verified_email_digest
@@ -61,9 +64,37 @@ def test_one_original_order_from_contact_to_desktop(
     market_app.include_router(health_router)
     market_app.include_router(market_auth_api.router, prefix="/api")
     market_app.include_router(enterprise_solution_api.router)
+    market_app.include_router(catalog_public_routes.router)
+    market_app.include_router(agent_butler_api.router)
     monkeypatch.setattr(market_auth_api, "_notify_cs_intake_webhook", lambda _payload: None)
     models._engine = models._SessionFactory = None
     models.init_db()
+    # Both published packages are signed with the fixture trust key and are installed
+    # through the actual desktop package manager, using an isolated local Mod root.
+    from app.infrastructure.mods.install_resolver import get_mod_manager
+
+    mods_root, _, archive, _ = bundle_library
+    manager = get_mod_manager()
+    monkeypatch.setattr("app.infrastructure.mods.mod_manager.get_mod_manager", lambda: manager)
+    catalog = tmp_path / "market-catalog"
+    files = catalog / "files"
+    files.mkdir(parents=True)
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(catalog))
+    packages = []
+    with models.get_session_factory().begin() as db:
+        for pid, name, kind in (("sample-receiving", "入库核对", "system"), ("sample-lots", "批次追溯", "industry")):
+            package = archive(pid, version="1.0.0", name=name, mod_category=kind,
+                              public_listing=True, scope="global", artifact="mod")
+            raw = package.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            (files / package.name).write_bytes(raw)
+            packages.append({"id": pid, "name": name, "version": "1.0.0", "artifact": "mod",
+                             "sha256": digest, "stored_filename": package.name, "public_listing": True})
+            db.add(models.CatalogItem(pkg_id=pid, name=name, version="1.0.0", artifact="mod", price=0,
+                                      stored_filename=package.name, sha256=digest, compliance_status="approved",
+                                      is_public=True))
+    (catalog / "packages.json").write_text(json.dumps({"packages": packages}))
+    requirement = "请列出流程和模块清单：入库核对，然后批次追溯，最后按客户专属模板生成标签"
     operator_id, customer_id = 15, 17
     subject = "fixture-company-17"
     with models.get_session_factory()() as db:
@@ -119,6 +150,16 @@ def test_one_original_order_from_contact_to_desktop(
         "_http_transport",
         lambda: replace(desktop_http, client=lambda timeout: local_client(timeout=timeout)),
     )
+    downloads = []
+    async def catalog_download(path, target, *, headers=None):
+        async with local_client(base_url="http://fixture-market") as http:
+            response = await http.get("/v1" + path, headers=headers)
+            response.raise_for_status()
+            target.write_bytes(response.content)
+            downloads.append(path)
+            return dict(response.headers)
+
+    monkeypatch.setattr("app.fastapi_routes.mod_store_routes.catalog_download_to", catalog_download)
     operator_app = FastAPI()
     operator_app.include_router(host_api.router)
     with (
@@ -126,6 +167,15 @@ def test_one_original_order_from_contact_to_desktop(
         TestClient(operator_app, headers=state.actor.headers) as operator,
     ):
         _ok(market.get("/api/health"))
+        draft = _ok(market.post("/api/agent/butler/corp-chat", json={
+            "page_id": "solutions", "messages": [{"role": "user", "content": requirement}],
+        }, headers={"X-CSRF-Token": market.cookies["csrf_token"]}))
+        assert draft["manifest_requirements"] == requirement
+        proposal = draft["manifest_draft"]
+        proposed = [item for step in proposal["steps"] for item in step["items"]]
+        assert [(i["kind"], i["status"]) for i in proposed] == [
+            ("system", "ready"), ("industry", "ready"), ("custom", "pending_custom"),
+        ]
         contact = _ok(
             market.post(
                 "/api/public/contact",
@@ -133,7 +183,7 @@ def test_one_original_order_from_contact_to_desktop(
                 json={
                     "name": "验收客户",
                     "email": "customer@example.invalid",
-                    "message": "核对入库样品的产品型号",
+                    "message": draft["manifest_requirements"],
                     "privacy_agreed": True,
                     "source": "solutions",
                     "request_id": str(uuid4()),
@@ -197,21 +247,25 @@ def test_one_original_order_from_contact_to_desktop(
         assert len(set(workers)) == 2
         base = "/api/enterprise-solutions"
         management = f"{base}/admin/{sid}"
-        reception = _ok(market.get(management, headers=admin))["reception"]
+        case = _ok(market.get(management, headers=admin))
+        assert case["manifest_draft"] == proposal
+        reception = case["reception"]
         assert [reception["customer_service_run_id"], reception["partner_run_id"]] == workers
         assert reception["review"] == review and review["scope"] in reception["assessment"]
         summary = "入库凭证核对试点"
         terms = {
             "approved": True,
+            "manifest": case["manifest_draft"],
             "market_user_id": customer_id,
             "enterprise_subject_id": subject,
             "summary": summary,
             "delivery_scope": reception["review"]["scope"],
         }
         plan = _ok(market.post(management + "/approve", headers=admin, json=terms))["plan"]
-        assert plan["work_order_no"] == order
+        assert plan["work_order_no"] == order and plan["manifest"] == proposal
         _ok(market.post(management + "/invite", headers=admin))
         (offer,) = _ok(market.get(base + "/offers", headers=customer))["plans"]
+        assert offer["manifest"] == proposal
         code = _ok(
             market.post(
                 f"{base}/{sid}/accept",
@@ -259,19 +313,25 @@ def test_one_original_order_from_contact_to_desktop(
                     "/api/workspace/enterprise-solutions", headers={"X-Session-ID": session_id}
                 )
             )["plans"]
-        assert (
-            redeemed
-            == recovered
-            == [
-                {
-                    "work_order_no": order,
-                    "summary": summary,
-                    "delivery_scope": review["scope"],
-                    "acceptance_criteria": review["acceptance"],
-                    "pricing_status": "pending_quote",
-                }
-            ]
-        )
+        assert redeemed == recovered
+        (handoff,) = recovered
+        assert handoff["manifest"] == proposal and handoff["work_order_no"] == order
+        assert handoff["acceptance_criteria"] == review["acceptance"] and handoff["pricing_status"] == "pending_quote"
+        assert not downloads
+        config_url = "/api/workspace/enterprise-solutions/" + order
+        with TestClient(desktop_app, headers={"X-Session-ID": session_id}) as desktop:
+            first = _ok(desktop.post(config_url + "/apply"))
+            assert [item["status"] for item in first["items"]] == ["verified", "verified", "pending_custom"], first
+            assert first["reported"]
+            observed = _ok(desktop.get(config_url + "/verification"))
+            assert observed["items"] == first["items"]
+            retry = _ok(desktop.post(config_url + "/apply"))
+            assert retry["items"] == first["items"] and retry["reported"]
+        assert len(downloads) == len(packages)
+        for package in packages:
+            assert (mods_root / package["id"] / "manifest.json").is_file()
+        receipt = _ok(market.get(management, headers=admin))["plan"]["configuration_receipt"]
+        assert receipt["approval_digest"] == offer["approval_digest"] and receipt["items"] == observed["items"]
 
         # The owner explicitly submits the redeemed plan using the same chat route
         # used by the desktop composer. Neither redemption nor opening the card runs it.

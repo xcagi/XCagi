@@ -10,6 +10,12 @@
       <p v-if="plan.acceptance_criteria">验收条件 · {{ plan.acceptance_criteria }}</p>
       <p v-if="plan.pricing_status === 'verified_quote' && plan.pricing_summary">原工单已确认报价 · {{ plan.pricing_summary }}</p>
       <p v-else>报价待确认</p>
+      <template v-if="plan.manifest">
+        <EnterpriseSolutionManifest :manifest="plan.manifest" :receipt="states[plan.work_order_no]?.receipt || plan.configuration_receipt" />
+        <button type="button" :disabled="states[plan.work_order_no]?.busy" @click="configure(plan, true)">应用已确认的配置</button>
+        <button type="button" :disabled="states[plan.work_order_no]?.busy" @click="configure(plan, false)">复核本机配置</button>
+        <p v-if="states[plan.work_order_no]?.message" role="status">{{ states[plan.work_order_no].message }}</p>
+      </template>
       <button type="button" :disabled="composerBusy" @click="usePlan(plan, false)">梳理实施步骤</button>
       <button type="button" :disabled="composerBusy" @click="usePlan(plan, true)">准备交给小C执行</button>
     </article>
@@ -18,20 +24,23 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import EnterpriseSolutionManifest, { type SolutionManifest, type SolutionReceipt } from './EnterpriseSolutionManifest.vue'
 import { apiFetch } from '@/utils/apiBase'
 import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCache'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
-type Plan = { work_order_no: string; summary: string; delivery_scope: string; pricing_status: string; acceptance_criteria?: string; pricing_summary?: string }
+type Plan = { work_order_no: string; summary: string; delivery_scope: string; pricing_status: string; acceptance_criteria?: string; pricing_summary?: string; manifest?: SolutionManifest; configuration_receipt?: SolutionReceipt; approval_digest?: string }
 const props = defineProps<{ composerBusy: boolean }>()
 const emit = defineEmits<{ use: [text: string] }>()
 const plans = ref<Plan[]>([])
+const states = ref<Record<string, { busy: boolean; message: string; receipt?: SolutionReceipt }>>({})
 const message = ref('')
 const failed = ref(false)
 let generation = 0
 
 function clear() {
   generation++
+  states.value = {}
   plans.value = []
   message.value = ''
   failed.value = false
@@ -62,13 +71,41 @@ async function readPlans() {
   }
 }
 
+async function configure(plan: Plan, apply: boolean) {
+  const id = plan.work_order_no
+  if (!plans.value.includes(plan) || !plan.manifest || states.value[id]?.busy) return
+  const request = generation
+  const current = captureAuthSession()
+  states.value[id] = { busy: true, message: apply ? '正在应用配置…' : '正在复核本机…' }
+  try {
+    const res = await apiFetch(`/api/workspace/enterprise-solutions/${encodeURIComponent(id)}/${apply ? 'apply' : 'verification'}`, {
+      method: apply ? 'POST' : 'GET', cache: 'no-store',
+    })
+    if (!res.ok) throw new Error()
+    const result = await res.json()
+    if (request !== generation || !current()) return
+    if (result.work_order_no !== id || result.approval_digest !== plan.approval_digest || !Array.isArray(result.items)) throw new Error()
+    const message = apply
+      ? (result.reported ? '本机配置结果已回传原工单。' : '已取得本机结果，原工单回执尚未确认。可重新应用以回传。')
+      : '已根据本机当前安装文件和运行状态复核。'
+    states.value[id] = { busy: false, message, receipt: result }
+  } catch {
+    if (request !== generation || !current()) return
+    states.value[id] = { busy: false, message: '本次操作结果尚未确认，请复核本机配置后重试。' }
+  }
+}
+
 function usePlan(plan: Plan, execute: boolean) {
   if (props.composerBusy || !plans.value.includes(plan)) return
   const terms = plan.pricing_status === 'verified_quote' && plan.pricing_summary
     ? `原工单已确认报价 · ${plan.pricing_summary}。付款以原工单为准。` : '报价待确认。'
   const acceptance = plan.acceptance_criteria ? `\n验收条件 · ${plan.acceptance_criteria}` : ''
+  const steps = plan.manifest?.steps.map((step, i) =>
+    `${i + 1}. ${step.action}（${step.items.map(item => item.status === 'ready' ? `${item.name} ${item.package_id}@${item.version}` : `${item.name} · 待定制`).join('、')}）`
+  ).join('\n')
+  const workflow = steps ? `\n已确认流程\n${steps}` : ''
   const goal = execute ? '请在当前工作区已授权范围内执行企业方案' : '请梳理企业方案的实施步骤'
-  emit('use', `${goal} ${plan.work_order_no}。\n\n${plan.summary}\n交付范围 · ${plan.delivery_scope}${acceptance}\n${terms}\n缺少资料或授权时请先询问。需要验收时请提供可独立核验的结果。`)
+  emit('use', `${goal} ${plan.work_order_no}。\n\n${plan.summary}\n交付范围 · ${plan.delivery_scope}${workflow}${acceptance}\n${terms}\n缺少资料或授权时请先询问。需要验收时请提供可独立核验的结果。`)
 }
 watch([getAuthSessionEpoch, productReadAccountEpoch], clear, { flush: 'sync' })
 onBeforeUnmount(clear)

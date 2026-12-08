@@ -20,17 +20,20 @@
       <p v-if="!record.plan && record.reception?.partner_run_id && !record.target?.enterprise_subject_id">
         需要先核验与原需求邮箱对应的市场账号及其企业主体，才可审批。
       </p>
-      <form v-if="(!record.plan || record.plan.status === 'awaiting_quote_review' || (record.plan.pricing_status === 'pending_quote' && record.plan.status !== 'redeemed')) && record.reception?.partner_run_id && record.target?.enterprise_subject_id" @submit.prevent="mutate('approve')">
+      <form v-if="record.plan?.status !== 'redeemed' && record.reception?.partner_run_id && record.target?.enterprise_subject_id" @submit.prevent="mutate('approve')">
         <p>目标企业 · {{ record.target.enterprise_legal_name }}（{{ record.target.enterprise_subject_id }}，市场账号 #{{ record.target.market_user_id }}）</p>
+        <EnterpriseSolutionManifest v-if="record.manifest_draft" :manifest="record.manifest_draft" />
+        <p v-else role="status">{{ record.manifest_draft_error || '配置清单暂不可用，请重新查看原工单。' }}</p>
         <label>供客户确认的方案<textarea v-model.trim="summary" rows="3" required maxlength="3000" /></label>
         <label>本次交付范围<textarea v-model.trim="scope" rows="2" required maxlength="3000" /></label>
         <label>已确认报价的定制工单 ID（待报价可留空）<input v-model="quoteTicket" type="number" min="1" step="1" /></label>
-        <button :disabled="busy">{{ record.plan ? '复核方案报价' : '批准此企业方案' }}</button>
+        <button :disabled="busy || !record.manifest_draft">{{ record.plan ? '复核清单与报价' : '批准此企业方案' }}</button>
       </form>
       <template v-if="record.plan">
         <p><strong>{{ labels[record.plan.status] || record.plan.status }}</strong> · {{ record.plan.work_order_no }} · {{ record.plan.enterprise_subject_id }}</p>
         <p class="multiline">{{ record.plan.summary }}</p>
         <p class="multiline">交付范围 · {{ record.plan.delivery_scope }}</p>
+        <EnterpriseSolutionManifest v-if="record.plan.manifest" :manifest="record.plan.manifest" :receipt="record.plan.configuration_receipt" />
         <p>{{ record.plan.pricing_summary || '报价待确认' }}</p>
         <button v-if="['approved', 'revoked', 'expired'].includes(record.plan.status)" :disabled="busy" @click="mutate('invite')">授权目标账号确认并领取邀请码</button>
         <button v-if="['authorized', 'issued'].includes(record.plan.status)" :disabled="busy" @click="mutate('revoke')">撤销本次开通授权</button>
@@ -43,11 +46,14 @@
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '@/api/core'
+import EnterpriseSolutionManifest, { type SolutionManifest, type SolutionReceipt } from '@host/components/EnterpriseSolutionManifest.vue'
 
-type Plan = { status: string; work_order_no: string; enterprise_subject_id: string; summary: string; delivery_scope: string; pricing_status?: string; pricing_summary?: string }
+type Plan = { approval_digest: string; manifest?: SolutionManifest; configuration_receipt?: SolutionReceipt; status: string; work_order_no: string; enterprise_subject_id: string; summary: string; delivery_scope: string; pricing_status?: string; pricing_summary?: string }
 type Review = {
   ok: boolean
   plan: Plan | null
+  manifest_draft?: SolutionManifest | null
+  manifest_draft_error?: string
   target?: { market_user_id: number; enterprise_subject_id: string; enterprise_legal_name: string }
   reception?: {
     status?: string; message?: string; requirements?: string; partner_run_id?: string
@@ -104,10 +110,12 @@ async function mutate(action: 'approve' | 'invite' | 'revoke') {
   error.value = ''
   busy.value = true
   const id = activeId.value
+  if (action === 'approve' && !record.value.manifest_draft) { busy.value = false; return }
   const body = action === 'approve' ? {
     approved: true, market_user_id: record.value.target?.market_user_id,
     enterprise_subject_id: record.value.target?.enterprise_subject_id,
-    summary: summary.value, delivery_scope: scope.value,
+    summary: summary.value, delivery_scope: scope.value, manifest: record.value.manifest_draft,
+    ...(record.value.plan ? { expected_approval_digest: record.value.plan.approval_digest } : {}),
     ...(quoteTicket.value ? { quote_ticket_id: Number(quoteTicket.value) } : {}),
   } : {}
   try {

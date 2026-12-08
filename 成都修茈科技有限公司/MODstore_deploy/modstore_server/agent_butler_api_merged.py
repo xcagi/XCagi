@@ -1009,6 +1009,32 @@ async def butler_corp_chat(
     commerce_question = recent[-1] if latest and latest.role == "user" and asks_software_terms(recent) else ""
     include_terms = bool(commerce_question or (recent and re.search(r"试跑|试用|体验|演示|售后|保障|退款", recent[-1])))
     if body.page_id == "solutions":
+        from modstore_server.solution_advisor_catalog import build_solution_manifest
+        from modstore_server.solution_manifest import (
+            WorkflowTooLarge, requests_workflow, workflow_actions, workflow_reply,
+        )
+
+        if latest and latest.role == "user" and recent and requests_workflow(recent[-1]):
+            try:
+                requirements = recent[-1]
+                if not workflow_actions(requirements) and len(recent) > 1:
+                    requirements = recent[-2]
+                elif len(recent) > 1 and re.search(r"^(?:另外|在此基础上|基于(?:刚才|上面)|还(?:需要|要)|再加)", requirements):
+                    requirements = "\n".join(recent)
+                if not workflow_actions(requirements):
+                    text = "请描述客户要完成的业务，按先后写出输入、操作和期望结果。小X会逐步匹配可交付的包并标出待定制项。"
+                    return {"success": True, "content": text, "message": text}
+                draft = build_solution_manifest(db, requirements)
+            except WorkflowTooLarge as exc:
+                raise _facade().HTTPException(422, str(exc)) from exc
+            except CatalogLookupUnavailable as exc:
+                raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
+            text = workflow_reply(draft)
+            if include_terms:
+                text = public_commercial_answer(text, recent[-1])
+            return {"success": True, "content": text, "message": text,
+                    "manifest_draft": draft, "manifest_requirements": requirements}
+
         # Compound software/implementation questions must not be hijacked by
         # the employee/Mod-only quote shortcut.
         if (

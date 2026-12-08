@@ -45,8 +45,11 @@ function publicMessages(value: unknown, legacyAdvisor = false): AgentMessage[] {
     && typeof m.content === 'string' && m.content.trim() && Number.isFinite(m.timestamp)
     && Array.from(m.content).length <= (m.role === 'user' ? MAX_PUBLIC_QUESTION_LENGTH : MAX_PUBLIC_REPLY_LENGTH)
     && (m.role !== 'assistant' || (!isPublicAssistantDraft(m.content) && ((m.content.match(/^\s*```/gm)?.length ?? 0) % 2 === 0)))
-  )).map(({ id, role, content, timestamp, publicHistoryUnverified }) => ({
+  )).map(({ id, role, content, timestamp, publicHistoryUnverified, manifestRequirements }) => ({
     id: id.slice(0, 100), role, content, timestamp,
+    ...(role === 'assistant' && !legacyAdvisor && typeof manifestRequirements === 'string' &&
+        manifestRequirements.trim() && Array.from(manifestRequirements).length <= MAX_PUBLIC_TEXT_LENGTH
+      ? { manifestRequirements } : {}),
     ...(role === 'assistant' && (legacyAdvisor || publicHistoryUnverified === true) ? { publicHistoryUnverified: true } : {}),
   }))
   if (messages.length <= MAX_PUBLIC_MESSAGES) return messages

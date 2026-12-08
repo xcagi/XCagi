@@ -21,6 +21,7 @@ class PublicContactDTO(BaseModel):
     phone: str = Field("", max_length=64)
     company: str = Field("", max_length=256)
     message: str = Field("", max_length=32000)
+    questionnaire: str | None = Field(default=None, max_length=32000)
     source: str = Field("home", max_length=64)
     campaign: str = Field("", max_length=128)
     medium: str = Field("", max_length=64)
@@ -113,6 +114,7 @@ def landing_submission_payload(row: LandingContactSubmission) -> dict:
         "phone": row.phone,
         "company": row.company,
         "message": row.message,
+        **({"questionnaire": meta["questionnaire"]} if meta.get("questionnaire") else {}),
         "source": row.source,
         "intake_source": row.source,
         **normalize_contact_tracking_fields(
