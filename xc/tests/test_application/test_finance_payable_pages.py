@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, null
 from sqlalchemy.orm import Session
 
 from app.application import finance_app_service
@@ -13,6 +13,7 @@ from app.db.models import PurchaseOrder, Supplier
 from app.db.tenant_filter import install_tenant_filter
 from app.domain.context.current_request import owned_tenant_scope
 from app.fastapi_routes import finance
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.fixture
@@ -87,7 +88,11 @@ def test_payables_read_visible_suppliers_in_two_queries(payable_pages):
             for row in page["data"]:
                 supplier = {203: "S1", 202: None, 201: None}.get(row["id"], f"S{row['id']}")
                 assert row["supplier_name"] == supplier
-                assert (row["total_amount"], row["paid_amount"], row["outstanding"]) == (12.34, 2.04, 10.3)
+                assert (row["total_amount"], row["paid_amount"], row["outstanding"]) == (
+                    12.34,
+                    2.04,
+                    10.3,
+                )
         assert client.get(url, params={"page": 40}).json()["data"] == []
         day = (date(2026, 1, 1) + timedelta(days=100)).isoformat()
         filtered = client.get(url, params={"start_date": day, "end_date": day}).json()
@@ -95,3 +100,37 @@ def test_payables_read_visible_suppliers_in_two_queries(payable_pages):
     with owned_tenant_scope(8):
         page = client.get(url).json()
         assert page["total"] == 1 and page["data"][0]["supplier_name"] == "S201"
+
+
+def test_missing_order_amounts_and_same_day_pages(trusted_actor):
+    actor = trusted_actor()
+    service = finance_app_service.FinanceAppService()
+    with owned_tenant_scope(actor.tenant_id):
+        assert service.get_dashboard()["data"]["total_payable"] == 0
+        with actor.factory.begin() as db:
+            supplier = Supplier(code="L-1", name="历史供应商")
+            db.add(supplier)
+            db.flush()
+            for number, amount, paid in [("1", 100, null()), ("2", 50, 10)]:
+                db.add(
+                    PurchaseOrder(
+                        order_no=number,
+                        supplier_id=supplier.id,
+                        order_date=date(2026, 1, 1),
+                        total_amount=amount,
+                        paid_amount=paid,
+                        status="approved",
+                    )
+                )
+
+        assert service.get_dashboard()["data"]["total_payable"] == 140
+        assert service.get_payables(page=1, per_page=1)["data"][0]["order_no"] == "2"
+        unpaid = service.get_payables(page=2, per_page=1)["data"][0]
+        assert unpaid["order_no"] == "1" and unpaid["outstanding"] == 100
+        with actor.factory.begin() as db:
+            order = db.query(PurchaseOrder).filter_by(order_no="2").one()
+            order.total_amount = null()
+
+        assert service.get_dashboard()["data"]["total_payable"] is None
+        unknown = service.get_payables(page=1, per_page=1)["data"][0]
+        assert unknown["total_amount"] is None and unknown["outstanding"] is None

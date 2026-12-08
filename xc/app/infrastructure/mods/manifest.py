@@ -204,14 +204,17 @@ def is_host_dependency(dependency_id: str) -> bool:
 
 
 def _host_api_matches(dependency_id: str, version_spec: str) -> bool:
-    if dependency_id != "host:crm-workspace":
-        return False
     try:
-        from app.mod_sdk.crm_workspace import CRM_WORKSPACE_API_VERSION
+        if dependency_id == "host:crm-workspace":
+            from app.mod_sdk.crm_workspace import CRM_WORKSPACE_API_VERSION as version
+        elif dependency_id == "host:fms-workspace":
+            from app.mod_sdk.fms_workspace import FMS_WORKSPACE_API_VERSION as version
+        else:
+            return False
     except ImportError:
         return False
     # Exact API generations are independent of the product release number.
-    return version_spec == f"=={CRM_WORKSPACE_API_VERSION}"
+    return version_spec == f"=={version}"
 
 
 def validate_dependencies(metadata: ModMetadata, loaded_mods: list[str]) -> bool:
