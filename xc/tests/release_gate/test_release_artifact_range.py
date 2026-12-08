@@ -134,6 +134,7 @@ def test_original_workflow_digest_precedes_extraction(tmp_path, origin, mode):
         timeout=12,
         env={
             **os.environ,
+            "HOME": str(tmp_path),
             "RUNNER_TEMP": str(tmp_path),
             "GITHUB_API_URL": f"{url}/{mode}",
             "GITHUB_REPOSITORY": "test/example",
