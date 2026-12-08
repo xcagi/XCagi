@@ -1,7 +1,7 @@
 {
   "id": "machinery-equipment-industry",
   "name": "机械与设备制造行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -40,7 +40,7 @@
   "backend": {
     "entry": "industry_business"
   },
-  "description": "机加工件交检支持分批确认、差异登记与回执查询。",
+  "description": "机加工件交检支持分批确认、差异登记与回执查询。 支持单一尺寸特性逐件实测及公差判定，不代替最终质量放行。",
   "frontend": {
     "routes": "frontend/routes",
     "pro_entry_path": "/mod/machinery-equipment-industry/handover",
@@ -50,6 +50,12 @@
         "label": "机加工件交检",
         "icon": "fa-briefcase",
         "path": "/mod/machinery-equipment-industry/handover"
+      },
+      {
+        "id": "machinery-equipment-industry-dimension-receipt",
+        "label": "机加工件尺寸公差交检",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/machinery-equipment-industry/dimension-receipt"
       }
     ]
   }
