@@ -33,7 +33,7 @@
           <div
             v-else-if="shouldDeferMarkdownWhileStreaming(msg.content, isMessageStreaming(msg))"
             class="message-html message-html--streaming-long"
-          >{{ streamingPreviewText(msg.content) }}</div>
+          >{{ streamingPreviewText(msg) }}</div>
           <div v-else class="message-html" v-html="messageHtml(msg)"></div>
         </MessageFold>
         <template v-else>
@@ -130,7 +130,7 @@
           <div
             v-if="(msg.role !== 'ai' || !shouldCondenseOrchestrationBody(msg)) && shouldDeferMarkdownWhileStreaming(msg.content, isMessageStreaming(msg))"
             class="message-html message-html--streaming-long"
-          >{{ streamingPreviewText(msg.content) }}</div>
+          >{{ streamingPreviewText(msg) }}</div>
           <div
             v-else-if="msg.role !== 'ai' || !shouldCondenseOrchestrationBody(msg)"
             class="message-html"
@@ -154,6 +154,10 @@
             @collapse="$emit('collapse-message', idx)"
           />
         </template>
+        <details v-if="msg.role === 'ai' && hasChatDatabaseFailure(msg.content)" class="message-recovery" data-testid="chat-safe-diagnostic">
+          <summary>查看脱敏诊断</summary>
+          <p>错误码：{{ CHAT_DATABASE_ERROR }}。原始异常仅供服务端授权排查。</p>
+        </details>
         <ul v-if="msg.role === 'user' && msg.inputAttachments?.length" class="message-input-attachments">
           <li v-for="file in msg.inputAttachments" :key="file.reference" :title="file.reference">
             <i class="fa fa-paperclip" aria-hidden="true"></i> {{ file.name }}
@@ -311,7 +315,7 @@
         <ChatTypingIndicator
           v-if="msg === pendingUserMessage"
           :tool-running="loadingTool"
-          :label="loadingTool ? executionActivityLabel(loadingProgressText) : '小C正在生成回复…'"
+          :label="loadingTool ? executionActivityLabel(loadingProgressText) : executionActorLabel('小C正在生成回复…')"
           data-testid="chat-turn-pending"
         />
         <div v-if="msg === stoppedTurnMessage" class="message-recovery" role="status" data-testid="chat-turn-stopped">
@@ -354,12 +358,12 @@ import { buildApprovalCardTrace } from '@/utils/chatOrchestrationTrace'
 import { approvalCardId } from '@/utils/chatApprovalCard'
 import { formatBusinessResultSummary } from '@/utils/businessResultSummary'
 import { pendingTraceApproval, type AgentRunTraceData } from '@/utils/agentRunTraceModel'
-import { executionActivityLabel, executionProgressDisplayText, isToolActivityLabel } from '@/utils/toolLabels'
+import { executionActorLabel, executionActivityLabel, executionProgressDisplayText, isToolActivityLabel } from '@/utils/toolLabels'
 import { chatMessageKey } from '@/utils/chatMessageIdentity'
 import { shouldDeferMarkdownWhileStreaming } from '@/utils/chatMarkdownStreaming'
 import { CHAT_HISTORY_WINDOW, useChatHistoryWindow } from '@/composables/useChatHistoryWindow'
 import { isFailedChatReply, proactiveReplyMessageId, type ProactiveReplySuggestion } from '@/composables/useProactiveReplySuggestions'
-import { chatFailureRecoveryText } from '@/components/chat/chatFailureRecovery'
+import { chatFailureRecoveryText, hasChatDatabaseFailure, safeChatFailureBody, CHAT_DATABASE_ERROR } from '@/components/chat/chatFailureRecovery'
 import { useChatCodeCopy, writeChatClipboard } from '@/composables/useChatCodeCopy'
 
 useI18n()
@@ -443,7 +447,7 @@ function hasTaskTrace(message: ChatMessage): boolean {
 
 function activeStage(message: ChatMessage): { label: string; toolRunning?: boolean } {
   const planning = message.agentRunTrace?.phases.find(phase => phase.kind === 'planner' && phase.status === 'running')
-  if (message.workflowAction === 'queued') return { label: '小C正在等待执行…' }
+  if (message.workflowAction === 'queued') return { label: executionActorLabel('小C正在等待执行…') }
   if (planning && !message.liveSteps?.length) return { label: executionActivityLabel(planning.title, '小C正在制定计划…') }
 
   const progress = message.executionProgress?.at(-1)
@@ -560,7 +564,9 @@ function originalRequest(index: number): string {
 }
 
 function recoveryText(message: ChatMessage): string {
-  return chatFailureRecoveryText(receiptStatus(message) === 'unknown' ? undefined : message.execution)
+  const status = receiptStatus(message)
+  if (status === 'not_started') return chatFailureRecoveryText({ outcome: 'not_executed' })
+  return chatFailureRecoveryText(status === 'unknown' ? undefined : message.execution)
 }
 
 function retryModel(index: number) {
@@ -641,12 +647,12 @@ function presentation(message: ChatMessage): Presentation {
 }
 function messageHtml(message: ChatMessage): string {
   return presentation(message).html ??= message.role === 'ai'
-    ? sanitizeChatBubbleMarkdown(aiMarkdownSourceFromContent(message.content)) : sanitizeChatBubbleHtml(message.content)
+    ? sanitizeChatBubbleMarkdown(safeChatFailureBody(aiMarkdownSourceFromContent(message.content))) : sanitizeChatBubbleHtml(message.content)
 }
 function messageCanSpeak(message: ChatMessage): boolean {
   // Speech preparation parses the full Markdown document. Do it after the
   // terminal receipt, not once per streamed token/frame.
-  if (isMessageStreaming(message)) return false
+  if (isMessageStreaming(message) || (message.role === 'ai' && hasChatDatabaseFailure(message.content))) return false
   return presentation(message).canSpeak ??= props.canSpeakMessage(message)
 }
 function canCollapseMessageOf(message: ChatMessage): boolean {
@@ -739,13 +745,14 @@ function executionMarker(status: string): string {
 function shouldCondenseOrchestrationBody(message: ChatMessage): boolean {
   if (!hasOrchestrationTrace(message)) return false
   const body = isMessageStreaming(message)
-    ? streamingPreviewText(message.content)
+    ? streamingPreviewText(message)
     : aiMarkdownSourceFromContent(message.content)
   return /(动态工作流计划|工作编排|工具探测概览|执行编排|节点图|风险判断|需要审批后执行|requires human risk approval)/i.test(body)
 }
 
-function streamingPreviewText(content: string): string {
-  return stripPlannerDisplayMarkers(stripToolInvocationLeaks(content))
+function streamingPreviewText(message: ChatMessage): string {
+  const body = stripPlannerDisplayMarkers(stripToolInvocationLeaks(message.content))
+  return message.role === 'ai' ? safeChatFailureBody(body) : body
 }
 
 function approvalTraceFor(message: ChatMessage): AgentRunTraceData | null {

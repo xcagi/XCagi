@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { chatFailureRecoveryText, readChatExecution } from './chatFailureRecovery'
+import { chatFailureRecoveryText, readChatExecution, safeChatFailureBody } from './chatFailureRecovery'
 
 describe('chat failure recovery', () => {
   it('separates not-executed, unknown and partial outcomes without claiming a kept write', () => {
     expect(chatFailureRecoveryText(undefined)).toContain('结果未知')
+    expect(chatFailureRecoveryText(undefined)).not.toContain('已执行')
     expect(chatFailureRecoveryText({ effect: 'unknown', committed: false })).toContain('结果未知')
     expect(chatFailureRecoveryText({ effect: 'preview', committed: false })).toContain('本轮未提交写入')
     expect(chatFailureRecoveryText({ effect: 'partial', committed: true })).toContain('部分步骤已写入')
@@ -51,5 +52,13 @@ describe('chat failure recovery', () => {
     })
     expect(record).toMatchObject({ outcome: 'unknown', effect: 'unknown' })
     expect(chatFailureRecoveryText(record)).toContain('不要重复提交')
+  })
+})
+
+describe('database diagnostic projection', () => {
+  it('removes the complete exception including SQL and parameter values', () => {
+    const raw = '处理失败：(psycopg2.errors.UndefinedColumn) column private_table.secret does not exist\n[SQL: SELECT private_table.secret FROM private_table]\n[parameters: {"user_id_1": 1}]'
+    expect(safeChatFailureBody(raw)).toBe('CHAT_DATABASE_ERROR：数据库服务异常，请联系管理员核对。')
+    expect(safeChatFailureBody('SELECT total FROM orders')).toBe('SELECT total FROM orders')
   })
 })

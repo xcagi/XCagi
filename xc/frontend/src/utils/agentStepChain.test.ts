@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { actionDisplayName, executionActivityLabel, executionProgressDisplayText, executionToolTitle, toolDisplayName, toolIconClass } from './toolLabels'
+import { actionDisplayName, executionActorLabel, executionActivityLabel, executionProgressDisplayText, executionToolTitle, toolDisplayName, toolIconClass } from './toolLabels'
 import {
   chainDurationMs,
   chainState,
@@ -137,4 +137,10 @@ it('retains the existing tool state glyphs and actual terminal icon', () => {
   expect(stepStateIcon('failed')).toBe('fa-times-circle')
   expect(stepStateIcon('waiting')).toBe('fa-pause-circle')
   expect(stepStateIcon('unknown')).toBe('fa-question-circle')
+})
+
+it('uses deployment identity without rewriting business content', () => {
+  expect(executionActorLabel('小C正在执行…', true)).toBe('小X正在执行…')
+  expect(executionActorLabel('小X等待结果核对', false)).toBe('小C等待结果核对')
+  expect(executionActorLabel('小C的客户资料', true)).toBe('小C的客户资料')
 })

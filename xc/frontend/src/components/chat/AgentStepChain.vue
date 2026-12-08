@@ -34,7 +34,7 @@
                 </TraceLine>
               </component>
               <p v-if="(step.state === 'running' || step.state === 'unknown') && step.hint" class="asc-live-hint" role="status">
-                {{ executionProgressDisplayText(step.hint, step.state === 'unknown' ? '执行结果待核对' : '小C正在执行…') }}
+                {{ executionProgressDisplayText(step.hint, step.state === 'unknown' ? '执行结果待核对' : executionActorLabel('小C正在执行…')) }}
               </p>
               <div v-if="step.progress !== undefined" class="asc-progress">
                 <progress :value="step.progress" max="100" :aria-label="`${step.title}进度`"></progress>
@@ -94,7 +94,7 @@ import {
   type AgentStepView,
   type AgentStepState,
 } from '@/utils/agentStepChain'
-import { toolIconClass, executionToolTitle, executionProgressDisplayText } from '@/utils/toolLabels'
+import { toolIconClass, executionToolTitle, executionProgressDisplayText, executionActorLabel } from '@/utils/toolLabels'
 import { executionObservationDetails } from '@/utils/agentRunTraceModel'
 
 const props = defineProps<{

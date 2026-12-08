@@ -649,3 +649,44 @@ def test_production_rule_pipeline_is_private_to_intent_service(directory):
             ):
                 violations.append(f"{path.relative_to(root)}:{node.lineno}")
     assert not violations, violations
+
+
+def test_chat_database_diagnostics_are_redacted_without_changing_execution_facts():
+    from app.application.agent_runtime.runtime_error_surface import (
+        redact_chat_database_errors,
+    )
+
+    raw = (
+        "(psycopg2.errors.UndefinedColumn) column private_table.secret does not exist\n"
+        "[SQL: SELECT private_table.secret FROM private_table]\n"
+        "[parameters: {'user_id_1': 1}]"
+    )
+    payload = {
+        "success": False,
+        "message": raw,
+        "data": {"error": raw, "execution_started": False, "run_id": "run-1"},
+    }
+    safe = redact_chat_database_errors(payload)
+    assert safe["message"].startswith("CHAT_DATABASE_ERROR")
+    assert safe["data"]["error"] == safe["message"]
+    assert safe["data"]["execution_started"] is False
+    assert safe["data"]["run_id"] == "run-1"
+    assert "private_table" not in str(safe)
+    assert "user_id_1" not in str(safe)
+    assert redact_chat_database_errors("SELECT total FROM orders") == "SELECT total FROM orders"
+    assert payload["message"] == raw
+
+
+def test_chat_public_exception_message_does_not_expose_unexpected_exception():
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.application.agent_runtime.runtime_error_surface import (
+        chat_database_exception_message,
+    )
+
+    assert chat_database_exception_message(SQLAlchemyError("private database detail")).startswith(
+        "CHAT_DATABASE_ERROR"
+    )
+    public = chat_database_exception_message(RuntimeError("private runtime credential"))
+    assert public.startswith("CHAT_INTERNAL_ERROR")
+    assert "credential" not in public
