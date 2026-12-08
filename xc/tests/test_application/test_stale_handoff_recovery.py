@@ -41,7 +41,12 @@ from tests.test_application.test_stale_run_reconciler import (
 )
 
 
-def _registered_handoff(repo, *, attempt, depth=1):
+@pytest.fixture
+def handoff_reader(trusted_actor):
+    return trusted_actor(user_id=1, tenant_id=7, permissions=["customer.view"]).context
+
+
+def _registered_handoff(repo, handoff_reader, *, attempt, depth=1):
     from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.agent_orchestrator.business_action_ledger import canonical_hash
     from app.application.agent_orchestrator.task_context import apply_task_context, task_context_of
@@ -51,8 +56,7 @@ def _registered_handoff(repo, *, attempt, depth=1):
 
     parent = AgentRun(user_id="1", message="original handoff", status="waiting_user")
     context = {
-        "tenant_id": "7",
-        "user_id": "1",
+        **handoff_reader,
         "task_id": "registered-handoff",
         "task_attempt": attempt,
         "workspace_id": "original-workspace",
@@ -118,14 +122,14 @@ def _registered_handoff(repo, *, attempt, depth=1):
 
 @pytest.mark.parametrize("attempt", [1, 2])
 @pytest.mark.parametrize("depth", [1, 2])
-def test_registered_handoff_keeps_original_child_after_restart(tmp_path, attempt, depth):
+def test_registered_handoff_keeps_original_child_after_restart(tmp_path, attempt, depth, handoff_reader):
     from app.application.agent_orchestrator.run_lifecycle import safe_continuation_error
 
     engine, factory, repo = _make_repo(tmp_path, "registered-handoff.db")
     queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
     try:
         set_agent_run_repository_for_tests(repo)
-        ancestors, child = _registered_handoff(repo, attempt=attempt, depth=depth)
+        ancestors, child = _registered_handoff(repo, handoff_reader, attempt=attempt, depth=depth)
         assert child.metadata["task_context"]["attempt"] == 1
         assert safe_continuation_error(child) == ""
         task_before = repo.get_task(
@@ -176,14 +180,14 @@ def test_registered_handoff_keeps_original_child_after_restart(tmp_path, attempt
         "superseded",
     ],
 )
-def test_handoff_recovery_refuses_unbound_or_stopped_ancestors(tmp_path, invalid):
+def test_handoff_recovery_refuses_unbound_or_stopped_ancestors(tmp_path, invalid, handoff_reader):
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
 
     engine, factory, repo = _make_repo(tmp_path, "refused-handoff.db")
     queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
     try:
         set_agent_run_repository_for_tests(repo)
-        ancestors, child = _registered_handoff(repo, attempt=2, depth=2)
+        ancestors, child = _registered_handoff(repo, handoff_reader, attempt=2, depth=2)
         root, parent = ancestors
         if invalid in {"pause_requested", "cancel_requested"}:
             repo.request_task_control(root.run_id, invalid.split("_")[0], requested_by="1")
@@ -283,11 +287,11 @@ def test_handoff_recovery_refuses_unbound_or_stopped_ancestors(tmp_path, invalid
 
 
 @pytest.mark.parametrize("depth", [15, 16])
-def test_registered_handoff_recovery_has_a_bounded_ancestor_walk(tmp_path, depth):
+def test_registered_handoff_recovery_has_a_bounded_ancestor_walk(tmp_path, depth, handoff_reader):
     engine, factory, repo = _make_repo(tmp_path, "handoff-depth.db")
     try:
         set_agent_run_repository_for_tests(repo)
-        _, child = _registered_handoff(repo, attempt=2, depth=depth)
+        _, child = _registered_handoff(repo, handoff_reader, attempt=2, depth=depth)
         _backdate_run(factory, child.run_id, status="running", updated_at=_iso(-300))
         assert reconciler.reconcile_stale_running_runs() == 1
         assert repo.get(child.run_id).status == ("queued" if depth < 16 else "failed")
@@ -296,14 +300,16 @@ def test_registered_handoff_recovery_has_a_bounded_ancestor_walk(tmp_path, depth
         engine.dispose()
 
 
-def test_handoff_recovery_fences_a_parent_cancelled_after_its_read(admission_sessions, monkeypatch):
+def test_handoff_recovery_fences_a_parent_cancelled_after_its_read(
+    admission_sessions, monkeypatch, handoff_reader
+):
     from sqlalchemy.orm import Query
 
     from app.db.models.agent import AgentRunRecord
 
     repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
     queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
-    ancestors, child = _registered_handoff(repo, attempt=2, depth=2)
+    ancestors, child = _registered_handoff(repo, handoff_reader, attempt=2, depth=2)
     parent = ancestors[-1]
     _backdate_run(admission_sessions, child.run_id, status="running", updated_at=_iso(-300))
     with admission_sessions() as db:

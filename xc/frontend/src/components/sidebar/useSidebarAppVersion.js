@@ -146,7 +146,9 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
     const wasUnconfirmed = connection.value !== 'ready'
     markApiReachable()
     // Soft refresh health in background to resync version/degraded reasons.
-    if (wasUnconfirmed) void refreshHealthAppVersion({ respectBackoff: false })
+    // The first reachable event clears offline backoff in markApiReachable.
+    // Subsequent API responses must not override health-specific backoff.
+    if (wasUnconfirmed) void refreshHealthAppVersion({ respectBackoff: true })
   }
 
   function startHealthPolling() {

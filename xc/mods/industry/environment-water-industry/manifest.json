@@ -1,9 +1,9 @@
 {
   "id": "environment-water-industry",
   "name": "环保与水务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "巡检样品移交支持分批确认、差异登记与回执查询。",
+  "description": "巡检样品分批移交、实验室收样分项验收、差异登记与原回执查询。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -85,6 +85,12 @@
         "label": "巡检样品移交",
         "icon": "fa-briefcase",
         "path": "/mod/environment-water-industry/handover"
+      },
+      {
+        "id": "environment-water-industry-sample-receipt",
+        "label": "实验室收样分项验收",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/environment-water-industry/sample-receipt"
       }
     ],
     "routes": "frontend/routes",

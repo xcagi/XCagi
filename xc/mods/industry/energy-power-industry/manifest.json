@@ -1,9 +1,9 @@
 {
   "id": "energy-power-industry",
   "name": "能源与电力行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "设备到场交接支持分批确认、差异登记与回执查询。",
+  "description": "设备到场交接、分项验收、差异登记与原回执核对。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -85,6 +85,12 @@
         "label": "设备到场交接",
         "icon": "fa-briefcase",
         "path": "/mod/energy-power-industry/handover"
+      },
+      {
+        "id": "energy-power-industry-arrival-acceptance",
+        "label": "设备到场分项验收",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/energy-power-industry/arrival-acceptance"
       }
     ],
     "routes": "frontend/routes",
