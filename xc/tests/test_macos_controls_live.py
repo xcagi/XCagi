@@ -20,12 +20,12 @@ pytestmark = pytest.mark.skipif(
 
 def _fixture_focus_diagnostics(fixture_pid):
     """Read native metadata only; never print titles, control text or screen contents."""
-    from app.desktop_automation import macos_ax, macos_controls
+    from app.desktop_automation import macos_ax
 
     report = {
         "onscreen_fixture_window": any(
             row.get("kCGWindowOwnerPID") == fixture_pid and row.get("kCGWindowLayer") == 0
-            for row in macos_controls._onscreen_windows()
+            for row in macos_ax.onscreen_windows()
         )
     }
 
@@ -81,13 +81,15 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                 "observation": "not_attempted",
                 "provider": "not_attempted",
             }
+            fixture_pid = process.pid
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 assert process.poll() is None, "AppKit fixture exited before observation"
                 diagnostics["fixture_ready"] = ready.is_file()
-                fixture_pid = (
-                    int(ready.read_text(encoding="ascii")) if ready.is_file() else process.pid
-                )
+                if not diagnostics["fixture_ready"]:
+                    time.sleep(0.1)
+                    continue
+                fixture_pid = int(ready.read_text(encoding="ascii"))
                 try:
                     with macos_ax.session() as api:
                         pid, _ = api.foreground()
@@ -99,7 +101,7 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                 except (OSError, ValueError, AttributeError) as exc:
                     diagnostics["provider"] = type(exc).__name__
                     diagnostics["foreground_pid_match"] = False
-                if diagnostics["fixture_ready"] and diagnostics["foreground_pid_match"]:
+                if diagnostics["foreground_pid_match"]:
                     result = service.invoke(
                         "computer_observe",
                         {"include_controls": True, "grounding_query": "Record test click"},

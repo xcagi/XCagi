@@ -63,6 +63,22 @@ def _frameworks():
     return ax, cf
 
 
+def onscreen_windows():
+    from Quartz import (
+        CGWindowListCopyWindowInfo,
+        kCGNullWindowID,
+        kCGWindowListExcludeDesktopElements,
+        kCGWindowListOptionOnScreenOnly,
+    )
+
+    return (
+        CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID
+        )
+        or ()
+    )
+
+
 class AXSession:
     def __init__(self, stack):
         self.ax, self.cf = _frameworks()
@@ -155,8 +171,24 @@ class AXSession:
     def foreground(self):
         # NSWorkspace caches frontmostApplication and requires a running Cocoa
         # event loop for updates. Host workers may never run that loop.
+        # Establish the current WindowServer view first. In a non-AppKit worker
+        # a system-wide AX read alone may return kAXErrorCannotComplete while
+        # Quartz and an independent focused-element read report a valid window.
+        visible_owners = {
+            row.get("kCGWindowOwnerPID")
+            for row in onscreen_windows()
+            if row.get("kCGWindowLayer") == 0
+        }
+        if not visible_owners:
+            raise AXReadError("no_visible_application_window")
         system = self.own(self.ax.AXUIElementCreateSystemWide())
-        app = self.attr(system, "AXFocusedApplication")
+        try:
+            app = self.attr(system, "AXFocusedApplication")
+        except AXReadError as exc:
+            if exc.code != -25204:
+                raise
+            system = self.own(self.ax.AXUIElementCreateSystemWide())
+            app = None
         app_pid = self.checked_pid(app) if app else None
         window = self.attr(app, "AXFocusedWindow") if app else None
         # Some applications expose a focused UI element without setting the
@@ -176,6 +208,8 @@ class AXSession:
             )
         else:
             pid = app_pid
+        if pid not in visible_owners:
+            raise AXReadError("focused_application_not_onscreen")
         if not window:
             raise AXReadError("no_focused_element_window")
         if self.checked_pid(window) != pid or self.text(window, "AXRole") != "AXWindow":
