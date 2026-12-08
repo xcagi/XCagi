@@ -929,6 +929,31 @@ describe('mods store – coverage 补齐', () => {
       expect(menu.length).toBeGreaterThanOrEqual(0)
     })
 
+    it('does not repopulate admin navigation through the customer ERP fallback', () => {
+      mockIsAdminConsoleSpa.mockReturnValue(true)
+      mockIsClientErpSidebarContext.mockReturnValue(true)
+      const store = useModsStore()
+      store.mods = [
+        {
+          id: 'coating-industry',
+          name: 'Industry workspace',
+          version: '1.0',
+          author: '',
+          description: '',
+          menu: [{ id: 'coating-home', label: 'Industry workspace', icon: 'fa-briefcase', path: '/coating' }],
+        },
+      ] as never[]
+      store.setActiveModId('')
+
+      expect(store.modsForUi).toEqual([])
+      expect(store.getModMenu()).toEqual([])
+
+      // Positive control: the same installed Mod still contributes to the customer shell.
+      mockIsAdminConsoleSpa.mockReturnValue(false)
+      store.setActiveModId('coating-industry')
+      expect(store.getModMenu().map(item => item.id)).toContain('coating-home')
+    })
+
     it('getModMenu 在客户 ERP 侧栏场景返回可选扩展包', () => {
       mockIsClientErpSidebarContext.mockReturnValue(true)
       const store = useModsStore()
