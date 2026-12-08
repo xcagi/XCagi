@@ -246,6 +246,7 @@ def _action_direct_python_module(
     pack_request: bool = False,
     skill_id: str | None = None,
     skill_manifest: dict[str, Any] | None = None,
+    audit_runner: Any = None,
 ) -> dict[str, Any]:
     direct_cfg = (
         actions_cfg.get("direct_python")
@@ -291,6 +292,8 @@ def _action_direct_python_module(
         str(workspace_root or os.getcwd()) if pack_request else payload["workspace_root"],
     )
     ctx["employee_id"] = employee_id
+    if audit_runner is not None:
+        ctx["run_data_key_audit"] = audit_runner
     # 拦截 specialized handler：直接走专属工具调度，不调用员工 run()
     if not pack_request and str(payload.get("handler") or "").strip() == "specialized":
         spec_out = _run_maybe_async(handle_specialized, employee_id, payload, ctx)
@@ -519,6 +522,13 @@ def _actions_fhd(
                 trust_error = direct_python_pack_trust_error(
                     skill_owner_root or pack_root, verifier=verify_direct_python_pack_trust
                 )
+                from app.mod_sdk.data_key_audit import employee_audit_runner, is_audit_employee
+
+                audit_kwargs = (
+                    {"audit_runner": employee_audit_runner(dict(runtime_context or {}))}
+                    if is_audit_employee(employee_id) and not skill_id
+                    else {}
+                )
                 outputs.append(
                     trust_error
                     or _action_direct_python_module(
@@ -534,6 +544,7 @@ def _actions_fhd(
                             if skill_id
                             else {}
                         ),
+                        **audit_kwargs,
                     )
                 )
         elif handler == "llm_md":
