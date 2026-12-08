@@ -207,7 +207,9 @@ def public_cohort_matches(catalog, identity, pointer, manifest):
     return len(expected) == len(names) and actual == expected
 
 
-def stage_approved(catalog, artifacts, stage, version, sha, run, attempt, *, require_approved=False):
+def stage_approved(catalog, artifacts, stage, version, sha, run, attempt, *, require_approved=False, native_release=False):
+    if require_approved and native_release:
+        raise ValueError("choose one publication policy")
     if require_approved and select_approved_build(catalog) != (version, sha, run, attempt):
         raise ValueError("automatic publication requires complete original acceptance and authorization")
     errors = release_inventory_errors(catalog)
@@ -236,7 +238,29 @@ def stage_approved(catalog, artifacts, stage, version, sha, run, attempt, *, req
         with source.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         recorded = release.get("deliveries") or []
-        if recorded:
+        if native_release:
+            # The standing owner policy permits native signed builds without claiming device acceptance.
+            channel_rows = [
+                row for row in recorded
+                if (row["product"], row["sku"], row["platform"], row["arch"], row["channel"])
+                == ("xcagi", "enterprise", platform, arch, "official-download")
+            ]
+            if any(row["state"] == "withdrawn" and row["artifact_sha256"] == digest
+                   for row in channel_rows):
+                raise ValueError(f"withdrawn installer: {public_name}")
+            same_build = [
+                row for row in channel_rows if row["source_sha"] == sha
+                and str(row["build_run_id"]) == run
+                and str(row.get("build_run_attempt", "")) == attempt
+            ]
+            if same_build and (len(same_build) != 1 or any(
+                row["artifact_sha256"] != digest or row["state"] == "withdrawn"
+                or row["signature"] != "signed"
+                or (platform == "macos" and row["notarization"] != "accepted")
+                for row in same_build
+            )):
+                raise ValueError(f"recorded native installer identity mismatch: {public_name}")
+        elif recorded:
             deliveries = [
                 row
                 for row in recorded
@@ -267,7 +291,7 @@ def stage_approved(catalog, artifacts, stage, version, sha, run, attempt, *, req
         # native build receipt below proves the same run produced this exact digest.
         verify_original(
             platform, source, artifacts / "receipts" / directory, version, sha, run, attempt, digest,
-            require_signed=require_approved,
+            require_signed=require_approved or native_release,
         )
         originals.append((source, stage / public_name))
     for source, target in originals:
@@ -280,7 +304,9 @@ if __name__ == "__main__":
         parser.add_argument(f"--{key}", required=True, type=Path)
     for key in ("version", "sha", "run", "attempt"):
         parser.add_argument(f"--{key}", required=True)
-    parser.add_argument("--require-approved", action="store_true")
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--require-approved", action="store_true")
+    policy.add_argument("--native-release", action="store_true")
     args = parser.parse_args()
     stage_approved(
         json.loads(args.catalog.read_text()),
@@ -291,4 +317,5 @@ if __name__ == "__main__":
         args.run,
         args.attempt,
         require_approved=args.require_approved,
+        native_release=args.native_release,
     )

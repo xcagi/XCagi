@@ -96,7 +96,8 @@ def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]
     return out
 
 
-def _load_json(path: Path) -> dict[str, Any] | None:
+def read_config_object(path: Path) -> dict[str, Any] | None:
+    """Read a UTF-8 config object, leaving domain-specific defaults to its caller."""
     try:
         if not path.is_file():
             return None
@@ -105,6 +106,9 @@ def _load_json(path: Path) -> dict[str, Any] | None:
     except RECOVERABLE_ERRORS:
         logger.debug("host_profile: failed to read %s", path, exc_info=True)
         return None
+
+
+_load_json = read_config_object
 
 
 def _validate_profile_schema(data: dict[str, Any]) -> list[str]:
@@ -412,6 +416,7 @@ def build_host_profile_api_payload() -> dict[str, Any]:
 
 
 __all__ = [
+    "read_config_object",
     "PROFILE_SCHEMA_VERSION",
     "resolve_fhd_config_dir",
     "load_host_profile",

@@ -260,8 +260,9 @@ def test_real_workflow_reconciles_approved_builds_and_only_releases_credentials_
     assert "github.event.workflow_run.conclusion == 'success'" in resolver["if"]
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in resolver["if"]
     assert "refs/heads/main" in resolver["if"]
-    assert "select_approved_build" in resolver["steps"][1]["run"]
-    assert "public_cohort_matches" in resolver["steps"][1]["run"]
+    assert "source_version" in resolver["steps"][1]["run"]
+    assert "status=success" in resolver["steps"][1]["run"]
+    assert "publication_state" in resolver["steps"][1]["run"]
     assert job["needs"] == "resolve-website"
     assert job["if"] == "needs.resolve-website.outputs.ready == 'true'"
     assert job["concurrency"]["group"] == "publish-release-website"
@@ -290,7 +291,10 @@ def test_real_workflow_reconciles_approved_builds_and_only_releases_credentials_
     assert body.count("steps.identity.outputs.") == 10 and "actions/artifacts/$id/zip" in body
     assert "build-artifacts.json" in body and "shasum -a 256" in body
     gate = next(i for i, s in enumerate(steps) if "stage_approved_downloads.py" in s.get("run", ""))
-    assert "--require-approved" in steps[gate]["run"]
+    assert "--native-release" in steps[gate]["run"]
+    assert "stage_desktop_ota.py" in steps[gate]["run"]
+    assert "--official-download-only" not in steps[gate]["run"]
+    assert server_steps[-1]["env"]["FHD_PUSH_OFFICIAL_MAIN_RELEASE"] == "1"
     access = [i for i, s in enumerate(steps) if "SERVER_SSH_KEY" in s.get("env", {})]
     assert len(access) == 1 and access[0] > gate
     for step in steps:
@@ -421,3 +425,88 @@ def test_automatic_reconciliation_skips_only_the_exact_public_cohort(promotion):
     assert public_cohort_matches(catalog, identity, pointer, manifest)
     entries["win"]["sha256"] = "0" * 64
     assert not public_cohort_matches(catalog, identity, pointer, manifest)
+
+
+def test_native_release_without_device_or_manual_approval(promotion):
+    catalog, _, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"] = []
+    stage_approved(*promotion, native_release=True)
+    assert len(list(stage.iterdir())) == 6
+
+
+def test_native_release_does_not_accept_unsigned_windows(promotion):
+    catalog, artifacts, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"] = []
+    proof = artifacts / "windows/windows-signing-receipt.json"
+    record = json.loads(proof.read_text())
+    record.update(signature_status="unsigned", authenticode_status="NotSigned")
+    proof.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="signed Windows"):
+        stage_approved(*promotion, native_release=True)
+    assert not list(stage.iterdir())
+
+
+def test_native_release_rejects_conflicting_catalog_bytes(promotion):
+    catalog, _, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"][0]["artifact_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="recorded native installer"):
+        stage_approved(*promotion, native_release=True)
+    assert not list(stage.iterdir())
+
+
+@pytest.mark.parametrize("fault", ["none", "wrong-key", "zip-digest", "feed-digest"])
+def test_unified_desktop_ota_uses_original_receipts_and_client_signature(promotion, monkeypatch, fault):
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import stage_desktop_ota as ota
+
+    catalog, artifacts, stage, version, sha, run, attempt = promotion
+    stage_approved(*promotion, native_release=True)
+    # This isolated fixture tests receipt/metadata logic, not native Apple codesign.
+    monkeypatch.setattr(ota, "verify_mac_zip", lambda *args: None)
+    for directory, filename, feed in (
+        ("windows", f"XCAGI-Enterprise-Setup-{version}-x64.exe", "latest.yml"),
+        ("macos-arm64", f"XCAGI-Enterprise-{version}-mac-arm64.zip", "latest-mac.yml"),
+        ("macos-x64", f"XCAGI-Enterprise-{version}-mac-x64.zip", "latest-mac.yml"),
+    ):
+        path = artifacts / directory / filename
+        if directory.startswith("macos"):
+            path.write_bytes(filename.encode())
+            proof = artifacts / "receipts" / directory / "SHA256SUMS"
+            with proof.open("a") as stream:
+                stream.write(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + filename + "\n")
+        digest = base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
+        (path.parent / feed).write_text(yaml.safe_dump({
+            "version": version.rsplit(".", 1)[0], "productVersion": version,
+            "buildSha": sha, "releaseId": f"xcagi-{version}-{sha}",
+            "sha512": digest, "path": filename,
+            "files": [{"url": filename, "sha512": digest, "size": path.stat().st_size}],
+        }))
+        if directory == "macos-x64" and fault == "zip-digest":
+            path.write_bytes(b"tampered")
+        if directory == "macos-x64" and fault == "feed-digest":
+            doc = yaml.safe_load((path.parent / feed).read_text())
+            doc["files"][0]["sha512"] = "bad"
+            (path.parent / feed).write_text(yaml.safe_dump(doc))
+    key = Ed25519PrivateKey.generate()
+    public = (Ed25519PrivateKey.generate() if fault == "wrong-key" else key).public_key()
+    pem = public.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    args = (artifacts, stage, version, sha, run, attempt, "2026-12-09T02:00:00Z", key, pem)
+    if fault != "none":
+        with pytest.raises(ValueError):
+            ota.stage_ota(*args)
+        assert not (stage / "latest.yml").exists()
+        assert not (stage / "latest-mac.yml").exists()
+        return
+    ota.stage_ota(*args)
+    for feed, count in (("latest.yml", 1), ("latest-mac.yml", 2)):
+        body, sig = (stage / feed).read_text().rstrip().rsplit("\nsignature: ed25519:", 1)
+        public.verify(base64.b64decode(sig), body.encode())
+        data = yaml.safe_load(body)
+        assert data["buildSha"] == sha and data["productVersion"] == version
+        assert len(data["files"]) == count and data["forceUpgrade"] is False
+        for row in data["files"]:
+            name = row["url"].rsplit("/", 1)[-1]
+            assert (stage / name).is_file()
+            assert row["sha512"] == ota.sha512(stage / name)

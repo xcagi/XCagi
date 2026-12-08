@@ -49,8 +49,8 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.CI_COMMIT_TOKEN || github.token }}
       REPO: ${{ github.repository }}
-      # Scheduled/event-driven signing requires an explicit repository configuration.
-      WINDOWS_SIGNING_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_signing_mode || vars.NIGHTLY_WINDOWS_SIGNING_MODE || 'unsigned' }}
+      # Automatic production delivery defaults to signed; explicit manual unsigned builds are candidates only.
+      WINDOWS_SIGNING_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_signing_mode || vars.NIGHTLY_WINDOWS_SIGNING_MODE || 'signed' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,7 +65,7 @@ jobs:
       - name: Validate Windows candidate signing mode
         run: |
           set -euo pipefail
-          case "${WINDOWS_SIGNING_MODE:-unsigned}" in
+          case "${WINDOWS_SIGNING_MODE:-signed}" in
             unsigned|signed) ;;
             *) echo "::error::Invalid Windows candidate signing mode (expected unsigned or signed)."; exit 1 ;;
           esac
@@ -178,6 +178,20 @@ jobs:
               git commit --amend --no-edit
             done
             if git push origin "$candidate:refs/heads/main"; then
+              # The dispatch below names "main", and a run created from a ref
+              # snapshot taken before this push lands builds the previous tip
+              # and rejects the candidate (run 48127573123). Wait until the
+              # remote reports the pushed commit, then release the output.
+              for wait in 1 2 3 4 5 6 7 8 9 10; do
+                if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$candidate" ]]; then
+                  break
+                fi
+                if [[ "$wait" == 10 ]]; then
+                  echo "::error::main does not report $candidate after push"
+                  exit 1
+                fi
+                sleep 3
+              done
               printf 'source_sha=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
               break
             fi
