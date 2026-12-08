@@ -59,10 +59,10 @@ def register_fastapi_routes(app, mod_id: str) -> None:
         return diagnostics()
 
     @router.get("/model-payment/entitlements")
-    def mod_entitlements():
+    def mod_entitlements(request: Request):
         from app.mod_sdk.host_services import entitlements
 
-        return entitlements()
+        return entitlements(request=request)
 
     @router.get("/model-payment/query/{out_trade_no}")
     def mod_query_trade(request: Request, out_trade_no: str):
