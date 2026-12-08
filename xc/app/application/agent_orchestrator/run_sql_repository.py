@@ -1312,6 +1312,22 @@ class SQLAlchemyAgentRunRepository:
         )
         record = db.get(AgentRunRecord, run.run_id, populate_existing=True)
         previous = self._record_to_run(record) if record is not None else None
+        if run.status == "waiting_user" or previous and previous.status in {"waiting_user", "blocked"}:
+            from app.application.agent_orchestrator.clarification import ClarificationAnswerError
+            from app.application.agent_orchestrator.clarification_deadlines import (
+                guard_answer,
+                publish_deadline,
+            )
+
+            if previous is not None:
+                if (previous.final_output.get("error_code") == "input_expired"
+                        and run.status not in {"blocked", "cancelled"} and not allow_plan_revision):
+                    raise ClarificationAnswerError("原补答已到期，请重新发起或核对原任务")
+                if guard_answer(previous, run, now=utc_now_iso()) and control_stops_execution(
+                    self._latest_control_record(db, previous.run_id)
+                ):
+                    raise ClarificationAnswerError("原任务已请求暂停或取消")
+            publish_deadline(run, previous)
         if preserve_subtask_contract(run, previous, allow_revision=allow_planning_replacement):
             publish_subtask_revision(db, self, run, previous)
         if checkpoint_recovery_at is not None:

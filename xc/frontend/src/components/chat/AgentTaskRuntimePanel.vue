@@ -171,8 +171,9 @@ const emit = defineEmits<{ refresh: []; open: []; approve: []; retry: []; pause:
 const controlLabels = { pause: '暂停', resume: '恢复', cancel: '取消', retry: '重试', approve: '审批' }
 const runId = computed(() => activeRunIdOfTask(props.task))
 const clarification = computed(() => {
-  if (!steps.value.some((step) => step.tool_id === 'clarify' && step.status === 'waiting_user')) return null
-  return payload.value.finalOutput?.clarification as ClarificationQuestion | undefined
+  const question = payload.value.finalOutput?.clarification as ClarificationQuestion | undefined
+  if (question?.input_status === 'input_expired') return question
+  return steps.value.some((step) => step.tool_id === 'clarify' && step.status === 'waiting_user') ? question : null
 })
 const payload = computed(() => (props.task.payload ?? {}) as AgentTaskPayload)
 const steps = computed(() => (Array.isArray(payload.value.steps) ? payload.value.steps : []))
