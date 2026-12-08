@@ -372,9 +372,14 @@ jobs:
             (.windows_interim_release | (.test_only != true or .version != $v)) and
             ([.release_history[0].deliveries[]? | select(.channel == "stable-ota" and .state == "withdrawn")] | length == 0)
           ' xc/config/download_release.json >/dev/null
-          python3 xc/scripts/package/stage_desktop_ota.py \
-            --artifacts artifacts --stage "$stage" --version "$VERSION" --sha "$RELEASE_SHA" \
-            --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --built-at "$BUILT_AT"
+          if [[ -n "${XCAGI_UPDATE_ED25519_PRIVATE_KEY:-}" ]]; then
+            python3 xc/scripts/package/stage_desktop_ota.py \
+              --artifacts artifacts --stage "$stage" --version "$VERSION" --sha "$RELEASE_SHA" \
+              --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --built-at "$BUILT_AT"
+          else
+            echo "::warning::XCAGI_UPDATE_ED25519_PRIVATE_KEY 未配置，本次跳过桌面 OTA feed 签名；官网安装包照常发布。"
+            echo "桌面 OTA feed 未更新：缺少 Ed25519 签名私钥。" >> "$GITHUB_STEP_SUMMARY"
+          fi
           unset XCAGI_UPDATE_ED25519_PRIVATE_KEY
           # Bind work-order links to the previous actual public pointer, not
           # the source candidate catalog. On same-build retries retain original links.
