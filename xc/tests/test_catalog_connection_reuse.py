@@ -215,3 +215,67 @@ async def test_market_catalog_incomplete_never_falls_back(monkeypatch, capture_c
     assert len(requests) == expected_calls
     fallback.assert_not_awaited()
     assert len(clients) == 1 and clients[0].is_closed
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "duplicate-page",
+        "duplicate-package",
+        "duplicate-version",
+        "duplicate-id",
+        "duplicate-trimmed",
+        "missing",
+        "blank",
+        "numeric-package",
+        "non-object",
+    ],
+)
+async def test_market_catalog_invalid_identity_never_yields_partial_rows(
+    monkeypatch, capture_clients, mode
+):
+    monkeypatch.setenv("XCAGI_CATALOG_USE_MARKET", "1")
+    monkeypatch.setenv("XCAGI_MARKET_CATALOG_URL", "https://market.example/catalog")
+    fallback = AsyncMock(return_value={"packages": [{"id": "stale"}]})
+    monkeypatch.setattr(catalog, "catalog_get_json", fallback)
+    requests = []
+
+    def respond(request):
+        start = int(request.url.params["offset"])
+        requests.append(start)
+        items = [
+            {"pkg_id": f"public-probe-{i}", "id": i + 1, "version": "2.0.0"}
+            for i in range(start, start + 200)
+        ]
+        if start:
+            if mode == "duplicate-page":
+                items = [
+                    {"pkg_id": f"public-probe-{i}", "id": i + 1, "version": "2.0.0"}
+                    for i in range(200)
+                ]
+            elif mode == "duplicate-package":
+                items[-1]["pkg_id"] = "public-probe-0"
+            elif mode == "duplicate-version":
+                items[-1].update(pkg_id="public-probe-0", version="3.0.0")
+            elif mode == "duplicate-id":
+                items[-1]["id"] = 1
+            elif mode == "duplicate-trimmed":
+                items[-1]["pkg_id"] = " public-probe-0 "
+            elif mode == "missing":
+                del items[-1]["pkg_id"]
+            elif mode == "blank":
+                items[-1]["pkg_id"] = " "
+            elif mode == "numeric-package":
+                items[-1]["pkg_id"] = 42
+            elif mode == "non-object":
+                items[-1] = "broken"
+        return httpx.Response(200, json={"items": items, "total": 400})
+
+    clients = capture_clients(respond)
+    with pytest.raises(HTTPException) as exc:
+        async for _ in catalog.iter_catalog_packages():
+            pytest.fail("incomplete public catalog must not yield partial rows")
+    assert exc.value.status_code == 502
+    assert requests == [0, 200]
+    fallback.assert_not_awaited()
+    assert len(clients) == 1 and clients[0].is_closed
