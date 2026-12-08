@@ -20,11 +20,11 @@ def contract_root() -> Path:
     return root
 
 
-# Pin the complete store server verified with the host, including wallet
-# receipt reads and the public company hall. The modman tree is independent.
+# Pin the reviewed market server (catalog publication, existing entitlements,
+# checkout and public advisor). The modman package has its own independent pin.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    "modstore_server": "6d15d75cbf41f27c7a8b16a3072308b41900f017",
+    "modstore_server": "7b4e0797028e75e26a290fd3078ffb851d3b6418",
     "modman": "661aba25303d1a1b964ddb7931fd2cf0ce8632de",
 }
 
