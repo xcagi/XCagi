@@ -113,7 +113,7 @@ describe('public reception', () => {
     }
   })
 
-  it('retries in place and hands the reviewed full reply to the questionnaire', async () => {
+  it('retries in place and preserves an advisor-owned plan without technical edits', async () => {
     const originalPath = location.pathname + location.search + location.hash
     const target = document.createElement('div')
     target.id = 'xc-career-advisor'
@@ -143,10 +143,18 @@ describe('public reception', () => {
       store.updateLastMessage({ content: '小X建议：选用系统包 package-v2', manifestRequirements: source })
       await nextTick()
       await wrapper.get('.career-advisor-solution-body button').trigger('click')
-      expect(wrapper.get<HTMLTextAreaElement>('#advisor-plan-summary').element.value).toBe(source)
-      await wrapper.get('#advisor-plan-summary').setValue(source + '，有差额通知会计')
+      expect(wrapper.find('#advisor-plan-summary').exists()).toBe(false)
+      expect(wrapper.get('.career-advisor-plan .career-advisor-markdown').text()).toContain('小X建议：选用系统包 package-v2')
+      expect(wrapper.get('.career-advisor-plan button[type="submit"]').text()).toBe('继续获取正式报价')
+      expect(applyAdvisorSummary).toHaveBeenCalledTimes(1)
       await wrapper.get('.career-advisor-plan').trigger('submit')
-      expect(applyAdvisorSummary).toHaveBeenLastCalledWith(source + '，有差额通知会计', 'workflow')
+      expect(applyAdvisorSummary).toHaveBeenLastCalledWith(source, 'workflow')
+      await wrapper.get('.career-advisor-solution-body button').trigger('click')
+      const revise = wrapper.findAll('.career-advisor-plan button').find(button => button.text() === '调整业务需求')!
+      expect(revise.exists()).toBe(true)
+      await revise.trigger('click')
+      expect(wrapper.find('.career-advisor-plan').exists()).toBe(false)
+      expect(applyAdvisorSummary).toHaveBeenCalledTimes(2)
     } finally {
       wrapper.unmount()
       delete window.XcContactIntake

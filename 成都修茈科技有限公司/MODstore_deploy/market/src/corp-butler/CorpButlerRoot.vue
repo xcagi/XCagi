@@ -38,7 +38,7 @@
             <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
               :disabled="agentStore.isLoading" :aria-label="publicRole === 'x' ? '小X，切换小C客服' : '小C，切换小X咨询'"
               @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
-            <span>{{ publicRole === 'x' ? 'AI 职业顾问 · 企业方案咨询' : 'AI 客服 · 公开产品咨询' }}</span>
+            <span>{{ publicRole === 'x' ? 'AI 企业解决方案架构师' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
           <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">清空咨询</button>
           <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
@@ -50,7 +50,7 @@
             <span class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ publicRole === 'x' ? '小X' : '小C' }}</strong>
-              <p v-if="publicRole === 'x'">你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会帮你梳理适合的模块、AI 员工、实施步骤和费用边界。</p>
+              <p v-if="publicRole === 'x'">你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会为你设计业务方案、匹配模块和 AI 员工、核算费用。技术选型和核验由我负责。</p>
               <p v-else>你好，我是小C。可以直接问产品、使用方法和售后政策。登录后可以查看自己的工单、订单并提交需要跟进的问题。</p>
               <div v-if="!advisorMessages.length" class="career-advisor-quick" aria-label="快捷咨询">
                 <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="chooseAdvisorPrompt(prompt)">{{ prompt }} <span aria-hidden="true">↗</span></button>
@@ -67,7 +67,7 @@
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
               <button v-if="publicRole === 'x' && msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
-                type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">整理为需求草稿</button>
+                type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">{{ msg.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
               <div v-if="msg.isError && msg.id === failedAdvisorTurn?.reply.id" class="career-advisor-recovery">
                 <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorTurn">重新发送</button>
                 <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="editAdvisorQuestion">编辑问题</button>
@@ -93,25 +93,30 @@
       <aside v-if="publicRole === 'x'" class="career-advisor-solution" aria-labelledby="advisor-solution-title">
         <header class="career-advisor-solution-heading">
           <h2 id="advisor-solution-title">企业解决方案</h2>
-          <span role="status">{{ reviewingPlan ? '草稿待确认' : latestAdvisorReply ? '待整理需求' : '等待咨询' }}</span>
+          <span role="status">{{ reviewingPlan ? '确认业务范围' : latestAdvisorReply?.manifestRequirements ? '方案建议已生成' : latestAdvisorReply ? '咨询建议' : '等待咨询' }}</span>
         </header>
         <form v-if="reviewingPlan" class="career-advisor-plan" @submit.prevent="transferAdvisorPlan">
           <div class="career-advisor-plan-heading">
-            <label for="advisor-plan-summary">核对需求草稿</label>
+            <h3 v-if="reviewingWorkflow">小X设计的方案</h3>
+            <label v-else for="advisor-plan-summary">确认业务需求</label>
             <button type="button" class="career-advisor-text-action" @click="reviewingPlan = false">取消</button>
           </div>
-          <textarea id="advisor-plan-summary" ref="planInput" v-model="planSummary" :maxlength="MAX_PUBLIC_REPLY_LENGTH * 2" rows="7"></textarea>
-          <small>{{ planLength }} / {{ MAX_PUBLIC_REPLY_LENGTH }} 字 · 确认后带入原需求表，不会自动提交。</small>
-          <button type="submit" class="career-advisor-send" :disabled="!planSummary.trim() || planLength > MAX_PUBLIC_REPLY_LENGTH">确认并填写</button>
+          <div v-if="reviewingWorkflow" ref="planView" tabindex="-1" class="career-advisor-markdown career-advisor-suggestion" v-html="renderMarkdown(planPresentation)" />
+          <textarea v-else id="advisor-plan-summary" ref="planInput" v-model="planSummary" :maxlength="MAX_PUBLIC_REPLY_LENGTH * 2" rows="7"></textarea>
+          <p v-if="reviewingWorkflow" class="career-advisor-note">模块选型、定制判断、费用与技术核验由小X和修茈科技负责。您只需确认业务方向；正式报价及授权另行确认。</p>
+          <button v-if="reviewingWorkflow" type="button" class="career-advisor-text-action" @click="returnToAdvisorChat">调整业务需求</button>
+          <small v-if="!reviewingWorkflow">{{ planLength }} / {{ MAX_PUBLIC_REPLY_LENGTH }} 字 · 确认后带入原需求表，不会自动提交。</small>
+          <small v-else>继续后保留小X生成的原始方案与业务需求，不会自动提交、收费或授权安装。</small>
+          <button type="submit" class="career-advisor-send" :disabled="!planSummary.trim() || planLength > MAX_PUBLIC_REPLY_LENGTH">{{ reviewingWorkflow ? '继续获取正式报价' : '确认并填写' }}</button>
           <p v-if="handoffError" role="alert">{{ handoffError }}</p>
         </form>
         <div v-else class="career-advisor-solution-body">
           <template v-if="latestAdvisorReply">
-            <h3>最近咨询建议</h3>
+            <h3>{{ latestAdvisorReply.manifestRequirements ? '小X设计的企业解决方案' : '最近咨询建议' }}</h3>
             <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderMarkdown(latestAdvisorReply.content)" />
-            <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply)">整理为需求草稿</button>
+            <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply)">{{ latestAdvisorReply.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
           </template>
-          <p v-else>在对话中描述企业现状、希望解决的问题和目标。你可以将咨询建议整理为需求草稿，确认后交给顾问跟进。</p>
+          <p v-else>在对话中描述企业现状、希望解决的问题和目标。小X负责设计业务流程、配置模块和AI员工；您只需确认业务方向和最终报价。</p>
         </div>
         <footer class="career-advisor-solution-footer">
           <a href="#full-inquiry">直接填写企业需求</a>
@@ -242,6 +247,8 @@ function invalidateSupportOwner() {
   xDraft.value = ''
   cDraft.value = ''
   planSummary.value = ''
+  planPresentation.value = ''
+  reviewingWorkflow.value = false
   reviewingPlan.value = false
 }
 function supportOwnerStorageChanged(event: StorageEvent) {
@@ -320,9 +327,11 @@ watch(
 )
 const reviewingPlan = ref(false)
 const planSummary = ref('')
+const planPresentation = ref('')
 const reviewingWorkflow = ref(false)
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
+const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
 
 function clearAdvisor() {
@@ -332,6 +341,8 @@ function clearAdvisor() {
   if (publicRole.value === 'x') {
     reviewingPlan.value = false
     planSummary.value = ''
+    planPresentation.value = ''
+    reviewingWorkflow.value = false
     handoffError.value = ''
   }
 }
@@ -339,19 +350,30 @@ function clearAdvisor() {
 async function reviewAdvisorPlan(message: AgentMessage) {
   reviewingWorkflow.value = Boolean(message.manifestRequirements)
   planSummary.value = message.manifestRequirements || message.content
+  planPresentation.value = reviewingWorkflow.value ? message.content : ''
   reviewingPlan.value = true
   advisorPane.value = 'plan'
   handoffError.value = planLength.value > MAX_PUBLIC_REPLY_LENGTH
-    ? `完整方案已保留。需求表最多接收 ${MAX_PUBLIC_REPLY_LENGTH} 字，请编辑后确认。`
+    ? (reviewingWorkflow.value ? '完整方案已保留，超过需求表容量。请回到对话让小X分阶段设计。' : `完整需求已保留。需求表最多接收 ${MAX_PUBLIC_REPLY_LENGTH} 字，请编辑后确认。`)
     : ''
   await nextTick()
-  planInput.value?.focus()
+  if (reviewingWorkflow.value) planView.value?.focus()
+  else planInput.value?.focus()
+}
+
+async function returnToAdvisorChat() {
+  reviewingPlan.value = false
+  advisorPane.value = 'chat'
+  await nextTick()
+  advisorInput.value?.focus()
 }
 
 function transferAdvisorPlan() {
   const summary = planSummary.value.trim()
   if (!summary || planLength.value > MAX_PUBLIC_REPLY_LENGTH) {
-    handoffError.value = `请将需求草稿调整为 1–${MAX_PUBLIC_REPLY_LENGTH} 字；完整咨询方案仍保留在对话中。`
+    handoffError.value = reviewingWorkflow.value
+      ? '方案无法完整带入需求表，请回到对话让小X分阶段设计。'
+      : `请将业务需求调整为 1–${MAX_PUBLIC_REPLY_LENGTH} 字；完整咨询仍保留在对话中。`
     return
   }
   const form = getBridge()
@@ -363,7 +385,7 @@ function transferAdvisorPlan() {
     ? form.applyAdvisorSummary(summary, 'workflow')
     : form.applyAdvisorSummary(summary)
   if (!applied) {
-    handoffError.value = '请在当前问卷中核对或编辑已有说明。'
+    handoffError.value = '当前需求表已有内容或暂不可用。请保留已有业务说明，返回咨询后再提交；无需修改技术方案。'
     return
   }
   handoffError.value = ''

@@ -194,16 +194,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     const text = typeof summary === 'string' ? summary.trim() : ''
     const note = form.elements.extraNote
     if (!text || csIntake.active || isSubmitted() || !note || Array.from(text).length > maxAdvisorNoteCharacters) return false
-    if (note.value && note.value !== lastAdvisorSummary) return false
-    state.extraNote = text
-    note.value = text
+    const advisorOwnsPlan = kind === 'workflow'
+    if (!advisorOwnsPlan) {
+      if (note.value && note.value !== lastAdvisorSummary) return false
+      state.extraNote = text
+      note.value = text
+    }
+    // Keep the advisor's full planning input separate from editable business
+    // answers. The lead's existing message is the source for the server's
+    // manifest rebuild; the questionnaire carries additional customer facts.
     lastAdvisorSummary = text
-    useReviewedWorkflow = kind === 'workflow'
+    useReviewedWorkflow = advisorOwnsPlan
     revealContactPanel('#full-inquiry')
     const notice = document.getElementById('advisor-intake-notice')
     if (notice) {
       notice.textContent = useReviewedWorkflow
-        ? '已带入您确认的原需求。「计划」里的补充说明将用于匹配模块，提交前可以修改。'
+        ? '已保留小X设计的完整方案和原始需求。您只需补充实际业务信息，技术选型、兼容性与报价由修茈科技负责。'
         : '已带入您确认的方案摘要。可在「计划」中修改，提交前可再次核对。'
       notice.hidden = false
       notice.focus()
@@ -385,8 +391,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       setError('integrationNote', '请简单写一下要对接什么系统')
       ok = false
     } else setError('integrationNote', '')
-    if (useReviewedWorkflow && !state.extraNote.trim()) {
-      setError('extraNote', '请填写本次要匹配模块的业务需求。')
+    if (useReviewedWorkflow && !lastAdvisorSummary?.trim()) {
+      setError('extraNote', '方案尚未完整带入，请回到小X咨询重新获取方案。')
       ok = false
     } else if (Array.from(state.extraNote).length > maxAdvisorNoteCharacters) {
       setError('extraNote', `补充说明最多接收 ${maxAdvisorNoteCharacters} 字，请精简后继续。`)
@@ -479,6 +485,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       ['桌面系统', state.desktopOs === 'mac' ? 'macOS' : state.desktopOs === 'win' ? 'Windows' : '—'],
       ['手机端安装包', state.needMobile ? '需要 Android APK' : '暂不需要'],
       ['系统对接', integration],
+      ...(useReviewedWorkflow ? [['小X方案', '完整方案已保留，随本次需求一并提交；技术核验由修茈科技负责。']] : []),
       ['补充说明', state.extraNote || '—'],
       ['隐私同意', state.privacyAgreed ? '已同意' : '未同意'],
     ]
@@ -1476,7 +1483,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         email: state.email,
         phone: state.phone,
         company: state.company,
-        message: useReviewedWorkflow ? state.extraNote : questionnaire,
+        message: useReviewedWorkflow ? lastAdvisorSummary : questionnaire,
         ...(useReviewedWorkflow ? { questionnaire } : {}),
         source: document.getElementById('xc-career-advisor') || lastAdvisorSummary ? 'solutions' : csIntake.active ? 'cs_intake' : tracking.source || 'contact',
         desktop_os: state.desktopOs,

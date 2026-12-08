@@ -219,6 +219,10 @@ async def test_natural_enterprise_solution_and_budget_revision_round_trip(catalo
         assert f"客户预算 ¥{budget}" in response["content"]
         assert "已匹配公开商品去重标价合计：¥3600.00" in response["content"]
         assert "领取本方案对应的企业邀请码" in response["content"] and "MXE1-" not in response["content"]
+        assert "请核对是否可用现有配置" not in response["content"]
+        assert "我负责业务流程、模块与AI员工选型" in response["content"]
+        assert "验收标准：" in response["content"]
+        assert "需求依据：" not in response["content"]
         if len(turns) == 2:
             assert "已超过预算" in response["content"] and revision in submitted
         else:
@@ -303,3 +307,60 @@ async def test_insufficient_requirement_asks_one_question_without_fake_manifest(
     assert result["content"] == "您最希望先解决哪一项业务问题？"
     assert "manifest_draft" not in result
     dispatch.assert_awaited_once()
+
+
+
+@pytest.mark.parametrize("technical_question", [
+    "请您核对是否需要定制开发？",
+    "您希望使用哪些模块？",
+    "请客户判断软件版本兼容性？",
+])
+def test_planner_rejects_technical_decisions_delegated_to_customer(technical_question):
+    from modstore_server.solution_manifest import semantic_requirements
+
+    with pytest.raises(ValueError, match="技术选型和核验由小X负责"):
+        semantic_requirements([CUSTOMER_QUESTION], json.dumps({"clarifying_question": technical_question}))
+    data = _semantic_fixture([CUSTOMER_QUESTION])
+    data["steps"][0]["action"] = technical_question
+    with pytest.raises(ValueError, match="技术选型和核验由小X负责"):
+        semantic_requirements([CUSTOMER_QUESTION], json.dumps(data))
+
+
+def test_public_solution_distinguishes_verified_items_from_company_owned_gaps():
+    from modstore_server.solution_manifest import workflow_reply
+
+    action = "能力：库存管理；工作：同步网店库存；输入：订单；产出：库存表；验收：库存差额为零；前置环节：无；需求依据：1"
+    draft = {"steps": [{"action": action, "items": [
+        {"kind": "custom", "status": "pending_custom", "name": "三店库存同步"},
+    ]}]}
+    reply = workflow_reply(draft)
+    assert "**1. 同步网店库存**" in reply
+    assert "输入：订单" in reply and "验收标准：库存差额为零" in reply
+    assert "需求依据：" not in reply and "能力：库存管理" not in reply
+    assert "正式报价前由小X和修茈科技技术团队评估" in reply
+    assert "暂不列入已核实安装清单" in reply
+    assert "您只需确认最终范围、报价与授权" in reply
+    assert "请核对是否可用现有配置" not in reply
+
+
+@pytest.mark.asyncio
+async def test_technical_handoff_is_replanned_before_client_receives_it(catalogue, monkeypatch):
+    import modstore_server.agent_butler_api as facade
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    dispatch = AsyncMock(side_effect=[
+        {"ok": True, "finish_reason": "stop", "content": json.dumps(
+            {"clarifying_question": "请您核对是否需要定制开发？"}, ensure_ascii=False)},
+        {"ok": True, "finish_reason": "stop", "content": json.dumps(
+            _semantic_fixture([CUSTOMER_QUESTION]), ensure_ascii=False)},
+    ])
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    request = CorpChatDTO(page_id="solutions", messages=[
+        ButlerMessageDTO(role="user", content=CUSTOMER_QUESTION)
+    ])
+    reply = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
+    assert dispatch.await_count == 2
+    assert reply["manifest_draft"]["steps"]
+    assert "请您核对是否需要定制开发" not in reply["content"]
