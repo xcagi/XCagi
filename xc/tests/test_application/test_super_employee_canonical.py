@@ -468,7 +468,6 @@ def test_factory_rotation_cannot_use_old_approval(core, monkeypatch):
 
 def test_platform_scope_exception_never_admits_business_mutations_without_tenant(core):
     from app.application.capability_catalog import _approval_required_actions, workflow_registry
-
     from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
 
     registry = workflow_registry(core.context)
@@ -680,3 +679,41 @@ def test_approved_envelope_round_trips_through_original_desktop_queue(
         },
     )
     assert report["status"] == "verified", report
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_stream", [False, True], ids=["json-first", "sse-first"])
+async def test_mobile_explicit_host_replays_same_run_without_para(core, monkeypatch, first_stream):
+    from app.fastapi_routes import mobile_api_extensions as routes
+    from app.fastapi_routes.mobile_extensions.models import CodexSuperEmployeeMobileMessageBody
+
+    monkeypatch.delenv("PARA_MESHCENTRAL_URL", raising=False)
+    monkeypatch.delenv(FACTORY_TOKEN_ENV, raising=False)
+    monkeypatch.setattr(routes, "CodexSuperEmployeeService", lambda: core.service)
+    principal = SimpleNamespace(id=core.actor.user_id)
+    body = {
+        "message": "inspect",
+        "context": {"request_id": "mobile-host-intent", "device_scope": "local_device"},
+    }
+
+    async def submit(stream):
+        if not stream:
+            result = await routes.mobile_admin_codex_super_employee_invoke(
+                core.actor.request, CodexSuperEmployeeMobileMessageBody(**body), principal
+            )
+            return result["data"]
+        response = await routes.mobile_admin_codex_super_employee_stream(
+            core.actor.request, body, principal
+        )
+        wire = b"".join([chunk async for chunk in response.body_iterator]).decode()
+        frames = [json.loads(line[6:]) for line in wire.splitlines() if line.startswith("data: ")]
+        return frames[-1]["result"]
+
+    first = await submit(first_stream)
+    assert first["execution_state"] == "waiting_approval", first
+    replay = await submit(not first_stream)
+    assert replay["run_id"] == first["run_id"]
+    run = core.repo.get(first["run_id"])
+    assert run.steps[0].params["transport"] == ("cli_stream" if first_stream else "host_cli")
+    assert len(core.repo.list_recent()) == 1
+    assert run.steps[0].attempt_count == 0 and not run.tool_calls

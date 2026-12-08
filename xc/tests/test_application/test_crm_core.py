@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
@@ -298,3 +298,113 @@ def test_erp_refusal_preserves_other_versions_inside_caller_transaction(database
         assert cancelled.value.status == 409
         assert [version["state"] for version in crm.list_quotes(oid)["data"]] == ["quote", "cancel"]
         assert crm.get_record("opportunities", oid)["stage"] == "proposal"
+
+def _confirmed_quote(crm, name):
+    lead = crm.create("leads", {"name": name})
+    oid = crm.convert_lead(lead["id"], {})["opportunity"]["id"]
+    crm.quote_opportunity(oid, quote(20))
+    return oid, crm.confirm_quote(oid, 1)["quote"]
+
+
+def _check_cancellation_race(database):
+    from app.application.sales_lifecycle_service import SalesLifecycleService
+
+    with workspace(database) as crm:
+        oid, original = _confirmed_quote(crm, "成交后取消")
+    order_id = original["id"]
+    with workspace(database) as crm:
+        assert crm.confirm_quote(oid, 1)["quote"]["state"] == "confirmed"
+
+    # SQLite first reserves the database writer at the opportunity. PostgreSQL
+    # locks that row independently, then waits on the ERP row held by cancellation.
+    target = m.CrmOpportunity if database.dialect.name == "sqlite" else m.SalesOrder
+    attempted = Event()
+
+    def before_statement(_conn, _cursor, _sql, _params, context, _many):
+        statement = getattr(context.compiled, "statement", None)
+        if getattr(statement, "is_update", False) and statement.table.name == target.__tablename__:
+            attempted.set()
+
+    def replay():
+        with pytest.raises(CrmError) as conflict, workspace(database) as crm:
+            crm.confirm_quote(oid, 1)
+        return conflict.value
+
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            with workspace(database) as crm:
+                SalesLifecycleService(crm.db, tenant_id=11).cancel(order_id)
+                event.listen(database, "before_cursor_execute", before_statement)
+                future = pool.submit(replay)
+                assert attempted.wait(10)
+                assert not future.done()
+            error = future.result(timeout=10)
+    finally:
+        if event.contains(database, "before_cursor_execute", before_statement):
+            event.remove(database, "before_cursor_execute", before_statement)
+    assert error.status == 409
+    assert error.detail["order_state"] == "cancel"
+    assert error.detail["order_id"] == order_id
+    with workspace(database, tenant=12) as other:
+        with pytest.raises(CrmError) as hidden:
+            other.confirm_quote(oid, 1)
+        assert hidden.value.status == 404
+    with workspace(database) as crm:
+        versions = crm.list_quotes(oid)
+        assert versions["total"] == 1
+        receipt = versions["data"][0]
+        assert (receipt["id"], receipt["version"], receipt["state"]) == (order_id, 1, "cancel")
+        assert receipt["confirm_date"] == original["confirm_date"] and receipt["cancel_date"]
+        history = crm.get_record("opportunities", oid)
+        assert history["stage"] == "won" and history["quote_id"] == order_id
+        assert history["amount"] == "40.00"
+        assert crm.summary()["won_opportunities"] == 1
+
+
+def test_confirmation_replay_during_erp_cancellation(database):
+    _check_cancellation_race(database)
+
+
+def test_postgres_confirmation_replay_during_erp_cancellation():
+    import os
+
+    from sqlalchemy.engine import make_url
+
+    url = os.environ.get("XCAGI_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("requires CI PostgreSQL service")
+    target = make_url(url)
+    assert target.get_backend_name() == "postgresql" and (target.database or "").endswith("_test")
+    schema = "crm_replay_" + uuid4().hex
+    admin = create_engine(target)
+    engine = create_engine(target, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        with admin.begin() as db:
+            db.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+        Base.metadata.create_all(engine)
+        with Session(engine) as db, db.begin():
+            db.add_all([m.Tenant(id=i, code=f"T-{i}", name=f"CRM-{i}") for i in (11, 12)])
+        _check_cancellation_race(engine)
+    finally:
+        engine.dispose()
+        with admin.begin() as db:
+            db.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+        admin.dispose()
+
+
+def test_won_retry_preserves_independent_fulfillment_invoice_and_payment(database):
+    with workspace(database) as crm:
+        oid, original = _confirmed_quote(crm, "已履约成交")
+        order = crm.db.get(m.SalesOrder, original["id"])
+        order.items[0].delivered_quantity = order.items[0].ordered_quantity
+        order.invoice_status, order.payment_state = "invoiced", "paid"
+        order.paid_amount = order.total_amount
+        order.advance("paid")
+    with workspace(database) as crm:
+        receipt = crm.confirm_quote(oid, 1)["quote"]
+        assert receipt["state"] == "confirmed" and receipt["confirm_date"] == original["confirm_date"]
+        assert (receipt["fulfillment"], receipt["invoice_status"], receipt["payment_state"]) == (
+            "delivered",
+            "invoiced",
+            "paid",
+        )
