@@ -377,8 +377,12 @@ async def _apply_private_patch(
         staged.write_bytes(before)
         if os.name == "posix":
             staged.chmod(stat.S_IMODE(original.st_mode))
+        # A global autocrlf=true must not change an LF source into CRLF on checkout.
+        crlf = before.count(b"\r\n")
+        only_crlf = crlf > 0 and crlf == before.count(b"\n")
+        git = ["git"] if only_crlf else ["git", "-c", "core.autocrlf=false"]
         result = await ports.run(
-            ["git", "apply", str(patch_file)],
+            [*git, "apply", str(patch_file)],
             cwd=directory,
             timeout=15,
             env={"GIT_CEILING_DIRECTORIES": str(directory.parent)},

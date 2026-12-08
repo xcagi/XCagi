@@ -168,21 +168,23 @@ def test_undo_preserves_original_bytes_and_rejects_corrupted_backup(tmp_path):
 
 
 @pytest.mark.parametrize("delete", [False, True])
-def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, delete):
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, delete, ending):
     target = tmp_path / "notes.txt"
-    target.write_bytes(b"old\n")
+    original = b"old" + ending
+    target.write_bytes(original)
     ctx = {"workspace_root": str(tmp_path)}
 
     async def git_run(args, *, cwd, timeout, env=None):
         if "--check" not in args:
             assert cwd.resolve() != tmp_path.resolve()
-            assert (cwd / target.name).read_bytes() == target.read_bytes() == b"old\n"
+            assert (cwd / target.name).read_bytes() == target.read_bytes() == original
             assert Path(args[-1]).read_bytes() == patch.encode("utf-8")
             snapshots = list(preview.snapshot_root(target, ctx).glob("*.bak"))
             assert len(snapshots) == 1
-            assert snapshots[0].read_bytes() == b"old\n"
+            assert snapshots[0].read_bytes() == original
         result = subprocess.run(
-            args,
+            [args[0], "-c", "core.autocrlf=true", *args[1:]],
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -200,6 +202,8 @@ def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, 
     written = run(patch_file(ports, {"confirm": True, "path": target.name, "patch": patch}, ctx))
     assert written["ok"] is True
     assert target.exists() is not delete
+    if not delete:
+        assert target.read_bytes() == b"new" + ending
     restored = run(
         patch_file(
             ports,
@@ -208,7 +212,7 @@ def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, 
         )
     )
     assert restored["ok"] is True
-    assert target.read_bytes() == b"old\n"
+    assert target.read_bytes() == original
 
 
 def test_host_budget_blocks_write_and_retains_undo_after_reopen(tmp_path, monkeypatch):
