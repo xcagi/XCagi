@@ -4,8 +4,11 @@ import os
 import uuid
 from pathlib import Path
 
+import pytest
 
-def test_internal_ensure_enterprise_profile_grants_only_requested_mods(client, monkeypatch):
+
+@pytest.mark.parametrize("mod_id", ["coating-industry", "xcagi-bi"])
+def test_internal_ensure_enterprise_profile_grants_only_requested_mods(client, monkeypatch, mod_id):
     monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "unit-test-internal-key")
 
     from modstore_server.auth_service import register_user
@@ -19,7 +22,7 @@ def test_internal_ensure_enterprise_profile_grants_only_requested_mods(client, m
         json={
             "market_user_id": int(user.id),
             "display_name": username,
-            "mod_ids": ["coating-industry", "coating-industry"],
+            "mod_ids": [mod_id, mod_id],
         },
         headers={"X-Internal-Api-Key": os.environ["XCAGI_MARKET_INTERNAL_API_KEY"]},
     )
@@ -28,9 +31,9 @@ def test_internal_ensure_enterprise_profile_grants_only_requested_mods(client, m
     body = res.json()
     assert body["ok"] is True
     assert body["is_enterprise"] is True
-    assert body["mod_ids"] == ["coating-industry"]
-    assert body["added_mod_ids"] == ["coating-industry"]
-    assert sorted(get_user_mod_ids(int(user.id))) == ["coating-industry"]
+    assert body["mod_ids"] == [mod_id]
+    assert body["added_mod_ids"] == [mod_id]
+    assert sorted(get_user_mod_ids(int(user.id))) == [mod_id]
 
 
 def _register_seed_package(tmp_path: Path):

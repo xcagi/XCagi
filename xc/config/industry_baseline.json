@@ -9,6 +9,7 @@
     "xcagi-office-employee-pack-bridge"
   ],
   "system_mod_ids": [
+    "xcagi-bi",
     "attendance-industry",
     "xcagi-crm"
   ],
@@ -528,6 +529,7 @@
     "xcagi-neuro-bus-bridge": "智能生态事件总线",
     "accessories-packaging-industry": "饰品包装行业包",
     "attendance-industry": "通用考勤模块",
+    "xcagi-bi": "BI 商业智能分析",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-erp-domain-bridge": "ERP 业务菜单与 API 门面",
     "xcagi-core-workflow-employees": "工作流员工侧栏桥接",

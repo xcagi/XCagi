@@ -170,10 +170,10 @@ def test_legacy_export_without_roster_reserves_only_store_employee_sources(tmp_p
     assert run("check", "--mod", "store-auditor").returncode != 0
 
 
-def test_crm_market_packages_cannot_be_copied_into_the_flat_host_export(tmp_path):
+def test_optional_system_packages_cannot_be_copied_into_the_flat_host_export(tmp_path):
     from scripts.dev.mods_ssot import compare_mod, sync_mod
 
-    for mid in ("xcagi-crm", "xcagi-crm-after-sales", "xcagi-crm-sales-planning"):
+    for mid in ("xcagi-bi", "xcagi-crm", "xcagi-crm-after-sales", "xcagi-crm-sales-planning"):
         assert compare_mod(mid, export_root=tmp_path) == []
         with pytest.raises(SystemExit, match="不允许导出"):
             sync_mod(mid, dry_run=True, prune=False, export_root=tmp_path)
