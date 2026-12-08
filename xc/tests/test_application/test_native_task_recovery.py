@@ -34,10 +34,7 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
 from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode, plan_to_dict
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.test_application.test_recovery_strategy_evaluation import (
-    _inject_sql_snapshot,
-    _pending_adoption,
-)
+from tests.fixtures.recovery_adoption import inject_sql_snapshot, pending_adoption
 from tests.test_application.test_recovery_strategy_evaluation import (
     recovery_facts as recovery_facts,
 )
@@ -840,10 +837,10 @@ def _adopted_outcome(facts, source, outcome, monkeypatch):
 
     repo = facts.repository
     previous = facts.make(parent="adopted-after-restart", outcome="baseline")
-    run = _pending_adoption(facts, source, previous)
+    run = pending_adoption(facts, source, previous)
     assert len([e for e in run.events if e.event_type == "recovery.strategy_adopted"]) == 1
     run.status = "running"
-    _inject_sql_snapshot(facts, run)
+    inject_sql_snapshot(facts, run)
     runtime = facts.runtimes[run.run_id]
     runner = runtime.runner
     runner.repository = repo
