@@ -77,7 +77,6 @@ def test_two_processes_commit_same_received_page_once(store):
     assert _physical_state(path) == (["1", "4"], 4)
 
 
-
 def test_remote_pull_rejects_unconfirmed_pages_and_replays_after_recovery(store):
     from app.domain.shared_services.xcmax_sync_service import pull_from_remote
 
