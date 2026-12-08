@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.subtask_contracts import (
     CONTRACT_KEY,
@@ -14,6 +14,9 @@ from app.application.agent_orchestrator.subtask_contracts import (
 )
 from app.domain.task_lifecycle.budget import extract_ai_cost_budget_units
 from app.domain.task_lifecycle.subtask_contract import SubtaskContractError, validate_contract
+
+if TYPE_CHECKING:
+    from app.application.agent_orchestrator.run_models import AgentRun
 
 
 def lock_subtask_parent(db: Any, run: Any) -> None:
@@ -306,7 +309,7 @@ def publish_subtask_revision(db: Any, repository: Any, run: Any, previous: Any) 
     repository.save_in_session(db, parent)
 
 
-def check_subtask_write(db: Any, repository: Any, run_id: str) -> None:
+def check_subtask_write(db: Any, repository: Any, run_id: str) -> AgentRun:
     """Hold original ancestor controls through the existing business transaction."""
     from app.db.models.agent import AgentRunRecord
 
@@ -335,6 +338,7 @@ def check_subtask_write(db: Any, repository: Any, run_id: str) -> None:
         read_control=lambda identity: _read_control(db, identity),
         check_uncontracted_control=True,
     )
+    return run
 
 
 import copy

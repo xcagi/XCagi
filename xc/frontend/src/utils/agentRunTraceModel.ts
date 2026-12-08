@@ -19,6 +19,7 @@
  */
 
 import type { AgentRunEvent, ExecutionObservation } from '@/api/agentRuns'
+import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
 import { normalizeTaskDisplayText } from '@/utils/chatTaskLabels'
 import { asString, asNonNegativeNumber, asRecord } from '@/utils/typeGuards'
 
@@ -105,11 +106,11 @@ export function pendingTraceApproval(trace?: AgentRunTraceData) {
 
 /** Apply a bound business receipt without inventing successful tool receipts. */
 export function withAgentRunReceipt(trace: AgentRunTraceData, action: string): AgentRunTraceData {
-  const status: TracePhaseStatus = action === 'completed' ? 'success'
-    : action === 'failed' ? 'failed'
+  const status: TracePhaseStatus = ['completed', 'succeeded'].includes(action) ? 'success'
+    : ['failed', 'timed_out'].includes(action) ? 'failed'
       : ['cancelled', 'interrupted'].includes(action) ? 'cancelled'
         : ['blocked', 'rejected'].includes(action) ? 'blocked' : action === 'paused' ? 'paused' : 'waiting'
-  return { ...trace, status, terminal: ['completed', 'failed', 'cancelled', 'interrupted', 'rejected'].includes(action),
+  return { ...trace, status, terminal: AGENT_TERMINAL_STATES.has(action) || action === 'interrupted',
     pending_approval: ['waiting_approval', 'waiting_user'].includes(action) ? trace.pending_approval : undefined,
     phases: trace.phases.map(phase => phase.status !== 'running' ? phase : {
       ...phase, status: phase.kind === 'tool' ? 'waiting' : status,
@@ -285,7 +286,7 @@ export function buildAgentRunTraceFromEvents(events: AgentRunEvent[], runId: str
     traceId ||= observation.trace_id
     if (type.startsWith('run.')) {
       runObservation = { ...runObservation, ...observation }
-      if (type === 'run.completed' || (type === 'run.observed' && data.status === 'completed')) {
+      if (type === 'run.completed' || (type === 'run.observed' && ['completed', 'succeeded'].includes(asString(data.status)))) {
         delete runObservation.error_code
         delete runObservation.error_type
       }
@@ -299,14 +300,14 @@ export function buildAgentRunTraceFromEvents(events: AgentRunEvent[], runId: str
       const observedStatus = pickString(data, 'status')
       const statuses: Record<string, TracePhaseStatus> = {
         queued: 'running', planning: 'running', running: 'running', retrying: 'running',
-        completed: 'success', failed: 'failed', blocked: 'blocked', waiting_user: 'waiting',
+        completed: 'success', succeeded: 'success', failed: 'failed', timed_out: 'failed', blocked: 'blocked', waiting_user: 'waiting',
         waiting_input: 'waiting', waiting_auth: 'waiting', waiting_approval: 'waiting',
         paused: 'paused', cancelled: 'cancelled', rejected: 'blocked',
       }
       if (statuses[observedStatus]) {
         if (!['waiting_user', 'waiting_approval'].includes(observedStatus)) pendingApproval = undefined
         status = statuses[observedStatus]
-        terminal = ['completed', 'failed', 'cancelled', 'rejected'].includes(observedStatus)
+        terminal = AGENT_TERMINAL_STATES.has(observedStatus)
       }
       const phase = [...phases].reverse().find(p => p.kind === (data.phase === 'planning' ? 'planner' : 'run'))
       const phaseDuration = asNonNegativeNumber(data.phase_duration_ms)
@@ -339,7 +340,7 @@ export function buildAgentRunTraceFromEvents(events: AgentRunEvent[], runId: str
       const phase = runtimePlanners.get(`${model ? 'runtime.model.started' : 'runtime.xiaox.turn.started'}:${identity}`)
       if (identity && phase?.status === 'running') {
         phase.status = model ? type === 'runtime.model.completed' ? 'success' : 'failed'
-          : data.status === 'completed' ? 'success' : data.status === 'failed' ? 'failed'
+          : ['completed', 'succeeded'].includes(asString(data.status)) ? 'success' : data.status === 'failed' ? 'failed'
             : ['interrupted', 'cancelled'].includes(asString(data.status)) ? 'cancelled' : 'waiting'
         phase.title = phase.status === 'success' ? '模型响应已完成' : phase.status === 'failed' ? '模型请求未完成'
           : phase.status === 'cancelled' ? '执行轮次已取消' : '执行轮次状态待核对'

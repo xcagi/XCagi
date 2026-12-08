@@ -163,22 +163,23 @@ def task_state_snapshot(
                 connection.rollback()
 
 
-def lock_execution_claim(db, *, run_id, owner_id, execution_count):
+def lock_execution_claim(db, *, run_id, owner_id, execution_count, execution=None):
     """Hold the queue row's conditional write lock until the caller commits."""
     from app.application.agent_orchestrator.run_models import utc_now_iso
     from app.db.models.agent import AgentTaskExecutionRecord
 
-    owned = (
-        db.query(AgentTaskExecutionRecord)
-        .filter(
-            AgentTaskExecutionRecord.run_id == run_id,
-            AgentTaskExecutionRecord.state.in_(("running", "claimed")),
-            AgentTaskExecutionRecord.lease_owner == owner_id,
-            AgentTaskExecutionRecord.execution_count == execution_count,
-            AgentTaskExecutionRecord.lease_expires_at > utc_now_iso(),
-        )
-        .update({AgentTaskExecutionRecord.lease_owner: owner_id}, synchronize_session=False)
+    claim = db.query(AgentTaskExecutionRecord).filter(
+        AgentTaskExecutionRecord.run_id == run_id,
+        AgentTaskExecutionRecord.state.in_(("running", "claimed")),
+        AgentTaskExecutionRecord.lease_owner == owner_id,
+        AgentTaskExecutionRecord.execution_count == execution_count,
+        AgentTaskExecutionRecord.lease_expires_at > utc_now_iso(),
     )
+    if execution is not None:
+        claim = claim.filter_by(
+            task_id=execution.task_id, user_id=execution.user_id, tenant_id=execution.tenant_id
+        )
+    owned = claim.update({AgentTaskExecutionRecord.lease_owner: owner_id}, synchronize_session=False)
     if owned != 1:
         raise WorkerLeaseLost("worker lease expired or replaced before business write")
 
@@ -190,27 +191,32 @@ class ClaimedRunRepository:
         self._owner_id = owner_id
 
     @contextmanager
-    def _claim_transaction(self, run_id):
-        if run_id != self._execution.run_id:
+    def _claim_transaction(self, run):
+        from app.application.agent_orchestrator.task_execution_models import same_execution_run
+
+        if run.run_id != self._execution.run_id:
             raise WorkerLeaseLost("worker attempted to save another run")
+        if not same_execution_run(run, self._execution):
+            raise WorkerLeaseLost("worker attempted to change the claimed task identity")
         with self._repository.transaction() as db:
             lock_execution_claim(
                 db,
-                run_id=run_id,
+                run_id=run.run_id,
+                execution=self._execution,
                 owner_id=self._owner_id,
                 execution_count=self._execution.execution_count,
             )
             yield db
 
     def save(self, run):
-        with self._claim_transaction(run.run_id) as db:
+        with self._claim_transaction(run) as db:
             self._repository.save_in_session(db, run)
         return copy.deepcopy(run)
 
     def save_if_unchanged(self, run, previous, *, require_uncontrolled=False) -> bool:
         if previous.run_id != run.run_id:
             return False
-        with self._claim_transaction(run.run_id) as db:
+        with self._claim_transaction(run) as db:
             if require_uncontrolled:
                 return self._repository.save_if_unchanged_in_session(
                     db, run, previous, require_uncontrolled=True
