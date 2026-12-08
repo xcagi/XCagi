@@ -690,3 +690,44 @@ def test_link_added_during_private_patch_is_refused(tmp_path):
     assert not result["ok"] and result["snapshot_reason"] == "unsupported_link_target"
     assert target.read_bytes() == alias.read_bytes() == b"old\n"
     assert target.stat().st_ino == alias.stat().st_ino
+
+
+@pytest.mark.parametrize("new_file", [False, True])
+def test_undo_refuses_a_replacement_with_identical_bytes_and_mode(tmp_path, new_file):
+    target = tmp_path / "document"
+    params = {"confirm": True, "path": target.name}
+    ctx = {"workspace_root": str(tmp_path)}
+    if not new_file:
+        target.write_bytes(b"prior")
+    written = run(write_file(None, {**params, "content": "recorded"}, ctx))
+    assert written["ok"]
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(target.read_bytes())
+    replacement.chmod(target.stat().st_mode & 0o777)
+    os.replace(replacement, target)
+    receipt = run(write_file(None, {**params, "undo_snapshot_id": written["snapshot_id"]}, ctx))
+    assert not receipt["ok"] and receipt["snapshot_reason"] == "snapshot_target_changed"
+    assert target.read_bytes() == b"recorded"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires an unprivileged symlink fixture")
+@pytest.mark.parametrize("action", ["write", "patch", "undo"])
+def test_lexical_symbolic_link_is_refused_by_employee_entrypoint(tmp_path, action):
+    target = tmp_path / "document"
+    target.write_bytes(b"prior")
+    ctx = {"workspace_root": str(tmp_path)}
+    written = run(
+        write_file(None, {"confirm": True, "path": target.name, "content": "recorded"}, ctx)
+    )
+    alias = tmp_path / "alias"
+    alias.symlink_to(target.name)
+    params = {"confirm": True, "path": alias.name, "content": "changed"}
+    if action == "undo":
+        params["undo_snapshot_id"] = written["snapshot_id"]
+    if action == "patch":
+        params["patch"] = "--- a/alias\n+++ b/alias\n@@ -1 +1 @@\n-recorded\n+changed\n"
+        receipt = run(patch_file(None, params, ctx))
+    else:
+        receipt = run(write_file(None, params, ctx))
+    assert not receipt["ok"] and receipt["snapshot_reason"] == "unsupported_link_target"
+    assert target.read_bytes() == b"recorded" and alias.is_symlink()
