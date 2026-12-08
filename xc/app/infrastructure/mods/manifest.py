@@ -209,6 +209,7 @@ _HOST_WORKSPACE_APIS = {
     "host:fms-workspace": ("app.mod_sdk.fms_workspace", "FMS_WORKSPACE_API_VERSION"),
     "host:oa-workspace": ("app.mod_sdk.oa_workspace", "OA_WORKSPACE_API_VERSION"),
     "host:mes-workspace": ("app.mod_sdk.mes_workspace", "MES_WORKSPACE_API_VERSION"),
+    "host:scm-workspace": ("app.mod_sdk.scm_workspace", "SCM_WORKSPACE_API_VERSION"),
 }
 
 

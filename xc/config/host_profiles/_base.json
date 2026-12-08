@@ -89,6 +89,7 @@
     "/api/system"
   ],
   "protected_client_mod_ids": [
+    "xcagi-scm",
     "xcagi-mes",
     "xcagi-oa",
     "xcagi-crm",

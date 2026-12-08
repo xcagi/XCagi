@@ -38,6 +38,11 @@ def _dec(value: Any) -> Decimal:
     return Decimal(str(value))
 
 
+def reorder_quantity(current: Decimal, min_stock: Decimal, max_stock: Decimal) -> Decimal:
+    """Quantity needed to restore the ERP reorder target after a low-stock trigger."""
+    return max(max(min_stock, max_stock) - current, _DEC0)
+
+
 def suggest_replenishment(
     threshold: float | Decimal | None = None,
     per_page: int = 50,
@@ -79,10 +84,7 @@ def suggest_replenishment(
             elif not (min_stock > _DEC0 and current < min_stock):
                 continue
 
-            if max_stock > min_stock:
-                suggest_qty = max(max_stock - current, _DEC0)
-            else:
-                suggest_qty = max(min_stock - current, _DEC0)
+            suggest_qty = reorder_quantity(current, min_stock, max_stock)
             unit_price = _dec(p.price)
             suggest_amount = (suggest_qty * unit_price).quantize(_TWO_PLACES)
             suggestions.append(
