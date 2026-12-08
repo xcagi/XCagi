@@ -436,7 +436,13 @@ def prepare_subtask_contract(
     run.metadata["runtime_context"] = context
     apply_task_context(run, context)
     actions, output_schema = _actions_and_output(run)
-    original_actions = actions
+    # A native task can defer tool selection until it runs. Discovered tools
+    # bound the catalogue it may consult; none has been requested yet.
+    discovers_actions = (
+        run.metadata.get("runtime_type") == "xiaox"
+        and run.metadata.get("runtime_allowed_actions") is None
+    )
+    declared_actions = [] if discovers_actions else actions
     if not assignment:
         actions = sorted(set(actions) | _delegated_recovery_reads(parent, run, task_id))
     required = assignment.get("required_capabilities") or []
@@ -525,7 +531,7 @@ def prepare_subtask_contract(
             if assignment.get("output_schema")
             else "envelope",
             "dependency_task_ids": assignment.get("dependency_task_ids") or [],
-            "required_capabilities": required or original_actions,
+            "required_capabilities": required or declared_actions,
             "allowed_actions": actions,
             "forbidden_actions": forbidden,
             "workspace": _workspace(run),
@@ -744,7 +750,6 @@ def verify_native_employee_completion(
     """Read a delegated native employee from the host's original SQL step binding."""
     import json
 
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import latest_step_call
     from app.application.agent_orchestrator.run_audit_scope import project_child_results
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
@@ -784,8 +789,8 @@ def verify_native_employee_completion(
         or original.output != saved_call.output
         or saved_call.output != output
         or output != call.output
-        or saved_call.metadata.get("verification_output_sha256") != canonical_hash(output)
-        or call.metadata.get("verification_output_sha256") != canonical_hash(output)
+        or saved_call.metadata.get("verification_output_sha256") != canonical_digest(output)
+        or call.metadata.get("verification_output_sha256") != canonical_digest(output)
     ):
         return _report("failed", "employee_native_call_changed", source)
     employee = str(step.params.get("employee_id") or step.params.get("pack_id") or "")

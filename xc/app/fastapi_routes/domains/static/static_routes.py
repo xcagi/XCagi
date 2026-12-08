@@ -10,6 +10,7 @@ import shutil
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from app.fastapi_routes.spa_fallback import vue_root_file_response
 from app.infrastructure.auth.dependencies import get_logged_in_user, require_permission
 from app.traditional_mode_fs import (
     ROOT_DIR,
@@ -72,92 +73,45 @@ def gap_batch2_serve_static(path: str):
 
 @router.get("/vite.svg")
 def gap_batch2_vite_svg():
-    p = os.path.join(_vue_dist_dir(), "vite.svg")
-    if os.path.exists(p):
-        return FileResponse(p, media_type="image/svg+xml")
-    return JSONResponse({"success": False, "message": "vite.svg 不存在"}, status_code=404)
+    return vue_root_file_response("vite.svg", get_base_dir(), built_only=True)
 
 
 @router.get("/brand-xc-logo.jpg")
 def gap_batch2_brand_xc_logo():
-    p = os.path.join(_vue_dist_dir(), "brand-xc-logo.jpg")
-    if os.path.exists(p):
-        return FileResponse(p, media_type="image/jpeg")
-    return JSONResponse({"success": False, "message": "brand-xc-logo.jpg 不存在"}, status_code=404)
+    return vue_root_file_response("brand-xc-logo.jpg", get_base_dir(), built_only=True)
 
 
 @router.get("/brand-xc-logo.png")
 def gap_batch2_brand_xc_logo_png():
-    p = os.path.join(_vue_dist_dir(), "brand-xc-logo.png")
-    if os.path.exists(p):
-        return FileResponse(p, media_type="image/png")
-    return JSONResponse({"success": False, "message": "brand-xc-logo.png 不存在"}, status_code=404)
+    return vue_root_file_response("brand-xc-logo.png", get_base_dir(), built_only=True)
 
 
 @router.get("/ai-butler-female-avatar-v1.png")
 def gap_batch2_ai_butler_female_avatar():
     """小C助理头像（企业端悬浮窗 / FloatingChatAssistant）。"""
-    for p in (
-        os.path.join(_vue_dist_dir(), "ai-butler-female-avatar-v1.png"),
-        os.path.join(get_base_dir(), "frontend", "public", "ai-butler-female-avatar-v1.png"),
-    ):
-        if os.path.isfile(p):
-            return FileResponse(p, media_type="image/png")
-    return JSONResponse(
-        {"success": False, "message": "ai-butler-female-avatar-v1.png 不存在"}, status_code=404
-    )
+    return vue_root_file_response("ai-butler-female-avatar-v1.png", get_base_dir())
 
 
 @router.get("/ai-butler-male-avatar-v1.jpg")
 def gap_batch2_ai_butler_male_avatar():
     """管理端小C助理头像。"""
-    for p in (
-        os.path.join(_vue_dist_dir(), "ai-butler-male-avatar-v1.jpg"),
-        os.path.join(get_base_dir(), "frontend", "public", "ai-butler-male-avatar-v1.jpg"),
-    ):
-        if os.path.isfile(p):
-            return FileResponse(p, media_type="image/jpeg")
-    return JSONResponse(
-        {"success": False, "message": "ai-butler-male-avatar-v1.jpg 不存在"}, status_code=404
-    )
+    return vue_root_file_response("ai-butler-male-avatar-v1.jpg", get_base_dir())
 
 
 @router.get("/workflow-employee-docs.json")
 def gap_batch2_workflow_employee_docs_json():
-    p = os.path.join(_vue_dist_dir(), "workflow-employee-docs.json")
-    if os.path.exists(p):
-        return FileResponse(p, media_type="application/json")
-    return JSONResponse(
-        {"success": False, "message": "workflow-employee-docs.json 不存在"}, status_code=404
-    )
+    return vue_root_file_response("workflow-employee-docs.json", get_base_dir(), built_only=True)
 
 
 @router.get("/sw.js")
 def gap_batch2_service_worker_js():
     """须在 SPA fallback 之前注册；否则 /sw.js 会被当成 index.html（MIME text/html）。"""
-    p = os.path.join(_vue_dist_dir(), "sw.js")
-    if os.path.exists(p):
-        return FileResponse(p, media_type="application/javascript")
-    return JSONResponse({"success": False, "message": "sw.js 不存在"}, status_code=404)
-
-
-def _workflow_employees_json_paths() -> list[str]:
-    base = get_base_dir()
-    return [
-        os.path.join(_vue_dist_dir(), "workflow-employees.json"),
-        os.path.join(base, "frontend", "public", "workflow-employees.json"),
-        os.path.join(base, "frontend", "src", "data", "workflow-employees.json"),
-    ]
+    return vue_root_file_response("sw.js", get_base_dir(), built_only=True)
 
 
 @router.get("/workflow-employees.json")
 def gap_batch2_workflow_employees_json():
-    for p in _workflow_employees_json_paths():
-        if os.path.isfile(p):
-            return FileResponse(p, media_type="application/json")
-    return JSONResponse(
-        {"success": False, "message": "workflow-employees.json 不存在"}, status_code=404
-    )
+    return vue_root_file_response("workflow-employees.json", get_base_dir())
 
 
 @router.get("/favicon.ico")

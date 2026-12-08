@@ -6,10 +6,10 @@ from contextlib import contextmanager
 
 from sqlalchemy import select
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.run_audit_scope import _result_scope
 from app.application.agent_orchestrator.verification_readback import _report
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.path_io.json_records import canonical_digest as canonical_hash
 
 
 def plan_admission_receipt(output: dict) -> bool:
@@ -203,17 +203,14 @@ def _original_employee_delegation(step, output: dict, context: dict) -> bool:
 def _scope(context):
     from app.infrastructure.auth.agent_mod_scope import agent_mod_execution_scope
     from app.infrastructure.tenant_scope import owned_tenant_scope
-    from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
+    from app.request_active_mod_ctx import without_request_active_mod
 
-    token = set_request_active_mod_id("")
-    try:
-        with (
-            owned_tenant_scope(int(context["tenant_id"])),
-            agent_mod_execution_scope(context.get("_mod_authorization")),
-        ):
-            yield
-    finally:
-        reset_request_active_mod_id(token)
+    with (
+        without_request_active_mod(),
+        owned_tenant_scope(int(context["tenant_id"])),
+        agent_mod_execution_scope(context.get("_mod_authorization")),
+    ):
+        yield
 
 
 def _goal(goal_id, context):
@@ -416,7 +413,6 @@ def verify_super_employee_completion(run, step, call, output, context):
     """Read the fixed host profile's contracted SQL child and original outbox proof."""
     from copy import deepcopy
 
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import latest_step_call
     from app.application.agent_orchestrator.run_audit_scope import (
         contracted_child_identity,
@@ -432,7 +428,6 @@ def verify_super_employee_completion(run, step, call, output, context):
         CURSOR_PROFILE,
         TRAE_PROFILE,
     )
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
     employee = step.params.get("employee_id")
@@ -550,7 +545,7 @@ def verify_super_employee_completion(run, step, call, output, context):
         or child.steps[0].params.get("tool") != profile.tool_name
         or child.steps[0].params.get("message") != step.params.get("task")
         or child.steps[0].params.get("request_id")
-        != canonical_digest([run.run_id, step.node_id, employee])
+        != canonical_hash([run.run_id, step.node_id, employee])
         or child.steps[0].params.get("options") != options
         or child.metadata.get("plan_sha256") != canonical_hash(child.metadata.get("plan"))
     ):

@@ -2,11 +2,38 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from app.application.tenant_workspace_prefs import (
     bind_selected_industry_for_user,
+    get_owner_preferences,
     get_workspace_prefs,
     patch_workspace_prefs,
 )
+
+
+def test_preference_read_failure_restores_calling_mod(monkeypatch):
+    from app.request_active_mod_ctx import (
+        get_request_active_mod_id,
+        reset_request_active_mod_id,
+        set_request_active_mod_id,
+    )
+
+    def unavailable_service():
+        assert get_request_active_mod_id() == ""
+        raise RuntimeError("preference service unavailable")
+
+    monkeypatch.setattr(
+        "app.domain.shared_services.user_preference_service.get_user_preference_service",
+        unavailable_service,
+    )
+    token = set_request_active_mod_id("industry-mod")
+    try:
+        with pytest.raises(RuntimeError, match="preference service unavailable"):
+            get_owner_preferences("user:7")
+        assert get_request_active_mod_id() == "industry-mod"
+    finally:
+        reset_request_active_mod_id(token)
 
 
 def test_patch_workspace_prefs_merges_workflow_employees(monkeypatch):
