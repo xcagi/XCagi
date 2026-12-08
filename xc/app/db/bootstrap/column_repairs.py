@@ -133,6 +133,7 @@ class LegacyColumnRepairs:
             ("impersonating_username", "VARCHAR(128)", "''"),
             ("tenant_id", "INTEGER", None),
             ("market_membership_tier", "VARCHAR(32)", None),
+            ("verified_trial_expires_at", "TIMESTAMP", None),
         ]
         try:
             insp = self.inspect(real_engine)
@@ -233,6 +234,8 @@ class LegacyColumnRepairs:
                 ("failed_login_attempts", "INTEGER", "0"),
                 ("locked_until", "TIMESTAMP", None),
                 ("email_verified", "BOOLEAN", "FALSE"),
+                ("account_license_plan_id", "VARCHAR(64)", None),
+                ("account_license_expires_at", "TIMESTAMP", None),
             ]
             with real_engine.begin() as conn:
                 for name, col_type, default_sql in additions:
