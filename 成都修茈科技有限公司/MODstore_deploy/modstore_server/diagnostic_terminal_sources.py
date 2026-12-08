@@ -126,6 +126,8 @@ def scheduler_items(snapshot: dict[str, Any], query: str, limit: int) -> list[di
     jobs = [row for row in snapshot.get("jobs") or [] if isinstance(row, dict)]
     jobs.sort(
         key=lambda row: (
+            row.get("diagnostic_scope") in ("historical", "policy_held"),
+            str(row.get("state") or "").casefold() not in PROBLEM_STATES,
             str(row.get("state") or "") == "healthy",
             str(row.get("job_id") or ""),
         )
@@ -139,15 +141,23 @@ def scheduler_items(snapshot: dict[str, Any], query: str, limit: int) -> list[di
             row.get("last_status"),
             row.get("last_error_code"),
             row.get("last_error"),
+            row.get("diagnostic_scope"),
         ):
             continue
         state = str(row.get("state") or "unknown").casefold()
         severity = (
             "error" if state in PROBLEM_STATES else ("warning" if state == "deferred" else "info")
         )
+        scope = row.get("diagnostic_scope") or "current"
+        if scope in ("historical", "policy_held"):
+            severity = "info"
         detail = (
             row.get("last_error_code") or row.get("last_error") or row.get("last_status") or state
         )
+        if scope == "historical":
+            detail = f"历史回执 · {detail}"
+        elif scope == "policy_held":
+            detail = f"策略等待 · {detail}"
         items.append(
             item(
                 "scheduler",
@@ -156,8 +166,14 @@ def scheduler_items(snapshot: dict[str, Any], query: str, limit: int) -> list[di
                 detail,
                 source="scheduler_runtime",
                 reference=f"job:{row.get('job_id') or ''}",
-                timestamp=row.get("last_finished_at") or row.get("last_started_at") or "",
+                timestamp=(
+                    row.get("last_finished_at")
+                    or row.get("last_started_at")
+                    or row.get("last_run_at")
+                    or ""
+                ),
                 data={
+                    "diagnostic_scope": scope,
                     "state": state,
                     "consecutive_failures": int(row.get("consecutive_failures") or 0),
                     "last_status": str(row.get("last_status") or ""),
