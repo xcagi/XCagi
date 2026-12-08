@@ -260,7 +260,11 @@ class TestIndustryRowAndPackage:
             return_value=None,
         ):
             row = _industry_row("")
-        assert row == {"host_mod_ids": [], "optional_host_mod_ids": [], "industry_mod_ids": []}
+        assert row == {
+            "host_mod_ids": ["xcagi-erp-domain-bridge"],
+            "optional_host_mod_ids": [],
+            "industry_mod_ids": [],
+        }
 
     def test_industry_row_none_id_returns_default(self) -> None:
         with patch(
