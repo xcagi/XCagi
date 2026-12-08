@@ -50,6 +50,21 @@ def test_write_returns_diff_and_undo_restores_original(tmp_path):
     assert target.read_text(encoding="utf-8") == "第一行\n旧内容\n"
 
 
+def test_undo_after_editing_an_existing_file(tmp_path):
+    target = tmp_path / "edited.txt"
+    target.write_bytes(b"first")
+    target.write_bytes(b"latest edit")
+    os.utime(target, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    ctx = {"workspace_root": str(tmp_path)}
+    params = {"confirm": True, "path": target.name}
+    written = run(write_file(None, {**params, "content": "proposed"}, ctx))
+    assert written["ok"], written
+    assert written["snapshot_status"] == "retained", written
+    restored = run(write_file(None, {**params, "undo_snapshot_id": written["snapshot_id"]}, ctx))
+    assert restored["ok"], restored
+    assert target.read_bytes() == b"latest edit"
+
+
 def test_undo_removes_file_created_by_write(tmp_path):
     ctx = {"workspace_root": str(tmp_path)}
     created = run(write_file(None, {"confirm": True, "path": "new.txt", "content": "内容"}, ctx))
