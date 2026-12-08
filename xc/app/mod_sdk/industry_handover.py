@@ -123,10 +123,22 @@ def register_handover(app, mod_id: str, manifest_path: Path):
         return owner_workspace(mod_id, owner_id=scope[0]).file_path("handovers.db")
 
     @router.get("")
-    def listing(after: str = Query("", max_length=64), path: Path = Depends(storage)):
+    def listing(after: str = Query("", max_length=64),
+                source_ref: str = Query("", max_length=200),
+                receiver: str = Query("", max_length=200),
+                path: Path = Depends(storage)):
+        clauses = ["d.code>?"]
+        params = [after]
+        if source_ref:
+            clauses.append("d.source_ref=?")
+            params.append(source_ref)
+        if receiver:
+            clauses.append("d.receiver=?")
+            params.append(receiver)
         with transaction(path) as conn:
-            rows = conn.execute(_SUMMARY + " WHERE d.code>? GROUP BY d.code ORDER BY d.code LIMIT 51",
-                                (after,)).fetchall()
+            rows = conn.execute(_SUMMARY + " WHERE " + " AND ".join(clauses)
+                                + " GROUP BY d.code ORDER BY d.code LIMIT 51",
+                                params).fetchall()
         return {"workflow": settings, "records": [summary(r) for r in rows[:50]],
                 "next_after": rows[49]["code"] if len(rows) > 50 else None}
 

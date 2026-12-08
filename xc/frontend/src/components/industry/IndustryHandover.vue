@@ -13,6 +13,13 @@
       <button :disabled="busy">登记交接</button>
     </form>
     <h2>交接单</h2>
+    <form @submit.prevent="applyFilters">
+      <label>{{ workflow.source }}（精确查询） <input v-model.trim="filters.source_ref" name="source_filter" maxlength="200" :disabled="busy" /></label>
+      <label>{{ workflow.receiver }}（精确查询） <input v-model.trim="filters.receiver" name="receiver_filter" maxlength="200" :disabled="busy" /></label>
+      <button :disabled="busy">查询交接</button>
+      <button type="button" :disabled="busy" @click="resetFilters">清除条件</button>
+    </form>
+    <p v-if="!busy && !error && records.length === 0" role="status">未找到交接单</p>
     <ul><li v-for="row in records" :key="row.code">
       <button :disabled="busy" @click="open(row.code)">{{ row.code }} · {{ row.subject }}</button>
       {{ statuses[row.status] }}，待确认 {{ row.outstanding }} {{ row.unit }}
@@ -72,6 +79,9 @@ const detail = ref<Detail>()
 const next = ref('')
 const busy = ref(false)
 const error = ref('')
+const emptyFilters = () => ({source_ref: '', receiver: ''})
+const filters = ref(emptyFilters())
+const applied = ref(emptyFilters())
 const emptyDispatch = () => ({code: '', subject: '', source_ref: '', receiver: '', expected: '', unit: ''})
 const emptyReceipt = () => ({code: '', evidence: '', accepted: '', rejected: '0', reason: ''})
 const dispatch = ref(emptyDispatch())
@@ -98,11 +108,29 @@ async function run(action: (signal: AbortSignal) => Promise<void>) {
   finally { if (!signal.aborted) busy.value = false }
 }
 async function listing(signal: AbortSignal, more = false) {
-  const page = await request<{workflow: Workflow; records: Row[]; next_after: string | null}>(more ? '?after=' + encodeURIComponent(next.value) : '', signal)
+  const params = new URLSearchParams()
+  if (more) params.set('after', next.value)
+  if (applied.value.source_ref) params.set('source_ref', applied.value.source_ref)
+  if (applied.value.receiver) params.set('receiver', applied.value.receiver)
+  const query = params.toString()
+  const page = await request<{workflow: Workflow; records: Row[]; next_after: string | null}>(query ? '?' + query : '', signal)
   workflow.value = page.workflow
   records.value = more ? [...records.value, ...page.records] : page.records
   next.value = page.next_after || ''
   if (!dispatch.value.unit) dispatch.value.unit = page.workflow.units[0] || ''
+}
+function applyFilters() {
+  if (busy.value) return
+  applied.value = {...filters.value}
+  records.value = []
+  next.value = ''
+  detail.value = undefined
+  receipt.value = emptyReceipt()
+  return run(s => listing(s))
+}
+function resetFilters() {
+  filters.value = emptyFilters()
+  return applyFilters()
 }
 async function select(code: string, signal: AbortSignal) {
   detail.value = await request<Detail>('/' + encodeURIComponent(code), signal)
@@ -145,6 +173,8 @@ watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
   const scoped = active
   cleanup(() => scoped.abort())
   workflow.value = undefined
+  filters.value = emptyFilters()
+  applied.value = emptyFilters()
   detail.value = undefined
   records.value = []
   next.value = ''
