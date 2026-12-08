@@ -97,3 +97,81 @@ def test_finance_transaction_mutation_routes_execute_through_agent_orchestrator(
     _assert_finance_run(repo, create_txn.json()["run_id"], "create_transaction")
     _assert_finance_run(repo, update_txn.json()["run_id"], "update_transaction")
     _assert_finance_run(repo, delete_txn.json()["run_id"], "delete_transaction")
+
+
+def test_approved_original_finance_receipt_survives_postcommit_read_failure(
+    monkeypatch, local_tools, trusted_actor
+):
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from app.db.models.finance import FinancialTransaction
+    from app.domain.context.current_request import owned_tenant_scope
+    from app.neuro_bus import application_neuro_bridge
+
+    actor = trusted_actor(
+        user_id=17,
+        role="finance",
+        permissions=[
+            "tool.finance.create_transaction",
+            "tool.finance.ledger_query",
+            "approval.workflow",
+        ],
+    )
+    monkeypatch.setattr("app.db.SessionLocal", actor.factory)
+    repo = InMemoryAgentRunRepository()
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: repo
+    )
+    monkeypatch.setattr(
+        application_neuro_bridge, "neuro_notify_transaction_changed", lambda *a, **k: False
+    )
+    app = FastAPI()
+    app.include_router(finance_routes.router)
+    entered = []
+
+    def mark_finance_session(session, *_):
+        if any(isinstance(row, FinancialTransaction) for row in session.new):
+            session.info["creating_manual_finance"] = True
+
+    def mark_committed(session):
+        if session.info.get("creating_manual_finance"):
+            session.info["frozen_finance_session"] = True
+            entered.append(True)
+
+    def reject_expired_read(state):
+        if state.session.info.get("frozen_finance_session") and state.is_select:
+            raise OSError("original finance session cannot read after commit")
+
+    events = [
+        ("before_flush", mark_finance_session),
+        ("after_commit", mark_committed),
+        ("do_orm_execute", reject_expired_read),
+    ]
+    for name, handler in events:
+        event.listen(Session, name, handler)
+    try:
+        with TestClient(app, raise_server_exceptions=False) as http:
+            client = ApprovedCapabilityClient(http, repo, actor)
+            payload = {"transaction_type": "receipt", "amount": "72.25"}
+            route = "/api/finance/transactions"
+            key = {"Idempotency-Key": "manual-receipt-1"}
+            first = client.post(route, json=payload, headers=key)
+            repeated = client.post(route, json=payload, headers=key)
+            independent = client.post(
+                route, json=payload, headers={"Idempotency-Key": "manual-receipt-2"}
+            )
+            assert first.status_code == independent.status_code == repeated.status_code == 200, (
+                first.text
+            )
+            assert repeated.json()["run_id"] == first.json()["run_id"]
+            assert independent.json()["run_id"] != first.json()["run_id"]
+            assert len(entered) == 2
+            with owned_tenant_scope(actor.tenant_id), actor.factory() as reader:
+                rows = reader.query(FinancialTransaction).all()
+                assert len(rows) == 2 and all(str(row.amount) == "72.25" for row in rows)
+            denied = http.post(route, json=payload)
+            assert denied.status_code == 400
+    finally:
+        for name, handler in events:
+            event.remove(Session, name, handler)
