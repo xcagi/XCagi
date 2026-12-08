@@ -26,6 +26,8 @@ interface DigestListEnvelope {
 
 /** 每日摘要详情接口响应信封。 */
 interface DigestDetailEnvelope {
+  success?: boolean
+  message?: unknown
   data?: DigestRow | null
 }
 
@@ -39,9 +41,39 @@ export function useDigestPanel(activeTab: Ref<TabKey>) {
   const digestLoading = ref(false)
   const digestDetailLoading = ref(false)
   const digestError = ref('')
+  const digestDetailError = ref('')
   const digestLastSynced = ref('')
   const DIGEST_POLL_INTERVAL_MS = 5 * 60 * 1000
   let digestPollTimer = 0
+  let polling = false
+  let disposed = false
+  let listGeneration = 0
+  let detailGeneration = 0
+  let detailController: AbortController | null = null
+  const pendingReads = new Set<AbortController>()
+  // One bounded opportunity for the existing 30s server-side remote fallback.
+  const DIGEST_READ_TIMEOUT_MS = 35_000
+
+  async function readDigest<T>(path: string, params: Record<string, number> = {}, controller = new AbortController()): Promise<T> {
+    if (disposed) throw new Error('摘要页面已关闭')
+    pendingReads.add(controller)
+    const timer = setTimeout(() => controller.abort(), DIGEST_READ_TIMEOUT_MS)
+    let rejectAbort!: () => void
+    const aborted = new Promise<never>((_, reject) => {
+      rejectAbort = () => reject(new Error('摘要读取超时或已取消，请重试'))
+      controller.signal.addEventListener('abort', rejectAbort, { once: true })
+    })
+    try {
+      return await Promise.race([
+        aborted,
+        api.get<T>(path, params, { timeoutMs: DIGEST_READ_TIMEOUT_MS, retry: false, quiet: true, signal: controller.signal }),
+      ])
+    } finally {
+      clearTimeout(timer)
+      controller.signal.removeEventListener('abort', rejectAbort)
+      pendingReads.delete(controller)
+    }
+  }
   const CACHE_KEY = 'xcmax_digest_identity_code'
   const CACHE_TTL_MS = 36 * 60 * 60 * 1000
 
@@ -91,20 +123,18 @@ export function useDigestPanel(activeTab: Ref<TabKey>) {
     `管理员摘要校验码；请在公网市场 ${MARKET_BASE_URL} 提交。内部签发 API：${digestApiBase.value || '未知'}`,
   )
 
-  const selectedDigest = computed(() =>
-    digestRecords.value.find((row) => Number(row.id) === Number(selectedDigestId.value)) || null,
-  )
-
   function extractDigestIdentityCode(html: string): string {
     const m = html.match(/身份校验码[\s\S]*?<code[^>]*>([0-9A-Fa-f]{6})<\/code>/i)
     return m ? String(m[1]).toUpperCase() : ''
   }
 
   /** 与 MODstore ``digest_identity`` 模块一致：优先走同源接口，旧服务器再解析 HTML。 */
-  async function syncDigestIdentityBadge(fallbackHtml?: string) {
+  async function syncDigestIdentityBadge(generation: number, fallbackHtml?: () => Promise<string>) {
+    const isCurrent = () => !disposed && generation === listGeneration
     let digestIdentityApiOk = false
     try {
-      const res = await api.get<DigestIdentityEnvelope>('/api/xcmax/admin/digest-identity')
+      const res = await readDigest<DigestIdentityEnvelope>('/api/xcmax/admin/digest-identity')
+      if (!isCurrent()) return
       digestIdentityApiOk = true
       const d = res?.data && typeof res.data === 'object' ? res.data : null
       if (d && d.digest_api_base != null) {
@@ -119,8 +149,11 @@ export function useDigestPanel(activeTab: Ref<TabKey>) {
     } catch {
       /* 远端未提供 digest-identity 时由 HTML 后备 */
     }
+    if (!isCurrent()) return
     if (fallbackHtml) {
-      const code = extractDigestIdentityCode(fallbackHtml)
+      const html = await fallbackHtml().catch(() => '')
+      if (!isCurrent()) return
+      const code = extractDigestIdentityCode(html)
       if (code) {
         digestApiBase.value = ''
         latestIdentityCode.value = code
@@ -187,74 +220,126 @@ export function useDigestPanel(activeTab: Ref<TabKey>) {
     return []
   }
 
+  async function readDetail(id: number, controller?: AbortController): Promise<DigestRow> {
+    const res = await readDigest<DigestDetailEnvelope>(`/api/xcmax/admin/daily-digests/${id}`, {}, controller)
+    const row = res?.data
+    if (res?.success === false || !row || typeof row !== 'object' || Number(row.id) !== id) {
+      throw new Error(String(res?.message || '未取得该摘要全文，请重试'))
+    }
+    return row
+  }
+
   async function loadDigestRecords() {
+    if (disposed || digestLoading.value) return
+    const generation = ++listGeneration
     digestLoading.value = true
     digestError.value = ''
     try {
-      const res = await api.get<DigestListEnvelope>('/api/xcmax/admin/daily-digests', { limit: 30 })
+      const res = await readDigest<DigestListEnvelope>('/api/xcmax/admin/daily-digests', { limit: 30 })
+      if (disposed || generation !== listGeneration) return
       if (res && typeof res === 'object' && res.success === false) {
         throw new Error(String(res.message || '读取每日摘要失败'))
       }
       const rows = normalizeDigestListPayload(res)
       digestRecords.value = rows
       digestLastSynced.value = new Date().toLocaleTimeString()
-      await syncDigestIdentityBadge()
-      if (rows.length) {
-        const latestId = Number(rows[0].id)
-        if (!latestIdentityCode.value) {
-          try {
-            const detailRes = await api.get<DigestDetailEnvelope>(`/api/xcmax/admin/daily-digests/${latestId}`)
-            const html = detailRes?.data?.body_html || ''
-            await syncDigestIdentityBadge(String(html))
-          } catch { /* best-effort */ }
-        }
-        if (!selectedDigestId.value || !rows.some((r) => Number(r.id) === Number(selectedDigestId.value))) {
-          await selectDigest(latestId)
-        }
+      if (!rows.length) {
+        detailGeneration++
+        detailController?.abort()
+        detailController = null
+        selectedDigestId.value = null
+        digestDetail.value = null
+        digestDetailLoading.value = false
+        digestDetailError.value = ''
+        void syncDigestIdentityBadge(generation)
+        return
       }
+      const latestId = Number(rows[0].id)
+      const selectedId = selectedDigestId.value
+      const selectedStillExists = selectedId !== null && rows.some(row => Number(row.id) === selectedId)
+      const wantedId = selectedStillExists && selectedId !== null ? selectedId : latestId
+      // Identity lookup must not block the selected article.
+      const detailRead = (!selectedStillExists || (!digestDetail.value && !digestDetailLoading.value))
+        ? selectDigest(wantedId)
+        : null
+      void syncDigestIdentityBadge(generation, async () => {
+        if (disposed || generation !== listGeneration || latestIdentityCode.value) return ''
+        if (!Number.isSafeInteger(latestId) || latestId <= 0) return ''
+        if (wantedId === latestId && detailRead) {
+          const row = await detailRead
+          return row?.body_html || ''
+        }
+        if (digestDetail.value && Number(digestDetail.value.id) === latestId) {
+          return digestDetail.value.body_html || ''
+        }
+        return (await readDetail(latestId)).body_html || ''
+      })
     } catch (e) {
+      if (disposed || generation !== listGeneration) return
       digestError.value = e instanceof Error ? e.message : String(e)
+      void syncDigestIdentityBadge(generation)
     } finally {
-      digestLoading.value = false
+      if (!disposed && generation === listGeneration) digestLoading.value = false
     }
   }
 
-  async function selectDigest(id: number) {
+  async function selectDigest(rawId: number): Promise<DigestRow | null> {
+    const id = Number(rawId)
+    if (disposed || !Number.isSafeInteger(id) || id <= 0) return null
+    const generation = ++detailGeneration
+    detailController?.abort()
+    const controller = new AbortController()
+    detailController = controller
     selectedDigestId.value = id
+    digestDetail.value = null
     digestDetailLoading.value = true
-    digestError.value = ''
+    digestDetailError.value = ''
     try {
-      const res = await api.get<DigestDetailEnvelope>(`/api/xcmax/admin/daily-digests/${id}`)
-      digestDetail.value = res?.data && typeof res.data === 'object' ? res.data : selectedDigest.value
+      const row = await readDetail(id, controller)
+      if (disposed || generation !== detailGeneration) return null
+      digestDetail.value = row
+      return row
     } catch (e) {
-      digestError.value = e instanceof Error ? e.message : String(e)
+      if (!disposed && generation === detailGeneration) {
+        digestDetailError.value = e instanceof Error ? e.message : String(e)
+      }
+      return null
     } finally {
-      digestDetailLoading.value = false
+      if (!disposed && generation === detailGeneration) {
+        digestDetailLoading.value = false
+        detailController = null
+      }
     }
   }
 
   function stopDigestPolling() {
+    polling = false
     if (digestPollTimer) {
       window.clearTimeout(digestPollTimer)
       digestPollTimer = 0
     }
   }
 
-  function startDigestPolling() {
-    stopDigestPolling()
-    digestPollTimer = window.setTimeout(() => {
-      if (activeTab.value === 'digests') {
-        void loadDigestRecords().then(() => startDigestPolling())
-      } else {
-        startDigestPolling()
-      }
+  function scheduleDigestPoll() {
+    if (!polling || disposed) return
+    digestPollTimer = window.setTimeout(async () => {
+      digestPollTimer = 0
+      if (activeTab.value === 'digests') await loadDigestRecords()
+      scheduleDigestPoll()
     }, DIGEST_POLL_INTERVAL_MS)
   }
 
-  async function fetchLatestIdentityCode() {
-    try {
-      await syncDigestIdentityBadge()
-    } catch { /* best-effort */ }
+  function startDigestPolling() {
+    stopDigestPolling()
+    polling = true
+    scheduleDigestPoll()
+  }
+
+  function disposeDigestPanel() {
+    disposed = true
+    stopDigestPolling()
+    for (const controller of pendingReads) controller.abort()
+    if (identityCopiedTimer) window.clearTimeout(identityCopiedTimer)
   }
 
   return {
@@ -264,6 +349,7 @@ export function useDigestPanel(activeTab: Ref<TabKey>) {
     digestLoading,
     digestDetailLoading,
     digestError,
+    digestDetailError,
     digestLastSynced,
     digestApiBase,
     latestIdentityCode,
@@ -275,6 +361,6 @@ export function useDigestPanel(activeTab: Ref<TabKey>) {
     selectDigest,
     stopDigestPolling,
     startDigestPolling,
-    fetchLatestIdentityCode,
+    disposeDigestPanel,
   }
 }
