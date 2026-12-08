@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from decimal import Decimal
@@ -107,6 +108,43 @@ def lookup(conn: sqlite3.Connection, code: str) -> dict:
     return summary(row)
 
 
+
+_SERIAL_PREFIX = "SN1|"
+_SERIAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def _serial_fields(reason: str) -> tuple[str, str]:
+    parts = reason.split("|")
+    if (len(parts) != 4 or parts[0] != "SN1" or not _SERIAL_RE.fullmatch(parts[1])
+            or parts[2] not in {"P", "F"} or len(parts[3]) > 120
+            or any(c in parts[3] for c in "\r\n") or parts[3] != parts[3].strip()
+            or (parts[2] == "F" and not parts[3])):
+        raise HTTPException(422, "序列号测试回执格式或失败说明无效")
+    return parts[1], parts[2]
+
+
+def _validate_electronics_serial(conn, current: dict, body: Receipt, accepted: int, rejected: int):
+    """Only the explicitly tagged electronics receipt uses per-unit rules."""
+    if not body.reason.startswith(_SERIAL_PREFIX):
+        return
+    serial, outcome = _serial_fields(body.reason)
+    if ((accepted, rejected) != ((1000, 0) if outcome == "P" else (0, 1000))
+            or any(units(current[k]) % 1000 for k in ("expected", "accepted", "rejected", "outstanding"))):
+        raise HTTPException(422, "序列号回执须对应整块或整台的一件测试结果")
+    # Same owner workspace and dispatch, under the existing BEGIN IMMEDIATE transaction.
+    for row in conn.execute(
+        "SELECT reason FROM receipt WHERE dispatch=? AND substr(reason,1,4)=?",
+        (current["code"], _SERIAL_PREFIX),
+    ):
+        try:
+            prior_serial, _ = _serial_fields(row["reason"])
+        except HTTPException as exc:
+            raise HTTPException(409, "已有序列号回执格式异常，请先核对原凭证") from exc
+        if prior_serial == serial:
+            raise HTTPException(409, "本送检单已登记该序列号，请办理原差异处置而非重复点收")
+
+
+
 def register_handover(app, mod_id: str, manifest_path: Path):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["id"] != mod_id:
@@ -188,6 +226,8 @@ def register_handover(app, mod_id: str, manifest_path: Path):
                 if tuple(prior) == values:
                     return current
                 raise HTTPException(409, "回执编号或凭证已经使用")
+            if mod_id == "electronics-appliance-industry":
+                _validate_electronics_serial(conn, current, body, accepted, rejected)
             if current["revision"] != body.revision or accepted + rejected > units(current["outstanding"]):
                 raise HTTPException(409, "单据已变更或本次确认量超过未交接量")
             conn.execute("INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES(?,?,?,?,?,?)",
