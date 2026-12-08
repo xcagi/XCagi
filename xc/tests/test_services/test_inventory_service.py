@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import contextlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.db.db_base import Base
-from app.db.models import InventoryLedger, InventoryTransaction, Product, Warehouse
+from app.db.models import InventoryLedger, InventoryTransaction, Product, StorageLocation, Warehouse
 from app.domain.shared_services.inventory_service import InventoryService
 
 
@@ -694,7 +694,7 @@ class TestGetInventoryTransactions:
         mock_item.product = MagicMock(name="Product A")
         mock_item.warehouse = MagicMock(name="Main WH")
         mock_item.location = MagicMock(name="A-1")
-        mock_db.query.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
+        mock_db.query.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
             mock_item
         ]
         mock_db.query.return_value.count.return_value = 1
@@ -703,6 +703,77 @@ class TestGetInventoryTransactions:
         svc = InventoryService()
         result = svc.get_inventory_transactions()
         assert result["success"] is True
+
+
+    def test_transaction_page_has_bounded_relationship_queries(self, test_session, test_engine):
+        db = test_session
+        warehouse = Warehouse(code="TX-PAGE", name="流水仓", status="active")
+        products = [Product(name=f"流水商品{i}") for i in range(8)]
+        db.add_all([warehouse, *products])
+        db.flush()
+        locations = [
+            StorageLocation(warehouse_id=warehouse.id, code=f"L{i}", name=f"库位{i}")
+            for i in range(8)
+        ]
+        db.add_all(locations)
+        db.flush()
+        timestamp = datetime(2026, 1, 1)
+        for i, product in enumerate(products):
+            db.add(
+                InventoryTransaction(
+                    product_id=product.id,
+                    warehouse_id=warehouse.id,
+                    location_id=locations[i].id if i % 2 else None,
+                    transaction_type="in" if i % 2 else "out",
+                    quantity=Decimal("1"),
+                    transaction_date=timestamp + timedelta(seconds=i),
+                )
+            )
+        db.commit()
+        warehouse_id = warehouse.id
+        factory = sessionmaker(bind=test_engine)
+        selects = []
+
+        def count_selects(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                selects.append(statement)
+
+        event.listen(test_engine, "before_cursor_execute", count_selects)
+        try:
+            with patch("app.domain.shared_services.inventory_service.get_db", factory):
+                svc = InventoryService()
+                first = svc.get_inventory_transactions(warehouse_id=warehouse_id, per_page=4)
+                assert len(selects) == 2
+                selects.clear()
+                second = svc.query_transactions(warehouse_id=warehouse_id, page=2, per_page=4)
+                assert len(selects) == 2
+                selects.clear()
+                filtered = svc.get_inventory_transactions(
+                    warehouse_id=warehouse_id, transaction_type="in",
+                    start_date=timestamp + timedelta(seconds=3),
+                )
+                assert len(selects) == 2
+                selects.clear()
+                empty = svc.get_inventory_transactions(warehouse_id=warehouse_id, page=3, per_page=4)
+                assert len(selects) == 2
+        finally:
+            event.remove(test_engine, "before_cursor_execute", count_selects)
+
+        assert first["total"] == second["total"] == 8
+        assert first["page"] == 1 and second["page"] == 2
+        assert [row["product_name"] for row in first["data"]] == [
+            "流水商品7", "流水商品6", "流水商品5", "流水商品4",
+        ]
+        assert [row["location_name"] for row in first["data"]] == ["库位7", None, "库位5", None]
+        assert all(row["warehouse_name"] == "流水仓" for row in first["data"])
+        assert [row["product_name"] for row in second["data"]] == [
+            "流水商品3", "流水商品2", "流水商品1", "流水商品0",
+        ]
+        assert filtered["total"] == 3
+        assert [row["product_name"] for row in filtered["data"]] == [
+            "流水商品7", "流水商品5", "流水商品3",
+        ]
+        assert empty["total"] == 8 and empty["data"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -1038,7 +1109,7 @@ class TestQueryTransactions:
         mock_db = MagicMock()
         mock_db.__enter__ = MagicMock(return_value=mock_db)
         mock_db.__exit__ = MagicMock(return_value=False)
-        mock_db.query.return_value.filter.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
+        mock_db.query.return_value.filter.return_value.options.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [
             mock_item
         ]
         mock_db.query.return_value.filter.return_value.count.return_value = 1
