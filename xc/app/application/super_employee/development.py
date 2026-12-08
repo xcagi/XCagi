@@ -8,11 +8,13 @@ import re
 import shlex
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from app.domain.app_pure.git_workspace_manager import GitWorkspaceManager
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.process_lock import exclusive_file_lock
 
 from .cli import CliExecutionError
 from .common import _relay_wt_lock
@@ -147,16 +149,15 @@ class DevelopmentWorkflow:
             return False, f"无法读取待验证改动：{str(exc)[:300]}"
         py = [f for f in changed if f.endswith(".py")]
         if py:
-            import py_compile
-
             errs: list[str] = []
             for f in py:
                 p = Path(cwd) / f
                 if not p.exists():
                     continue
                 try:
-                    py_compile.compile(str(p), doraise=True)
-                except py_compile.PyCompileError as e:
+                    # Check syntax without adding verifier bytecode to the deliverable.
+                    compile(p.read_bytes(), str(p), "exec", dont_inherit=True)
+                except (OSError, SyntaxError, ValueError) as e:
                     errs.append(str(e)[:400])
             if errs:
                 return (False, "Python 语法错误：\n" + "\n".join(errs))
@@ -177,8 +178,20 @@ class DevelopmentWorkflow:
     ) -> str:
         """兼容旧入口名；只执行一轮编码、验证和发布，失败交还调用方处理。"""
         persistent = self._worktrees.persistent_path()
-        if persistent:
-            with _relay_wt_lock(persistent):
+        if persistent and not GitWorkspaceManager.safe_context_branch(context):
+            workspace = Path(persistent).resolve()
+            with _relay_wt_lock(str(workspace)), ExitStack() as ownership:
+                try:
+                    ownership.enter_context(exclusive_file_lock(
+                        workspace.with_name(workspace.name + ".lock"), reject_symlink=True
+                    ))
+                except OSError as exc:
+                    failure = CliExecutionError(
+                        self._p.display_tool, "workspace_lock_unavailable", stage="workspace", started=False,
+                        stderr="无法独占原工作区，本次尚未启动编码",
+                    )
+                    failure.receipt["workspace"] = str(workspace)
+                    raise failure from exc
                 return self.run_dev_task_loop_locked(cli_path, text, base_cwd, context)
         return self.run_dev_task_loop_locked(cli_path, text, base_cwd, context)
 
@@ -209,7 +222,6 @@ class DevelopmentWorkflow:
         wt_path, branch = prepared
         body, stage = "", "cli"
         execution_started = False
-        completed = False
         try:
             body = self._coding.run_once(cli_path, self._coding.work_prompt(text, wt_path), wt_path)
             execution_started = True
@@ -233,12 +245,20 @@ class DevelopmentWorkflow:
                     partial_text=body,
                     stderr=pmsg,
                 )
-            completed = True
+            stage = "cleanup"
+            cleanup = self._coding.remove(base_cwd, wt_path)
+            if cleanup in ("workspace_dirty", "workspace_unarchived", "workspace_cleanup_unverified"):
+                failure = CliExecutionError(
+                    self._p.display_tool, cleanup, stage=stage, partial_text=body,
+                    stderr="分支推送已成功，工作区仍需核对，勿重复执行或推送",
+                )
+                raise failure
             if context is not None:
                 context["_development_receipt"] = {
                     "branch": branch,
                     "verified": True,
                     "published": True,
+                    **({"workspace_preserved": True, "workspace": wt_path} if cleanup == "persistent" else {}),
                 }
             tail = f"\n\n— — — 闭环结果 ✅ — — —\n分支：{branch}\n验证：通过（{vmsg[:200]}）\n推送：{pmsg[:200]}"
             base = body.strip() or f"{self._p.display_tool} 已完成开发任务。"
@@ -265,17 +285,16 @@ class DevelopmentWorkflow:
             )
             self._preserve_workspace(failure, wt_path, branch)
             raise failure from exc
-        finally:
-            if completed:
-                self._coding.remove(base_cwd, wt_path)
 
     @staticmethod
     def _preserve_workspace(failure: CliExecutionError, wt_path: str, branch: str) -> None:
+        if failure.receipt["stage"] == "cleanup":
+            failure.receipt.update(verified=True, published=True)
         failure.receipt.update(
             {
                 "workspace": wt_path,
                 "branch": branch,
-                "workspace_preserved": True,
+                "workspace_preserved": Path(wt_path).is_dir() if failure.receipt["stage"] == "cleanup" else True,
                 "reconciliation_required": True,
             }
         )

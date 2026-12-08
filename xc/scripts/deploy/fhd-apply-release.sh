@@ -200,6 +200,7 @@ rollback_from_backup() {
   verify_restored_release_health \
     "http://127.0.0.1:${HEALTH_PORT}${FHD_HEALTH_PATH:-/api/health}?lite=true" \
     "$old_sha" "" "$old_artifact" "$old_admin" || return $?
+  verify_release_admin_files "$BACKUP/templates/admin-vue-dist" "$old_sha" "$old_admin" || return $?
   FHD_SERVICE_QUIESCED=0
 }
 

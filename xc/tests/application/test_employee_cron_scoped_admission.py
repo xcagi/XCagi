@@ -467,3 +467,46 @@ def test_batch_preserves_malformed_legacy_rows_without_losing_valid_jobs(admissi
     before = cron.registered_contexts(job, repo)
     candidates = cron.discover_due_candidates(["daily", "other"], repo)
     assert cron.registered_contexts(job, repo, candidates["daily"]) == before == [actor]
+
+
+def test_discovery_index_migrates_existing_runs_and_tracks_raw_changes(admission_sessions):
+    import json
+
+    from sqlalchemy import text
+
+    from app.db.cron_discovery_index import indexed_due_candidates, install, installed, uninstall
+    from app.db.models.agent import AgentTaskRecord
+
+    def payload(job):
+        return json.dumps({
+            "metadata": {"cron_occurrence": {"job_id": job, "employee_id": "employee"}},
+            "events": [{"metadata": {"job_id": "unrelated", "note": "nested keys are common"}}],
+        }, ensure_ascii=False)
+
+    with admission_sessions() as db:
+        for model in (AgentRunRecord, AgentTaskRecord):
+            model.__table__.create(db.get_bind(), checkfirst=True)
+        bind = db.connection()
+        uninstall(bind)
+        stamp = utc_now_naive().isoformat()
+        db.add(AgentRunRecord(run_id="r", user_id="1", status="queued", message="",
+                              payload_json=payload("原始"), created_at=stamp, updated_at=stamp))
+        task = AgentTaskRecord(task_id="s", tenant_id="1", user_id="1", title="t", source="employee_cron",
+                               status="queued", active_run_id="r", created_at=stamp, updated_at=stamp)
+        db.add(task)
+        db.flush()
+        keys = ["原始", "第二"]
+        assert indexed_due_candidates(db, keys) is None
+        install(bind)
+        install(bind)
+        assert installed(bind)
+        assert list(indexed_due_candidates(db, keys)) == [(task.id, "原始")]
+        # Older services and direct SQL can update just the JSON, including twice within one timestamp.
+        db.execute(text("UPDATE agent_runs SET payload_json=:value WHERE run_id='r'"), {"value": payload("第二")})
+        assert list(indexed_due_candidates(db, keys)) == [(task.id, "第二")]
+        db.execute(text("UPDATE agent_runs SET payload_json=:value WHERE run_id='r'"), {"value": "{"})
+        assert list(indexed_due_candidates(db, keys)) == [(task.id, None)]
+        db.execute(text("UPDATE agent_runs SET payload_json=:value WHERE run_id='r'"), {"value": '{"metadata": {}}'})
+        assert list(indexed_due_candidates(db, keys)) == []
+        uninstall(bind)
+        assert indexed_due_candidates(db, keys) is None

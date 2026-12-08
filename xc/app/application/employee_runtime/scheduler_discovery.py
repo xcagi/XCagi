@@ -227,6 +227,7 @@ def discover_due_candidates(job_ids, repository) -> dict[str, CronDiscoveryCandi
     """Scan the batch once. Retain SQL row IDs only; reload and authorize at admission."""
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.employee_runtime.scheduler_canonical import SOURCE, _REGISTRATION_KEY, _registration_payload
+    from app.db.cron_discovery_index import indexed_due_candidates
     from app.db.models import UserPreference
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
 
@@ -246,7 +247,10 @@ def discover_due_candidates(job_ids, repository) -> dict[str, CronDiscoveryCandi
             .join(AgentRunRecord, AgentRunRecord.run_id == AgentTaskRecord.active_run_id)
             .filter(AgentTaskRecord.source == SOURCE)
         )
-        for task_pk, value in _candidate_job_keys(db, records, source):
+        projection = indexed_due_candidates(db, due)
+        if projection is None:
+            projection = _candidate_job_keys(db, records, source)
+        for task_pk, value in projection:
             if value is None:
                 # Unknown or old encodings use the same full decoder as a single job.
                 for candidates in due.values():
@@ -302,4 +306,8 @@ def _candidate_rows(query, column, ids):
         yield from query.yield_per(100)
         return
     for start in range(0, len(ids), 400):
-        yield from query.filter(column.in_(ids[start:start + 400])).yield_per(100)
+        chunk = ids[start:start + 400]
+        matched = query.filter(column.in_(chunk))
+        # A small, already bounded lookup fits one fetch. On PostgreSQL a
+        # server-side cursor adds declaration/fetch/close round trips per job.
+        yield from matched.all() if len(chunk) <= 100 else matched.yield_per(100)

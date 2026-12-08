@@ -179,7 +179,8 @@ def test_fhd_release_chain_carries_and_verifies_admin_identity() -> None:
     assert "verify_admin_console.py" in apply_tar
     assert "ADMIN_BACKUP_PRESENT" in apply_tar
     assert "cleanup_apply" in apply_tar
-    assert "verify_admin_console.py" in apply_image
+    assert "verify_release_admin_files" in apply_image
+    assert "verify_admin_console.py" in (FHD_ROOT / "scripts/deploy/lib/verify_release_identity.sh").read_text()
     assert "FHD_ADMIN_CONSOLE_SHA256" in auto_update
     assert "fhd-release-bootstrap" in push
     assert "ADMIN_CONSOLE_SHA256" in push
