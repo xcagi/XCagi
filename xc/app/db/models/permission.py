@@ -67,6 +67,9 @@ class _RoleSeed(TypedDict):
 
 
 DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
+    {"name": "查看供应链补货计划", "code": "scm.plan.view", "module": "scm"},
+    {"name": "查看采购订单", "code": "tool.purchase.query_orders", "module": "purchase"},
+    {"name": "创建采购订单", "code": "tool.purchase.create_order", "module": "purchase"},
     {"name": "退款本人所属订单", "code": "model_payment.refund", "module": "payment"},
     {"name": "查看客户", "code": "customer.view", "module": "customer"},
     {"name": "编辑客户", "code": "customer.edit", "module": "customer"},
@@ -187,6 +190,7 @@ DEFAULT_ROLES: list[_RoleSeed] = [
         "name": "admin",
         "description": "管理员",
         "permissions": [
+            "scm.plan.view",
             "customer.view",
             "customer.edit",
             "product.view",

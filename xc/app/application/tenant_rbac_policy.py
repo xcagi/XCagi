@@ -12,6 +12,9 @@ from app.db.session import get_host_db
 TENANT_PERMISSION_CODES = frozenset(
     {
         "tenant.manage_roles",
+        "scm.plan.view",
+        "tool.purchase.query_orders",
+        "tool.purchase.create_order",
         "model_payment.refund",
         "elt.read",
         "elt.template.manage",
