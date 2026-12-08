@@ -232,6 +232,58 @@ def validate_redecomposition_candidate(
     return fingerprint
 
 
+def _desktop_reapproval(run, step):
+    """Read the still-unused replacement observation bound to the original zero-input call."""
+    from app.application.agent_orchestrator.result_verification import latest_step_call
+    from app.application.agent_orchestrator.verification_surface import (
+        attested_stale_desktop_result,
+    )
+    from app.application.computer_use import ComputerUseService
+    from app.domain.task_lifecycle.results import execution_result_proven_not_executed
+    from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+    call = latest_step_call(run, step)
+    if (
+        (step.tool_id, step.action) != ("desktop_automation", "computer_execute")
+        or call is None
+        or call.status != "failed"
+        or call.output != step.output
+        or not execution_result_proven_not_executed(call.output)
+        or not isinstance(call.output.get("recovery"), dict)
+    ):
+        return None
+    context = {
+        **(run.metadata.get("runtime_context") or {}),
+        "run_id": run.run_id,
+        "step_id": step.step_id,
+        "call_id": call.call_id,
+    }
+    try:
+        service = ComputerUseService()
+        owner = service._owner(context)
+        result = service._read(service._path(owner, "effect", step.params["request_id"])).get(
+            "result"
+        )
+        proof = (
+            attested_stale_desktop_result(step, result, context)
+            if isinstance(result, dict)
+            else None
+        )
+        if not proof or proof["recovery"] != call.output["recovery"]:
+            return None
+        recovery = proof["recovery"]
+        snapshot_id = recovery["snapshot_id"]
+        snapshot = service._read(service._path(owner, "observation", snapshot_id))
+        if snapshot.get("used_by") or not 0 <= time.time() - snapshot.get("created_at", 0) <= 120:
+            return None
+        hint = {"status": "new_approval_required", "snapshot_id": snapshot_id}
+        if "candidate" in recovery:
+            hint["candidate"] = {axis: recovery["candidate"][axis] for axis in ("x", "y")}
+        return hint
+    except (KeyError, TypeError) + RECOVERABLE_ERRORS:
+        return None
+
+
 def build_redecomposition_context(run: AgentRun) -> dict[str, Any]:
     """Read-only evidence for the existing Codex thread, never new authority."""
     from app.application.agent_orchestrator.plan_revision import (
@@ -246,8 +298,8 @@ def build_redecomposition_context(run: AgentRun) -> dict[str, Any]:
     plan = plan_from_dict(run.metadata.get("plan"))
     if plan is None:
         raise RedecompositionBlocked("revision_plan_missing", "原任务执行图缺失")
-    failures = [
-        classify_local_failure(run, step)
+    failed_steps = [
+        step
         for step in run.steps
         if (
             step.status == "failed"
@@ -258,6 +310,14 @@ def build_redecomposition_context(run: AgentRun) -> dict[str, Any]:
         )
         and step.step_id not in (state.get("superseded_step_ids") or [])
     ]
+    failures = [classify_local_failure(run, step) for step in failed_steps]
+    projections = []
+    for step, failure in zip(failed_steps, failures):
+        row = failure.model_dump(mode="json")
+        if failure.error_code == "stale_observation" and failure.outcome != "unknown":
+            if hint := _desktop_reapproval(run, step):
+                row.update(strategy="redecompose", desktop_reapproval=hint)
+        projections.append(row)
     impact = (
         failure_impact(plan, [failure.node_id for failure in failures])
         if failures
@@ -284,7 +344,7 @@ def build_redecomposition_context(run: AgentRun) -> dict[str, Any]:
             **{key: value for key, value in plan_to_dict(plan).items() if key != "metadata"},
             "node_contracts": copy.deepcopy(plan.metadata.get("node_contracts") or {}),
         },
-        "failures": [failure.model_dump(mode="json") for failure in failures],
+        "failures": projections,
         "impact": impact.model_dump(mode="json"),
         "verified_results": artifacts,
         "remaining_nodes": [node.node_id for node in plan.nodes if node.node_id not in verified],

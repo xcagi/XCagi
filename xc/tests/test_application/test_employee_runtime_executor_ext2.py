@@ -384,7 +384,7 @@ class TestCognitionFhd:
                 new=MagicMock(return_value=None),
             ),
             patch(
-                "app.application.employee_runtime.agent_runner._run_async",
+                "app.application.employee_runtime.executor.run_coroutine_sync",
                 return_value={"choices": [{"message": {"content": "hello"}}]},
             ),
         ):
@@ -399,7 +399,7 @@ class TestCognitionFhd:
                 new=MagicMock(return_value=None),
             ),
             patch(
-                "app.application.employee_runtime.agent_runner._run_async",
+                "app.application.employee_runtime.executor.run_coroutine_sync",
                 side_effect=ConnectionError("llm down"),
             ),
         ):
@@ -414,7 +414,7 @@ class TestCognitionFhd:
                 new=MagicMock(return_value=None),
             ),
             patch(
-                "app.application.employee_runtime.agent_runner._run_async",
+                "app.application.employee_runtime.executor.run_coroutine_sync",
                 return_value={"error": "bad request"},
             ),
         ):
@@ -429,7 +429,7 @@ class TestCognitionFhd:
                 new=MagicMock(return_value=None),
             ),
             patch(
-                "app.application.employee_runtime.agent_runner._run_async",
+                "app.application.employee_runtime.executor.run_coroutine_sync",
                 return_value={"choices": []},
             ),
         ):

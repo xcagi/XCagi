@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.domain.shared_services.ssot import WorkOrderSourceUnavailable
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -177,19 +178,18 @@ CUSTOM_TRACK_APPROVED_LABEL = "custom-track-approved"
 def _custom_track_blocked(issue: dict[str, Any], issue_number: int) -> tuple[bool, str]:
     """单客户定制轨道拦截：无显式 custom-track-approved 标签时拒绝派发。
 
-    工单查询失败按不拦截处理（工单系统 best-effort，issue 是对外载体）；
-    只有确证 track == customer_custom 且缺批准标签时才 fail closed。
+    派工前须从配置的权威来源确认轨道或未绑定状态。
     """
     labels = _label_names(issue)
     if CUSTOM_TRACK_APPROVED_LABEL in labels:
         return False, ""
-    try:
-        from app.domain.shared_services.ssot import find_by_issue
+    from app.domain.shared_services.ssot import find_by_issue
 
-        view = find_by_issue(issue_number)
-    except BOUNDARY_ERRORS:
-        logger.debug("work_order track lookup skipped", exc_info=True)
-        return False, ""
+    try:
+        view = find_by_issue(issue_number, require_authority=True)
+    except (WorkOrderSourceUnavailable, *BOUNDARY_ERRORS):
+        logger.warning("work_order track unavailable for issue %s", issue_number)
+        return True, "无法核对工单轨道，暂缓派发；请恢复工单服务后重试"
     if view is None:
         return False, ""
     if str(view.get("track") or "") != "customer_custom":
@@ -300,12 +300,6 @@ def run(args: argparse.Namespace) -> int:
     if not valid:
         return _finish(result, ok=False, status="rejected", reason=reason)
 
-    # 统一 Router 防污染门禁：单客户定制轨道的工单不得自动进入主线开发，
-    # 须由所有者显式补打 custom-track-approved 标签后才放行派发。
-    custom_blocked, custom_reason = _custom_track_blocked(issue, issue_number)
-    if custom_blocked:
-        return _finish(result, ok=False, status="rejected", reason=custom_reason)
-
     marker = _receipt_marker(issue_number, approval_comment_id)
     existing_receipt = _find_receipt(comments if isinstance(comments, list) else [], marker)
     if existing_receipt:
@@ -325,6 +319,12 @@ def run(args: argparse.Namespace) -> int:
                 status="ambiguous_dispatch",
                 reason="promotion receipt is still dispatching; fail closed to prevent duplication",
             )
+
+    # 统一 Router 防污染门禁：单客户定制轨道的工单不得自动进入主线开发，
+    # 须由所有者显式补打 custom-track-approved 标签后才放行派发。
+    custom_blocked, custom_reason = _custom_track_blocked(issue, issue_number)
+    if custom_blocked:
+        return _finish(result, ok=False, status="rejected", reason=custom_reason)
 
     if args.dry_run:
         return _finish(result, ok=True, status="dry_run", reason=reason)
@@ -435,9 +435,12 @@ def run(args: argparse.Namespace) -> int:
 def _record_in_dev_transition(issue_number: int) -> None:
     """主线接线：工单随 ai-implement 派发进入开发态（best-effort）。"""
     try:
-        from app.domain.shared_services.ssot import find_by_issue, record_transition
+        from app.domain.shared_services.ssot import (
+            find_by_issue,
+            record_transition,
+        )
 
-        view = find_by_issue(issue_number)
+        view = find_by_issue(issue_number, require_authority=True)
         if view is None:
             return
         record_transition(
@@ -447,7 +450,7 @@ def _record_in_dev_transition(issue_number: int) -> None:
             note="owner 批准并派发实现工作流",
             source="capability_proposal_promote",
         )
-    except BOUNDARY_ERRORS:
+    except (WorkOrderSourceUnavailable, *BOUNDARY_ERRORS):
         logger.debug("work_order in_dev transition skipped", exc_info=True)
 
 

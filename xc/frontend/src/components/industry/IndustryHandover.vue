@@ -16,9 +16,10 @@
     <ul><li v-for="row in records" :key="row.code">
       <button :disabled="busy" @click="open(row.code)">{{ row.code }} · {{ row.subject }}</button>
       {{ statuses[row.status] }}，待确认 {{ row.outstanding }} {{ row.unit }}
+      <span v-if="row.unresolved_receipts">，{{ row.unresolved_receipts }} 笔差异待处置</span>
     </li></ul>
     <button v-if="next" :disabled="busy" @click="run(s => listing(s, true))">加载更多</button>
-    <article v-if="detail">
+    <article v-if="detail" :key="detail.code">
       <h2>{{ detail.code }} · {{ detail.subject }}</h2>
       <p>{{ workflow.source }} {{ detail.source_ref }}，{{ workflow.receiver }} {{ detail.receiver }}</p>
       <p>应交 {{ detail.expected }}，验收 {{ detail.accepted }}，差异 {{ detail.rejected }}，待确认 {{ detail.outstanding }} {{ detail.unit }}</p>
@@ -32,6 +33,18 @@
       </form>
       <ul><li v-for="entry in detail.receipts" :key="entry.code">
         {{ entry.code }} · {{ entry.evidence }} · 验收 {{ entry.accepted }}，差异 {{ entry.rejected }} {{ detail.unit }} {{ entry.reason }} · {{ entry.recorded_at }} UTC
+        <p v-if="entry.resolution">处置结果：{{ outcomes[entry.resolution.outcome] }} · {{ entry.resolution.evidence }} · {{ entry.resolution.note }} · {{ entry.resolution.recorded_at }} UTC</p>
+        <form v-else-if="Number(entry.rejected) > 0" @submit.prevent="resolve(entry.code, $event)">
+          <label>整笔差异处置结果
+            <select name="outcome" required>
+              <option value="">请选择</option>
+              <option v-for="(label, key) in outcomes" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label>处置凭证号 <input name="evidence" required maxlength="200" /></label>
+          <label>处置说明 <input name="note" required maxlength="200" /></label>
+          <button :disabled="busy">登记差异处置</button>
+        </form>
       </li></ul>
     </article>
   </section>
@@ -45,11 +58,13 @@ import { apiFetch } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 type Workflow = {title: string; instructions: string; subject: string; source: string; receiver: string; evidence: string; units: string[]}
-type Entry = {code: string; evidence: string; accepted: string; rejected: string; reason: string; recorded_at: string}
+const outcomes = {replacement_received: '补交已签收', return_confirmed: '退回已确认', variance_agreed: '差异已协商确认'}
+type Resolution = {outcome: keyof typeof outcomes; evidence: string; note: string; recorded_at: string}
+type Entry = {code: string; evidence: string; accepted: string; rejected: string; reason: string; recorded_at: string; resolution: Resolution | null}
 type Dispatch = {code: string; subject: string; source_ref: string; receiver: string; expected: string; unit: string}
-type Row = Dispatch & {revision: number; accepted: string; rejected: string; outstanding: string; status: string}
+type Row = Dispatch & {revision: number; accepted: string; rejected: string; outstanding: string; status: string; unresolved_receipts: number}
 type Detail = Row & {receipts: Entry[]}
-const statuses: Record<string, string> = {open: '待交接', partial: '部分确认', accepted: '已全部验收', closed_with_discrepancy: '已结案，有差异'}
+const statuses: Record<string, string> = {open: '待交接', partial: '部分确认', accepted: '已全部验收', closed_with_discrepancy: '交接已结束，有差异'}
 const props = defineProps<{ modId: string }>()
 const workflow = ref<Workflow>()
 const records = ref<Row[]>([])
@@ -111,6 +126,16 @@ function submitReceipt() {
   return run(async s => {
     await request('/' + encodeURIComponent(row.code) + '/receipts', s, {...receipt.value, revision: row.revision})
     receipt.value = emptyReceipt()
+    await select(row.code, s)
+    await listing(s)
+  })
+}
+function resolve(receiptCode: string, event: Event) {
+  const row = detail.value
+  if (!row || !(event.currentTarget instanceof HTMLFormElement)) return
+  const body = Object.fromEntries(new FormData(event.currentTarget))
+  return run(async s => {
+    await request('/' + encodeURIComponent(row.code) + '/receipts/' + encodeURIComponent(receiptCode) + '/resolution', s, body)
     await select(row.code, s)
     await listing(s)
   })

@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from app.application.employee_runtime.agent_runner import _run_async, run_agent_handler
+from app.application.employee_runtime.agent_runner import run_agent_handler
 from app.application.employee_runtime.loader import (
     DIRECT_PYTHON_RUNTIME_MISSING_MSG,
     direct_python_pack_trust_error,
@@ -26,6 +26,7 @@ from app.application.shipment_excel_elt_security import (
 )
 from app.application.tool_execution_deadline import build_http_helpers
 from app.mod_sdk.employee_specialized_tools import get_employee_tools, handle_specialized
+from app.utils.async_runtime import run_coroutine_sync
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_app_data_dir
 
@@ -126,7 +127,7 @@ def _import_module_from_path(module_path: Path, module_label: str):
 def _run_maybe_async(fn, *args, **kwargs):
     out = fn(*args, **kwargs)
     if inspect.isawaitable(out):
-        return _run_async(out)
+        return run_coroutine_sync(out)
     return out
 
 
@@ -361,9 +362,9 @@ def _cognition_fhd(
         {"role": "user", "content": user_payload},
     ]
     try:
-        from app.application.employee_runtime.agent_runner import _chat_completion, _run_async
+        from app.application.employee_runtime.agent_runner import _chat_completion
 
-        raw = _run_async(_chat_completion(messages, max_tokens=max_tokens))
+        raw = run_coroutine_sync(_chat_completion(messages, max_tokens=max_tokens))
     except RECOVERABLE_ERRORS:
         logger.exception("employee cognition failed")
         return {"reasoning": "", "error": "员工推理暂不可用", "input": normalized, "memory": memory}

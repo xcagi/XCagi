@@ -74,6 +74,10 @@ def test_industry_records_close_with_completed_evidence(open_workspace, industry
         assert client.post(endpoint, json=doc).status_code == 201
         assert client.post(endpoint, json=doc).status_code == 201
         assert len(client.get(endpoint).json()["records"]) == 1
+        if linked:
+            params = {"ref_field": linked["key"], "ref_code": doc["data"][linked["key"]]}
+            assert [r["code"] for r in client.get(endpoint, params=params).json()["records"]] == [doc["code"]]
+            assert client.get(endpoint, params={**params, "ref_code": "missing"}).json()["records"] == []
 
     for section in sections:
         endpoint = f"{base}/{section['id']}/{section['id']}/advance"

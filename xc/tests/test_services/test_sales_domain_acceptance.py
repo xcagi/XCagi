@@ -724,6 +724,32 @@ class TestRealSqliteAtomicClosedLoop:
             "alloc": 0,
         }
 
+    @pytest.mark.parametrize(
+        "target,value",
+        [
+            ("unit", []), ("unit", {}),
+            ("quantity", "1e999999"), ("unit_price", "1e999999"),
+            ("unit_price", "100000000000000"), ("quantity", "1e-999999"),
+            ("unit_price", "100.00001"), ("unit_price", "100.0001"),
+        ],
+    )
+    def test_unstorable_or_malformed_sales_fields_leave_no_rows(
+        self, _e2e_db, monkeypatch, target, value
+    ):
+        _patch_sessionlocal(monkeypatch, _e2e_db)
+        _seed_tenant(_e2e_db, 1, "WH-T1")
+        payload = _sales_payload()
+        section = payload["fulfillment"] if target == "unit" else payload["order"]["items"][0]
+        section[target] = value
+        with tenant_scope(1):
+            receipt = SalesAppService().execute_closed_loop(payload)
+        assert (receipt["success"], receipt["error_code"], receipt["failed_step"]) == (
+            False, "INVALID_CLOSED_LOOP_PAYLOAD", "validation"
+        )
+        assert _count_business_rows(_e2e_db, 1) == dict.fromkeys(
+            ("orders", "items", "inv_tx", "journal", "alloc"), 0
+        )
+
     def test_malformed_entity_ids_structured_failure(self, _e2e_db, monkeypatch):
         """执行器正确性：畸形实体 id（customer/product/warehouse）→ 结构化失败而非逃逸异常，零写入。"""
         factory = _e2e_db

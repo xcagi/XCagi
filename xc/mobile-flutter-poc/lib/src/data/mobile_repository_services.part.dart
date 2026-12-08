@@ -182,10 +182,12 @@ abstract class _RepoServicesBase extends _RepoChatBase {
     final deferred = _stringList(
       baseline['deferred_account_custom_mod_ids'],
     ).toSet();
+    final privatePackages = <String>{};
     for (final group in _objectList(baseline['groups'])) {
       for (final item in _objectList(group['items'])) {
         final id = _stringField(item, 'mod_id').trim();
         final runtime = _stringField(item, 'runtime_mod_id').trim();
+        if (runtime.isNotEmpty) privatePackages.add(id);
         if (_boolField(item, 'delivery_deferred') ||
             deferred.contains(id) ||
             deferred.contains(runtime)) {
@@ -198,10 +200,9 @@ abstract class _RepoServicesBase extends _RepoChatBase {
       baseline['missing_account_custom_mod_ids'],
     ).toSet().where((id) => !deferred.contains(id));
     for (final modId in customMissing) {
-      final install = await _client.installMod(
-        modId: modId,
-        industryId: industry,
-      );
+      final install = privatePackages.contains(modId)
+          ? await _client.installPrivateMod(modId)
+          : await _client.installMod(modId: modId, industryId: industry);
       if (!install.success) {
         throw MobileRepositoryException(install.message.ifEmpty('$modId 安装失败'));
       }

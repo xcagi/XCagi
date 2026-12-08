@@ -10,9 +10,9 @@ import pytest
 
 from app.application.employee_runtime.agent_runner import (
     _chat_completion,
-    _run_async,
     run_agent_handler,
 )
+from app.utils.async_runtime import run_coroutine_sync
 
 AGENT_LOOP_PATH = "app.application.employee_runtime.agent_runner.run_employee_agent_loop"
 
@@ -22,14 +22,14 @@ class TestRunAsync:
         async def coro() -> int:
             return 42
 
-        assert _run_async(coro()) == 42
+        assert run_coroutine_sync(coro()) == 42
 
     def test_running_loop_uses_thread_pool(self):
         async def inner() -> str:
             return "from-thread"
 
         async def outer() -> str:
-            return _run_async(inner())
+            return run_coroutine_sync(inner())
 
         assert asyncio.run(outer()) == "from-thread"
 
@@ -38,14 +38,14 @@ class TestRunAsync:
             raise ValueError("boom")
 
         with pytest.raises(ValueError, match="boom"):
-            _run_async(coro())
+            run_coroutine_sync(coro())
 
     def test_propagates_exception_with_running_loop(self):
         async def inner() -> None:
             raise RuntimeError("inner-fail")
 
         async def outer() -> Any:
-            return _run_async(inner())
+            return run_coroutine_sync(inner())
 
         with pytest.raises(RuntimeError, match="inner-fail"):
             asyncio.run(outer())

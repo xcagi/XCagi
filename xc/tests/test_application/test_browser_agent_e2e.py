@@ -33,7 +33,11 @@ from tests.fixtures.browser_runtime import (
 )
 from tests.fixtures.computer_use_runtime import (
     agent_setup as agent_setup,
+)
+from tests.fixtures.computer_use_runtime import (
     request_desktop_effect,
+)
+from tests.fixtures.computer_use_runtime import (
     trusted_actor as trusted_actor,
 )
 from tests.test_application.test_surface_worker import (
@@ -227,3 +231,76 @@ def test_approved_computer_browser_checks_real_control(
     assert receipt["observed_sha256"] == receipt["expected_sha256"] == evidence_hash(expected)
     assert contract["frozen_at"] <= receipt["observed_at"]
     assert [row["accepted"] for row in state["submissions"]] == [expected]
+
+
+def _work_order_steps(locator_key, value_key):
+    return [
+        {"action": "hover", locator_key: {"role": "button", "name": "Work orders"}},
+        {"action": "click", locator_key: {"role": "button", "name": "Open work list"}},
+        {"action": "dblclick", locator_key: {"role": "cell", "name": "Draft"}},
+        {"action": "fill", locator_key: {"label": "Status"}, value_key: "Reviewed"},
+        {"action": "click", locator_key: {"role": "button", "name": "Save work order"}},
+    ]
+
+
+def test_approved_computer_edits_work_order(website, browser_executable, agent_setup, monkeypatch):
+    from app.application.computer_use import ComputerUseService
+    from app.domain.browser_receipt import evidence_hash
+
+    origin, state = website
+    monkeypatch.setenv("XCAGI_COMPUTER_USE_ALLOWED_ORIGINS", json.dumps([origin]))
+    if browser_executable:
+        monkeypatch.setenv("XCAGI_COMPUTER_USE_BROWSER_EXECUTABLE", browser_executable)
+    agent, _, actor = agent_setup
+    params = {
+        "request_id": "work-order-edit",
+        "target": "browser",
+        "steps": [
+            {"action": "navigate", "url": origin + "/work-orders"},
+            *_work_order_steps("target", "text"),
+        ],
+        "verification": {
+            "kind": "text",
+            "target": {"selector": "#receipt"},
+            "expected": "WO-42: Reviewed",
+        },
+    }
+    waiting = request_desktop_effect(agent, actor, params)
+    assert state["requests"] == []
+    completed = agent.continue_run(
+        waiting.run_id, approved_by="reviewer", approved_step_id=waiting.steps[0].step_id
+    )
+    assert completed.status == "completed", completed.error
+    assert completed.tool_calls[0].metadata["verification"]["accepted"] is True
+    original = ComputerUseService().invoke(
+        "computer_result", {"request_id": params["request_id"]}, actor
+    )
+    receipt = original["verification"]
+    assert receipt["assertion_sha256"] == evidence_hash(params["verification"])
+    assert (
+        receipt["observed_sha256"] == receipt["expected_sha256"] == evidence_hash("WO-42: Reviewed")
+    )
+    assert state["submissions"] == [{"order": "WO-42", "status": "Reviewed"}]
+    assert state["requests"].count("/work-orders/WO-42") == 1
+
+
+def test_approved_browser_edits_work_order(
+    surface, sessions, website, browser_executable, monkeypatch
+):
+    origin, state = website
+    monkeypatch.setenv("XCAGI_BROWSER_ALLOWED_ORIGINS", json.dumps({"7": [origin]}))
+    if browser_executable:
+        monkeypatch.setenv("XCAGI_BROWSER_EXECUTABLE", browser_executable)
+    run, step, context = surface.task(
+        params={
+            "url": origin + "/work-orders",
+            "steps": _work_order_steps("locator", "value"),
+            "verify": [
+                {"kind": "text", "locator": {"selector": "#receipt"}, "expected": "WO-42: Reviewed"}
+            ],
+        }
+    )
+    result = _execute_and_verify(surface, sessions, run, step, context)
+    assert result["verification"][0]["status"] == "passed"
+    assert state["submissions"] == [{"order": "WO-42", "status": "Reviewed"}]
+    assert state["requests"].count("/work-orders/WO-42") == 1

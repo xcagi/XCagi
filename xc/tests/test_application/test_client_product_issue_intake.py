@@ -204,9 +204,9 @@ def test_product_issue_routes_one_work_order_and_support_bundle(intake_env, monk
         "support_bundle_saved": saved,
         "support_bundle_sha256": intake_env.sha if saved else "",
     }
-    from app.fastapi_routes.xcagi_compat_chat_stream import _client_issue_reply
+    from app.application.registered_client_issue import client_issue_reply
 
-    reply = _client_issue_reply({**result, "screenshots": {"selected": 1, "included": 1}})
+    reply = client_issue_reply({**result, "screenshots": {"selected": 1, "included": 1}})
     assert "CS-12" in reply and "WO-abcdef123456" in reply
     assert ("支持包已附截图" in reply) is saved
     assert ("本次诊断附件保存尚未确认" in reply) is not saved
@@ -222,13 +222,13 @@ def test_product_issue_routes_one_work_order_and_support_bundle(intake_env, monk
     assert calls[1][3]["support_bundle_sha256"] == intake_env.sha
 
 
-def test_screenshots_attached_to_the_report_reach_the_support_bundle(intake_env, monkeypatch):
+async def test_screenshots_attached_to_the_report_reach_the_support_bundle(intake_env, monkeypatch):
     import importlib
 
     from app.application import client_product_issue_intake as intake
     from app.desktop_runtime import support_bundle
 
-    stream = importlib.import_module("app.fastapi_routes.xcagi_compat_chat_stream")
+    submission = importlib.import_module("app.application.registered_client_issue")
     intake_env.identity(instance="client-instance-6", version="1.0.0.5", git_sha="f" * 40)
     bundled = []
 
@@ -259,7 +259,7 @@ def test_screenshots_attached_to_the_report_reach_the_support_bundle(intake_env,
         {"kind": "image", "data_url": "data:image/png;base64,@@@"},
         "not-a-row",
     ]
-    receipt = stream._classify_and_submit_client_issue(
+    receipt = await submission.classify_and_submit_client_issue(
         object(),
         {"tenant_id": 6, "multimodal_attachments": attachments},
         "导出报表报错。期望：导出成功。实际：提示服务器内部错误。",
@@ -269,7 +269,7 @@ def test_screenshots_attached_to_the_report_reach_the_support_bundle(intake_env,
     assert bundled[0] == [b"png"]
     assert bundled[1] == []
     assert receipt["state"] == "ROUTED" and receipt["screenshots"]["included"] == 1
-    assert "支持包已附截图 1/1 张" in stream._client_issue_reply(receipt)
+    assert "支持包已附截图 1/1 张" in submission.client_issue_reply(receipt)
 
 
 def test_intake_still_creates_work_order_when_client_version_is_unresolvable(
@@ -320,8 +320,8 @@ def test_native_intake_reports_pending_review_truthfully(
     intake_env, monkeypatch, with_support_bundle, use_readback
 ):
     from app.application import client_product_issue_intake as intake
+    from app.application.registered_client_issue import client_issue_reply
     from app.desktop_runtime import support_bundle
-    from app.fastapi_routes.xcagi_compat_chat_stream import _client_issue_reply
 
     intake_env.identity(instance="client-pending-identity", version="1.0.0.7", git_sha="e" * 40)
     if not with_support_bundle:
@@ -357,7 +357,7 @@ def test_native_intake_reports_pending_review_truthfully(
     receipt = _submit_issue(tenant_id=1, confidence=0.9)
     assert receipt["state"] == "PENDING_REVIEW"
     assert receipt["owner_ticket_no"] == "CI-held"
-    reply = _client_issue_reply(receipt)
+    reply = client_issue_reply(receipt)
     assert "CI-held" in reply and "待管理员核实" in reply
     assert "已受理" not in reply
 
@@ -398,18 +398,18 @@ def test_repeat_report_reuses_existing_ticket_when_market_refuses_replay(intake_
     assert result["owner_ticket_no"] == "CI6412760e"
     assert any("tickets" in route for route in routes)
     assert result["support_bundle_saved"] is False and result["support_bundle_sha256"] == ""
-    from app.fastapi_routes.xcagi_compat_chat_stream import _client_issue_reply
+    from app.application.registered_client_issue import client_issue_reply
 
-    reply = _client_issue_reply(result)
+    reply = client_issue_reply(result)
     assert "CI6412760e" in reply and "本次诊断附件保存尚未确认" in reply
     assert intake_env.sha not in reply and "已附截图" not in reply
 
 
-def test_defect_report_is_not_swallowed_when_classification_unavailable():
+async def test_defect_report_is_not_swallowed_when_classification_unavailable():
     """分类不可用时引导补充期望/实际，保留真实回执与二次判定行为。"""
     import importlib
 
-    stream = importlib.import_module("app.fastapi_routes.xcagi_compat_chat_stream")
+    submission = importlib.import_module("app.application.registered_client_issue")
     message = "保存采购订单的时候报错，点保存没有任何反应，这应该是软件缺陷，请处理"
 
     class _Boom:
@@ -423,14 +423,16 @@ def test_defect_report_is_not_swallowed_when_classification_unavailable():
 
             self.chat = NS(completions=NS(create=_create))
 
-    receipt = stream._classify_and_submit_client_issue(object(), {}, message, "", client=_Boom())
+    receipt = await submission.classify_and_submit_client_issue(
+        object(), {}, message, "", client=_Boom()
+    )
     assert receipt is not None, "缺陷上报不得静默回落业务分发"
     assert receipt["state"] == "NEEDS_MORE_EVIDENCE"
-    reply = stream._client_issue_reply(receipt)
+    reply = submission.client_issue_reply(receipt)
     assert "期望" in reply and "实际" in reply
 
     # 受理成功时客户必须看到真实编号（原客户问题：永远拿不到工单编号）
-    routed = stream._client_issue_reply(
+    routed = submission.client_issue_reply(
         {
             "state": "ROUTED",
             "work_order_id": "WO-18443017efd5",
@@ -442,7 +444,7 @@ def test_defect_report_is_not_swallowed_when_classification_unavailable():
 
     # 规划器已给出答案后的二次判定：不追加引导噪声
     assert (
-        stream._classify_and_submit_client_issue(
+        await submission.classify_and_submit_client_issue(
             object(), {}, message, "已有答案", client=_Boom(), guide_unavailable=False
         )
         is None
@@ -454,11 +456,11 @@ def test_explicit_report_does_not_initialize_llm(intake_env, monkeypatch, comple
     from unittest.mock import Mock
 
     from app.application import client_product_issue_intake as intake
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application import registered_client_issue as submission
 
     intake_env.identity(instance="synthetic-instance", version="1.0.0.6", git_sha="a" * 40)
     factory = Mock(side_effect=RuntimeError("synthetic model is unavailable"))
-    monkeypatch.setattr(stream._facade(), "create_modstore_openai_client_from_request", factory)
+    monkeypatch.setattr(submission, "create_modstore_openai_client_from_request", factory)
     calls = []
 
     async def remote(token, route, *, method="GET", payload=None):
@@ -472,7 +474,7 @@ def test_explicit_report_does_not_initialize_llm(intake_env, monkeypatch, comple
     if complete:
         message += "期望：清晰展示状态。实际：状态文字难以阅读。"
     result = asyncio.run(
-        stream._classify_and_submit_client_issue_async(object(), {"tenant_id": 424242}, message, "")
+        submission.classify_and_submit_client_issue(object(), {"tenant_id": 424242}, message, "")
     )
     factory.assert_not_called()
     if complete:
@@ -492,7 +494,7 @@ def test_explicit_report_does_not_initialize_llm(intake_env, monkeypatch, comple
         assert [entry[0] for entry in calls] == ["/api/customer-service/issues/intake"]
         assert not calls[0][2].get("work_order_id")
         assert message in calls[0][2]["description"]
-        assert "CI-synthetic" in stream._client_issue_reply(result)
+        assert "CI-synthetic" in submission.client_issue_reply(result)
 
 
 @pytest.mark.parametrize("complete", [False, True])
@@ -503,11 +505,11 @@ def test_model_free_report_still_requires_authenticated_formal_receipt(
     from unittest.mock import Mock
 
     from app.application import client_product_issue_intake as intake
+    from app.application import registered_client_issue as submission
     from app.fastapi_routes import private_mod_delivery_context
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
 
     factory = Mock(side_effect=AssertionError("explicit intake must not create an LLM client"))
-    monkeypatch.setattr(stream._facade(), "create_modstore_openai_client_from_request", factory)
+    monkeypatch.setattr(submission, "create_modstore_openai_client_from_request", factory)
     calls = []
 
     async def remote(token, route, *, method="GET", payload=None):
@@ -528,7 +530,7 @@ def test_model_free_report_still_requires_authenticated_formal_receipt(
             private_mod_delivery_context, "_private_delivery_market_token", no_token
         )
     result = asyncio.run(
-        stream._classify_and_submit_client_issue_async(
+        submission.classify_and_submit_client_issue(
             object(),
             {"tenant_id": 424242},
             "提交产品问题。" + ("期望：页面正常显示。实际：页面报错。" if complete else ""),
@@ -561,10 +563,10 @@ def test_plain_support_request_is_received_before_model_or_business_query(
     from unittest.mock import Mock
 
     from app.application import client_product_issue_intake as intake
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application import registered_client_issue as submission
 
     model = Mock(side_effect=AssertionError("software feedback must not need a model"))
-    monkeypatch.setattr(stream._facade(), "create_modstore_openai_client_from_request", model)
+    monkeypatch.setattr(submission, "create_modstore_openai_client_from_request", model)
     calls = []
 
     async def remote(token, route, *, method="GET", payload=None):
@@ -573,7 +575,7 @@ def test_plain_support_request_is_received_before_model_or_business_query(
 
     monkeypatch.setattr(intake, "custom_delivery_remote_json", remote)
     receipt = asyncio.run(
-        stream._classify_and_submit_client_issue_async(object(), {"tenant_id": 29}, message, "")
+        submission.classify_and_submit_client_issue(object(), {"tenant_id": 29}, message, "")
     )
     assert receipt["state"] == "RECEIVED"
     assert receipt["owner_ticket_no"] == "CI-synthetic-48"
@@ -712,7 +714,7 @@ def test_bare_intake_inherits_only_current_conversation_customer_context(
     intake_env, monkeypatch, followup, prior
 ):
     from app.application import client_product_issue_intake as intake
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application import registered_client_issue as submission
 
     bodies = []
 
@@ -731,7 +733,7 @@ def test_bare_intake_inherits_only_current_conversation_customer_context(
         ],
     }
     receipt = asyncio.run(
-        stream._classify_and_submit_client_issue_async(object(), context, followup, "")
+        submission.classify_and_submit_client_issue(object(), context, followup, "")
     )
     assert receipt["state"] == "RECEIVED" and receipt["owner_ticket_id"] == 50
     assert prior in bodies[0]["description"] and followup in bodies[0]["description"]
@@ -743,12 +745,12 @@ def test_bare_intake_after_ai_registration_does_not_open_another_ticket(monkeypa
     from unittest.mock import Mock
 
     from app.application import client_product_issue_intake as intake
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application import registered_client_issue as submission
 
     remote = Mock(side_effect=AssertionError("registered reply must not create another ticket"))
     monkeypatch.setattr(intake, "custom_delivery_remote_json", remote)
     receipt = asyncio.run(
-        stream._classify_and_submit_client_issue_async(
+        submission.classify_and_submit_client_issue(
             object(),
             {
                 "recent_messages": [
@@ -826,12 +828,12 @@ def test_bare_intake_without_unhandled_customer_subject_asks_without_writing(mon
     from unittest.mock import Mock
 
     from app.application import client_product_issue_intake as intake
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application import registered_client_issue as submission
 
     remote = Mock(side_effect=AssertionError("no duplicate or topic-free intake"))
     monkeypatch.setattr(intake, "custom_delivery_remote_json", remote)
     receipt = asyncio.run(
-        stream._classify_and_submit_client_issue_async(
+        submission.classify_and_submit_client_issue(
             object(), {"recent_messages": recent}, "我要建个工单。", ""
         )
     )
@@ -839,5 +841,5 @@ def test_bare_intake_without_unhandled_customer_subject_asks_without_writing(mon
         "state": "NEEDS_MORE_EVIDENCE",
         "missing_evidence": ["issue_description"],
     }
-    assert "不用固定格式" in stream._client_issue_reply(receipt)
+    assert "不用固定格式" in submission.client_issue_reply(receipt)
     remote.assert_not_called()

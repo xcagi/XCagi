@@ -83,9 +83,9 @@ def _validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             return invalid_payload(f"order.items[{idx}] 非 dict")
-        qty = finite_decimal(item.get("quantity"))
-        price = finite_decimal(item.get("unit_price"))
-        line_total = finite_decimal(item.get("line_total"))
+        qty = stored_decimal(item.get("quantity"), scale=4)
+        price = stored_decimal(item.get("unit_price"), scale=4)
+        line_total = stored_decimal(item.get("line_total"), scale=2)
         if qty is None or price is None or line_total is None:
             return invalid_payload(f"order.items[{idx}] 数量/单价/合计非法")
         if qty <= 0 or price <= 0:
@@ -94,7 +94,10 @@ def _validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(unit, str) or not unit.strip():
             return invalid_payload(f"order.items[{idx}] 单位缺失")
         units.add(unit)
-        if abs(line_total - qty * price) > eps:
+        extended_price = qty * price
+        if stored_decimal(extended_price, scale=2) is None:
+            return invalid_payload(f"order.items[{idx}] 数量与单价乘积超出金额精度")
+        if abs(line_total - extended_price) > eps:
             return invalid_payload(f"order.items[{idx}] line_total 与 数量*单价 不一致")
         total += line_total
         ordered_quantities.append(qty)
@@ -102,7 +105,7 @@ def _validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
             not (item.get("product_name") and item.get("product_resolution"))
         ):
             return invalid_payload(f"order.items[{idx}] 缺少产品实体/解析方式")
-    order_total = finite_decimal(order.get("total_amount"))
+    order_total = stored_decimal(order.get("total_amount"), scale=2)
     if order_total is None:
         return invalid_payload("order.total_amount 非法")
     if abs(order_total - total) > eps:
@@ -127,11 +130,11 @@ def _validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
             return invalid_payload("fulfillment.line_quantities 必须按订单行提供每行交付数量")
         shipped_quantities = []
         for raw, ordered in zip(lines, ordered_quantities, strict=True):
-            quantity = finite_decimal(raw)
+            quantity = stored_decimal(raw, scale=4)
             if quantity is None or not 0 < quantity <= ordered:
                 return invalid_payload("每行交付数量必须为正且不能超过该行订购量")
             shipped_quantities.append(quantity)
-    f_qty = finite_decimal(fulfillment.get("quantity"))
+    f_qty = stored_decimal(fulfillment.get("quantity"), scale=4)
     if f_qty is None or f_qty <= 0 or abs(f_qty - sum(shipped_quantities)) > eps:
         return invalid_payload("fulfillment.quantity 与交付明细合计不一致")
     f_unit = fulfillment.get("unit")
@@ -144,7 +147,7 @@ def _validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
     if inv_req and shipped_quantities != ordered_quantities:
         return invalid_payload("部分交付须先完成履约，当前闭环仅支持全额开票")
     if inv_req:
-        inv_amt = finite_decimal(invoice.get("amount"))
+        inv_amt = stored_decimal(invoice.get("amount"), scale=2)
         if inv_amt is None:
             return invalid_payload("invoice.amount 非法")
         if inv_amt <= 0:
@@ -158,7 +161,7 @@ def _validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(pa_req, bool):
         return invalid_payload("payment_allocation.requested 必须为 bool")
     if pa_req:
-        pay_amt = finite_decimal(pa.get("amount"))
+        pay_amt = stored_decimal(pa.get("amount"), scale=2)
         if pay_amt is None:
             return invalid_payload("payment_allocation.amount 非法")
         if not 0 < pay_amt <= order_total:
@@ -195,6 +198,15 @@ def finite_decimal(value: Any) -> Decimal | None:
     if not dec.is_finite():
         return None
     return dec
+
+
+def stored_decimal(value: Any, *, scale: int) -> Decimal | None:
+    """Require an exact value in the sales columns' NUMERIC(18, scale) range."""
+    number = finite_decimal(value)
+    if number is None or (number and number.adjusted() >= 18 - scale):
+        return None
+    quantum = Decimal(1).scaleb(-scale)
+    return number if number == number.quantize(quantum) else None
 
 
 def coerce_entity_id(value: Any, step: str, label: str) -> int:

@@ -204,6 +204,21 @@ def record(row: sqlite3.Row) -> dict:
     return result
 
 
+def record_page(conn: sqlite3.Connection, section: dict, after: str,
+                ref_field: str, ref_code: str) -> list[sqlite3.Row]:
+    if len(after) > 64:
+        raise HTTPException(422, "分页参数不合法")
+    query = "SELECT * FROM business_records WHERE section=? AND code>?"
+    params = [section["id"], after]
+    if ref_field or ref_code:
+        references = {field["key"] for field in section["fields"] if field.get("ref") or field.get("target")}
+        if ref_field not in references or not _CODE.fullmatch(ref_code):
+            raise HTTPException(422, "请选择本类单据的关联字段，并填写完整的关联业务编号")
+        query += " AND json_extract(data, ?) = ?"
+        params.extend(("$." + ref_field, ref_code))
+    return conn.execute(query + " ORDER BY code LIMIT 101", params).fetchall()
+
+
 def register_workspace_routes(app, mod_id: str, manifest_path: Path, *, config_key: str = "construction_business") -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["id"] != mod_id:
@@ -234,15 +249,11 @@ def register_workspace_routes(app, mod_id: str, manifest_path: Path, *, config_k
         return {"name": manifest["name"], "sections": config["sections"]}
 
     @router.get("/workspace/{section_id}")
-    def list_records(section_id: str, after: str = "", path: Path = Depends(storage)) -> dict:
-        section_for(section_id)
-        if len(after) > 64:
-            raise HTTPException(422, "分页参数不合法")
+    def list_records(section_id: str, after: str = "", ref_field: str = "", ref_code: str = "",
+                     path: Path = Depends(storage)) -> dict:
+        section = section_for(section_id)
         with closing(connect(path)) as conn:
-            rows = conn.execute(
-                "SELECT * FROM business_records WHERE section=? AND code>? ORDER BY code LIMIT 101",
-                (section_id, after),
-            ).fetchall()
+            rows = record_page(conn, section, after, ref_field, ref_code)
         return {"records": [record(row) for row in rows[:100]],
                 "next_after": rows[99]["code"] if len(rows) > 100 else None}
 

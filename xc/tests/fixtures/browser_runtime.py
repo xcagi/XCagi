@@ -81,6 +81,35 @@ def website():
                     "document.querySelector('#state').textContent='saved'; } else {"
                     "document.querySelector('#state').textContent='dismissed'; } };</script>"
                 )
+            if self.path == "/work-orders":
+                return self.send("""<button id="menu">Work orders</button>
+                    <button hidden id="open">Open work list</button>
+                    <table hidden id="list"><tr><td>WO-42</td><td id="status">Draft</td></tr></table>
+                    <form hidden id="editor"><label>Status <input id="new-status"></label>
+                    <button>Save work order</button></form><p id="receipt"></p>
+                    <script>
+                    const element = id => document.getElementById(id);
+                    element('menu').onmouseenter = () => element('open').hidden = false;
+                    element('open').onclick = () => element('list').hidden = false;
+                    element('status').ondblclick = () => element('editor').hidden = false;
+                    element('editor').onsubmit = async event => {
+                        event.preventDefault();
+                        const record = {order: 'WO-42', status: element('new-status').value};
+                        await fetch('/submit', {method: 'POST', body: JSON.stringify(record)});
+                        const saved = await (await fetch('/work-orders/WO-42')).json();
+                        element('receipt').textContent = saved.order + ': ' + saved.status;
+                    };
+                    </script>""")
+            if self.path == "/work-orders/WO-42":
+                record = next(
+                    (row for row in reversed(state["submissions"]) if row.get("order") == "WO-42"),
+                    None,
+                )
+                return self.send(
+                    json.dumps(record),
+                    status=200 if record else 404,
+                    content_type="application/json",
+                )
             if self.path == "/status-redirect":
                 return self.send("", status=302, headers={"Location": "/status-404"})
             if self.path in {"/status-200", "/status-404", "/status-500"}:

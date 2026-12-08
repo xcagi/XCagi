@@ -237,6 +237,15 @@ describe('approvalApi', () => {
   })
 
   describe('submitRequest', () => {
+    it('preserves the original key and candidate number after an uncertain commit', async () => {
+      apiPostMock.mockRejectedValueOnce({ status: 503, data: { request_no: 'APR-original', code: 'approval_commit_unconfirmed' } })
+      const data = { flow_key: 'f', business_type: 'order', title: 'Review', idempotency_key: 'same-operation' }
+      const result = await approvalApi.submitRequest(data)
+      expect(result).toMatchObject({ success: false, retryable: false, reconciliation_required: true,
+        request_no: 'APR-original', idempotency_key: 'same-operation' })
+      expect(apiPostMock.mock.calls[0][1]).toEqual(data)
+    })
+
     it('submits request with user_id from localStorage', async () => {
       localStorage.setItem('user_id', '42')
       apiPostMock.mockResolvedValue({ success: true })
@@ -246,7 +255,7 @@ describe('approvalApi', () => {
         title: 'test',
       }
       const result = await approvalApi.submitRequest(data)
-      expect(apiPostMock).toHaveBeenCalledWith('/api/approval/requests', data, {
+      expect(apiPostMock).toHaveBeenCalledWith('/api/approval/requests', { ...data, idempotency_key: expect.any(String) }, {
         headers: { 'X-User-ID': '42' },
       })
       expect(result).toEqual({ success: true })
@@ -272,7 +281,7 @@ describe('approvalApi', () => {
         title: 't',
       })
       expect(result.success).toBe(false)
-      expect(result.message).toBe('提交审批请求失败')
+      expect(result).toMatchObject({ message: '提交结果待核对，请查询原申请。', reconciliation_required: true, retryable: false })
     })
   })
 

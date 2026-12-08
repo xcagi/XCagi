@@ -208,7 +208,12 @@ def resolve_registered_capability_call(args: dict[str, Any] | None) -> dict[str,
             "error": f"未登记的 capability action: {tool_id}.{action or '(empty)'}",
         }
     required = [str(key) for key in spec.get("required_params") or [] if str(key)]
-    missing = [key for key in required if not _has_value(params.get(key))]
+    properties = (spec.get("input_schema") or {}).get("properties", {})
+    missing = [
+        key for key in required
+        if not _has_value(params.get(key))
+        and not (params.get(key) == {} and properties.get(key, {}).get("minProperties") == 0)
+    ]
     if missing:
         return {
             **rejected,

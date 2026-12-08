@@ -145,7 +145,8 @@ def test_failed_publication_leaves_no_searchable_document(knowledge_api, monkeyp
     assert _sources(client) == ["handbook"]
 
 
-def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api, trusted_actor):
+@pytest.mark.parametrize("empty_acl", [True, False])
+def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api, trusted_actor, empty_acl):
     client, service, actor = knowledge_api
     access = knowledge_v1._dataset_access_context_from_request(actor.request)
     result = service.ingest_document(
@@ -160,11 +161,10 @@ def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api
     assert client.get(_BASE + "/status").json()["document_count"] == 0
     # A revoked actor must not be able to restore their own visibility even
     # after a high-risk action is approved through the original HTTP path.
-    denied = client.post(
-        _BASE + f"/documents/{document_id}/acl",
-        json={"acl": {"allow_actors": [str(actor.user_id)]}},
-    )
+    replacement = {} if empty_acl else {"allow_actors": [str(actor.user_id)]}
+    denied = client.post(_BASE + f"/documents/{document_id}/acl", json={"acl": replacement})
     assert denied.json()["success"] is False, denied.text
+    assert "run_id" in denied.json(), denied.text
     run = client.repository.get(denied.json()["run_id"])
     assert run.tool_calls[0].output.get("error_code") == "dataset_document_not_found"
     assert _sources(client) == []

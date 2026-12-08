@@ -47,6 +47,12 @@ class _PlanApi extends MobileApiClient {
   }
 
   @override
+  Future<MobileEnvelope<Plan>> installPrivateMod(String modId) async {
+    calls.add('private:$modId');
+    return _response('private:$modId');
+  }
+
+  @override
   Future<MobileEnvelope<Plan>> installCustomerDeliverySeed({
     required String modId,
     required String industryId,
@@ -116,7 +122,7 @@ void main() {
         {'mod_id': 'runtime-delivered'},
         {'mod_id': ''},
       ],
-    }, ['install:delivered', 'seed:runtime-delivered']);
+    }, ['private:delivered', 'seed:runtime-delivered']);
   });
 
   test('explicit deferred item blocks both legacy and runtime aliases', () async {
