@@ -38,7 +38,7 @@ from .access import (
     supported_approval_flow,
 )
 from .protocols import ApprovalAccess, AuditWriter, JsonObject, RequestView, WorkspaceResponse
-from .repository import ApprovalRepository
+from .repository import OA_TYPES, ApprovalRepository, office_reviewer_id
 
 
 class RequestLifecycle:
@@ -64,6 +64,8 @@ class RequestLifecycle:
         """提交一个新的审批请求；按 ``flow_key`` 找到流程并定位首个有效节点。"""
         flow_key = str(body.get("flow_key") or "").strip()
         business_type = str(body.get("business_type") or "general").strip()
+        if (business_type in OA_TYPES) != self.repository.office:
+            raise HTTPException(403, "请通过相应的业务工作台提交申请")
         title = str(body.get("title") or "").strip()
         if not flow_key or not title:
             raise HTTPException(status_code=400, detail="flow_key 与 title 为必填项")
@@ -114,15 +116,19 @@ class RequestLifecycle:
                     )
                     if original is not None:
                         return original
-                flow = (
-                    db.query(ApprovalFlow)
-                    .filter(
-                        ApprovalFlow.flow_key == flow_key,
-                        ApprovalFlow.is_active == True,
-                        ApprovalFlow.is_deleted == False,
-                    )
-                    .first()
+                flow_query = db.query(ApprovalFlow).filter(
+                    ApprovalFlow.flow_key == flow_key,
+                    self.repository.business_scope(ApprovalFlow),
+                    ApprovalFlow.is_active == True,
+                    ApprovalFlow.is_deleted == False,
                 )
+                if self.repository.office:
+                    flow_query = flow_query.with_for_update(read=True)
+                flow = flow_query.first()
+                if self.repository.office and flow and (
+                    flow.business_type != business_type or not flow_key.startswith(f"oa:{tenant}:")
+                ):
+                    raise HTTPException(409, "所选流程与申请类别或企业不匹配")
                 if not flow:
                     return JSONResponse(
                         {
@@ -146,6 +152,16 @@ class RequestLifecycle:
                 ):
                     return single_step_policy_required()
                 first_node = nodes[0]
+                if self.repository.office:
+                    reviewer_id = office_reviewer_id(first_node)
+                    reviewer = (
+                        db.query(User.id)
+                        .filter(User.id == reviewer_id, User.tenant_id == tenant, User.is_active.is_(True))
+                        .with_for_update(read=True)
+                        .first()
+                    )
+                    if not reviewer:
+                        raise HTTPException(409, "该流程缺少本企业有效的审批人")
                 req = ApprovalRequest(
                     request_no=request_no,
                     tenant_id=tenant,
@@ -259,7 +275,9 @@ class RequestLifecycle:
             if row is None:
                 return None
             if row.flow.flow_key != flow_key or any(
-                getattr(row, name) != value for name, value in fields.items()
+                getattr(row, name) != value
+                for name, value in fields.items()
+                if not (self.repository.office and name == "applicant_name")
             ):
                 raise HTTPException(status_code=409, detail="原申请编号已绑定其他提交内容")
             response: JsonObject = {
@@ -347,7 +365,9 @@ class RequestLifecycle:
             )
         with self.repository.session() as db:
             query = db.query(ApprovalRequest).filter(
-                ApprovalRequest.applicant_id == actor, ApprovalRequest.status.in_(statuses)
+                self.repository.business_scope(ApprovalRequest),
+                ApprovalRequest.applicant_id == actor,
+                ApprovalRequest.status.in_(statuses),
             )
             if cutoff is not None:
                 query = query.filter(ApprovalRequest.created_at < cutoff)
