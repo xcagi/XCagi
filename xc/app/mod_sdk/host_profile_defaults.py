@@ -56,6 +56,9 @@ LEGACY_GENERIC_HOST_MOD_IDS: tuple[str, ...] = (
     "xcagi-customer-service-bridge",
 )
 LEGACY_PROTECTED: tuple[str, ...] = (
+    "xcagi-crm",
+    "xcagi-crm-after-sales",
+    "xcagi-crm-sales-planning",
     "attendance-industry",
     "coating-industry",
     "taiyangniao-pro",

@@ -41,22 +41,28 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                 "observation": "not_attempted",
                 "provider": "not_attempted",
             }
+            fixture_pid = process.pid
+            stable_sha, stable_since = None, 0.0
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 assert process.poll() is None, "AppKit fixture exited before observation"
                 diagnostics["fixture_ready"] = ready.is_file()
-                fixture_pid = (
-                    int(ready.read_text(encoding="ascii")) if ready.is_file() else process.pid
-                )
+                if not diagnostics["fixture_ready"]:
+                    time.sleep(0.1)
+                    continue
+                fixture_pid = int(ready.read_text(encoding="ascii"))
                 try:
                     with macos_ax.session() as api:
                         pid, _ = api.foreground()
                     diagnostics["foreground_pid_match"] = pid == fixture_pid
                     diagnostics["provider"] = "focused_window_read"
+                except macos_ax.AXReadError as exc:
+                    diagnostics["provider"] = (exc.stage, exc.code)
+                    diagnostics["foreground_pid_match"] = False
                 except (OSError, ValueError, AttributeError) as exc:
                     diagnostics["provider"] = type(exc).__name__
                     diagnostics["foreground_pid_match"] = False
-                if diagnostics["fixture_ready"] and diagnostics["foreground_pid_match"]:
+                if diagnostics["foreground_pid_match"]:
                     result = service.invoke(
                         "computer_observe",
                         {"include_controls": True, "grounding_query": "Record test click"},
@@ -67,10 +73,18 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                     )
                     native = result.get("native_controls") or {}
                     if native.get("process_id") == fixture_pid:
-                        break
+                        sha = result["sha256"]
+                        if sha != stable_sha:
+                            stable_sha, stable_since = sha, time.monotonic()
+                        elif time.monotonic() - stable_since >= 1:
+                            break
+                    else:
+                        stable_sha = None
                 time.sleep(0.1)
             else:
                 pytest.fail(f"private fixture observation failed: {diagnostics}")
+            if tuple(map(int, os.uname().release.split(".")[:2])) >= (24, 2):
+                assert result["capture_method"] == "screencapturekit"
             assert (
                 result["grounding"]["source"] == "ax"
                 and result["grounding"]["status"] == "candidate"
@@ -95,7 +109,24 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                     approved_step_id=waiting.steps[0].step_id,
                 )
                 receipt = service.invoke("computer_result", {"request_id": request_id}, actor)
-                assert receipt["steps_completed"] == 1 and receipt["status"] == "needs_verification"
+                if (
+                    receipt.get("steps_completed") != 1
+                    or receipt.get("status") != "needs_verification"
+                ):
+                    safe_receipt = {
+                        k: receipt.get(k)
+                        for k in (
+                            "status",
+                            "code",
+                            "error_code",
+                            "steps_completed",
+                            "executed",
+                            "may_have_executed",
+                        )
+                    }
+                    pytest.fail(
+                        f"private AX effect mismatch: {safe_receipt}, effect_file={effect.exists()}"
+                    )
             deadline = time.monotonic() + 4
             while not effect.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)

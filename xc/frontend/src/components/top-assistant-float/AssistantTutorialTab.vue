@@ -22,7 +22,7 @@ defineEmits(['back', 'close', 'start'])
     </div>
     <div v-else class="tutorial-track-pick">
       <div class="tutorial-track-heading">选择教程</div>
-      <p class="tutorial-track-lead">默认路线「宿主入门」：认识XC → 行业定型 → 准备菜单。</p>
+      <p class="tutorial-track-lead">默认路线「宿主入门」与首次初始化共用五幕：你好 → 认识小C → 企业名称 → 选择行业 → 准备工作空间。</p>
       <ul class="tutorial-track-list">
         <li
           v-for="(track, index) in tutorialTracks"

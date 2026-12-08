@@ -82,7 +82,7 @@ vi.mock('./application/openApiConnectorsApi', () => {
 
 import OpenApiConnectorsPanel from './components/workbench/OpenApiConnectorsPanel.vue'
 import KnowledgeManagerView from './views/KnowledgeManagerView.vue'
-import CustomerServiceView from './views/CustomerServiceView.vue'
+import CustomerServiceView from './corp-butler/CustomerServiceWorkspace.vue'
 import AccountSettingsView from './views/AccountSettingsView.vue'
 import FloatingAgentPanel from './components/floating-agent/FloatingAgentPanel.vue'
 import PersonalSettings from './components/workbench/PersonalSettings.vue'

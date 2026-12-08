@@ -1,0 +1,25 @@
+{
+  "id": "xcagi-crm-after-sales",
+  "name": "CRM 售后工单",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "需安装 CRM 客户工作台并取得两项模块权益。关联企业客户，登记、受理、解决售后问题，回访时记录满意度、结单或退回处理。",
+  "artifact": "mod",
+  "scope": "global",
+  "primary": false,
+  "library_industry": "通用",
+  "tags": ["CRM", "售后", "工单", "客户回访"],
+  "required_entitlement_mod_ids": ["xcagi-crm", "xcagi-crm-after-sales"],
+  "public_listing": true,
+  "dependencies": {"xcagi-crm": ">=1.0.0"},
+  "backend": {"entry": "blueprints"},
+  "frontend": {
+    "menu": [{"id": "crm-after-sales-tickets", "label": "售后工单", "path": "/mod/xcagi-crm-after-sales/tickets", "icon": "fa-life-ring"}],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [{"path": "/mod/xcagi-crm-after-sales/tickets", "title": "售后工单"}]
+    }
+  }
+}

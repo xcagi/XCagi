@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 # 编辑源分层容器；运行时导出目录仍为平铺。
 MOD_SOURCE_LAYERS = ("industry", "bridge", "employees", "tools")
@@ -43,4 +45,22 @@ def resolve_registered_or_source_mod_dir(mod_id: str) -> Path | None:
     return mod_source_dir(mod_id)
 
 
-__all__ = ["MOD_SOURCE_LAYERS", "mod_source_dir", "resolve_registered_or_source_mod_dir"]
+def read_bridge_manifest(mod_dir: Path | None) -> dict[str, Any]:
+    """Read a resolved bridge manifest, preserving the legacy empty-object contract."""
+    from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+    if not mod_dir:
+        return {}
+    try:
+        data = json.loads((mod_dir / "manifest.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except RECOVERABLE_ERRORS:
+        return {}
+
+
+__all__ = [
+    "MOD_SOURCE_LAYERS",
+    "mod_source_dir",
+    "read_bridge_manifest",
+    "resolve_registered_or_source_mod_dir",
+]

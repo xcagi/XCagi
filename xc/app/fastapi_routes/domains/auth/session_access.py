@@ -49,7 +49,7 @@ class SessionAccess:
     refresh_tokens: Callable[[str], JsonObject | None]
     clear_market_token: Callable[[str], None]
     clear_entitlements: Callable[[], None]
-    remove_cookie: Callable[[Response], Response]
+    remove_cookie: Callable[[Response, Request], Response]
     infra_errors: ErrorTypes
     logger: Logger
 
@@ -224,7 +224,7 @@ class SessionAccess:
         except self.infra_errors():
             pass
         resp = JSONResponse(result)
-        return self.remove_cookie(resp)
+        return self.remove_cookie(resp, request)
 
     def runtime_sku(self) -> RouteResult:
         sku = self.product_sku()

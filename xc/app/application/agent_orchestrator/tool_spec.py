@@ -395,27 +395,55 @@ def _add_aiopen_tool_specs(specs: dict[tuple[str, str], ToolActionSpecV2]) -> No
         )
 
 
-_TOOL_SPECS_CACHE: dict[tuple[str, str], ToolActionSpecV2] | None = None
-_TOOL_SPECS_SOURCE: dict[str, Any] | None = None
+_SpecMap = dict[tuple[str, str], ToolActionSpecV2]
+# Bounded projections of the same authority. Each slot publishes its source and contracts together.
+_SPEC_CACHE: dict[str, tuple[dict[str, Any], _SpecMap]] = {}
 
 
 def invalidate_tool_specs_cache() -> None:
-    global _TOOL_SPECS_CACHE, _TOOL_SPECS_SOURCE
-    _TOOL_SPECS_CACHE = None
-    _TOOL_SPECS_SOURCE = None
+    global _SPEC_CACHE
+    _SPEC_CACHE = {}
 
 
-def build_tool_specs_v2() -> dict[tuple[str, str], ToolActionSpecV2]:
-    global _TOOL_SPECS_CACHE, _TOOL_SPECS_SOURCE
-    from app.application.agent_orchestrator.tool_spec_data.input_schemas import (
-        workbook_input_schemas,
-    )
+def build_tool_specs_v2(*, include_mcp: bool = True, tool_id: str | None = None) -> _SpecMap:
+    """Compile the full catalog, native catalog, or contracts for one tool identity."""
     from app.application.tools.mcp.registry import merge_mcp_tools
     from resources.config.risk_actions_loader import get_workflow_tools_from_registry
 
-    registry = merge_mcp_tools(get_workflow_tools_from_registry())
-    if _TOOL_SPECS_CACHE is not None and registry == _TOOL_SPECS_SOURCE:
-        return _TOOL_SPECS_CACHE
+    cache = _SPEC_CACHE
+    registry = get_workflow_tools_from_registry()
+    if tool_id is not None:
+        include_mcp = tool_id.startswith("mcp__")
+    if include_mcp:
+        # Every external lookup revalidates the configured providers before a cache hit.
+        registry = merge_mcp_tools(registry)
+        scope = "catalog"
+    elif tool_id is None:
+        registry = {key: value for key, value in registry.items() if not key.startswith("mcp__")}
+        scope = "native_catalog"
+    else:
+        registry = {tool_id: registry[tool_id]} if tool_id in registry else {}
+        # AIOPEN also contributes wire definitions when its policy entry is absent.
+        if not registry and tool_id != "aiopen":
+            return {}
+        scope = "native_tool"
+
+    cached = cache.get(scope)
+    if cached is None or cached[0] != registry:
+        specs = _compile_tool_specs(registry)
+        if scope != "native_tool" or tool_id == "aiopen":
+            _add_aiopen_tool_specs(specs)
+        cached = cache[scope] = (deepcopy(registry), specs)
+    if tool_id is not None and include_mcp:
+        return {key: spec for key, spec in cached[1].items() if key[0] == tool_id}
+    return cached[1]
+
+
+def _compile_tool_specs(registry: dict[str, Any]) -> _SpecMap:
+    from app.application.agent_orchestrator.tool_spec_data.input_schemas import (
+        workbook_input_schemas,
+    )
+
     input_schemas = {**_SPECIAL_INPUT_SCHEMAS, **workbook_input_schemas()}
     specs: dict[tuple[str, str], ToolActionSpecV2] = {}
     for tool_id, tool_meta in registry.items():
@@ -537,9 +565,6 @@ def build_tool_specs_v2() -> dict[tuple[str, str], ToolActionSpecV2]:
                 },
             )
             specs[(spec.tool_id, spec.action)] = spec
-    _add_aiopen_tool_specs(specs)
-    _TOOL_SPECS_CACHE = specs
-    _TOOL_SPECS_SOURCE = deepcopy(registry)
     return specs
 
 
@@ -550,7 +575,8 @@ def get_tool_action_spec(tool_id: str, action: str) -> ToolActionSpecV2 | None:
         if normalized_tool_id.startswith("mcp__")
         else _normalize_tool_action(str(action or "view"))
     )
-    return build_tool_specs_v2().get((normalized_tool_id, normalized_action))
+    specs = build_tool_specs_v2(tool_id=normalized_tool_id)
+    return specs.get((normalized_tool_id, normalized_action))
 
 
 def execution_tool_identity(tool_id: str, action: str, params: dict[str, Any]) -> tuple[str, str]:

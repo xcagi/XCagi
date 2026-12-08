@@ -62,6 +62,7 @@ def test_admin_release_identity_rejects_missing_bundle(tmp_path: Path) -> None:
 @pytest.mark.parametrize("fault", [
     "none", "stale index", "old JS", "HTML fallback", "empty JS", "wrong CSS",
     "missing JS", "wrong identity", "wrong MIME",
+    "stale login", "missing login", "empty login", "wrong login MIME", "redirect login",
 ])
 def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
     import shutil
@@ -92,6 +93,30 @@ def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
         (dist / verifier.IDENTITY_NAME).write_text("{}")
 
     class Handler(SimpleHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path != "/admin/login":
+                super().do_GET()
+                return
+            if fault == "missing login":
+                self.send_error(404)
+                return
+            if fault == "redirect login":
+                self.send_response(302)
+                self.send_header("Location", "/admin/")
+                self.end_headers()
+                return
+            body = (dist / "index.html").read_bytes()
+            if fault == "stale login":
+                body = b"old login entry"
+            elif fault == "empty login":
+                body = b""
+            self.send_response(200)
+            self.send_header(
+                "Content-Type", "application/json" if fault == "wrong login MIME" else "text/html"
+            )
+            self.end_headers()
+            self.wfile.write(body)
+
         def guess_type(self, path):
             if fault == "wrong MIME" and path.endswith(".js"):
                 return "text/html"

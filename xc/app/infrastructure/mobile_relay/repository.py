@@ -99,6 +99,7 @@ def ensure_tables(db: Session) -> None:
                 status VARCHAR(32) NOT NULL DEFAULT 'queued',
                 result_json TEXT NOT NULL DEFAULT '{}',
                 created_by_user_id INTEGER,
+                presence_scope TEXT NOT NULL DEFAULT '',
                 client_request_id VARCHAR(160) NOT NULL DEFAULT '',
                 created_at VARCHAR(64) NOT NULL,
                 updated_at VARCHAR(64) NOT NULL,
@@ -123,6 +124,7 @@ def ensure_tables(db: Session) -> None:
     _ensure_public_key_column(db)
     _ensure_request_key_column(db)
     ensure_presence_scope(db, "mobile_relay_desktops")
+    ensure_presence_scope(db, "mobile_relay_tasks")
 
 
 def list_desktops(

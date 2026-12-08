@@ -226,6 +226,7 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
         "payload": envelope, "client_request_id": "presence-scope-task",
     }
     task = post("/relay/tasks", task_body)["task"]
+    assert "presence_scope" not in task
     task_path = prefix + "/relay/tasks/" + task["task_id"]
     query = {key: task_body[key] for key in ("relay_id", "client_request_id")}
 
@@ -268,16 +269,37 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
     assert post("/relay/tasks", task_body)["task"]["task_id"] == task["task_id"]
     post(poll, {**creds, "max_tasks": 0})
     assert client.post(task_path + "/cancel").json()["data"]["task"]["status"] == "cancelled"
-    # A row predating scope persistence requires a valid pairing code and a fresh poll.
+    pending = {**task_body, "client_request_id": "before-scope-upgrade"}
+    historical = post("/relay/tasks", pending)["task"]["task_id"]
+    # Re-pairing proves the current desktop scope. It cannot assign historical tasks.
     with database() as db:
         db.execute(text("ALTER TABLE mobile_relay_desktops DROP COLUMN presence_scope"))
         db.execute(text("ALTER TABLE desktop_devices DROP COLUMN presence_scope"))
+        db.execute(text("ALTER TABLE mobile_relay_tasks DROP COLUMN presence_scope"))
     assert observed() == (0, 0, 0)
     post("/devices/desktop/heartbeat", page)
     post("/relay/mobile/bind-account", binding)
     assert observed() == (1, 0, 1)
-    post(poll, creds)
+    historical_path = prefix + "/relay/tasks/" + historical
+    assert client.get(historical_path).status_code == 404
+    lookup = {key: pending[key] for key in ("relay_id", "client_request_id")}
+    assert client.get(prefix + "/relay/tasks", params=lookup).status_code == 404
+    assert client.post(historical_path + "/cancel").status_code == 404
+    post("/relay/tasks", pending, expected=404)
+    with database() as db:
+        assert db.execute(
+            text("SELECT presence_scope, status FROM mobile_relay_tasks WHERE task_id = :id"),
+            {"id": historical},
+        ).one() == ("", "queued")
+    post(poll, {**creds, "max_tasks": 0})
     assert observed() == (1, 1, 1)
+    assert client.get(historical_path).status_code == 404
+    post("/relay/tasks", pending, expected=404)
+    after_upgrade = {**task_body, "client_request_id": "after-scope-upgrade"}
+    current = post("/relay/tasks", after_upgrade)["task"]["task_id"]
+    assert post("/relay/tasks", after_upgrade)["task"]["task_id"] == current
+    cancelled = client.post(prefix + "/relay/tasks/" + current + "/cancel")
+    assert cancelled.json()["data"]["task"]["status"] == "cancelled"
     # There is no public relay unbind route. Exercise its persisted revoked state.
     with database() as db:
         db.execute(text("UPDATE mobile_relay_desktops SET status = 'revoked'"))

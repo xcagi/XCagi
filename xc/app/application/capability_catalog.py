@@ -36,6 +36,11 @@ def _project_registry(
     return result
 
 
+def workflow_tool(tool_id: str) -> dict[str, Any] | None:
+    """Project one tool with the same planner visibility as the unscoped catalog."""
+    return _project_registry(specs=build_tool_specs_v2(tool_id=tool_id)).get(tool_id)
+
+
 def _approval_required_actions(registry: dict[str, Any]) -> set[tuple[str, str]]:
     from app.application.tools.registered_capabilities import capability_approval_node_ids
     from app.application.workflow.workflow_types import (

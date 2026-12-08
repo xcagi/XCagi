@@ -9,26 +9,13 @@ from sqlalchemy import func, text
 
 from app.db.models.mobile_device import MobileDeviceToken
 from app.db.models.user import Session, User
-from app.infrastructure.auth.dependencies import session_id_from_request
-from app.infrastructure.session.session_manager import session_has_expired
-from app.security.mobile_jwt import verify_mobile_jwt
 
 
 def endpoint_id(provider, token):
     return hashlib.sha256((provider + "\0" + token).encode()).hexdigest()
 
 
-def current_session_id(request, owner):
-    auth = request.headers.get("authorization", "")
-    if auth.startswith("Bearer "):
-        claims = verify_mobile_jwt(auth[7:].strip()) or {}
-        if claims.get("typ") != "access" or str(claims.get("user_id")) != str(owner):
-            return None
-        return claims.get("session_id")
-    return session_id_from_request(request)
-
-
-def live_session(db, owner, *, session_id=None, row_id=None):
+def live_session(db, owner, *, is_expired, session_id=None, row_id=None):
     if not session_id and not row_id:
         return None
     user = db.get(User, int(owner))
@@ -40,7 +27,7 @@ def live_session(db, owner, *, session_id=None, row_id=None):
         if session_id
         else query.filter(Session.id == row_id)
     ).one_or_none()
-    if row is None or session_has_expired(db, row):
+    if row is None or is_expired(db, row):
         return None
     if row.tenant_id is not None and row.tenant_id != user.tenant_id:
         return None
@@ -59,7 +46,7 @@ def lock_bindings(db, *keys):
         raise RuntimeError("unsupported mobile push binding database")
 
 
-def bind_installation(db, body, owner, session_id, now):
+def bind_installation(db, body, owner, session_id, now, *, is_expired):
     token = (body.push_token or body.fcm_token).strip()
     provider = (body.push_provider or "fcm").strip().lower()
     if (
@@ -75,7 +62,7 @@ def bind_installation(db, body, owner, session_id, now):
     proof = hashlib.sha256(body.installation_proof.encode()).hexdigest()
     endpoint = endpoint_id(provider, token)
     lock_bindings(db, proof, endpoint)
-    live = live_session(db, owner, session_id=session_id)
+    live = live_session(db, owner, is_expired=is_expired, session_id=session_id)
     if live is None:
         raise HTTPException(403, "设备登记需要当前有效的宿主账号会话")
     session, tenant = live
@@ -145,7 +132,7 @@ def bind_installation(db, body, owner, session_id, now):
     )
 
 
-def eligible(db, row):
+def eligible(db, row, *, is_expired):
     if not getattr(row, "binding_hash", None):
         # Before an installation has migrated, the transport is only an opaque wakeup.
         return True
@@ -153,7 +140,7 @@ def eligible(db, row):
     token = str(row.push_token or row.fcm_token or "").strip()
     if row.endpoint_hash != endpoint_id(provider, token):
         return False
-    live = live_session(db, row.user_id, row_id=row.session_row_id)
+    live = live_session(db, row.user_id, is_expired=is_expired, row_id=row.session_row_id)
     return (
         live is not None
         and live[1] == row.binding_tenant_id

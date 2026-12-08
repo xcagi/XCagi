@@ -14,6 +14,8 @@ from typing import Any, Optional, cast
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.time import utc_now_naive
 
+from .manifest import is_host_dependency
+
 logger = logging.getLogger(__name__)
 
 
@@ -164,7 +166,7 @@ class ModIndexDatabase:
 
                 dependencies = metadata.get("dependencies", {})
                 for dep_id, version_spec in dependencies.items():
-                    dep_type = "core" if dep_id == "xcagi" else "mod"
+                    dep_type = "core" if is_host_dependency(dep_id) else "mod"
                     conn.execute(
                         """
                         INSERT INTO mod_dependencies 

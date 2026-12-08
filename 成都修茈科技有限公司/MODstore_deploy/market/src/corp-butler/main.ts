@@ -13,7 +13,7 @@ const initialPath = typeof window !== 'undefined' ? window.location.pathname + w
 
 /** AgentChatHistory 等组件使用 useRoute()，官网独立 bundle 须挂载 memory router */
 const corpRouter = createRouter({
-  history: createMemoryHistory(initialPath),
+  history: createMemoryHistory(),
   routes: [
     {
       path: '/:pathMatch(.*)*',
@@ -34,12 +34,14 @@ async function bootCorpButler() {
   const app = createApp(CorpButlerApp)
   app.use(pinia)
   app.use(corpRouter)
+  await corpRouter.replace(initialPath)
   await corpRouter.isReady()
 
   const store = useAgentStore(pinia)
   store.enablePublicReception()
   const advisor = document.getElementById('xc-career-advisor') && resolveCorpPageId(location.pathname) === 'solutions'
-  const stopSession = bindCorpReceptionSession(store, advisor ? 'advisor' : 'reception')
+  // The consultation workspace owns its switchable public session binding.
+  const stopSession = advisor ? undefined : bindCorpReceptionSession(store, 'reception')
   if (stopSession) app.onUnmount(stopSession)
   store.closePanel()
   const initial = loadCorpBallPosition()
