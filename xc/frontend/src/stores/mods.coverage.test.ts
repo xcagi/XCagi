@@ -948,10 +948,14 @@ describe('mods store – coverage 补齐', () => {
       expect(store.modsForUi).toEqual([])
       expect(store.getModMenu()).toEqual([])
 
-      // Positive control: the same installed Mod still contributes to the customer shell.
+      // Positive control: a separate customer shell with the same installed Mod.
+      const installed = [...store.mods]
       mockIsAdminConsoleSpa.mockReturnValue(false)
-      store.setActiveModId('coating-industry')
-      expect(store.getModMenu().map(item => item.id)).toContain('coating-home')
+      setActivePinia(createPinia())
+      const customerStore = useModsStore()
+      customerStore.mods = installed
+      customerStore.setActiveModId('coating-industry')
+      expect(customerStore.getModMenu().map(item => item.id)).toContain('coating-home')
     })
 
     it('getModMenu 在客户 ERP 侧栏场景返回可选扩展包', () => {
