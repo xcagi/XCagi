@@ -1,7 +1,7 @@
 {
   "id": "warehousing-distribution-industry",
   "name": "仓储配送行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "波次出库交接支持分批确认、差异登记与回执查询。",
   "primary": false,
@@ -86,6 +86,12 @@
         "label": "波次出库交接",
         "icon": "fa-briefcase",
         "path": "/mod/warehousing-distribution-industry/handover"
+      },
+      {
+        "id": "warehousing-distribution-industry-wave-review",
+        "label": "波次待交接复核",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/warehousing-distribution-industry/wave-review"
       }
     ],
     "routes": "frontend/routes",
