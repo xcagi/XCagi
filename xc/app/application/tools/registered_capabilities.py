@@ -185,8 +185,9 @@ def resolve_registered_capability_call(args: dict[str, Any] | None) -> dict[str,
     # Runtime context and authorization are injected only by the host workflow,
     # never accepted from a model-generated tool argument.
     params.pop("_runtime_context", None)
-    registry = _workflow_registry()
-    tool = registry.get(tool_id)
+    from app.application.capability_catalog import workflow_tool
+
+    tool = workflow_tool(tool_id)
     if not isinstance(tool, dict):
         return {
             **rejected,

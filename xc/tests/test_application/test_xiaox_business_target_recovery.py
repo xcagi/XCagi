@@ -546,8 +546,8 @@ def test_legacy_approved_unversioned_elt_task_is_blocked_without_rewriting_param
 
     original_catalog = capability_catalog.build_tool_specs_v2
 
-    def old_catalog():
-        return {**original_catalog(), ("elt_import", "execute"): legacy}
+    def old_catalog(**options):
+        return {**original_catalog(**options), ("elt_import", "execute"): legacy}
 
     params = {"run_id": preview["id"], "accept_suggested": True}
     with monkeypatch.context() as old_deployment:
