@@ -634,13 +634,15 @@ def test_approved_download_steps_require_verified_delivery(harness, case, events
             path = options["artifact_dir"] / f"download-{i}.txt"
             content = b"same approved report"
             path.write_bytes(content)
-            artifacts.append({
-                "path": str(path),
-                "name": path.name,
-                "size": len(content),
-                "sha256": hashlib.sha256(content).hexdigest(),
-                "download": {"step_index": index, "tab": tab, "display_name": "report.txt"},
-            })
+            artifacts.append(
+                {
+                    "path": str(path),
+                    "name": path.name,
+                    "size": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                    "download": {"step_index": index, "tab": tab, "display_name": "report.txt"},
+                }
+            )
         result = {
             "success": True,
             "verified": True,
