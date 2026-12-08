@@ -1,5 +1,5 @@
 // 客服域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
-import { req } from './shared'
+import { req } from '../shared'
 
 export const customerServiceEndpoints = {
   customerServiceChat: (payload: { message: string; session_id?: number | null; context?: Record<string, unknown> }) =>

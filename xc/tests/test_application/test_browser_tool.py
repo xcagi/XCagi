@@ -525,6 +525,7 @@ def test_action_callback_rechecks_cancelled_run_before_next_effect(harness):
 
 def test_observation_query_uses_original_authority_and_schema(harness):
     from pydantic import ValidationError
+
     from app.domain.browser_contract import parse_browser_plan
 
     params = {"url": "https://allowed.example", "query": "order-42"}

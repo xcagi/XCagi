@@ -255,3 +255,49 @@ def test_trial_deadline_migration_keeps_old_sessions_unknown(tmp_path: Path, sta
     _upgrade(db)
     with sqlite3.connect(db) as connection:
         assert connection.execute(f"SELECT {column} FROM sessions").fetchone() == (None,)
+
+
+def test_stamped_login_schema_repair_preserves_account_and_session_data(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta
+
+    from app.db.models.user import Session as UserSession
+    from app.db.models.user import User
+    from app.infrastructure.session.session_manager import SessionManager
+
+    data_dir = tmp_path / "login-home"
+    db = ensure_desktop_dirs(data_dir)["data"] / "xcagi.db"
+    _upgrade(db, "2026_12_08_crm_pipeline")
+    engine = sa.create_engine(_url(db))
+    with Session(engine) as session:
+        user = User(username="legacy-admin", password="unused", role="admin")
+        session.add(user)
+        session.flush()
+        receipt = SessionManager().create_session_with_db(session, user.id)
+        session.commit()
+    # A previous runtime added the deadline to the wrong table. Its value is
+    # retained for the owner, but must never grant a verified session deadline.
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE users DROP COLUMN account_license_plan_id")
+        conn.exec_driver_sql("ALTER TABLE users DROP COLUMN account_license_expires_at")
+        conn.exec_driver_sql("ALTER TABLE sessions DROP COLUMN verified_trial_expires_at")
+        conn.exec_driver_sql("ALTER TABLE users ADD COLUMN verified_trial_expires_at TIMESTAMP")
+        conn.exec_driver_sql("UPDATE users SET verified_trial_expires_at = '2036-01-01'")
+
+    assert migrate.ensure_startup_migration(str(data_dir))["action"] == "upgraded"
+    assert migrate.ensure_startup_migration(str(data_dir))["action"] == "skipped"
+    with Session(engine) as session:
+        user = session.query(User).filter_by(username="legacy-admin").one()
+        assert user.account_license_plan_id is None
+        assert user.account_license_expires_at is None
+        row = session.query(UserSession).filter_by(session_id=receipt["session_id"]).one()
+        assert row.account_kind == "admin" and row.verified_trial_expires_at is None
+        assert not SessionManager.has_expired(session, row)
+        row.verified_trial_expires_at = datetime(2000, 1, 1)
+        row.expires_at = row.expires_at + timedelta(days=1)
+        assert SessionManager.has_expired(session, row)
+        assert row.expires_at == row.verified_trial_expires_at
+        assert (
+            session.execute(sa.text("SELECT verified_trial_expires_at FROM users")).scalar_one()
+            == "2036-01-01"
+        )
+    engine.dispose()

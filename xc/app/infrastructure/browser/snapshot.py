@@ -124,9 +124,7 @@ def redact_snapshot(snapshot: str, values: list[str]) -> str:
 
 def observation_snapshot(snapshot: str, query: str | None, *, max_chars: int) -> dict:
     """Filter only the already redacted body snapshot, never raw DOM or values."""
-    terms = [
-        unicodedata.normalize("NFC", term).casefold() for term in (query or "").split()
-    ]
+    terms = [unicodedata.normalize("NFC", term).casefold() for term in (query or "").split()]
     if not terms:
         return {"snapshot": snapshot[:max_chars], "truncated": len(snapshot) > max_chars}
 

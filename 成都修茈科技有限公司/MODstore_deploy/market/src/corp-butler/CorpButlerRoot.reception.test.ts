@@ -54,6 +54,12 @@ describe('public reception', () => {
     history.replaceState({}, '', '/solutions.html')
     const { wrapper, store } = visit()
     try {
+      expect(wrapper.get('.career-advisor-chat').attributes('data-pane')).toBe('chat')
+      const planButton = wrapper.findAll('.career-advisor-pane-switch button')[1]
+      expect(planButton.text()).toBe('企业解决方案')
+      await planButton.trigger('click')
+      expect(wrapper.get('.career-advisor-chat').attributes('data-pane')).toBe('plan')
+      expect(wrapper.get('[data-consultation-role-switch]').attributes('data-consultation-role-switch')).toBe('')
       store.addMessage({ id: 'corp-msg-x', role: 'user', content: '我的企业方案', timestamp: 1 })
       await wrapper.get('#career-advisor-input').setValue('小X草稿')
       await wrapper.get('[data-consultation-role-switch]').trigger('click')

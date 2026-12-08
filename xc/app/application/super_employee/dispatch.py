@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 from collections.abc import Callable
 from typing import Any
@@ -13,6 +11,7 @@ import httpx
 
 from app.domain.app_pure.execution_scope import CONTEXT_TOKEN_KEY
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.path_io.json_records import canonical_digest as _digest
 
 from .common import _SUBTASK_LABELS
 from .devices import DeviceSelection
@@ -22,18 +21,6 @@ from .protocols import ExecutionContext, OutboxWriter, ParaPorts
 
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _PARA_ERRORS = RECOVERABLE_ERRORS + (ParaRemoteError,)
-
-
-def _digest(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
 
 
 class EmployeeDispatcher:

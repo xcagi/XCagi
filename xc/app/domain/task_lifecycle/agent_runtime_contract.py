@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
-import json
 import re
 from typing import Any
 
@@ -50,20 +48,13 @@ from app.domain.task_lifecycle.goal_review_models import (
 from app.domain.task_lifecycle.results import (
     goal_receipt_evidence,
 )
+from app.utils.path_io.json_records import canonical_digest as canonical_digest
 
 
 class AgentRuntimeContractError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
-
-
-def canonical_digest(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode("utf-8")
-    ).hexdigest()
 
 
 GOAL_PROTOCOL = "xcmax.agent-goal.v2"

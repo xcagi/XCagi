@@ -486,10 +486,16 @@ def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(tmp_path
     assert applied is not None
     assert applied.status == "applied"
 
+    archived_at = "2026-08-12T12:01:00+00:00"
+    # Applying the cancel command alone does not persist the run's terminal state.
+    assert process_two_repo.archive_task(
+        user_id="u1", task_id="task-xg-5003", archived_at=archived_at
+    ) is None
+    restored.status = "cancelled"
+    restored.add_event("run.cancelled", "cancelled")
+    restored_repo.save(restored)
     archived = process_two_repo.archive_task(
-        user_id="u1",
-        task_id="task-xg-5003",
-        archived_at="2026-08-12T12:01:00+00:00",
+        user_id="u1", task_id="task-xg-5003", archived_at=archived_at
     )
     assert archived is not None
     assert archived.archived_at == "2026-08-12T12:01:00+00:00"

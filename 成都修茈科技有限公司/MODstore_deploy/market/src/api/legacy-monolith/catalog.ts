@@ -1,6 +1,6 @@
 // 市场目录域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
 import { fetchZipBlob } from '../../infrastructure/http/client'
-import { authHeaders, req } from './shared'
+import { authHeaders, req } from '../shared'
 
 export const catalogEndpoints = {
   catalog: (

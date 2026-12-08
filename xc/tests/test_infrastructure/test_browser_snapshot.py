@@ -85,13 +85,16 @@ def test_observation_query_filters_redacted_lines_before_output_limit():
     from app.infrastructure.browser.snapshot import observation_snapshot
 
     snapshot = redact_snapshot(
-        "\n".join(["- text: " + "x" * 65] * 450 + [
-            '- text: "ORDER-42 Café"',
-            '- text: "ORDER-42 alone"',
-            '- text: "Café alone"',
-            '- textbox: "synthetic-secret"',
-            '- text: "synthetic-secret"',
-        ]),
+        "\n".join(
+            ["- text: " + "x" * 65] * 450
+            + [
+                '- text: "ORDER-42 Café"',
+                '- text: "ORDER-42 alone"',
+                '- text: "Café alone"',
+                '- textbox: "synthetic-secret"',
+                '- text: "synthetic-secret"',
+            ]
+        ),
         ["synthetic-secret"],
     )
     plain = observation_snapshot(snapshot, None, max_chars=30_000)

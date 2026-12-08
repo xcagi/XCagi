@@ -25,11 +25,13 @@ import pytest
 from app.infrastructure.browser.runtime import execute_browser_plan
 from tests.fixtures.browser_runtime import (
     browser_executable as browser_executable,
-    resource_worker,
-    text_check,
 )
 from tests.fixtures.browser_runtime import (
     playwright_runtime as playwright_runtime,
+)
+from tests.fixtures.browser_runtime import (
+    resource_worker,
+    text_check,
 )
 from tests.fixtures.browser_runtime import (
     website as website,
@@ -969,7 +971,9 @@ def test_authorized_direct_attachment_requires_matching_http_and_download_event(
         assert not result["artifacts"] and result["outcome"] == "unknown"
 
 
-def test_long_observation_query_uses_existing_privacy_boundary(website, browser_executable, tmp_path):
+def test_long_observation_query_uses_existing_privacy_boundary(
+    website, browser_executable, tmp_path
+):
     origin, state = website
     plan = {"url": origin + "/long-observation", "observe": True}
     plain = run(plan, tmp_path, origin, browser_executable)
@@ -982,3 +986,17 @@ def test_long_observation_query_uses_existing_privacy_boundary(website, browser_
     secret = run({**plan, "query": "synthetic-secret"}, tmp_path, origin, browser_executable)
     assert secret["success"] and secret["snapshot_match_count"] == 0
     assert not secret["snapshot"] and not state["submissions"]
+    frames = run(
+        {
+            "url": origin + "/many-observation-frames",
+            "observe": True,
+            "query": "private-frame-secret",
+        },
+        tmp_path,
+        origin,
+        browser_executable,
+    )
+    assert (
+        not frames["success"] and "snapshot" not in frames and "snapshot_match_count" not in frames
+    )
+    assert "private-frame-secret" not in json.dumps(frames)

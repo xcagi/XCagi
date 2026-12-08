@@ -26,7 +26,7 @@
     </div>
   </Teleport>
   <Teleport v-if="isAdvisorPage" to="#xc-career-advisor">
-    <section v-show="activeRole === 'x' || !hasMarketToken" class="career-advisor-chat" :data-pane="advisorPane" aria-label="咨询与客服工作台">
+    <section v-show="activeRole === 'x' || !hasMarketToken" class="career-advisor-chat" v-bind="{ 'data-pane': advisorPane }" aria-label="咨询与客服工作台">
       <div class="career-advisor-pane-switch" role="group" aria-label="咨询工作台视图">
         <button type="button" :aria-pressed="advisorPane === 'chat'" @click="advisorPane = 'chat'">{{ publicRole === 'x' ? '在线咨询' : '客服咨询' }}</button>
         <button type="button" :aria-pressed="advisorPane === 'plan'" @click="advisorPane = 'plan'">{{ publicRole === 'x' ? '企业解决方案' : '我的工单' }}</button>
@@ -35,7 +35,7 @@
         <header class="career-advisor-header">
           <span class="career-advisor-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
           <div class="career-advisor-identity">
-            <button type="button" class="career-role-switch" data-consultation-role-switch
+            <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
               :disabled="agentStore.isLoading" :aria-label="publicRole === 'x' ? '小X，切换小C客服' : '小C，切换小X咨询'"
               @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
             <span>{{ publicRole === 'x' ? 'AI 职业顾问 · 企业方案咨询' : 'AI 客服 · 公开产品咨询' }}</span>
@@ -130,7 +130,7 @@
     </section>
     <CustomerServiceWorkspace v-if="supportOpened && hasMarketToken" v-show="activeRole === 'c'" embedded :login-href="loginHref">
       <template #role-switch>
-        <button type="button" class="career-role-switch" data-consultation-role-switch
+        <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
           :disabled="agentStore.isLoading" aria-label="小C，切换小X咨询" @click="selectRole('x')">小C <span aria-hidden="true">⌄</span></button>
       </template>
     </CustomerServiceWorkspace>
@@ -199,6 +199,7 @@ const advisorDraft = computed({
   get: () => publicRole.value === 'x' ? xDraft.value : cDraft.value,
   set: (value: string) => { if (publicRole.value === 'x') xDraft.value = value; else cDraft.value = value },
 })
+const roleSwitchMarker = { 'data-consultation-role-switch': '' } as const
 const xPane = ref<'chat' | 'plan'>('chat')
 const cPane = ref<'chat' | 'plan'>('chat')
 const advisorPane = computed({

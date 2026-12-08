@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import os
 import secrets
@@ -15,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.application.agent_orchestrator.run_events import RunEvent
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
+from app.utils.path_io.json_records import canonical_digest as _approval_digest
 
 logger = logging.getLogger(__name__)
 
@@ -53,21 +53,8 @@ def _secret() -> str:
     return _FALLBACK_SECRET
 
 
-def _approval_digest(value: Any) -> str:
-    canonical = json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def _enterprise_claims(run: AgentRun) -> dict[str, str]:
     """Bind new business-goal approvals to the original complete frozen plan."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
-
     runtime = run.metadata.get("runtime_context") or {}
     plan = run.metadata.get("plan") or {}
     metadata = plan.get("metadata") or {}
@@ -81,8 +68,8 @@ def _enterprise_claims(run: AgentRun) -> dict[str, str]:
     ):
         raise ApprovalGrantError("经营目标审批证据与原计划不匹配")
     try:
-        digest = canonical_hash(plan)
-        binding_digest = canonical_hash(binding)
+        digest = _approval_digest(plan)
+        binding_digest = _approval_digest(binding)
     except (TypeError, ValueError) as exc:
         raise ApprovalGrantError("经营目标审批计划无效") from exc
     if not run.metadata.get("plan_sha256") or digest != run.metadata["plan_sha256"]:
