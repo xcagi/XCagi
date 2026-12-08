@@ -376,6 +376,7 @@ def execute_browser_isolated(
         return _failure("mcp_session_lost")
     original_session = next(iter(generations), "")
     key = (config.name, scope)
+    retire = False
     with _LOCK:
         worker = _WORKERS.get(key)
         if worker is None:
@@ -399,8 +400,16 @@ def execute_browser_isolated(
                 return _failure("tool_worker_not_started", unknown=False)
             _WORKERS[key] = worker
         elif worker.fingerprint != fingerprint:
-            worker.close()
-            return _failure("mcp_session_lost", session_id=original_session)
+            # Invalidate before releasing the directory lock. Keep the entry
+            # (and its capacity) until the existing cleanup protocol completes.
+            worker.lost = True
+            retire = True
+    if retire:
+        clean = worker.close()
+        return _failure(
+            "mcp_session_lost" if clean else "tool_cleanup_unresolved",
+            session_id=original_session,
+        )
     result = worker.call(step, context, deadline, business_url)
     if result.get("error_code") == "mcp_session_lost" and original_session:
         result.setdefault("session_id", original_session)
