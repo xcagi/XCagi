@@ -180,6 +180,13 @@ def _fetch_published_release(market_base: str) -> dict[str, Any]:
 
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward authenticated receipt or GitHub credentials to redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _headers(token: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {token}",
@@ -190,16 +197,22 @@ def _headers(token: str) -> dict[str, str]:
 
 def _http(method: str, url: str, token: str, body: dict[str, Any] | None = None) -> Any:
     data = json.dumps(body).encode("utf-8") if body is not None else None
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return {"_error": "invalid_authenticated_origin"}
     req = urllib.request.Request(url, data=data, headers=_headers(token), method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            raw = resp.read().decode("utf-8")
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=30) as resp:
+            raw = resp.read(8 * 1024 * 1024 + 1)
+        if len(raw) > 8 * 1024 * 1024:
+            return {"_error": "response_too_large"}
+        return json.loads(raw.decode("utf-8")) if raw else {}
     except urllib.error.HTTPError as exc:
-        return {"_error": exc.code, "_body": exc.read().decode("utf-8", errors="replace")[:500]}
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-        # 网络超时/DNS/连接失败：返回结构化错误而非裸崩，调用方按失败处理
-        return {"_error": "network_error", "_body": str(exc)[:500]}
-    return json.loads(raw) if raw else {}
+        return {"_error": exc.code}
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+        return {"_error": "network_error"}
+    except (UnicodeError, ValueError):
+        return {"_error": "invalid_json_response"}
 
 
 def _fetch_acceptance(
@@ -248,28 +261,23 @@ def _reopen_issue(repo: str, token: str, issue: dict[str, Any], acceptance: dict
     if str(issue.get("state")) != "open":
         reopened = _http("PATCH", api, token, {"state": "open"})
         if reopened.get("_error"):
-            logger.error("reopen issue #%d failed: %s", number, reopened.get("_body"))
+            logger.error("reopen issue #%d failed: %s", number, reopened.get("_error"))
             return False
-    failures = acceptance.get("failures") or []
-    failure_lines = [
-        f"  - 设备 `{f.get('installation_id')}` ({f.get('platform')}) "
-        f"状态 {f.get('status')}: {str(f.get('error') or '')[:200]}"
-        for f in failures[:5]
-    ]
+    # The repository may be public. Keep raw device identifiers and failure
+    # details exclusively in the authenticated market evidence service.
     body = (
         f"【验收失败 · 自动重开】版本 `{acceptance.get('version')}` 客户机安装/运行回执异常：\n"
         + "\n".join(_evidence_lines(acceptance))
-        + "\n失败明细：\n"
-        + ("\n".join(failure_lines) if failure_lines else "  - （无明细）")
+        + "\n失败明细请在受权管理端核对；公开工单只保留聚合计数。"
         + "\n\n本工单已重开，修复后沿原主线重新发布验证，不另起新单。"
     )
     commented = _http("POST", f"{api}/comments", token, {"body": body})
     if commented.get("_error"):
-        logger.error("comment issue #%d failed: %s", number, commented.get("_body"))
+        logger.error("comment issue #%d failed: %s", number, commented.get("_error"))
         return False
     labeled = _http("POST", f"{api}/labels", token, {"labels": [LABEL_FAILED]})
     if labeled.get("_error"):
-        logger.error("label issue #%d failed: %s", number, labeled.get("_body"))
+        logger.error("label issue #%d failed: %s", number, labeled.get("_error"))
         return False
     logger.info("issue #%d reopened with acceptance evidence", number)
     return True
@@ -291,16 +299,16 @@ def _accept_issue(repo: str, token: str, issue: dict[str, Any], acceptance: dict
     if LABEL_ACCEPTED not in labels:
         commented = _http("POST", f"{api}/comments", token, {"body": body})
         if commented.get("_error"):
-            logger.error("comment issue #%d failed: %s", number, commented.get("_body"))
+            logger.error("comment issue #%d failed: %s", number, commented.get("_error"))
             return False
         labeled = _http("POST", f"{api}/labels", token, {"labels": [LABEL_ACCEPTED]})
         if labeled.get("_error"):
-            logger.error("label issue #%d failed: %s", number, labeled.get("_body"))
+            logger.error("label issue #%d failed: %s", number, labeled.get("_error"))
             return False
     if issue.get("state") != "closed":
         closed = _http("PATCH", api, token, {"state": "closed", "state_reason": "completed"})
         if closed.get("_error") or closed.get("state") != "closed":
-            logger.error("closing accepted issue #%d failed: %s", number, closed)
+            logger.error("closing accepted issue #%d failed: %s", number, closed.get("_error", "unexpected_state"))
             return False
     logger.info("issue #%d marked customer-accepted and closed", number)
     return True
@@ -360,7 +368,7 @@ def run(args: argparse.Namespace) -> int:
     else:
         config = _fetch_published_release(args.market_base)
     if not isinstance(config, dict) or config.get("_error"):
-        logger.error("published release lookup failed: %s", config)
+        logger.error("published release lookup failed")
         return 1
 
     version = str(config.get("download_version") or "").strip()
@@ -383,7 +391,7 @@ def run(args: argparse.Namespace) -> int:
         args.market_base, args.market_token, version, args.channel, build_sha
     )
     if not isinstance(acceptance, dict) or acceptance.get("_error"):
-        logger.error("acceptance lookup failed: %s", acceptance)
+        logger.error("acceptance lookup failed")
         return 1
     if (
         acceptance.get("version") != version
@@ -480,6 +488,9 @@ def main() -> None:
         raise SystemExit(2)
     if not args.repo or not args.market_base:
         logger.error("--repo and --market-base are required")
+        raise SystemExit(2)
+    if not args.market_token:
+        logger.error("authenticated receipt lookup requires --market-token")
         raise SystemExit(2)
     if args.apply and not args.token:
         logger.error("--apply requires --token")
