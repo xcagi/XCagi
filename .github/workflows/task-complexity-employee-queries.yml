@@ -1,0 +1,48 @@
+name: Task complexity employee catalog queries
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/task-complexity-employee-queries.yml
+      - xc/app/application/agent_runtime/task_complexity.py
+      - xc/app/application/capability_catalog.py
+      - xc/tests/test_application/test_task_complexity_employee_queries.py
+
+permissions:
+  contents: read
+
+jobs:
+  employee-queries:
+    strategy:
+      fail-fast: false
+      matrix:
+        tasks: [0, 10, 100]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Measure the hosted complexity call and original SQLite ledger
+        env:
+          XCAGI_COMPLEXITY_QUERY_SAMPLES: '100'
+          XCAGI_COMPLEXITY_QUERY_RECEIPTS: ${{ runner.temp }}/employee-query-evidence
+        run: >-
+          uv run --no-sync pytest -q
+          'tests/test_application/test_task_complexity_employee_queries.py::test_delegation_existence_does_not_read_employee_task_history[${{ matrix.tasks }}]'
+          --junitxml="${{ runner.temp }}/employee-query-evidence/queries.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: task-complexity-queries-${{ matrix.tasks }}-${{ github.sha }}
+          path: ${{ runner.temp }}/employee-query-evidence
+          if-no-files-found: error
