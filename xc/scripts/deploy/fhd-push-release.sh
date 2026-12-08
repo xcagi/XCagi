@@ -167,7 +167,10 @@ print(base64.b64encode(source).decode("ascii"))
 PY
 )"
 
-IMMUTABLE_REMOTE_DIR="${FHD_IMMUTABLE_REMOTE_DIR:-/var/www/update/releases/builds/${VERSION}/${GIT_SHA}/server}"
+IMMUTABLE_DEFAULT="/var/www/update/releases/builds/${VERSION}/${GIT_SHA}/server"
+# Staging has its own manifest/channel identity. Never overwrite a stable original.
+if [[ "$CHANNEL" == staging ]]; then IMMUTABLE_DEFAULT="${IMMUTABLE_DEFAULT}-staging"; fi
+IMMUTABLE_REMOTE_DIR="${FHD_IMMUTABLE_REMOTE_DIR:-$IMMUTABLE_DEFAULT}"
 [[ "$IMMUTABLE_REMOTE_DIR" == /* && "$IMMUTABLE_REMOTE_DIR" != *$'\n'* ]] || {
   echo "[err] FHD_IMMUTABLE_REMOTE_DIR 必须是绝对路径" >&2
   deploy_emit push failed "invalid_immutable_remote_dir"
@@ -181,9 +184,33 @@ deploy_emit push started "artifact=$ARTIFACT version=$VERSION sha=$GIT_SHA immut
 atomic_upload() {
   local src="$1"
   local dest="$2"
-  local part="${dest}.part"
-  local local_sz attempt transfer_mode rsync_resume_flag
+  local local_sz local_digest attempt transfer_mode rsync_resume_flag transfer_tag part
+  local check_command commit_command disposition cleanup_command
   local_sz="$(wc -c < "$src" | tr -d '[:space:]')"
+  local_digest="$(python3 - "$src" <<'PY_HASH'
+import hashlib, sys
+with open(sys.argv[1], "rb") as stream:
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
+    print(digest.hexdigest())
+PY_HASH
+)"
+  # The same workflow run may resume its own partial on a later attempt.
+  # Separate distinct bytes/runs so concurrent uploads never write one partial.
+  transfer_tag="${GITHUB_RUN_ID:-}"
+  if [[ ! "$transfer_tag" =~ ^[1-9][0-9]*$ ]]; then
+    transfer_tag="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+  fi
+  part="${dest}.${local_digest}.${transfer_tag}.part"
+  printf -v check_command 'set -euo pipefail; dest=%q; expected=%q; # CHECK_IMMUTABLE\n' "$dest" "$local_digest"
+  check_command+='if [[ -L "$dest" || ( -e "$dest" && ! -f "$dest" ) ]]; then echo CONFLICT; elif [[ -f "$dest" ]]; then actual=$(sha256sum -- "$dest"); if [[ "${actual%% *}" == "$expected" ]]; then echo IDENTICAL; else echo CONFLICT; fi; else echo MISSING; fi'
+  disposition="$("${SSH[@]}" "$REMOTE" "$check_command")" || return 1
+  case "$disposition" in
+    IDENTICAL) deploy_emit transfer skipped "artifact=$(basename "$src") reason=immutable_digest_match"; return 0 ;;
+    MISSING) ;;
+    *) echo "[err] immutable original conflicts or cannot be verified: $(basename "$src")" >&2; return 1 ;;
+  esac
   transfer_mode="scp"
   rsync_resume_flag="--append"
   if command -v rsync >/dev/null 2>&1 && \
@@ -194,11 +221,24 @@ atomic_upload() {
     fi
   fi
   deploy_emit transfer started "artifact=$(basename "$src") mode=$transfer_mode bytes=$local_sz"
+  # Atomically create the immutable destination without replacing any prior
+  # inode. An identical concurrent winner is an idempotent success.
+  printf -v commit_command 'set -euo pipefail; part=%q; dest=%q; expected=%q; local_sz=%q;\n' "$part" "$dest" "$local_digest" "$local_sz"
+  commit_command+='[[ -f "$part" && ! -L "$part" ]] || exit 1
+REMOTE_SZ=$(wc -c < "$part")
+actual=$(sha256sum -- "$part")
+if [[ "$REMOTE_SZ" != "$local_sz" || "${actual%% *}" != "$expected" ]]; then rm -f -- "$part"; exit 1; fi
+if ln -T -- "$part" "$dest" 2>/dev/null; then
+  rm -f -- "$part"; echo OK_MOVED; exit 0
+fi
+if [[ -f "$dest" && ! -L "$dest" ]]; then
+  actual=$(sha256sum -- "$dest")
+  if [[ "${actual%% *}" == "$expected" ]]; then rm -f -- "$part"; echo OK_IDENTICAL; exit 0; fi
+fi
+echo "immutable original conflict" >&2
+exit 73'
   for attempt in 1 2 3; do
     if [[ "$transfer_mode" == "rsync" ]]; then
-      # Preserve the remote .part file across interrupted CI runs.  A rerun of
-      # the same immutable artifact resumes from the verified prefix instead
-      # of retransmitting it from byte zero over the high-latency CVM link.
       if rsync --archive --partial "$rsync_resume_flag" --timeout=180 \
           -e "$RSYNC_SHELL" "$src" "${REMOTE}:${part}"; then
         :
@@ -209,16 +249,18 @@ atomic_upload() {
       fi
     elif ! "${SCP[@]}" "$src" "${REMOTE}:${part}"; then
       echo "[warn] scp attempt $attempt failed for $(basename "$src")" >&2
-      # scp cannot resume safely; remove only its incomplete target before a
-      # retry.  rsync partials above are intentionally retained.
-      "${SSH[@]}" "$REMOTE" "rm -f '$part'" || true
+      printf -v cleanup_command 'rm -f -- %q' "$part"
+      "${SSH[@]}" "$REMOTE" "$cleanup_command" || true
       sleep "$attempt"
       continue
     fi
-    if "${SSH[@]}" "$REMOTE" "test -f '$part' && REMOTE_SZ=\$(wc -c < '$part'); \
-      if [ "\$REMOTE_SZ" = '$local_sz' ]; then mv -f '$part' '$dest'; echo OK_MOVED; \
-      else echo SIZE_MISMATCH "\$REMOTE_SZ" vs '$local_sz'; rm -f '$part'; exit 1; fi"; then
+    local commit_status=0
+    "${SSH[@]}" "$REMOTE" "$commit_command" || commit_status=$?
+    if [[ "$commit_status" == 0 ]]; then
       return 0
+    elif [[ "$commit_status" == 73 ]]; then
+      echo "[err] immutable original conflict: $(basename "$src")" >&2
+      return 1
     fi
     echo "[warn] verify attempt $attempt failed for $(basename "$src")" >&2
     sleep "$attempt"
@@ -533,9 +575,9 @@ if [[ "$APPLY_NOW" == "1" ]]; then
   REMOTE_MANIFEST="${REMOTE_DIR}/fhd-manifest.json"
   REMOTE_TARBALL="${REMOTE_DIR}/${ARTIFACT}"
   printf -v APPLY_COMMAND \
-    'set -euo pipefail; VERIFY=%q; EXPECTED_VERIFY=%q; ACTUAL_VERIFY=$(sha256sum -- "$VERIFY" | awk '\''{print $1}'\''); test "$ACTUAL_VERIFY" = "$EXPECTED_VERIFY"; python3 "$VERIFY" --archive %q; BOOTSTRAP=$(mktemp -d /tmp/fhd-release-bootstrap.XXXXXX); trap '\''rm -rf -- "$BOOTSTRAP"'\'' EXIT; tar -xzf %q -C "$BOOTSTRAP" ./scripts/deploy; test -x "$BOOTSTRAP/scripts/deploy/fhd-auto-update.sh"; XCMAX_PRESERVE_RELEASE_HISTORY=%q FHD_AUTO_UPDATE_LOCK_WAIT_SECONDS=%q FHD_MANIFEST_PATH=%q FHD_ARTIFACT_DIR=%q FHD_DEPLOY_ROOT=%q bash "$BOOTSTRAP/scripts/deploy/fhd-auto-update.sh"' \
+    'set -euo pipefail; VERIFY=%q; EXPECTED_VERIFY=%q; ACTUAL_VERIFY=$(sha256sum -- "$VERIFY" | awk '\''{print $1}'\''); test "$ACTUAL_VERIFY" = "$EXPECTED_VERIFY"; python3 "$VERIFY" --archive %q; BOOTSTRAP=$(mktemp -d /tmp/fhd-release-bootstrap.XXXXXX); trap '\''rm -rf -- "$BOOTSTRAP"'\'' EXIT; tar -xzf %q -C "$BOOTSTRAP" ./scripts/deploy; test -x "$BOOTSTRAP/scripts/deploy/fhd-auto-update.sh"; XCMAX_PRESERVE_RELEASE_HISTORY=%q FHD_AUTO_UPDATE_LOCK_WAIT_SECONDS=%q FHD_MANIFEST_PATH=%q FHD_ARTIFACT_DIR=%q FHD_DEPLOY_ROOT=%q FHD_EXPECTED_RELEASE_SHA=%q FHD_EXPECTED_ARTIFACT_SHA256=%q bash "$BOOTSTRAP/scripts/deploy/fhd-auto-update.sh"' \
     "$REMOTE_DEPLOY_ROOT/scripts/deploy/lib/verify_release_archive.py" "$ARCHIVE_VERIFY_SHA256" "$REMOTE_TARBALL" \
-    "$REMOTE_TARBALL" "${XCMAX_PRESERVE_RELEASE_HISTORY:-0}" "$APPLY_LOCK_WAIT_SECONDS" "$REMOTE_MANIFEST" "$REMOTE_DIR" "$REMOTE_DEPLOY_ROOT"
+    "$REMOTE_TARBALL" "${XCMAX_PRESERVE_RELEASE_HISTORY:-0}" "$APPLY_LOCK_WAIT_SECONDS" "$REMOTE_MANIFEST" "$REMOTE_DIR" "$REMOTE_DEPLOY_ROOT" "$GIT_SHA" "$SHA256"
 
   deploy_emit apply started "host=$HOST git_sha=$GIT_SHA mode=${DEPLOY_MODE:-tarball}"
   if ! "${SSH[@]}" "$REMOTE" "$APPLY_COMMAND"; then

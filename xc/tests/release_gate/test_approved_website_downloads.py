@@ -279,7 +279,9 @@ def test_real_workflow_reconciles_approved_builds_and_only_releases_credentials_
     assert "sha256sum" in str(server_steps)
     assert "fhd-pack-release.sh" in str(server_steps)
     assert "fhd-push-release.sh" in str(server_steps)
-    assert server_steps[-1]["env"]["FHD_PUSH_APPLY_NOW"] == "0"
+    assert server_steps[-1]["env"]["FHD_PUSH_APPLY_NOW"] == "1"
+    assert server_steps[-1]["env"]["XCMAX_PRESERVE_RELEASE_HISTORY"] == "1"
+    assert "FHD_EXPECTED_RELEASE_SHA=%q FHD_EXPECTED_ARTIFACT_SHA256=%q" in server_steps[-1]["run"]
     assert "SERVER_SSH_KEY" not in job["env"]
     steps = job["steps"]
     downloads = [s for s in steps if s.get("name") == "Download accepted artifacts in parallel"]
