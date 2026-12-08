@@ -1,7 +1,7 @@
 <template>
   <section class="serial-receipt">
     <h1>装配送检序列号点收</h1>
-    <p>每次依据原测试凭证登记一块板卡或一台整机的序列号及测试结果。本单序列号不可重复点收；历史通用回执没有逐件序列号，不代表完整追溯。最终质量放行及整改复验由原 QMS 流程办理。</p>
+    <p>每次依据原测试凭证登记一块板卡或一台整机的序列号及测试结果。本单序列号不可重复点收；历史通用回执没有逐件序列号，不代表完整追溯。如需最终质量放行及整改复验，请按企业已授权的 QMS 或原质量流程另行办理。</p>
     <form @submit.prevent="load">
       <label>交接单号 <input v-model.trim="code" required maxlength="64" :disabled="busy || !!pending" @input="clear" /></label>
       <button :disabled="busy">读取原交接单</button>
@@ -88,7 +88,7 @@ function load() {
     const prior = pending.value
     if (!prior) { form.value = empty(); return }
     if (receiptMatches(result, prior.row, prior.body)) {
-      pending.value = null; form.value = empty(); notice.value = '已读回核对原交检凭证'
+      pending.value = null; form.value = empty(); notice.value = '已读回核对原测试点收凭证'
     } else if (result.receipts.some(e => e.code === prior.body.code || e.evidence === prior.body.evidence)) {
       throw new Error('原编号或凭证存在但内容不一致，禁止重复提交，请核对原记录')
     } else {
@@ -106,9 +106,9 @@ function submit() {
     pending.value = { row, body }; confirmed.value = false
     await request(path + '/receipts', signal, body)
     const result = await request(path, signal)
-    if (!receiptMatches(result, row, body)) throw new Error('原交检凭证读回不一致')
+    if (!receiptMatches(result, row, body)) throw new Error('原测试点收凭证读回不一致')
     detail.value = result; form.value = empty(); pending.value = null
-    notice.value = '已登记并读回核对原交检凭证'
+    notice.value = '已登记并读回核对原测试点收凭证'
   })
 }
 watch(productReadAccountEpoch, (_, __, cleanup) => {
