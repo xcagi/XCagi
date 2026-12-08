@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -36,6 +37,25 @@ _status: dict[str, str] = {}
 _running: set[str] = set()
 _touched: dict[str, float] = {}
 _leases: dict[str, Any] = {}
+# A subscriber holds a strong reference only while checking an event. Idle/unknown
+# turns allocate no permanent process state. Redis remains the cross-worker authority.
+_read_generations: weakref.WeakValueDictionary[str, threading.Event] = weakref.WeakValueDictionary()
+
+
+def generation_guard(turn_id: str, *, owner: str, tenant: str) -> threading.Event:
+    scoped = scope_key(turn_id, owner, tenant)
+    with _lock:
+        guard = _read_generations.get(scoped)
+        if guard is None:
+            guard = threading.Event()
+            _read_generations[scoped] = guard
+        return guard
+
+
+def _invalidate_generation_locked(scoped: str) -> None:
+    guard = _read_generations.pop(scoped, None)
+    if guard is not None:
+        guard.set()
 
 
 class ReplayBackendUnavailable(RuntimeError):
@@ -250,12 +270,14 @@ def claim_runner(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
         except RECOVERABLE_ERRORS:
             raise ReplayBackendUnavailable("生产权租约不可用") from None
         with _lock:
+            _invalidate_generation_locked(scoped)
             _leases[scoped] = lease
         return True
     with _lock:
         _prune_locked()
         if scoped in _running:
             return False
+        _invalidate_generation_locked(scoped)
         _running.add(scoped)
         _events.pop(scoped, None)
         _status.pop(scoped, None)
@@ -384,6 +406,7 @@ def clear(turn_id: str, *, owner: str = "", tenant: str = "", runner: Any = None
         return
     scoped = scope_key(turn_id, owner, tenant)
     with _lock:
+        _invalidate_generation_locked(scoped)
         _events.pop(scoped, None)
         _status.pop(scoped, None)
         _touched.pop(scoped, None)
