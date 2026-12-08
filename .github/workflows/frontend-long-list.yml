@@ -62,12 +62,18 @@ jobs:
         with:
           node-version: '24.15.0'
       - name: Install both locked frontends and browsers
+        shell: bash
+        env:
+          # This Vue/Chromium fixture does not load the native ONNX inference backend.
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: |
           for side in baseline candidate; do
-            (cd "$side/xc/frontend" && npm ci --no-audit --no-fund && node node_modules/playwright/cli.js install --with-deps chromium)
+            mkdir -p "$EVIDENCE/$side"
+            (cd "$side/xc/frontend" && npm ci --no-audit --no-fund && node node_modules/playwright/cli.js install --with-deps chromium) 2>&1 | tee "$EVIDENCE/$side/install.log"
           done
       - name: Comparator positive and negative controls
-        run: node --test harness/xc/frontend/list-perf/compare-memory.test.mjs
+        shell: bash
+        run: node --test harness/xc/frontend/list-perf/compare-memory.test.mjs | tee "$EVIDENCE/comparator-controls.log"
       - name: Measure original baseline fixture
         id: measure_base
         continue-on-error: true
