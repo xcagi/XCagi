@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
@@ -12,6 +12,7 @@ from app.application import approval_workspace_app_service as approval
 from app.db.models import User
 from app.db.models.approval import ApprovalFlow, ApprovalFlowNode, ApprovalRecord, ApprovalRequest
 from app.domain.context.current_request import owned_tenant_scope
+from app.domain.shared_services.ai_action_audit_service import ensure_ai_action_audit_table
 
 
 @pytest.fixture
@@ -20,6 +21,7 @@ def database(isolated_business_engine, monkeypatch):
     tables = (User, ApprovalFlow, ApprovalFlowNode, ApprovalRequest, ApprovalRecord)
     for table in tables:
         table.__table__.create(engine)
+    ensure_ai_action_audit_table(engine)
     with Session(engine) as session:
         session.add(
             User(id=7, tenant_id=12, username="reviewer", password="fixture", is_active=True)
@@ -53,10 +55,13 @@ def database(isolated_business_engine, monkeypatch):
 
     monkeypatch.setattr(approval, "get_db", transaction)
     monkeypatch.setattr(approval, "_resolve_actor", lambda *a: 7)
-    monkeypatch.setattr(approval, "_audit", Mock())
     monkeypatch.setattr(approval, "notify_mobile_user", Mock())
     with owned_tenant_scope(12):
         yield engine
+
+
+def submission_audit_count(session):
+    return session.scalar(text("SELECT count(*) FROM ai_action_audit WHERE action='approval.submit'"))
 
 
 def request(key=""):
@@ -75,7 +80,7 @@ def test_submit_produces_frozen_receipt_and_replays_only_original_identity(datab
     assert approval.submit_request(request("op2"), body)["data"]["id"] != first["data"]["id"]
     with Session(database) as session:
         assert session.query(ApprovalRequest).count() == 2
-    assert approval._audit.call_count == 2
+        assert submission_audit_count(session) == 2
 
 
 def test_rejection_retry_finishes_original_cleanup_without_a_second_vote(database, monkeypatch):
@@ -157,7 +162,7 @@ def test_concurrent_keyed_submissions_share_one_request_and_voting_timeline(data
     assert len({response["data"]["id"] for response in responses}) == 1
     with Session(database) as reader:
         assert reader.query(ApprovalRequest).count() == 1
-    assert approval._audit.call_count == 1
+        assert submission_audit_count(reader) == 1
 
 
 def test_failed_precommit_submit_leaves_no_approval_or_notification(database, monkeypatch):
@@ -177,6 +182,7 @@ def test_failed_precommit_submit_leaves_no_approval_or_notification(database, mo
     assert stopped.status_code == 503 and json.loads(stopped.body)["reconciliation_required"]
     with Session(database) as reader:
         assert reader.query(ApprovalRequest).count() == 0
+        assert submission_audit_count(reader) == 0
     notify.assert_not_called()
 
 
@@ -196,6 +202,7 @@ def test_lost_commit_reply_reuses_the_original_key(database):
     assert result["data"]["request_no"] == json.loads(stopped.body)["request_no"]
     with Session(database) as reader:
         assert reader.query(ApprovalRequest).count() == 1
+        assert submission_audit_count(reader) == 1
 
 
 def test_original_applicant_recovers_one_consumed_creation_event(database, monkeypatch):
@@ -239,4 +246,4 @@ def test_original_applicant_recovers_one_consumed_creation_event(database, monke
     with Session(database) as reader:
         assert reader.query(NeuroEventLog).count() == 1
         assert reader.query(ApprovalRequest).count() == 1
-    assert approval._audit.call_count == 1
+        assert submission_audit_count(reader) == 1
