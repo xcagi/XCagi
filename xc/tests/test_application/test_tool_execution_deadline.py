@@ -421,13 +421,14 @@ def test_unrelated_executor_error_keeps_original_exception(monkeypatch):
         )
 
 
-@pytest.mark.parametrize("bridge", ["executor", "agent_runner"])
+@pytest.mark.parametrize("bridge", ["executor", "shared"])
 def test_employee_async_bridge_preserves_invocation_budget(bridge):
     import asyncio
     from contextvars import ContextVar
 
-    from app.application.employee_runtime import agent_runner, executor
+    from app.application.employee_runtime import executor
     from app.application.tool_execution_deadline import _DEADLINE, invocation_deadline
+    from app.utils.async_runtime import run_coroutine_sync
 
     tenant = ContextVar("bridge_test_tenant", default=None)
 
@@ -445,7 +446,7 @@ def test_employee_async_bridge_preserves_invocation_budget(bridge):
         return (
             executor._run_maybe_async(observe)
             if bridge == "executor"
-            else agent_runner._run_async(observe())
+            else run_coroutine_sync(observe())
         )
 
     token = tenant.set("tenant-a")

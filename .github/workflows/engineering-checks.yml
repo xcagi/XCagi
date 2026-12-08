@@ -726,6 +726,7 @@ jobs:
           tests/test_application/test_xiaox_admin_engineering.py
           tests/test_application/test_engineering_worktree.py
           tests/test_application/test_approval_session_renewal.py
+          tests/test_application/test_approval_submission_receipt.py
           tests/test_application/test_verification_recovery.py
           tests/test_application/test_verification_observer.py
           tests/test_application/test_cross_module_recovery_faults.py

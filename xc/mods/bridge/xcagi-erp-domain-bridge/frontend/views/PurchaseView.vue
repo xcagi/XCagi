@@ -25,7 +25,7 @@
 
       <div class="tabs">
         <button :class="{active: activeTab === 'orders'}" @click="activeTab = 'orders'">采购订单</button>
-        <button :class="{active: activeTab === 'inbounds'}" @click="activeTab = 'inbounds'">采购入库</button>
+        <button :class="{active: activeTab === 'inbounds'}" @click="showInbounds()">采购入库</button>
         <button :class="{active: activeTab === 'suppliers'}" @click="activeTab = 'suppliers'">供应商</button>
       </div>
 
@@ -56,6 +56,7 @@
                 </td>
                 <td>
                   <button class="btn btn-sm btn-secondary" @click="viewOrder(order)">查看</button>
+                  <button class="btn btn-sm btn-secondary" @click="showInbounds(order)">查看入库回执</button>
                   <button v-if="order.status === 'draft'" class="btn btn-sm btn-primary" @click="editOrder(order)">编辑</button>
                   <button v-if="order.status === 'draft'" class="btn btn-sm btn-success" :disabled="approvingOrderId !== null || orderSaving" @click="approveOrder(order)">{{ approvingOrderId === order.id ? '审核中…' : '审核' }}</button>
                   <button v-if="['approved', 'partial'].includes(order.status)" class="btn btn-sm btn-success" @click="receiveOrder(order)">确认收货</button>
@@ -69,6 +70,10 @@
       </div>
 
       <div v-if="activeTab === 'inbounds'" class="card">
+        <p v-if="inboundOrder">采购订单 {{ inboundOrder.order_no }} 的入库回执
+          <button class="btn btn-sm btn-secondary" @click="showInbounds()">显示全部入库单</button>
+        </p>
+        <p v-if="inboundError" role="alert">{{ inboundError }} <button @click="loadInbounds(inboundPage)">重试</button></p>
         <div class="table-responsive">
           <table class="data-table">
             <thead>
@@ -88,12 +93,18 @@
                 <td>¥{{ inbound.total_amount?.toFixed(2) || '0.00' }}</td>
                 <td>{{ inbound.status }}</td>
               </tr>
-              <tr v-if="inbounds.length === 0">
+              <tr v-if="inboundLoading"><td colspan="5">正在读取入库回执…</td></tr>
+              <tr v-else-if="!inboundError && inbounds.length === 0">
                 <td colspan="5" class="text-center">暂无入库记录</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <nav v-if="!inboundLoading && !inboundError && (inboundPages > 1 || inboundPage > 1)" aria-label="入库回执分页">
+          <button :disabled="inboundPage <= 1" @click="loadInbounds(inboundPage - 1)">上一页</button>
+          第 {{ inboundPage }} 页
+          <button :disabled="inboundPage >= inboundPages" @click="loadInbounds(inboundPage + 1)">下一页</button>
+        </nav>
       </div>
 
       <div v-if="activeTab === 'suppliers'" class="card">

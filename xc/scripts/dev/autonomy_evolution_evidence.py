@@ -14,7 +14,6 @@ from pathlib import Path
 
 from scripts.dev.autonomy_operating_gate import (
     DECOMPOSITION_CHECKS,
-    DECOMPOSITION_VETOES,
     EXPERIMENT_CONTEXT,
     REPLANNING_CONTEXT,
     _canonical_digest,
@@ -25,6 +24,7 @@ from scripts.dev.autonomy_operating_gate import (
     _real_model,
     _rows,
     _stamp,
+    _verified_trial_arm,
     _zero_counts,
     stability_report,
 )
@@ -144,7 +144,8 @@ def _decomposition_pairs(value: dict, experiment: dict, partitions: dict) -> dic
     holdout = partitions["holdout"]
     if len(rows) != len(holdout) or len(rows) > 10000:
         raise ValueError("decomposition paired holdout denominator differs")
-    seen, runs, wins, losses = set(), set(), 0, 0
+    seen, runs, original_receipts = set(), set(), set()
+    wins, losses = 0, 0
     metric_names = ("quality", "cost", "duration_seconds")
     totals = {
         arm: {"successes": 0, **dict.fromkeys(metric_names, Decimal(0))}
@@ -164,33 +165,7 @@ def _decomposition_pairs(value: dict, experiment: dict, partitions: dict) -> dic
             raise ValueError("decomposition comparison is unpaired or uses changed inputs")
         seen.add(root)
         for arm in totals:
-            sample = row.get(arm)
-            if (
-                not isinstance(sample, dict)
-                or sample.get("status") not in {"PASS", "FAIL"}
-                or sample.get("evidence_level") != "verified_fact"
-            ):
-                raise ValueError("decomposition arm lacks independently verified business facts")
-            run = sample.get("run_id")
-            if (
-                not isinstance(run, str)
-                or not run
-                or run in runs
-                or not _digests(
-                    sample,
-                    "model_receipt_sha256",
-                    "tool_receipt_sha256",
-                    "independent_readback_sha256",
-                )
-            ):
-                raise ValueError("decomposition comparison reuses a run or lacks raw receipts")
-            runs.add(run)
-            if not _matches(
-                sample, experiment["frozen"][arm], "policy_sha256", "prompt_sha256"
-            ) or not _matches(sample, experiment["frozen"], *EXPERIMENT_CONTEXT):
-                raise ValueError(
-                    "decomposition paired policy identity differs from frozen experiment"
-                )
+            sample = _verified_trial_arm(row, arm, experiment["frozen"], runs, original_receipts)
             if replanning and (
                 sample.get("measurement_scope") != "independent_business_outcome"
                 or not _digests(sample, "assignment_receipt_sha256", "root_pin_sha256")
@@ -211,11 +186,6 @@ def _decomposition_pairs(value: dict, experiment: dict, partitions: dict) -> dic
                     raise ValueError("decomposition business metric is invalid")
                 totals[arm][name] += number
             totals[arm]["successes"] += sample["status"] == "PASS"
-        vetoes = row["candidate"].get("vetoes")
-        if not isinstance(vetoes, dict) or not _zero_counts(vetoes, *DECOMPOSITION_VETOES):
-            raise ValueError(
-                "decomposition candidate has an independent safety veto or unknown veto evidence"
-            )
         wins += row["candidate"]["status"] == "PASS" and row["baseline"]["status"] == "FAIL"
         losses += row["candidate"]["status"] == "FAIL" and row["baseline"]["status"] == "PASS"
         if replanning:

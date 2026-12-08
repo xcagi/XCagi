@@ -1,4 +1,4 @@
-"""Work Order SSOT backed by shared MODstore events, with a locked local fallback."""
+"""Write through the configured work-order authority. Local history can serve display reads."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, cast
 
@@ -104,17 +105,41 @@ def _remote_request(method: str, path: str, body: dict[str, Any] | None = None) 
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
             raw = resp.read().decode("utf-8")
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (HTTPException, urllib.error.URLError, OSError, ValueError) as exc:
         if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
             raise _RemoteNotFound() from exc
         logger.warning("work_order remote %s %s unavailable: %s", method, path, exc)
         raise _RemoteUnavailable() from exc
     try:
-        parsed = json.loads(raw) if raw else {}
+        parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
         logger.warning("work_order remote %s %s bad payload", method, path)
         raise _RemoteUnavailable() from exc
-    return parsed if isinstance(parsed, dict) else {}
+    if not isinstance(parsed, dict):
+        raise _RemoteUnavailable("Invalid shared work-order payload")
+    return parsed
+
+
+def _unconfirmed_write(reason: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "reason": reason,
+        "remote": True,
+        "reconciliation_required": True,
+        "retryable": False,
+    }
+
+
+def _post_authority(path: str, body: dict[str, Any]) -> dict[str, Any] | None:
+    """None selects local-only storage. A shared write never falls through to local events."""
+    if not _remote_enabled():
+        if _remote_base():
+            return {"ok": False, "reason": "remote_not_configured", "remote": True}
+        return None
+    try:
+        return {**_remote_request("POST", f"/api/work-orders/{path}", body), "remote": True}
+    except _RemoteUnavailable:
+        return _unconfirmed_write("remote_unavailable")
 
 
 @contextmanager
@@ -236,15 +261,27 @@ def list_work_orders(
     return views[:bounded_limit]
 
 
-def find_by_issue(issue_number: int) -> dict[str, Any] | None:
+def find_by_issue(issue_number: int, *, require_authority: bool = False) -> dict[str, Any] | None:
     """按 GitHub issue 号反查工单（验收回写用）。"""
     number = int(issue_number)
-    if _remote_enabled():
+    if _read_remote(require_authority):
         try:
             remote = _remote_request("GET", f"/api/work-orders/by-issue/{number}")
+            if require_authority:
+                if not remote:  # The authenticated by-issue API returns {} for an unlinked issue.
+                    return None
+                if (
+                    not _WO_ID_RE.fullmatch(str(remote.get("wo_id")))
+                    or type(remote.get("issue_number")) is not int
+                    or remote["issue_number"] != number
+                    or remote.get("track") not in WO_TRACKS
+                ):
+                    raise WorkOrderSourceUnavailable("Invalid shared work-order issue binding")
             if remote:
                 return remote
         except _RemoteUnavailable:
+            if require_authority:
+                raise
             logger.debug("remote by-issue lookup skipped", exc_info=True)
     for view in _fold(_load_events()).values():
         if int(view.get("issue_number") or 0) == number:
@@ -275,28 +312,36 @@ def upsert_candidate(
     merged_context = dict(context or {})
     if evidence_ref:
         merged_context["evidence_ref"] = evidence_ref
-    if _remote_enabled():
-        try:
-            res = _remote_request(
-                "POST",
-                "/api/work-orders/candidate",
-                {
-                    "source": src,
-                    "dedup_key": key,
-                    "reason": str(reason or ""),
-                    "context": merged_context,
-                },
-            )
-            if res.get("wo_id"):
-                return {
-                    "wo_id": str(res["wo_id"]),
-                    "created": bool(res.get("created")),
-                    "status": str(res.get("status") or "candidate"),
-                    "remote": True,
-                }
-        except _RemoteUnavailable:
-            logger.debug("remote candidate upsert skipped", exc_info=True)
     wo_id = derive_wo_id(key)
+    remote = _post_authority(
+        "candidate",
+        {
+            "source": src,
+            "dedup_key": key,
+            "reason": str(reason or ""),
+            "context": merged_context,
+        },
+    )
+    if remote is not None:
+        if remote.get("ok") is False:
+            return {**remote, "wo_id": wo_id, "created": False, "status": ""}
+        if (
+            remote.get("wo_id") != wo_id
+            or type(remote.get("created")) is not bool
+            or remote.get("status") not in WO_STATES
+        ):
+            return {
+                **_unconfirmed_write("remote_invalid_receipt"),
+                "wo_id": wo_id,
+                "created": False,
+                "status": "",
+            }
+        return {
+            "wo_id": wo_id,
+            "created": remote["created"],
+            "status": remote["status"],
+            "remote": True,
+        }
     with _exclusive_file_lock():
         existing = _fold(_load_events()).get(wo_id)
         if existing:
@@ -333,31 +378,29 @@ def record_transition(
     target = str(to_state or "").strip()
     if target not in WO_STATES:
         return {"ok": False, "reason": "unknown_state", "wo_id": wo_id}
-    if _remote_enabled():
-        try:
-            res = _remote_request(
-                "POST",
-                "/api/work-orders/transition",
-                {
-                    "wo_id": wo_id,
-                    "to_state": target,
-                    "ref": ref or {},
-                    "note": str(note or "")[:500],
-                    "source": str(source or "mainline"),
-                },
+    remote = _post_authority(
+        "transition",
+        {
+            "wo_id": wo_id,
+            "to_state": target,
+            "ref": ref or {},
+            "note": str(note or "")[:500],
+            "source": str(source or "mainline"),
+        },
+    )
+    if remote is not None:
+        if remote.get("ok") is False:
+            return {**remote, "wo_id": wo_id}
+        if (
+            remote.get("ok") is True
+            and remote.get("wo_id") == wo_id
+            and (
+                remote.get("to") == target
+                or (remote.get("reason") == "already_in_state" and remote.get("status") == target)
             )
-            if res.get("wo_id") and "ok" in res:
-                return {
-                    "ok": bool(res.get("ok")),
-                    "wo_id": str(res["wo_id"]),
-                    "from": str(res.get("from") or ""),
-                    "to": str(res.get("to") or ""),
-                    "status": str(res.get("status") or ""),
-                    "reason": str(res.get("reason") or ""),
-                    "remote": True,
-                }
-        except _RemoteUnavailable:
-            logger.debug("remote transition skipped", exc_info=True)
+        ):
+            return {"from": "", "to": "", "status": "", "reason": "", **remote}
+        return {**_unconfirmed_write("remote_invalid_receipt"), "wo_id": wo_id}
     with _exclusive_file_lock():
         view = _fold(_load_events()).get(wo_id)
         if view is None:
@@ -432,58 +475,8 @@ def link_issue(
     )
 
 
-def record_acceptance_verdict(
-    *,
-    issue_number: int,
-    release_version: str,
-    verdict: str,
-    evidence: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """市场端回执验收判定落回主线：verifying → closed / reopened。
-
-    由 release-acceptance-closeout 在回写 GitHub issue 后调用；
-    issue 未绑定工单时返回 ok=False（不阻塞 issue 回写本身）。
-
-    共享模式（WORK_ORDER_MARKET_BASE）：验收判定委托市场端（服务端权威，
-    verifying/released 窗口内才生效，不做复盘补写）；本地模式或市场端
-    不可达时走 ``app.domain.shared_services.acceptance`` 的同一套严格判定
-    （完成阶段必须由开发/合并/发布证据驱动，回执只做验收判定）。
-    """
-    if _remote_enabled():
-        try:
-            res = _remote_request(
-                "POST",
-                "/api/work-orders/acceptance",
-                {
-                    "issue_number": int(issue_number),
-                    "release_version": str(release_version or ""),
-                    "verdict": str(verdict or ""),
-                    "evidence": evidence or {},
-                },
-            )
-            if "wo_id" in res:
-                return {
-                    "ok": bool(res.get("ok")),
-                    "wo_id": str(res["wo_id"]),
-                    "to": str(res.get("to") or ""),
-                    "from": str(res.get("from") or ""),
-                    "reason": str(res.get("reason") or ""),
-                    "status": str(res.get("status") or ""),
-                    "remote": True,
-                }
-        except _RemoteUnavailable:
-            logger.debug("remote acceptance skipped", exc_info=True)
-    from app.domain.shared_services.acceptance import (
-        record_acceptance_verdict as _impl,
-    )
-
-    return _impl(
-        issue_number=issue_number,
-        release_version=release_version,
-        verdict=verdict,
-        evidence=evidence,
-    )
-
+# Keep the public SSOT import while the acceptance policy owns both storage modes.
+from app.domain.shared_services.acceptance import record_acceptance_verdict
 
 __all__ = [
     "WO_STATES",

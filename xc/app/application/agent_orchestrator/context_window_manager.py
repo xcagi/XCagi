@@ -147,10 +147,10 @@ class _SummaryProviderModel(BaseChatModel):
         return "xcmax-summary-provider"
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        from app.application.employee_runtime.agent_runner import _run_async
+        from app.utils.async_runtime import run_coroutine_sync
 
         return ChatResult.model_validate(
-            _run_async(self._agenerate(messages, stop, run_manager, **kwargs))
+            run_coroutine_sync(self._agenerate(messages, stop, run_manager, **kwargs))
         )
 
     async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:

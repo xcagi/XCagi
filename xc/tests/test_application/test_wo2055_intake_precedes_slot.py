@@ -20,7 +20,7 @@ from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_xiaox_goal_verifier import verifier as verifier
 
 SERVICE = "app.application.ai_chat.compat.entry"
-STREAM = "app.fastapi_routes.xcagi_compat_chat_stream"
+SUBMISSION = "app.application.registered_client_issue"
 
 DEFECT_MESSAGE = "保存采购订单报错，点保存没有任何反应。期望：保存成功。实际：报服务器内部错误。"
 
@@ -72,7 +72,7 @@ def test_registered_intake_uses_dynamic_xiaox_and_truthful_original_receipt(
     state.review = lambda prompt: pytest.fail(
         "unproven remote issue acceptance must not reach final model review"
     )
-    monkeypatch.setattr(STREAM + "._classify_and_submit_client_issue_async", submit)
+    monkeypatch.setattr(SUBMISSION + ".classify_and_submit_client_issue", submit)
     service = AIChatApplicationService()
     monkeypatch.setattr("app.application.get_ai_chat_app_service", lambda: service)
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))

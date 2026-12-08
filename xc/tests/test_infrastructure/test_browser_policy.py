@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from app.application.tools.browser import allowed_origins
 from app.desktop_automation.computer_browser import BrowserTarget, PlaywrightComputer
 from app.desktop_automation.computer_browser import _locator as computer_locator
-from app.domain.browser_contract import BrowserLocator
+from app.domain.browser_contract import BrowserLocator, BrowserStep
 from app.infrastructure.browser.runtime import _locator as agent_locator
 from app.infrastructure.browser.runtime import _origin
 
@@ -130,3 +130,17 @@ def test_redirect_response_must_belong_to_the_intercepted_main_frame_request():
     assert navigation.intercept(request, frame, 302, "/continue")
     with pytest.raises(UnconfirmedRedirect):
         navigation.advance(Mock(request=object()))
+
+
+@pytest.mark.parametrize("action", ["hover", "dblclick"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"value": "not a pointer argument"},
+        {"open_tab": "extra"},
+        {"confirm": {"origin": "https://app.test", "message_sha256": "a" * 64, "decision": "accept"}},
+    ],
+)
+def test_pointer_gestures_cannot_change_arguments_or_dialog_policy(action, extra):
+    with pytest.raises(ValidationError):
+        BrowserStep.model_validate({"action": action, "locator": {"selector": "#cell"}, **extra})

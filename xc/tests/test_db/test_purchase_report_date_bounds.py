@@ -103,6 +103,25 @@ def test_purchase_lists_include_first_day(client, path, key, expected):
     assert [row[key] for row in result["data"]] == [expected]
 
 
+def test_order_inbound_receipts_page_by_original_order_and_stable_id(client, tmp_sqlite_db):
+    _, sessions = tmp_sqlite_db
+    with sessions.begin() as db:
+        order_id = db.query(PurchaseOrder).filter_by(order_no="PO-FEB1").one().id
+        matched = db.query(PurchaseInbound).filter(
+            PurchaseInbound.inbound_no.in_(["PI-FEB1", "PI-FEB2"])
+        ).order_by(PurchaseInbound.id.desc()).all()
+        expected = [row.inbound_no for row in matched]
+        for row in matched:
+            row.order_id = order_id
+            row.created_at = datetime(2024, 2, 2, 12)
+    for page, number in enumerate(expected, start=1):
+        result = client.get("/api/purchase/inbounds", params={
+            "order_id": order_id, "page": page, "per_page": 1
+        }).json()
+        assert result["total"] == len(expected) == 2
+        assert [row["inbound_no"] for row in result["data"]] == [number]
+
+
 def test_purchase_report_compares_the_order_calendar_date(client):
     response = client.get(
         "/api/report/purchase",

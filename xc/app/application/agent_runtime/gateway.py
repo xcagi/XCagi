@@ -845,9 +845,9 @@ async def run_runtime_task_async(
 
 def run_runtime_task(**kwargs: Any) -> dict[str, Any]:
     """Synchronous product seam; keep authenticated context across an existing event loop."""
-    from app.application.employee_runtime.agent_runner import _run_async
+    from app.utils.async_runtime import run_coroutine_sync
 
-    return dict(_run_async(run_runtime_task_async(**kwargs)))
+    return dict(run_coroutine_sync(run_runtime_task_async(**kwargs)))
 
 
 __all__ = ["public_runtime_result", "run_runtime_task", "run_runtime_task_async"]

@@ -1,6 +1,8 @@
 """Exercise the installed package entry, tenant session, SQLite receipt and replay."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -92,6 +94,32 @@ def test_registered_partial_and_final_receipt_survive_restart(accounts, mid):
         assert [r["code"] for r in detail["receipts"]] == ["R1", "R2"]
         assert all(r["recorded_at"] for r in detail["receipts"])
         assert new_client.get(path, headers=other).json()["records"] == []
+        assert detail["unresolved_receipts"] == 1
+        assert all(r["resolution"] is None for r in detail["receipts"])
+        correction = {"outcome": "replacement_received", "evidence": "SIGNED-REDELIVERY-19",
+                      "note": "破损的一件已补交并签收"}
+        endpoint = item + "/receipts/R2/resolution"
+        assert new_client.post(endpoint, headers=employee, json=correction).status_code == 403
+        assert new_client.post(endpoint, headers=other, json=correction).status_code == 404
+        assert new_client.post(item + "/receipts/R1/resolution", headers=owner,
+                               json=correction).status_code == 422
+        assert new_client.post(endpoint, headers=owner,
+                               json={**correction, "evidence": final["evidence"]}).status_code == 422
+        for _ in range(2):
+            resolved = new_client.post(endpoint, headers=owner, json=correction)
+            assert resolved.status_code == 201, resolved.text
+            assert resolved.json()["unresolved_receipts"] == 0
+        assert new_client.post(endpoint, headers=owner,
+                               json={**correction, "outcome": "return_confirmed"}).status_code == 409
+    with client_for(mid) as reopened:
+        after = reopened.get(item, headers=owner).json()
+        assert (after["accepted"], after["rejected"], after["revision"]) == ("9.015", "1", 3)
+        assert after["receipts"][0] == detail["receipts"][0]
+        record = after["receipts"][1]
+        assert {**record, "resolution": None} == detail["receipts"][1]
+        assert {key: record["resolution"][key] for key in correction} == correction
+        assert record["resolution"]["recorded_at"]
+        assert reopened.get(path, headers=owner).json()["records"][0]["unresolved_receipts"] == 0
 
 
 def test_simultaneous_receipts_cannot_consume_same_remainder(accounts):
@@ -108,3 +136,81 @@ def test_simultaneous_receipts_cannot_consume_same_remainder(accounts):
             assert sorted(pool.map(post, ["A", "B"])) == [201, 409]
         detail = client.get(path + "/LOT-42", headers=owner).json()
         assert (detail["status"], detail["outstanding"], len(detail["receipts"])) == ("accepted", "0", 1)
+
+
+def test_concurrent_discrepancies_require_distinct_evidence(accounts):
+    owner, _, _ = accounts
+    mid = "wholesale-distribution-industry"
+    path = f"/api/mod/{mid}/handovers"
+    item = path + "/LOT-42"
+    with client_for(mid) as client:
+        assert client.post(path, headers=owner, json=dispatch("件")).status_code == 201
+        for i in (1, 2):
+            response = client.post(item + "/receipts", headers=owner,
+                                   json=receipt(str(i), "0", "1", i, "缺件"))
+            assert response.status_code == 201, response.text
+        resolution = {"outcome": "variance_agreed", "evidence": "ACK-1", "note": "已签差异单"}
+
+        def post(code):
+            return client.post(f"{item}/receipts/{code}/resolution", headers=owner,
+                               json=resolution).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(post, ("1", "2"))) == [201, 409]
+        detail = client.get(item, headers=owner).json()
+        assert detail["unresolved_receipts"] == 1
+        assert detail["outstanding"] == "8.015"
+        assert sum(r["resolution"] is not None for r in detail["receipts"]) == 1
+
+
+def test_racing_to_resolve_one_receipt_preserves_the_winning_evidence(accounts):
+    owner, _, _ = accounts
+    mid = "wholesale-distribution-industry"
+    path = f"/api/mod/{mid}/handovers"
+    item = path + "/LOT-42"
+    with client_for(mid) as client:
+        assert client.post(path, headers=owner, json=dispatch("件")).status_code == 201
+        assert client.post(item + "/receipts", headers=owner,
+                           json=receipt("R1", "0", "1", 1, "缺件")).status_code == 201
+        url = item + "/receipts/R1/resolution"
+        payloads = [{"outcome": "variance_agreed", "evidence": "ACK-1", "note": "已确认差异"},
+                    {"outcome": "return_confirmed", "evidence": "RETURN-2", "note": "已确认退回"}]
+
+        def post(body):
+            return client.post(url, headers=owner, json=body).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(post, payloads))
+            assert sorted(statuses) == [201, 409]
+            winner = payloads[statuses.index(201)]
+            assert list(pool.map(post, (winner, winner))) == [201, 201]
+        detail = client.get(item, headers=owner).json()
+        assert (detail["unresolved_receipts"], detail["rejected"], detail["revision"]) == (0, "1", 2)
+        row, = detail["receipts"]
+        assert {k: row["resolution"][k] for k in winner} == winner
+
+
+def test_historical_discrepancy_can_be_resolved_after_upgrade(accounts, tmp_path):
+    owner, other, _ = accounts
+    mid = "wholesale-distribution-industry"
+    path = f"/api/mod/{mid}/handovers"
+    item = path + "/LOT-42"
+    with client_for(mid) as client:
+        assert client.post(path, headers=owner, json=dispatch("件")).status_code == 201
+        assert client.post(item + "/receipts", headers=owner,
+                           json=receipt("OLD", "0", "10.015", 1, "待核对")).status_code == 201
+    db_path, = tmp_path.rglob("handovers.db")
+    # The pre-upgrade store only had dispatch and receipt. Keep their original rows and schema.
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("DROP TABLE discrepancy_resolution")
+        original = conn.execute("SELECT * FROM receipt").fetchall()
+    with client_for(mid) as restarted:
+        detail = restarted.get(item, headers=owner).json()
+        assert (detail["unresolved_receipts"], detail["rejected"], detail["revision"]) == (1, "10.015", 2)
+        url = item + "/receipts/OLD/resolution"
+        result = {"outcome": "variance_agreed", "evidence": "ACK-HISTORY", "note": "差异已确认"}
+        assert restarted.post(url, headers=other, json=result).status_code == 404
+        assert restarted.post(url, headers=owner, json=result).json()["unresolved_receipts"] == 0
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("SELECT * FROM receipt").fetchall() == original
+        assert conn.execute("SELECT evidence FROM discrepancy_resolution").fetchall() == [("ACK-HISTORY",)]
