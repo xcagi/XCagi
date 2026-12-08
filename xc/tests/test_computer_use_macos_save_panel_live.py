@@ -37,6 +37,7 @@ def test_approved_nssavepanel_publishes_the_requested_scoped_file(
     try:
         deadline = time.monotonic() + 20
         reason = "fixture_starting"
+        stable_hash, stable_since = None, 0.0
         while time.monotonic() < deadline:
             assert process.poll() is None
             if marker.is_file():
@@ -49,7 +50,12 @@ def test_approved_nssavepanel_publishes_the_requested_scoped_file(
                     and controls.get("process_id") == expected_pid
                     and type(controls.get("window_handle")) is int
                 ):
-                    break
+                    if stable_hash != observation["sha256"]:
+                        stable_hash, stable_since = observation["sha256"], time.monotonic()
+                    elif time.monotonic() - stable_since >= 1.0:
+                        break
+                else:
+                    stable_hash = None
             time.sleep(0.15)
         else:
             pytest.fail(f"Native Save panel observation unavailable: {reason}")

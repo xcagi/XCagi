@@ -584,7 +584,7 @@ class PyAutoGuiComputer:
                         raise ValueError("approved panel changed")
                 started = True
 
-            save_to_slot(path, expected, cancelled, before_action, gui)
+            save_to_slot(path, expected, cancelled, before_action, lambda keys: self._press(gui, keys))
             return {
                 "status": "needs_verification", "success": False, "verified": False,
                 "executed": True, "steps_completed": 2,

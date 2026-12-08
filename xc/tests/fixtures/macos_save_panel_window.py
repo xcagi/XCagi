@@ -5,18 +5,50 @@ import sys
 from pathlib import Path
 
 from AppKit import NSApplication, NSApplicationActivationPolicyRegular, NSObject, NSSavePanel
-from Foundation import NSURL
+from AppKit import (
+    NSApplicationPresentationHideDock,
+    NSApplicationPresentationHideMenuBar,
+    NSBackingStoreBuffered,
+    NSScreen,
+    NSWindow,
+    NSWindowAnimationBehaviorNone,
+    NSWindowStyleMaskBorderless,
+)
+from Foundation import NSURL, NSUserDefaults
+from Quartz import CGWarpMouseCursorPosition
 
 initial, marker = (Path(item) for item in sys.argv[1:3])
+NSUserDefaults.standardUserDefaults().registerDefaults_(
+    {
+        "NSTextInsertionPointBlinkPeriodOn": 86400000,
+        "NSTextInsertionPointBlinkPeriodOff": 0,
+    }
+)
 app = NSApplication.sharedApplication()
 panel = None
+backdrop = None
 
 
 class Delegate(NSObject):
     def applicationDidFinishLaunching_(self, _):
-        global panel
+        global panel, backdrop
+        app.setPresentationOptions_(
+            NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar
+        )
         app.activateIgnoringOtherApps_(True)
+        frame = NSScreen.mainScreen().frame()
+        backdrop = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            frame,
+            NSWindowStyleMaskBorderless,
+            NSBackingStoreBuffered,
+            False,
+        )
+        backdrop.setOpaque_(True)
+        backdrop.setAnimationBehavior_(NSWindowAnimationBehaviorNone)
+        backdrop.orderFrontRegardless()
+        CGWarpMouseCursorPosition((frame.size.width / 3, frame.size.height / 3))
         panel = NSSavePanel.savePanel()
+        panel.setAnimationBehavior_(NSWindowAnimationBehaviorNone)
         panel.setTitle_("XCAGI native export fixture")
         panel.setNameFieldStringValue_("xcagi-probe.txt")
         panel.setDirectoryURL_(NSURL.fileURLWithPath_(str(initial)))

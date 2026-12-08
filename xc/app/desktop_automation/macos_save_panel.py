@@ -55,7 +55,7 @@ def _foreground_pid():
 
 
 def save_to_slot(
-    path: Path, expected: dict, cancelled: Callable, before_action: Callable, gui
+    path: Path, expected: dict, cancelled: Callable, before_action: Callable, press_keys: Callable
 ) -> None:
     """Only the fixed folder shortcut, its Return key and named AX controls can act."""
     from app.application.shipment_excel_elt_security import _open_directory_under_root
@@ -157,7 +157,7 @@ def save_to_slot(
             controls()
             before_action()
             controls()
-            gui.hotkey("command", "shift", "g")
+            press_keys(["command", "shift", "g"])
             field = wait_for(folder_field, "native_folder_sheet_unavailable")
             before_action()
             _require(api.equal(folder_field(), field), "native_path_identity_changed")
@@ -167,7 +167,7 @@ def save_to_slot(
                 api.equal(folder_field(), field) and api.text(field, "AXValue") == str(path.parent),
                 "native_path_unconfirmed",
             )
-            gui.press("enter")
+            press_keys(["enter"])
 
             def selected_controls():
                 if not api.equal(guard(), panel):

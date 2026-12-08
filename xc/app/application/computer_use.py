@@ -399,6 +399,8 @@ class ComputerUseService:
         if controls and all(type(controls.get(k)) is int and controls[k] > 0 for k in ("window_handle", "process_id")):
             snapshot["window_handle"] = controls["window_handle"]
             snapshot["process_id"] = controls["process_id"]
+            if controls.get("source") == "ax" and controls.get("native_save_panel") is True:
+                snapshot["native_save_panel"] = True
         if "window_handle" in snapshot and not controls["truncated"]:
             snapshot["button_ids"] = [
                 item["automation_id"]
@@ -545,6 +547,7 @@ class ComputerUseService:
                 file_condition = output_file_condition(steps, verification)
                 mac_panel = (
                     file_condition is not None and sys.platform == "darwin"
+                    and expected.get("native_save_panel") is True
                     and type(expected.get("window_handle")) is int
                     and type(expected.get("process_id")) is int
                 )
