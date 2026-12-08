@@ -125,6 +125,17 @@ class Synchronization:
             from app.application.xcmax_sync_app import push_outbox
 
             result = push_outbox(remote_host=self._remote_host(), remote_port=self._remote_port())
+            if (
+                not isinstance(result, dict)
+                or any(
+                    type(result.get(key)) is not int or result[key] < 0
+                    for key in ("sent", "failed", "total_pending")
+                )
+                or result["sent"] + result["failed"] > result["total_pending"]
+            ):
+                return JSONResponse({"success": False, "message": "同步推送回执无效"}, status_code=502)
+            if result["failed"] or result["sent"] != result["total_pending"]:
+                return {"success": False, "message": "本批同步推送未完成", "data": result}
             return {"success": True, "data": result}
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("sync_push failed: %s", exc)
