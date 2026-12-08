@@ -69,6 +69,12 @@ _RETAINED_OPT_IN_TABLES = {"agent_business_actions"}
 
 
 def _include_name(name, type_, parent_names):
+    # This dialect-specific expression index is managed by its owning migration.
+    if type_ == "index" and parent_names.get("table_name") == "agent_runs":
+        from app.db.cron_discovery_index import INDEX
+
+        if name == INDEX:
+            return False
     if type_ == "table":
         return name not in _NON_ORM_TABLES | _RETAINED_OPT_IN_TABLES | _NATIVE_CHECKPOINT_TABLES
     return True
