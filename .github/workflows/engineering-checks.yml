@@ -86,7 +86,7 @@ jobs:
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: xc
@@ -120,6 +120,28 @@ jobs:
           src/router/registerModRoutes.test.ts src/router/registerModRoutes.runtime.test.ts
           src/utils/modRoutesSharedFetch.test.ts src/utils/modLoadingStatusShared.test.ts
         working-directory: xc/frontend
+      - name: Verify enterprise industry menus and technology workspaces
+        run: npm test -- src/constants/industryBusinessEntries.test.ts src/components/industry/TechnologyBusinessWorkspace.test.ts
+        working-directory: xc/frontend
+      - name: Verify industry business records and explicit installation of all 62 specialist packages
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_industry_business_catalog.py
+          tests/test_deep_mods/test_declarative_industry_backend.py
+          tests/test_industry_quantity_handovers.py
+          tests/test_consumer_service_bookings.py
+          tests/test_business_services_industries.py
+          tests/test_construction_industry_closeouts.py
+          tests/test_civic_service_workflows.py
+          tests/test_deep_mods/test_technology_workspace.py
+          tests/test_industry_seed_business_lifecycle.py
+          --junitxml="${{ runner.temp }}/industry-business.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: industry-business-junit
+          path: ${{ runner.temp }}/industry-business.xml
+          if-no-files-found: warn
       - name: Verify host Mod lifecycle without external contracts
         run: >-
           uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/host-mod-ecosystem.xml"

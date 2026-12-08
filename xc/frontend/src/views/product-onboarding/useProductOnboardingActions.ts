@@ -113,14 +113,21 @@ export function useProductOnboardingActions(
       const deferred = new Set(baselinePlan.value?.deferred_account_custom_mod_ids || [])
       const customMissing = (baselinePlan.value?.missing_account_custom_mod_ids || []).filter(id => !deferred.has(id))
       const installErrors: string[] = []
-      if (industryMissing.length) {
+      // Existing contractual deliveries retain their full bundle path. New
+      // workspaces install only the neutral profile, never recommended modules.
+      const hasContractDelivery = (baselinePlan.value?.account_custom_mod_ids || []).length > 0 || customMissing.length > 0
+      const profileIds = baselinePlan.value?.missing_initialization_profile_mod_ids ??
+        industryMissing.filter(id => !(baselinePlan.value?.capability_mod_ids || []).includes(id))
+      const seedTargets = hasContractDelivery && industryMissing.length
+        ? [pickedIndustryId.value] : profileIds
+      for (const target of seedTargets) {
         try {
-          const ir = await installIndustrySeed(pickedIndustryId.value)
+          const ir = await installIndustrySeed(target)
           if (!ir.success) {
-            installErrors.push(`行业包：${ir.message || '安装失败'}`)
+            installErrors.push(`行业配置：${ir.message || '安装失败'}`)
           }
         } catch (err) {
-          installErrors.push(`行业包：${err instanceof Error ? err.message : '安装失败'}`)
+          installErrors.push(`行业配置：${err instanceof Error ? err.message : '安装失败'}`)
         }
       }
       for (const modId of customMissing) {
@@ -157,7 +164,7 @@ export function useProductOnboardingActions(
         }
       }
 
-      if (baselineOk.value) {
+      if (baselineOk.value && !installErrors.length) {
         invalidateHostPackCompletionCache()
         flow.markHostPackAcknowledged()
         const pendingCustom = (baselinePlan.value?.groups || [])
@@ -285,7 +292,11 @@ export function useProductOnboardingActions(
       // readiness; an earlier ready plan may belong to the previous industry.
       await persistIndustryChoice()
       await refreshBaseline(true)
-      if ((!baselineOk.value || baselinePlan.value?.missing_industry_mod_ids?.length) && !(await runBootstrap())) return
+      const needsContractBundle = (baselinePlan.value?.account_custom_mod_ids || []).length > 0 &&
+        (baselinePlan.value?.missing_industry_mod_ids || []).length > 0
+      const needsProfile = (baselinePlan.value?.missing_initialization_profile_mod_ids ??
+        (baselinePlan.value?.missing_industry_mod_ids || []).filter(id => !(baselinePlan.value?.capability_mod_ids || []).includes(id))).length > 0
+      if ((!baselineOk.value || needsProfile || needsContractBundle) && !(await runBootstrap())) return
       // This confirms configuration only; no demo run is queued or completed.
       const saved = await patchWorkspacePrefs({ host_pack_acknowledged: true, product_flow_completed: true })
       if (saved.success !== true) throw new Error('工作空间配置未保存，请重试')

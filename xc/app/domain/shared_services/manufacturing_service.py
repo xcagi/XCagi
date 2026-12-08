@@ -8,13 +8,57 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from app.db.models import InventoryLedger
+from app.db.models import InventoryLedger, Warehouse
 from app.db.models.mrp import Bom, BomLine, ManufacturingOrder, ManufacturingOrderLine
 from app.db.session import get_db
+from app.domain.context.current_request import current_tenant_id
 from app.domain.shared_services.inventory_service import InventoryService
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+def _production_quantity(value: Any) -> int:
+    """Manufacturing orders store a positive integer quantity."""
+    if isinstance(value, bool):
+        raise ValueError("生产数量必须为正整数")
+    try:
+        number = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise ValueError("生产数量必须为正整数") from exc
+    if not number.is_finite() or not 1 <= number <= 2147483647:
+        raise ValueError("生产数量必须为正整数")
+    if number != number.to_integral_value():
+        raise ValueError("生产数量必须为正整数")
+    return int(number)
+
+
+def _material_requirements(bom: Bom, quantity: int) -> list[dict[str, Any]]:
+    """Preserve the existing per-unit BOM semantics and aggregate like materials."""
+    if bom.status != "active" or not bom.lines:
+        raise ValueError("BOM 未启用或没有原料明细")
+    requirements: dict[int, dict[str, Any]] = {}
+    for line in bom.lines:
+        amount = Decimal(str(line.quantity or 0))
+        if not amount.is_finite() or amount <= 0:
+            raise ValueError("BOM 原料数量必须为正数")
+        if line.product_id == bom.product_id or not line.unit:
+            raise ValueError("BOM 原料身份或计量单位无效")
+        row = requirements.setdefault(
+            line.product_id,
+            {
+                "product_id": line.product_id,
+                "product_name": line.product_name,
+                "unit": line.unit,
+                "required_quantity": Decimal(0),
+            },
+        )
+        if row["unit"] != line.unit:
+            raise ValueError("同一原料存在不同计量单位，须先统一单位")
+        row["required_quantity"] += amount * quantity
+        if row["required_quantity"] >= Decimal("100000000000000"):
+            raise ValueError("原料需求超过库存数量字段范围")
+    return list(requirements.values())
 
 
 class ManufacturingService:
@@ -95,6 +139,91 @@ class ManufacturingService:
                 return {"success": False, "message": "BOM 不存在"}
             return {"success": True, "data": bom.to_dict()}
 
+    def preview_material_requirements(
+        self, bom_id: int, quantity: Any, warehouse_id: int
+    ) -> dict[str, Any]:
+        """Read-only single-level material demand and warehouse free-stock snapshot."""
+        tenant_id = current_tenant_id()
+        if tenant_id is None:
+            return {"success": False, "message": "缺少企业租户上下文"}
+        try:
+            quantity = _production_quantity(quantity)
+        except ValueError as exc:
+            return {"success": False, "message": str(exc)}
+        with get_db() as db:
+            bom = db.query(Bom).filter(Bom.id == bom_id, Bom.tenant_id == tenant_id).first()
+            if bom is None:
+                return {"success": False, "message": "BOM 不存在"}
+            warehouse = (
+                db.query(Warehouse)
+                .filter(
+                    Warehouse.id == warehouse_id,
+                    Warehouse.tenant_id == tenant_id,
+                    Warehouse.status == "active",
+                )
+                .first()
+            )
+            if warehouse is None:
+                return {"success": False, "message": "仓库不存在或未启用"}
+            try:
+                requirements = _material_requirements(bom, quantity)
+            except ValueError as exc:
+                return {"success": False, "message": str(exc)}
+            product_ids = [row["product_id"] for row in requirements]
+            ledgers = (
+                db.query(InventoryLedger)
+                .filter(
+                    InventoryLedger.tenant_id == tenant_id,
+                    InventoryLedger.warehouse_id == warehouse_id,
+                    InventoryLedger.product_id.in_(product_ids),
+                )
+                .all()
+            )
+            by_product: dict[int, list[InventoryLedger]] = {
+                row["product_id"]: [] for row in requirements
+            }
+            for ledger in ledgers:
+                by_product[ledger.product_id].append(ledger)
+            rows = []
+            for row in requirements:
+                available = Decimal(0)
+                for ledger in by_product[row["product_id"]]:
+                    if ledger.expire_date and ledger.expire_date < datetime.now().date():
+                        continue
+                    if ledger.unit != row["unit"]:
+                        return {"success": False, "message": "库存与 BOM 原料单位不一致"}
+                    physical = Decimal(str(ledger.quantity or 0))
+                    free = Decimal(str(ledger.available_quantity or 0))
+                    reserved = Decimal(str(ledger.reserved_quantity or 0))
+                    if min(physical, free, reserved) < 0 or physical != free + reserved:
+                        return {"success": False, "message": "库存账实基线异常，须先核对"}
+                    available += free
+                required = row["required_quantity"]
+                shortage = max(Decimal(0), required - available)
+                rows.append(
+                    {
+                        **row,
+                        "required_quantity": float(required),
+                        "available_quantity": float(available),
+                        "shortage_quantity": float(shortage),
+                    }
+                )
+            return {
+                "success": True,
+                "data": {
+                    "bom_id": bom.id,
+                    "quantity": quantity,
+                    "warehouse_id": warehouse.id,
+                    "scope": "single_level_bom",
+                    "reservation_created": False,
+                    "all_materials_sufficient": all(
+                        row["shortage_quantity"] == 0 for row in rows
+                    ),
+                    "materials": rows,
+                },
+                "message": "单级物料需求预估；不锁定库存，不代表实际领料已完成",
+            }
+
     # ------------------------------------------------------------------
     # 生产工单
     # ------------------------------------------------------------------
@@ -106,7 +235,11 @@ class ManufacturingService:
                 if not bom:
                     return {"success": False, "message": "BOM 不存在"}
 
-                quantity = int(data.get("quantity", 1))
+                try:
+                    quantity = _production_quantity(data.get("quantity", 1))
+                    requirements = _material_requirements(bom, quantity)
+                except ValueError as exc:
+                    return {"success": False, "message": str(exc)}
                 order_no = data.get("order_no") or f"MO-{datetime.now().strftime('%Y%m%d%H%M%S')}"
 
                 order = ManufacturingOrder(
@@ -123,15 +256,15 @@ class ManufacturingService:
                 db.add(order)
                 db.flush()
 
-                for line in bom.lines:
+                for requirement in requirements:
                     db.add(
                         ManufacturingOrderLine(
                             order_id=order.id,
-                            product_id=line.product_id,
-                            product_name=line.product_name,
-                            quantity=float(line.quantity or 0) * quantity,
+                            product_id=requirement["product_id"],
+                            product_name=requirement["product_name"],
+                            quantity=requirement["required_quantity"],
                             consumed_quantity=0,
-                            unit=line.unit,
+                            unit=requirement["unit"],
                         )
                     )
                 db.commit()
@@ -179,6 +312,11 @@ class ManufacturingService:
                 (line.id, line.product_id, line.product_name, float(line.quantity or 0))
                 for line in order.lines
             ]
+            if len({product_id for _, product_id, _, _ in lines_data}) != len(lines_data):
+                return {
+                    "success": False,
+                    "message": "历史工单存在重复原料行，须先核对已领料记录",
+                }
             for _line_id, product_id, product_name, qty in lines_data:
                 ledger = (
                     db.query(InventoryLedger)

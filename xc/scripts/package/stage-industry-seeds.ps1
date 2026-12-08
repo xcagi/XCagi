@@ -8,6 +8,8 @@ $ErrorActionPreference = "Stop"
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $modsRoots = @(
   (Join-Path $Root "mods"),
+  (Join-Path $Root "mods\industry"),
+  (Join-Path $Root "mods\bridge"),
   (Join-Path $Root "XCAGI\mods")
 )
 $stageDir = Join-Path $Root "build\staged-industry-seeds-$ProductSku"

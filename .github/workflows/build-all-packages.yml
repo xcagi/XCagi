@@ -328,7 +328,8 @@ jobs:
             tuple=$(python3 scripts/release/ios_candidate_versions.py)
           fi
           IFS=$'\t' read -r marketing build <<< "$tuple"
-          printf 'IOS_BUILD_NUMBER=%s\n' "$build" >> "$GITHUB_ENV"
+          [[ "$marketing" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[1-9][0-9]*$ ]]
+          printf 'IOS_MARKETING_VERSION=%s\nIOS_BUILD_NUMBER=%s\n' "$marketing" "$build" >> "$GITHUB_ENV"
       - id: flutter
         run: echo "version=$(cat mobile-flutter-poc/.flutter-version)" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2
@@ -451,8 +452,11 @@ jobs:
           test -d "${apps[0]}"
           app="${apps[0]}"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "com.xiuci.xcagi.mobile.enterprise"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$IOS_MARKETING_VERSION"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$IOS_BUILD_NUMBER"
+          [[ "$IOS_MARKETING_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$IOS_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          actual_marketing=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
+          actual_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")
+          test "$actual_marketing" = "$IOS_MARKETING_VERSION"
+          test "$actual_build" = "$IOS_BUILD_NUMBER"
           codesign --verify --deep --strict "$app"
           codesign -dv --verbose=4 "$app" 2> "$RUNNER_TEMP/xcagi-codesign.txt"
           signing_team=$(sed -n 's/^TeamIdentifier=//p' "$RUNNER_TEMP/xcagi-codesign.txt")

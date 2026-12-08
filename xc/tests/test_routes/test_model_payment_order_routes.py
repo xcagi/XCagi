@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -311,7 +312,13 @@ class TestRefundQuery:
         "raw",
         [
             {},
-            {"refund_status": "REFUND_SUCCESS", "refund_amount": "9.91"},
+            {
+                "refund_status": "REFUND_SUCCESS", "refund_amount": "9.91",
+                "out_trade_no": "mp-123", "out_request_no": "mp-123",
+            },
+            {"refund_status": "REFUND_SUCCESS", "refund_amount": "9.90"},
+            {"refund_status": "REFUND_SUCCESS", "refund_amount": "9.90", "out_trade_no": "mp-123"},
+            {"refund_status": "REFUND_SUCCESS", "refund_amount": "9.90", "out_request_no": "mp-123"},
             {"refund_status": "REFUND_SUCCESS", "refund_amount": "9.90", "out_trade_no": "other"},
             {"refund_status": "WAITING", "refund_amount": "9.90"},
         ],
@@ -334,6 +341,45 @@ class TestRefundQuery:
                 )
             else:
                 mock_orders.confirm_refund_from_provider_query.assert_not_called()
+
+    @pytest.mark.parametrize("missing", ["out_trade_no", "out_request_no", "both", "empty", "conflict"])
+    def test_incomplete_refund_identity_preserves_original_order(self, client_mp, tmp_path, monkeypatch, missing):
+        from app.infrastructure.payment import order_store
+
+        path = tmp_path / "ledger.json"
+        monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(path))
+        path.write_text(json.dumps({"orders": {"mp-123": {"status": "paid", "amount_cents": 990}}}))
+        params = {"out_trade_no": "mp-123", "out_request_no": "refund-1"}
+        assert order_store.reserve_refund_attempt(**params, amount_cents=990)[0] == "refund_reserved"
+        original = path.read_bytes()
+        raw = {**params, "refund_status": "REFUND_SUCCESS", "refund_amount": "9.90"}
+        if missing == "both":
+            del raw["out_trade_no"], raw["out_request_no"]
+        elif missing == "empty":
+            raw["out_request_no"] = ""
+        elif missing == "conflict":
+            raw["trade_no"] = "T-other"
+        else:
+            del raw[missing]
+
+        with patch("app.fastapi_routes.model_payment.mp_ali.query_refund") as query:
+            query.return_value = {"success": True, "raw": raw}
+            response = client_mp.get("/api/model-payment/refund/query", params=params)
+            assert response.status_code == 409
+            assert response.json()["requires_reconciliation"]
+            assert path.read_bytes() == original
+
+            # The original bound provider trade also identifies the same order.
+            query.return_value = {"success": True, "raw": {
+                "trade_no": "T123", "out_request_no": "refund-1",
+                "refund_status": "REFUND_SUCCESS", "refund_amount": "9.90",
+            }}
+            response = client_mp.get("/api/model-payment/refund/query", params=params)
+            assert response.status_code == 200 and response.json()["bank_settlement_verified"] is False
+            settled = path.read_bytes()
+            assert json.loads(settled)["orders"]["mp-123"]["refunded_amount_cents"] == 990
+            assert client_mp.get("/api/model-payment/refund/query", params=params).status_code == 200
+            assert path.read_bytes() == settled
 
     def test_refund_query_failure(self, client_mp):
         with patch("app.fastapi_routes.model_payment.mp_ali") as mock_ali:

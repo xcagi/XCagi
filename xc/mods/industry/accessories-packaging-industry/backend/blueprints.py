@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter
+
+from app.mod_sdk.industry_handover import register_handover
 
 logger = logging.getLogger(__name__)
 
 
 def register_fastapi_routes(app, mod_id: str) -> None:
+    register_handover(app, mod_id, Path(__file__).resolve().parents[1] / "manifest.json")
     router = APIRouter()
 
     @router.get("/status")
