@@ -1,0 +1,52 @@
+{
+  "id": "xcagi-pms",
+  "name": "PMS 项目管理",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "跨行业项目管理。登记项目、计划起止日期和负责人，按里程碑分派任务，记录交付凭证并逐级验收结项。",
+  "artifact": "mod",
+  "scope": "global",
+  "public_listing": true,
+  "primary": false,
+  "required_entitlement_mod_ids": [
+    "xcagi-pms"
+  ],
+  "dependencies": {
+    "xcagi": ">=1.0.1.1",
+    "host:pms-workspace": "==1"
+  },
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-pms/workspace",
+    "menu": [
+      {
+        "id": "xcagi-pms-workspace",
+        "label": "PMS 项目管理",
+        "icon": "fa-briefcase",
+        "path": "/mod/xcagi-pms/workspace"
+      }
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [
+        {
+          "path": "/mod/xcagi-pms/workspace",
+          "title": "PMS 项目管理"
+        }
+      ]
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "delivery_verification": {
+    "handler": "verify_delivery",
+    "case_id": "pms-workspace-tenant-read-v1"
+  }
+}

@@ -847,7 +847,7 @@ class TestSyncPush:
     def test_push_success(self, client: TestClient) -> None:
         with patch(
             "app.application.xcmax_sync_app.push_outbox",
-            return_value={"pushed": 3},
+            return_value={"sent": 3, "failed": 0, "total_pending": 3},
         ):
             resp = client.post("/api/xcmax/sync/push")
         assert resp.status_code == 200

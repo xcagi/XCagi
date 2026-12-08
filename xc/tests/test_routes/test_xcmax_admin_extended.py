@@ -641,7 +641,7 @@ class TestSyncPushRoute:
         """Should return push result."""
         with patch(
             "app.application.xcmax_sync_app.push_outbox",
-            return_value={"pushed": 5},
+            return_value={"sent": 5, "failed": 0, "total_pending": 5},
         ):
             response = client.post("/api/xcmax/sync/push")
             assert response.status_code == 200

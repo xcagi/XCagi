@@ -1,0 +1,27 @@
+{
+  "id": "xcagi-bi",
+  "name": "BI 商业智能分析",
+  "version": "1.0.0",
+  "artifact": "mod",
+  "scope": "global",
+  "primary": false,
+  "public_listing": true,
+  "author": "成都修茈科技有限公司",
+  "description": "按确认日和原币分析本企业 ERP 销售订单，查看每日趋势及收款状态，可按权限下钻至原单、导出汇总。",
+  "required_entitlement_mod_ids": ["xcagi-bi"],
+  "dependencies": {"host:bi-sales": "==1"},
+  "backend": {"entry": "blueprints", "init": "mod_init"},
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-bi/workspace",
+    "menu": [
+      {"id": "mod-bi-workspace", "label": "BI 商业智能分析", "icon": "fa-chart-line", "path": "/mod/xcagi-bi/workspace"}
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [{"path": "/mod/xcagi-bi/workspace", "title": "BI 商业智能分析"}]
+    }
+  },
+  "delivery_verification": {"handler": "verify_delivery", "case_id": "bi-tenant-sales-report-v1"}
+}

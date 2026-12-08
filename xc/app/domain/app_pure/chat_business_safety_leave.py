@@ -16,6 +16,7 @@ from app.domain.app_pure.chat_business_safety_core import (
     _LEAVE_TYPES,
     BusinessActorIdentity,
     BusinessChatIntent,
+    UnverifiedAttendanceOwner,
     _compact,
     _connect_existing,
     _db_path,
@@ -24,6 +25,7 @@ from app.domain.app_pure.chat_business_safety_core import (
     _not_executed,
     _payload,
     _resolve_person_from_actor,
+    _row_scope,
     _table_exists,
 )
 
@@ -109,6 +111,10 @@ def _handle_leave_write(
             person = _resolve_person_from_actor(identity_conn, actor) if identity_conn else None
             if person is not None:
                 fields["employee_name"] = str(person["employee_name"] or "")
+        except UnverifiedAttendanceOwner:
+            return _not_executed(
+                intent, "请假未登记：无法确认人员数据归属。", reason="personnel_owner_unverified"
+            )
         finally:
             if identity_conn is not None:
                 identity_conn.close()
@@ -143,6 +149,7 @@ def _handle_leave_write(
     conn.row_factory = sqlite3.Row
     source = f"{_DB_NAME}:attendance_leave_records"
     try:
+        conn.execute("BEGIN IMMEDIATE")
         if not _table_exists(conn, "attendance_employees"):
             return _not_executed(
                 intent,
@@ -151,12 +158,25 @@ def _handle_leave_write(
                 source=source,
                 status="unavailable",
             )
+        # This historical leave ledger is keyed by name and date only. It cannot
+        # record or safely replay a leave decision for a shared owner roster.
+        if any(
+            row[1] == "owner_user_id"
+            for row in conn.execute("PRAGMA table_info(attendance_employees)")
+        ):
+            return _not_executed(
+                intent,
+                "请假未登记：请通过当前企业授权的业务模块登记请假。",
+                reason="leave_owner_ledger_unavailable",
+                source=source,
+            )
+        scope, owner_values = _row_scope(conn, "attendance_employees", actor)
         employee = conn.execute(
-            """
+            f"""
             SELECT employee_name, employee_no, user_id FROM attendance_employees
-            WHERE TRIM(employee_name) = ? ORDER BY id DESC LIMIT 1
+            WHERE {scope} AND TRIM(employee_name) = ? ORDER BY id DESC LIMIT 1
             """,
-            (fields["employee_name"],),
+            [*owner_values, fields["employee_name"]],
         ).fetchone()
         if employee is None:
             return _not_executed(
@@ -233,6 +253,13 @@ def _handle_leave_write(
             record_id = int(cur.lastrowid or 0)
             conn.commit()
             status = "created"
+    except UnverifiedAttendanceOwner:
+        return _not_executed(
+            intent,
+            "请假未登记：无法确认人员数据归属。",
+            reason="personnel_owner_unverified",
+            source=source,
+        )
     except sqlite3.Error as exc:
         conn.rollback()
         return _not_executed(

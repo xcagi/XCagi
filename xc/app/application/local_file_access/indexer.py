@@ -616,7 +616,12 @@ def _purge_grant(grant_id: int, owner_id: int, tenant: int) -> None:
         if document_id:
             try:
                 with tenant_scope(tenant):
-                    result = service.delete_document(DATASET_ID, document_id, access_context=access)
+                    result = service.delete_document(
+                        DATASET_ID,
+                        document_id,
+                        expected_metadata={"local_file": True, "grant_id": int(grant_id)},
+                        access_context=access,
+                    )
                 # The authority distinguishes durable absence (includes both IDs)
                 # from an ACL-masked not-found (no IDs). Never settle the latter.
                 deleted = isinstance(result, dict) and (

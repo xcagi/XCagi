@@ -576,3 +576,55 @@ def test_periodic_purge_discovery_recovers_only_bound_inactive_grants(tmp_path, 
     result = indexer.schedule_local_file_observations()
     assert queued == expected
     assert result["purge_queued"] == 2
+
+
+def test_revoked_purge_checks_document_grant_before_deleting(tmp_path, monkeypatch):
+    from app.application.dataset_rag_app_service import DatasetRagApplicationService
+    from app.db.models.local_file import LocalFileDocument
+    from app.db.session import get_db
+
+    storage = {
+        "storage_path": tmp_path / "dataset.json",
+        "embedder": lambda _text: [1.0],
+        "rebuild_workers_enabled": False,
+        "vector_index_backend_name": "none",
+    }
+    dataset = DatasetRagApplicationService(**storage)
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: dataset
+    )
+    monkeypatch.setattr(indexer, "request_purge", lambda *_args: True)
+    monkeypatch.setattr(indexer, "_on_current_device", lambda _grant: True)
+    with tenant_scope(1):
+        grant_id = service.create_grant(
+            owner_id=7, tenant=1, mode="folder", root_path=str(tmp_path)
+        )["id"]
+        access = indexer._access_context(7, 1)
+        ids = []
+        for document_grant in (grant_id, grant_id + 1):
+            result = dataset.ingest_document(
+                dataset_id=indexer.DATASET_ID, source=f"{document_grant}.txt",
+                text=f"document for grant {document_grant}", tenant_id="1",
+                metadata={"local_file": True, "grant_id": document_grant}, access_context=access,
+            )
+            assert result["success"]
+            document_id = result["document"]["document_id"]
+            ids.append(document_id)
+            with get_db() as db:
+                db.add(LocalFileDocument(
+                    tenant_id=1, owner_user_id=7, grant_id=grant_id,
+                    path=str(tmp_path / f"{document_grant}.txt"), document_id=document_id,
+                ))
+                db.commit()
+        service.revoke_grant(owner_id=7, tenant=1, grant_id=grant_id)
+        indexer._purge_grant(grant_id, 7, 1)
+        status = indexer.status_snapshot(grant_id, 7, 1)
+        assert (status["scan_status"], status["total_documents"]) == ("purge_error", 1)
+        reopened = DatasetRagApplicationService(**storage)
+        original = reopened.delete_document(indexer.DATASET_ID, ids[0], access_context=access)
+        assert original["error_code"] == "dataset_document_not_found"
+        other = reopened.delete_document(
+            indexer.DATASET_ID, ids[1],
+            expected_metadata={"grant_id": grant_id + 1}, access_context=access,
+        )
+        assert other["success"]

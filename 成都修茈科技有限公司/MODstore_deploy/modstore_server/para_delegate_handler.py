@@ -6,7 +6,7 @@ The server process cannot call Codex-side MCP tools directly. This handler is
 therefore deliberately explicit:
 
 - If ``MODSTORE_PARA_DELEGATE_WEBHOOK`` is configured, it posts a dispatch
-  request and trusts only an ``ok=true`` response as executed/accepted.
+  request and distinguishes transport acceptance from completion of the original task.
 - If ``MODSTORE_PARA_API_BASE`` is configured, it authenticates against
   Para/DevFleet and creates a real AI subtask on the configured device.
 - Otherwise it writes a durable outbox record and returns ``ok=false`` so the

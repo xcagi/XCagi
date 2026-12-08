@@ -11,6 +11,12 @@ def push_outbox(*, remote_host: str, remote_port: int) -> Any:
     return _push(remote_host=remote_host, remote_port=remote_port)
 
 
+def outbox_change_was_sent(change_id: int) -> bool:
+    from app.db.xcmax_sync import SyncDb
+
+    return SyncDb().outbox_change_was_sent(change_id)
+
+
 def record_change(
     entity_type: str,
     entity_id: str,
