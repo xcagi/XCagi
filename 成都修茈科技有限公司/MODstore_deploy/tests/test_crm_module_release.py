@@ -23,7 +23,7 @@ SUPPORT = "xcagi-crm-after-sales"
 PLANNING = "xcagi-crm-sales-planning"
 
 
-@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING, "xcagi-pms", "xcagi-fms", "xcagi-oa", "xcagi-mes"))
+@pytest.mark.parametrize("mid", (CRM, "xcagi-hrm", SUPPORT, PLANNING, "xcagi-pms", "xcagi-fms", "xcagi-oa", "xcagi-mes"))
 def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client):
     monkeypatch.syspath_prepend(str(ROOT / "xc"))
     from app.infrastructure.mods import trusted_keys
@@ -51,6 +51,9 @@ def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client)
     assert first.read_bytes() == second.read_bytes()
     assert package_manifest_alignment_errors(meta, first) == []
     verify_delivery_package(first.read_bytes())
+    with zipfile.ZipFile(first) as package:
+        assert package.read(f"backend/{manifest['backend']['entry']}.py")
+        assert package.read(manifest["frontend"]["runtime"]["entry"])
     digest = hashlib.sha256(first.read_bytes()).hexdigest()
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "test-only-token")

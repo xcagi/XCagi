@@ -13,6 +13,7 @@
     "xcagi-mes",
     "attendance-industry",
     "xcagi-tms",
+    "xcagi-hrm",
     "xcagi-crm",
     "xcagi-fms",
     "xcagi-oa"
@@ -538,6 +539,7 @@
     "xcagi-tms": "TMS 运输管理",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-fms": "FMS 财务管理",
+    "xcagi-hrm": "HRM 人力资源管理",
     "xcagi-oa": "OA 办公自动化",
     "xcagi-erp-domain-bridge": "ERP 业务菜单与 API 门面",
     "xcagi-core-workflow-employees": "工作流员工侧栏桥接",
