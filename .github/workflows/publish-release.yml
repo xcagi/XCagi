@@ -300,6 +300,9 @@ jobs:
           ssh "${SSH_OPTS[@]}" "$remote" "$transaction --recover-only"
 
           (cd "stage/xcagi-v${VERSION}/enterprise" && shasum -a 256 -- * > "$GITHUB_WORKSPACE/stage/SHA256SUMS")
+          # Artifact archives store some packages as 0600; the web server must
+          # be able to read every published installer.
+          chmod -R a+rX "stage/xcagi-v${VERSION}/enterprise"
           (
             # rsync parses -e as a command string. Use a relative key inside
             # the private directory so spaces in RUNNER_TEMP remain harmless.
@@ -348,10 +351,15 @@ jobs:
           rm -- "$channel/commands" "$channel/events"
           IFS= read -r phase <&4
           [[ "$phase" == PACKAGES_READY ]]
-          while read -r digest name; do
-            curl -fsSL --max-time 900 "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name" \
-              | shasum -a 256 | cut -d' ' -f1 | grep -Fx "$digest"
-          done < stage/SHA256SUMS
+          # Verify the uploaded installer bytes on the server. Do not download
+          # installers again from the public site during promotion; the public
+          # manifest readbacks below still verify the published version pointers.
+          ssh "${SSH_OPTS[@]}" "$remote" \
+            "cd '$official/enterprise' && (sha256sum -- * 2>/dev/null || shasum -a 256 -- *)" \
+            > stage/remote-sums
+          sort stage/SHA256SUMS > stage/local-sorted
+          sort stage/remote-sums > stage/remote-sorted
+          cmp stage/local-sorted stage/remote-sorted
           current_catalog
           printf 'PROMOTE\n' >&3
           IFS= read -r phase <&4

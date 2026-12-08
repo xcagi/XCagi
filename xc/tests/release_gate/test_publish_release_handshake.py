@@ -54,6 +54,7 @@ elif tool == "rsync":
 elif tool == "curl":
     url = urlsplit(args[-1])
     assert url.hostname == "xiu-ci.com"
+    assert url.path.endswith(("/download-release.json", "/manifest.json")), "unexpected installer download during promotion"
     if url.path == "/download-release.json":
         path = Path(os.environ["FIRST_SITE"]) / "download-release.json"
     else:
@@ -99,9 +100,11 @@ class TestPublishHandshake(unittest.TestCase):
             enterprise = version_dir / "enterprise"
             enterprise.mkdir(parents=True)
             (enterprise / "installer.zip").write_bytes(b"accepted bytes")
+            (enterprise / "installer.zip").chmod(0o600)
             existing = official / "enterprise/existing.zip"
             existing.parent.mkdir()
             existing.write_bytes(b"already published")
+            existing.chmod(0o600)
             existing_stat = existing.stat()
             (enterprise / existing.name).write_bytes(existing.read_bytes())
             (stage / "download-release.json").write_bytes(b'{"release":"candidate"}\n')
@@ -166,6 +169,7 @@ class TestPublishHandshake(unittest.TestCase):
                 check_credential_cleanup()
                 self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
                 self.assertEqual(existing.read_bytes(), b"already published")
+                self.assertEqual(existing.stat().st_mode & 0o777, 0o644)
                 if attempt == 1:
                     self.assertNotEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(
@@ -182,6 +186,7 @@ class TestPublishHandshake(unittest.TestCase):
                     self.assertEqual(
                         (official / "enterprise/installer.zip").read_bytes(), b"accepted bytes"
                     )
+                    self.assertEqual((official / "enterprise/installer.zip").stat().st_mode & 0o444, 0o444)
 
             stable_bytes = {p: p.read_bytes() for p in targets}
             (enterprise / existing.name).write_bytes(b"conflicting replacement")
