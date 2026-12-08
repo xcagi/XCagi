@@ -150,9 +150,13 @@ class GitWorkspaceManager:
             )
             if archived.returncode or not archived.stdout.strip():
                 return "workspace_unarchived"
-            removed = self.git(base_cwd, "worktree", "remove", wt_path, timeout=60)
+            # The final check must also see files written after our status/archival checks.
+            removed = self.git(
+                base_cwd, "-c", "status.showUntrackedFiles=all", "worktree", "remove", "--", wt_path,
+                timeout=60,
+            )
             return "removed" if removed.returncode == 0 else "workspace_cleanup_unverified"
-        except RECOVERABLE_ERRORS:
+        except (*RECOVERABLE_ERRORS, subprocess.TimeoutExpired):
             logger.warning("worktree remove 失败 %s", wt_path, exc_info=True)
             return "workspace_cleanup_unverified"
 

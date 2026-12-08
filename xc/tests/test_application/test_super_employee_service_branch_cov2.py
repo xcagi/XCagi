@@ -1842,7 +1842,10 @@ class TestRemoveWorktree:
                 subprocess.CompletedProcess([], 0, "", ""),
             ]
             assert svc._remove_worktree(str(tmp_path), "/wt/path") == "removed"
-            assert mock_git.call_args.args == (str(tmp_path), "worktree", "remove", "/wt/path")
+            assert mock_git.call_args.args == (
+                str(tmp_path), "-c", "status.showUntrackedFiles=all", "worktree", "remove",
+                "--", "/wt/path",
+            )
 
     def test_exception_swallowed(self, tmp_path) -> None:
         svc = _make_svc(tmp_path, cli_runner=_null_runner)
