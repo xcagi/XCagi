@@ -1,24 +1,32 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+import json
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 
+import httpx
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.utils.operational_errors import BOUNDARY_ERRORS
 from tests.test_services.test_mobile_relay_e2ee_enforcement import relay_e2ee as relay_e2ee
 
 
-def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "fault", ["before-commit", "after-commit", "cancelled", "expired", "revoked", "changed-scope"]
+)
+def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path, fault):
     from app.application.desktop_relay import e2ee
     from app.fastapi_routes import mobile_api
     from app.fastapi_routes import mobile_api_extensions as ext
     from app.services import mobile_relay_service as relay
 
+    monkeypatch.setattr("app.utils.resilience.rate_limiter._rate_limiters", {})
     notify = Mock()
     monkeypatch.setattr("app.domain.shared_services.mobile_push.notify_user", notify)
     engine = create_engine(f"sqlite:///{tmp_path / 'relay-http.db'}")
@@ -168,7 +176,7 @@ def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path
         },
     )
     assert heartbeat.status_code == 200
-    envelope, _, _ = e2ee.seal_payload({"message": "Synthetic request"}, public_key)
+    envelope, phone_key, _ = e2ee.seal_payload({"message": "Synthetic request"}, public_key)
     create_response = client.post(
         "/api/mobile/v1/relay/tasks",
         json={
@@ -212,23 +220,99 @@ def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path
         assert not persisted["result"]
         notify.assert_not_called()
 
-    _, shared = e2ee.open_envelope(envelope, private_key)
-    sealed_result = e2ee.seal_result(
-        {"ok": True, "codex": {"assistant_message": {"body": "Synthetic completion"}}},
-        shared,
-        ref=envelope["ref"],
+    from app.application.desktop_relay.polling import RelayTaskDelivery
+    from app.domain.shared_services import mobile_relay_desktop_client as host
+
+    config_path = tmp_path / "desktop.json"
+    monkeypatch.setattr(host, "_CONFIG_FILE", config_path)
+    base_url = registered["relay_base_url"]
+    host._write_config({**registered, "e2ee_private_key": private_key})
+    worker = Mock(return_value={"answer": "Synthetic completion"})
+    monkeypatch.setattr(host, "_execute_task", worker)
+    submissions = []
+
+    def post(url, *, json):
+        path = "/api/mobile/v1/" + urlsplit(url).path.split("/api/mobile/v1/", 1)[1]
+        if path.endswith("/complete"):
+            submissions.append(json["result"])
+            if len(submissions) == 1:
+                if fault != "after-commit":
+                    return httpx.Response(503, request=httpx.Request("POST", url))
+                committed = client.post(path, json=json)
+                assert committed.status_code == 200
+                raise httpx.ReadError("response lost", request=httpx.Request("POST", url))
+        remote = client.post(path, json=json)
+        return httpx.Response(
+            remote.status_code,
+            content=remote.content,
+            headers=remote.headers,
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(
+        host, "_relay_http_client", lambda _: nullcontext(SimpleNamespace(post=post))
     )
-    complete_response = client.post(
-        f"/api/mobile/v1/relay/desktop/tasks/{task['task_id']}/complete",
-        json={
-            "relay_id": registered["relay_id"],
-            "desktop_token": registered["desktop_token"],
-            "status": "completed",
-            "result": sealed_result,
-        },
+    claim = poll_response.json()["data"]["tasks"][0]
+    host._delivery.complete(claim, registered["relay_id"], registered["desktop_token"], base_url)
+    (sealed_result,) = submissions
+    pending = host._read_config()["pending_result_receipts"][task["task_id"]]
+    assert pending["result"] == sealed_result
+    assert "Synthetic completion" not in config_path.read_text()
+    assert (
+        e2ee.open_result(sealed_result, phone_key, public_key)["answer"] == "Synthetic completion"
     )
-    assert complete_response.status_code == 200
-    assert complete_response.json()["data"]["task"]["status"] == "completed"
+    # Drop the delivery instance. The new poller has only the on-disk binding and receipt.
+    recovered = RelayTaskDelivery(host._delivery.ports, host.logger)
+    if fault == "revoked":
+        with engine.begin() as db:
+            db.execute(text("UPDATE mobile_relay_desktops SET desktop_token_hash='revoked'"))
+    if fault == "changed-scope":
+        with engine.begin() as db:
+            db.execute(text("UPDATE mobile_relay_desktops SET presence_scope='admin:other'"))
+    if fault == "cancelled":
+        with engine.begin() as db:
+            db.execute(
+                text("UPDATE mobile_relay_tasks SET status='cancelled' WHERE task_id=:task"),
+                {"task": task["task_id"]},
+            )
+    if fault == "expired":
+        config = host._read_config()
+        config["pending_result_receipts"][task["task_id"]]["created_at"] = 1
+        host._write_config(config)
+    recovered.poll_once()
+    recovered.poll_once()
+    stopped = {
+        "changed-scope": "binding_unavailable",
+        "revoked": "binding_unavailable",
+        "expired": "expired",
+        "cancelled": "receipt_mismatch",
+    }
+    if fault in stopped:
+        state = host._read_config()["pending_result_receipts"][task["task_id"]]
+        assert state["state"] == stopped[fault]
+        if fault == "cancelled":
+            assert state["result"] == sealed_result
+        else:
+            assert "result" not in state
+        assert len(submissions) == (2 if fault in {"cancelled", "changed-scope"} else 1)
+        with engine.connect() as db:
+            status = db.scalar(
+                text("SELECT status FROM mobile_relay_tasks WHERE task_id=:task"),
+                {"task": task["task_id"]},
+            )
+        assert status == ("cancelled" if fault == "cancelled" else "running")
+        worker.assert_called_once()
+        return
+    assert submissions == [sealed_result, sealed_result]
+    assert host._read_config()["pending_result_receipts"] == {}
+    worker.assert_called_once()
+    with engine.connect() as db:
+        stored = db.execute(
+            text("SELECT status, result_json FROM mobile_relay_tasks WHERE task_id=:task"),
+            {"task": task["task_id"]},
+        ).one()
+
+    assert stored.status == "completed" and json.loads(stored.result_json) == sealed_result
     notify.assert_called_once()
     assert notify.call_args.args == (7,)
     assert notify.call_args.kwargs["data"]["task_id"] == task["task_id"]
