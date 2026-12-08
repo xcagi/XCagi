@@ -20,7 +20,7 @@ export type IndustryPreset = {
 }
 
 /** Runtime vocabulary only; account choices come from onboardingIndustryCatalog. */
-export const INDUSTRY_PRESET_IDS = ['通用', '饰品包装', '涂料', '批发', '电商', '餐饮', '物流', '管理端'] as const
+export const INDUSTRY_PRESET_IDS = ['通用', '饰品包装', '涂料', '批发', '电商', '餐饮', '物流', '酒店', '旅游文体', '生活服务', '美容健康', '家政', '管理端'] as const
 const LEGACY_PRESET_IDS = ['考勤'] as const
 
 export const INDUSTRY_PRESETS: Record<string, IndustryPreset> = {
@@ -187,25 +187,242 @@ export const INDUSTRY_PRESETS: Record<string, IndustryPreset> = {
     uiLabels: { entity: '商品', shipment_order: '订单' },
   },
   餐饮: {
-    id: '餐饮',
-    name: '餐饮',
-    scenario: '餐饮门店。',
-    welcomeIntro: '你好，餐饮助手。',
-    welcomeBullets: ['查食材', '订货'],
-    quickButtons: [
-      { text: '查今日食材库存', label: '查食材' },
-      { text: '门店订货列表', label: '订货' },
-      { text: '测试预览', label: '测试预览' },
+    "id": "餐饮",
+    "name": "餐饮与门店",
+    "scenario": "餐饮门店的菜品、食材、销售及库存；点餐、桌台、厨房和收银需独立模块。",
+    "welcomeIntro": "你好，我是餐饮助手。",
+    "welcomeBullets": [
+      "查询菜品与食材目录与客户档案",
+      "查看销售订单与食材库存"
     ],
-    placeholderNormal: '查食材',
-    menuLabels: {
-      materials: '食材仓库',
-      products: '菜品/食材',
-      orders: '订货单',
-      customers: '供应商',
-      print: '食材标签',
+    "quickButtons": [
+      {
+        "text": "查看菜品与食材目录",
+        "label": "服务或商品目录"
+      },
+      {
+        "text": "打开客户档案",
+        "label": "客户档案"
+      },
+      {
+        "text": "查看今天的销售订单",
+        "label": "销售订单"
+      },
+      {
+        "text": "查看食材库存",
+        "label": "食材库存"
+      }
+    ],
+    "placeholderNormal": "查询菜品或食材或销售订单",
+    "menuLabels": {
+      "products": "菜品与食材目录",
+      "customers": "客户档案",
+      "orders": "销售订单",
+      "approval-hub": "业务审批",
+      "materials": "食材物料",
+      "inventory": "食材库存",
+      "purchase": "采购管理",
+      "shipment-records": "出货记录",
+      "print": "单据打印"
     },
-    uiLabels: { entity: '食材', shipment_order: '订货单' },
+    "uiLabels": {
+      "entity": "菜品或食材",
+      "model_label": "编号",
+      "shipment_order": "销售订单",
+      "records": "业务记录"
+    }
+  },
+  酒店: {
+    "id": "酒店",
+    "name": "酒店与住宿",
+    "scenario": "住宿服务目录、客人档案及销售订单；房态、预订、入住和退房需独立模块。",
+    "welcomeIntro": "你好，我是酒店助手。",
+    "welcomeBullets": [
+      "查询住宿服务项目与客人档案",
+      "查看销售订单与待审批事项"
+    ],
+    "quickButtons": [
+      {
+        "text": "查看住宿服务项目",
+        "label": "服务或商品目录"
+      },
+      {
+        "text": "打开客人档案",
+        "label": "客人档案"
+      },
+      {
+        "text": "查看今天的销售订单",
+        "label": "销售订单"
+      }
+    ],
+    "placeholderNormal": "查询住宿服务项目或销售订单",
+    "menuLabels": {
+      "products": "住宿服务项目",
+      "customers": "客人档案",
+      "orders": "销售订单",
+      "approval-hub": "业务审批"
+    },
+    "uiLabels": {
+      "entity": "住宿服务项目",
+      "model_label": "编号",
+      "shipment_order": "销售订单",
+      "records": "业务记录"
+    }
+  },
+  旅游文体: {
+    "id": "旅游文体",
+    "name": "旅游、体育与娱乐",
+    "scenario": "文旅文体服务目录、客户及销售订单；门票、活动、场地、会员和预约需独立模块。",
+    "welcomeIntro": "你好，我是旅游文体助手。",
+    "welcomeBullets": [
+      "查询文旅文体服务目录与客户档案",
+      "查看销售订单与待审批事项"
+    ],
+    "quickButtons": [
+      {
+        "text": "查看文旅文体服务目录",
+        "label": "服务或商品目录"
+      },
+      {
+        "text": "打开客户档案",
+        "label": "客户档案"
+      },
+      {
+        "text": "查看今天的销售订单",
+        "label": "销售订单"
+      }
+    ],
+    "placeholderNormal": "查询文旅文体服务或销售订单",
+    "menuLabels": {
+      "products": "文旅文体服务目录",
+      "customers": "客户档案",
+      "orders": "销售订单",
+      "approval-hub": "业务审批"
+    },
+    "uiLabels": {
+      "entity": "文旅文体服务",
+      "model_label": "编号",
+      "shipment_order": "销售订单",
+      "records": "业务记录"
+    }
+  },
+  生活服务: {
+    "id": "生活服务",
+    "name": "居民与生活服务",
+    "scenario": "居民服务项目、客户及销售订单；预约、工单、派工、履约和结算需独立模块。",
+    "welcomeIntro": "你好，我是生活服务助手。",
+    "welcomeBullets": [
+      "查询居民服务项目与客户档案",
+      "查看销售订单与待审批事项"
+    ],
+    "quickButtons": [
+      {
+        "text": "查看居民服务项目",
+        "label": "服务或商品目录"
+      },
+      {
+        "text": "打开客户档案",
+        "label": "客户档案"
+      },
+      {
+        "text": "查看今天的销售订单",
+        "label": "销售订单"
+      }
+    ],
+    "placeholderNormal": "查询居民服务项目或销售订单",
+    "menuLabels": {
+      "products": "居民服务项目",
+      "customers": "客户档案",
+      "orders": "销售订单",
+      "approval-hub": "业务审批"
+    },
+    "uiLabels": {
+      "entity": "居民服务项目",
+      "model_label": "编号",
+      "shipment_order": "销售订单",
+      "records": "业务记录"
+    }
+  },
+  美容健康: {
+    "id": "美容健康",
+    "name": "美容与健康服务",
+    "scenario": "美容服务目录、客户、销售及耗材库存；预约、会员、次卡和领用需独立模块。",
+    "welcomeIntro": "你好，我是美容健康助手。",
+    "welcomeBullets": [
+      "查询美容服务项目与客户档案",
+      "查看销售订单与耗材库存"
+    ],
+    "quickButtons": [
+      {
+        "text": "查看美容服务项目",
+        "label": "服务或商品目录"
+      },
+      {
+        "text": "打开客户档案",
+        "label": "客户档案"
+      },
+      {
+        "text": "查看今天的销售订单",
+        "label": "销售订单"
+      },
+      {
+        "text": "查看耗材库存",
+        "label": "耗材库存"
+      }
+    ],
+    "placeholderNormal": "查询美容服务项目或销售订单",
+    "menuLabels": {
+      "products": "美容服务项目",
+      "customers": "客户档案",
+      "orders": "销售订单",
+      "approval-hub": "业务审批",
+      "materials": "耗材物料",
+      "inventory": "耗材库存",
+      "purchase": "耗材采购"
+    },
+    "uiLabels": {
+      "entity": "美容服务项目",
+      "model_label": "编号",
+      "shipment_order": "销售订单",
+      "records": "业务记录"
+    }
+  },
+  家政: {
+    "id": "家政",
+    "name": "家政与社区服务",
+    "scenario": "家政服务目录、客户及销售订单；服务人员、派单、排班、履约和评价需独立模块。",
+    "welcomeIntro": "你好，我是家政助手。",
+    "welcomeBullets": [
+      "查询家政服务项目与客户档案",
+      "查看销售订单与待审批事项"
+    ],
+    "quickButtons": [
+      {
+        "text": "查看家政服务项目",
+        "label": "服务或商品目录"
+      },
+      {
+        "text": "打开客户档案",
+        "label": "客户档案"
+      },
+      {
+        "text": "查看今天的销售订单",
+        "label": "销售订单"
+      }
+    ],
+    "placeholderNormal": "查询家政服务项目或销售订单",
+    "menuLabels": {
+      "products": "家政服务项目",
+      "customers": "客户档案",
+      "orders": "销售订单",
+      "approval-hub": "业务审批"
+    },
+    "uiLabels": {
+      "entity": "家政服务项目",
+      "model_label": "编号",
+      "shipment_order": "销售订单",
+      "records": "业务记录"
+    }
   },
   物流: {
     id: '物流',

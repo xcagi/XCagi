@@ -1,0 +1,132 @@
+"""Exercise installed service Mod entry points against owner-scoped SQLite storage."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from tests.fixtures.industry_entry import installed_entry
+
+from app.infrastructure.contracts.industry_package_validator import validate_industry_manifest
+from app.infrastructure.mods.mod_auth import ModContext
+from app.mod_sdk import construction_business, owner_workspace
+from app.mod_sdk.industry_seed import industry_mod_id_for, open_industry_seed_mod_ids
+
+
+PACKS = [
+    ("餐饮", "restaurant-dining-industry"),
+    ("酒店", "hotel-accommodation-industry"),
+    ("旅游文体", "tourism-sports-venue-industry"),
+    ("生活服务", "resident-repair-industry"),
+    ("美容健康", "beauty-wellness-industry"),
+    ("家政", "housekeeping-community-industry"),
+]
+MODS = Path(__file__).resolve().parents[1] / "mods" / "industry"
+
+
+@pytest.fixture
+def mount_service(tmp_path, monkeypatch):
+    scope = SimpleNamespace(owner="tenant:1", authorized=True, active_mod=None)
+    monkeypatch.setattr(owner_workspace, "workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(construction_business, "get_logged_in_user", lambda request: object())
+    monkeypatch.setattr(
+        construction_business, "enterprise_intelligence_scope",
+        lambda user: (scope.owner, scope.authorized),
+    )
+
+    def mount(mod_id):
+        entry = installed_entry(MODS / mod_id, mod_id)
+        app = FastAPI()
+        scope.active_mod = mod_id
+
+        @app.middleware("http")
+        async def apply_test_context(request, call_next):
+            request.state.mod_context = ModContext(mod_id=scope.active_mod, verified=True)
+            return await call_next(request)
+
+        entry.register_fastapi_routes(app, mod_id)
+        return TestClient(app), f"/api/mod/{mod_id}/workspace", scope
+
+    return mount
+
+
+def record(code, **data):
+    return {"code": code, "title": code, "data": data}
+
+
+def booking(code, start="2030-05-06T08:00:00+08:00", end="2030-05-06T10:00:00+08:00"):
+    return record(code, resource="R1", customer="C1", service="服务内容", start=start, end=end)
+
+
+@pytest.mark.parametrize(("industry", "mod_id"), PACKS)
+def test_resource_booking_and_confirmed_delivery(mount_service, industry, mod_id):
+    client, api, scope = mount_service(mod_id)
+    path = MODS / mod_id / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert not validate_industry_manifest(path)
+    assert industry_mod_id_for(industry) == mod_id
+    assert mod_id in open_industry_seed_mod_ids()
+    assert client.get(api).json()["sections"] == manifest["service_business"]["sections"]
+    resources, bookings, deliveries = [api + "/" + name for name in ("resources", "bookings", "deliveries")]
+
+    assert client.post(bookings, json=booking("B1")).status_code == 422
+    resource = record("R1", location="门店 A", specialty="服务范围")
+    assert client.post(resources, json=resource).status_code == 201
+    first = client.post(bookings, json=booking("B1")).json()
+    assert first["stage"] == 0
+    assert client.post(bookings, json=booking("B1")).json() == first
+    assert client.post(bookings, json=booking("B2")).status_code == 409
+    assert client.patch(resources + "/R1/advance", json={"revision": 1}).status_code == 409
+
+    in_service = client.patch(bookings + "/B1/advance", json={"revision": 1}).json()
+    assert in_service["stage"] == 1
+    assert client.patch(bookings + "/B1/advance", json={"revision": 1}).status_code == 409
+    assert client.patch(bookings + "/B1/advance", json={"revision": 2}).status_code == 409
+    proof = record("P1", booking="B1", accepted_by="OP1", outcome="交付验收完成")
+    assert client.post(deliveries, json=proof).status_code == 201
+    assert client.patch(bookings + "/B1/advance", json={"revision": 2}).status_code == 409
+    assert client.patch(deliveries + "/P1/advance", json={"revision": 1}).json()["stage"] == 1
+    closed = client.patch(bookings + "/B1/advance", json={"revision": 2}).json()
+    assert closed["stage"] == 2 and closed["revision"] == 3
+    assert client.get(bookings).json()["records"] == [closed]
+    assert client.get(deliveries).json()["records"][0]["data"] == proof["data"]
+    assert client.post(bookings, json=booking("B1")).json() == closed
+    assert client.patch(resources + "/R1/advance", json={"revision": 1}).json()["stage"] == 1
+    assert client.post(bookings, json=booking("B3")).status_code == 409
+
+    scope.owner = "tenant:2"
+    assert client.get(bookings).json()["records"] == []
+    assert client.post(deliveries, json=proof).status_code == 422
+    scope.authorized = False
+    assert client.get(api).status_code == 403
+    scope.authorized = True
+    scope.active_mod = "unknown"
+    assert client.get(api).status_code == 403
+
+
+def test_overlapping_hotel_requests_and_rebooking_after_cancel(mount_service):
+    client, api, _ = mount_service("hotel-accommodation-industry")
+    assert client.post(api + "/resources", json=record("R1", location="主楼", specialty="标准间")).status_code == 201
+    bookings = api + "/bookings"
+
+    def reserve(code):
+        return client.post(bookings, json=booking(code))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(reserve, ["A", "B"]))
+    assert sorted(response.status_code for response in replies) == [201, 409]
+    winner = next(reply.json()["code"] for reply in replies if reply.status_code == 201)
+    assert client.post(bookings, json=booking("UTC", "2030-05-06T01:00:00Z", "2030-05-06T03:00:00Z")).status_code == 409
+    cancel = bookings + "/" + winner + "/cancel"
+    cancelled = client.patch(cancel, json={"revision": 1}).json()
+    assert cancelled["stage"] == -1
+    assert client.patch(cancel, json={"revision": 1}).json() == cancelled
+    assert reserve("C").status_code == 201
+    assert client.post(bookings, json=booking("D", "2030-05-06T02:00:00Z", "2030-05-06T03:00:00Z")).status_code == 201
+    invalid = booking("E", "2030-05-06T06:00:00Z", "2030-05-06T05:00:00Z")
+    assert client.post(bookings, json=invalid).status_code == 422
+    assert {r["code"] for r in client.get(bookings).json()["records"]} == {winner, "C", "D"}

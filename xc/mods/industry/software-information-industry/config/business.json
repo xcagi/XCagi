@@ -1,0 +1,219 @@
+{
+  "schema_version": 1,
+  "mod_id": "software-information-industry",
+  "industry_id": "软件信息",
+  "batch_number": 36,
+  "name": "软件与信息技术",
+  "entities": [
+    {
+      "id": "projects",
+      "label": "项目",
+      "fields": [
+        {
+          "key": "name",
+          "label": "项目名称",
+          "type": "text"
+        },
+        {
+          "key": "customer_ref",
+          "label": "ERP客户编号",
+          "type": "text"
+        },
+        {
+          "key": "due_on",
+          "label": "交付截止日",
+          "type": "date"
+        },
+        {
+          "key": "budget",
+          "label": "项目预算",
+          "type": "decimal",
+          "min": "0"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "active",
+        "accepted"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "requirements",
+      "label": "需求",
+      "fields": [
+        {
+          "key": "project_id",
+          "label": "项目",
+          "type": "reference",
+          "target": "projects"
+        },
+        {
+          "key": "title",
+          "label": "需求标题",
+          "type": "text"
+        },
+        {
+          "key": "acceptance_criteria",
+          "label": "验收标准",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "draft",
+        "approved",
+        "implemented"
+      ],
+      "guards": {
+        "approved": [
+          {
+            "reference": "project_id",
+            "states": [
+              "active"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "development",
+      "label": "研发",
+      "fields": [
+        {
+          "key": "requirement_id",
+          "label": "需求",
+          "type": "reference",
+          "target": "requirements"
+        },
+        {
+          "key": "revision",
+          "label": "源码版本",
+          "type": "text"
+        },
+        {
+          "key": "change_summary",
+          "label": "变更说明",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "in_progress",
+        "reviewed"
+      ],
+      "guards": {
+        "reviewed": [
+          {
+            "reference": "requirement_id",
+            "states": [
+              "approved",
+              "implemented"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "tests",
+      "label": "测试",
+      "fields": [
+        {
+          "key": "development_id",
+          "label": "研发变更",
+          "type": "reference",
+          "target": "development"
+        },
+        {
+          "key": "case_id",
+          "label": "用例编号",
+          "type": "text"
+        },
+        {
+          "key": "outcome",
+          "label": "测试结论",
+          "type": "enum",
+          "choices": [
+            "pass",
+            "fail"
+          ]
+        },
+        {
+          "key": "evidence_ref",
+          "label": "测试证据编号",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "executed",
+        "verified"
+      ],
+      "guards": {
+        "verified": [
+          {
+            "reference": "development_id",
+            "states": [
+              "reviewed"
+            ]
+          },
+          {
+            "field": "outcome",
+            "equals": "pass"
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "deliveries",
+      "label": "交付",
+      "fields": [
+        {
+          "key": "test_id",
+          "label": "测试验收",
+          "type": "reference",
+          "target": "tests"
+        },
+        {
+          "key": "artifact_ref",
+          "label": "制品摘要",
+          "type": "text"
+        },
+        {
+          "key": "acceptance_ref",
+          "label": "客户签收编号",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "prepared",
+        "submitted",
+        "accepted"
+      ],
+      "guards": {
+        "submitted": [
+          {
+            "reference": "test_id",
+            "states": [
+              "verified"
+            ]
+          }
+        ],
+        "accepted": [
+          {
+            "reference": "test_id",
+            "states": [
+              "verified"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    }
+  ],
+  "delivery_status": "workspace_candidate",
+  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled"
+}

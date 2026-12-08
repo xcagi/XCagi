@@ -3,7 +3,44 @@
   "$id": "https://xcagi.local/schemas/industry_package.schema.json",
   "title": "XCAGI Industry Package Manifest",
   "type": "object",
-  "allOf": [{ "$ref": "#/$defs/neutralIndustryPackage" }],
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/neutralIndustryPackage"
+            },
+            {
+              "not": {
+                "required": [
+                  "initialization_profile"
+                ],
+                "properties": {
+                  "initialization_profile": {
+                    "const": true
+                  }
+                }
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "public_service_workspace"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/initializationIndustryProfile"
+        },
+        {
+          "$ref": "#/$defs/publicServicePackage"
+        }
+      ]
+    }
+  ],
   "$defs": {
     "semver": {
       "type": "string",
@@ -15,22 +52,41 @@
     },
     "backendShell": {
       "type": "object",
-      "required": ["entry"],
+      "required": [
+        "entry"
+      ],
       "properties": {
-        "entry": { "type": "string", "minLength": 1 },
-        "init": { "type": "string" }
+        "entry": {
+          "type": "string",
+          "minLength": 1
+        },
+        "init": {
+          "type": "string"
+        }
       },
       "additionalProperties": true
     },
     "frontendShell": {
       "type": "object",
-      "required": ["routes", "pro_entry_path", "menu"],
+      "required": [
+        "routes",
+        "pro_entry_path",
+        "menu"
+      ],
       "properties": {
-        "routes": { "type": "string", "minLength": 1 },
-        "pro_entry_path": { "type": "string", "pattern": "^/" },
+        "routes": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pro_entry_path": {
+          "type": "string",
+          "pattern": "^/"
+        },
         "menu": {
           "type": "array",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         }
       },
       "additionalProperties": true
@@ -38,21 +94,33 @@
     "onboardingBinding": {
       "type": "object",
       "properties": {
-        "custom_line_hint": { "type": "string" },
+        "custom_line_hint": {
+          "type": "string"
+        },
         "custom_mod_ids": {
           "type": "array",
-          "items": { "$ref": "#/$defs/modId" }
+          "items": {
+            "$ref": "#/$defs/modId"
+          }
         }
       },
       "additionalProperties": true
     },
     "validatorSpec": {
       "type": "object",
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
         "type": {
           "type": "string",
-          "enum": ["oneOf", "not_expired", "min", "max", "pattern"]
+          "enum": [
+            "oneOf",
+            "not_expired",
+            "min",
+            "max",
+            "pattern"
+          ]
         },
         "params": {}
       },
@@ -60,16 +128,35 @@
     },
     "fieldDescriptor": {
       "type": "object",
-      "required": ["key", "label", "type"],
+      "required": [
+        "key",
+        "label",
+        "type"
+      ],
       "properties": {
-        "key": { "type": "string", "minLength": 1 },
-        "label": { "type": "string", "minLength": 1 },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
         "type": {
           "type": "string",
-          "enum": ["text", "number", "date", "enum"]
+          "enum": [
+            "text",
+            "number",
+            "date",
+            "enum"
+          ]
         },
-        "required": { "type": "boolean" },
-        "unit": { "type": "string" },
+        "required": {
+          "type": "boolean"
+        },
+        "unit": {
+          "type": "string"
+        },
         "semantic": {
           "type": "string",
           "enum": [
@@ -87,22 +174,34 @@
         },
         "validators": {
           "type": "array",
-          "items": { "$ref": "#/$defs/validatorSpec" }
+          "items": {
+            "$ref": "#/$defs/validatorSpec"
+          }
         }
       },
       "additionalProperties": true
     },
     "derivationRule": {
       "type": "object",
-      "required": ["op", "args"],
+      "required": [
+        "op",
+        "args"
+      ],
       "properties": {
         "op": {
           "type": "string",
-          "enum": ["mul", "add", "sub", "div"]
+          "enum": [
+            "mul",
+            "add",
+            "sub",
+            "div"
+          ]
         },
         "args": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "minItems": 1
         }
       },
@@ -110,98 +209,203 @@
     },
     "subsystemSchema": {
       "type": "object",
-      "required": ["label", "entity", "fields"],
+      "required": [
+        "label",
+        "entity",
+        "fields"
+      ],
       "properties": {
-        "label": { "type": "string", "minLength": 1 },
-        "entity": { "type": "string", "minLength": 1 },
-        "visible": { "type": "boolean" },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visible": {
+          "type": "boolean"
+        },
         "fields": {
           "type": "array",
-          "items": { "$ref": "#/$defs/fieldDescriptor" },
+          "items": {
+            "$ref": "#/$defs/fieldDescriptor"
+          },
           "minItems": 1
         },
         "rules": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/derivationRule" }
+          "additionalProperties": {
+            "$ref": "#/$defs/derivationRule"
+          }
         }
       },
       "additionalProperties": true
     },
     "industryProfile": {
       "type": "object",
-      "required": ["id", "subsystems"],
+      "required": [
+        "id",
+        "subsystems"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "name": { "type": "string" },
-        "description": { "type": "string" },
-        "units": { "type": "object" },
-        "quantity_fields": { "type": "object" },
-        "product_fields": { "type": "object" },
-        "order_types": { "type": "object" },
-        "intent_keywords": { "type": "object" },
-        "print_config": { "type": "object" },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "units": {
+          "type": "object"
+        },
+        "quantity_fields": {
+          "type": "object"
+        },
+        "product_fields": {
+          "type": "object"
+        },
+        "order_types": {
+          "type": "object"
+        },
+        "intent_keywords": {
+          "type": "object"
+        },
+        "print_config": {
+          "type": "object"
+        },
         "subsystems": {
           "type": "object",
           "minProperties": 1,
           "propertyNames": {
-            "enum": ["products", "customers", "orders", "shipment-records"]
+            "enum": [
+              "products",
+              "customers",
+              "orders",
+              "shipment-records"
+            ]
           },
-          "additionalProperties": { "$ref": "#/$defs/subsystemSchema" }
+          "additionalProperties": {
+            "$ref": "#/$defs/subsystemSchema"
+          }
         }
       },
       "additionalProperties": true
     },
     "importTemplate": {
       "type": "object",
-      "required": ["id", "label", "path"],
+      "required": [
+        "id",
+        "label",
+        "path"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "label": { "type": "string", "minLength": 1 },
-        "path": { "type": "string", "minLength": 1 },
-        "mime": { "type": "string" }
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mime": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     "approvalRule": {
       "type": "object",
-      "required": ["tool_id", "action"],
+      "required": [
+        "tool_id",
+        "action"
+      ],
       "properties": {
-        "tool_id": { "type": "string", "minLength": 1 },
-        "action": { "type": "string", "minLength": 1 },
+        "tool_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
         "trigger": {
           "type": "string",
-          "enum": ["always", "interactive", "never"]
+          "enum": [
+            "always",
+            "interactive",
+            "never"
+          ]
         },
-        "description": { "type": "string" }
+        "description": {
+          "type": "string"
+        }
       },
       "additionalProperties": true
     },
     "sampleRef": {
       "type": "object",
-      "required": ["id", "path"],
+      "required": [
+        "id",
+        "path"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "path": { "type": "string", "minLength": 1 },
-        "description": { "type": "string" }
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     "migrationsBlock": {
       "type": "object",
-      "required": ["schema_version"],
+      "required": [
+        "schema_version"
+      ],
       "properties": {
-        "schema_version": { "type": "integer", "minimum": 1 },
-        "scripts_dir": { "type": "string", "default": "migrations" }
+        "schema_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scripts_dir": {
+          "type": "string",
+          "default": "migrations"
+        }
       },
       "additionalProperties": false
     },
     "uiStarterItem": {
       "type": "object",
-      "required": ["label", "text"],
+      "required": [
+        "label",
+        "text"
+      ],
       "properties": {
-        "label": { "type": "string", "minLength": 1 },
-        "hint": { "type": "string" },
-        "text": { "type": "string", "minLength": 1 }
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hint": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
       },
       "additionalProperties": false
     },
@@ -218,82 +422,748 @@
       "properties": {
         "id": {
           "allOf": [
-            { "$ref": "#/$defs/modId" },
-            { "pattern": "-industry$" }
+            {
+              "$ref": "#/$defs/modId"
+            },
+            {
+              "pattern": "-industry$"
+            }
           ]
         },
-        "name": { "type": "string", "minLength": 1 },
-        "version": { "$ref": "#/$defs/semver" },
-        "author": { "type": "string" },
-        "description": { "type": "string" },
-        "primary": { "type": "boolean" },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "author": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean"
+        },
         "legacy_mod_ids": {
           "type": "array",
-          "items": { "$ref": "#/$defs/modId" }
+          "items": {
+            "$ref": "#/$defs/modId"
+          }
         },
         "dependencies": {
           "type": "object",
-          "additionalProperties": { "type": "string" }
+          "additionalProperties": {
+            "type": "string"
+          }
         },
-        "backend": { "$ref": "#/$defs/backendShell" },
-        "frontend": { "$ref": "#/$defs/frontendShell" },
-        "onboarding": { "$ref": "#/$defs/onboardingBinding" },
-        "hooks": { "type": "object" },
-        "industry": { "$ref": "#/$defs/industryProfile" },
+        "backend": {
+          "$ref": "#/$defs/backendShell"
+        },
+        "frontend": {
+          "$ref": "#/$defs/frontendShell"
+        },
+        "onboarding": {
+          "$ref": "#/$defs/onboardingBinding"
+        },
+        "hooks": {
+          "type": "object"
+        },
+        "industry": {
+          "$ref": "#/$defs/industryProfile"
+        },
         "import_templates": {
           "type": "array",
-          "items": { "$ref": "#/$defs/importTemplate" }
+          "items": {
+            "$ref": "#/$defs/importTemplate"
+          }
         },
         "approval_profile": {
           "type": "array",
-          "items": { "$ref": "#/$defs/approvalRule" }
+          "items": {
+            "$ref": "#/$defs/approvalRule"
+          }
         },
         "workflow_employees": {
           "type": "array",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         },
         "samples": {
           "type": "array",
-          "items": { "$ref": "#/$defs/sampleRef" }
+          "items": {
+            "$ref": "#/$defs/sampleRef"
+          }
         },
-        "migrations": { "$ref": "#/$defs/migrationsBlock" },
-        "ui_labels": { "type": "object" },
+        "migrations": {
+          "$ref": "#/$defs/migrationsBlock"
+        },
+        "ui_labels": {
+          "type": "object"
+        },
         "ui_starter_pack": {
           "type": "array",
-          "items": { "$ref": "#/$defs/uiStarterItem" }
+          "items": {
+            "$ref": "#/$defs/uiStarterItem"
+          }
         },
-        "comms": { "type": "object" }
+        "comms": {
+          "type": "object"
+        }
       },
       "additionalProperties": true
     },
     "accountCustomMod": {
       "type": "object",
-      "required": ["id", "name", "version", "backend", "dependencies"],
+      "required": [
+        "id",
+        "name",
+        "version",
+        "backend",
+        "dependencies"
+      ],
       "not": {
-        "required": ["industry"]
+        "required": [
+          "industry"
+        ]
       },
       "properties": {
-        "id": { "$ref": "#/$defs/modId" },
-        "name": { "type": "string", "minLength": 1 },
-        "version": { "$ref": "#/$defs/semver" },
-        "author": { "type": "string" },
-        "description": { "type": "string" },
-        "primary": { "type": "boolean" },
+        "id": {
+          "$ref": "#/$defs/modId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "author": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean"
+        },
         "dependencies": {
           "type": "object",
           "minProperties": 1,
-          "additionalProperties": { "type": "string" }
+          "additionalProperties": {
+            "type": "string"
+          }
         },
-        "backend": { "$ref": "#/$defs/backendShell" },
-        "frontend": { "$ref": "#/$defs/frontendShell" },
+        "backend": {
+          "$ref": "#/$defs/backendShell"
+        },
+        "frontend": {
+          "$ref": "#/$defs/frontendShell"
+        },
         "workflow_employees": {
           "type": "array",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         },
-        "hooks": { "type": "object" },
-        "comms": { "type": "object" }
+        "hooks": {
+          "type": "object"
+        },
+        "comms": {
+          "type": "object"
+        }
       },
       "additionalProperties": true
+    },
+    "initializationIndustryProfile": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "version",
+        "initialization_profile",
+        "industry",
+        "dependencies",
+        "frontend"
+      ],
+      "properties": {
+        "id": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/modId"
+            },
+            {
+              "pattern": "-industry$"
+            }
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "initialization_profile": {
+          "const": true
+        },
+        "primary": {
+          "const": false
+        },
+        "dependencies": {
+          "type": "object",
+          "required": [
+            "xcagi",
+            "xcagi-erp-domain-bridge"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "backend": false,
+        "frontend": {
+          "type": "object",
+          "required": [
+            "menu"
+          ],
+          "properties": {
+            "menu": {
+              "type": "array",
+              "maxItems": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "hooks": {
+          "type": "object",
+          "maxProperties": 0
+        },
+        "comms": {
+          "type": "object",
+          "properties": {
+            "exports": {
+              "type": "array",
+              "maxItems": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "industry": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "description",
+            "specialist_module_requirements"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1
+            },
+            "specialist_module_requirements": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name",
+                  "required_fields",
+                  "lifecycle",
+                  "acceptance",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/modId"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "required_fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "lifecycle": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "acceptance": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "status": {
+                    "const": "not_implemented"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": true
+        },
+        "workflow_employees": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "approval_profile": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "migrations": false,
+        "public_service_workspace": false
+      },
+      "additionalProperties": true
+    },
+    "publicServiceField": {
+      "type": "object",
+      "required": ["key", "label", "type"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "enum": ["text", "positive_integer", "datetime", "positive", "money", "choice", "date"]
+        },
+        "choices": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "requires_open": { "type": "boolean" }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "type": { "const": "choice" }
+        }
+      },
+      "then": {
+        "required": ["choices"]
+      }
+    },
+    "publicServiceSection": {
+      "type": "object",
+      "required": ["id", "label", "states", "fields"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "states": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/publicServiceField" }
+        },
+        "complete_with": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["section", "field"],
+            "properties": {
+              "section": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              "field": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              "optional": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "allow_cancel_booking": { "const": true },
+        "unique_fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "uniqueItems": true
+        },
+        "period": {
+          "type": "object",
+          "required": ["start", "end", "exclusive_resources"],
+          "properties": {
+            "start": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "end": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "exclusive_resources": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "parent_limit": {
+          "type": "object",
+          "required": ["ref", "maximum"],
+          "properties": {
+            "ref": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "maximum": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "quantity": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "publicServicePackage": {
+      "type": "object",
+      "required": ["id", "name", "version", "backend", "frontend", "dependencies", "industry", "public_service_workspace"],
+      "properties": {
+        "id": { "$ref": "#/$defs/modId" },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": { "$ref": "#/$defs/semver" },
+        "industry": {
+          "type": "object",
+          "oneOf": [
+            {
+              "allOf": [
+                { "$ref": "#/$defs/initializationIndustryProfile/properties/industry" },
+                {
+                  "properties": {
+                    "id": {
+                      "enum": ["社会组织", "政府事业", "园区运营", "公用设施"]
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "required": ["id", "subsystems"],
+              "properties": {
+                "subsystems": {
+                  "type": "object",
+                  "propertyNames": {
+                    "enum": [
+                      "academic-affairs",
+                      "appointments",
+                      "care-beds",
+                      "care-plans",
+                      "care-service-records",
+                      "class-schedules",
+                      "courses",
+                      "health-service-records",
+                      "medical-compliance",
+                      "patients",
+                      "residents",
+                      "service-beneficiaries",
+                      "social-activities",
+                      "social-assessments",
+                      "social-cases",
+                      "students",
+                      "teachers"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "allOf": [
+                      { "$ref": "#/$defs/subsystemSchema" },
+                      {
+                        "required": ["visible", "implementation_status", "business_contract"],
+                        "properties": {
+                          "visible": { "const": false },
+                          "implementation_status": { "const": "not_implemented" },
+                          "business_contract": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "oneOf": [
+                {
+                  "properties": {
+                    "id": { "const": "教育" },
+                    "subsystems": {
+                      "required": ["students", "courses", "teachers", "class-schedules", "academic-affairs"],
+                      "maxProperties": 5
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "id": { "const": "养老护理" },
+                    "subsystems": {
+                      "required": ["residents", "care-beds", "care-plans", "care-service-records"],
+                      "maxProperties": 4
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "id": { "const": "医疗健康" },
+                    "subsystems": {
+                      "required": ["patients", "appointments", "health-service-records", "medical-compliance"],
+                      "maxProperties": 4
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "id": { "const": "社会服务" },
+                    "subsystems": {
+                      "required": ["service-beneficiaries", "social-cases", "social-activities", "social-assessments"],
+                      "maxProperties": 4
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "initialization_profile": false,
+        "backend": {
+          "type": "object",
+          "required": ["entry"],
+          "properties": {
+            "entry": { "enum": ["industry_business", "blueprints"] }
+          },
+          "additionalProperties": false
+        },
+        "dependencies": { "$ref": "#/$defs/initializationIndustryProfile/properties/dependencies" },
+        "frontend": {
+          "allOf": [
+            { "$ref": "#/$defs/frontendShell" },
+            {
+              "properties": {
+                "routes": { "const": "frontend/routes" },
+                "menu": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "path", "label"],
+                    "properties": {
+                      "id": { "pattern": "-workspace$" },
+                      "path": { "pattern": "^/mod/[a-z0-9-]+/workspace$" },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "maxItems": 1
+                },
+                "pro_entry_path": { "pattern": "^/mod/[a-z0-9-]+/workspace$" }
+              }
+            }
+          ]
+        },
+        "public_service_workspace": {
+          "type": "object",
+          "required": ["schema_version", "contract_id", "scope", "sections"],
+          "properties": {
+            "schema_version": { "const": 1 },
+            "contract_id": { "$ref": "#/$defs/modId" },
+            "scope": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sections": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/publicServiceSection" }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": true,
+      "oneOf": [
+        {
+          "properties": {
+            "id": { "const": "association-social-organization-industry" },
+            "industry": {
+              "properties": {
+                "id": { "const": "社会组织" }
+              }
+            },
+            "public_service_workspace": {
+              "properties": {
+                "contract_id": { "const": "association-event" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": { "const": "education-training-industry" },
+            "industry": {
+              "properties": {
+                "id": { "const": "教育" }
+              }
+            },
+            "public_service_workspace": {
+              "properties": {
+                "contract_id": { "const": "class-schedules" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": { "const": "eldercare-nursing-industry" },
+            "industry": {
+              "properties": {
+                "id": { "const": "养老护理" }
+              }
+            },
+            "public_service_workspace": {
+              "properties": {
+                "contract_id": { "const": "care-beds" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": { "const": "government-public-service-industry" },
+            "industry": {
+              "properties": {
+                "id": { "const": "政府事业" }
+              }
+            },
+            "public_service_workspace": {
+              "properties": {
+                "contract_id": { "const": "public-project" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": { "const": "healthcare-service-industry" },
+            "industry": {
+              "properties": {
+                "id": { "const": "医疗健康" }
+              }
+            },
+            "public_service_workspace": {
+              "properties": {
+                "contract_id": { "const": "appointments" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": { "const": "industrial-park-services-industry" },
+            "industry": {
+              "properties": {
+                "id": { "const": "园区运营" }
+              }
+            },
+            "public_service_workspace": {
+              "properties": {
+                "contract_id": { "const": "park-space" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": { "const": "public-facility-operations-industry" },
+            "industry": {
+              "properties": {
+                "id": { "const": "公用设施" }
+              }
+            },
+            "public_service_workspace": {
+              "properties": {
+                "contract_id": { "const": "facility-maintenance" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "id": { "const": "social-work-service-industry" },
+            "industry": {
+              "properties": {
+                "id": { "const": "社会服务" }
+              }
+            },
+            "public_service_workspace": {
+              "properties": {
+                "contract_id": { "const": "social-activities" }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }
