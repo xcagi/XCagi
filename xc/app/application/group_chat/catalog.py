@@ -35,20 +35,17 @@ class GroupCatalog:
     def list_groups(self, *, user_id: int, include_hidden: bool = False) -> list[dict[str, Any]]:
         self.groups.compact()
         groups = self.groups.for_user(user_id)
-        message_snapshot = None
+        previews = None
         if not groups:
             groups = self.directory.seed(user_id)
         else:
             self.directory.backfill(groups)
             self.ensure_required_members(user_id)
             self.ensure_special_group_names(user_id)
-            message_snapshot = self.merge_duplicate_super_development_groups(user_id)
+            previews = self.merge_duplicate_super_development_groups(user_id)
             groups = self.groups.for_user(user_id)
-        previews = (
-            self.messages.previews(user_id)
-            if message_snapshot is None
-            else ChatProjection.latest_previews(message_snapshot, user_id)
-        )
+        if previews is None:
+            previews = self.messages.previews(user_id)
         if not include_hidden:
             groups = [g for g in groups if not g.get("is_hidden")]
 
@@ -97,7 +94,7 @@ class GroupCatalog:
 
     def merge_duplicate_super_development_groups(
         self, user_id: int
-    ) -> list[dict[str, Any]] | None:
+    ) -> dict[str, dict[str, Any]] | None:
         """Keep one visible Super Development room and preserve old IDs as aliases."""
         all_groups = self.groups.all()
         user_groups = [
@@ -112,13 +109,9 @@ class GroupCatalog:
             return None
         messages = self.messages.read()
         latest_by_group: dict[str, str] = {}
-        for row in messages:
-            if int(row.get("user_id") or 0) != int(user_id):
-                continue
-            gid = str(row.get("group_id") or "")
-            created_at = str(row.get("created_at") or "")
-            if created_at >= latest_by_group.get(gid, ""):
-                latest_by_group[gid] = created_at
+        previews = ChatProjection.latest_previews(
+            messages, user_id, latest_by_group=latest_by_group
+        )
 
         def sort_key(group: dict[str, Any]) -> tuple[str, str]:
             gid = str(group.get("id") or "")
@@ -170,7 +163,8 @@ class GroupCatalog:
             for group in super_groups
             if str(group.get("id") or "") and str(group.get("id") or "") != keeper_id
         }
-        if alias_ids:
+        # The timestamp pass already identified every group present in this user's snapshot.
+        if alias_ids.intersection(latest_by_group):
             for row in messages:
                 if (
                     int(row.get("user_id") or 0) == int(user_id)
@@ -184,7 +178,7 @@ class GroupCatalog:
             self.messages.rewrite(messages)
             # Preserve the existing read-back after a message migration.
             return None
-        return messages
+        return previews
 
     def create_group(self, *, user_id: int, name: str) -> dict[str, Any]:
         title = (name or "").strip()
