@@ -218,9 +218,8 @@ class RelayRoutes:
             request: Request,
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
-            del request
             uid, _ = ports.mobile_user_identity(user)
-            if uid <= 0:
+            if user is None or uid <= 0:
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
@@ -234,6 +233,7 @@ class RelayRoutes:
                     kind=body.kind,
                     payload=payload,
                     client_request_id=getattr(body, "client_request_id", None),
+                    presence_scope=mobile_presence_scope(request, user),
                 )
                 if not task:
                     return JSONResponse(
@@ -270,19 +270,21 @@ class RelayRoutes:
 
         @router.get("/relay/tasks", response_model=None)
         async def mobile_relay_task_by_request(
+            request: Request,
             relay_id: str = Query(..., min_length=8, max_length=80),
             client_request_id: str = Query(..., min_length=1, max_length=160),
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             uid, _ = ports.mobile_user_identity(user)
-            if uid <= 0:
+            if user is None or uid <= 0:
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
                 )
             try:
                 task = ports.mobile_relay_service().get_task_by_request(
-                    user_id=uid, relay_id=relay_id, client_request_id=client_request_id
+                    user_id=uid, relay_id=relay_id, client_request_id=client_request_id,
+                    presence_scope=mobile_presence_scope(request, user),
                 )
             except ValueError:
                 return JSONResponse(
@@ -304,14 +306,15 @@ class RelayRoutes:
             request: Request,
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
-            del request
             uid, _ = ports.mobile_user_identity(user)
-            if uid <= 0:
+            if user is None or uid <= 0:
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
                 )
-            task = ports.mobile_relay_service().get_task(user_id=uid, task_id=task_id)
+            task = ports.mobile_relay_service().get_task(
+                user_id=uid, task_id=task_id, presence_scope=mobile_presence_scope(request, user)
+            )
             if not task:
                 return JSONResponse(
                     format_mobile_response(None, "任务不存在", success=False, code=404),
@@ -323,16 +326,18 @@ class RelayRoutes:
 
         @router.post("/relay/tasks/{task_id}/cancel", response_model=None)
         async def mobile_relay_task_cancel(
-            task_id: str, user: MobilePrincipal | None = Depends(get_user)
+            task_id: str, request: Request, user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
             uid, _ = ports.mobile_user_identity(user)
-            if uid <= 0:
+            if user is None or uid <= 0:
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
                 )
             try:
-                task = ports.mobile_relay_service().cancel_task(user_id=uid, task_id=task_id)
+                task = ports.mobile_relay_service().cancel_task(
+                    user_id=uid, task_id=task_id, presence_scope=mobile_presence_scope(request, user)
+                )
             except RelayDesktopOffline:
                 return _offline_response("电脑离线，未取消任务；可查询原任务回执。")
             if not task:

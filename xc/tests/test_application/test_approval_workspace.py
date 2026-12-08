@@ -291,17 +291,12 @@ class TestNormalizeStatuses:
         assert "rejected" in result
 
     def test_list_input(self):
-        result = _normalize_statuses(["approved", "pending"])
-        assert "approved" in result
-        assert "pending" not in result
+        assert _normalize_statuses(["approved", "rejected"]) == ["approved", "rejected"]
 
-    def test_empty_list_returns_final(self):
-        result = _normalize_statuses([])
-        assert result == list(_FINAL_STATUSES)
-
-    def test_invalid_type(self):
-        result = _normalize_statuses(123)
-        assert result == list(_FINAL_STATUSES)
+    @pytest.mark.parametrize("value", [["approved", "pending"], [], 123])
+    def test_invalid_filters(self, value):
+        with pytest.raises(ValueError):
+            _normalize_statuses(value)
 
 
 class TestRequestToDict:

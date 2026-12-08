@@ -118,10 +118,14 @@ class RelayTaskQueue:
         payload: dict[str, Any] | None = None,
         client_request_id: str | None = None,
         runtime_context: dict[str, Any] | None = None,
+        presence_scope: str | None = None,
     ) -> dict[str, Any] | None:
-        if not self.ports.desktop_belongs_to_user(user_id=user_id, relay_id=relay_id):
+        # None preserves the internal host contract. Mobile callers supply a scope,
+        # including an empty string for an unknown (denied) scope.
+        scope_kwargs = {} if presence_scope is None else {"presence_scope": presence_scope}
+        if not self.ports.desktop_belongs_to_user(user_id=user_id, relay_id=relay_id, **scope_kwargs):
             return None
-        public_key = self.ports.desktop_public_key(user_id=user_id, relay_id=relay_id)
+        public_key = self.ports.desktop_public_key(user_id=user_id, relay_id=relay_id, **scope_kwargs)
         wire_payload = payload
         canonical = False
         approved = runtime_context or {}
@@ -146,8 +150,13 @@ class RelayTaskQueue:
         task_id = _request_task_id(user_id, relay_id, client_request_id)
         safe_kind = (kind or "codex.invoke").strip()[:64] or "codex.invoke"
 
+        def read_task() -> dict[str, Any] | None:
+            if presence_scope is None:
+                return self.ports.get_task(user_id=user_id, task_id=task_id)
+            return self.get_task(user_id=user_id, task_id=task_id, presence_scope=presence_scope)
+
         def original_task() -> dict[str, Any] | None:
-            original = self.ports.get_task(user_id=user_id, task_id=task_id)
+            original = read_task()
             if original is not None:
                 _same_request(
                     original,
@@ -186,6 +195,7 @@ class RelayTaskQueue:
                         WHERE relay_id = :relay_id AND mobile_user_id = :created_by_user_id
                           AND status = 'paired'
                           AND desktop_public_key = :desktop_public_key
+                          AND (:scope_required = 0 OR (:scope <> '' AND presence_scope = :scope))
                           AND (
                             :canonical = 1
                             OR (last_seen_at >= :online_since AND last_seen_at <= CAST(:created_at AS VARCHAR(64)))
@@ -201,6 +211,7 @@ class RelayTaskQueue:
                         "client_request_id": client_request_id or "",
                         "canonical": int(canonical),
                         "desktop_public_key": public_key,
+                        "scope_required": int(presence_scope is not None), "scope": presence_scope or "",
                         "online_since": online_since,
                         "created_at": now,
                         "updated_at": now,
@@ -216,17 +227,19 @@ class RelayTaskQueue:
             original = original_task()
             if original is not None:
                 return original
-            if not self.ports.desktop_belongs_to_user(user_id=user_id, relay_id=relay_id):
+            if not self.ports.desktop_belongs_to_user(user_id=user_id, relay_id=relay_id, **scope_kwargs):
                 return None
             raise RelayDesktopOffline("desktop offline: new business requests are read-only")
-        return self.ports.get_task(user_id=user_id, task_id=task_id)
+        return read_task()
 
     def get_task_by_request(
-        self, *, user_id: int, relay_id: str, client_request_id: str
+        self, *, user_id: int, relay_id: str, client_request_id: str,
+        presence_scope: str | None = None,
     ) -> dict[str, Any] | None:
         task = self.get_task(
             user_id=user_id,
             task_id=_request_task_id(user_id, relay_id, client_request_id),
+            presence_scope=presence_scope,
         )
         return (
             task
@@ -236,7 +249,9 @@ class RelayTaskQueue:
             else None
         )
 
-    def get_task(self, *, user_id: int, task_id: str) -> dict[str, Any] | None:
+    def get_task(
+        self, *, user_id: int, task_id: str, presence_scope: str | None = None
+    ) -> dict[str, Any] | None:
         with self.ports.database() as db:
             self.ports.ensure_tables(db)
             row = (
@@ -249,9 +264,10 @@ class RelayTaskQueue:
                           AND t.created_by_user_id = :user_id
                           AND d.mobile_user_id = :user_id
                           AND d.status = 'paired'
+                          AND (:scope_required = 0 OR (:scope <> '' AND d.presence_scope = :scope))
                         """
                     ),
-                    {"task_id": task_id.strip(), "user_id": int(user_id)},
+                    {"task_id": task_id.strip(), "user_id": int(user_id), "scope_required": int(presence_scope is not None), "scope": presence_scope or ""},
                 )
                 .mappings()
                 .first()
@@ -259,7 +275,8 @@ class RelayTaskQueue:
             return _row_dict(row) if row else None
 
     def cancel_task(
-        self, *, user_id: int, task_id: str, require_online: bool = True
+        self, *, user_id: int, task_id: str, require_online: bool = True,
+        presence_scope: str | None = None,
     ) -> dict[str, Any] | None:
         """Apply a phone cancellation only under the paired desktop's live lease."""
         now = _utc_now()
@@ -268,6 +285,7 @@ class RelayTaskQueue:
             "user_id": int(user_id),
             "now": now,
             "require_online": int(require_online),
+            "scope_required": int(presence_scope is not None), "scope": presence_scope or "",
             "online_since": _lease_cutoff(now, DESKTOP_ONLINE_LEASE_SECONDS),
         }
         with self.ports.database() as db:
@@ -285,6 +303,7 @@ class RelayTaskQueue:
                         SELECT 1 FROM mobile_relay_desktops d
                         WHERE d.relay_id = mobile_relay_tasks.relay_id
                           AND d.mobile_user_id = :user_id AND d.status = 'paired'
+                          AND (:scope_required = 0 OR (:scope <> '' AND d.presence_scope = :scope))
                           AND (:require_online = 0 OR d.last_seen_at BETWEEN :online_since AND CAST(:now AS VARCHAR(64)))
                       )
                     """
@@ -297,7 +316,8 @@ class RelayTaskQueue:
                         "SELECT t.* FROM mobile_relay_tasks t "
                         "JOIN mobile_relay_desktops d ON d.relay_id = t.relay_id "
                         "WHERE t.task_id = :task_id AND t.created_by_user_id = :user_id "
-                        "AND d.mobile_user_id = :user_id AND d.status = 'paired'"
+                        "AND d.mobile_user_id = :user_id AND d.status = 'paired' "
+                        "AND (:scope_required = 0 OR (:scope <> '' AND d.presence_scope = :scope))"
                     ),
                     params,
                 )

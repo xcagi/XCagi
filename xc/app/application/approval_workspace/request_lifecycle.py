@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -154,16 +154,33 @@ class RequestLifecycle:
         actor = self.access.actor(request, x_user_id)
         if actor is None:
             raise HTTPException(status_code=401, detail="请先登录")
-        statuses = normalize_statuses(body.get("statuses") or body.get("status"))
-        dry_run = bool(body.get("dry_run", False))
-        before_days_raw = body.get("before_days")
-        before_days: int | None
         try:
-            before_days = int(before_days_raw) if before_days_raw not in (None, "", 0) else None
-        except (TypeError, ValueError):
-            before_days = None
-        if before_days is not None and before_days < 0:
-            before_days = None
+            if "statuses" in body and "status" in body:
+                raise ValueError("请仅指定 statuses 或 status")
+            status_filter = body.get("statuses", body.get("status"))
+            if ("statuses" in body or "status" in body) and status_filter is None:
+                raise ValueError("状态筛选不能为空")
+            statuses = normalize_statuses(status_filter)
+            dry_run = body.get("dry_run", False)
+            if not isinstance(dry_run, bool):
+                raise ValueError("dry_run 必须为布尔值")
+            before_days_raw = body.get("before_days")
+            before_days: int | None = None
+            cutoff: datetime | None = None
+            if before_days_raw is not None:
+                if isinstance(before_days_raw, str) and before_days_raw.strip().isdecimal():
+                    days = int(before_days_raw)
+                elif type(before_days_raw) is int:
+                    days = before_days_raw
+                else:
+                    raise ValueError("before_days 必须为非负整数")
+                if days < 0:
+                    raise ValueError("before_days 必须为非负整数")
+                if days:
+                    before_days = days
+                    cutoff = datetime.now() - timedelta(days=days)
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(status_code=400, detail="无效的审批清理筛选") from exc
         scope = str(body.get("scope") or "self").strip() or "self"
         if scope != "self":
             return JSONResponse(
@@ -173,10 +190,7 @@ class RequestLifecycle:
             query = db.query(ApprovalRequest).filter(
                 ApprovalRequest.applicant_id == actor, ApprovalRequest.status.in_(statuses)
             )
-            if before_days is not None:
-                from datetime import timedelta
-
-                cutoff = datetime.now() - timedelta(days=before_days)
+            if cutoff is not None:
                 query = query.filter(ApprovalRequest.created_at < cutoff)
             items = query.all()
             matched = len(items)

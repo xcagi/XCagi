@@ -38,6 +38,7 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
       mounted_business_rows: document.querySelectorAll('tbody tr[data-row-id]').length,
       loaded_label: document.querySelector('#record-count')?.textContent ?? '',
       loaded_records: window.__xcmaxListBench.count(),
+      selected_records: window.__xcmaxListBench.selectedCount(),
     }))
     points.push({
       label, at_ms: Date.now(), mount_ms: mountMs, ...dom,
@@ -48,6 +49,22 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
       documents_metric: metrics.Documents ?? null,
     })
     return dom.mounted_business_rows
+  }
+
+  async function selectLoaded(count: number, label: string) {
+    const header = page.locator('thead input[type="checkbox"]')
+    const start = await page.evaluate(() => performance.now())
+    await header.check()
+    await expect.poll(() => page.evaluate(() => window.__xcmaxListBench.selectedCount())).toBe(count)
+    await paint(page)
+    const elapsed = await page.evaluate(startTime => performance.now() - startTime, start)
+    await snapshot(label)
+    points[points.length - 1].selection_ms = elapsed
+    expect(await header.isChecked()).toBe(true)
+    if (strict) expect(await page.locator('tbody tr[data-row-id]').count()).toBeLessThanOrEqual(100)
+    await header.uncheck()
+    await expect.poll(() => page.evaluate(() => window.__xcmaxListBench.selectedCount())).toBe(0)
+    expect(await header.isChecked()).toBe(false)
   }
 
   try {
@@ -67,6 +84,7 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
           expect(await page.locator('tbody tr[data-row-id]').first().getAttribute('data-row-id')).toBe('101')
         }
       }
+      await selectLoaded(count, 'selected-' + count)
       await page.evaluate(() => window.__xcmaxListBench.clear())
       expect(await page.evaluate(() => window.__xcmaxListBench.count())).toBe(0)
       expect(await snapshot('cleared-' + count)).toBe(0)
@@ -78,6 +96,7 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
       const mounted = await snapshot('soak-loaded-' + i, elapsed)
       expect(mounted).toBeGreaterThan(0)
       if (strict) expect(mounted).toBeLessThanOrEqual(100)
+      await selectLoaded(10000, 'soak-selected-' + i)
       await page.evaluate(() => window.__xcmaxListBench.clear())
       expect(await page.evaluate(() => window.__xcmaxListBench.count())).toBe(0)
       expect(await snapshot('soak-cleared-' + i)).toBe(0)

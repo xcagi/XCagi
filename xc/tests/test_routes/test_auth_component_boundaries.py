@@ -541,7 +541,7 @@ async def test_recovery_uses_late_helpers_and_only_syncs_after_market_verificati
     component = routes._recovery()
     normalize = MagicMock(return_value="normalized@example.test")
     find = MagicMock(return_value=[user()])
-    sync = MagicMock(return_value=1)
+    sync = MagicMock(return_value=(1, 0))
     market = AsyncMock(return_value={"success": False})
     monkeypatch.setattr(routes, "_normalize_auth_email", normalize)
     monkeypatch.setattr(routes, "_find_local_users_by_email", find)

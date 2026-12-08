@@ -7,8 +7,8 @@ writes, approvals, publication or external execution are provided here.
 from __future__ import annotations
 
 from datetime import date
-from decimal import Decimal, InvalidOperation, localcontext
-from typing import Any, Callable
+from decimal import Decimal, Inexact, InvalidOperation, localcontext
+from typing import Any, Callable, Iterable
 
 Resolver = Callable[[str, str], dict[str, Any] | None]
 
@@ -25,6 +25,27 @@ def _number(value: Any) -> Decimal:
     if not result.is_finite():
         raise ValueError("non-finite decimal")
     return result
+
+
+def validate_commitment_budget(amount: Any, maximum: Any, committed: Iterable[Any]) -> None:
+    """Reject new commitments beyond the authoritative parent budget."""
+    limit = _number(maximum)
+    total = _number(amount)
+    if limit < 0 or total < 0:
+        raise ValueError("negative budget commitment")
+    with localcontext() as context:
+        # Never round a commitment down or silently accept an imprecise sum.
+        context.prec = max(context.prec, 256)
+        context.traps[Inexact] = True
+        for raw in committed:
+            value = _number(raw)
+            if value < 0:
+                raise ValueError("negative budget commitment")
+            total += value
+            if total > limit:
+                raise ValueError("business budget exceeded")
+    if total > limit:
+        raise ValueError("business budget exceeded")
 
 
 def _date(value: Any) -> date:

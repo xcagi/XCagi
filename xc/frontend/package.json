@@ -16,7 +16,7 @@
     "type-check": "vue-tsc --noEmit",
     "type-check:watch": "vue-tsc --noEmit --watch",
     "test": "node --require ./vitest.polyfill.cjs ./node_modules/vitest/vitest.mjs run",
-    "test:product-entries": "node --test ../admin-console/tests/vite-config.test.mjs && npm test -- tests/productEntrypoints.test.ts tests/siteMarketNavigation.test.ts tests/downloadPage.test.ts tests/releaseHistoryPage.test.ts tests/publicTrustPages.test.ts src/components/Sidebar.test.ts src/components/DutyRunPanel.admin-console.test.ts src/components/chat/EnterpriseIntelligencePicker.test.ts src/views/ChatTaskNavigation.mod.test.ts",
+    "test:product-entries": "node --test ../admin-console/tests/vite-config.test.mjs && npm test -- tests/productEntrypoints.test.ts tests/siteMarketNavigation.test.ts tests/downloadPage.test.ts tests/releaseHistoryPage.test.ts tests/publicTrustPages.test.ts src/components/Sidebar.test.ts src/components/DutyRunPanel.admin-console.test.ts src/components/chat/EnterpriseIntelligencePicker.test.ts src/views/ChatTaskNavigation.mod.test.ts src/components/settings/MobilePairingQrCard.test.ts",
     "test:watch": "node --require ./vitest.polyfill.cjs ./node_modules/vitest/vitest.mjs",
     "test:smoke": "node --require ./vitest.polyfill.cjs ./node_modules/vitest/vitest.mjs run tests/smoke",
     "test:smoke:watch": "node --require ./vitest.polyfill.cjs ./node_modules/vitest/vitest.mjs tests/smoke",
