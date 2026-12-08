@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
-from app.desktop_automation.control_grounding import bind_text_target
+from app.desktop_automation.control_grounding import bind_text_target, bind_visual_target
 from app.desktop_automation.drivers import MacDriver
 from app.desktop_automation.profiles import ApplicationProfiles, ProfileStoreUnavailable
 from app.domain.autonomy.computer_use_policy import normalize_computer_effect
@@ -343,7 +343,7 @@ class ComputerUseService:
                     "message": "依赖存在不代表录屏权限、输入权限或浏览器启动已经通过",
                 }
             if action in {"computer_stop", "computer_result"}:
-                return self._control(action, params, owner)
+                return self._control(action, params, owner, context)
             if not enabled:
                 return _failure("computer_use_disabled", "Computer Use 未在本机启用")
             if action == "computer_observe":
@@ -389,6 +389,9 @@ class ComputerUseService:
             binding = bind_text_target(query, observation)
             if binding is not None:
                 snapshot["text_target"] = binding
+            visual = bind_visual_target(query, observation)
+            if visual is not None:
+                snapshot["visual_target"] = visual
         controls = observation.get("native_controls")
         if controls and not controls["truncated"]:
             # Only bind action identifiers. Control labels and screen contents
@@ -408,7 +411,9 @@ class ComputerUseService:
         )
         return {**observation, "snapshot_id": snapshot_id, "expires_in_seconds": 120}
 
-    def _control(self, action: str, params: dict[str, Any], owner: str) -> dict[str, Any]:
+    def _control(
+        self, action: str, params: dict[str, Any], owner: str, context: dict
+    ) -> dict[str, Any]:
         request_id = params.get("request_id")
         if (
             set(params) != {"request_id"}
@@ -441,6 +446,19 @@ class ComputerUseService:
                 "执行中或终态未回写；请核对原执行，禁止自动重放",
                 uncertain=True,
             )
+        elif (
+            isinstance(result.get("verification"), dict)
+            and result["verification"].get("scope") == "sales_order_state"
+        ):
+            from app.application.desktop_sales_readback import read_order_state
+
+            original_scope = (record.get("binding") or {}).get("scope") or {}
+            active_mod = (context.get("_mod_authorization") or {}).get("mod_id") or ""
+            if (
+                original_scope.get("mod_id") != active_mod
+                or read_order_state(result["verification"], context) is None
+            ):
+                raise PermissionError("原订单回执不在当前查询权限范围")
         return {
             **result,
             "request_id": request_id,
@@ -496,9 +514,11 @@ class ComputerUseService:
                     return _failure(
                         "computer_request_conflict", "request_id 已绑定其他任务或步骤，未执行"
                     )
-                return self._control("computer_result", {"request_id": request_id}, owner)
+                return self._control("computer_result", {"request_id": request_id}, owner, context)
             self._approved(params, context)
             expected = None
+            transition = None
+            baseline_at = 0.0
             if target == "desktop":
                 snapshot_id = params.get("snapshot_id")
                 if not isinstance(snapshot_id, str) or not snapshot_id:
@@ -511,6 +531,19 @@ class ComputerUseService:
                     or not 0 <= time.time() - expected.get("created_at", 0) <= 120
                 ):
                     return _failure("stale_observation", "请重新观察桌面后再批准动作")
+                from app.application.desktop_sales_readback import (
+                    read_order_state,
+                    sales_transition,
+                )
+
+                transition = sales_transition(verification)
+                if transition is not None:
+                    if read_order_state(transition, context) != transition["from"]:
+                        return _failure(
+                            "computer_sales_baseline_unavailable",
+                            "无法确认已批准订单的起始状态，未执行桌面输入",
+                        )
+                    baseline_at = time.time()
                 adapter = self._desktop()
             else:
                 if params.get("snapshot_id"):
@@ -531,6 +564,8 @@ class ComputerUseService:
 
             run = get_agent_run_repository().get(str(context.get("run_id") or ""))
             record["binding"] = execution_surface_binding(run, params, context) if run else {}
+            if transition is not None and not record["binding"]:
+                return _failure("computer_sales_contract_unavailable", "无法绑定原订单核验契约")
             self._write(path, record)
             def cancelled() -> bool:
                 from app.application.agent_orchestrator.business_write_guard import (
@@ -558,12 +593,18 @@ class ComputerUseService:
                     self._write(observed_path, {**expected, "used_by": request_id})
                 result = adapter.execute(
                     steps,
-                    verification,
+                    None if transition is not None else verification,
                     cancelled=cancelled,
                     **({"expected": expected} if expected is not None else {}),
                 )
                 if not isinstance(result, dict):
                     raise ValueError("invalid computer adapter receipt")
+                if transition is not None:
+                    from app.application.desktop_sales_readback import finish_sales_readback
+
+                    result = finish_sales_readback(
+                        result, transition, context, baseline_at, len(steps), cancelled
+                    )
             except BOUNDARY_ERRORS:  # adapter boundary; input may already have occurred
                 result = _failure(
                     "computer_outcome_unknown",
@@ -581,16 +622,21 @@ class ComputerUseService:
                     and result.get("executed") is False
                     and not result.get("may_have_executed")
                     and len(steps) == 1
-                    and steps[0].get("action") == "click_text"
+                    and steps[0].get("action") in {"click_text", "click_visual"}
                     and not cancelled()
                 ):
-                    saved = self._save_observation(owner, fresh, steps[0]["text"])
+                    is_visual = steps[0]["action"] == "click_visual"
+                    query = steps[0]["query" if is_visual else "text"]
+                    saved = self._save_observation(owner, fresh, query)
                     result["recovery"] = {
                         "status": "new_approval_required",
                         "snapshot_id": saved["snapshot_id"],
                         "expires_in_seconds": saved["expires_in_seconds"],
                         "data_url": fresh["data_url"],
                     }
+                    if is_visual:
+                        point = fresh["grounding"]["candidate"]
+                        result["recovery"]["candidate"] = {"x": point["x"], "y": point["y"]}
             except BOUNDARY_ERRORS as exc:
                 # Recovery evidence is optional; it must not erase the original
                 # no-input receipt or strand its durable device effect as running.

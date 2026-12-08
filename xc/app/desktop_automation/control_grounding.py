@@ -108,7 +108,7 @@ def native_grounding(controls: dict, query: str) -> dict | None:
     else:
         return None
     return {
-        "source": "uia",
+        "source": controls.get("source", "uia"),
         "status": status,
         "match_count": len(candidates),
         "candidates": candidates,
@@ -127,7 +127,7 @@ def bind_text_target(query: str, observation: dict) -> dict | None:
         return None
     source = grounding.get("source")
     binding = {"source": source, "query_sha256": query_digest(query)}
-    if source == "uia":
+    if source in {"uia", "ax"}:
         candidates = grounding["candidates"]
         native = observation["native_controls"]
         if native["truncated"] or len(candidates) != 1:
@@ -156,6 +156,34 @@ def bind_text_target(query: str, observation: dict) -> dict | None:
         ):
             return {**binding, "x": x, "y": y}
     return None
+
+
+def bind_visual_target(query: str, observation: dict) -> dict | None:
+    """Bind only a local model point to its query and observed foreground, if available."""
+    grounding = observation.get("grounding") or {}
+    if (
+        observation.get("success") is not True
+        or grounding.get("source") != "local_ui_tars"
+        or grounding.get("status") != "candidate"
+        or grounding.get("coordinate_space") != "input"
+    ):
+        return None
+    point = grounding.get("candidate") or {}
+    x, y = point.get("x"), point.get("y")
+    if not (
+        type(x) is int and 0 <= x < observation["input_width"]
+        and type(y) is int and 0 <= y < observation["input_height"]
+    ):
+        return None
+    target = {"query_sha256": query_digest(query), "x": x, "y": y}
+    native = observation.get("native_controls")
+    if native is not None:
+        if native.get("truncated") is not False or not all(
+            native.get(key) for key in ("process_id", "window_handle")
+        ):
+            return None
+        target.update(process_id=native["process_id"], window_handle=native["window_handle"])
+    return target
 
 
 def _finite(value: Any) -> bool:

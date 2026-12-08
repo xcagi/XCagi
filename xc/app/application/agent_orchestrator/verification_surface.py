@@ -132,16 +132,23 @@ def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
             )
         else:
             verification = copy.deepcopy(step.params.get("verification"))
+            scope = "recorded_visual_pixels"
             if step.params.get("target") == "browser":
+                scope = "recorded_dom_assertions"
                 from app.desktop_automation.computer_browser import BrowserVerification
 
                 verification = BrowserVerification.model_validate(verification).model_dump(
                     exclude_none=True
                 )
+            elif step.params.get("target") == "desktop":
+                from app.application.desktop_sales_readback import sales_transition
+
+                if sales_transition(verification) is not None:
+                    scope = "live_sales_order_state"
+            else:
+                raise ValueError("Unknown computer execution target")
             acceptance.update(
-                scope="recorded_visual_pixels"
-                if step.params.get("target") == "desktop"
-                else "recorded_dom_assertions",
+                scope=scope,
                 assertion=verification,
                 effect_request_id=step.params.get("request_id"),
             )
@@ -452,7 +459,7 @@ def attested_stale_desktop_result(step: Any, output: dict, context: dict) -> dic
         or not isinstance(steps, list)
         or len(steps) != 1
         or not isinstance(steps[0], dict)
-        or steps[0].get("action") != "click_text"
+        or steps[0].get("action") not in ("click_text", "click_visual")
     ):
         return None
     recovery = output.get("recovery")
@@ -500,8 +507,14 @@ def attested_stale_desktop_result(step: Any, output: dict, context: dict) -> dic
         ):
             return None
         snapshot = service._read(service._path(owner, "observation", snapshot_id))
-        if (snapshot.get("text_target") or {}).get("query_sha256") != query_digest(
-            steps[0]["text"]
+        is_visual = steps[0]["action"] == "click_visual"
+        target = snapshot.get("visual_target" if is_visual else "text_target") or {}
+        if target.get("query_sha256") != query_digest(steps[0]["query" if is_visual else "text"]):
+            return None
+        if is_visual and (
+            not target.get("window_handle")
+            or not target.get("process_id")
+            or recovery.get("candidate") != {"x": target["x"], "y": target["y"]}
         ):
             return None
         # Preserve the original code and recovery ID. The domain's no-effect contract
@@ -563,6 +576,17 @@ def _computer(run: Any, step: Any, call: Any, output: dict, context: dict, contr
                 for pixel, value in zip(pixels, values)
             )
         )
+    elif acceptance["scope"] == "live_sales_order_state" and isinstance(expected, dict):
+        from app.application.desktop_sales_readback import matches_live_state, sales_transition
+
+        condition = sales_transition(expected)
+        matched = bool(
+            condition
+            and actual.get("executed") is True
+            and actual.get("verified") is True
+            and observed == output.get("verification")
+            and matches_live_state(condition, observed, context, acceptance["frozen_at"])
+        )
     elif isinstance(expected, dict):
         matched = _assertion_matches(expected, observed, acceptance["frozen_at"])
     if not matched:
@@ -575,7 +599,12 @@ def _computer(run: Any, step: Any, call: Any, output: dict, context: dict, contr
         request_id=acceptance["effect_request_id"],
         params_sha256=record["fingerprint"],
         contract_sha256=contract["contract_sha256"],
-        current_state_verified=False,
+        current_state_verified=acceptance["scope"] == "live_sales_order_state",
+        **(
+            {"business_state_verified": True}
+            if acceptance["scope"] == "live_sales_order_state"
+            else {}
+        ),
         business_effect_verified=False,
     )
 
