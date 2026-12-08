@@ -230,6 +230,8 @@ def test_disabled_user_cannot_retain_identified_access_or_fall_back_to_header(
 
 
 def test_original_approval_submission_is_shared_across_host_and_mod(approval_http):
+    from app.domain.context.current_request import tenant_scope
+
     client, prefix, engine = approval_http
     client.cookies.set("session_id", "session-1")
     client.headers["Idempotency-Key"] = "original-submission"
@@ -247,10 +249,13 @@ def test_original_approval_submission_is_shared_across_host_and_mod(approval_htt
         )
         db.commit()
     body = {"flow_key": "existing", "title": "Independent review"}
-    first = client.post(prefix + "/requests", json=body)
-    assert first.status_code == 200, first.text
     alternate = "/api/approval" if "/mod/" in prefix else "/api/mod/xcagi-approval-bridge"
-    second = client.post(alternate + "/requests", json=body)
+    # The real middleware derives tenant 10 from the authenticated session.
+    # Clear the synthetic tenant installed by the global unit-test fixture.
+    with tenant_scope(None):
+        first = client.post(prefix + "/requests", json=body)
+        assert first.status_code == 200, first.text
+        second = client.post(alternate + "/requests", json=body)
     assert second.status_code == 200 and second.json()["replayed"], second.text
     assert first.json()["data"]["id"] == second.json()["data"]["id"]
     with Session(engine) as reader:
