@@ -613,3 +613,24 @@ def test_history_read_preserves_pending_request_without_cli_backfill(tmp_path, m
     assert first[-1]["body"] == "解释这段对话"
     assert "cli_execution" not in svc._messages.read_all_message_rows()[-1]
     assert calls == []
+
+
+def test_completed_history_reuses_encrypted_page_across_instances_and_unrelated_appends(tmp_path, monkeypatch):
+    from app.application.message_repository import MessageRepository
+
+    first = CodexSuperEmployeeService(storage_root=tmp_path)
+    first._append_messages([
+        {"user_id": uid, "role": "assistant", "body": f"owner-{uid}-{i}", "status": "completed"}
+        for i in range(40) for uid in (1, 2)
+    ])
+    expected = first.list_messages(user_id=1, limit=5)
+    assert len(expected) == 5
+    second = CodexSuperEmployeeService(storage_root=tmp_path)
+    second._append_messages([{"user_id": 2, "role": "assistant", "body": "private"}])
+    with monkeypatch.context() as scoped:
+        scoped.setattr(MessageRepository, "read_all_message_rows", lambda self: pytest.fail("read all history"))
+        assert second.list_messages(user_id=1, limit=1) == expected[-1:]
+    second._append_messages([{"user_id": 1, "role": "assistant", "body": "new owned row"}])
+    assert second.list_messages(user_id=1, limit=1)[0]["body"] == "new owned row"
+    monkeypatch.setenv("SECRET_KEY", "changed-for-rotation-test")
+    assert second.list_messages(user_id=1, limit=1) == []
