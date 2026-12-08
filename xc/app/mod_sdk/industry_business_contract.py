@@ -113,6 +113,20 @@ def validate_record(contract: dict, entity_id: str, payload: dict, resolve: Reso
             raise ValueError("invalid comparison contract")
         if not valid:
             raise ValueError("business range is inverted")
+    schedule = contract.get("schedule")
+    if schedule and entity_id in schedule["chain"][1:]:
+        due_key, start_key = schedule["due_field"], schedule["start_field"]
+        deadline = _date(out[due_key])
+        level, values = entity, out
+        parent_ids = schedule["chain"][:schedule["chain"].index(entity_id)]
+        for parent_id in reversed(parent_ids):
+            link = next(f for f in level["fields"] if f.get("target") == parent_id)
+            parent = _ref(link, values[link["key"]], resolve)
+            if deadline > _date(parent[due_key]) or (
+                start_key in parent and deadline < _date(parent[start_key])
+            ):
+                raise ValueError("business range is inverted")
+            level, values = _entity(contract, parent_id), parent
     return out
 
 
