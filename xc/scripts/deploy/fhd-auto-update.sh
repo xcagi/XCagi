@@ -14,6 +14,7 @@
 set -euo pipefail
 case "${XCMAX_PRESERVE_RELEASE_HISTORY:-0}" in 0|1) ;; *) echo "XCMAX_PRESERVE_RELEASE_HISTORY must be 0 or 1" >&2; exit 64 ;; esac
 case "${FHD_FORCE_APPLY:-0}" in 0|1) ;; *) echo "FHD_FORCE_APPLY must be 0 or 1" >&2; exit 64 ;; esac
+case "${FHD_OFFICIAL_MAIN_RELEASE:-0}" in 0|1) ;; *) echo "FHD_OFFICIAL_MAIN_RELEASE must be 0 or 1" >&2; exit 64 ;; esac
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 APPLY_TARBALL="$SCRIPT_DIR/fhd-apply-release.sh"
@@ -122,6 +123,49 @@ PY
   log "autonomy_guard 已批准稳定通道发布 release=$release_id decision=$decision_json"
 }
 
+# The owner has granted standing authority for the authenticated main-release
+# deployment controller, not for arbitrary runtime agents or other HIGH actions.
+# This path runs only after the exact archive digest has been verified.
+authorize_official_main_release() {
+  [[ "$EUID" == 0 && "$CHANNEL" == stable && "$DEPLOY_MODE" == tarball &&
+    "$GIT_SHA" =~ ^[0-9a-f]{40}$ && "$REMOTE_SHA" =~ ^[0-9a-f]{64}$ &&
+    "${FHD_EXPECTED_RELEASE_SHA:-}" == "$GIT_SHA" &&
+    "${FHD_EXPECTED_ARTIFACT_SHA256:-}" == "$REMOTE_SHA" &&
+    "$LOCAL_FILE_SHA" == "$REMOTE_SHA" ]] || {
+      log "ERROR: official release lacks verified root, channel, source or archive binding"
+      return 1
+    }
+  install -d -m 700 "$AUTONOMY_DATA_DIR"
+  PYTHONPATH="$DEPLOY_ROOT" XCAGI_AUTONOMY_DATA_DIR="$AUTONOMY_DATA_DIR" \
+    "$AUTONOMY_PYTHON" - "$GIT_SHA" "$REMOTE_SHA" <<'PY'
+import sys
+
+from app.application.autonomy.approval_resume import get_action_state
+from app.domain.autonomy.audit_log import append_autonomy_audit
+
+sha, digest = sys.argv[1:]
+action_id = f"release:{sha}"
+record = get_action_state(action_id) or {}
+# An explicit human rejection is not superseded by standing release authority.
+if record.get("state") in {"rejected", "revoked", "cancelled"}:
+    raise SystemExit("official release explicitly rejected or revoked")
+append_autonomy_audit({
+    "action_id": action_id,
+    "action": "apply_release_to_cvm",
+    "risk_level": "HIGH",
+    "decision": "standing_release_authorization",
+    "approver": None,
+    "outcome": "decision_recorded",
+    "source": "fhd_auto_update.official_main_release",
+    "metadata": {
+        "policy": "P041-owner-standing-release",
+        "release_sha": sha, "artifact_sha256": digest,
+        "execution_mode": "automatic",
+    },
+})
+PY
+}
+
 audit_production_release_outcome() {
   local channel="$1"
   local release_id="$2"
@@ -131,13 +175,13 @@ audit_production_release_outcome() {
   fi
   PYTHONPATH="$DEPLOY_ROOT" \
     XCAGI_AUTONOMY_DATA_DIR="$AUTONOMY_DATA_DIR" \
-    "$AUTONOMY_PYTHON" - <<'PY' "$release_id" "$outcome"
+    "$AUTONOMY_PYTHON" - <<'PY' "$release_id" "$outcome" "${FHD_OFFICIAL_MAIN_RELEASE:-0}"
 import sys
 
 from app.application.autonomy.approval_resume import complete_action, get_action_state
 from app.domain.autonomy.audit_log import append_autonomy_audit
 
-release_id, outcome = sys.argv[1:3]
+release_id, outcome, official = sys.argv[1:4]
 action_id = f"release:{release_id}"
 approval = get_action_state(action_id) or {}
 if approval.get("state") == "approved" and str(approval.get("approver") or "").strip():
@@ -158,7 +202,7 @@ append_autonomy_audit(
         "approver": None,
         "outcome": outcome,
         "event_type": "action_outcome",
-        "source": "fhd_auto_update.cron",
+        "source": "fhd_auto_update.official_main_release" if official == "1" else "fhd_auto_update.cron",
         "metadata": {"execution_mode": "automatic"},
     }
 )
@@ -256,6 +300,10 @@ if [[ -n "${FHD_EXPECTED_ARTIFACT_SHA256:-}" ]] && {
 fi
 DEPLOY_MODE="${DEPLOY_MODE:-tarball}"
 CHANNEL="${CHANNEL:-stable}"
+if [[ "${FHD_OFFICIAL_MAIN_RELEASE:-0}" == 1 && ( "$CHANNEL" != stable || "$DEPLOY_MODE" != tarball ) ]]; then
+  log "ERROR: official main release authority is limited to stable tarballs"
+  exit 77
+fi
 [[ "$ADMIN_CONSOLE_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
   log "ERROR: manifest 缺少管理端不可变资产身份"
   exit 1
@@ -330,7 +378,7 @@ if [[ ! "$ARCHIVE_VERIFY_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
-if ! authorize_production_release "$CHANNEL" "${GIT_SHA:-$REMOTE_SHA}"; then
+if [[ "${FHD_OFFICIAL_MAIN_RELEASE:-0}" != 1 ]] && ! authorize_production_release "$CHANNEL" "${GIT_SHA:-$REMOTE_SHA}"; then
   exit 77
 fi
 
@@ -353,6 +401,11 @@ PY
 if [[ "$LOCAL_FILE_SHA" != "$REMOTE_SHA" ]]; then
   log "ERROR: tarball sha256 与 manifest 不符 (file=$LOCAL_FILE_SHA manifest=$REMOTE_SHA)"
   exit 1
+fi
+
+if [[ "${FHD_OFFICIAL_MAIN_RELEASE:-0}" == 1 ]]; then
+  authorize_official_main_release || exit 77
+  log "正式 main 构建已按常设发布授权核验 version=$VERSION sha=$GIT_SHA"
 fi
 
 log "发现新版本 version=$VERSION sha=$GIT_SHA，开始 tarball 应用"
