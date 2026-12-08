@@ -11,6 +11,13 @@ on:
       - "xc/app/infrastructure/mcp/**"
       - "xc/app/infrastructure/xiaox/**"
       - "xc/scripts/autonomy/runtime_tools/browser_mcp_deps/**"
+      - "xc/app/application/computer_use.py"
+      - "xc/app/application/agent_orchestrator/verification_surface.py"
+      - "xc/app/desktop_automation/computer_browser.py"
+      - "xc/app/domain/browser_receipt.py"
+      - "xc/tests/fixtures/browser_runtime.py"
+      - "xc/tests/fixtures/computer_use_runtime.py"
+      - "xc/tests/test_application/test_browser_agent_e2e.py"
       - "xc/tests/test_application/test_browser_mcp_live.py"
       - "xc/pyproject.toml"
       - "xc/uv.lock"
@@ -27,6 +34,7 @@ jobs:
         working-directory: xc
     env:
       XCAGI_BROWSER_MCP_LIVE: "1"
+      XCMAX_BROWSER_REQUIRE_REAL: "1"
       XCAGI_SKIP_INTENT_LLM: "1"
     steps:
       - uses: actions/checkout@v4
@@ -41,20 +49,22 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install locked agent and MCP dependencies
         run: |
-          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv sync --locked --python 3.12 --extra server-api --extra dev --extra browser
           npm --prefix scripts/autonomy/runtime_tools/browser_mcp_deps ci --ignore-scripts --no-audit --no-fund
       - name: Verify the browser and run the original loopback contracts
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           export XCAGI_BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)"
           test -x "$XCAGI_BROWSER_EXECUTABLE_PATH"
+          export XCMAX_BROWSER_TEST_EXECUTABLE="$XCAGI_BROWSER_EXECUTABLE_PATH"
           mkdir -p "$RUNNER_TEMP/browser-mcp-live"
           "$XCAGI_BROWSER_EXECUTABLE_PATH" --version | tee "$RUNNER_TEMP/browser-mcp-live/browser-version.txt"
           export PYTHONPATH="$PWD"
           uv run --no-sync python -m pytest -q -o addopts= \
             -o junit_suite_name="$GITHUB_SHA" \
             --junitxml="$RUNNER_TEMP/browser-mcp-live/results.xml" \
-            tests/test_application/test_browser_mcp_live.py
+            tests/test_application/test_browser_mcp_live.py \
+            tests/test_application/test_browser_agent_e2e.py::test_approved_computer_browser_checks_real_control
           python - <<'PY'
           import os
           from pathlib import Path
@@ -62,7 +72,16 @@ jobs:
           report = Path(os.environ["RUNNER_TEMP"]) / "browser-mcp-live/results.xml"
           suite, = ElementTree.parse(report).findall("./testsuite")
           assert suite.get("name") == os.environ["GITHUB_SHA"]
-          assert int(suite.attrib["tests"]) >= 4
+          cases = suite.findall("testcase")
+          assert sum(case.get("classname", "").endswith("test_browser_mcp_live") for case in cases) >= 4
+          checkbox_cases = {
+              case.get("name") for case in cases
+              if case.get("classname", "").endswith("test_browser_agent_e2e")
+          }
+          assert checkbox_cases == {
+              "test_approved_computer_browser_checks_real_control[True]",
+              "test_approved_computer_browser_checks_real_control[False]",
+          }
           assert all(suite.attrib[key] == "0" for key in ("skipped", "failures", "errors"))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

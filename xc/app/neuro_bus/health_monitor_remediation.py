@@ -43,6 +43,7 @@ class HealthRemediationMixin:
         _remediation_handlers: dict[str, tuple[str, RemediationHandler]]
         _open_incidents: dict[str, str]
         _remediated_incidents: set[str]
+        _inflight_incidents: set[str]
         _checks: dict[str, Callable[[], HealthCheckResult]]
         _alerts: deque
         _active_alerts: dict[str, Alert]
@@ -202,7 +203,11 @@ class HealthRemediationMixin:
 
         # 健康结果：解除未决 incident，允许后续新 incident 再次尝试
         if result.status == HealthStatus.HEALTHY:
-            self._open_incidents.pop(component, None)
+            incident_id = self._open_incidents.get(component)
+            # 健康观测不得解除仍在执行 handler / 后置检查的 incident。
+            if incident_id is not None and incident_id not in self._inflight_incidents:
+                self._open_incidents.pop(component, None)
+                self._remediated_incidents.discard(incident_id)
             return RemediationOutcome(
                 component=component,
                 status="healthy",
@@ -218,6 +223,20 @@ class HealthRemediationMixin:
         entry = self._remediation_handlers.get(component)
         incident_id = self._get_or_create_incident(component)
         stream_id = self._stream_id_for(component, incident_id)
+
+        # 同一未决 incident 至多执行一次；注销 handler 也不解除已执行的未决状态。
+        if incident_id in self._remediated_incidents:
+            return RemediationOutcome(
+                component=component,
+                status="already_attempted",
+                incident_id=incident_id,
+                action_id=entry[0] if entry is not None else None,
+                reason_code=None,
+                handler_invoked=False,
+                recovered=False,
+                durable_receipts=self._store_durable(),
+                stream_id=stream_id,
+            )
 
         # 未注册 / 未知组件：绝不调用任何 handler
         if entry is None:
@@ -246,20 +265,6 @@ class HealthRemediationMixin:
 
         action_id, handler = entry
 
-        # 至少一次：同一未决 incident 不重复执行 handler
-        if incident_id in self._remediated_incidents:
-            return RemediationOutcome(
-                component=component,
-                status="already_attempted",
-                incident_id=incident_id,
-                action_id=action_id,
-                reason_code=None,
-                handler_invoked=False,
-                recovered=False,
-                durable_receipts=self._store_durable(),
-                stream_id=stream_id,
-            )
-
         # 自动化前置门（fail safe before automation）：
         # 事件存储缺失或写接收单失败 -> 不调用 handler、不报告恢复
         if not self._emit_receipt(
@@ -276,7 +281,24 @@ class HealthRemediationMixin:
             )
 
         self._remediated_incidents.add(incident_id)
+        self._inflight_incidents.add(incident_id)
+        try:
+            return await self._execute_remediation_attempt(
+                result, incident_id, stream_id, action_id, handler
+            )
+        finally:
+            # 取消/异常只解除在途标记，保留未决 incident 的执行去重。
+            self._inflight_incidents.discard(incident_id)
 
+    async def _execute_remediation_attempt(
+        self,
+        result: HealthCheckResult,
+        incident_id: str,
+        stream_id: str,
+        action_id: str,
+        handler: RemediationHandler,
+    ) -> RemediationOutcome:
+        component = result.component
         # 调用 handler（同步或异步），仅传入结构化结果
         try:
             if asyncio.iscoroutinefunction(handler):
@@ -333,6 +355,7 @@ class HealthRemediationMixin:
                     component, incident_id, action_id, stream_id, handler_invoked=True
                 )
             self._open_incidents.pop(component, None)
+            self._remediated_incidents.discard(incident_id)
             return RemediationOutcome(
                 component=component,
                 status="recovered",
