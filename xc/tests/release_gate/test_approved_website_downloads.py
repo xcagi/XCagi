@@ -11,7 +11,7 @@ import yaml
 
 XC = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(XC / "scripts/package"))
-from stage_approved_downloads import packages, stage_approved
+from stage_approved_downloads import packages, stage_approved, select_approved_build, public_cohort_matches
 
 
 @pytest.fixture
@@ -250,12 +250,22 @@ def test_native_receipts_must_cover_the_exact_installer(promotion, path, field, 
     assert not list(stage.iterdir())
 
 
-def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_approval():
+def test_real_workflow_reconciles_approved_builds_and_only_releases_credentials_after_approval():
     workflow = yaml.safe_load((XC.parent / ".github/workflows/publish-release.yml").read_text())
-    assert set(workflow[True]) == {"workflow_dispatch", "workflow_run"}
+    assert set(workflow[True]) == {"workflow_dispatch", "workflow_run", "push", "schedule"}
+    assert workflow[True]["push"]["paths"] == ["xc/config/download_release.json"]
     assert workflow[True]["workflow_run"]["workflows"] == ["Build All Packages"]
     job = workflow["jobs"]["publish"]
-    assert "github.event_name == 'workflow_dispatch'" in job["if"]
+    resolver = workflow["jobs"]["resolve-website"]
+    assert "github.event.workflow_run.conclusion == 'success'" in resolver["if"]
+    assert "github.event.workflow_run.head_repository.full_name == github.repository" in resolver["if"]
+    assert "refs/heads/main" in resolver["if"]
+    assert "select_approved_build" in resolver["steps"][1]["run"]
+    assert "public_cohort_matches" in resolver["steps"][1]["run"]
+    assert job["needs"] == "resolve-website"
+    assert job["if"] == "needs.resolve-website.outputs.ready == 'true'"
+    assert job["concurrency"]["group"] == "publish-release-website"
+    assert "SERVER_SSH_KEY" not in str(resolver)
     server = workflow["jobs"]["server-auto-update"]
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in server["if"]
     assert "github.event.workflow_run.conclusion == 'success'" in server["if"]
@@ -270,7 +280,7 @@ def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_
     assert "fhd-pack-release.sh" in str(server_steps)
     assert "fhd-push-release.sh" in str(server_steps)
     assert server_steps[-1]["env"]["FHD_PUSH_APPLY_NOW"] == "0"
-    assert "refs/heads/main" in job["if"] and "SERVER_SSH_KEY" not in job["env"]
+    assert "SERVER_SSH_KEY" not in job["env"]
     steps = job["steps"]
     downloads = [s for s in steps if s.get("name") == "Download accepted artifacts in parallel"]
     assert len(downloads) == 1
@@ -278,6 +288,7 @@ def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_
     assert body.count("steps.identity.outputs.") == 10 and "actions/artifacts/$id/zip" in body
     assert "build-artifacts.json" in body and "shasum -a 256" in body
     gate = next(i for i, s in enumerate(steps) if "stage_approved_downloads.py" in s.get("run", ""))
+    assert "--require-approved" in steps[gate]["run"]
     access = [i for i, s in enumerate(steps) if "SERVER_SSH_KEY" in s.get("env", {})]
     assert len(access) == 1 and access[0] > gate
     for step in steps:
@@ -331,3 +342,80 @@ def test_ios_invalid_original_or_version_receipt_leaves_stage_empty(promotion, c
     with pytest.raises(ValueError, match="iOS"):
         stage_approved(*promotion)
     assert not list(stage.iterdir())
+
+
+def test_automatic_promotion_uses_only_the_complete_approved_original(promotion):
+    catalog, artifacts, stage, version, sha, run, attempt = promotion
+    assert select_approved_build(catalog) == (version, sha, run, attempt)
+    stage_approved(*promotion, require_approved=True)
+    assert len(list(stage.iterdir())) == 6
+
+
+@pytest.mark.parametrize("change", ["empty", "missing", "unsigned", "wrong-attempt",
+                                    "unapproved", "candidate", "withdrawn", "mac-notarization"])
+def test_auto_does_not_promote_incomplete_or_unapproved_cohorts(promotion, change):
+    catalog, _, stage, *_ = promotion
+    release = catalog["release_history"][0]
+    rows = release["deliveries"]
+    if change == "empty":
+        rows.clear()
+    elif change == "missing":
+        rows.pop()
+    elif change == "unsigned":
+        rows[0]["signature"] = "unsigned"
+    elif change == "wrong-attempt":
+        rows[0]["build_run_attempt"] = 3
+    elif change == "unapproved":
+        rows[0]["evidence"].pop("authorization")
+    elif change == "candidate":
+        rows[0]["state"] = "candidate"
+    elif change == "withdrawn":
+        release["publication_state"] = "withdrawn"
+    else:
+        rows[1]["notarization"] = "unknown"
+    assert select_approved_build(catalog) is None
+    with pytest.raises(ValueError):
+        stage_approved(*promotion, require_approved=True)
+    assert not list(stage.iterdir())
+
+
+def test_auto_rejects_ambiguous_approved_builds(promotion):
+    catalog, _, stage, *_ = promotion
+    rows = catalog["release_history"][0]["deliveries"]
+    rows.extend([{**row, "source_sha": "b" * 40, "build_run_id": "45"} for row in rows])
+    with pytest.raises(ValueError, match="multiple authorized"):
+        select_approved_build(catalog)
+    assert not list(stage.iterdir())
+
+
+def test_auto_checks_native_windows_signature_not_just_catalog(promotion):
+    _, artifacts, stage, *_ = promotion
+    proof = artifacts / "windows/windows-signing-receipt.json"
+    record = json.loads(proof.read_text())
+    record.update(signature_status="unsigned", authenticode_status="NotSigned")
+    proof.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="signed Windows"):
+        stage_approved(*promotion, require_approved=True)
+    assert not list(stage.iterdir())
+
+
+def test_automatic_reconciliation_skips_only_the_exact_public_cohort(promotion):
+    catalog, _, _, version, sha, run, attempt = promotion
+    identity = (version, sha, run, attempt)
+    pointer = dict(download_version=version, git_sha=sha, build_workflow_run_id=run, release_ready=True)
+    names = {(p, a): name for p, a, _, _, name in packages(version)}
+    entries = {}
+    for row in catalog["release_history"][0]["deliveries"]:
+        name = names[row["platform"], row["arch"]]
+        entry = dict(filename=name, sha256=row["artifact_sha256"],
+                     url=f"https://xiu-ci.com/xcagi-v{version}/enterprise/{name}")
+        platform = row["platform"]
+        if platform == "macos":
+            entries.setdefault("mac", []).append(entry)
+        else:
+            entries[{"windows": "win", "harmonyos": "harmony"}.get(platform, platform)] = entry
+    manifest = dict(version=version, git_sha=sha, build_workflow_run_id=run, release_ready=True,
+                    channels={"official_download": {"enterprise": entries}})
+    assert public_cohort_matches(catalog, identity, pointer, manifest)
+    entries["win"]["sha256"] = "0" * 64
+    assert not public_cohort_matches(catalog, identity, pointer, manifest)

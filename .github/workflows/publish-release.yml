@@ -1,13 +1,18 @@
 name: Publish Release
 
 # Build All Packages already retains immutable per-platform candidate artifacts.
-# Only an explicitly requested, accepted catalog delivery may update the website.
+# Automatic promotion requires a complete, explicitly accepted and authorized catalog cohort.
 # Completed main builds also feed the existing management/server updater.
 on:
   workflow_run:
     workflows: [Build All Packages]
     types: [completed]
     branches: [main]
+  push:
+    branches: [main]
+    paths: [xc/config/download_release.json]
+  schedule:
+    - cron: "17 * * * *" # Reconcile approved deliveries after transient failures.
   workflow_dispatch:
     inputs:
       run_id:
@@ -23,19 +28,102 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: publish-release-${{ github.event_name == 'workflow_run' && 'server' || 'website' }}
-  cancel-in-progress: false
-
 jobs:
+  resolve-website:
+    if: >-
+      github.repository == 'xcagi/XCagi' &&
+      github.ref == 'refs/heads/main' && (
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'push' ||
+        github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.head_branch == 'main' &&
+         github.event.workflow_run.event == 'workflow_dispatch' &&
+         github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.resolve.outputs.ready }}
+      run_id: ${{ steps.resolve.outputs.run_id }}
+      run_attempt: ${{ steps.resolve.outputs.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: xc
+      - name: Resolve website promotion from current approval records
+        id: resolve
+        env:
+          EVENT: ${{ github.event_name }}
+          MANUAL_RUN: ${{ inputs.run_id }}
+          MANUAL_ATTEMPT: ${{ inputs.run_attempt }}
+          EVENT_RUN: ${{ github.event.workflow_run.id }}
+          EVENT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EVENT_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            [[ "$MANUAL_RUN" =~ ^[1-9][0-9]*$ && "$MANUAL_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+            printf 'ready=true\nrun_id=%s\nrun_attempt=%s\n' "$MANUAL_RUN" "$MANUAL_ATTEMPT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PYTHONPATH=xc/scripts/package python3 - <<'PY'
+          import json
+          import os
+          import re
+          import time
+          from pathlib import Path
+          from urllib.request import urlopen
+          from stage_approved_downloads import select_approved_build, public_cohort_matches
+
+          catalog = json.loads(Path("xc/config/download_release.json").read_text())
+          identity = select_approved_build(catalog)
+          if not identity:
+              print("No complete authorized original cohort; preserve the current public release.")
+              raise SystemExit(0)
+          version, sha, run, attempt = identity
+          if os.environ["EVENT"] == "workflow_run" and (
+              sha, run, attempt
+          ) != tuple(os.environ[key] for key in ("EVENT_SHA", "EVENT_RUN", "EVENT_ATTEMPT")):
+              print("This build is not the approved cohort; await catalog reconciliation.")
+              raise SystemExit(0)
+          def read_public(path):
+              with urlopen(f"https://xiu-ci.com/{path}?reconcile={time.time_ns()}", timeout=30) as response:
+                  data = response.read(4 * 1024 * 1024 + 1)
+                  if len(data) > 4 * 1024 * 1024:
+                      raise ValueError("public release metadata exceeds limit")
+                  return json.loads(data)
+          pointer = read_public("download-release.json")
+          current = pointer.get("download_version", "")
+          if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", current):
+              raise ValueError("current public release identity is unknown")
+          if tuple(map(int, current.split("."))) > tuple(map(int, version.split("."))):
+              print("Refusing to downgrade a newer public release.")
+              raise SystemExit(0)
+          if current == version:
+              manifest = read_public(f"xcagi-v{version}/manifest.json")
+              if not public_cohort_matches(catalog, identity, pointer, manifest):
+                  raise ValueError("same public version has conflicting original identity; reconcile before retry")
+              print("Exact original cohort already publicly published; no work needed.")
+              raise SystemExit(0)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"ready=true\nrun_id={run}\nrun_attempt={attempt}", file=output)
+          PY
+
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main'
+    needs: resolve-website
+    if: needs.resolve-website.outputs.ready == 'true'
+    concurrency:
+      group: publish-release-website
+      cancel-in-progress: false
     runs-on: [self-hosted, macOS, cn-relay]
     timeout-minutes: 180
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ inputs.run_id }}
-      RUN_ATTEMPT: ${{ inputs.run_attempt }}
+      RUN_ID: ${{ needs.resolve-website.outputs.run_id }}
+      RUN_ATTEMPT: ${{ needs.resolve-website.outputs.run_attempt }}
+      PUBLICATION_EVENT: ${{ github.event_name }}
       HOST: ${{ vars.FHD_PUSH_HOST || '119.27.178.147' }}
       SITE_ROOT: ${{ vars.XCMAX_PUBLIC_SITE_LIVE_ROOTS }}
     steps:
@@ -229,9 +317,11 @@ jobs:
           set -euo pipefail
           stage="stage/xcagi-v${VERSION}/enterprise"
           mkdir -p "$stage"
+          approval=()
+          if [[ "$PUBLICATION_EVENT" != workflow_dispatch ]]; then approval=(--require-approved); fi
           python3 xc/scripts/package/stage_approved_downloads.py \
             --catalog xc/config/download_release.json --artifacts artifacts --stage "$stage" \
-            --version "$VERSION" --sha "$RELEASE_SHA" --run "$RUN_ID" --attempt "$RUN_ATTEMPT"
+            --version "$VERSION" --sha "$RELEASE_SHA" --run "$RUN_ID" --attempt "$RUN_ATTEMPT" ${approval[@]+"${approval[@]}"}
           python3 xc/scripts/package/generate-download-manifest.py \
             --version "$VERSION" --official-download-only --generated-at "$BUILT_AT" \
             --release-dir stage \
@@ -415,6 +505,9 @@ jobs:
 
   server-auto-update:
     name: Hand off management console to existing server updater
+    concurrency:
+      group: publish-release-server
+      cancel-in-progress: false
     if: >-
       github.event_name == 'workflow_run' &&
       github.repository == 'xcagi/XCagi' &&
