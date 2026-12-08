@@ -528,3 +528,89 @@ def test_browser_address_limit_does_not_change_regular_tool_limits(monkeypatch):
     assert applied[resource.RLIMIT_NOFILE][0] == 256
     workers.boundary._apply_resource_limits()
     assert applied[resource.RLIMIT_AS][0] == 2048 * 1024 * 1024
+
+
+@pytest.mark.parametrize("clean", [True, False])
+def test_identity_retirement_does_not_hold_other_scopes_or_release_capacity(monkeypatch, clean):
+    entered, release = threading.Event(), threading.Event()
+
+    class ExistingWorker:
+        fingerprint = "original"
+        lost = False
+        clean = None
+
+        def close(self):
+            assert self.lost
+            entered.set()
+            assert release.wait(5)
+            self.clean = clean
+            return clean
+
+        def call(self, *_args):
+            assert not self.lost
+            return {"success": True}
+
+    class HotWorker(ExistingWorker):
+        def close(self):
+            pytest.fail("unrelated worker must remain live")
+
+    config = SimpleNamespace(
+        name="browser-retirement",
+        max_sessions=5,
+        session_start_tools=["browser_snapshot"],
+    )
+    step = SimpleNamespace(tool_id="browser-tool", action="browser_snapshot")
+    retiring = ExistingWorker()
+    entries = {
+        (config.name, "old"): retiring,
+        **{(config.name, str(i)): HotWorker() for i in range(4)},
+    }
+    monkeypatch.setattr(workers, "_WORKERS", entries)
+    monkeypatch.setattr(workers.boundary, "_process_namespace_matches", lambda: True)
+    monkeypatch.setattr(registry, "mcp_session_scope", lambda ctx: ctx["scope"])
+    monkeypatch.setattr(
+        registry,
+        "browser_session_outputs",
+        lambda ctx, _tool: (
+            [{"server": config.name, "session_id": ctx["session_id"]}]
+            if ctx.get("session_id")
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        workers, "_connection_identity", lambda _config, ctx: (ctx["fingerprint"], "sqlite://")
+    )
+    monkeypatch.setattr(
+        workers, "_BrowserWorker", lambda *_args: pytest.fail("unexpected new worker")
+    )
+
+    def invoke(scope, fingerprint="original", session_id=""):
+        return workers.execute_browser_isolated(
+            SimpleNamespace(),
+            step,
+            {"scope": scope, "fingerprint": fingerprint, "session_id": session_id},
+            time.monotonic() + 2,
+            config,
+        )
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        future = pool.submit(invoke, "old", "changed", "original-generation")
+        try:
+            assert entered.wait(2)
+            assert retiring.lost and retiring.clean is None
+            assert entries[(config.name, "old")] is retiring
+            reads = [pool.submit(invoke, str(i)) for i in range(4)]
+            assert [read.result(timeout=2) for read in reads] == [{"success": True}] * 4
+            limited = pool.submit(invoke, "new").result(timeout=2)
+            assert limited["error_code"] == "mcp_session_limit"
+            assert not future.done()
+        finally:
+            release.set()
+        result = future.result(timeout=2)
+
+    assert result == workers._failure(
+        "mcp_session_lost" if clean else "tool_cleanup_unresolved",
+        session_id="original-generation",
+    )
+    assert entries[(config.name, "old")] is retiring
+    assert retiring.clean is clean
