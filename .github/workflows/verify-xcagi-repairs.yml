@@ -1,0 +1,129 @@
+name: Verify XCagi repair candidates
+
+on:
+  push:
+    branches: ['verify/xcagi-repairs-20261209']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - suite: release
+            head: 'ad5bb74f75556113f275dd58651da1e9c62b6b4a'
+            backend: >-
+              tests/release_gate/test_approved_website_downloads.py
+              tests/release_gate/test_public_release_transaction.py
+              tests/release_gate/test_public_release_legacy.py
+              tests/release_gate/test_public_site_pointer_targets.py
+              tests/release_gate/test_public_pointer_promotion.py
+              tests/release_gate/test_publish_release_handshake.py
+            frontend: ''
+          - suite: history
+            head: '449f8c44fa0507875c983784af0f1e71650b7d2f'
+            backend: >-
+              tests/test_application/test_super_employee_ack_fairness.py
+              tests/test_application/test_super_employee_dispatch_recovery.py
+              tests/test_application/test_super_employee_history_index.py
+              tests/test_application/test_super_employee_components.py
+              tests/test_application/test_para_original_request_recovery.py
+              tests/test_routes/test_mobile_super_employee_receipts.py
+            frontend: ''
+          - suite: admin
+            head: 'f5902c4465fe97e5b2332e20e99c637a829b97ec'
+            backend: >-
+              tests/test_services/test_xcmax_sync_service.py
+              tests/test_services/test_xcmax_sync_dal_boundary.py
+              tests/test_services/test_xcmax_sync_pull_page.py
+              tests/test_sync_outbox_scheduler.py
+              tests/test_application/test_maintenance_console.py
+              tests/test_routes/test_xcmax_sync_receive_auth.py
+              tests/test_routes/test_xcmax_admin_extended.py::TestSyncStatusRoute
+              tests/test_routes/test_xcmax_admin_ext3.py::TestSyncStatus
+              tests/routes/test_xcmax_admin.py::TestSyncStatus
+              tests/test_routes/test_xcmax_admin_component_boundaries.py
+            frontend: >-
+              src/components/MaintenanceExecutionPanel.test.ts
+              src/composables/adminStatusObservation.test.js
+              src/components/XCmaxAdminOpsTab.admin-console.test.ts
+          - suite: scm
+            head: 'cdf746155fe5cf881b32e81afc2411fdf5692db9'
+            backend: >-
+              tests/test_deep_mods/test_scm_procurement.py
+              tests/test_deep_mods/test_scm_workspace.py
+              tests/test_application/test_registered_capabilities.py
+            frontend: >-
+              tests/scmSupplyPlanPage.test.js
+          - suite: workbench
+            head: 'b6845bdd230779a175618556a2f1bd1e2bd13e52'
+            backend: >-
+              tests/test_dev/test_para_issue_dispatch.py
+              tests/test_dev/test_original_pr_promotion.py
+            frontend: >-
+              src/stores/agentTaskCenter.test.ts
+              src/components/employeeWorkspace/EmployeeWorkspaceLoopConsole.test.ts
+              src/components/chat/chatFailureRecovery.test.ts
+              src/api/agentRuns.test.ts
+          - suite: durable
+            head: 'c45b78df3818d97e4db96179fc0f61d113191f57'
+            backend: tests/test_routes/test_platform_model_proxy.py
+            frontend: >-
+              src/api/macControl.test.ts
+              tests/macControlPanel.test.ts
+              src/components/MacControlPanel.admin-console.test.ts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.head }}
+          persist-credentials: false
+      - name: Confirm exact source revision
+        env:
+          EXPECTED_SHA: ${{ matrix.head }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked Python dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run repository pytest targets
+        working-directory: xc
+        env:
+          PYTHON_TESTS: ${{ matrix.backend }}
+        run: |
+          read -ra targets <<< "$PYTHON_TESTS"
+          uv run --no-sync pytest -q --tb=short --junitxml="$RUNNER_TEMP/backend.xml" "${targets[@]}"
+      - name: Verify pinned market sources and run market receipt tests
+        if: ${{ !cancelled() && matrix.suite == 'durable' }}
+        run: |
+          xc/.venv/bin/python xc/scripts/dev/modstore_contract.py --verify-repo .
+          venv_python="$GITHUB_WORKSPACE/xc/.venv/bin/python"
+          cd '成都修茈科技有限公司/MODstore_deploy'
+          "$venv_python" -m pytest -q --tb=short tests/test_mac_control.py
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() && matrix.frontend != '' }}
+        with:
+          node-version: '24'
+      - name: Install locked frontend dependencies
+        if: ${{ !cancelled() && matrix.frontend != '' }}
+        working-directory: xc/frontend
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: npm ci --no-audit --no-fund
+      - name: Run repository Vitest targets
+        if: ${{ !cancelled() && matrix.frontend != '' }}
+        working-directory: xc/frontend
+        env:
+          VUE_TESTS: ${{ matrix.frontend }}
+        run: |
+          read -ra targets <<< "$VUE_TESTS"
+          npm test -- --maxWorkers=1 "${targets[@]}"
