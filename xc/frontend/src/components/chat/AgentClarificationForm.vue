@@ -2,16 +2,20 @@
   <form class="agent-clarification" @submit.prevent="submit">
     <p>{{ question.question }}</p>
     <template v-if="supported">
-      <label v-for="field in question.fields" :key="field.key">
+      <label v-for="field in question.fields" :key="questionIdentity + field.key">
         {{ field.label }}
-        <select v-if="field.options?.length" v-model="answers[field.key]" required :disabled="busy || submitted">
+        <template v-if="field.input_kind === 'workbook_upload'">
+          <input type="file" :accept="field.accept" :disabled="busy || submitted" @change="selectWorkbook($event, field)" />
+          <span v-if="uploading" role="status">正在上传工作簿…</span>
+        </template>
+        <select v-else-if="field.options?.length" v-model="answers[field.key]" required :disabled="busy || submitted">
           <option :value="undefined" disabled>请选择</option>
           <option v-for="option in field.options" :key="option" :value="option">{{ option }}</option>
         </select>
         <input v-else v-model="answers[field.key]" :type="field.type === 'number' || field.type === 'integer' ? 'number' : 'text'"
           :step="field.type === 'integer' ? 1 : 'any'" required :disabled="busy || submitted" />
       </label>
-      <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || submitted">
+      <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || submitted || uploading || (needsWorkbook && !uploadId)">
         {{ submitted ? '已提交，等待任务继续' : busy ? '正在提交…' : '补充信息并继续' }}
       </button>
     </template>
@@ -21,31 +25,82 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { agentRunsApi } from '@/api/agentRuns'
+import { uploadChatArtifactsDetailed } from '@/utils/chatArtifactContext'
 
+interface ClarificationField {
+  key: string
+  label: string
+  type: string
+  options?: string[]
+  input_kind?: string
+  accept?: string
+  max_bytes?: number
+}
 export interface ClarificationQuestion {
   step_id: string
   question: string
-  fields: Array<{ key: string; label: string; type: string; options?: string[] }>
+  fields: ClarificationField[]
 }
 const props = defineProps<{ runId: string; question: ClarificationQuestion }>()
 const answers = reactive<Record<string, string | number>>({})
 const busy = ref(false)
 const submitted = ref(false)
+const uploading = ref(false)
+const uploadId = ref('')
+const needsWorkbook = computed(() => props.question.fields.some(field => field.input_kind === 'workbook_upload'))
+let uploadAttempt = 0
 const error = ref('')
 const supported = computed(() => props.question.fields?.length > 0 && props.question.fields.every(field => ['string', 'number', 'integer'].includes(field.type)))
 const questionIdentity = computed(() => JSON.stringify([props.runId, props.question.step_id, props.question.question, props.question.fields]))
 let revision = 0
 watch(questionIdentity, () => {
   revision++
+  uploadAttempt++
+  uploading.value = false
+  uploadId.value = ''
   busy.value = false
   Object.keys(answers).forEach(key => delete answers[key])
   submitted.value = false
   error.value = ''
 })
+onBeforeUnmount(() => { revision++; uploadAttempt++ })
+async function selectWorkbook(event: Event, field: ClarificationField) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const attempt = ++uploadAttempt
+  const identity = questionIdentity.value
+  const current = () => attempt === uploadAttempt && identity === questionIdentity.value
+  uploading.value = false
+  uploadId.value = ''
+  delete answers[field.key]
+  error.value = ''
+  if (!file) return
+  if (input.files?.length !== 1 || !/\.xlsx$/i.test(file.name) || file.size === 0
+    || !field.max_bytes || file.size > field.max_bytes) {
+    input.value = ''
+    error.value = '请选择一份符合大小限制的 XLSX 工作簿'
+    return
+  }
+  uploading.value = true
+  try {
+    const rows = await uploadChatArtifactsDetailed([file], current, () => {})
+    if (!current()) return
+    if (rows.length !== 1 || !rows[0].uploadId) throw new Error()
+    uploadId.value = rows[0].uploadId
+    answers[field.key] = rows[0].uploadId
+  } catch {
+    if (current()) {
+      input.value = ''
+      error.value = '工作簿上传失败，请重新选择'
+    }
+  } finally {
+    if (current()) uploading.value = false
+  }
+}
 async function submit() {
-  if (busy.value || submitted.value || !supported.value) return
+  if (busy.value || submitted.value || uploading.value || (needsWorkbook.value && !uploadId.value) || !supported.value) return
   const parameters: Record<string, unknown> = {}
   for (const field of props.question.fields) {
     const value = answers[field.key]
@@ -64,7 +119,9 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    const response = await agentRunsApi.answerClarification(props.runId, { step_id: props.question.step_id, parameters })
+    const response = await agentRunsApi.answerClarification(props.runId, {
+      step_id: props.question.step_id, parameters, ...(needsWorkbook.value ? { file_upload_id: uploadId.value } : {}),
+    })
     if (activeRevision !== revision) return
     if (response.success === false) throw new Error(response.message || '提交失败，请重试')
     submitted.value = true

@@ -2,6 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentClarificationForm from './AgentClarificationForm.vue'
 const answer = vi.hoisted(() => vi.fn())
+const upload = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/chatArtifactContext', () => ({ uploadChatArtifactsDetailed: upload }))
 vi.mock('@/api/agentRuns', () => ({ agentRunsApi: { answerClarification: answer } }))
 const question = { step_id: 's1', question: '请提供客户', fields: [{ key: 'unit_name', label: '客户单位', type: 'string' }] }
 describe('clarification form', () => {
@@ -87,6 +89,66 @@ it('clears an earlier choice when the original question receives different optio
   await wrapper.get('select').setValue('expense')
   await wrapper.setProps({ question: { ...choiceQuestion, fields: [{...choiceQuestion.fields[0], options: ['receipt']}] } })
   expect((wrapper.get('select').element as HTMLSelectElement).selectedIndex).toBe(0)
+  await wrapper.get('form').trigger('submit')
+  expect(answer).not.toHaveBeenCalled()
+})
+
+const workbook = { step_id: 'file-step', question: '请选择工作簿', fields: [
+  { key: 'file_path', label: '工作簿', type: 'string', input_kind: 'workbook_upload', accept: '.xlsx', max_bytes: 256 },
+] }
+
+async function choose(wrapper: ReturnType<typeof mount>, file?: File) {
+  const input = wrapper.get('input[type=file]')
+  Object.defineProperty(input.element, 'files', { value: file ? [file] : [], configurable: true })
+  await input.trigger('change')
+}
+
+it('submits one confirmed upload to the original run and step, then prevents repeats', async () => {
+  answer.mockReset().mockResolvedValue({ success: true })
+  upload.mockReset().mockResolvedValue([{ id: 'artifact', uploadId: 'owned-upload' }])
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'book-run', question: workbook } })
+  expect(wrapper.get('input').attributes('accept')).toBe('.xlsx')
+  expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  await choose(wrapper, new File(['sample'], 'source.xlsx'))
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('已提交')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(answer).toHaveBeenCalledWith('book-run', {
+    step_id: 'file-step', file_upload_id: 'owned-upload', parameters: { file_path: 'owned-upload' },
+  })
+  await wrapper.get('form').trigger('submit')
+  expect(answer).toHaveBeenCalledTimes(1)
+})
+
+it('ignores a late upload after switching the question', async () => {
+  let finish!: (rows: { id: string; uploadId: string }[]) => void
+  upload.mockReset().mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  answer.mockReset()
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'book-run', question: workbook } })
+  await choose(wrapper, new File(['sample'], 'first.xlsx'))
+  await wrapper.get('form').trigger('submit')
+  await wrapper.setProps({ question: { ...workbook, step_id: 'new-file-step' } })
+  finish([{ id: 'artifact', uploadId: 'earlier' }])
+  await flushPromises()
+  await wrapper.get('form').trigger('submit')
+  expect(answer).not.toHaveBeenCalled()
+  expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+})
+
+it('blocks empty, invalid, oversize and unsuccessful workbook selections', async () => {
+  answer.mockReset()
+  upload.mockReset().mockResolvedValue([{ id: 'artifact-without-owned-upload' }])
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'book-run', question: workbook } })
+  for (const file of [undefined, new File([], 'empty.xlsx'), new File(['row'], 'wrong.csv'),
+    new File(['x'.repeat(257)], 'large.xlsx')]) {
+    await choose(wrapper, file)
+    await wrapper.get('form').trigger('submit')
+  }
+  expect(upload).not.toHaveBeenCalled()
+  await choose(wrapper, new File(['sample'], 'source.xlsx'))
+  await flushPromises()
+  expect(wrapper.get('[role=alert]').text()).toContain('上传失败')
   await wrapper.get('form').trigger('submit')
   expect(answer).not.toHaveBeenCalled()
 })
