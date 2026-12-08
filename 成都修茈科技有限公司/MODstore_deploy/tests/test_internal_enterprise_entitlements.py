@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("mod_id", ["coating-industry", "xcagi-bi"])
+@pytest.mark.parametrize("mod_id", ["coating-industry", "xcagi-bi", "xcagi-hrm"])
 def test_internal_ensure_enterprise_profile_grants_only_requested_mods(client, monkeypatch, mod_id):
     monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "unit-test-internal-key")
 
@@ -16,6 +16,7 @@ def test_internal_ensure_enterprise_profile_grants_only_requested_mods(client, m
 
     username = f"enterprise-grant-{uuid.uuid4().hex[:10]}"
     user = register_user(username, "pass123", f"{username}@example.com")
+    assert mod_id not in get_user_mod_ids(int(user.id))
 
     res = client.post(
         "/api/internal/cs-intake/ensure-enterprise-profile",

@@ -135,6 +135,7 @@ export type DeployCheckData = {
     reachable?: boolean;
   };
   enterprise: {
+    health_status?: 'healthy' | 'degraded' | 'unhealthy' | null;
     reachable?: boolean;
     version?: string;
     deploy_sha256?: string;
