@@ -54,6 +54,7 @@ class CliExecutionError(RuntimeError):
                 "workspace": "工作区准备失败",
                 "verification": "验证未通过",
                 "publication": "发布失败",
+                "cleanup": "已发布，工作区仍需核对",
             }.get(stage, "执行失败")
             code = f"development_{reason}"
         elif reason.startswith("idle:"):

@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -433,6 +434,88 @@ def test_external_copy_retries_retained_snapshot(tmp_path, monkeypatch):
     unavailable.unlink()
     scheduler._retry_external_backups(backups)
     assert (unavailable / source.name).read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("damage", ["header", "valid_other_data"])
+def test_scheduler_repairs_equal_metadata_and_restores_external_snapshot(tmp_path, monkeypatch, damage):
+    from app.desktop_runtime import backup_scheduler as scheduler
+    from app.desktop_runtime.migrate import recover_if_corrupt
+
+    local = ensure_desktop_dirs(tmp_path / "local")
+    recovery = ensure_desktop_dirs(tmp_path / "recovery")
+    monkeypatch.setenv("XCAGI_EXTERNAL_BACKUP_DIR", str(recovery["backups"]))
+    # A weekly snapshot also counts as today's backup on a Sunday.
+    stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
+    source = _make_backup_file(local["backups"], "v1-weekly", stamp)
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute("INSERT INTO backup_fixture VALUES (731)")
+    scheduler._run_once(local["root"])
+    external = recovery["backups"] / source.name
+    assert external.read_bytes() == source.read_bytes()
+    with patch.object(scheduler, "_copy_backup_atomic") as publish:
+        scheduler._run_once(local["root"])
+        publish.assert_not_called()
+
+    if damage == "header":
+        with external.open("r+b") as stream:
+            stream.write(b"broken")
+    else:
+        with closing(sqlite3.connect(external)) as db, db:
+            db.execute("UPDATE backup_fixture SET id=147")
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    original = source.stat()
+    os.utime(external, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert external.stat().st_size == original.st_size
+    assert external.stat().st_mtime_ns == original.st_mtime_ns
+    assert external.read_bytes() != source.read_bytes()
+
+    scheduler._run_once(local["root"])
+    assert external.read_bytes() == source.read_bytes()
+    damaged_live = recovery["data"] / "xcagi.db"
+    damaged_live.write_bytes(b"damaged synthetic live database")
+    assert recover_if_corrupt(recovery["root"]) == {"action": "restored", "detail": source.name}
+    with closing(sqlite3.connect(damaged_live)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert db.execute("SELECT id FROM backup_fixture").fetchall() == [(731,)]
+
+
+@pytest.mark.parametrize("fault", ["wrong_bytes", "write_error"])
+def test_unverified_staged_external_copy_keeps_old_file_and_retries(tmp_path, monkeypatch, caplog, fault):
+    from app.desktop_runtime import backup_scheduler as scheduler
+
+    source = _make_backup_file(tmp_path / "local", "v1", "20261206120000")
+    external_dir = tmp_path / "external"
+    external = _make_backup_file(external_dir, "v1", "20261206120000")
+    with closing(sqlite3.connect(external)) as db, db:
+        db.execute("INSERT INTO backup_fixture VALUES (9)")
+    old_bytes = external.read_bytes()
+    monkeypatch.setenv("XCAGI_EXTERNAL_BACKUP_DIR", str(external_dir))
+
+    def damaged_copy(original, temporary):
+        if fault == "write_error":
+            temporary.write_bytes(b"partial")
+            raise OSError("simulated write failure")
+        data = original.read_bytes()
+        temporary.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+
+    with patch.object(scheduler.shutil, "copy2", side_effect=damaged_copy):
+        scheduler._retry_external_backups(source.parent)
+    assert external.read_bytes() == old_bytes
+    assert "external backup sync failed" in caplog.text
+    assert list(external_dir.iterdir()) == [external]
+
+    scheduler._retry_external_backups(source.parent)
+    assert external.read_bytes() == source.read_bytes()
+
+
+def test_external_backup_in_source_directory_is_left_in_place(tmp_path, monkeypatch):
+    from app.desktop_runtime import backup_scheduler as scheduler
+
+    source = _make_backup_file(tmp_path, "v1", "20261206120000")
+    monkeypatch.setenv("XCAGI_EXTERNAL_BACKUP_DIR", str(source.parent))
+    with patch.object(scheduler, "_copy_backup_atomic") as publish:
+        scheduler._retry_external_backups(source.parent)
+        publish.assert_not_called()
 
 
 def test_scheduler_retries_weekly_copy_with_existing_daily(tmp_path, monkeypatch):

@@ -1,9 +1,9 @@
 {
   "id": "agricultural-products-distribution-industry",
   "name": "农产品流通行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "产地批次到货验收支持分批确认、差异登记与回执查询。",
+  "description": "产地批次到货验收支持分批确认、分级重量平衡、差异登记与回执查询。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -86,6 +86,12 @@
         "label": "产地批次到货验收",
         "icon": "fa-briefcase",
         "path": "/mod/agricultural-products-distribution-industry/handover"
+      },
+      {
+        "id": "agricultural-products-distribution-industry-grading",
+        "label": "分级到货验收",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/agricultural-products-distribution-industry/grading"
       }
     ],
     "routes": "frontend/routes",

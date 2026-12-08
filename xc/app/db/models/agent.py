@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Index, Integer, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.db_base import Base
@@ -24,6 +24,13 @@ class AgentRunRecord(Base):
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
     updated_at: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+
+
+@event.listens_for(AgentRunRecord.__table__, "after_create")
+def _install_cron_discovery_index(table, connection, **kwargs):
+    from app.db.cron_discovery_index import install
+
+    install(connection)
 
 
 class AgentTaskRecord(Base):

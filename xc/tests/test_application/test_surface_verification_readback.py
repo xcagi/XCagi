@@ -210,6 +210,7 @@ def test_download_events_share_content_but_keep_original_step_binding(owner, tmp
         int(item.context["user_id"]),
         str(item.context["tenant_id"]),
         execution_surface_binding(item.run, item.step.params, item.context),
+        expected_download_steps={i: step.get("tab", "main") for i, step in enumerate(plan["steps"])},
     )
     first, second = output["downloads"]
     file, receipt = output["artifacts"]

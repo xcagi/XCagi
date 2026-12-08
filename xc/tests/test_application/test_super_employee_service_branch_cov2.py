@@ -1836,12 +1836,13 @@ class TestRemoveWorktree:
     def test_calls_git_worktree_remove(self, tmp_path) -> None:
         svc = _make_svc(tmp_path, cli_runner=_null_runner)
         with patch.object(svc, "_git") as mock_git:
-            mock_git.return_value = MagicMock()
-            svc._remove_worktree(str(tmp_path), "/wt/path")
-            mock_git.assert_called_once()
-            args = mock_git.call_args
-            assert "worktree" in args.args
-            assert "remove" in args.args
+            mock_git.side_effect = [
+                subprocess.CompletedProcess([], 0, "", ""),
+                subprocess.CompletedProcess([], 0, "refs/remotes/origin/fixture", ""),
+                subprocess.CompletedProcess([], 0, "", ""),
+            ]
+            assert svc._remove_worktree(str(tmp_path), "/wt/path") == "removed"
+            assert mock_git.call_args.args == (str(tmp_path), "worktree", "remove", "/wt/path")
 
     def test_exception_swallowed(self, tmp_path) -> None:
         svc = _make_svc(tmp_path, cli_runner=_null_runner)

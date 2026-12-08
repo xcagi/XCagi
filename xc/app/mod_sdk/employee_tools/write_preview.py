@@ -241,7 +241,14 @@ def require_same_target(expected: os.stat_result | None, current: os.stat_result
         or current.st_nlink != 1
         or not stat.S_ISREG(current.st_mode)
         or not os.path.samestat(expected, current)
-        or expected.st_ctime_ns != current.st_ctime_ns
+        or expected.st_mtime_ns != current.st_mtime_ns
+        or (expected.st_mode & stat.S_IWUSR) != (current.st_mode & stat.S_IWUSR)
+        # Windows path stat and fstat can expose different meanings of ctime.
+        or (
+            expected.st_birthtime_ns != current.st_birthtime_ns
+            if os.name == "nt"
+            else expected.st_ctime_ns != current.st_ctime_ns
+        )
     ):
         raise SnapshotTargetBlocked("snapshot_target_changed")
 

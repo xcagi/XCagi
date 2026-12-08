@@ -1,0 +1,48 @@
+name: Attachment upload performance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/attachment-ingest-performance.yml
+      - xc/scripts/dev/benchmark_attachment_ingest.py
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        concurrency: [1, 4, 16]
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify cancellation and original workbook receipts
+        run: >-
+          uv run --no-sync pytest -q tests/test_routes/test_attachment_worker_cancellation.py
+          tests/test_routes/test_attachment_artifacts_ownership.py tests/test_attachment_upload_references.py
+      - name: Measure complete uploads and concurrent health requests
+        env:
+          PYTHONPATH: .
+        run: >-
+          uv run --no-sync python scripts/dev/benchmark_attachment_ingest.py
+          --concurrency ${{ matrix.concurrency }} --output performance.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: attachment-upload-${{ matrix.concurrency }}-${{ github.sha }}
+          path: xc/performance.json
+          if-no-files-found: error

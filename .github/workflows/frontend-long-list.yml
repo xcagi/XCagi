@@ -1,0 +1,99 @@
+name: Frontend long-list Chromium comparison
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_sha:
+        description: Baseline commit (full SHA)
+        required: true
+        type: string
+      candidate_sha:
+        description: Candidate commit (full SHA)
+        required: true
+        type: string
+  pull_request:
+    paths: &paths
+      - '.github/workflows/frontend-long-list.yml'
+      - 'xc/scripts/ci/measure_long_list.sh'
+      - 'xc/frontend/list-perf/**'
+      - 'xc/frontend/src/components/DataTable.vue'
+      - 'xc/frontend/playwright.long-list-perf.config.ts'
+      - 'xc/frontend/vite.config.js'
+      - 'xc/frontend/vite/**'
+      - 'xc/frontend/vite-polyfill.cjs'
+      - 'xc/frontend/package*.json'
+  push:
+    branches: [main]
+    paths: *paths
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BASELINE: ${{ inputs.baseline_sha || github.event.pull_request.base.sha || github.event.before }}
+      CANDIDATE: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+      EVIDENCE: ${{ github.workspace }}/long-list-evidence
+    steps:
+      - name: Validate both commit identities
+        shell: bash
+        run: |
+          [[ "$BASELINE" =~ ^[0-9a-f]{40}$ && "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BASELINE" != "$CANDIDATE" && "$BASELINE" != 0000000000000000000000000000000000000000 ]]
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            xc/scripts/ci
+            xc/frontend/list-perf
+      - uses: actions/checkout@v4
+        with:
+          path: baseline
+          ref: ${{ env.BASELINE }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+      - name: Install both locked frontends and browsers
+        shell: bash
+        env:
+          # This Vue/Chromium fixture does not load the native ONNX inference backend.
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          for side in baseline candidate; do
+            mkdir -p "$EVIDENCE/$side"
+            (cd "$side/xc/frontend" && npm ci --no-audit --no-fund && node node_modules/playwright/cli.js install --with-deps chromium) 2>&1 | tee "$EVIDENCE/$side/install.log"
+          done
+      - name: Comparator positive and negative controls
+        shell: bash
+        run: node --test harness/xc/frontend/list-perf/compare-memory.test.mjs | tee "$EVIDENCE/comparator-controls.log"
+      - name: Measure original baseline fixture
+        id: measure_base
+        continue-on-error: true
+        run: bash harness/xc/scripts/ci/measure_long_list.sh baseline baseline "$BASELINE" "$EVIDENCE"
+      - name: Measure original candidate fixture
+        id: measure_candidate
+        continue-on-error: true
+        run: bash harness/xc/scripts/ci/measure_long_list.sh candidate candidate "$CANDIDATE" "$EVIDENCE"
+      - name: Verify both measurements and compare the raw curves
+        env:
+          BASE_STATUS: ${{ steps.measure_base.outcome }}
+          CANDIDATE_STATUS: ${{ steps.measure_candidate.outcome }}
+        run: |
+          [[ "$BASE_STATUS" == success && "$CANDIDATE_STATUS" == success ]]
+          node harness/xc/frontend/list-perf/compare-memory.mjs "$EVIDENCE" "$BASELINE" "$CANDIDATE"
+      - name: Archive raw curves, environment and comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-list-${{ env.BASELINE }}-${{ env.CANDIDATE }}-${{ github.run_attempt }}
+          path: long-list-evidence/
+          if-no-files-found: error
+          retention-days: 14

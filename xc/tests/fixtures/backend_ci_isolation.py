@@ -62,14 +62,25 @@ def set_enterprise_autonomy_level(owner, level):
 @pytest.fixture
 def trusted_actor(tmp_path, monkeypatch):
     """Opt-in real host sessions, role grants and Principal binding for tool tests."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'trusted-actors.sqlite'}",
+        poolclass=NullPool,
+        connect_args={"check_same_thread": False},
+    )
+    yield from trusted_actors_on_engine(engine, monkeypatch)
+
+
+def trusted_actors_on_engine(engine, monkeypatch):
+    """Install real actors and sessions in the same isolated database as their task ledger."""
     import json
     import uuid
     from datetime import timedelta
     from types import SimpleNamespace
 
-    from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import NullPool
     from starlette.requests import Request
 
     from app import db as host_db
@@ -86,13 +97,6 @@ def trusted_actor(tmp_path, monkeypatch):
     # Lazy imports during another test's resolver patch must not retain its fake actor.
     # This fixture exercises the real resolver against its real session rows.
     monkeypatch.setattr(agent_principal, "resolve_session_user", dependencies.resolve_session_user)
-    # NullPool closes each checkout on session return, so dispose cannot leave
-    # QueuePool leftovers to be collected as unclosed sqlite connections.
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'trusted-actors.sqlite'}",
-        poolclass=NullPool,
-        connect_args={"check_same_thread": False},
-    )
     monkeypatch.setenv("DATABASE_URL", str(engine.url))
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
