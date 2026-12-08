@@ -38,7 +38,10 @@ logger = logging.getLogger(__name__)
 
 
 def _has_personal_plan(user: MobilePrincipal) -> bool:
-    return getattr(user, "account_tier", None) == "personal"
+    from app.enterprise.mod_entitlements import _user_has_personal_plan
+    from app.mod_sdk.product_skus import resolve_product_sku
+
+    return resolve_product_sku() == "personal" or _user_has_personal_plan(user)
 
 
 def _personal_mod_denied() -> JSONResponse:

@@ -112,6 +112,13 @@ def install_aux_employee_pack_from_repo_seed(
     pack_id: str, *, activate: bool = True
 ) -> tuple[bool, str]:
     """无远端 zip 时，从仓库内置 mods/<pack_id> 复制到用户 mods 根。"""
+    from app.enterprise.mod_entitlements import (
+        PERSONAL_MOD_INSTALL_DENIED,
+        personal_mod_install_blocked,
+    )
+
+    if personal_mod_install_blocked():
+        return False, PERSONAL_MOD_INSTALL_DENIED
     requested = str(pack_id or "").strip()
     pid = next(
         (candidate for candidate in AUX_EMPLOYEE_PACK_MOD_IDS if candidate == requested), None

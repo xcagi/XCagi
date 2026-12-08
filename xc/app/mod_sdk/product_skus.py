@@ -70,7 +70,7 @@ SKU_EXCLUDED_FROM_BUNDLE: frozenset[str] = frozenset(
     }
 )
 
-_ERP_BLOCKED_MESSAGE = "当前个人版不含 ERP 权益。使用可选 ERP 模块需具备企业软件及相应业务授权。"
+_PERSONAL_MOD_BLOCKED_MESSAGE = "个人免费版不支持业务 Mod，请开通企业软件及相应业务授权。"
 
 
 def normalize_product_sku(raw: str | None) -> ProductSku | None:
@@ -154,12 +154,14 @@ def is_mod_blocked_for_sku(mod_id: str, sku: ProductSku | None = None) -> bool:
     key = sku or resolve_product_sku()
     if not key:
         return False
+    if key == "personal" and mod_id not in bundled_mod_ids_for_sku("personal"):
+        return True
     return mod_id in blocked_mod_ids_for_sku(key)
 
 
 def assert_mod_allowed_for_sku(mod_id: str, sku: ProductSku | None = None) -> None:
     if is_mod_blocked_for_sku(mod_id, sku):
-        raise PermissionError(_ERP_BLOCKED_MESSAGE)
+        raise PermissionError(_PERSONAL_MOD_BLOCKED_MESSAGE)
 
 
 def assert_bootstrap_edition_allowed(requested_edition: str | None) -> None:

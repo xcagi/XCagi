@@ -54,10 +54,24 @@ _request_entitlements: ContextVar[_EntitlementState | None] = ContextVar(
 
 _personal_plan_request: ContextVar[bool] = ContextVar("personal_plan_request", default=False)
 
+PERSONAL_MOD_INSTALL_DENIED = "个人免费版不支持安装或更新 Mod，请开通企业软件及相应业务授权。"
+
+
+def personal_mod_install_blocked() -> bool:
+    """Software SKU and authenticated personal-plan scope are independent vetoes."""
+    return (
+        resolve_product_sku() == "personal"
+        or _personal_plan_request.get()
+        or _current_entitlements().account_kind == "personal"
+    )
+
 
 def session_has_personal_plan(session_id: str) -> bool:
+    from sqlalchemy import or_
+
     from app.db.models.user import Session as UserSession
     from app.db.models.user import User
+    from app.infrastructure.billing.saas_plans import PERSONAL_PLAN_ID
     from app.security.web_jwt import resolve_user_from_web_jwt
     from app.utils.time import utc_now_naive
 
@@ -68,7 +82,11 @@ def session_has_personal_plan(session_id: str) -> bool:
             .filter(
                 UserSession.session_id == session_id,
                 UserSession.expires_at > utc_now_naive(),
-                User.account_tier == "personal",
+                or_(
+                    User.account_tier == "personal",
+                    User.tier == "personal",
+                    User.account_license_plan_id == PERSONAL_PLAN_ID,
+                ),
             )
             .first()
             is not None
@@ -77,8 +95,18 @@ def session_has_personal_plan(session_id: str) -> bool:
         return True
     user = resolve_user_from_web_jwt(session_id)
     if user is not None:
-        return bool(user.account_tier == "personal")
+        return _user_has_personal_plan(user)
     return mobile_token_has_personal_plan(session_id)
+
+
+def _user_has_personal_plan(user: Any) -> bool:
+    from app.infrastructure.billing.saas_plans import PERSONAL_PLAN_ID
+
+    return (
+        getattr(user, "account_tier", None) == "personal"
+        or getattr(user, "tier", None) == "personal"
+        or getattr(user, "account_license_plan_id", None) == PERSONAL_PLAN_ID
+    )
 
 
 def mobile_token_has_personal_plan(token: str) -> bool:
@@ -101,7 +129,7 @@ def mobile_token_has_personal_plan(token: str) -> bool:
     if uid > 0:
         with _session_row_db_context() as db:
             user = db.get(User, uid)
-            return bool(user and user.is_active and user.account_tier == "personal")
+            return bool(user and user.is_active and _user_has_personal_plan(user))
     return False
 
 
@@ -233,8 +261,12 @@ def is_admin_account_session() -> bool:
 def is_mod_visible_for_enterprise(mod_id: str) -> bool:
     """企业版下是否允许暴露/加载该 Mod。"""
     mid = (mod_id or "").strip()
-    if not mid or _personal_plan_request.get():
+    if not mid or _personal_plan_request.get() or _current_entitlements().account_kind == "personal":
         return False
+    if resolve_product_sku() == "personal":
+        from app.mod_sdk.product_skus import is_mod_blocked_for_sku
+
+        return not is_mod_blocked_for_sku(mid, "personal")
     if not enterprise_mod_filter_active():
         return True
     if not is_client_mod_id(mid):
