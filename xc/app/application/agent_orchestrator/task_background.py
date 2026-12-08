@@ -32,7 +32,9 @@ def task_execution_context(run: AgentRun, step: Any) -> dict[str, Any]:
     tenant_part = f":{tenant}" if tenant else ""
     preview_part = ""
     if (step.tool_id, step.action) == ("elt_import", "preview"):
-        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
 
         preview_part = f":preview:{canonical_hash(step.params)}"
     operation_step_id = (
@@ -222,33 +224,6 @@ class BackgroundTaskExecutionMixin:
             return None
         return cast("AgentRun", self._repo.get(run_id))
 
-    def stage_run_for_dispatch(
-        self,
-        run_id: str,
-        *,
-        requested_by: str = "",
-    ) -> AgentRun | None:
-        previous = self._repo.get(run_id)
-        if previous is None or previous.status != "queued":
-            return cast("AgentRun | None", previous)
-        if (previous.metadata.get("dispatch") or {}).get("state") == "queued":
-            return cast("AgentRun", previous)
-        run = copy.deepcopy(previous)
-        run.error = ""
-        run.metadata["dispatch"] = {
-            "state": "queued",
-            "approved_step_id": "",
-            "requested_by": str(requested_by or ""),
-            "queued_at": utc_now_iso(),
-        }
-        run.add_event(
-            "task.queued",
-            "任务已进入后台执行队列",
-            {"requested_by": str(requested_by or "")},
-        )
-        self._repo.save_if_unchanged(run, previous)
-        return cast("AgentRun | None", self._repo.get(run_id))
-
     def stage_approved_run(
         self,
         run_id: str,
@@ -319,6 +294,16 @@ class BackgroundTaskExecutionMixin:
             return cast("AgentRun | None", run)
         if run.status not in {"queued", "running", "retrying"}:
             return cast("AgentRun | None", run)
+        dispatch = run.metadata.get("dispatch")
+        dispatch = dict(dispatch) if isinstance(dispatch, dict) else {}
+        execution = run.metadata.get("execution")
+        if not recovered and run.status in {"running", "retrying"} and (
+            dispatch.get("state") == "running"
+            or (isinstance(execution, dict) and execution.get("state") == "active")
+        ):
+            # A later caller can already see the winning dispatch CAS or the
+            # synchronous executor's active lease. Only a takeover may re-enter.
+            return cast("AgentRun", run)
         if recovered and not self._prepare_expired_execution_recovery(run):
             self._repo.save_if_unchanged(run, previous, require_uncontrolled=True)
             return cast("AgentRun | None", self._repo.get(run_id))
@@ -329,8 +314,6 @@ class BackgroundTaskExecutionMixin:
             time_budget_write,
         )
 
-        dispatch = run.metadata.get("dispatch")
-        dispatch = dict(dispatch) if isinstance(dispatch, dict) else {}
         approved_step_id = str(dispatch.get("approved_step_id") or "")
         with time_budget_write(run.run_id):
             prepare_child_time(self._repo, run)

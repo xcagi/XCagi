@@ -8,13 +8,11 @@ git concerns.
 
 from __future__ import annotations
 
-from collections import OrderedDict
-from threading import Lock
-
 import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import uuid
 from pathlib import Path
@@ -29,11 +27,6 @@ from app.application.group_chat.storage import GroupChatRepository
 class MessageRepository:
     """Persist super-employee conversation messages and dispatch outbox files."""
 
-    # Bounded process-local encrypted projection for fully settled owners. Every
-    # lookup validates file identity and decrypts with the current key.
-    _page_cache: OrderedDict[tuple[Path, int], tuple[tuple[int, ...], bytes]] = OrderedDict()
-    _page_lock = Lock()
-
     @property
     def history_lock(self) -> FileLock:
         return FileLock(self._messages_path.with_suffix(".lock"), timeout=30, is_singleton=True)
@@ -42,34 +35,11 @@ class MessageRepository:
         stat = self._messages_path.stat()
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
-    def settled_page(self, uid: int, limit: int) -> list[dict] | None:
-        key = self._messages_path, uid
-        with self._page_lock:
-            entry = self._page_cache.get(key)
-            if entry is None or not self._messages_path.exists() or entry[0] != self._history_version():
-                return None
-            self._page_cache.move_to_end(key)
-        try:
-            rows = json.loads(self._message_cipher().decrypt(entry[1]))
-        except InvalidToken:
-            return None
-        return rows[-limit:]
-
-    def cache_settled_page(self, uid: int, rows: list[dict]) -> None:
-        raw = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
-        if len(raw) > 512 * 1024:
-            return
-        entry = self._history_version(), self._message_cipher().encrypt(raw)
-        with self._page_lock:
-            self._page_cache[self._messages_path, uid] = entry
-            self._page_cache.move_to_end((self._messages_path, uid))
-            while len(self._page_cache) > 16:
-                self._page_cache.popitem(last=False)
-
     def __init__(self, storage_root: Path, subdir: str) -> None:
         self._root = storage_root / subdir
         self._root.mkdir(parents=True, exist_ok=True)
         self._messages_path = self._root / "messages.jsonl"
+        self.history_index = None
         self._outbox_dir = self._root / "outbox"
         self._outbox_dir.mkdir(parents=True, exist_ok=True)
 
@@ -161,51 +131,55 @@ class MessageRepository:
         cipher = self._message_cipher()
         with self.history_lock:
             before = self._history_version() if self._messages_path.exists() else None
-            with self._messages_path.open("a", encoding="utf-8") as fh:
+            entries = []
+            with self._messages_path.open("ab") as fh:
                 for msg in messages:
-                    fh.write(self._encrypted_json_line(msg, cipher))
-            affected = {int(row.get("user_id") or 0) for row in messages}
-            after = self._history_version()
-            # Matching appends from other owners do not invalidate a settled page.
-            with self._page_lock:
-                for key, (version, page) in self._page_cache.items():
-                    if key[0] == self._messages_path and version == before and key[1] not in affected:
-                        self._page_cache[key] = after, page
+                    line = self._encrypted_json_line(msg, cipher).encode("ascii")
+                    entries.append((fh.tell(), len(line), msg))
+                    fh.write(line)
+            if self.history_index is not None:
+                try:
+                    self.history_index.appended(before, entries)
+                except (sqlite3.DatabaseError, OSError):
+                    # JSONL is authoritative; its new version invalidates a stale index.
+                    pass
 
     def read_all_message_rows(self) -> list[dict[str, Any]]:
         if not self._messages_path.exists():
             return []
-        rows: list[dict[str, Any]] = []
         cipher = self._message_cipher()
-        prefix = GroupChatRepository._ENCRYPTED_MESSAGE_PREFIX
-        for line in self._messages_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                if line.startswith(prefix):
-                    payload = cipher.decrypt(line.removeprefix(prefix).encode("ascii"))
-                    item = json.loads(payload.decode("utf-8"))
-                else:
-                    # Read existing plaintext JSONL without rewriting it. New writes are
-                    # encrypted, so a read does not mutate a user's historical messages.
-                    item = json.loads(line)
-            except (InvalidToken, UnicodeDecodeError, json.JSONDecodeError, ValueError):
-                continue
-            if isinstance(item, dict):
-                rows.append(item)
-        return rows
+        with self._messages_path.open("rb") as stream:
+            return [item for line in stream if (item := self.decode_line(line, cipher)) is not None]
+
+    @staticmethod
+    def decode_line(line, cipher):
+        prefix = GroupChatRepository._ENCRYPTED_MESSAGE_PREFIX.encode("ascii")
+        try:
+            data = cipher.decrypt(line[len(prefix):].strip()) if line.startswith(prefix) else line
+            item = json.loads(data)
+            return item if isinstance(item, dict) else None
+        except (InvalidToken, UnicodeDecodeError, ValueError):
+            return None
 
     def write_all_message_rows(self, rows: list[dict[str, Any]]) -> None:
         cipher = self._message_cipher()
         with self.history_lock:
             fd, temporary = tempfile.mkstemp(dir=self._root, suffix=".tmp")
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                entries = []
+                with os.fdopen(fd, "wb") as fh:
                     for row in rows:
-                        fh.write(self._encrypted_json_line(row, cipher))
+                        line = self._encrypted_json_line(row, cipher).encode("ascii")
+                        entries.append((fh.tell(), len(line), row))
+                        fh.write(line)
                     fh.flush()
                     os.fsync(fh.fileno())
                 os.replace(temporary, self._messages_path)
+                if self.history_index is not None:
+                    try:
+                        self.history_index.appended(None, entries)
+                    except (sqlite3.DatabaseError, OSError):
+                        pass
             finally:
                 Path(temporary).unlink(missing_ok=True)
 

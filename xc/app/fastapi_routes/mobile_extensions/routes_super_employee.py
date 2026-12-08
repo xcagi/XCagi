@@ -10,6 +10,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
+from threading import BoundedSemaphore
 from typing import Any
 
 from anyio import CancelScope
@@ -212,6 +213,7 @@ class SuperEmployeeRoutes:
         self.ports = ports
         self.router = router = APIRouter()
         self._turn_workers: set[asyncio.Task] = set()
+        self._history_slots = BoundedSemaphore(8)
 
         @router.get("/admin/codex-super-employee/messages", response_model=None)
         async def mobile_admin_codex_super_employee_messages(
@@ -222,7 +224,7 @@ class SuperEmployeeRoutes:
             turn_id: str = "",
         ) -> object:
             """移动端管理员信息页的 Codex 超级员工对话记录（仅管理端）。"""
-            return await run_in_threadpool(self._messages, request, "codex", limit, user, conversation_id, turn_id)
+            return await self._history_read(request, "codex", limit, user, conversation_id, turn_id)
 
         self.mobile_admin_codex_super_employee_messages = mobile_admin_codex_super_employee_messages
 
@@ -246,7 +248,7 @@ class SuperEmployeeRoutes:
             turn_id: str = "",
         ) -> object:
             """移动端管理员信息页的 Claude 超级员工对话记录（仅管理端）。"""
-            return await run_in_threadpool(self._messages, request, "claude", limit, user, conversation_id, turn_id)
+            return await self._history_read(request, "claude", limit, user, conversation_id, turn_id)
 
         self.mobile_admin_claude_super_employee_messages = (
             mobile_admin_claude_super_employee_messages
@@ -272,7 +274,7 @@ class SuperEmployeeRoutes:
             turn_id: str = "",
         ) -> object:
             """移动端管理员信息页的 Cursor 超级员工对话记录（仅管理端）。"""
-            return await run_in_threadpool(self._messages, request, "cursor", limit, user, conversation_id, turn_id)
+            return await self._history_read(request, "cursor", limit, user, conversation_id, turn_id)
 
         self.mobile_admin_cursor_super_employee_messages = (
             mobile_admin_cursor_super_employee_messages
@@ -298,7 +300,7 @@ class SuperEmployeeRoutes:
             turn_id: str = "",
         ) -> object:
             """移动端管理员信息页的 Trae 超级员工对话记录（仅管理端）。"""
-            return await run_in_threadpool(self._messages, request, "trae", limit, user, conversation_id, turn_id)
+            return await self._history_read(request, "trae", limit, user, conversation_id, turn_id)
 
         self.mobile_admin_trae_super_employee_messages = mobile_admin_trae_super_employee_messages
 
@@ -558,6 +560,17 @@ class SuperEmployeeRoutes:
             )
 
         self._stream_super_employee_invoke = _stream_super_employee_invoke
+
+    async def _history_read(self, request, tool, limit, user, conversation_id, turn_id):
+        if not self._history_slots.acquire(blocking=False):
+            return JSONResponse(
+                format_mobile_response(None, "历史记录读取繁忙，请稍后重试", success=False, code=503),
+                status_code=503, headers={"Retry-After": "1"},
+            )
+        try:
+            return await run_in_threadpool(self._messages, request, tool, limit, user, conversation_id, turn_id)
+        finally:
+            self._history_slots.release()
 
     def _messages(
         self,

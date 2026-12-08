@@ -24,3 +24,26 @@ def normalize_computer_effect(result: dict[str, Any]) -> dict[str, Any]:
     ):
         result.update(outcome="unknown", reconciliation_required=True)
     return result
+
+
+def desktop_readback_failure(result: dict, step_count: int) -> dict | None:
+    """Only complete, acknowledged desktop input may proceed to independent readback."""
+    if (
+        result.get("status") == "needs_verification"
+        and result.get("executed") is True
+        and result.get("success") is False
+        and result.get("verified") is False
+        and type(result.get("steps_completed")) is int
+        and result["steps_completed"] == step_count
+    ):
+        return None
+    if result.get("success") or result.get("verified"):
+        return {
+            **result,
+            "status": "outcome_unknown",
+            "success": False,
+            "verified": False,
+            "verification": {},
+            "artifacts": [],
+        }
+    return result

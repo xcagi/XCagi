@@ -217,13 +217,19 @@ class SnapshotTargetBlocked(OSError):
 
 
 def single_link_stat(target: Path) -> os.stat_result | None:
+    if target.resolve() != target.absolute():
+        raise SnapshotTargetBlocked("unsupported_link_target")
     try:
         info = target.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino:
         raise SnapshotTargetBlocked("unsupported_link_target")
     return info
+
+
+def _target_identity(info: os.stat_result | None) -> str | None:
+    return f"{info.st_dev:x}:{info.st_ino:x}" if info is not None else None
 
 
 def require_same_target(expected: os.stat_result | None, current: os.stat_result | None) -> None:
@@ -310,6 +316,9 @@ def save_snapshot(
         "before_sha256": _sha256(before) if before is not None else "",
         "after_sha256": _sha256(after) if after is not None else None,
         "pending": pending,
+        "after_identity": (
+            _target_identity(single_link_stat(target)) if after is not None and not pending else None
+        ),
         "created_at": datetime.now(UTC).isoformat(),
     }
     if os.name == "posix":
@@ -329,7 +338,8 @@ def save_snapshot(
     if limits:
         usage = _snapshot_usage(root, limits, now=datetime.now(UTC))
         # A prepared patch replaces null with a hash and true with false at commit.
-        reserved = 63 if pending else 0
+        # A finalized hash and up to two 64-bit identifiers replace null placeholders.
+        reserved = 100 if pending else 0
         projected_bytes = usage["snapshot_bytes"] + len(encoded) + len(before or b"") + reserved
         if ("max_count" in limits and usage["snapshot_count"] + 1 > limits["max_count"]) or (
             "max_bytes" in limits and projected_bytes > limits["max_bytes"]
@@ -394,6 +404,8 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
         return {"ok": False, "error": "快照原始内容未就绪或已损坏，已拒绝撤销"}
     try:
         expected = single_link_stat(target)
+        if "after_identity" in meta and meta["after_identity"] != _target_identity(expected):
+            raise SnapshotTargetBlocked("snapshot_target_changed")
         current = target.read_bytes() if expected is not None else None
         digest = _sha256(current) if current is not None else None
         if digest != meta.get("after_sha256"):
@@ -459,6 +471,7 @@ def snapshot_payload(
         if (mode is None) != (after is None):
             raise OSError("文件写入结果与权限回读不一致")
         meta["after_mode"] = mode
+    meta["after_identity"] = _target_identity(single_link_stat(target))
     meta.update(after_sha256=_sha256(after) if after is not None else None, pending=False)
     path = snapshot_root(target, context) / f"{meta['snapshot_id']}.json"
     # On an interrupted final write, keep the readable pending record for reconciliation.

@@ -26,7 +26,10 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict, utc_now_iso
 from app.application.agent_orchestrator.stale_handoff_authority import (
-    _handoff_recovery_grant, _load_payload, _registered_handoff_bridge, _registered_handoff_child,
+    _handoff_recovery_grant,
+    _load_payload,
+    _registered_handoff_bridge,
+    _registered_handoff_child,
 )
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -528,14 +531,18 @@ def collect_startup_handoff_witnesses(
 
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return {}
-    boundary = (
-        cutoff if _desktop_single_process() else _stale_cutoff(cutoff, DEFAULT_STALE_AFTER_SECONDS)
+    # Desktop recovery owns only records predating startup. On the server the
+    # frozen boundary is already one full stale window before startup.
+    stale = (
+        AgentRunRecord.updated_at < cutoff
+        if _desktop_single_process()
+        else AgentRunRecord.updated_at <= _stale_cutoff(cutoff, DEFAULT_STALE_AFTER_SECONDS)
     )
     observed: dict[str, str] = {}
     with repository.transaction(read_only=True) as db:
         records = db.query(AgentRunRecord).filter(
             AgentRunRecord.status.in_(IN_FLIGHT_RUN_STATUSES),
-            AgentRunRecord.updated_at < boundary,
+            stale,
             ~db.query(AgentTaskExecutionRecord).filter(
                 AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id
             ).exists(),
@@ -723,6 +730,11 @@ def reconcile_stale_running_runs(
                 .update({AgentRunRecord.status: record.status}, synchronize_session=False)
                 != 1
             ):
+                continue
+            # First enqueue locks this parent on PostgreSQL. SQLite's update
+            # above holds the writer lock. Recheck absence under that lock so
+            # a queue inserted after the initial read keeps its own recovery.
+            if execution is None and db.get(AgentTaskExecutionRecord, record.run_id) is not None:
                 continue
             payload = _load_payload(record.payload_json)
             interrupted = agent_run_from_dict(payload)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
+from app.domain.autonomy.computer_use_policy import desktop_readback_failure
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -54,24 +55,9 @@ def finish_sales_readback(
     step_count: int,
     cancelled: Callable[[], bool],
 ) -> dict:
-    # A partial, cancelled, or uncertain adapter outcome must survive readback.
-    if not (
-        result.get("status") == "needs_verification"
-        and result.get("success") is False
-        and result.get("verified") is False
-        and result.get("executed") is True
-        and type(result.get("steps_completed")) is int
-        and result["steps_completed"] == step_count
-    ):
-        if result.get("success") or result.get("verified"):
-            return {
-                **result,
-                "status": "outcome_unknown",
-                "success": False,
-                "verified": False,
-                "verification": {},
-            }
-        return result
+    failure = desktop_readback_failure(result, step_count)
+    if failure is not None:
+        return failure
     # A GUI may enqueue a commit. Poll only the original authorized row, never input.
     deadline = time.monotonic() + 2
     after = None

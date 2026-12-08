@@ -85,6 +85,48 @@ def test_agent_orchestrator_persists_stable_error_codes_not_exception_details():
     assert run.events[-1].data["harness"]["protocol"] == "xcagi.business-harness.v1"
 
 
+@pytest.mark.parametrize(
+    ("independent_write", "cleanup_interrupted"), [(True, False), (True, True), (False, True)]
+)
+def test_direct_plan_returns_receipt_committed_after_execution_release(
+    tmp_path, monkeypatch, independent_write, cleanup_interrupted
+):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'released.sqlite'}")
+    sessions = sessionmaker(bind=engine)
+    repo = SQLAlchemyAgentRunRepository(session_factory=sessions)
+    observer = SQLAlchemyAgentRunRepository(session_factory=sessions)
+    service = AgentOrchestrator(repository=repo)
+
+    def record_observation(run, **kwargs):
+        current = observer.get(run.run_id)
+        assert current.metadata["execution"]["state"] == "idle"
+        if independent_write:
+            current.metadata["observer_receipt"] = "after release"
+            current.add_event("test.independent_observation", "after release")
+            observer.save(current)
+        if cleanup_interrupted:
+            raise OSError("cleanup interrupted after independent commit")
+
+    monkeypatch.setattr(service, "_release_browser_run_resources", record_observation)
+    try:
+        run = service.start_run_from_plan(
+            user_id="owner", message="write", plan=_business_plan(write=True)
+        )
+        assert run.status == "waiting_user"
+        if independent_write:
+            assert run.metadata["observer_receipt"] == "after release"
+            assert any(event.event_type == "test.independent_observation" for event in run.events)
+        assert observer.get(run.run_id).to_dict() == run.to_dict()
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.parametrize("error_type", [ValueError, RuntimeError])
 def test_agent_graph_exception_details_stay_in_server_logs(caplog, error_type):
     from app.application.agent_orchestrator import AgentOrchestrator

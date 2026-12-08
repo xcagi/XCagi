@@ -34,6 +34,16 @@ class _Window:
         return self.foreground() == (self.handle, self.process_id)
 
 
+def foreground_identity() -> tuple[int, int]:
+    """Current foreground HWND and owner PID without a UI Automation traversal."""
+    win32gui = importlib.import_module("win32gui")
+    win32process = importlib.import_module("win32process")
+    handle = win32gui.GetForegroundWindow()
+    if not handle or handle == win32gui.GetDesktopWindow():
+        return 0, 0
+    return handle, win32process.GetWindowThreadProcessId(handle)[1]
+
+
 @contextmanager
 def _window() -> Iterator[_Window]:
     """Initialize COM on this worker; never enumerate the desktop root."""
@@ -47,25 +57,18 @@ def _window() -> Iterator[_Window]:
             if exc.hresult != -2147417850:  # RPC_E_CHANGED_MODE: use existing apartment.
                 raise
         win32gui = importlib.import_module("win32gui")
-        win32process = importlib.import_module("win32process")
         win32api = importlib.import_module("win32api")
         uia = importlib.import_module("pywinauto.uia_element_info")
         patterns = importlib.import_module("pywinauto.uia_defines")
 
-        def foreground() -> tuple[int, int]:
-            handle = win32gui.GetForegroundWindow()
-            if not handle or handle == win32gui.GetDesktopWindow():
-                return 0, 0
-            return handle, win32process.GetWindowThreadProcessId(handle)[1]
-
-        handle, pid = foreground()
+        handle, pid = foreground_identity()
         if not pid or win32gui.GetClassName(handle) in _SHELL_CLASSES:
             raise ValueError("no foreground application window")
         root = uia.UIAElementInfo(handle)
         if root.handle != handle or root.process_id != pid:
             raise ValueError("foreground window changed")
         size = (win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
-        yield _Window(handle, pid, root, size, foreground, patterns.get_elem_interface)
+        yield _Window(handle, pid, root, size, foreground_identity, patterns.get_elem_interface)
     finally:
         if initialized:
             pythoncom.CoUninitialize()

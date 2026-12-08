@@ -132,6 +132,16 @@ def _focused(api, pid, window):
     return pid == current_pid and api.equal(window, current)
 
 
+def foreground_identity() -> tuple[int, int] | None:
+    """Resolve only the current focused AX window to its stable Quartz window number."""
+    with macos_ax.session() as api:
+        pid, window = api.foreground()
+        number = _window_number(api, pid, window)
+        if number is not None and _focused(api, pid, window):
+            return number, pid
+    return None
+
+
 def inspect_window_controls():
     if sys.platform != "darwin":
         return None

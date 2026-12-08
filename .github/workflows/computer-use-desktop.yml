@@ -12,6 +12,14 @@ on:
       - ".github/workflows/computer-use-desktop.yml"
       - "xc/app/application/computer_use*.py"
       - "xc/app/application/desktop_sales_readback.py"
+      - "xc/app/application/desktop_file_readback.py"
+      - "xc/app/application/agent_orchestrator/artifact_files.py"
+      - "xc/app/domain/autonomy/computer_use_policy.py"
+      - "xc/tests/test_computer_use_output_file.py"
+      - "xc/tests/test_computer_use_save_dialog_live.py"
+      - "xc/tests/fixtures/computer_save_dialog.py"
+      - "xc/app/application/desktop_file_readback.py"
+      - "xc/app/application/agent_orchestrator/artifact_files.py"
       - "xc/app/application/agent_orchestrator/result_verification.py"
       - "xc/app/application/agent_orchestrator/tool_executor.py"
       - "xc/app/application/agent_orchestrator/verification_surface.py"
@@ -45,13 +53,14 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            expected_tests: 2
+            expected_tests: 3
             extras: --extra computer-use --extra pdf-ocr
           - os: windows-latest
-            expected_tests: 4
+            expected_tests: 5
             extras: --extra computer-use
           - os: macos-latest
             expected_tests: 1
+            extras: --extra computer-use
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
@@ -83,20 +92,41 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
-            --junitxml="$RUNNER_TEMP/desktop.xml" tests/test_computer_use_x11_live.py
+            --junitxml="$RUNNER_TEMP/desktop.xml" tests/test_computer_use_x11_live.py tests/test_computer_use_save_dialog_live.py
       - name: Exercise UI Automation against a real WPF window
         if: runner.os == 'Windows'
         env:
           XCAGI_TEST_WINDOWS_UIA_LIVE: "1"
         run: |
-          uv run --no-sync python -m pytest -q -o addopts= -o "junit_suite_name=$env:GITHUB_SHA" "--junitxml=$env:RUNNER_TEMP/desktop.xml" tests/test_windows_controls_live.py
-      - name: Launch TextEdit through Agent approval and observe its process
+          uv run --no-sync python -m pytest -q -o addopts= -o "junit_suite_name=$env:GITHUB_SHA" "--junitxml=$env:RUNNER_TEMP/desktop.xml" tests/test_windows_controls_live.py tests/test_computer_use_save_dialog_live.py
+      - name: Check TextEdit launch and available native AX permissions on the hosted Mac
         if: runner.os == 'macOS'
         env:
           XCAGI_COMPUTER_USE_MACOS_LIVE: "1"
+          XCAGI_TEST_MACOS_AX_LIVE: "1"
         run: |
-          uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
-            --junitxml="$RUNNER_TEMP/desktop.xml" tests/test_computer_use_macos_live.py
+          uv run --no-sync python - <<'PYTHON'
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+          from Quartz import CGPreflightScreenCaptureAccess
+          from app.desktop_automation.drivers import MacDriver
+
+          ax = MacDriver().accessibility_trusted()
+          capture = bool(CGPreflightScreenCaptureAccess())
+          tests = ["tests/test_computer_use_macos_live.py"]
+          if ax and capture:
+              tests.append("tests/test_macos_controls_live.py")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"Hosted Mac permissions: Accessibility={ax}, Screen Recording={capture}.", file=summary)
+              print("Selected desktop tests: " + ", ".join(tests), file=summary)
+          subprocess.run([
+              sys.executable, "-m", "pytest", "-q", "-o", "addopts=",
+              "-o", "junit_suite_name=" + os.environ["GITHUB_SHA"],
+              "--junitxml=" + str(Path(os.environ["RUNNER_TEMP"]) / "desktop.xml"), *tests,
+          ], check=True)
+          PYTHON
       - name: Check source revision and zero skipped tests
         shell: python
         env:

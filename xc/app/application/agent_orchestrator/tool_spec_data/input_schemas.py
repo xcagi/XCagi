@@ -1161,11 +1161,11 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_execute")] = {
                     "required": ["action"],
                     "properties": {"action": {"type": "string"}},
                 },
-                "description": 'browser: navigate(url), click(target), hover(target) 展开悬停菜单，dblclick(target) 双击表格单元格等控件，fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；唯一文字目标可单步 click_text(text)，使用同一文字查询的快照；目标移动时检查 recovery.snapshot_id 并发起新的审批。Windows 和 macOS 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。本地视觉模型给出候选点后，可单步 click_visual(query,x,y)，提交原查询和已审核的输入坐标；界面变化后需要重新观察和审批。坐标使用截图返回的 input_width/input_height。',
+                "description": 'browser: navigate(url), click(target), hover(target) 展开悬停菜单，dblclick(target) 双击表格单元格等控件，fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；唯一文字目标可单步 click_text(text)，使用同一文字查询的快照；目标移动时检查 recovery.snapshot_id 并发起新的审批。Windows 和 macOS 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。本地视觉模型给出候选点后，可单步 click_visual(query,x,y)，提交原查询和已审核的输入坐标；界面变化后需要重新观察和审批。Windows 和 Linux X11 的另存为对话框可在已聚焦且支持绝对路径的文件名框中执行 type_output_path()、press(["enter"])，同时声明 output_file。坐标使用截图返回的 input_width/input_height。',
             },
             "verification": {
                 "type": "object",
-                "description": 'browser 后置回读 {"kind":"text|value|url|visible|checked","target":{...},"expected":...}，url 不带 target，visible/checked 的 expected 为布尔值。desktop 为 {"pixels":[{"x":0,"y":0,"rgb":[0,0,0],"tolerance":0}]}，像素为截图物理坐标，仅证明视觉条件。也可独立声明 {"sales_order_state":{"order_id":42,"from":"quote","to":"confirmed"}}，按当前租户和销售权限核对指定订单的前后状态。未提供时任务保持未核验。',
+                "description": 'browser 后置回读 {"kind":"text|value|url|visible|checked","target":{...},"expected":...}，url 不带 target，visible/checked 的 expected 为布尔值。desktop 为 {"pixels":[{"x":0,"y":0,"rgb":[0,0,0],"tolerance":0}]}，像素为截图物理坐标，仅证明视觉条件。也可独立声明 {"sales_order_state":{"order_id":42,"from":"quote","to":"confirmed"}}，按当前租户和销售权限核对指定订单的前后状态。文件后置条件 {"output_file":{"name":"report.csv","size_bytes":42,"sha256":"<64位小写十六进制>"}} 核对 1 字节至 1 MiB 的新 TXT 或 CSV，并归档到本任务。未提供时任务保持未核验。',
             },
         },
     ),
