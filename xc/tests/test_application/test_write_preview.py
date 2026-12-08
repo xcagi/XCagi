@@ -599,3 +599,94 @@ def test_write_reports_committed_file_and_unavailable_undo(tmp_path, monkeypatch
     )
     undo = run(write_file(None, {**params, "undo_snapshot_id": receipt["snapshot_id"]}, context))
     assert not undo["ok"] and target.read_bytes() == b"new"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
+@pytest.mark.parametrize("action", ["write", "patch", "undo", "undo_new"])
+def test_multi_link_target_is_not_modified_or_detached(tmp_path, action):
+    target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
+    ctx = {"workspace_root": str(tmp_path)}
+    params = {"path": target.name, "confirm": True}
+    if action != "undo_new":
+        target.write_bytes(b"old\n")
+    if action.startswith("undo"):
+        written = run(write_file(None, {**params, "content": "new\n"}, ctx))
+        assert written["ok"]
+        params["undo_snapshot_id"] = written["snapshot_id"]
+    original = target.read_bytes()
+    os.link(target, alias)
+    identity = target.stat().st_ino
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("linked target must be refused before git runs")
+
+    if action == "patch":
+        result = run(
+            patch_file(
+                WorkspacePorts(root=tmp_path, run=unexpected),
+                {**params, "patch": "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n"},
+                ctx,
+            )
+        )
+    else:
+        result = run(write_file(None, {**params, "content": "changed"}, ctx))
+    assert not result["ok"]
+    assert result["snapshot_status"] == "blocked"
+    assert result["snapshot_reason"] == "unsupported_link_target"
+    assert target.read_bytes() == alias.read_bytes() == original
+    assert target.stat().st_ino == alias.stat().st_ino == identity
+    assert target.stat().st_nlink == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
+def test_link_added_while_opening_target_is_refused_before_truncation(tmp_path, monkeypatch):
+    target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
+    target.write_bytes(b"old")
+    original_open = os.open
+
+    def linked_open(path, flags, mode=0o777, **kwargs):
+        if Path(path) == target:
+            os.link(target, alias)
+        return original_open(path, flags, mode, **kwargs)
+
+    monkeypatch.setattr(os, "open", linked_open)
+    result = run(
+        write_file(
+            None,
+            {"confirm": True, "path": target.name, "content": "new"},
+            {"workspace_root": str(tmp_path)},
+        )
+    )
+    assert not result["ok"]
+    assert result["snapshot_reason"] == "snapshot_target_changed"
+    assert target.read_bytes() == alias.read_bytes() == b"old"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
+def test_link_added_during_private_patch_is_refused(tmp_path):
+    target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
+    target.write_bytes(b"old\n")
+
+    async def git_run(args, *, cwd, timeout, env=None):
+        result = subprocess.run(
+            args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
+        if "--check" not in args:
+            os.link(target, alias)
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    result = run(
+        patch_file(
+            WorkspacePorts(root=tmp_path, run=git_run),
+            {
+                "confirm": True,
+                "path": target.name,
+                "patch": "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n",
+            },
+            {"workspace_root": str(tmp_path)},
+        )
+    )
+    assert not result["ok"] and result["snapshot_reason"] == "unsupported_link_target"
+    assert target.read_bytes() == alias.read_bytes() == b"old\n"
+    assert target.stat().st_ino == alias.stat().st_ino
