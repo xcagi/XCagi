@@ -31,3 +31,9 @@ Mod 宿主独立回归保留全部 12 个原测试选择器，并单独保存 `h
 本地安装：`pre-commit install`（仓库根目录）。独立复验：`python3 xc/scripts/ci/test_guard_customer_data.py`、`python3 xc/scripts/ci/test_private_data.py`；受控本地执行 `python3 xc/scripts/ci/guard_customer_data.py`、`python3 xc/scripts/ci/check_private_data.py` 以定位存量问题。扫描通过仅代表对应范围通过；不表示历史提交已脱敏。曾经公开的凭据须轮换或撤销，历史清理另按安全事件处置，不能依赖删除现有文件。
 
 公开日报由根工作流 `.github/workflows/fhd-security-metrics-collect.yml` 每天 UTC 00:30 或手动触发。Gitleaks 扫描检出历史，Trivy 核查依赖与秘密。仅发布来源 SHA 与命中计数。扫描器出错或原件与退出状态不一致时作业失败，Trivy 存在中、高或严重项时先保存有效计数再失败。公开仓 Actions 制品最多保留 90 天。Gitleaks SARIF、Trivy 原始 JSON 与诊断日志只留在临时执行环境；受控 120 天原件归档由安全和基础设施负责人单独验收（#407）。
+
+## Vue 长列表 Chromium 比较
+
+[Frontend long-list Chromium comparison](../.github/workflows/frontend-long-list.yml) 在一次作业内依次检出基线与候选，运行各自原有的 Playwright 组件基准。涉及列表组件、夹具或相关构建配置的 PR 和 main 推送自动比较事件中的两个固定提交。手动运行时填写两侧完整的 40 位提交 SHA。基线须含 1,000 行和 10,000 行加载、清空以及连续 30 轮 10,000 行采样。候选还须提供每次全选的数据并满足挂载行数上限。
+
+构件保存 14 天，包括每侧的原始 `memory-curve.json`、运行环境和日志，以及同标签对齐的 JSON、Markdown 和 SVG。旧基线缺少全选耗时采样时，对应变化率显示为 `n/a`。这项组件比较独立于桌面及移动设备的 8 小时和 72 小时耐久验收。
