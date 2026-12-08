@@ -82,6 +82,10 @@ elif tool == "curl":
         path = Path(os.environ["FIRST_SITE"]) / "download-release.json"
     else:
         path = server / public_path
+    if url.path == "/releases/stable/download-release.json" and os.environ.get("STALE_STABLE_POINTER"):
+        (server / "stable-pointer-seen-at-readback").write_bytes(path.read_bytes())
+        sys.stdout.buffer.write(Path(os.environ["STALE_STABLE_POINTER"]).read_bytes())
+        sys.exit(0)
     if url.path.endswith("/manifest.json") and os.environ["FAIL_READBACK"] == "1":
         (server / "manifest-seen-at-readback").write_bytes(path.read_bytes())
         sys.stdout.buffer.write(b"wrong public manifest")
@@ -181,7 +185,15 @@ class TestPublishHandshake(unittest.TestCase):
             existing_key.parent.mkdir()
             existing_key.write_bytes(b"pre-existing relay identity")
 
-            def publish(attempt, *, fail_readback=False, stop=False, corrupt_upload="", fail_feed=False):
+            previous_pointer = workspace / "previous-stable-download-release.json"
+            stable = server / "update/releases/stable"
+            previous_pointer.write_bytes(originals[stable / "download-release.json"])
+            pointer_seen = server / "stable-pointer-seen-at-readback"
+
+            def publish(
+                attempt, *, fail_readback=False, stop=False, corrupt_upload="",
+                fail_feed=False, stale_stable_pointer=False,
+            ):
                 return subprocess.run(
                     ["bash", "-c", step],
                     cwd=workspace,
@@ -192,6 +204,7 @@ class TestPublishHandshake(unittest.TestCase):
                         env, GITHUB_RUN_ATTEMPT=str(attempt), FAIL_READBACK=str(int(fail_readback)),
                         STOP_PUBLISH=str(int(stop)), CORRUPT_UPLOAD=corrupt_upload,
                         FAIL_FEED=str(int(fail_feed)),
+                        STALE_STABLE_POINTER=str(previous_pointer) if stale_stable_pointer else "",
                     ),
                 )
 
@@ -249,9 +262,9 @@ class TestPublishHandshake(unittest.TestCase):
             signed_manifest, signed_pointer = manifest.read_bytes(), pointer.read_bytes()
             manifest.write_bytes(b'{"channels":{"official_download":{}}}')
             pointer.write_bytes(b'{"release":"website-only"}')
-            result = publish(21)
+            result = publish(21, stale_stable_pointer=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            stable = server / "update/releases/stable"
+            self.assertFalse(pointer_seen.exists())
             for target in targets:
                 expected = originals[target] if target.is_relative_to(stable) else (
                     manifest.read_bytes() if target.name == "manifest.json" else pointer.read_bytes()
@@ -267,6 +280,16 @@ class TestPublishHandshake(unittest.TestCase):
                 path.write_bytes(data)
             manifest.write_bytes(signed_manifest)
             pointer.write_bytes(signed_pointer)
+            website_only = {path: path.read_bytes() for path in targets}
+            result = publish(22, stale_stable_pointer=True)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(pointer_seen.read_bytes(), signed_pointer)
+            self.assertEqual({path: path.read_bytes() for path in targets}, website_only)
+            self.assertTrue(os.path.samestat(published_installer, installer.stat()))
+            self.assertFalse((official / "enterprise/latest.yml").exists())
+            self.assertFalse((official / "enterprise/latest-mac.yml").exists())
+            check_credential_cleanup()
+
             result = publish(2)
             self.assertEqual(result.returncode, 0, result.stderr)
             check_credential_cleanup()

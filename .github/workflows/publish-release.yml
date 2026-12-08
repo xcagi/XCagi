@@ -556,6 +556,8 @@ jobs:
           curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json?run=$cache_key" \
             | cmp - "stage/xcagi-v${VERSION}/manifest.json"
           if [[ "$ota" == 1 ]]; then
+            curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/releases/stable/download-release.json?run=$cache_key" \
+              | cmp - stage/download-release.json
             curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/releases/stable/manifest.json?run=$cache_key" \
               | cmp - "stage/xcagi-v$VERSION/manifest.json"
             for feed in latest.yml latest-mac.yml; do
