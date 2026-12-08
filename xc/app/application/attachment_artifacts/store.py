@@ -11,6 +11,8 @@ import os
 import re
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +112,18 @@ class ArtifactStore:
             return False
         return True
 
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with (
+            _INDEX_LOCK,
+            exclusive_file_lock(
+                self.root / ".index.lock",
+                blocking=True,
+                timeout=_INDEX_LOCK_TIMEOUT_SECONDS,
+            ),
+        ):
+            yield
+
     def save(self, record: ArtifactRecord) -> ArtifactRecord:
         if self.scope is None:
             raise ValueError("工件写入缺少账号归属")
@@ -122,17 +136,10 @@ class ArtifactStore:
         record.tenant_id = self.scope.tenant_id
         record.mod_id = self.scope.mod_id
         record.conversation_id = self.scope.conversation_id
-        _write_json(record_path, record.to_dict())
-        if any(sheet.rows for sheet in record.sheets):
-            _write_json(rows_path, {sheet.name: sheet.rows for sheet in record.sheets})
-        with (
-            _INDEX_LOCK,
-            exclusive_file_lock(
-                self.root / ".index.lock",
-                blocking=True,
-                timeout=_INDEX_LOCK_TIMEOUT_SECONDS,
-            ),
-        ):
+        with self._locked():
+            _write_json(record_path, record.to_dict())
+            if any(sheet.rows for sheet in record.sheets):
+                _write_json(rows_path, {sheet.name: sheet.rows for sheet in record.sheets})
             index = self._load_index()
             index[record.id] = {
                 "id": record.id,
@@ -158,15 +165,27 @@ class ArtifactStore:
         except (OSError, ValueError, TypeError):
             return None
 
-    def get(self, artifact_id: str) -> ArtifactRecord | None:
+    def _get_unlocked(self, artifact_id: str) -> ArtifactRecord | None:
         record = self._read_record(artifact_id)
         if record is None or not self._allows(record):
             return None
         return record
 
+    def get(self, artifact_id: str) -> ArtifactRecord | None:
+        if self.scope is None:
+            return None
+        with self._locked():
+            return self._get_unlocked(artifact_id)
+
     def load_rows(self, artifact_id: str) -> dict[str, list[list[str]]]:
         """读取全量明细行；不属于当前作用域或缺失时返回空映射。"""
-        if self.get(artifact_id) is None:
+        if self.scope is None:
+            return {}
+        with self._locked():
+            return self._load_rows_unlocked(artifact_id)
+
+    def _load_rows_unlocked(self, artifact_id: str) -> dict[str, list[list[str]]]:
+        if self._get_unlocked(artifact_id) is None:
             return {}
         path = self._rows_path(artifact_id)
         if path is None or not path.is_file():
@@ -184,24 +203,21 @@ class ArtifactStore:
     def list_all(self) -> list[dict[str, Any]]:
         if self.scope is None:
             return []
-        items = [item for item in self._load_index().values() if self._entry_allows(item)]
+        with self._locked():
+            items = [item for item in self._load_index().values() if self._entry_allows(item)]
         return sorted(items, key=lambda item: str(item.get("created_at") or ""), reverse=True)
 
     def delete(self, artifact_id: str) -> bool:
-        if self.get(artifact_id) is None:
+        if self.scope is None:
             return False
         record_path = self._record_path(artifact_id)
         rows_path = self._rows_path(artifact_id)
         if record_path is None or rows_path is None:
             return False
-        with (
-            _INDEX_LOCK,
-            exclusive_file_lock(
-                self.root / ".index.lock",
-                blocking=True,
-                timeout=_INDEX_LOCK_TIMEOUT_SECONDS,
-            ),
-        ):
+        with self._locked():
+            # Recheck ownership after acquiring the same lock as save.
+            if self._get_unlocked(artifact_id) is None:
+                return False
             index = self._load_index()
             indexed = index.pop(artifact_id, None) is not None
             removed = False

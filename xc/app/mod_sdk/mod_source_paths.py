@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,23 @@ def resolve_registered_or_source_mod_dir(mod_id: str) -> Path | None:
     return mod_source_dir(mod_id)
 
 
+def is_bridge_mod_installed(mod_id: str, resolve_mod_dir: Callable[[], Path | None]) -> bool:
+    """Preserve the facade catalog-first installation probe and its caller-specific fallback."""
+    from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+    try:
+        from app.infrastructure.mods.mod_manager import get_mod_manager, is_mods_disabled
+
+        if is_mods_disabled():
+            return False
+        for row in get_mod_manager().list_all_mods():
+            if str(row.get("id") or "").strip() == mod_id:
+                return True
+    except RECOVERABLE_ERRORS:
+        pass
+    return resolve_mod_dir() is not None
+
+
 def read_bridge_manifest(mod_dir: Path | None) -> dict[str, Any]:
     """Read a resolved bridge manifest, preserving the legacy empty-object contract."""
     from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -60,6 +78,7 @@ def read_bridge_manifest(mod_dir: Path | None) -> dict[str, Any]:
 
 __all__ = [
     "MOD_SOURCE_LAYERS",
+    "is_bridge_mod_installed",
     "mod_source_dir",
     "read_bridge_manifest",
     "resolve_registered_or_source_mod_dir",

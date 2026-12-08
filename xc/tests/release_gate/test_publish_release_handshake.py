@@ -166,5 +166,51 @@ class TestPublishHandshake(unittest.TestCase):
             self.assertEqual({p: p.read_bytes() for p in targets}, stable_bytes)
 
 
+class TestRelayWorkspaceCleanup(unittest.TestCase):
+    def cleanup(self, workspace, *, cwd):
+        step = WORKFLOW.read_text().split("      - name: Clean relay workspace\n", 1)[1]
+        step = step.split("\n      - ", 1)[0]
+        self.assertIn("        if: always()\n", step)
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        return subprocess.run(
+            ["bash", "-c", script],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, GITHUB_WORKSPACE=str(workspace)),
+            timeout=10,
+        )
+
+    def test_removes_only_local_staging_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            workspace = root / "relay 工作区"
+            workspace.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "keep.txt").write_text("external")
+            (workspace / "keep.txt").write_text("source")
+            (workspace / "artifacts").mkdir()
+            (workspace / "artifacts/candidate.zip").write_bytes(b"candidate")
+            (workspace / "stage").symlink_to(outside, target_is_directory=True)
+            for _ in range(2):
+                result = self.cleanup(workspace, cwd=root)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((workspace / "artifacts").exists())
+                self.assertFalse((workspace / "stage").is_symlink())
+                self.assertEqual((workspace / "keep.txt").read_text(), "source")
+                self.assertEqual((outside / "keep.txt").read_text(), "external")
+
+    def test_missing_workspace_never_cleans_current_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "artifacts").mkdir()
+            (root / "artifacts/keep.txt").write_text("unchanged")
+            for workspace in ("", root / "missing"):
+                result = self.cleanup(workspace, cwd=root)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((root / "artifacts/keep.txt").read_text(), "unchanged")
+
+
 if __name__ == "__main__":
     unittest.main()
