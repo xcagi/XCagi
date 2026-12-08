@@ -7,6 +7,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, Optional
 
+from modstore_server.duty_workforce_burnin_policy import required_management_dispatch
 from modstore_server.duty_workforce_contracts import (
     load_reviewed_duty_manifest,
     workforce_contract_map,
@@ -124,11 +125,11 @@ def build_burn_in_plan(
             fresh_proven_count += 1
             skipped.append({"employee_id": employee_id, "reason": "fresh_receipt_exists"})
             continue
-        if employee_id in recent:
-            attempted_shas = recent_manifest_shas.get(employee_id) or set()
-            if not attempted_shas or manifest_sha256 in attempted_shas:
-                skipped.append({"employee_id": employee_id, "reason": "attempt_cooldown"})
-                continue
+        attempted_shas = recent_manifest_shas.get(employee_id) or set()
+        # A pre-execution refusal has an audit record even without an executor metric.
+        if manifest_sha256 in attempted_shas or (employee_id in recent and not attempted_shas):
+            skipped.append({"employee_id": employee_id, "reason": "attempt_cooldown"})
+            continue
         eligibility = _facade().assess_burn_in_eligibility(employee_id, contract, manifest)
         if eligibility.get("eligible") is not True:
             skipped.append(
@@ -141,6 +142,7 @@ def build_burn_in_plan(
         candidates.append(
             {
                 "employee_id": employee_id,
+                "management_dispatch": required_management_dispatch(employee_id),
                 "risk_level": str(eligibility.get("risk_level") or ""),
                 "mode": str(contract.get("mode") or ""),
                 "mission": str(contract.get("mission") or ""),
@@ -160,6 +162,8 @@ def build_burn_in_plan(
         )
     selected = candidates[:max_candidates]
     deferred = candidates[max_candidates:]
+    management_required = sum(item["management_dispatch"] is not None for item in candidates)
+    selected_management = sum(item["management_dispatch"] is not None for item in selected)
     if deferred:
         skipped.extend(
             ({"employee_id": item["employee_id"], "reason": "per_run_limit"} for item in deferred)
@@ -174,9 +178,11 @@ def build_burn_in_plan(
         "planned_count": len(contracts),
         "fresh_proven_count": fresh_proven_count,
         "candidate_count_before_limit": len(candidates),
-        "max_eventual_new_receipts": len(candidates),
+        "management_required_count": management_required,
+        "max_eventual_new_receipts": len(candidates) - management_required,
         "selected_count": len(selected),
-        "estimated_new_receipts": len(selected),
+        "selected_management_required_count": selected_management,
+        "estimated_new_receipts": len(selected) - selected_management,
         "candidates": selected,
         "skipped": skipped,
         "skip_reason_counts": dict(sorted(reason_counts.items())),

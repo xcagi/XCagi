@@ -303,6 +303,12 @@ class InventoryMovementsMixin:
                 if session is None:
                     db.rollback()
                 facade.logger.error("入库失败: %s", e)
+                if session is not None:
+                    return {
+                        "success": False,
+                        "error_code": "storage_error",
+                        "message": "库存写入失败",
+                    }
                 return {"success": False, "message": str(e)}
 
     def inventory_out(
@@ -316,11 +322,20 @@ class InventoryMovementsMixin:
         reference_id: int | None = None,
         operator: str | None = None,
         remark: str | None = None,
+        session: Session | None = None,
+        manufacturing_ledger_id: int | None = None,
     ) -> dict[str, Any]:
         try:
             quantity = _positive_movement_quantity(quantity)
         except ValueError:
             return {"success": False, "message": "出库数量必须是有效正数"}
+        # MES serializes the entire order by a status CAS within its transaction.
+        # A document can issue several physical lots of one material.
+        split_issue = manufacturing_ledger_id is not None
+        if split_issue and (
+            session is None or reference_type != "manufacturing" or not reference_id
+        ):
+            return {"success": False, "message": "分批领料需要工单事务"}
         resolved_product_id = _positive_id(product_id)
         if resolved_product_id is None:
             return {
@@ -328,7 +343,10 @@ class InventoryMovementsMixin:
                 "error_code": "invalid_product_reference",
                 "message": "出库产品编号无效：请先查询并确认要出库的具体产品",
             }
-        with _facade().get_db() as db, worker_write_guard(db):
+        with (
+            nullcontext(session) if session is not None else _facade().get_db() as db,
+            worker_write_guard(db),
+        ):
             try:
                 stock_model = _facade().InventoryTransaction
                 resolved_warehouse_id, problem, error_code = _stock_out_warehouse_id(
@@ -336,7 +354,7 @@ class InventoryMovementsMixin:
                 )
                 if resolved_warehouse_id is None:
                     return {"success": False, "error_code": error_code, "message": problem}
-                if reference_type and reference_id not in (None, ""):
+                if not split_issue and reference_type and reference_id not in (None, ""):
                     posted = _posted_stock_out(
                         db, stock_model, resolved_product_id, str(reference_type), reference_id
                     )
@@ -383,6 +401,8 @@ class InventoryMovementsMixin:
                     _facade().InventoryLedger.warehouse_id == resolved_warehouse_id,
                     _facade().InventoryLedger.available_quantity >= quantity,
                 )
+                if split_issue:
+                    query = query.filter(_facade().InventoryLedger.id == manufacturing_ledger_id)
                 if batch_no:
                     query = query.filter(_facade().InventoryLedger.batch_no == batch_no)
                 if location_id:
@@ -413,7 +433,7 @@ class InventoryMovementsMixin:
                 transaction = stock_model(
                     ledger_id=ledger.id,
                     transaction_type="out",
-                    document_posting=True,
+                    document_posting=not split_issue,
                     product_id=resolved_product_id,
                     warehouse_id=resolved_warehouse_id,
                     location_id=location_id,
@@ -430,8 +450,13 @@ class InventoryMovementsMixin:
                 )
                 db.add(transaction)
                 try:
-                    db.commit()
+                    if session is None:
+                        db.commit()
+                    else:
+                        db.flush()
                 except IntegrityError:
+                    if session is not None:
+                        raise  # The owner must roll back the entire business document.
                     db.rollback()
                     raced = _posted_stock_out(
                         db, stock_model, resolved_product_id, str(reference_type), reference_id
@@ -468,8 +493,15 @@ class InventoryMovementsMixin:
                     },
                 }
             except RECOVERABLE_ERRORS as e:
-                db.rollback()
+                if session is None:
+                    db.rollback()
                 _facade().logger.error("出库失败: %s", e)
+                if session is not None:
+                    return {
+                        "success": False,
+                        "error_code": "storage_error",
+                        "message": "库存写入失败",
+                    }
                 return {"success": False, "message": str(e)}
 
     def inventory_transfer(

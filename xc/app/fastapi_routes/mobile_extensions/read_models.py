@@ -91,6 +91,7 @@ class MobileReadModels:
             is_workflow_request,
             node_has_reviewer,
         )
+        from app.application.approval_workspace.repository import general_approval_scope
         from app.db.models.approval import ApprovalRequest, ApprovalStatus
         from app.infrastructure.tenant_scope import owned_tenant_scope
 
@@ -102,6 +103,7 @@ class MobileReadModels:
                 .options(joinedload(ApprovalRequest.current_node))
                 .filter(
                     ApprovalRequest.tenant_id == tenant,
+                    general_approval_scope(ApprovalRequest),
                     or_(
                         ApprovalRequest.applicant_id == uid,
                         ApprovalRequest.status.in_(active_statuses),

@@ -152,7 +152,7 @@ class MockWebSocket {
   static instances: MockWebSocket[] = []
   url: string
   onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
+  onclose: ((event?: { code: number }) => void) | null = null
   onmessage: ((ev: { data: string }) => void) | null = null
   constructor(url: string) {
     this.url = url
@@ -163,7 +163,7 @@ class MockWebSocket {
   close() {
     this.onclose?.()
   }
-  send() {}
+  send = vi.fn()
 }
 
 // ===== 辅助函数 =====
@@ -779,14 +779,31 @@ describe('ImMessengerView.vue 覆盖率补齐测试', () => {
 
   // ===== 8. WebSocket 消息处理 =====
 
-  it('WebSocket 打开后设置 wsConnected 为 true', async () => {
-    await mountView()
-    await flushPromises()
-    expect(MockWebSocket.instances.length).toBeGreaterThan(0)
+  it('requires the authenticated pong before reporting a live IM socket', async () => {
+    const wrapper = await mountView()
     const ws = MockWebSocket.instances[0]
-    ws.onopen?.()
+    expect(ws.send).toHaveBeenCalledWith('ping')
+    expect(wrapper.text()).not.toContain('实时已连接')
+    ws.onmessage?.({ data: JSON.stringify({ type: 'pong' }) })
     await flushPromises()
-    // wsConnected 已通过 queueMicrotask 触发
+    expect(wrapper.text()).toContain('实时已连接')
+    ws.onclose?.()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('实时已连接')
+    wrapper.unmount()
+  })
+
+  it.each([4401, 4403])('does not retry a revoked or denied IM session (%s)', async (code) => {
+    vi.useFakeTimers()
+    const wrapper = await mountView()
+    const socket = MockWebSocket.instances[0]
+    const oldMessage = socket.onmessage
+    socket.onclose?.({ code })
+    oldMessage?.({ data: '{"type":"pong"}' })
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(MockWebSocket.instances).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('实时已连接')
+    wrapper.unmount()
   })
 
   it('WebSocket 接收 im.message 类型消息时处理 incoming', async () => {

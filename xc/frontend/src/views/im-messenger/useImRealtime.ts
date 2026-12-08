@@ -37,6 +37,7 @@ export function useImRealtime(deps: ImRealtimeDeps) {
   let ws: WebSocket | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let reconnectAttempt = 0
+  let handshakeTimer: ReturnType<typeof setTimeout> | undefined
 
   function applyIncomingMessage(msg: ImMessage, cid: number): void {
     // 上游行为守卫（企业客服会话由 enterprise CS bridge 专管，不走通用实时路径）
@@ -78,7 +79,13 @@ export function useImRealtime(deps: ImRealtimeDeps) {
     detail?: string
     user_ids?: number[]
   }): void {
-    if (payload.type === 'pong') return
+    if (payload.type === 'pong') {
+      clearTimeout(handshakeTimer)
+      wsConnected.value = true
+      wsConnecting.value = false
+      reconnectAttempt = 0
+      return
+    }
     if (payload.type === 'proactive') {
       const uid = localUserId.value
       if (uid !== null && Array.isArray(payload.user_ids) && payload.user_ids.includes(uid)) {
@@ -115,22 +122,31 @@ export function useImRealtime(deps: ImRealtimeDeps) {
     disconnectWs(false)
     try {
       wsConnecting.value = true
-      ws = new WebSocket(imWebSocketUrl())
+      const socket = new WebSocket(imWebSocketUrl())
+      ws = socket
       ws.onopen = () => {
-        wsConnected.value = true
-        wsConnecting.value = false
-        reconnectAttempt = 0
+        // The server accepts the transport before checking the session.
+        // Its pong is emitted only after that session is authorized.
+        if (ws !== socket) return
+        clearTimeout(handshakeTimer)
+        handshakeTimer = setTimeout(() => { if (ws === socket) socket.close() }, 10_000)
+        socket.send('ping')
       }
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        if (ws !== socket) return
+        ws = null
+        clearTimeout(handshakeTimer)
         wsConnected.value = false
         wsConnecting.value = false
-        scheduleReconnect()
+        if (event?.code !== 4401 && event?.code !== 4403) scheduleReconnect()
       }
       ws.onerror = () => {
+        if (ws !== socket) return
         wsConnected.value = false
         wsConnecting.value = false
       }
       ws.onmessage = (ev) => {
+        if (ws !== socket) return
         try {
           handleWsPayload(JSON.parse(String(ev.data)))
         } catch {
@@ -145,6 +161,7 @@ export function useImRealtime(deps: ImRealtimeDeps) {
   }
 
   function disconnectWs(clearTimer = true): void {
+    clearTimeout(handshakeTimer)
     if (clearTimer && reconnectTimer) {
       clearTimeout(reconnectTimer)
       reconnectTimer = null

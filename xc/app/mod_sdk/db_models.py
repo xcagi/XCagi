@@ -11,6 +11,6 @@
 
 from __future__ import annotations
 
-from app.db.models import PurchaseUnit
+from app.db.models import PurchaseUnit, SalesOrder
 
-__all__ = ["PurchaseUnit"]
+__all__ = ["PurchaseUnit", "SalesOrder"]

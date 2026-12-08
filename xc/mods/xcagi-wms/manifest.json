@@ -1,0 +1,39 @@
+{
+  "id": "xcagi-wms",
+  "name": "WMS 仓储管理",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "跨行业仓储工作台，按仓库和库位办理仓储作业，复用企业 ERP 库存台账。",
+  "artifact": "mod",
+  "scope": "global",
+  "primary": false,
+  "library_industry": "通用",
+  "tags": ["WMS", "仓储", "库存"],
+  "required_entitlement_mod_ids": ["xcagi-wms"],
+  "public_listing": true,
+  "dependencies": {
+    "xcagi": ">=1.0.1.1",
+    "host:wms-workspace": "==1",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {"entry": "blueprints"},
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-wms/workspace",
+    "menu": [{
+      "id": "wms-workspace",
+      "label": "WMS 仓储管理",
+      "path": "/mod/xcagi-wms/workspace",
+      "icon": "fa-warehouse"
+    }],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [{"path": "/mod/xcagi-wms/workspace", "title": "WMS 仓储管理"}]
+    }
+  },
+  "delivery_verification": {
+    "handler": "verify_delivery",
+    "case_id": "wms-workspace-tenant-read-v1"
+  }
+}

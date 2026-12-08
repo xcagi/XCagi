@@ -101,7 +101,7 @@ class TestFetchJsonUrl:
 
 
 class TestProbeEnterpriseRuntime:
-    @patch("app.domain.app_pure.admin_deploy_push.urllib.request.urlopen")
+    @patch("app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open")
     def test_reachable(self, mock_urlopen):
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps(
@@ -116,7 +116,73 @@ class TestProbeEnterpriseRuntime:
         assert result["deploy_sha256"] == "abc123"
         assert "latency_ms" in result
 
-    @patch("app.domain.app_pure.admin_deploy_push.urllib.request.urlopen")
+    def test_reads_full_current_runtime_receipt(self, monkeypatch):
+        from io import BytesIO
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.fastapi_routes.mounts.health import register_health_routes
+
+        base = "https://enterprise.example.test:7443"
+        digest = "a" * 64
+        monkeypatch.setenv("XCMAX_ENTERPRISE_HEALTH_BASE_URL", base)
+        monkeypatch.setenv("XCAGI_ARTIFACT_SHA256", digest)
+        enterprise = FastAPI(version="10.0.0")
+        enterprise.state.runtime_components = {"inventory": {"ok": True, "detail": "x" * 5000}}
+        register_health_routes(enterprise)
+        client = TestClient(enterprise)
+
+        def request_health(request, *, timeout):
+            assert request.full_url == f"{base}/api/health?lite=true"
+            response = client.get("/api/health?lite=true")
+            assert response.status_code == 200 and len(response.content) > 4096
+            return BytesIO(response.content)
+
+        with patch.object(deploy._ENTERPRISE_PROBE, "open", side_effect=request_health):
+            result = _probe_enterprise_runtime()
+        assert (result["host"], result["port"]) == ("enterprise.example.test", 7443)
+        assert result["reachable"] and result["deploy_sha256"] == digest
+
+    def test_redirect_cannot_confirm_another_runtime(self, monkeypatch):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        paths = []
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/other-runtime")
+                self.end_headers()
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Redirect) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                monkeypatch.setenv("XCMAX_ENTERPRISE_HEALTH_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+                assert _probe_enterprise_runtime()["reachable"] is False
+            finally:
+                server.shutdown()
+                thread.join()
+        assert paths == ["/api/health?lite=true"]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"[]", b'{"service":"modstore","version":"1"}', b"x" * 65537,
+            b'{"version":"1","deploy_sha256":true}',
+            b'{"service":"xcagi-fastapi","version":"1","status":"invalid"}',
+        ],
+    )
+    def test_wrong_service_or_invalid_reply(self, body):
+        from io import BytesIO
+
+        with patch.object(deploy._ENTERPRISE_PROBE, "open", return_value=BytesIO(body)):
+            result = _probe_enterprise_runtime()
+        assert result["reachable"] is False
+        assert not result["deploy_sha256"]
+
+    @patch("app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open")
     def test_unreachable(self, mock_urlopen):
         mock_urlopen.side_effect = OSError("timeout")
         result = _probe_enterprise_runtime()

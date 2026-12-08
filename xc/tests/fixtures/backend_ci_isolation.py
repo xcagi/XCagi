@@ -97,7 +97,7 @@ def trusted_actors_on_engine(engine, monkeypatch):
     # Lazy imports during another test's resolver patch must not retain its fake actor.
     # This fixture exercises the real resolver against its real session rows.
     monkeypatch.setattr(agent_principal, "resolve_session_user", dependencies.resolve_session_user)
-    monkeypatch.setenv("DATABASE_URL", str(engine.url))
+    monkeypatch.setenv("DATABASE_URL", engine.url.render_as_string(hide_password=False))
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(host_db, "HostSessionLocal", factory)

@@ -45,6 +45,10 @@ _DEFAULT_URLOPEN = urllib.request.urlopen
 _MOBILE_CONFLICT_PREVIEW_LIMIT = 50
 
 
+class _InboxApplyDeferred(Exception):
+    """A single atomic projection failed before commit and may be retried."""
+
+
 class _FixedPeerRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Let urllib return the original HTTP error to the outbox/cursor owner.
@@ -506,6 +510,11 @@ def apply_inbox(limit: int = 200) -> dict[str, Any]:
                     raise ValueError(failure)
             db.mark_inbox_applied(inbox_id)
             applied += 1
+        except _InboxApplyDeferred:
+            # Leave the original row pending. Do not apply later snapshots out of order.
+            logger.warning("sync inbox application deferred: id=%s", inbox_id)
+            errors += 1
+            break
         except (*RECOVERABLE_ERRORS, DataError, IntegrityError) as exc:
             note = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
             db.mark_inbox_conflict(inbox_id, note)
