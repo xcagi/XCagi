@@ -202,6 +202,12 @@ def website():
                     const response = await fetch('/submit', {method:'POST', body:JSON.stringify(body)});
                     const receipt = await response.json();
                     document.querySelector('#receipt').textContent = receipt.id + ':' + body.name;
+                    const saved = document.createElement('input');
+                    saved.type = 'checkbox';
+                    saved.disabled = true;
+                    saved.checked = receipt.accepted;
+                    saved.setAttribute('aria-label', 'Recorded selection');
+                    document.querySelector('#receipt').append(saved);
                 };
                 </script></body></html>""")
 
@@ -215,7 +221,10 @@ def website():
             state["submissions"].append(body)
             state["submitted"].set()
             self.send(
-                json.dumps({"id": f"receipt-{len(state['submissions'])}"}),
+                json.dumps({
+                    "id": f"receipt-{len(state['submissions'])}",
+                    "accepted": body.get("accepted"),
+                }),
                 content_type="application/json",
             )
 

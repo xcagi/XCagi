@@ -367,3 +367,33 @@ def test_file_change_evidence_survives_bus_outage_and_duplicate_signals(tmp_path
             ("after_soft_rollback", sources._rolled_back),
         ):
             event.remove(Session, name, handler)
+
+def test_scan_prefetches_scoped_fingerprints_in_bounded_batches(tmp_path):
+    from sqlalchemy import event
+    from app.db.models.local_file import LocalFileDocument
+    from app.db.session import get_db
+
+    with tenant_scope(1):
+        grant = service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(tmp_path))
+        with get_db() as db:
+            engine = db.get_bind()
+            for i in range(501):
+                path = _write(tmp_path / f"{i}.txt")
+                stat = path.stat()
+                db.add(LocalFileDocument(tenant_id=1, grant_id=grant["id"], owner_user_id=7,
+                                         path=str(path), size_bytes=stat.st_size, mtime_ns=stat.st_mtime_ns))
+            db.commit()
+        statements = []
+
+        def trace(_conn, _cursor, statement, _parameters, _context, _many):
+            if "local_file_documents.path IN" in statement:
+                statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", trace)
+        try:
+            observations = list(indexer._scan_candidates(tmp_path, grant["id"], 7, 1))
+        finally:
+            event.remove(engine, "before_cursor_execute", trace)
+        assert len(statements) == 2
+        assert len(observations) == 501 and all(unchanged for _, unchanged in observations)
+        assert list(indexer._scan_candidates(tmp_path, grant["id"], 8, 1)) == [(None, False)]

@@ -5,12 +5,12 @@
       <label for="corp-handoff-draft">要带给小X的需求</label>
       <textarea id="corp-handoff-draft" ref="input" v-model="draft" :maxlength="MAX_ADVISOR_DRAFT"
         rows="2" placeholder="例如，我们做电商，希望减少订单重复录入。" />
-      <p>确认后会把这段话填入小X的对话框，您可以继续编辑。</p>
+      <p>小X可以根据您的行业、流程和预算推荐方案。确认后仅把这段可编辑的需求草稿填入小X的对话框，不会自动发送或提交工单。</p>
       <p v-if="draft.trim().length > MAX_ADVISOR_DRAFT" role="alert">完整需求已保留，请精简到 {{ MAX_ADVISOR_DRAFT }} 字以内再确认，不会自动截断。</p>
       <p v-else-if="storageError" role="alert">浏览器暂时无法保存需求。您可以复制上面的文字，再直接进入咨询。</p>
       <div class="corp-handoff-actions">
         <button type="submit" :disabled="!draft.trim() || draft.trim().length > MAX_ADVISOR_DRAFT">确认并交给小X</button>
-        <a :href="CORP_LINKS.solutions" @click="discard">直接进入咨询</a>
+        <a :href="advisorUrl" @click="discard">直接进入咨询</a>
         <button type="button" @click="close">取消</button>
       </div>
     </form>
@@ -23,6 +23,7 @@ import { useAgentStore } from '../../stores/agent'
 import { CORP_LINKS } from '../../content/siteKnowledge'
 import { MAX_ADVISOR_DRAFT, saveCorpAdvisorDraft, suggestCorpAdvisorDraft } from '../../corp-butler/corpReceptionSession'
 
+const advisorUrl = CORP_LINKS.solutions + '#online-consultation'
 const store = useAgentStore()
 const publicSite = Boolean(document.getElementById('xc-corp-butler-root'))
 const hasQuestion = computed(() => publicSite && store.messages.some(m => m.role === 'user'))
@@ -33,7 +34,7 @@ const input = ref<HTMLTextAreaElement | null>(null)
 
 async function open() {
   if (!publicSite) {
-    window.location.assign(CORP_LINKS.solutions)
+    window.location.assign(advisorUrl)
     return
   }
   draft.value = suggestCorpAdvisorDraft(store.messages)
@@ -62,7 +63,7 @@ function confirm() {
     storageError.value = true
     return
   }
-  window.location.assign(CORP_LINKS.solutions)
+  window.location.assign(advisorUrl)
 }
 
 defineExpose({ open })

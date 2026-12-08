@@ -473,6 +473,7 @@ def rebuild_ledger_archive(*, market_user_id: int | None = None) -> dict[str, An
     may still change between this read and the writes; callers must not treat
     a successful archive as bank settlement or a point-in-time audit snapshot.
     """
+    from app.domain.context.current_request import TenantScopeError
     from app.domain.shared_services.user_cs_crm_store import list_crm_invoices
 
     page_size = 500
@@ -494,8 +495,21 @@ def rebuild_ledger_archive(*, market_user_id: int | None = None) -> dict[str, An
             "pages_read": pages_read,
         }
 
+    try:
+        tenant_id = _ledger_tenant_id()
+    except TenantScopeError:
+        return incomplete("tenant_context_required")
+    market_user_ids = _ledger_market_accounts(tenant_id, market_user_id)
+    if market_user_id is not None and not market_user_ids:
+        return incomplete("invoice_tenant_ownership_conflict")
+
     while total is None or offset < total:
-        data = list_crm_invoices(market_user_id=market_user_id, limit=page_size, offset=offset)
+        data = list_crm_invoices(
+            market_user_id=market_user_id,
+            market_user_ids=market_user_ids,
+            limit=page_size,
+            offset=offset,
+        )
         page_rows = data.get("items") if isinstance(data, dict) else None
         page_total = data.get("total") if isinstance(data, dict) else None
         if not isinstance(page_rows, list) or type(page_total) is not int or page_total < 0:
@@ -514,6 +528,11 @@ def rebuild_ledger_archive(*, market_user_id: int | None = None) -> dict[str, An
         for inv in page_rows:
             if not isinstance(inv, dict) or type(inv.get("id")) is not int or inv["id"] <= 0:
                 return incomplete("invoice_source_invalid_row")
+            if (
+                type(inv.get("market_user_id")) is not int
+                or inv["market_user_id"] not in market_user_ids
+            ):
+                return incomplete("invoice_source_scope_conflict")
             if inv["id"] in source_ids:
                 return incomplete("invoice_source_duplicate")
             source_ids.add(inv["id"])
@@ -528,7 +547,10 @@ def rebuild_ledger_archive(*, market_user_id: int | None = None) -> dict[str, An
     verify_offset = 0
     while verify_offset < len(rows):
         data = list_crm_invoices(
-            market_user_id=market_user_id, limit=page_size, offset=verify_offset
+            market_user_id=market_user_id,
+            market_user_ids=market_user_ids,
+            limit=page_size,
+            offset=verify_offset,
         )
         page_rows = data.get("items") if isinstance(data, dict) else None
         page_total = data.get("total") if isinstance(data, dict) else None
@@ -543,6 +565,9 @@ def rebuild_ledger_archive(*, market_user_id: int | None = None) -> dict[str, An
             return incomplete("invoice_source_changed_during_pagination")
         verify_offset += len(expected_rows)
 
+    if _ledger_market_accounts(tenant_id, market_user_id) != market_user_ids:
+        return incomplete("invoice_source_scope_changed")
+
     rebuilt = rejected = already_archived = 0
     for inv in rows:
         outcome = archive_from_crm_invoice(inv, market_user_id=market_user_id)
@@ -551,12 +576,17 @@ def rebuild_ledger_archive(*, market_user_id: int | None = None) -> dict[str, An
             already_archived += outcome.get("idempotent") is True
         else:
             rejected += 1
+    scope_changed = _ledger_market_accounts(tenant_id, market_user_id) != market_user_ids
     return {
         "rebuilt": rebuilt,
         "rejected": rejected,
         "already_archived": already_archived,
-        "complete": rejected == 0,
-        "reason_code": "invoice_archive_rejected" if rejected else None,
+        "complete": rejected == 0 and not scope_changed,
+        "reason_code": (
+            "invoice_source_scope_changed"
+            if scope_changed
+            else "invoice_archive_rejected" if rejected else None
+        ),
         "market_user_id": market_user_id,
         "source_total": total,
         "pages_read": pages_read,

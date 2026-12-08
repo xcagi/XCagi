@@ -31,6 +31,11 @@ from .management.activation import ActivationPorts, ModActivation
 from .management.activation import mod_allowed_for_api_load as _mod_allowed_for_api_load
 from .management.discovery import DiscoveryPorts, ModDiscovery
 from .management.http_routes import EmployeeRouteResult, HttpPorts, ModHttpRoutes
+from .management.industry_entries import (
+    ENTRY as INDUSTRY_BUSINESS_ENTRY,
+    IndustryBusinessEntry,
+    load_industry_business_entry,
+)
 from .management.lifecycle import LifecyclePorts, ModLifecycle
 from .management.packages import ModPackages, PackagePorts
 from .management.ports import MountRuntime, Payload
@@ -72,7 +77,9 @@ def _trusted_relative_file(parent: str, relative_path: str) -> str | None:
     return paths.trusted_relative_file(parent, relative_path, _trusted_child_path)
 
 
-def import_mod_backend_py(mod_path: str, mod_id: str, stem: str) -> ModuleType:
+def import_mod_backend_py(mod_path: str, mod_id: str, stem: str) -> ModuleType | IndustryBusinessEntry:
+    if stem == INDUSTRY_BUSINESS_ENTRY:
+        return load_industry_business_entry(mod_path, mod_id)
     return backend.import_backend(
         mod_path, mod_id, stem, child=_trusted_child_path, relative_file=_trusted_relative_file
     )
