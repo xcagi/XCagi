@@ -136,13 +136,23 @@ jobs:
           fetch() {
             local id=$1 dir=$2 size digest chunk parts start end i
             local expected actual parts_dir="$dir/.parts"
+            local cache_dir="$HOME/.xcagi-relay-cache" cache="$cache_dir/$1.zip"
             size=$(jq -er --argjson id "$id" '.[] | select(.id == $id) | .size_in_bytes' \
               "$RUNNER_TEMP/build-artifacts.json")
             digest=$(jq -er --argjson id "$id" '.[] | select(.id == $id) | .digest' \
               "$RUNNER_TEMP/build-artifacts.json")
             [[ "$size" =~ ^[1-9][0-9]*$ ]]
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            mkdir -p "$dir"
+            mkdir -p "$dir" "$cache_dir"
+            # A retry after an unrelated failure must not re-transfer gigabytes
+            # that this relay already verified.
+            if [[ -f "$cache" ]] &&
+              [[ "$(shasum -a 256 "$cache" | cut -d' ' -f1)" == "${digest#sha256:}" ]]; then
+              echo "Reusing cached artifact $id"
+              tar -xf "$cache" -C "$dir"
+              return 0
+            fi
+            rm -f "$cache"
             rm -rf "$parts_dir"
             mkdir -p "$parts_dir"
             chunk=$(( 4 * 1024 * 1024 ))
@@ -177,15 +187,15 @@ jobs:
               fi
               i=$(( i + 1 ))
             done
-            cat "$parts_dir"/part* > "$dir/.artifact.zip"
+            cat "$parts_dir"/part* > "$cache"
             rm -rf "$parts_dir"
-            actual=$(shasum -a 256 "$dir/.artifact.zip" | cut -d' ' -f1)
+            actual=$(shasum -a 256 "$cache" | cut -d' ' -f1)
             if [[ "$actual" != "${digest#sha256:}" ]]; then
               echo "::error::Artifact $id digest $actual does not match $digest"
+              rm -f "$cache"
               return 1
             fi
-            tar -xf "$dir/.artifact.zip" -C "$dir"
-            rm -f "$dir/.artifact.zip"
+            tar -xf "$cache" -C "$dir"
           }
           fetch "${{ steps.identity.outputs.windows }}" artifacts/windows
           fetch "${{ steps.identity.outputs.mac_arm64 }}" artifacts/macos-arm64
@@ -197,6 +207,13 @@ jobs:
           fetch "${{ steps.identity.outputs.intel_receipt }}" artifacts/receipts/macos-x64
           fetch "${{ steps.identity.outputs.ios_receipt }}" artifacts/receipts/ios
           fetch "${{ steps.identity.outputs.harmony_receipt }}" artifacts/receipts/harmony
+          # Drop archives from earlier builds so the cache cannot grow without
+          # bound on the relay host.
+          for cached in "$HOME/.xcagi-relay-cache"/*.zip; do
+            [[ -e "$cached" ]] || continue
+            jq -e --argjson id "$(basename "$cached" .zip)" '.[] | select(.id == $id)' \
+              "$RUNNER_TEMP/build-artifacts.json" >/dev/null || rm -f "$cached"
+          done
       - name: Stage installers and generate manifests
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -267,7 +284,16 @@ jobs:
           current_catalog
           # An attempt directory is immutable once used. Transfer only the recovery
           # code first so a failed package upload cannot strand an older transaction.
-          ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p -m 0700 '${incoming%/*}' && mkdir -m 0700 '$incoming'"
+          # The public host occasionally drops the first handshake from this
+          # relay, so retry before abandoning the promotion.
+          for attempt in 1 2 3; do
+            if ssh "${SSH_OPTS[@]}" "$remote" \
+              "mkdir -p -m 0700 '${incoming%/*}' && mkdir -m 0700 '$incoming'"; then
+              break
+            fi
+            (( attempt < 3 )) || exit 1
+            sleep 10
+          done
           scp "${SSH_OPTS[@]}" xc/scripts/package/public_release_{pointer,transaction,installers,legacy}.py "$remote:$incoming/"
           transaction="python3 '$incoming/public_release_transaction.py' --incoming '$incoming' --publication-lock /run/lock/xcmax-publication.lock"
           ssh "${SSH_OPTS[@]}" "$remote" "$transaction --recover-only"
