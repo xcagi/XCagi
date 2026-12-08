@@ -714,7 +714,9 @@ def test_missing_deployment_config_preserves_original_run_pointer_without_replan
     assert state.repository.get(first["run_id"]).status == "waiting_user"
 
 
-def test_startup_failure_has_durable_blocked_parent_and_no_replay(setup_gateway, monkeypatch):
+def test_startup_failure_has_durable_blocked_parent_and_no_replay(
+    setup_gateway, monkeypatch, caplog
+):
     state = setup_gateway
 
     def fail(_app):
@@ -723,9 +725,53 @@ def test_startup_failure_has_durable_blocked_parent_and_no_replay(setup_gateway,
     monkeypatch.setattr(gateway, "LocalRuntimeServer", fail)
     result = asyncio.run(state.invoke())
     assert result["error_code"] == "runtime_unavailable" and "secret" not in json.dumps(result)
+    assert result["failure_stage"] == "runtime_startup"
+    assert result["execution_started"] is False
+    assert "stage=runtime_startup" in caplog.text and "ConnectionError" in caplog.text
+    assert "secret" not in caplog.text
+    from app.application.agent_runtime.chat import runtime_chat_payload
+
+    assert runtime_chat_payload(result)["execution_started"] is False
     assert state.repository.get(result["run_id"]).status == "blocked"
     duplicate = asyncio.run(state.invoke())
     assert duplicate["deduplicated"] is True and state.calls == []
+
+
+def test_gateway_database_pool_timeout_has_safe_diagnostic(setup_gateway, monkeypatch, caplog):
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+    monkeypatch.setattr(
+        gateway, "get_agent_run_repository",
+        Mock(side_effect=SQLAlchemyTimeoutError("private pool details")),
+    )
+    result = asyncio.run(setup_gateway.invoke())
+    assert result["error_code"] == "runtime_unavailable"
+    assert result["failure_stage"] == "runtime_storage"
+    assert result["failure_kind"] == "database_pool_timeout"
+    assert "execution_started" not in result
+    assert "database_pool_timeout" in caplog.text
+    assert "private pool details" not in caplog.text + json.dumps(result)
+    assert setup_gateway.calls == []
+
+
+def test_gateway_executor_exception_does_not_claim_no_execution(setup_gateway, monkeypatch):
+    from app.application.agent_runtime.chat import runtime_chat_payload
+
+    async def fail(**_kwargs):
+        raise ConnectionError("private transport details")
+
+    monkeypatch.setattr(gateway, "run_xiaox_agent", fail)
+    result = asyncio.run(setup_gateway.invoke())
+    assert result["failure_stage"] == "runtime_execution"
+    assert result["execution_state"] == "unknown"
+    assert result["reconciliation_required"] is True
+    assert "execution_started" not in result
+    payload = runtime_chat_payload({**result, "execution_started": False})
+    assert payload["requires_reconciliation"] is True
+    assert "execution_started" not in payload
+    duplicate = asyncio.run(setup_gateway.invoke())
+    assert duplicate["deduplicated"] is True
+    assert duplicate["execution_state"] == "unknown"
 
 
 def test_startup_programming_error_propagates_unchanged(setup_gateway, monkeypatch):
