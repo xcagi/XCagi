@@ -269,7 +269,14 @@ def pull_from_remote(
         req = urllib.request.Request(url, headers=headers, method="GET")
         with _open_sync_request(_DIRECT_HTTP_OPENER, req, timeout=10) as resp:
             body = json.loads(resp.read(1024 * 512).decode("utf-8", errors="replace"))
-        changes = body.get("data") or []
+        if (
+            not isinstance(body, dict)
+            or body.get("success") is not True
+            or body.get("note")
+            or not isinstance(body.get("data"), list)
+        ):
+            raise ValueError("remote sync page not acknowledged")
+        changes = body["data"]
         pulled = db.store_pulled_changes(changes) if changes else 0
         return {"pulled": pulled, "since_cursor": cursor}
     except RECOVERABLE_ERRORS as exc:
