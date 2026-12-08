@@ -1,0 +1,26 @@
+.scm-plan { max-width: 90rem; margin: 0 auto; color: var(--text-primary, #26363c); font: 15px/1.5 var(--font-family, system-ui, sans-serif); }
+.scm-plan h1, .scm-plan h2 { margin: 0; line-height: 1.3; }
+.scm-plan h1 { font-size: clamp(1.5rem, 3vw, 2rem); }
+.scm-plan h2 { font-size: 1.15rem; }
+.scm-plan p { margin: .55rem 0; }
+.scm-plan > header { margin: 0 0 1.75rem; }
+.scm-plan .scm-bar, .scm-plan nav { display: flex; align-items: center; justify-content: space-between; gap: .65rem; flex-wrap: wrap; }
+.scm-plan section { border: 1px solid var(--border-color, #c9d6dc); border-radius: .5rem; padding: clamp(.75rem, 2vw, 1.35rem); margin-bottom: 1rem; }
+.scm-plan .scm-scroll { overflow-x: auto; margin-top: 1rem; }
+.scm-plan table { width: 100%; border-collapse: collapse; }
+.scm-plan td, .scm-plan th { text-align: right; padding: .6rem .55rem; border-bottom: 1px solid var(--border-color, #d8e0e4); font-variant-numeric: tabular-nums; }
+.scm-plan th:first-child { text-align: left; min-width: 8rem; }
+.scm-plan thead th { white-space: nowrap; font-size: .85rem; }
+.scm-plan small { display: block; font-weight: normal; }
+.scm-plan .scm-overdue, .scm-plan [role="alert"] { color: #9a441b; }
+.scm-plan button { font: inherit; color: inherit; background: transparent; border: 1px solid #80949c; border-radius: .35rem; cursor: pointer; white-space: nowrap; padding: .3rem .7rem; }
+.scm-plan button:hover:enabled, .scm-plan button:focus-visible { color: #15526b; background: #eaf2f5; }
+.scm-plan button:disabled { opacity: .5; cursor: default; }
+.scm-plan nav { justify-content: flex-end; margin-top: 1rem; }
+.scm-plan textarea { display: block; box-sizing: border-box; width: 100%; max-width: 42rem; margin: .8rem 0; padding: .55rem; font: inherit; color: inherit; border: 1px solid #bacad0; background: transparent; border-radius: .3rem; }
+.scm-plan .scm-orders { margin-top: 1.2rem; }
+.scm-plan h3 { margin: 0; font-size: 1rem; }
+.scm-plan form { display: flex; align-items: end; flex-wrap: wrap; gap: .7rem; margin: .9rem 0; }
+.scm-plan label { display: grid; gap: .25rem; }
+.scm-plan input, .scm-plan select { max-width: 100%; min-width: 0; font: inherit; padding: .35rem .5rem; border: 1px solid #80949c; border-radius: .3rem; }
+.scm-plan .scm-draft code { overflow-wrap: anywhere; }

@@ -14,6 +14,9 @@ TENANT_PERMISSION_CODES = frozenset(
     {
         *MES_PERMISSIONS,
         "tenant.manage_roles",
+        "scm.plan.view",
+        "tool.purchase.query_orders",
+        "tool.purchase.create_order",
         "model_payment.refund",
         "elt.read",
         "elt.template.manage",
