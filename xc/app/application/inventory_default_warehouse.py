@@ -112,6 +112,48 @@ def warehouse_setup_status(db: Any, tenant_id: int) -> dict[str, Any]:
     return {"initialized": active > 0, "active_warehouses": int(active)}
 
 
+def verify_warehouse_setup(step: Any, output: dict, context: dict) -> dict:
+    """Verify the original approved receipt and tenant warehouse from independent storage."""
+    from app.application.agent_orchestrator.tool_permission import (
+        _fingerprint,
+        _reread_claim,
+        idempotency_scope_key,
+    )
+    from app.application.agent_orchestrator.verification_readback import _report
+    from app.application.agent_orchestrator.verification_transactions import _transaction_read_scope
+
+    source = "inventory_warehouse_sql"
+    value = output.get("data")
+    if not isinstance(value, dict) or type(value.get("id")) is not int or value["id"] <= 0:
+        return _report("inconclusive", "result_inventory_identity_missing", source)
+    key = idempotency_scope_key(context, step.tool_id, step.action, step.params)
+    receipt = _reread_claim(key, durable_read_only=True)
+    if not receipt or receipt.get("inflight") or not isinstance(receipt.get("output"), dict):
+        return _report("inconclusive", "result_receipt_unavailable", source)
+    if (
+        receipt.get("fingerprint") != _fingerprint(step.params, context)
+        or receipt["output"] != output
+    ):
+        return _report("failed", "result_receipt_mismatch", source)
+    with _transaction_read_scope(context, {"shipment.edit"}, source) as (db, tenant):
+        warehouse = db.query(Warehouse).filter_by(id=value["id"], tenant_id=tenant).one_or_none()
+        if (
+            warehouse is None
+            or warehouse.status != "active"
+            or (warehouse.code, warehouse.name, warehouse.status)
+            != (value.get("code"), value.get("name"), value.get("status"))
+        ):
+            return _report("failed", "result_inventory_warehouse_mismatch", source)
+        return _report(
+            "verified",
+            "result_inventory_warehouse_verified",
+            source,
+            warehouse_id=warehouse.id,
+            tenant_id=tenant,
+            warehouse_status=warehouse.status,
+        )
+
+
 __all__ = [
     "DEFAULT_WAREHOUSE_NAME",
     "default_warehouse_code",
