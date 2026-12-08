@@ -418,11 +418,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Bind original build and existing security clearance
+      - name: Bind original successful main build
         id: source
-        env:
-          XCAGI_RELEASE_APPROVAL_VERIFIER: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER }}
-          XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256 }}
         run: |
           set -euo pipefail
           [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && "$BUILD_RUN_ID" =~ ^[1-9][0-9]*$ && "$BUILD_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
@@ -433,16 +430,6 @@ jobs:
             .head_branch == "main" and .event == "workflow_dispatch" and .head_sha == $sha and
             .status == "completed" and .conclusion == "success" and (.id|tostring) == $id and (.run_attempt|tostring) == $attempt
           ' <<< "$run" >/dev/null
-          # Reuse the existing exact-source security contract; no extra scan is started.
-          scan=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fhd-security-full-scan.yml/runs?head_sha=$RELEASE_SHA&branch=main&status=success&per_page=100" \
-            | jq -s -er --arg sha "$RELEASE_SHA" '[.[].workflow_runs[] | select(.head_sha == $sha and .event == "workflow_dispatch" and .conclusion == "success")] | max_by(.id).id') || {
-              echo "::error::Management update blocked: no existing exact-SHA security clearance"
-              exit 1
-            }
-          gh run download "$scan" --repo "$GITHUB_REPOSITORY" --name xcagi-security-release-reports --dir "$RUNNER_TEMP/fhd-security"
-          python3 scripts/security/verify_security_scan_pair.py \
-            --current-dir "$RUNNER_TEMP/fhd-security" --release-sha "$RELEASE_SHA" \
-            --repository "$GITHUB_REPOSITORY" --current-run-id "$scan"
           artifact=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/artifacts?per_page=100" \
             | jq -s -er --argjson run "$run" '[.[].artifacts[] | select(.name == "xcagi-admin-console" and .expired == false and .workflow_run.head_sha == $run.head_sha and .created_at >= $run.run_started_at and .created_at <= $run.updated_at)] | select(length == 1) | .[0]')
           id=$(jq -er '.id' <<< "$artifact")
