@@ -1,0 +1,132 @@
+"""Isolated execution-boundary regression; no production credentials or data."""
+
+import importlib.util
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+from app.infrastructure.mods.state_lock import state_lock
+from app.mod_sdk import data_key_audit as bridge
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def boundary(monkeypatch, tmp_path):
+    payload = {"csv_text": "id\n1\n1\n \n", "key_columns": ["id"]}
+    actor = {"tenant_id": "A", "_actor_authorization": {"mod_id": "", "session_row_id": 1}}
+    control = SimpleNamespace(owner="tenant:A", allowed=True, ready=True, imports=0, reads=0)
+    directory = tmp_path / "receipt"
+    directory.mkdir()
+    audit = load("mods/tools/xcagi-data-key-audit/backend/audit.py", "audit_boundary")
+    worker = load(
+        "mods/_employees/data-key-audit-employee/backend/employees/data_key_audit_employee.py",
+        "audit_worker_boundary",
+    )
+
+    def stub(name, **attrs):
+        module = ModuleType(name)
+        module.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, module)
+
+    class Denied(ValueError):
+        pass
+
+    def check(db, row, *, user_id, mod_id):
+        if not control.allowed:
+            raise Denied("revoked")
+
+    def read(mod_id, *, mods_root=None):
+        control.reads += 1
+        return {
+            "owner_scope": control.owner,
+            "requires_restart": not control.ready,
+            "runtime_status": "running",
+            "installed_root": str(tmp_path / "installed"),
+        }
+
+    def import_backend(root, mod_id, stem):
+        control.imports += 1
+        assert root == str(tmp_path / "installed")
+        # Actual OS lock, not a mocked context manager: a writer cannot enter.
+        with pytest.raises(BlockingIOError):
+            with state_lock(directory):
+                pytest.fail("installation writer entered during audit")
+        return audit
+
+    stub("app.db", HostSessionLocal=lambda: nullcontext(SimpleNamespace(get=lambda *_: object())))
+    stub("app.db.models.user", Session=object)
+    stub(
+        "app.infrastructure.auth.agent_mod_scope",
+        AgentModAuthorizationError=Denied,
+        _bound_actor=lambda context, **_: SimpleNamespace(tenant_id="A", id="user"),
+        _check_row=check,
+    )
+    stub(
+        "app.infrastructure.mods.install_receipts",
+        _root=lambda _: tmp_path,
+        _state_dir=lambda *_: directory,
+        state_lock=state_lock,
+        read_verified_install=read,
+    )
+    stub("app.mod_sdk.mods_bus", import_mod_backend_py=import_backend)
+    stub("app.fastapi_routes.domains.agent.route_support", request_runtime_context=lambda _: actor)
+    return SimpleNamespace(
+        payload=payload, actor=actor, control=control, directory=directory, worker=worker
+    )
+
+
+def test_http_consumes_single_authorized_receipt_and_audits(boundary):
+    result = bridge.audit_request(None, boundary.payload)
+    assert result["duplicate_groups"] == [[1, 2]]
+    assert result["missing_key_records"] == [3]
+    assert result["source_modified"] is False
+    assert boundary.control.reads == boundary.control.imports == 1
+
+
+@pytest.mark.parametrize("change", ["owner", "allowed", "ready"])
+def test_employee_reauthorizes_after_admission(boundary, change):
+    assert bridge.employee_admission_denial(bridge.EMPLOYEE_ID, boundary.actor) is None
+    setattr(boundary.control, change, "tenant:B" if change == "owner" else False)
+    result = boundary.worker.run(
+        boundary.payload, {"run_data_key_audit": bridge.employee_audit_runner(boundary.actor)}
+    )
+    assert result["ok"] is False
+    assert result["items"] == []
+    assert boundary.control.imports == 0
+
+
+def test_employee_real_result_and_missing_host_callback(boundary):
+    assert boundary.worker.run(boundary.payload, {})["ok"] is False
+    result = boundary.worker.run(
+        boundary.payload, {"run_data_key_audit": bridge.employee_audit_runner(boundary.actor)}
+    )
+    assert result["ok"] and result["items"][0]["verdict"] == "review_required"
+    assert boundary.control.reads == boundary.control.imports == 1
+
+
+def test_http_lock_busy_is_retryable_without_import(boundary):
+    with state_lock(boundary.directory):
+        with pytest.raises(bridge.HTTPException) as exc:
+            bridge.audit_request(None, boundary.payload)
+    assert exc.value.status_code == 503
+    assert boundary.control.imports == 0
+    assert bridge.audit_request(None, boundary.payload)["verdict"] == "review_required"
+
+
+def test_http_other_tenant_install_is_denied(boundary):
+    boundary.control.owner = "tenant:B"
+    with pytest.raises(bridge.HTTPException) as exc:
+        bridge.audit_request(None, boundary.payload)
+    assert exc.value.status_code == 403
+    assert boundary.control.imports == 0
