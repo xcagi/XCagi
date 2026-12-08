@@ -60,6 +60,12 @@ def link_installers(incoming, destination_dir):
             mode = stat.S_IMODE(destination.stat().st_mode)
             if mode & 0o444 != 0o444:
                 destination.chmod(mode | 0o444)
+        # Preserve the public package-set check previously performed by the relay,
+        # without reading the bytes of the already verified hard links again.
+        if set(expected) != {
+            item.name for item in destination_dir.iterdir() if not item.name.startswith(".")
+        }:
+            raise ValueError("public installer directory differs from checksum list")
         _sync_dir(destination_dir)
     except (OSError, ValueError):
         unlink_installers(owned)
