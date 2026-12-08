@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from AppKit import NSRunningApplication
+from Quartz import CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly, kCGNullWindowID
 from app.desktop_automation import macos_ax
 
 
@@ -66,7 +67,7 @@ if __name__ == "__main__":
             fixture=int(marker.read_text())
             time.sleep(2)
             print("FIXTURE",fixture,flush=True)
-            for row in macos_ax.onscreen_windows():
+            for row in CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID):
                 pid=int(row.get("kCGWindowOwnerPID",0))
                 owner=str(row.get("kCGWindowOwnerName",""))
                 if pid==fixture or "Open and Save" in owner or "openAndSavePanel" in owner:
