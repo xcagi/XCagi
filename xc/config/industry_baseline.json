@@ -9,9 +9,12 @@
     "xcagi-office-employee-pack-bridge"
   ],
   "system_mod_ids": [
+    "xcagi-scm",
+    "xcagi-mes",
     "attendance-industry",
     "xcagi-crm",
     "xcagi-fms",
+    "xcagi-oa",
     "xcagi-wms"
   ],
   "bundled_system_seed_ids": ["attendance-industry"],
@@ -526,12 +529,15 @@
     "education-training-industry": "教育与培训行业包",
     "eldercare-nursing-industry": "养老与护理行业包",
     "social-work-service-industry": "社会工作与服务行业包",
+    "xcagi-scm": "SCM 供应链管理",
+    "xcagi-mes": "MES 生产执行管理",
     "xcagi-planner-bridge": "智能对话 / Planner 底座",
     "xcagi-neuro-bus-bridge": "智能生态事件总线",
     "accessories-packaging-industry": "饰品包装行业包",
     "attendance-industry": "通用考勤模块",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-fms": "FMS 财务管理",
+    "xcagi-oa": "OA 办公自动化",
     "xcagi-wms": "WMS 仓储管理",
     "xcagi-erp-domain-bridge": "ERP 业务菜单与 API 门面",
     "xcagi-core-workflow-employees": "工作流员工侧栏桥接",
