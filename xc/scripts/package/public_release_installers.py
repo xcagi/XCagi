@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import stat
 from pathlib import Path
 
 from public_release_pointer import _regular_or_missing, _sync_dir
@@ -54,6 +55,11 @@ def link_installers(incoming, destination_dir):
                     )
             else:
                 owned.append((source, destination))
+            # Only already verified public installers may gain read access.
+            # Repair reused 0600 files in place, without replacing their inode.
+            mode = stat.S_IMODE(destination.stat().st_mode)
+            if mode & 0o444 != 0o444:
+                destination.chmod(mode | 0o444)
         _sync_dir(destination_dir)
     except (OSError, ValueError):
         unlink_installers(owned)

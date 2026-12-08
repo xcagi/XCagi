@@ -458,7 +458,9 @@ async def _produce_replay(
         raise
     except RECOVERABLE_ERRORS as exc:
         status = "error"
-        message = str(exc).strip() or exc.__class__.__name__
+        from app.application.agent_runtime.runtime_error_surface import chat_database_exception_message
+
+        message = chat_database_exception_message(exc)
         try:
             await _replay_write(
                 chat_stream_replay.append, turn_id, {"type": "error", "message": message},

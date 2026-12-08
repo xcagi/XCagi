@@ -419,31 +419,20 @@ def _extract_logical_tables_from_sheet(
 
 
 def _list_excel_sheet_names(file_path: str | BytesIO):
-    try:
-        from openpyxl import load_workbook
-
-        wb = load_workbook(file_path, data_only=True, read_only=False)
+    # Sheet names are metadata; avoid materializing cells on the normal path.
+    for read_only in (True, False):
         try:
-            names = [str(n).strip() for n in (wb.sheetnames or []) if str(n).strip()]
-            if names:
-                return names
-        finally:
-            wb.close()
-    except RECOVERABLE_ERRORS:
-        logger.debug("suppressed exception", exc_info=True)
+            from openpyxl import load_workbook
 
-    try:
-        from openpyxl import load_workbook
-
-        wb = load_workbook(file_path, data_only=True, read_only=True)
-        try:
-            names = [str(n).strip() for n in (wb.sheetnames or []) if str(n).strip()]
-            if names:
-                return names
-        finally:
-            wb.close()
-    except RECOVERABLE_ERRORS:
-        logger.debug("suppressed exception", exc_info=True)
+            wb = load_workbook(file_path, data_only=True, read_only=read_only)
+            try:
+                names = [str(n).strip() for n in (wb.sheetnames or []) if str(n).strip()]
+                if names:
+                    return names
+            finally:
+                wb.close()
+        except RECOVERABLE_ERRORS:
+            logger.debug("suppressed exception", exc_info=True)
 
     try:
         import pandas as pd

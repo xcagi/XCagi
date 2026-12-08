@@ -424,3 +424,128 @@ def test_other_tenant_cannot_change_a_persisted_approval(tmp_path):
             assert statuses[7] == "approved"
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("action", ["approval.delete", "approval.cleanup"])
+@pytest.mark.parametrize("audit_fails", [False, True])
+def test_approval_retention_audit_is_atomic(tmp_path, action, audit_fails):
+    from contextlib import contextmanager
+
+    from fastapi import HTTPException
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application import approval_workspace_app_service as service
+    from app.db.db_base import Base
+    from app.db.models import User
+    from app.db.models.approval import (
+        ApprovalFlow,
+        ApprovalFlowNode,
+        ApprovalRecord,
+        ApprovalRequest,
+    )
+    from app.db.session import _unit_of_work
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'retention.db'}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "create table ai_action_audit(actor text, action text, payload text)"
+            )
+            connection.exec_driver_sql(
+                "insert into ai_action_audit values ('41', 'approval.submit', '{}')"
+            )
+            if audit_fails:
+                connection.exec_driver_sql(
+                    "create trigger fail_audit before insert on ai_action_audit "
+                    "begin select raise(abort, 'synthetic audit failure'); end"
+                )
+        with sessions() as db:
+            db.add(User(id=41, username="retention-owner", password="test", tenant_id=1))
+            db.add(ApprovalFlow(id=1, flow_key="retention", flow_name="Retention"))
+            db.commit()
+            db.add(
+                ApprovalFlowNode(
+                    id=1, flow_id=1, node_name="Review", node_order=1, approver_type="user"
+                )
+            )
+            db.commit()
+            for request_id in (1, 2):
+                db.add(
+                    ApprovalRequest(
+                        id=request_id,
+                        tenant_id=1,
+                        request_no=f"APR-retention-{request_id}",
+                        flow_id=1,
+                        business_type="manual",
+                        applicant_id=41,
+                        title="Retention test",
+                        status="approved",
+                    )
+                )
+            db.commit()
+            for request_id in (1, 2):
+                db.add(
+                    ApprovalRecord(
+                        tenant_id=1,
+                        request_id=request_id,
+                        node_id=1,
+                        approver_id=41,
+                        action="approve",
+                    )
+                )
+            db.commit()
+
+        @contextmanager
+        def database_context():
+            yield from _unit_of_work(sessions, label="retention-test")
+
+        def run():
+            if action == "approval.delete":
+                return service.delete_request(1, Mock())
+            return service.cleanup_requests(Mock(), body={"statuses": ["approved"]})
+
+        def assert_state(remaining, deletion_audits):
+            with engine.connect() as connection:
+                assert connection.execute(
+                    text("select count(*) from approval_requests")
+                ).scalar_one() == remaining
+                assert connection.execute(
+                    text("select count(*) from approval_records")
+                ).scalar_one() == remaining
+                assert connection.execute(
+                    text("select count(*) from ai_action_audit where action='approval.submit'")
+                ).scalar_one() == 1
+                assert connection.execute(
+                    text("select count(*) from ai_action_audit where action=:action"),
+                    {"action": action},
+                ).scalar_one() == deletion_audits
+
+        with (
+            patch.object(service, "get_db", side_effect=database_context),
+            patch.object(service, "_resolve_actor", return_value=41),
+            tenant_scope(1),
+        ):
+            if audit_fails:
+                with pytest.raises(HTTPException) as error:
+                    run()
+                assert error.value.status_code == 503
+                assert_state(2, 0)
+                with engine.begin() as connection:
+                    connection.exec_driver_sql("drop trigger fail_audit")
+
+            result = run()
+            assert result["success"] is True
+            deleted = 1 if action == "approval.delete" else 2
+            assert result["data"]["deleted"] == deleted
+            assert_state(2 - deleted, 1)
+            if action == "approval.delete":
+                assert run().status_code == 404
+            else:
+                assert run()["data"]["deleted"] == 0
+            assert_state(2 - deleted, 1)
+    finally:
+        engine.dispose()

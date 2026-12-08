@@ -29,7 +29,7 @@ import { employeeIdOfTask, taskEmployeeIds } from '@/utils/workflowEmployeeTaskS
 
 const props = withDefaults(defineProps<{ initialPane?: string; archiveOnly?: boolean }>(), { initialPane: 'flow', archiveOnly: false })
 const store = useAgentTaskCenterStore()
-const { tasks, selectedTask, selectedTaskId, loading, error, runtime, actionPending, connected, stale } = storeToRefs(store)
+const { tasks, selectedTask, selectedTaskId, loading, error, selectedDetailRead, runtime, actionPending, connected, stale } = storeToRefs(store)
 const route = useRoute()
 const router = useRouter()
 const pane = ref(props.initialPane)
@@ -105,8 +105,8 @@ function time(value?: string) {
 }
 async function selectTask(id: string) {
   const version = scopeVersion
+  store.showTaskList()
   selectedTaskId.value = id
-  selectedTask.value = null
   await router.replace({ query: { ...route.query, task: id } })
   if (version !== scopeVersion) return
   await store.refreshDetail()
@@ -187,8 +187,7 @@ async function submit() {
   }
 }
 function backToList() {
-  selectedTaskId.value = ''
-  selectedTask.value = null
+  store.showTaskList()
   void router.replace({ query: { ...route.query, task: undefined } })
 }
 function openConversation() {
@@ -209,8 +208,8 @@ watch(
   () => route.query.task,
   (id) => {
     if (typeof id === 'string' && id !== selectedTaskId.value) {
+      store.showTaskList()
       selectedTaskId.value = id
-      selectedTask.value = null
       void store.refreshDetail()
     }
   },
@@ -230,7 +229,7 @@ watch(employeeFilter, () => {
   if (route.query.task || route.query.compose === '1') return
   const next = visibleTasks.value[0]?.task_id
   if (next) void selectTask(next)
-  else { selectedTaskId.value = ''; selectedTask.value = null }
+  else { store.showTaskList() }
 })
 onMounted(async () => {
   store.start()
@@ -239,7 +238,7 @@ onMounted(async () => {
   const previous = visibleTasks.value.some(task => task.task_id === selectedTaskId.value) ? selectedTaskId.value : ''
   const id = String(route.query.task || previous || visibleTasks.value[0]?.task_id || '')
   if (id) await selectTask(id)
-  else { selectedTaskId.value = ''; selectedTask.value = null }
+  else { store.showTaskList() }
   if (route.query.compose === '1') openCompose()
 })
 onActivated(() => void refresh())
@@ -300,7 +299,7 @@ onActivated(() => void refresh())
         <footer>{{ visibleTasks.length }} 个可见任务 · {{ runtime.active_count }} 个执行中</footer>
       </aside>
       <main class="workspace-detail">
-        <template v-if="selected">
+        <template v-if="selected && selectedDetailRead.status === 'ready'">
           <header class="workspace-task-header">
             <el-button
               class="workspace-mobile-back"
@@ -371,9 +370,19 @@ onActivated(() => void refresh())
             </el-tab-pane>
           </el-tabs>
         </template>
-        <el-empty v-else :description="selectedTaskId ? '正在读取任务详情' : '选择任务，查看工作空间与执行流程'" :image-size="100"
-          ><el-button v-if="!selectedTaskId" type="primary" @click="openCompose">新建任务</el-button></el-empty
+        <el-empty
+          v-else-if="selectedTaskId && selectedDetailRead.status === 'failed'"
+          :description="selectedDetailRead.message || '任务详情读取失败，请刷新核对'"
+          :image-size="100"
         >
+          <el-button @click="backToList">返回任务列表</el-button>
+          <el-button type="primary" @click="store.refreshDetail()">重新读取详情</el-button>
+        </el-empty>
+        <el-empty v-else :description="selectedTaskId ? (selectedDetailRead.status === 'loading' ? '正在读取任务详情' : '任务详情尚未核实') : '选择任务，查看工作空间与执行流程'" :image-size="100">
+          <el-button v-if="selectedTaskId" @click="backToList">返回任务列表</el-button>
+          <el-button v-if="selectedTaskId && selectedDetailRead.status !== 'loading'" type="primary" @click="store.refreshDetail()">读取详情</el-button>
+          <el-button v-if="!selectedTaskId && !archiveOnly" type="primary" @click="openCompose">新建任务</el-button>
+        </el-empty>
       </main>
     </div>
     <el-dialog

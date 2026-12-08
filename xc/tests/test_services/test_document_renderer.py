@@ -182,3 +182,48 @@ def test_logical_tables_read_one_bounded_stream(tmp_path, monkeypatch):
     assert passes == [(1, 1, 3, 5)]
     assert _extract_logical_tables_from_sheet(path, sheet.title, max_scan_rows=0) == []
     assert _extract_logical_tables_from_sheet(path, sheet.title, max_scan_cols=0) == []
+
+
+def test_sheet_names_use_read_only_metadata(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    from openpyxl.chart import BarChart, Reference
+
+    book = openpyxl.Workbook()
+    book.active.title = " Data "
+    book.active.append([1, 2, 3])
+    book.create_sheet("隐藏").sheet_state = "hidden"
+    chart = BarChart()
+    chart.add_data(Reference(book.active, min_col=1, min_row=1, max_row=1))
+    book.create_chartsheet("图表").add_chart(chart)
+    path = tmp_path / "metadata.xlsx"
+    book.save(path)
+    book.close()
+
+    load_workbook = openpyxl.load_workbook
+    modes = []
+
+    def tracked_load(*args, **kwargs):
+        modes.append(kwargs["read_only"])
+        return load_workbook(*args, **kwargs)
+
+    monkeypatch.setattr(openpyxl, "load_workbook", tracked_load)
+    expected = ["Data", "隐藏", "图表"]
+    assert _list_excel_sheet_names(str(path)) == expected
+    assert _list_excel_sheet_names(BytesIO(path.read_bytes())) == expected
+    assert modes == [True, True]
+
+
+def test_sheet_names_preserve_full_workbook_fallback(sample_xlsx, monkeypatch):
+    load_workbook = openpyxl.load_workbook
+    modes = []
+
+    def fail_read_only(*args, **kwargs):
+        modes.append(kwargs["read_only"])
+        if kwargs["read_only"]:
+            raise OSError("injected metadata read failure")
+        return load_workbook(*args, **kwargs)
+
+    monkeypatch.setattr(openpyxl, "load_workbook", fail_read_only)
+    assert _list_excel_sheet_names(sample_xlsx) == ["Data"]
+    assert modes == [True, False]

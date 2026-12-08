@@ -54,6 +54,12 @@
   gap: 14px;
 }
 
+/* 总览卡片保持挂载以复用刷新状态；未选中的卡片不参与布局或交互。
+   display:flex 等作者样式会覆盖 HTML hidden 的默认样式，因此在此限定作用域。 */
+.admin-grid > [hidden] {
+  display: none !important;
+}
+
 .admin-card--wide {
   grid-column: 1 / -1;
 }

@@ -44,6 +44,9 @@
         <button type="button" class="btn btn-ghost btn-sm" :disabled="loading" @click="loadItems(true)"><i class="fa fa-refresh" aria-hidden="true"></i> 刷新目录</button>
       </div>
     </template>
+    <template v-if="marketType === 'module' && !appliedQ && !advancedFilterCount && !filterPurchased" #empty>
+      当前公开目录暂无可展示模块。可刷新目录，或<a href="/solutions.html#online-consultation">咨询企业模块方案</a>。
+    </template>
     <template #filter><label class="store-filter-check"><input type="checkbox" v-model="filterPurchased" /> 仅看已购</label></template>
     <template #status="{ item: mod }"><span v-if="mod.purchased" class="tag tag-owned">已购</span></template>
     <template #price="{ item: mod }"><span class="tag" :class="{ 'tag-free': mod.price <= 0 }">{{ mod.price <= 0 ? '免费' : '¥' + mod.price.toFixed(2) }}</span></template>

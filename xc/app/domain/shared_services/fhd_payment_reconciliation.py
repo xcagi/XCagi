@@ -77,6 +77,7 @@ def compute_fhd_period_snapshot(
     include_activity: bool = False,
     review_older_activity: bool = False,
     require_settled_source: bool = False,
+    require_order_source: bool = False,
 ) -> dict[str, Any]:
     """汇总创建时间落在 [start, end) 的本地订单：按状态计数与金额，并列出需人工核对的异常单。"""
     from app.di.registry import get_service_registry
@@ -84,7 +85,8 @@ def compute_fhd_period_snapshot(
     start, end = _aware(start), _aware(end)
     rows = []
     all_orders = get_service_registry().list_payment_orders(
-        require_complete=include_activity, require_source=require_settled_source
+        require_complete=include_activity,
+        require_source=require_settled_source or require_order_source,
     )
     for order in all_orders:
         created = _parse_dt(order.get("created_at"))
