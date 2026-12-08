@@ -234,9 +234,14 @@ def has_replay(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
 
 
 def claim_runner(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
+    claimed, _ = claim_runner_with_token(turn_id, owner=owner, tenant=tenant)
+    return claimed
+
+
+def claim_runner_with_token(turn_id: str, *, owner: str = "", tenant: str = "") -> tuple[bool, Any]:
     """原子抢占生产权并清除旧回放；失败时保留当前生产者的数据。"""
     if not turn_id:
-        return True
+        return True, None
     scoped = scope_key(turn_id, owner, tenant)
     client, prefix = _require_client()
     if client is not None:
@@ -265,24 +270,24 @@ def claim_runner(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
                 keys=[stream_key, status_key, lease_key],
                 args=[token, LEASE_TTL_SECONDS * 1000],
             ):
-                return False
+                return False, None
             lease.local.token = token
         except RECOVERABLE_ERRORS:
             raise ReplayBackendUnavailable("生产权租约不可用") from None
         with _lock:
             _invalidate_generation_locked(scoped)
             _leases[scoped] = lease
-        return True
+        return True, lease
     with _lock:
         _prune_locked()
         if scoped in _running:
-            return False
+            return False, None
         _invalidate_generation_locked(scoped)
         _running.add(scoped)
         _events.pop(scoped, None)
         _status.pop(scoped, None)
         _touched.pop(scoped, None)
-    return True
+    return True, None
 
 
 def runner_for(turn_id: str, *, owner: str = "", tenant: str = "") -> Any:

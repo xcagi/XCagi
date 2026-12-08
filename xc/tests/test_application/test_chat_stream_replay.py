@@ -1165,3 +1165,64 @@ async def test_twenty_scoped_resumes_use_real_redis_off_loop(trusted_actor, redi
     assert 1 <= len(reader_threads) <= 40 and loop_thread not in reader_threads
     stream, status, lease = replay._redis_keys(replay.scope_key(turn, **identity), prefix)
     redis_client.delete(stream, status, lease)
+
+
+async def test_cancelled_scope_publication_releases_original_slot_and_does_not_start_work(
+    trusted_actor, monkeypatch
+):
+    actor = trusted_actor()
+    started, proceed = threading.Event(), threading.Event()
+    published, released = [], []
+    loop_thread = threading.get_ident()
+    original = replay.append
+    def delayed(*args, **kwargs):
+        started.set()
+        assert proceed.wait(5)
+        published.append(threading.get_ident())
+        return original(*args, **kwargs)
+    monkeypatch.setattr(replay, "append", delayed)
+    monkeypatch.setattr(chat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None)
+    monkeypatch.setattr(chat_routes, "resolve_ai_tier", lambda request: "p1")
+    monkeypatch.setattr("app.middleware.chat_stream_limit.acquire_chat_stream_slot", lambda: True)
+    monkeypatch.setattr("app.middleware.chat_stream_limit.release_chat_stream_slot", lambda: released.append(True))
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", lambda *a, **kw: pytest.fail("started business"))
+    caller = asyncio.create_task(chat_routes.ai_unified_chat_stream(actor.request,
+        chat_routes.XcagiCompatChatBody(message="observe", context={"turn_id": "cancel-marker", "conversation_id": "auth-session"})))
+    assert await asyncio.to_thread(started.wait, 5)
+    caller.cancel()
+    await asyncio.sleep(0)
+    caller.cancel()
+    assert not released
+    proceed.set()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert released == [True] and len(published) == 1 and published[0] != loop_thread
+    assert not replay.lease_alive("cancel-marker", owner=str(actor.user_id), tenant=str(actor.tenant_id))
+
+
+async def test_real_redis_replacement_rejects_cancelled_original_write(redis_client, monkeypatch):
+    turn = uuid.uuid4().hex
+    owner = {"owner": "37", "tenant": "8"}
+    prefix = "fenced-write-test:" + uuid.uuid4().hex + ":"
+    monkeypatch.setattr(rc_mod, "_redis_cache_instance", RedisCache(redis_client, prefix=prefix))
+    claimed, original = replay.claim_runner_with_token(turn, **owner)
+    assert claimed and original is not None
+    entered, advance = threading.Event(), threading.Event()
+
+    def delayed():
+        entered.set()
+        assert advance.wait(5)
+        replay.append(turn, {"type": "token", "text": "stale write"}, runner=original, **owner)
+    pending = asyncio.create_task(chat_routes._replay_write(delayed, skip_before_start=True))
+    assert await asyncio.to_thread(entered.wait, 5)
+    pending.cancel()
+    replay.release_runner(turn, runner=original, **owner)
+    claimed, replacement = replay.claim_runner_with_token(turn, **owner)
+    assert claimed and replacement is not None
+    replay.append(turn, {"type": "token", "text": "new owner"}, runner=replacement, **owner)
+    advance.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    replay.mark_finished(turn, runner=replacement, **owner)
+    assert [r["payload"]["text"] for r in replay.events_after(turn, **owner)] == ["new owner"]
+    redis_client.delete(*replay._redis_keys(replay.scope_key(turn, **owner), prefix))
