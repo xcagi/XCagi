@@ -120,15 +120,19 @@ def test_only_exact_checked_nightly_head_can_be_pushed(
         assert git(bare, "ls-tree", "--name-only", "main", "candidate") == ""
 
 
-@pytest.mark.parametrize(("states", "merge_requested", "returncode", "outputs"), [
-    (["CLOSED"], False, 0, "skip=true"),
-    (["MERGED"], False, 0, "number=42"),
-    (["OPEN", "MERGED"], True, 0, "number=42"),
-    (["OPEN", "OPEN", "MERGED"], True, 0, "number=42"),
-    (["OPEN", "CLOSED"], True, 0, "skip=true"),
-    (["OPEN"], True, 1, ""),
+@pytest.mark.parametrize(("states", "merge_exit", "merge_requested", "returncode", "outputs"), [
+    (["CLOSED"], 0, False, 0, "skip=true"),
+    (["MERGED"], 0, False, 0, "number=42"),
+    (["OPEN", "MERGED"], 0, True, 0, "number=42"),
+    (["OPEN", "OPEN", "MERGED"], 0, True, 0, "number=42"),
+    (["OPEN", "CLOSED"], 0, True, 0, "skip=true"),
+    (["OPEN"], 0, True, 1, ""),
+    (["OPEN", "MERGED"], 22, True, 0, "number=42"),
+    (["OPEN", "CLOSED"], 22, True, 0, "skip=true"),
+    (["OPEN"], 22, True, 22, ""),
+    (["OPEN", "READ_ERROR"], 22, True, 23, ""),
 ])
-def test_nightly_requires_merged_changelog(tmp_path, states, merge_requested, returncode, outputs):
+def test_nightly_requires_merged_changelog(tmp_path, states, merge_exit, merge_requested, returncode, outputs):
     steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release"]["steps"]
     step = next(s for s in steps if s.get("id") == "changelog")
     command = (step["run"].replace("${{ inputs.force }}", "false")
@@ -142,10 +146,11 @@ gh() {
       if [[ "$*" == *'--json mergeable'* ]]; then
         echo MERGEABLE
       else
+        [[ "$(head -n 1 states)" != READ_ERROR ]] || return 23
         head -n 1 states
         if [[ $(wc -l < states) -gt 1 ]]; then tail -n +2 states > remaining; mv remaining states; fi
       fi ;;
-    merge) touch merge-requested ;;
+    merge) touch merge-requested; return "$MERGE_EXIT" ;;
     *) return 2 ;;
   esac
 }
@@ -154,7 +159,7 @@ sleep() { :; }
     output = tmp_path / "output"
     output.touch()
     env = {**os.environ, "GH_TOKEN": "fixture", "REPO": "owner/repo",
-           "GITHUB_EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output)}
+           "GITHUB_EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output), "MERGE_EXIT": str(merge_exit)}
     run = subprocess.run(["bash", "-c", shell + command], cwd=tmp_path, env=env,
                          capture_output=True, text=True)
     assert run.returncode == returncode, run.stdout + run.stderr
