@@ -502,25 +502,37 @@ void main() {
     expect(reads, 1);
     expect(find.text('原任务已收到补充。'), findsOneWidget);
   });
-  testWidgets('rejects overlong combining text without dispatch',
+  testWidgets('keeps the full pasted feedback for validation and correction',
       (tester) async {
-    var sent = false;
+    final sent = <String>[];
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
             body: ChatTaskFeedback(
       status: ChatDeliveryStatus.pending,
-      resolve: () async => ChatFeedbackAction(submit: (_) async {
-        sent = true;
+      resolve: () async => ChatFeedbackAction(submit: (text) async {
+        sent.add(text);
       }),
     ))));
     await tester.pump();
     await tester.tap(find.text('补充原任务'));
     await tester.pump();
-    await tester.enterText(
-        find.byType(TextField), List.filled(8001, 'e\u0301').join());
+    final boundary = List.filled(15999, '𠮷').join() + '好';
+    for (final pasted in [
+      boundary + '字',
+      List.filled(8001, 'e\u0301').join()
+    ]) {
+      await tester.enterText(find.byType(TextField), pasted);
+      await tester.tap(find.text('提交补充'));
+      await tester.pump();
+      expect(sent, isEmpty);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          pasted);
+      expect(
+          find.textContaining('当前为 ${pasted.runes.length} 个'), findsOneWidget);
+    }
+    await tester.enterText(find.byType(TextField), boundary);
     await tester.tap(find.text('提交补充'));
-    await tester.pump();
-    expect(sent, isFalse);
-    expect(find.textContaining('当前为 16002 个'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(sent, [boundary]);
   });
 }
