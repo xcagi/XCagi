@@ -791,9 +791,19 @@ def registered_contexts(
             .filter(AgentTaskRecord.source == SOURCE)
         )
         legacy = []
-        for record in _candidate_rows(
+        recheck_legacy = False
+        if candidates:
+            # Read current enrollment presence in the same statement as the active run.
+            # The final publish still locks and validates the individual owner enrollment.
+            records = records.add_columns(preferences.exists())
+        for row in _candidate_rows(
             records, AgentTaskRecord.id, candidates.tasks if candidates else None
         ):
+            if candidates:
+                record, has_enrollments = row
+                recheck_legacy |= has_enrollments
+            else:
+                record = row
             run = repository._record_to_run(record, metadata_match=(
                 "cron_occurrence", {"job_id": job.job_id, "employee_id": job.employee_id},
             ))
@@ -811,7 +821,7 @@ def registered_contexts(
                     owner = _REGISTRATION_PREFIX + task_id(job, context)
                     if owner not in registrations:
                         legacy.append((owner, context))
-        if candidates and legacy:
+        if recheck_legacy and legacy:
             # A new opt-out after discovery must suppress the old run. Check the
             # current owner keys in batches rather than opening a query per owner.
             keys = list({owner for owner, _ in legacy})

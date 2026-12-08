@@ -100,6 +100,7 @@ class UserPreference(Base):
     __tablename__ = "user_preferences"
     __table_args__ = (
         Index("uq_user_preferences_owner_key", "user_id", "preference_key", unique=True),
+        Index("ix_user_preferences_key_owner", "preference_key", "user_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
