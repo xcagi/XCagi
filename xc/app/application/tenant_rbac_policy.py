@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.db.models.permission import MES_PERMISSIONS
 from app.db.models.tenant import Tenant
 from app.db.models.user import User
 from app.db.session import get_host_db
@@ -11,6 +12,7 @@ from app.db.session import get_host_db
 # until their route-level authorization has the same guarantee.
 TENANT_PERMISSION_CODES = frozenset(
     {
+        *MES_PERMISSIONS,
         "tenant.manage_roles",
         "scm.plan.view",
         "tool.purchase.query_orders",

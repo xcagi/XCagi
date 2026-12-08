@@ -57,6 +57,7 @@ from app.db.models.mrp import (
     BomLine,
     ManufacturingOrder,
     ManufacturingOrderLine,
+    ManufacturingWorkReport,
 )
 from app.db.models.elt import (
     EltRun,
@@ -157,6 +158,7 @@ __all__ = [
     "BomLine",
     "ManufacturingOrder",
     "ManufacturingOrderLine",
+    "ManufacturingWorkReport",
     "EltUpload",
     "EltTemplate",
     "EltTemplateVersion",
