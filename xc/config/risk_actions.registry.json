@@ -3,8 +3,8 @@
   "medium_risk_policy": "auto_approve",
   "autonomous_actions": {
     "apply_release_to_cvm": {
-      "risk": "HIGH",
-      "allow_auto_execute": false,
+      "risk": "MEDIUM",
+      "allow_auto_execute": true,
       "rollback_path": "rollback_release",
       "entrypoints": [
         ".github/workflows/fhd-deploy.yml",
