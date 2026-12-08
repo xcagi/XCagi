@@ -227,7 +227,7 @@ class SyncDb:
         with _get_conn() as conn:
             rows = conn.execute(
                 "SELECT id, entity_type, entity_id, operation, payload_json, origin_node "
-                "FROM sync_inbox WHERE status='pending' LIMIT ?",
+                "FROM sync_inbox WHERE status='pending' ORDER BY id LIMIT ?",
                 (limit,),
             ).fetchall()
             return [dict(row) for row in rows]
