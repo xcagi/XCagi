@@ -19,7 +19,7 @@
 | 包装与印刷 | 印件成品交付。按印刷生产单号建单，以成品签收凭证号登记分批验收和差异 | [packaging-printing-industry](../../mods/industry/packaging-printing-industry/manifest.json) |
 | 家居与家具制造 | 定制安装件到场核对。按安装配送单号建单，以安装件点收凭证号登记分批验收和差异 | [home-furniture-industry](../../mods/industry/home-furniture-industry/manifest.json) |
 | 批发与分销 | 经销商订单签收。按ERP 出货单号建单，以经销商回单号登记分批验收和差异 | [wholesale-distribution-industry](../../mods/industry/wholesale-distribution-industry/manifest.json) |
-| 电商与零售 | 包裹履约核销。按平台履约单号建单，以物流签收凭证号登记分批验收和差异 | [ecommerce-retail-industry](../../mods/industry/ecommerce-retail-industry/manifest.json) |
+| 电商与零售 | 包裹履约核销。按平台履约单号建单，分批登记签收及差异；按原单号查分单位数量、未处置差异及凭证（不代表平台或库存已核验） | [ecommerce-retail-industry](../../mods/industry/ecommerce-retail-industry/manifest.json) |
 | 连锁零售 | 门店调拨交接。按ERP 调拨单号建单，以门店点收凭证号登记分批验收和差异 | [chain-retail-industry](../../mods/industry/chain-retail-industry/manifest.json) |
 | 进出口贸易 | 货代装箱交接。按装箱单编号建单，以货代收货回单号登记分批验收和差异 | [import-export-industry](../../mods/industry/import-export-industry/manifest.json) |
 | 供应链与贸易 | 采购到货核对。按ERP 采购订单号建单，以到货验收凭证号登记分批验收和差异 | [supply-chain-trade-industry](../../mods/industry/supply-chain-trade-industry/manifest.json) |

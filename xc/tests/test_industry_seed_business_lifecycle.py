@@ -176,6 +176,30 @@ def run_host(root):
                         evidence="外部收货回单-1", accepted="5", rejected="0", revision=1))
                 result = request("GET", f"{listing}/{code}")
                 assert result["outstanding"] == "0" and result["receipts"][0]["code"] == "POD"
+            if mid == "ecommerce-retail-industry":
+                review = base + "/fulfillment-review"
+                request("POST", listing, status=201, body=dict(code="OTHER", subject="SKU-8",
+                        source_ref="ERP-1000", receiver="自提点", expected="2", unit="单"))
+                request("POST", f"{listing}/{code}/receipts", status=201, body=dict(code="POD",
+                        evidence="签收凭证1", accepted="2", rejected="1", reason="缺件", revision=1))
+                request("POST", f"{listing}/{code}/receipts", status=201, body=dict(code="POD2",
+                        evidence="签收凭证2", accepted="1", rejected="0", revision=2))
+                report = request("GET", review)
+                assert {x["unit"]: x["expected"] for x in report["unit_totals"]} == {"件": "5", "单": "2"}
+                exact = request("GET", review + "?source_ref=ERP-100")
+                total, = exact["unit_totals"]
+                assert (total["expected"], total["accepted"], total["rejected"], total["outstanding"],
+                        total["pending_dispatches"], total["unresolved_receipts"]) == ("5", "3", "1", "1", 1, 1)
+                evidence, = exact["unresolved"]
+                assert (evidence["dispatch_code"], evidence["receipt_code"], evidence["evidence"]) == (code, "POD", "签收凭证1")
+                assert request("GET", review + "?source_ref=ERP-10")["unit_totals"] == []
+                assert request("GET", review, actor=2)["unit_totals"] == []
+                request("GET", review, actor=3, status=403)
+                request("GET", review, actor=None, status=401)
+                request("POST", f"{listing}/{code}/receipts/POD/resolution", status=201,
+                        body=dict(outcome="return_confirmed", evidence="退回凭证1", note="确认退回"))
+                settled = request("GET", review + "?source_ref=ERP-100")
+                assert settled["unresolved"] == [] and settled["unit_totals"][0]["rejected"] == "1"
             request("GET", f"{listing}/{code}", actor=2, status=404)
         elif mid == "software-information-industry":
             listing = base + "/workspace/projects"
