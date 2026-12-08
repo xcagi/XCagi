@@ -86,3 +86,45 @@ it('uses platform names without obsolete mobile product labels on public pages a
   expect(read('llms.txt')).toContain('Android、iOS 和 HarmonyOS')
   expect(read('index.html')).toContain('各平台实际可用功能、版本与交付状态')
 })
+
+it('reads the live release projection, retries outages and rejects mismatched builds without inventing machine evidence', async () => {
+  const source = page('verify.html')
+  document.body.replaceChildren(...Array.from(source.body.childNodes, node => document.importNode(node, true)))
+  const sha = 'a'.repeat(40)
+  const digest = 'b'.repeat(64)
+  const version = '1.0.1.1'
+  const root = 'https://xiu-ci.com/xcagi-v' + version
+  const identity = { git_sha: sha, release_id: 'xcagi-' + version + '-' + sha }
+  const pointer = { ...identity, download_version: version, version_lock: version, release_ready: true, manifest_url: root + '/manifest.json' }
+  const filename = 'XCAGI-Enterprise-Setup-' + version + '-x64.exe'
+  const manifest = { ...identity, schema: 'xcagi.download_manifest/v1', version, release_ready: true,
+    channels: { official_download: { enterprise: { win: { filename, url: root + '/enterprise/' + filename, size: 12345, sha256: digest } } } } }
+  let online = false
+  let actual: unknown = manifest
+  const request = vi.fn(async (url: string) => {
+    const value = online ? url === '/download-release.json' ? pointer : url === root + '/manifest.json' ? actual : null : null
+    return { ok: value !== null, headers: { get: () => 'application/json' }, json: async () => value }
+  })
+  vi.stubGlobal('fetch', request)
+  runInThisContext(read('release-data.js'))
+  const script = Array.from(source.scripts).find(node => !node.src && node.textContent?.includes('function refreshCurrentEvidence()'))!
+  runInThisContext(script.textContent!)
+  const retry = document.querySelector<HTMLButtonElement>('#retry-current-evidence')!
+  const status = document.getElementById('current-evidence-status')!
+  const list = document.getElementById('current-evidence-files')!
+  await vi.waitFor(() => expect(status.textContent).toContain('暂时无法读取'))
+  expect(retry.hidden).toBe(false)
+  expect(list.children).toHaveLength(0)
+  online = true
+  retry.click()
+  await vi.waitFor(() => expect(list.children).toHaveLength(1))
+  expect(list.textContent).toContain(version)
+  expect(list.textContent).toContain(digest)
+  expect(status.textContent).toContain('实机验收状态仍以对应独立记录为准')
+  expect(request.mock.calls.filter(([url]) => url === '/download-release.json')).toHaveLength(2)
+  actual = { ...manifest, git_sha: 'c'.repeat(40) }
+  retry.click()
+  await vi.waitFor(() => expect(status.textContent).toContain('身份不一致'))
+  expect(list.children).toHaveLength(0)
+  expect(document.getElementById('verified-history')!.textContent).toContain('18/18')
+})
