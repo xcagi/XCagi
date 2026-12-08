@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("mod_id", ["coating-industry", "xcagi-hrm"])
+@pytest.mark.parametrize("mod_id", ["coating-industry", "xcagi-bi", "xcagi-hrm"])
 def test_internal_ensure_enterprise_profile_grants_only_requested_mods(client, monkeypatch, mod_id):
     monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "unit-test-internal-key")
 

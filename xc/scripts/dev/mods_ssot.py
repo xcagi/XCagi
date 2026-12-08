@@ -72,6 +72,7 @@ SOURCE_ONLY_MODS = frozenset(
         "sunbird-attendance-custom",
         "xcagi-oa",
         "xcagi-hrm",
+        "xcagi-bi",
         "xcagi-qms",
         "xcagi-crm",
         "xcagi-pms",

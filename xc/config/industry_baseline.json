@@ -9,6 +9,7 @@
     "xcagi-office-employee-pack-bridge"
   ],
   "system_mod_ids": [
+    "xcagi-bi",
     "xcagi-scm",
     "xcagi-mes",
     "attendance-industry",
@@ -538,6 +539,7 @@
     "accessories-packaging-industry": "饰品包装行业包",
     "attendance-industry": "通用考勤模块",
     "xcagi-tms": "TMS 运输管理",
+    "xcagi-bi": "BI 商业智能分析",
     "xcagi-qms": "QMS 质量管理",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-fms": "FMS 财务管理",
