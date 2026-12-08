@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -54,6 +57,59 @@ def test_admin_release_identity_rejects_missing_bundle(tmp_path: Path) -> None:
     (tmp_path / "assets" / "js" / "app.js").unlink()
     with pytest.raises(ValueError, match="missing asset"):
         verifier.stamp_root(tmp_path, git_sha)
+
+
+@pytest.mark.parametrize("fault", [
+    "none", "stale index", "old JS", "HTML fallback", "empty JS", "wrong CSS",
+    "missing JS", "wrong identity", "wrong MIME",
+])
+def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
+    import shutil
+
+    verifier = _verifier()
+    git_sha = "b" * 40
+    candidate = tmp_path / "candidate"
+    _fake_dist(candidate, git_sha)
+    index = candidate / "index.html"
+    index.write_text(index.read_text().replace(
+        "</head>", '<link rel="stylesheet" href="/admin/main.css"></head>',
+    ))
+    (candidate / "main.css").write_text("body {}")
+    identity = verifier.stamp_root(candidate, git_sha)
+    web = tmp_path / "web"
+    dist = web / "admin"
+    shutil.copytree(candidate, dist)
+    bundle = dist / "assets/js/app.js"
+    if fault == "stale index":
+        (dist / "index.html").write_text(index.read_text() + "<!-- old -->")
+    elif fault in {"old JS", "HTML fallback", "empty JS"}:
+        bundle.write_bytes({"old JS": b"old()", "HTML fallback": index.read_bytes(), "empty JS": b""}[fault])
+    elif fault == "wrong CSS":
+        (dist / "main.css").write_text("h2 {}")
+    elif fault == "missing JS":
+        bundle.unlink()
+    elif fault == "wrong identity":
+        (dist / verifier.IDENTITY_NAME).write_text("{}")
+
+    class Handler(SimpleHTTPRequestHandler):
+        def guess_type(self, path):
+            if fault == "wrong MIME" and path.endswith(".js"):
+                return "text/html"
+            return super().guess_type(path)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=web)) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            args = (f"http://127.0.0.1:{server.server_port}/admin/", git_sha, identity["sha256"], candidate)
+            if fault == "none":
+                assert verifier.verify_url(*args) == identity
+            else:
+                with pytest.raises(ValueError):
+                    verifier.verify_url(*args)
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_fhd_release_chain_carries_and_verifies_admin_identity() -> None:
