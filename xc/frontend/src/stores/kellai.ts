@@ -17,7 +17,8 @@ type Delivery = { request_id: string; target_key: string; receipt: KellaiSendRec
 const unresolved = (status: string): boolean => !['accepted', 'delivered', 'failed', 'rejected', 'requires_desktop_execution'].includes(status)
 
 export const useKellaiStore = defineStore('kellai', () => {
-  const binding = ref<KellaiBindingStatus>({ state: 'not_connected' })
+  type BindingObservation = Omit<KellaiBindingStatus, 'state'> & { state: KellaiBindingStatus['state'] | 'unknown' }
+  const binding = ref<BindingObservation>({ state: 'unknown' })
   const dataStatus = ref<KellaiDataStatus | null>(null)
   const customers = ref<KellaiCustomer[]>([])
   const messages = ref<KellaiConversationMessage[]>([])
@@ -42,7 +43,7 @@ export const useKellaiStore = defineStore('kellai', () => {
   const canSend = computed(() => scopes.value.includes('messages.send'))
   const activeCustomer = computed(() => customers.value.find(item => item.customer_id === activeCustomerId.value) || null)
   const orderedMessages = computed(() => [...messages.value].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))))
-  const statusLabel = computed(() => ({ connected: '已连接', pending: '等待授权', offline: '客来来未运行', not_connected: '未连接' })[binding.value.state])
+  const statusLabel = computed(() => ({ connected: '已连接', pending: '等待授权', offline: '客来来未运行', not_connected: '未连接', unknown: '连接状态待确认' })[binding.value.state])
   const current = () => { const saved = revision; return () => saved === revision }
   const deliveryStorageKey = (): string => {
     const identity = getRuntimeTenantStorageScopeInput()
@@ -113,7 +114,7 @@ export const useKellaiStore = defineStore('kellai', () => {
 
   function reset(): void {
     revision++
-    binding.value = { state: 'not_connected' }
+    binding.value = { state: 'unknown' }
     dataStatus.value = null
     customers.value = []
     channels.value = []
@@ -172,11 +173,13 @@ export const useKellaiStore = defineStore('kellai', () => {
     busy.value = true
     error.value = ''
     channelError.value = ''
+    let bindingConfirmed = false
     try {
       const nextBinding = await api.status()
       if (!valid()) return
       const changed = nextBinding.connection?.connection_id !== binding.value.connection?.connection_id
       binding.value = nextBinding
+      bindingConfirmed = true
       if (changed) {
         clearConversation()
         deliveries.value = {}
@@ -211,10 +214,13 @@ export const useKellaiStore = defineStore('kellai', () => {
       if (activeCustomerId.value) await loadMessages(activeCustomerId.value)
     } catch (cause) {
       if (valid()) {
-        customers.value = []
-        channels.value = []
-        dataStatus.value = null
-        clearConversation()
+        if (!bindingConfirmed) reset()
+        else {
+          customers.value = []
+          channels.value = []
+          dataStatus.value = null
+          clearConversation()
+        }
         error.value = cause instanceof Error ? cause.message : '无法读取客来来客户会话'
       }
     } finally {
@@ -268,6 +274,7 @@ export const useKellaiStore = defineStore('kellai', () => {
       if (valid()) {
         try { if (deliveryStorageKey()) localStorage.removeItem(deliveryStorageKey()) } catch { /* Revoked bindings cannot send. */ }
         reset()
+        binding.value = { state: 'not_connected' }
       }
     } catch (cause) {
       if (valid()) error.value = cause instanceof Error ? cause.message : '解除绑定失败'

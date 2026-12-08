@@ -9,6 +9,7 @@ import os
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
@@ -111,21 +112,58 @@ def _fetch_json_url(url: str, timeout: float = 8.0) -> dict[str, Any] | None:
         return None
 
 
+class _NoEnterpriseHealthRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_ENTERPRISE_PROBE = urllib.request.build_opener(_NoEnterpriseHealthRedirect())
+
+
 def _probe_enterprise_runtime() -> dict[str, Any]:
     """只读探测企业运行态（管理端不向其写入）。"""
-    url = f"http://{ENTERPRISE_HEALTH_HOST}:{ENTERPRISE_HEALTH_PORT}/api/health"
+    host, port = ENTERPRISE_HEALTH_HOST, ENTERPRISE_HEALTH_PORT
+    base = os.environ.get("XCMAX_ENTERPRISE_HEALTH_BASE_URL", "").strip()
     t0 = time.time()
     try:
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            body = json.loads(resp.read(4096).decode("utf-8", errors="replace"))
+        if base:
+            peer = urllib.parse.urlsplit(base)
+            if (
+                peer.scheme not in {"http", "https"}
+                or not peer.hostname
+                or peer.username is not None
+                or peer.password is not None
+                or peer.query
+                or peer.fragment
+            ):
+                raise ValueError("invalid enterprise health base URL")
+            host, port = peer.hostname, peer.port or (443 if peer.scheme == "https" else 80)
+        else:
+            base = f"http://{host}:{port}"
+        req = urllib.request.Request(f"{base.rstrip('/')}/api/health?lite=true", method="GET")
+        with _ENTERPRISE_PROBE.open(req, timeout=5) as resp:
+            payload = resp.read(65537)
+        if len(payload) > 65536:
+            raise ValueError("enterprise health reply exceeds 64 KiB")
+        body = json.loads(payload)
+        if not isinstance(body, dict):
+            raise ValueError("invalid enterprise health reply")
+        service = body.get("service")
+        if service != "xcagi-fastapi" and (service or not body.get("deploy_sha256")):
+            raise ValueError("unrecognized enterprise health reply")
+        health_status = body.get("status")
+        if service == "xcagi-fastapi" and health_status not in ("healthy", "degraded", "unhealthy"):
+            raise ValueError("invalid runtime health status")
+        build = body.get("build")
+        digest = build.get("artifact_sha256") if isinstance(build, dict) else None
         return {
             "reachable": True,
+            "health_status": health_status,
             "latency_ms": round((time.time() - t0) * 1000),
             "version": str(body.get("version") or ""),
-            "deploy_sha256": str(body.get("deploy_sha256") or ""),
-            "host": ENTERPRISE_HEALTH_HOST,
-            "port": ENTERPRISE_HEALTH_PORT,
+            "deploy_sha256": str(digest or body.get("deploy_sha256") or ""),
+            "host": host,
+            "port": port,
         }
     except _DEPLOY_ERRORS as exc:
         return {
@@ -133,8 +171,8 @@ def _probe_enterprise_runtime() -> dict[str, Any]:
             "latency_ms": None,
             "version": "",
             "deploy_sha256": "",
-            "host": ENTERPRISE_HEALTH_HOST,
-            "port": ENTERPRISE_HEALTH_PORT,
+            "host": host,
+            "port": port,
             "error": str(exc),
         }
 
