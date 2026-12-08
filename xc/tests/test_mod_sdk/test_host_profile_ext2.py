@@ -830,3 +830,35 @@ class TestBuildHostProfileApiPayload:
         assert out["validation_errors"] == []
         assert out["industry_presets_meta"]["preset_count"] == 1
         assert out["workflow_catalog_meta"]["delivery"] == "monolith"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "null",
+        "[]",
+        '"bad"',
+        "42",
+        "true",
+        '{"workflow_employees": [null]}',
+        '{"workflow_employees": {"id": "bad"}}',
+        '{"workflow_employees": "bad"}',
+        "not json",
+    ],
+)
+def test_invalid_manifest_does_not_break_healthy_neighbor(tmp_path, monkeypatch, raw):
+    monkeypatch.setattr(
+        hp,
+        "load_workflow_employee_catalog",
+        lambda: {"split_mod_entries": [], "default_mod_ids": [], "default_employee_ids": []},
+    )
+    for name, payload in (
+        ("a-invalid", raw),
+        ("z-good", '{"id":"good","workflow_employees":[{"id":"emp"}]}'),
+    ):
+        directory = tmp_path / f"xcagi-workflow-employee-{name}"
+        directory.mkdir()
+        (directory / "manifest.json").write_text(payload, encoding="utf-8")
+    result = hp.scan_workflow_employee_catalog_from_mods(tmp_path)
+    assert result["default_mod_ids"] == ["good"]
+    assert result["default_employee_ids"] == ["emp"]

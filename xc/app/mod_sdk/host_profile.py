@@ -375,11 +375,12 @@ def scan_workflow_employee_catalog_from_mods(mods_root: Path | None = None) -> d
         return doc
     entries: list[dict[str, Any]] = []
     for manifest_path in sorted(root.glob("xcagi-workflow-employee-*/manifest.json")):
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except RECOVERABLE_ERRORS:
+        data = read_config_object(manifest_path)
+        if data is None:
             continue
         wf_list = data.get("workflow_employees") or []
+        if not isinstance(wf_list, list) or (wf_list and not isinstance(wf_list[0], dict)):
+            continue
         wf = wf_list[0] if wf_list else {}
         cfg = data.get("config") if isinstance(data.get("config"), dict) else {}
         entries.append(
