@@ -199,6 +199,29 @@ def website():
                         "Content-Disposition": 'attachment; filename="../../report.json"',
                     },
                 )
+            if self.path == "/single-action-downloads":
+                return self.send("""
+                    <button id="one" onclick="exportFiles(false)">One</button>
+                    <button id="two" onclick="exportFiles(true)">Two</button>
+                    <p id="count">0</p>
+                    <script>
+                    let clicks = 0;
+                    function emit(name, content) {
+                        const link = document.createElement("a");
+                        link.href = URL.createObjectURL(new Blob([content], {type: "text/plain"}));
+                        link.download = name;
+                        document.body.append(link);
+                        link.click();
+                        link.remove();
+                    }
+                    function exportFiles(multiple) {
+                        clicks++;
+                        emit("a.txt", "one");
+                        if (multiple) emit("b.txt", "two");
+                        setTimeout(() => document.getElementById("count").textContent = clicks, 300);
+                    }
+                    </script>
+                """)
             if self.path == "/named-downloads":
                 return self.send(
                     '<p id="ready">ready</p><a href="/named-a" download>Report A</a>'

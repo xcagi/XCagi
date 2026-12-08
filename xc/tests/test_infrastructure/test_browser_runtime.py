@@ -215,6 +215,41 @@ def test_download_events_keep_names_without_reusing_physical_paths(
     assert first["sha256"] == second["sha256"]
 
 
+@pytest.mark.parametrize("multiple", [False, True])
+def test_single_approved_download_rejects_observed_extra_event(
+    website, browser_executable, tmp_path, multiple
+):
+    origin, _ = website
+    result = run(
+        {
+            "url": origin + "/single-action-downloads",
+            "steps": [
+                {
+                    "action": "download",
+                    "locator": {"selector": "#two" if multiple else "#one"},
+                }
+            ],
+            "verify": [text_check("#count", "1")],
+        },
+        tmp_path,
+        origin,
+        browser_executable,
+    )
+    assert len(result["steps"]) == 1
+    assert result["verification"][0]["status"] == "passed"
+    assert not result["retryable"]
+    if multiple:
+        assert not result["success"] and not result["verified"]
+        assert result["error_code"] == "browser_attachment_unconfirmed"
+        assert result["outcome"] == "unknown" and result["reconciliation_required"]
+        assert not any("download" in artifact for artifact in result["artifacts"])
+    else:
+        assert result["success"] and result["verified"]
+        (artifact,) = result["artifacts"]
+        assert Path(artifact["path"]).read_bytes() == b"one"
+        assert artifact["download"]["step_index"] == 0
+
+
 @pytest.mark.parametrize(
     "kind,clear", [("value", True), ("value", False), ("text", True), ("text", False)]
 )

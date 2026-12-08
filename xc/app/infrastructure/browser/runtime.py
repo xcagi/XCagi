@@ -227,6 +227,12 @@ async def execute_browser_plan(
     chooser_page: Page | None = None
     chooser_event: Any = None
     navigation: ExplicitGetNavigation | None = None
+    # Count only up to two; an untrusted page cannot grow a buffer.
+    planned_steps = plan.get("steps", [])
+    single_download = isinstance(planned_steps, list) and sum(
+        step.get("action") == "download" for step in planned_steps if isinstance(step, dict)
+    ) == 1
+    observed_downloads = 0
 
     def require_allowed(url: str) -> None:
         if _origin(url) not in allowed:
@@ -443,8 +449,14 @@ async def execute_browser_plan(
             else:
                 chooser_event = event
 
+        def on_download(_event: Any) -> None:
+            nonlocal observed_downloads
+            observed_downloads = min(2, observed_downloads + 1)
+
         new_page.on("crash", on_crash)
         new_page.on("filechooser", on_chooser)
+        if single_download:
+            new_page.on("download", on_download)
 
         async def navigated(frame: Any) -> None:
             if frame == new_page.main_frame and frame.url != "about:blank":
@@ -705,6 +717,15 @@ async def execute_browser_plan(
                     if owned is not None:
                         with suppress(PlaywrightError, TimeoutError):
                             await asyncio.wait_for(owned.close(), timeout=2)
+                if single_download and observed_downloads > 1:
+                    from app.domain.browser_receipt import mark_delivery_incomplete
+
+                    # No approved identity distinguishes the observed candidates.
+                    result["artifacts"] = [
+                        artifact for artifact in result["artifacts"] if "download" not in artifact
+                    ]
+                    mark_delivery_incomplete(result, "browser_attachment_unconfirmed")
+                    result["verified"] = False
             if blocked:
                 raise BrowserPolicyError("browser_network_blocked")
             if crashed:
