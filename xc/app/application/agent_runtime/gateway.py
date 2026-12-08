@@ -74,7 +74,11 @@ def _log_gateway_failure(
     )
     logger.warning(
         "Xiaox gateway failure stage=%s kind=%s error_type=%s admitted=%s run_id=%s",
-        stage, kind, type(error).__name__, admitted, run_id,
+        stage,
+        kind,
+        type(error).__name__,
+        admitted,
+        run_id,
     )
     return kind
 
@@ -211,8 +215,12 @@ def _record_request_result(
     def finish(run: AgentRun, metadata: dict[str, Any]) -> None:
         request = run.metadata["runtime_requests"][request_key]
         request.update(state="returned", result=copy.deepcopy(result), returned_at=utc_now_iso())
+        uncertain_execution = (
+            result.get("execution_state") == "unknown"
+            and result.get("reconciliation_required") is True
+        )
         if (
-            failed_before_execution
+            (failed_before_execution or uncertain_execution)
             and not metadata.get("coordinator_active")
             and run.status in {"queued", "planning"}
         ):
@@ -220,7 +228,9 @@ def _record_request_result(
             run.error = str(result.get("error") or "运行未能启动")
             run.final_output["xiaox_result"] = copy.deepcopy(result)
             run.add_event(
-                "runtime.admission.failed", run.error, {"error_code": result.get("error_code")}
+                "runtime.execution.uncertain" if uncertain_execution else "runtime.admission.failed",
+                run.error,
+                {"error_code": result.get("error_code")},
             )
 
     try:
@@ -251,11 +261,12 @@ def _record_request_result(
 def _request_persistence_uncertain(result: dict[str, Any]) -> dict[str, Any]:
     message = "原请求收尾尚待核对，请读取原任务回执，不要重新提交业务操作"
     return {
-        **result,
+        **{key: value for key, value in result.items() if key != "execution_started"},
         "ok": False,
         "business_completed": False,
         "reply_completed": False,
         "retryable": False,
+        "failure_stage": "runtime_persistence",
         "error_code": "runtime_persistence_uncertain",
         "exit_status": "unknown",
         "execution_state": "unknown",
@@ -863,7 +874,8 @@ async def run_runtime_task_async(
             )
     except _GATEWAY_OPERATIONAL_ERRORS as exc:
         kind = _log_gateway_failure(
-            failure_stage, exc,
+            failure_stage,
+            exc,
             run_id=resolved_id if admitted or not run_id else "",
             admitted=admitted,
         )

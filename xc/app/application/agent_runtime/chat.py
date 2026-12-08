@@ -196,6 +196,8 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         and not reconciling
         and not result.get("business_completed")
         and not result.get("verified_operations")
+        and not result.get("pending_approval")
+        and not result.get("needs_user_input")
         and not result.get("business_receipts")
         and not result.get("tool_calls")
     )

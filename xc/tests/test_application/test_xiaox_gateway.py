@@ -741,7 +741,8 @@ def test_gateway_database_pool_timeout_has_safe_diagnostic(setup_gateway, monkey
     from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
     monkeypatch.setattr(
-        gateway, "get_agent_run_repository",
+        gateway,
+        "get_agent_run_repository",
         Mock(side_effect=SQLAlchemyTimeoutError("private pool details")),
     )
     result = asyncio.run(setup_gateway.invoke())
@@ -769,6 +770,10 @@ def test_gateway_executor_exception_does_not_claim_no_execution(setup_gateway, m
     payload = runtime_chat_payload({**result, "execution_started": False})
     assert payload["requires_reconciliation"] is True
     assert "execution_started" not in payload
+    saved = setup_gateway.repository.get(result["run_id"])
+    assert saved.status == "blocked"
+    assert saved.final_output["xiaox_result"]["execution_state"] == "unknown"
+    assert any(event.event_type == "runtime.execution.uncertain" for event in saved.events)
     duplicate = asyncio.run(setup_gateway.invoke())
     assert duplicate["deduplicated"] is True
     assert duplicate["execution_state"] == "unknown"
