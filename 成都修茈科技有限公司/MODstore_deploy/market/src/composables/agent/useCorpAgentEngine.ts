@@ -56,11 +56,11 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
       // Only an explicit interaction with the legacy intake form can execute a form skill.
       const intake = !imageDataUrl && pageId === 'contact' && matchCorpIntakeIntent(context)
       const result = intake ? await executeCorpIntakeMatch(intake, context) : null
-      const reply = result?.assistantReply || await tryCorpLlmChat(
+      const reply = result?.assistantReply ? { content: result.assistantReply } : await tryCorpLlmChat(
         text || '请根据我附带的图片说明一下', pageId, context.pageSummary, context.history, imageDataUrl,
       )
       if (generation !== agentStore.conversationGeneration) return
-      agentStore.updateMessage(pending.id, { content: reply, isLoading: false })
+      agentStore.updateMessage(pending.id, { ...reply, isLoading: false })
       agentStore.setMode('idle')
     } catch (error) {
       if (generation !== agentStore.conversationGeneration) return
@@ -162,7 +162,7 @@ async function tryCorpLlmChat(
   pageContext: string,
   history: AgentMessage[],
   imageDataUrl?: string | null,
-): Promise<string> {
+): Promise<Pick<AgentMessage, 'content' | 'manifestRequirements'>> {
   const userSize = Array.from(userText).length
   if (userSize > MAX_PUBLIC_QUESTION_LENGTH || (imageDataUrl?.length || 0) > 7 * 1024 * 1024) {
     throw new ApiError('咨询内容或附件过长', 413)
@@ -177,9 +177,18 @@ async function tryCorpLlmChat(
     page_id: pageId,
     page_context: pageContext,
     visitor_id: visitorId,
-  })) as { content?: string; message?: string; success?: boolean }
+  })) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown }
 
   const text = (res?.content || res?.message || '').trim()
   if (res?.success === false || !text || isPublicAssistantDraft(text)) throw new Error(INCOMPLETE_REPLY)
-  return text
+  if (pageId === 'solutions' && res.manifest_draft) {
+    const source = res.manifest_requirements
+    const userTurns = [...historyMsgs.filter(m => m.role === 'user').map(m => m.content), userText].slice(-2)
+    if (typeof source !== 'string' || !source.trim() ||
+        (!userTurns.includes(source) && userTurns.join('\n') !== source)) {
+      throw new Error(INCOMPLETE_REPLY)
+    }
+    return { content: text, manifestRequirements: source }
+  }
+  return { content: text }
 }

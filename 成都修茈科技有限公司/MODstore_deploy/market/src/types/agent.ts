@@ -70,6 +70,8 @@ export interface AgentMessage {
   isError?: boolean
   /** 旧版官网记录无法确认是否中途截断，保留可读原文。 */
   publicHistoryUnverified?: boolean
+  /** The customer-authored text used for this reply's structured workflow. */
+  manifestRequirements?: string
 }
 
 // ─── 技能 ─────────────────────────────────────────────────────────────

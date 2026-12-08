@@ -11,6 +11,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.test_catalog_auto_publish import signing_key as signing_key
+
 from modstore_server import enterprise_solution_api as api
 from modstore_server import models
 from modstore_server.auth_service import create_access_token, verified_email_digest
@@ -304,3 +306,195 @@ def test_expired_revoked_and_ineligible_invitations(business):
         db.get(User, owner_id).is_enterprise = False
         db.commit()
     assert client.post(ROOT + "/redeem", headers=owner, json={**params, "code": code}).status_code == 403
+
+
+def test_manifest_revision_requires_review_and_fresh_invitation(business, monkeypatch):
+    client, sid, auth, _, receive = business
+    owner_id, owner = auth["owner"]
+    admin = auth["admin"][1]
+    base = f"{ROOT}/admin/{sid}"
+    ready = {"kind": "system", "status": "ready", "name": "库存系统", "package_id": "inventory",
+             "version": "1.0.0", "sha256": "a" * 64}
+    pending = {"kind": "custom", "status": "pending_custom", "name": "对接客户仓库"}
+    draft = {"steps": [{"action": "核对库存", "items": [ready, pending]}]}
+
+    def generate(db, requirements, *, owner_id):
+        assert requirements == "交付销售核对清单" and owner_id == auth["owner"][0]
+        return draft
+
+    monkeypatch.setattr(api.solution_advisor_catalog, "build_solution_manifest", generate)
+    receive()
+    assert client.get(base, headers=admin).json()["manifest_draft"] == draft
+    data = {**approval(owner_id), "manifest": draft}
+    forged = {"steps": [{"action": "核对库存", "items": [{**ready, "package_id": "private-elsewhere"}]}]}
+    assert client.post(base + "/approve", headers=admin, json={**data, "manifest": forged}).status_code == 409
+    malicious = {"steps": [{"action": "核对库存", "items": [{**pending, "package_id": "private-elsewhere"}]}]}
+    assert client.post(base + "/approve", headers=admin, json={**data, "manifest": malicious}).status_code == 422
+    plan = client.post(base + "/approve", headers=admin, json=data).json()["plan"]
+    assert plan["manifest"] == draft
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    claim = f"{ROOT}/{sid}/accept"
+    first = client.post(claim, headers=owner, json={"accepted": True, "approval_digest": plan["approval_digest"]}).json()
+    assert first["plan"]["manifest"] == draft
+    ready["sha256"] = "b" * 64
+    assert client.post(base + "/approve", headers=admin, json=data).status_code == 409
+    changed = {**data, "expected_approval_digest": plan["approval_digest"]}
+    updated = client.post(base + "/approve", headers=admin, json=changed).json()["plan"]
+    assert updated["approval_digest"] != plan["approval_digest"]
+    assert updated["manifest"] == draft and updated["status"] == "approved"
+    assert client.post(ROOT + "/redeem", headers=owner, json={
+        "code": first["code"], "workspace_life_id": str(uuid4())
+    }).status_code == 409
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    assert client.post(claim, headers=owner, json={"accepted": True, "approval_digest": plan["approval_digest"]}).status_code == 409
+
+
+def test_configuration_report_checks_workspace_manifest_and_idempotency(business, monkeypatch):
+    from modstore_server.db.work_orders import WorkOrderEvent
+
+    client, sid, auth, sf, receive = business
+    owner_id, owner = auth["owner"]
+    admin, other = auth["admin"][1], auth["other"][1]
+    base = f"{ROOT}/admin/{sid}"
+    draft = {"steps": [{"action": "导入销售记录", "items": [
+        {"kind": "industry", "status": "ready", "name": "销售登记", "package_id": "sales-register",
+         "version": "2.1", "sha256": "b" * 64},
+        {"kind": "custom", "status": "pending_custom", "name": "定制校验"},
+    ]}]}
+    monkeypatch.setattr(api.solution_advisor_catalog, "build_solution_manifest", lambda *_, **kw: draft)
+    receive()
+    plan = client.post(base + "/approve", headers=admin, json=approval(owner_id)).json()["plan"]
+    assert plan["manifest"] == draft
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    claim = f"{ROOT}/{sid}/accept"
+    workspace = str(uuid4())
+    code = client.post(claim, headers=owner, json={
+        "accepted": True, "approval_digest": plan["approval_digest"]
+    }).json()["code"]
+    report = {"workspace_life_id": workspace, "approval_digest": plan["approval_digest"],
+              "receipt_id": str(uuid4()), "items": [
+                  {"step_index": 0, "item_index": 0, "status": "failed", "detail": "此版本尚未安装"},
+                  {"step_index": 0, "item_index": 1, "status": "pending_custom", "detail": "有待定制"},
+              ]}
+    url = f"{ROOT}/{sid}/receipt"
+    assert client.post(url, headers=owner, json=report).status_code == 409
+    assert client.post(ROOT + "/redeem", headers=owner, json={"code": code, "workspace_life_id": workspace}).json()["plan"]["manifest"] == draft
+    assert client.post(url, headers=other, json=report).status_code == 404
+    assert client.post(url, headers=owner, json={**report, "workspace_life_id": str(uuid4())}).status_code == 409
+    assert client.post(url, headers=owner, json={**report, "approval_digest": "f"*64}).status_code == 409
+    for invalid in (
+        report["items"][:1], list(reversed(report["items"])),
+        [report["items"][0], {**report["items"][1], "status": "verified"}],
+        [report["items"][1], report["items"][1]],
+    ):
+        assert client.post(url, headers=owner, json={**report, "items": invalid}).status_code == 422
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda _: client.post(url, headers=owner, json=report), range(2)))
+    assert [r.status_code for r in responses] == [200, 200]
+    assert responses[0].json() == responses[1].json()
+    first_receipt = responses[0].json()["receipt"]
+    changed_items = [{**report["items"][0], "status": "verified", "detail": "已核对本机版本与摘要"}, report["items"][1]]
+    assert client.post(url, headers=owner, json={**report, "items": changed_items}).status_code == 409
+    # A different report based on an old read cannot supersede a newer observation.
+    assert client.post(url, headers=owner, json={
+        **report, "receipt_id": str(uuid4()), "items": changed_items,
+    }).status_code == 409
+    next_report = {**report, "receipt_id": str(uuid4()), "items": changed_items,
+                   "previous_receipt_id": first_receipt["receipt_id"]}
+    assert client.post(url, headers=owner, json=next_report).status_code == 409
+    monkeypatch.setattr(api, "workspace_package_rights", lambda *_: {
+        "package_access": {"sales-register": True}, "package_install_modes": {"sales-register": "workspace"}
+    })
+    latest = client.post(url, headers=owner, json=next_report).json()["receipt"]
+    assert latest["items"] == changed_items
+    assert client.post(url, headers=owner, json=report).json()["receipt"] == first_receipt
+    assert client.get(base, headers=admin).json()["plan"]["configuration_receipt"] == latest
+    assert client.get(ROOT + "/offers", headers=owner).json()["plans"][0]["configuration_receipt"] == latest
+    assert client.get(ROOT + "/mine", headers=owner, params={"workspace_life_id": workspace}).json()["plans"][0]["configuration_receipt"] == latest
+    with sf() as db:
+        events = db.query(WorkOrderEvent).filter_by(wo_id=plan["work_order_no"], event="config_report").all()
+        assert len(events) == 2
+
+
+def test_workspace_package_access_rechecks_price_refund_and_catalog_pin(business, tmp_path, monkeypatch, signing_key):
+    import hashlib
+    import zipfile
+
+    from app.infrastructure.mods.package_signing import sign_members
+    from modstore_server.models import CatalogItem, Entitlement, Purchase
+
+    client, sid, auth, sf, receive = business
+    owner_id, owner = auth["owner"]
+    admin = auth["admin"][1]
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
+    (tmp_path / "files").mkdir()
+    path = tmp_path / "files" / "sale.xcmod"
+    package = {"id": "sales-review", "version": "1.0.0", "name": "销售核对清单",
+               "artifact": "mod", "mod_category": "system", "public_listing": True}
+    manifest = json.dumps(package).encode()
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", manifest)
+        archive.writestr("META-INF/signature.json", sign_members([("manifest.json", manifest)], package, signing_key))
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    record = {**package, "sha256": sha, "stored_filename": path.name}
+    (tmp_path / "packages.json").write_text(json.dumps({"packages": [record]}), encoding="utf-8")
+    with sf.begin() as db:
+        row = CatalogItem(pkg_id=package["id"], version=package["version"], name=package["name"],
+                          artifact="mod", price=80, stored_filename=path.name, sha256=sha,
+                          compliance_status="approved", is_public=True)
+        db.add(row)
+        db.flush()
+        cid = row.id
+    receive()
+    base = f"{ROOT}/admin/{sid}"
+    plan = client.post(base + "/approve", headers=admin, json=approval(owner_id)).json()["plan"]
+    ready = plan["manifest"]["steps"][0]["items"][0]
+    assert ready["package_id"] == "sales-review"
+    assert "package_access" not in plan
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    before_accept = client.get(ROOT + "/offers", headers=owner).json()["plans"][0]
+    assert before_accept["package_access"] == {"sales-review": False}
+    assert before_accept["package_install_modes"] == {"sales-review": "market_managed"}
+    code = client.post(f"{ROOT}/{sid}/accept", headers=owner, json={
+        "accepted": True, "approval_digest": plan["approval_digest"]
+    }).json()["code"]
+    ws = {"workspace_life_id": str(uuid4())}
+    assert client.post(ROOT + "/redeem", headers=owner, json={**ws, "code": code}).json()["plan"]["package_access"] == {"sales-review": False}
+
+    def allowed():
+        return client.get(ROOT + "/mine", headers=owner, params=ws).json()["plans"][0]["package_access"]["sales-review"]
+
+    with sf.begin() as db:
+        db.add(Purchase(user_id=auth["other"][0], catalog_id=cid, amount=80))
+    assert allowed() is False
+    with sf.begin() as db:
+        db.add(Purchase(user_id=owner_id, catalog_id=cid, amount=80))
+    assert allowed() is True
+    current = client.get(ROOT + "/mine", headers=owner, params=ws).json()["plans"][0]
+    assert current["package_install_modes"] == {"sales-review": "market_managed"}
+    paid_report = {
+        **ws, "receipt_id": str(uuid4()), "approval_digest": plan["approval_digest"], "items": [{
+            "step_index": 0, "item_index": 0, "status": "verified", "detail": "本机已安装"
+        }]
+    }
+    assert client.post(f"{ROOT}/{sid}/receipt", headers=owner, json=paid_report).status_code == 409
+    with sf.begin() as db:
+        db.add(Entitlement(user_id=owner_id, catalog_id=cid, is_active=False, entitlement_type="catalog"))
+    assert allowed() is False
+    with sf.begin() as db:
+        db.get(CatalogItem, cid).price = 0
+    assert allowed() is True
+    free = client.get(ROOT + "/mine", headers=owner, params=ws).json()["plans"][0]
+    assert free["package_install_modes"] == {"sales-review": "workspace"}
+    assert client.post(f"{ROOT}/{sid}/receipt", headers=owner, json=paid_report).status_code == 200
+    with sf.begin() as db:
+        db.get(CatalogItem, cid).version = "1.1.0"
+    assert allowed() is False
+    with sf.begin() as db:
+        db.get(CatalogItem, cid).version = "1.0.0"
+        db.get(CatalogItem, cid).is_public = False
+    assert allowed() is False
+    with sf.begin() as db:
+        db.get(CatalogItem, cid).is_public = True
+    path.write_bytes(b"changed")
+    assert allowed() is False

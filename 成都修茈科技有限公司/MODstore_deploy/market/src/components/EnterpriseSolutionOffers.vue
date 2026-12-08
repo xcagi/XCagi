@@ -9,6 +9,24 @@
       <p v-if="plan.acceptance_criteria">验收条件 · {{ plan.acceptance_criteria }}</p>
       <p v-if="plan.pricing_status === 'verified_quote' && plan.pricing_summary">原工单已确认报价 · {{ plan.pricing_summary }}。付款以原工单为准。</p>
       <p v-else>价格及付款待另行确认。</p>
+      <template v-if="plan.manifest">
+        <h4>本方案邀请码对应的流程与清单</h4>
+        <p v-if="plan.configuration_receipt?.recorded_at">桌面配置回执 · {{ expiry(plan.configuration_receipt.recorded_at) }}</p>
+        <ol>
+          <li v-for="(step, si) in plan.manifest.steps" :key="si">
+            <strong>{{ step.action }}</strong>
+            <ul><li v-for="(item, ii) in step.items" :key="ii">
+              {{ kinds[item.kind] }} · {{ item.name }}
+              <template v-if="item.status === 'ready' && item.package_id">
+                （{{ item.package_id }} · v{{ item.version }}） · {{ deliveryMethod(plan, item.package_id) }}
+              </template>
+              <span v-else> · 待定制</span>
+              <span v-if="plan.configuration_receipt"> · {{ configStatus(plan, si, ii) }}</span>
+            </li></ul>
+          </li>
+        </ol>
+        <p v-if="plan.status === 'authorized'">一个开通码对应以上整套方案。桌面按本企业已有权益配置可用项目。</p>
+      </template>
       <button v-if="plan.status === 'authorized'" type="button" :disabled="busy" @click="accept(plan)">确认以上方案并领取企业开通码</button>
       <template v-else-if="plan.status === 'issued'">
         <template v-if="issued?.id === plan.landing_contact_id">
@@ -28,7 +46,13 @@ import { ref, watch } from 'vue'
 import { get, post } from '../api/http'
 import { useAuthStore } from '../stores/auth'
 
+const kinds = { foundation: '基础 Mod', system: '系统 Mod', industry: '行业 Mod', custom: '定制 Mod', employee: 'AI 员工' }
+const configLabels: Record<string, string> = { verified: '桌面已核验配置', failed: '配置失败', pending: '待配置', pending_custom: '待定制交付' }
 type Plan = {
+  package_access?: Record<string, boolean>
+  package_install_modes?: Record<string, string>
+  manifest?: { steps: { action: string; items: { kind: keyof typeof kinds; name: string; status: string; package_id?: string; version?: string }[] }[] }
+  configuration_receipt?: { recorded_at?: string; items: { step_index: number; item_index: number; status: string; detail?: string }[] }
   acceptance_criteria?: string; pricing_summary?: string; pricing_status?: string
   landing_contact_id: number; work_order_no: string; enterprise_subject_id: string
   summary: string; delivery_scope: string; approval_digest: string; status: string; expires_at?: string
@@ -40,6 +64,17 @@ const issued = ref<{id: number; code: string} | null>(null)
 const busy = ref(false)
 const error = ref('')
 let generation = 0
+
+function deliveryMethod(plan: Plan, id: string) {
+  const mode = plan.package_install_modes?.[id]
+  if (plan.package_access?.[id] !== true) return '当前账号的使用权益待确认'
+  return mode === 'workspace' ? '可由小C核对并配置' : mode === 'market_managed' ? '请在市场「已购资产」管理' : '交付方式待核对'
+}
+
+function configStatus(plan: Plan, step: number, item: number) {
+  const row = plan.configuration_receipt?.items.find(entry => entry.step_index === step && entry.item_index === item)
+  return row ? [configLabels[row.status] || '待核对', row.detail].filter(Boolean).join(' · ') : '待回执'
+}
 
 function expiry(value?: string) { return value ? new Date(value).toLocaleString('zh-CN') : '请以服务端回执为准' }
 
