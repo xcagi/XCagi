@@ -63,3 +63,15 @@ it('retires a previous target timer and cleans up on unmount', async () => {
   wrapper.unmount()
   expect(vi.getTimerCount()).toBe(0)
 })
+
+// The shell hides the current route during navigation; its replacement must be visible immediately.
+it('renders immediate fallback without leaving an empty content region', async () => {
+  vi.useFakeTimers()
+  const wrapper = mount(RouteLoadingFeedback, { props: { active: true, immediate: true } })
+  expect(wrapper.get('[role="status"]').text()).toContain('页面加载中…')
+  expect(wrapper.get('[role="status"]').classes()).toContain('is-immediate')
+  expect(vi.getTimerCount()).toBe(0)
+  await wrapper.setProps({ active: false })
+  expect(wrapper.find('[role="status"]').exists()).toBe(false)
+  wrapper.unmount()
+})
