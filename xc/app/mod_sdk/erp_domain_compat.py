@@ -13,7 +13,7 @@ from fastapi import Request
 from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .mod_source_paths import mod_source_dir, read_bridge_manifest
+from .mod_source_paths import is_bridge_mod_installed, mod_source_dir, read_bridge_manifest
 
 ERP_DOMAIN_BRIDGE_MOD_ID = "xcagi-erp-domain-bridge"
 
@@ -72,17 +72,7 @@ def _read_manifest() -> dict[str, Any]:
 
 
 def is_erp_domain_mod_installed() -> bool:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager, is_mods_disabled
-
-        if is_mods_disabled():
-            return False
-        for row in get_mod_manager().list_all_mods():
-            if str(row.get("id") or "").strip() == ERP_DOMAIN_BRIDGE_MOD_ID:
-                return True
-    except RECOVERABLE_ERRORS:
-        pass
-    return _resolve_mod_dir() is not None
+    return is_bridge_mod_installed(ERP_DOMAIN_BRIDGE_MOD_ID, _resolve_mod_dir)
 
 
 def is_erp_domain_via_mod_enabled() -> bool:

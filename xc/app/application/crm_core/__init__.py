@@ -9,7 +9,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.application.sales_lifecycle_service import SalesLifecycleError, SalesLifecycleService
+from app.application.sales_lifecycle_service import (
+    STATE_CONFIRMED,
+    SalesLifecycleError,
+    SalesLifecycleService,
+)
 from app.application.sales_app_service import SalesAppService
 from app.application.customer_creation_receipt import record_customer_creation
 from app.db.models import (
@@ -443,8 +447,8 @@ class CrmCore:
     def _versions(self, opportunity):
         return self._query(CrmQuoteVersion).filter_by(opportunity_id=opportunity.id)
 
-    def _quote_view(self, version, *, detail=False):
-        order = self._get(SalesOrder, version.order_id)
+    def _quote_view(self, version, *, detail=False, lock=False):
+        order = self._get(SalesOrder, version.order_id, lock=lock)
         result = {**order.to_dict(), "version": version.version}
         if detail:
             result["items"] = [
@@ -527,10 +531,21 @@ class CrmCore:
         if selected is None:
             raise CrmError("报价版本不存在", 404)
         if opportunity.stage == "won" and opportunity.quote_id == selected.order_id:
-            return {
-                "opportunity": _view(opportunity),
-                "quote": self._quote_view(selected, detail=True),
-            }
+            # Serialize the current-state receipt with ERP cancellation in the caller's transaction.
+            quote = self._quote_view(selected, detail=True, lock=True)
+            if quote["state"] != STATE_CONFIRMED:
+                raise CrmError(
+                    "已保留历史成交记录，关联销售单当前未确认，请核对原订单",
+                    409,
+                    details={
+                        "code": "crm_quote_confirmation_conflict",
+                        "opportunity_stage": opportunity.stage,
+                        "order_id": selected.order_id,
+                        "order_state": quote["state"],
+                        "quote_version": selected.version,
+                    },
+                )
+            return {"opportunity": _view(opportunity), "quote": quote}
         if opportunity.stage in _CLOSED_STAGES:
             raise CrmError("商机已关闭", 409)
         with self.db.begin_nested():

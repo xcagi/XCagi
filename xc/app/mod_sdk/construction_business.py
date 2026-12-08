@@ -10,7 +10,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 from functools import lru_cache
 from pathlib import Path
 
@@ -57,7 +57,7 @@ def validate_fields(section: dict, values: dict) -> dict:
                 if len(value) > 24:
                     raise ValueError
                 number = Decimal(value)
-                if not number.is_finite() or abs(number) > Decimal("999999999999"):
+                if not number.is_finite() or number.copy_abs() > Decimal("999999999999"):
                     raise ValueError
                 if number < 0 or (kind == "positive" and number <= 0):
                     raise ValueError
@@ -70,7 +70,7 @@ def validate_fields(section: dict, values: dict) -> dict:
                 value = format(number, "f")
             if field.get("ref") and not _CODE.fullmatch(value):
                 raise ValueError
-        except (ValueError, InvalidOperation, OverflowError):
+        except (ValueError, DecimalException, OverflowError):
             raise HTTPException(422, f"{field['label']}格式或范围不合法") from None
         clean[key] = value
     period = section.get("period")
