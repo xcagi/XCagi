@@ -3,8 +3,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
 import modstore_server.models as models
-from modstore_server.release_convergence import build_release_convergence
+from modstore_server.release_convergence import _remote_sources, build_release_convergence
 
 
 def _init_db(tmp_path, monkeypatch):
@@ -168,3 +170,33 @@ def test_stale_or_revoked_device_cannot_disappear_from_required_denominator(
     assert required["reason"] == "latest_receipt_revoked"
     models._engine = None
     models._SessionFactory = None
+
+
+@pytest.mark.parametrize(
+    ("override", "reported_sha", "expected_status"),
+    [
+        (None, "a" * 40, "matched"),
+        (None, "b" * 40, "drifted"),
+        (None, "", "unavailable"),
+        ("https://trusted.invalid/current-main", "a" * 40, "matched"),
+    ],
+)
+def test_origin_main_reads_current_repository(monkeypatch, override, reported_sha, expected_status):
+    canonical = "https://api.github.com/repos/xcagi/XCagi/commits/main"
+    expected_url = override or canonical
+    if override is None:
+        monkeypatch.delenv("XCMAX_ORIGIN_MAIN_API_URL", raising=False)
+    else:
+        monkeypatch.setenv("XCMAX_ORIGIN_MAIN_API_URL", override)
+    seen = []
+
+    def json_fetcher(url):
+        seen.append(url)
+        return {"sha": reported_sha if url == expected_url else ""}
+
+    rows = _remote_sources(
+        "a" * 40, "release-test", json_fetcher=json_fetcher, text_fetcher=lambda _url: ""
+    )
+    origin = next(row for row in rows if row["name"] == "origin_main")
+    assert seen[0] == expected_url
+    assert origin["status"] == expected_status
