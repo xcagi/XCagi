@@ -246,6 +246,21 @@ describe('Persy knowledge composables', () => {
     expect(onRecallCommitted).toHaveBeenCalledTimes(1)
   })
 
+  it('preserves an explicit knowledge failure followed by a stream error without retrying', async () => {
+    mocks.queryStream.mockImplementationOnce(async (_payload, handlers) => {
+      handlers.onMeta?.({ success: false, chunks: [] })
+      throw new Error('检索服务暂不可用')
+    })
+    const { recall, onRecallCommitted } = receiptRecall()
+    await recall.queryKnowledge()
+    expect(mocks.query).not.toHaveBeenCalled()
+    expect(recall.queryError.value).toContain('检索服务暂不可用')
+    expect(recall.answerText.value).toBe('')
+    expect(recall.resultChunks.value).toEqual([])
+    expect(recall.queryMessage.value).toBe('')
+    expect(onRecallCommitted).not.toHaveBeenCalled()
+  })
+
   it('clears provisional evidence when streaming and fallback both fail', async () => {
     mocks.queryStream.mockImplementationOnce(async (_payload, handlers) => {
       handlers.onMeta?.({ success: true, chunks: [{ source: 'partial' }] })

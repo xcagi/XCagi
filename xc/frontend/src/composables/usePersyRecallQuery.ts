@@ -127,9 +127,10 @@ export function usePersyRecallQuery(options: {
                       : '知识库检索失败或缺少成功回执',
               } : {}),
             }
-          } catch {
+          } catch (error) {
             resultChunks.value = []
             answerText.value = ''
+            if (meta.success === false) throw error
             knowledge = await knowledgeBaseApi.query(payload)
           }
         } else {
