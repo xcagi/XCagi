@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from filelock import Timeout
@@ -21,6 +23,12 @@ from .common import (
 from .profiles import SuperEmployeeToolProfile
 from .protocols import MessageSyncPorts
 
+# Route handlers construct a fresh service for each request. Share only cursor
+# positions, scoped to the history file and owner. The history lock serializes
+# readers of one file; this lock protects the small LRU across different files.
+_fallback_offsets: OrderedDict[tuple[Path, int], int] = OrderedDict()
+_fallback_lock = Lock()
+
 
 class MessageSynchronizer:
     def __init__(
@@ -30,8 +38,6 @@ class MessageSynchronizer:
         ports: MessageSyncPorts,
     ) -> None:
         self._p, self._repository, self._ports = profile, repository, ports
-        # Only used when the disposable disk index is unavailable.
-        self._fallback_pending_offsets: OrderedDict[int, int] = OrderedDict()
 
     def read_dispatch_receipt(
         self, *, user_id: int, request_id: str, task_id: str
@@ -139,24 +145,30 @@ class MessageSynchronizer:
         # truncate a second time based on unrelated candidate rows.
         if isinstance(rows, RecoveryRows):
             return rows.pending_rows
-        pending = [
-            (position, row)
-            for position, row in enumerate(rows)
-            if int(row.get("user_id") or 0) == owner
-            and row.get("kind") == DISPATCHER_MESSAGE_KIND
-            and row.get("dispatcher") == "para_api"
-            and row.get("status") in {"dispatching", "dispatch_unknown", "dispatch_pending"}
-        ]
-        before = self._fallback_pending_offsets.get(owner)
-        eligible = [entry for entry in pending if before is None or entry[0] < before]
-        selected = (eligible or pending)[-8:]
-        if selected:
-            self._fallback_pending_offsets[owner] = selected[0][0]
-            self._fallback_pending_offsets.move_to_end(owner)
-            if len(self._fallback_pending_offsets) > 128:
-                self._fallback_pending_offsets.popitem(last=False)
-        else:
-            self._fallback_pending_offsets.pop(owner, None)
+        key = (self._repository.messages_path.resolve(), owner)
+        with _fallback_lock:
+            before = _fallback_offsets.get(key)
+        latest = deque(maxlen=8)
+        earlier = deque(maxlen=8)
+        for position, row in enumerate(rows):
+            if (
+                int(row.get("user_id") or 0) == owner
+                and row.get("kind") == DISPATCHER_MESSAGE_KIND
+                and row.get("dispatcher") == "para_api"
+                and row.get("status") in {"dispatching", "dispatch_unknown", "dispatch_pending"}
+            ):
+                latest.append((position, row))
+                if before is not None and position < before:
+                    earlier.append((position, row))
+        selected = earlier or latest
+        with _fallback_lock:
+            if selected:
+                _fallback_offsets[key] = selected[0][0]
+                _fallback_offsets.move_to_end(key)
+                if len(_fallback_offsets) > 128:
+                    _fallback_offsets.popitem(last=False)
+            else:
+                _fallback_offsets.pop(key, None)
         return [row for _, row in reversed(selected)]
 
     def _reconcile_pending_dispatches(self, *, user_id: int, rows: list[dict[str, Any]]) -> None:

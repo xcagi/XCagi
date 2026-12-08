@@ -21,7 +21,9 @@ def _init(db):
 
 
 def _add(db, n, owner=b"a", pending=1):
-    db.execute("INSERT INTO rows VALUES(?,?,?,?,?,?,?)", (n, 0, 1, str(n).encode(), b"", owner, pending))
+    db.execute(
+        "INSERT INTO rows VALUES(?,?,?,?,?,?,?)", (n, 0, 1, str(n).encode(), b"", owner, pending)
+    )
 
 
 def _ids(db, owner=b"a"):
@@ -84,8 +86,9 @@ def _row(n, owner=7, status="dispatch_unknown"):
     }
 
 
-def test_fallback_rotation_and_index_selected_rows(monkeypatch):
-    sync = MessageSynchronizer(None, None, SimpleNamespace(write_rows=lambda rows: None))
+def test_fallback_rotation_and_index_selected_rows(tmp_path, monkeypatch):
+    repository = SimpleNamespace(messages_path=tmp_path / "history.jsonl")
+    sync = MessageSynchronizer(None, repository, SimpleNamespace(write_rows=lambda rows: None))
     rows = [_row(n) for n in range(1, 18)] + [_row(99, 8), _row(98, status="completed")]
     observed = []
 
@@ -110,3 +113,19 @@ def test_fallback_rotation_and_index_selected_rows(monkeypatch):
     indexed.extend(rows)
     indexed.pending_rows = [rows[0]]
     assert observe(indexed) == [1]
+
+
+def test_fallback_cursors_are_isolated_by_history_path_and_owner(tmp_path):
+    ports = SimpleNamespace(write_rows=lambda rows: None)
+    rows = [_row(n, owner) for n in range(1, 10) for owner in (7, 8)]
+
+    def round_ids(history, owner):
+        repository = SimpleNamespace(messages_path=tmp_path / history)
+        sync = MessageSynchronizer(None, repository, ports)
+        return [int(row["dispatch_request_id"]) for row in sync._pending_observations(owner, rows)]
+
+    first = list(range(9, 1, -1))
+    assert round_ids("a", 7) == first
+    assert round_ids("b", 7) == first
+    assert round_ids("a", 8) == first
+    assert round_ids("a", 7) == [1]

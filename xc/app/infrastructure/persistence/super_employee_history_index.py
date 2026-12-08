@@ -6,8 +6,8 @@ import hashlib
 import hmac
 import json
 import os
-import sqlite3
 import shutil
+import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -15,8 +15,6 @@ from pathlib import Path
 from cryptography.fernet import InvalidToken
 
 from app.domain.super_employee import DISPATCHER_MESSAGE_KIND, PARA_TERMINAL_TASK_STATUSES
-
-
 
 _RELATED_ROW_QUERIES = {
     ("request", "direct"): (
