@@ -54,7 +54,7 @@ class ApprovalQueries:
     ) -> WorkspaceResponse:
         """列表接口：支持按申请人 / 当前审批人 / 状态过滤。"""
         with self.repository.session() as db:
-            query = db.query(ApprovalRequest)
+            query = db.query(ApprovalRequest).filter(self.repository.business_scope(ApprovalRequest))
             if applicant_id is not None:
                 query = query.filter(ApprovalRequest.applicant_id == applicant_id)
             if status:
@@ -156,7 +156,9 @@ class ApprovalQueries:
 
     def list_flows(self, is_active: bool | None, business_type: str | None) -> WorkspaceResponse:
         with self.repository.session() as db:
-            query = db.query(ApprovalFlow).filter(ApprovalFlow.is_deleted == False)
+            query = db.query(ApprovalFlow).filter(
+                ApprovalFlow.is_deleted == False, self.repository.business_scope(ApprovalFlow)
+            )
             if is_active is not None:
                 query = query.filter(ApprovalFlow.is_active == bool(is_active))
             if business_type:
@@ -179,7 +181,11 @@ class ApprovalQueries:
         with self.repository.session() as db:
             active_flows = (
                 db.query(ApprovalFlow)
-                .filter(ApprovalFlow.is_active == True, ApprovalFlow.is_deleted == False)
+                .filter(
+                    ApprovalFlow.is_active == True,
+                    ApprovalFlow.is_deleted == False,
+                    self.repository.business_scope(ApprovalFlow),
+                )
                 .all()
             )
             orphan_flows: list[dict] = []
