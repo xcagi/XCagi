@@ -48,6 +48,10 @@ jobs:
           tests/test_routes/test_enterprise_autonomy_grants.py
           tests/application/test_employee_runtime_triggers_unit.py
           tests/test_db/test_inventory_source_observations.py
+          tests/test_application/test_crm_core.py::test_confirmation_replay_during_erp_cancellation
+          tests/test_application/test_crm_core.py::test_postgres_confirmation_replay_during_erp_cancellation
+          tests/test_application/test_crm_core.py::test_won_retry_preserves_independent_fulfillment_invoice_and_payment
+          tests/test_deep_mods/test_crm_workspace.py::test_won_quote_retry_reports_committed_erp_cancellation
           tests/test_db/test_inventory_review_recovery.py
           tests/test_application/test_enterprise_cognition_api.py
           tests/test_application/test_write_approval_flow.py

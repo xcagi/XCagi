@@ -9,9 +9,10 @@ from app.application.sales_quote_inputs import validated_quote_items
 
 
 class CrmError(ValueError):
-    def __init__(self, message: str, status: int = 400):
+    def __init__(self, message: str, status: int = 400, *, details: dict | None = None):
         super().__init__(message)
         self.status = status
+        self.detail = {"message": message, **details} if details else message
 
 
 def text_field(data, key, limit, *, required=False):
