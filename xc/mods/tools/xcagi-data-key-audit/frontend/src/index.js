@@ -1,0 +1,104 @@
+// Signed Runtime Mod SDK v1. No local storage, external scripts or HTML interpolation.
+export function mount(root, sdk) {
+  const node = (tag, text = '') => {
+    const el = document.createElement(tag)
+    el.textContent = text
+    return el
+  }
+  const page = node('section')
+  page.style.cssText = 'max-width:900px;margin:auto;padding:24px;display:grid;gap:12px'
+  const title = node('h1', '业务数据主键审计')
+  const description = node('p', '只读检查 CSV 数据记录的空主键与重复主键。不会修改原文件；结果序号从第一条数据记录开始，不含表头。')
+  const file = node('input')
+  file.type = 'file'
+  file.accept = '.csv,text/csv'
+  file.setAttribute('aria-label', '选择 CSV 文件')
+  const csv = node('textarea')
+  csv.rows = 8
+  csv.maxLength = 200000
+  csv.placeholder = 'id,site\n001,A\n001,A'
+  csv.setAttribute('aria-label', 'CSV 文本')
+  const keys = node('textarea')
+  keys.rows = 3
+  keys.placeholder = '每行一个表头名称，例如 id 和 site'
+  keys.setAttribute('aria-label', '主键列，每行一个')
+  const run = node('button', '开始审计')
+  run.type = 'button'
+  const clear = node('button', '清空数据')
+  clear.type = 'button'
+  const status = node('p')
+  status.setAttribute('role', 'status')
+  const output = node('pre')
+  output.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere'
+  page.append(title, description, file, csv, keys, run, clear, status, output)
+  root.append(page)
+  let generation = 0
+  let disposed = false
+  const active = (token) => !disposed && !sdk.signal.aborted && token === generation
+  const resetOutput = () => { output.textContent = ''; status.textContent = '' }
+  const invalidate = () => { generation += 1; resetOutput(); run.disabled = false }
+  csv.addEventListener('input', invalidate, { signal: sdk.signal })
+  keys.addEventListener('input', invalidate, { signal: sdk.signal })
+  clear.addEventListener('click', () => {
+    invalidate(); csv.value = ''; keys.value = ''; file.value = ''
+  }, { signal: sdk.signal })
+  file.addEventListener('change', async () => {
+    invalidate()
+    const token = generation
+    const selected = file.files?.[0]
+    if (!selected) return
+    if (selected.size > 800000) { status.textContent = '文件过大，请分批审计'; return }
+    run.disabled = true
+    try {
+      const contents = new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer())
+      if (!active(token)) return
+      if (contents.length > 200000) throw new Error('CSV 不得超过 200000 字符')
+      csv.value = contents
+    } catch (error) {
+      if (active(token)) { csv.value = ''; status.textContent = '无法读取 CSV，请使用 UTF-8 编码并检查文件大小' }
+    } finally {
+      if (active(token)) run.disabled = false
+    }
+  }, { signal: sdk.signal })
+  run.addEventListener('click', async () => {
+    if (run.disabled) return
+    const raw = csv.value
+    const columns = keys.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
+    const token = ++generation
+    resetOutput()
+    if (!raw.trim() || raw.length > 200000 || columns.length < 1 || columns.length > 5 || new Set(columns).size !== columns.length) {
+      status.textContent = '请输入有效 CSV 及 1 至 5 个不重复的主键列'
+      return
+    }
+    run.disabled = true
+    status.textContent = '正在审计…'
+    try {
+      const response = await sdk.request('/audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ csv_text: raw, key_columns: columns })
+      })
+      const body = await response.json()
+      if (!active(token)) return
+      const result = body?.data
+      if (!response.ok || body.success !== true) throw new Error(typeof body?.detail === 'string' ? body.detail : '审计失败，请核对授权与安装状态')
+      if (result?.schema !== 'business_key_audit.v1' || !['pass', 'review_required'].includes(result.verdict)
+          || !Number.isInteger(result.record_count) || !Array.isArray(result.missing_key_records)
+          || !Array.isArray(result.duplicate_groups) || result.source_modified !== false
+          || !/^[a-f0-9]{64}$/.test(result.source_sha256)) throw new Error('审计回执不完整，无法确认结果')
+      status.textContent = result.verdict === 'pass' ? '审计通过' : '存在异常，待复核'
+      output.textContent = [
+        '数据记录：' + result.record_count,
+        '空主键记录：' + (result.missing_key_records.join('、') || '无'),
+        '重复主键组：' + (result.duplicate_groups.map(group => group.join('、')).join('；') || '无'),
+        '输入及主键摘要 SHA-256：' + result.source_sha256,
+        '未修改原始数据'
+      ].join('\n')
+    } catch (error) {
+      if (active(token)) { status.textContent = error instanceof Error ? error.message : '审计失败，请重试'; output.textContent = '' }
+    } finally {
+      if (active(token)) run.disabled = false
+    }
+  }, { signal: sdk.signal })
+  return () => { disposed = true; generation += 1; csv.value = ''; keys.value = ''; file.value = ''; resetOutput(); page.remove() }
+}
