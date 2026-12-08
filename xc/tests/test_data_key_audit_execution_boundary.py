@@ -103,11 +103,13 @@ def test_employee_reauthorizes_after_admission(boundary, change):
     )
     assert result["ok"] is False
     assert result["items"] == []
+    assert result["error_code"] == "tool_permission_denied"
     assert boundary.control.imports == 0
 
 
 def test_employee_real_result_and_missing_host_callback(boundary):
-    assert boundary.worker.run(boundary.payload, {})["ok"] is False
+    missing = boundary.worker.run(boundary.payload, {})
+    assert missing["ok"] is False and missing["error_code"] == "tool_permission_denied"
     result = boundary.worker.run(
         boundary.payload, {"run_data_key_audit": bridge.employee_audit_runner(boundary.actor)}
     )
