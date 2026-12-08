@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { setRuntimeTenantStorageScopeInput } from '../src/utils/tenantStorageScopeRuntime'
 import MacControlPanel from '../../admin-console/src/components/admin/MacControlPanel.vue'
 
-const api = vi.hoisted(() => ({ readFleet: vi.fn(), readTasks: vi.fn(), readTask: vi.fn(), submitControlTask: vi.fn(), cancelTask: vi.fn() }))
+const api = vi.hoisted(() => ({ readFleet: vi.fn(), readTasks: vi.fn(), readTask: vi.fn(), submitControlTask: vi.fn(), lookupControlRequest: vi.fn(), cancelTask: vi.fn() }))
 vi.mock('../src/api/macControl', () => api)
 
 beforeEach(() => setRuntimeTenantStorageScopeInput({ tenantId: 3, localUserId: 17, accountKind: 'admin' }))
@@ -71,6 +71,30 @@ describe('Mac control panel', () => {
     expect(wrapper.get('textarea').element.value).toBe('核对宿主回执')
     await wrapper.get('form').trigger('submit')
     expect(api.submitControlTask.mock.calls[1][1]).toBe(api.submitControlTask.mock.calls[0][1])
+    wrapper.unmount()
+  })
+  it('reads a lost original receipt without dispatching again', async () => {
+    api.submitControlTask.mockRejectedValueOnce(new Error('lost response'))
+    const wrapper = mount(MacControlPanel)
+    await flushPromises()
+    await wrapper.get('textarea').setValue('检查设备')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    const key = api.submitControlTask.mock.calls[0][1]
+    const read = () => wrapper.findAll('button').find(button => button.text() === '只读核对原任务')!.trigger('click')
+    api.lookupControlRequest.mockResolvedValueOnce(null)
+    await read(); await flushPromises()
+    expect(wrapper.text()).toContain('未查到原受理记录')
+    const original = { id: 'original', state: 'queued', request: { message: '检查设备', target: 'mac', mode: 'review' }, execution: {}, delivery: {} }
+    api.lookupControlRequest.mockResolvedValueOnce({ ...original, request: { ...original.request, mode: 'code' } })
+    await read(); await flushPromises()
+    expect(wrapper.text()).toContain('原任务参数与回执不一致')
+    api.lookupControlRequest.mockResolvedValueOnce(original)
+    await read(); await flushPromises()
+    expect(wrapper.find('.detail').text()).toContain('original')
+    expect(wrapper.get('textarea').element.value).toBe('')
+    expect(api.submitControlTask).toHaveBeenCalledTimes(1)
+    expect(api.lookupControlRequest.mock.calls).toEqual([[key], [key], [key]])
     wrapper.unmount()
   })
   it('retains the idempotency key after response loss and remount', async () => {

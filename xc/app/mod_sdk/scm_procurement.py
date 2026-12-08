@@ -32,20 +32,7 @@ def list_suppliers(request: Request, q: str):
         return {"data": [dict(row) for row in rows]}
 
 
-def submit_draft(
-    request: Request,
-    product_id: int,
-    supplier_id: int,
-    warehouse_id: int,
-    quantity: Decimal,
-    unit_price: Decimal,
-    request_id: UUID,
-):
-    tenant = access_tenant(request, for_draft=True)
-    # Tutorial writes use a shadow tenant in the ERP executor. Never take their
-    # source documents from the live company being viewed here.
-    if getattr(request.state, "tutorial_active", False):
-        raise HTTPException(409, "请退出演示环境后提交企业采购草稿")
+def _new_purchase_unit(tenant, product_id, supplier_id, warehouse_id, quantity):
     with owned_tenant_scope(tenant), get_db() as db:
         require_active_warehouse(db, tenant, warehouse_id)
         supplier = db.scalar(
@@ -67,6 +54,23 @@ def submit_draft(
         unit = rows[0]["unit"]
         if not unit:
             raise HTTPException(409, "请设置商品计量单位后重新确认")
+        return unit
+
+
+def submit_draft(
+    request: Request,
+    product_id: int,
+    supplier_id: int,
+    warehouse_id: int,
+    quantity: Decimal,
+    unit_price: Decimal,
+    request_id: UUID,
+):
+    tenant = access_tenant(request, for_draft=True)
+    # Tutorial writes use a shadow tenant in the ERP executor. Never take their
+    # source documents from the live company being viewed here.
+    if getattr(request.state, "tutorial_active", False):
+        raise HTTPException(409, "请退出演示环境后提交企业采购草稿")
     if quantity * unit_price >= Decimal("9999999999999999.995"):
         raise HTTPException(422, "本行金额超出 ERP 采购金额范围")
     # Bind queued work to this installed module even when the desktop client
@@ -74,27 +78,41 @@ def submit_draft(
     scope = dict(request.scope)
     scope["headers"] = list(request.scope["headers"])
     MutableHeaders(scope=scope)["X-XCAGI-Active-Mod-Id"] = MOD_ID
-    # The ERP verifier reloads the order and checks its items and amount after
-    # execution. The purchase handler owns numbering, approvals and persistence.
-    item = {
-        "product_id": product_id,
-        "unit": unit,
-        "quantity": format(quantity, ".4f"),
-        "unit_price": format(unit_price, ".4f"),
-    }
+
+    # A retry uses the unit captured at admission, even if the plan no longer contains this SKU.
+    def purchase_params(original):
+        if original is None:
+            unit = _new_purchase_unit(tenant, product_id, supplier_id, warehouse_id, quantity)
+        else:
+            lines = original.get("items")
+            if not isinstance(lines, list) or len(lines) != 1 or not isinstance(lines[0], dict):
+                raise ValueError("原采购明细待核对")
+            unit = lines[0].get("unit")
+            if not unit:
+                raise ValueError("原采购计量单位待核对")
+        return {
+            "supplier_id": supplier_id,
+            "warehouse_id": warehouse_id,
+            "items": [
+                {
+                    "product_id": product_id,
+                    "unit": unit,
+                    "quantity": format(quantity, ".4f"),
+                    "unit_price": format(unit_price, ".4f"),
+                }
+            ],
+            "remark": "SCM 净补货建议",
+        }
+
     receipt, status = run_tools_execute_agent(
         request=Request(scope, receive=request.receive),
         body={
             "tool_id": "purchase",
             "action": "create_order",
             "request_id": str(request_id),
-            "params": {
-                "supplier_id": supplier_id,
-                "warehouse_id": warehouse_id,
-                "items": [item],
-                "remark": "SCM 净补货建议",
-            },
+            "params": {},
         },
         route_path="/api/mod/xcagi-scm/drafts",
+        prepare_params=purchase_params,
     )
     return JSONResponse(receipt, status_code=status)

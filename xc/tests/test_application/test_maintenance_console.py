@@ -179,3 +179,45 @@ def test_remote_maintenance_command_has_one_transport_attempt(monkeypatch):
     )
     asyncio.run(gateway._market_admin_proxy(Mock(), "POST", "/api/ops/self-maintenance/run"))
     assert transport.request.await_args.kwargs["retries"] == 1
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    [
+        {},
+        {"executions": None},
+        {"executions": {}},
+        [],
+        {"executions": [{}]},
+        {"executions": [{"id": 1, "date-started": "broken"}]},
+    ],
+)
+def test_snapshot_rejects_an_unreadable_execution_list(configured, monkeypatch, upstream):
+    from app.fastapi_routes.admin_control.autonomy import AutonomyAdmin
+
+    monkeypatch.setattr(svc, "api", Mock(return_value=upstream))
+    controller = AutonomyAdmin(
+        errors=Mock(),
+        gate=lambda request: None,
+        approver=lambda request: "admin",
+        duty_health=Mock(),
+    )
+    response = asyncio.run(controller.admin_maintenance_tasks(Mock()))
+    assert response.status_code == 502
+    assert json.loads(response.body)["ok"] is False
+
+
+def test_connection_timeout_is_reported_as_upstream_unavailable(configured, monkeypatch):
+    from app.fastapi_routes.admin_control.autonomy import AutonomyAdmin
+
+    api = Mock(side_effect=svc.requests.Timeout("unavailable"))
+    monkeypatch.setattr(svc, "api", api)
+    controller = AutonomyAdmin(
+        errors=Mock(),
+        gate=lambda request: None,
+        approver=lambda request: "admin",
+        duty_health=Mock(),
+    )
+    response = asyncio.run(controller.admin_maintenance_tasks(Mock()))
+    assert response.status_code == 502
+    assert api.call_count == 1

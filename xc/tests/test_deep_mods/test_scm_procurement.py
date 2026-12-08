@@ -78,6 +78,8 @@ def test_installed_scm_submits_one_verified_erp_draft(
         assert requested.json()["pending_approval"]
         run = repository.get(requested.json()["run_id"])
         repeat = client.post(base + "/drafts", json=draft)
+        assert repeat.status_code == 202
+        assert repeat.json()["approval_request_id"] == requested.json()["approval_request_id"]
         assert repeat.json()["run_id"] == run.run_id
         with owned_tenant_scope(actor.tenant_id), actor.factory() as db:
             assert db.query(models.PurchaseOrder).count() == 0
@@ -109,11 +111,31 @@ def test_installed_scm_submits_one_verified_erp_draft(
             assert line.quantity == 12 and line.unit == "件" and line.amount == Decimal("33.00")
             assert db.query(models.PurchaseInbound).count() == 0
 
+        def read_original_after_plan_changed():
+            recovered = client.post(base + "/drafts", json=draft)
+            assert recovered.status_code == 200, recovered.text
+            receipt = recovered.json()
+            assert receipt["run_id"] == run.run_id and receipt["deduplicated"]
+            assert receipt["success"] and receipt["data"]["id"] == ids[0]
+            assert receipt["request_id"] == draft["request_id"]
+
+        # A receipt read may neither republish the original task nor dispatch a tool.
+        def unexpected_write(*args, **kwargs):
+            raise AssertionError("original receipt read attempted to publish or execute")
+
+        monkeypatch.setattr(AgentOrchestrator, "create_task_run", unexpected_write)
+        monkeypatch.setattr(AgentOrchestrator, "execute_dispatched_run", unexpected_write)
         with owned_tenant_scope(actor.tenant_id):
             erp = PurchaseService()
             assert erp.approve_purchase_order(ids[0], principal_id)["success"]
             covered = client.get(base + "/plan").json()["data"][0]
             assert Decimal(covered["open_quantity"]) == 12 and Decimal(covered["net_quantity"]) == 0
+            read_original_after_plan_changed()
+            stale = client.post(base + "/drafts", json=dict(draft, request_id=str(uuid4())))
+            assert stale.status_code == 409
+            conflict = client.post(base + "/drafts", json=dict(draft, unit_price="3.00"))
+            assert conflict.status_code == 409
+            assert conflict.json()["error_code"] == "task_idempotency_conflict"
             result = erp.create_purchase_inbound(
                 {
                     "order_id": ids[0],
@@ -132,3 +154,24 @@ def test_installed_scm_submits_one_verified_erp_draft(
             )
             assert result["success"], result
         assert client.get(base + "/plan").json()["total"] == 0
+        read_original_after_plan_changed()
+        with owned_tenant_scope(actor.tenant_id), actor.factory() as db:
+            assert db.query(models.PurchaseOrder).count() == 1
+            assert db.query(models.PurchaseInbound).count() == 1
+
+        # Project a stored unresolved outcome without recreating a completed order.
+        completed.metadata["recovery"] = {"state": "manual_reconciliation_required"}
+        repository.save(completed)
+        unknown = client.post(base + "/drafts", json=draft)
+        assert unknown.status_code == 202, unknown.text
+        assert unknown.json()["run_id"] == run.run_id and unknown.json()["reconciliation_required"]
+        assert unknown.json()["success"] is False
+
+        other = trusted_actor(role="scm-buyer", tenant_id=actor.tenant_id + 1, mod_id=mod)
+        foreign = client.post(base + "/drafts", headers=other.headers, json=draft)
+        assert foreign.status_code in (403, 404)
+        assert run.run_id not in foreign.text
+        with actor.factory.begin() as db:
+            db.get(LoginSession, actor.session_row_id).entitled_mod_ids_json = "[]"
+        denied = client.post(base + "/drafts", json=draft)
+        assert denied.status_code == 403 and run.run_id not in denied.text
