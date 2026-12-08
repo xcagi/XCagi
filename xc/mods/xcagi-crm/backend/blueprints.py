@@ -20,7 +20,7 @@ def workspace(request: Request, *permissions: str):
         with crm_session(tenant) as db:
             yield CrmCore(db, tenant), codes
     except CrmError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status, detail=getattr(exc, "detail", str(exc))) from exc
 
 
 def register_fastapi_routes(app, mod_id: str) -> None:
