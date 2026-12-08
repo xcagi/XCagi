@@ -321,4 +321,4 @@ def task_reader() -> Iterator[TaskRoutesPorts]:
         runs,
         _,
     ):
-        yield TaskRoutesPorts(runs.list_tasks, runs.get_task, runs.get)
+        yield TaskRoutesPorts(runs.list_tasks, runs.get_task, runs.get, runs.get_many)

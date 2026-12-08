@@ -65,7 +65,8 @@ def keyed_relay(monkeypatch, tmp_path, request):
         label="Stable request desktop", device_id="stable-request", public_key=public_key
     )
     assert service.bind_mobile_by_account(
-        user_id=7601, username="stable-owner", pairing_code=desktop["pairing_code"]
+        user_id=7601, username="stable-owner", pairing_code=desktop["pairing_code"],
+        presence_scope="enterprise:fixture",
     )
     envelope, _, _ = e2ee.seal_payload({"message": "Synthetic work"}, public_key)
     context = SimpleNamespace(
@@ -268,6 +269,10 @@ def test_lost_http_response_is_recovered_by_exact_key_and_conflicts_are_409(
     user = SimpleNamespace(id=7601, username="owner", is_active=True)
     app = FastAPI()
     app.include_router(extensions.extension_router, prefix="/api/mobile/v1")
+    monkeypatch.setattr(
+        "app.fastapi_routes.mobile_extensions.routes_relay.mobile_presence_scope",
+        lambda request, user: "enterprise:fixture",
+    )
     app.dependency_overrides[extensions.get_mobile_user] = lambda: user
     body = {key: value for key, value in context.request.items() if key != "user_id"}
     body["payload"] = {**body["payload"], "user_id": 7602}
@@ -439,6 +444,10 @@ def test_offline_cancel_preserves_original_receipt_across_reconnect(
     monkeypatch.setattr(extensions, "MobileRelayService", lambda: restarted)
     app = FastAPI()
     app.include_router(extensions.extension_router, prefix="/api/mobile/v1")
+    monkeypatch.setattr(
+        "app.fastapi_routes.mobile_extensions.routes_relay.mobile_presence_scope",
+        lambda request, user: "enterprise:fixture",
+    )
     app.dependency_overrides[extensions.get_mobile_user] = lambda: SimpleNamespace(id=7601)
     endpoint = f"/api/mobile/v1/relay/tasks/{task_id}"
     with TestClient(app) as client:

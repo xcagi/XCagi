@@ -996,7 +996,7 @@ _SPECIAL_INPUT_SCHEMAS: dict[tuple[str, str], dict[str, Any]] = {
         {
             "dataset_id": {"type": "string"},
             "document_id": {"type": "string"},
-            "acl": {"type": "object"},
+            "acl": {"type": "object", "minProperties": 0},
             "access_context": {"type": "object"},
         },
     ),

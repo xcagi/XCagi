@@ -828,6 +828,10 @@ def test_desktop_components_round_trip_through_local_asgi_and_sqlite(relay, monk
         tenant_id="t7",
     )
     app.dependency_overrides[routes.get_mobile_user] = lambda: user
+    monkeypatch.setattr(
+        "app.fastapi_routes.mobile_extensions.routes_relay.mobile_presence_scope",
+        lambda request, principal: f"admin:{principal.tenant_id}",
+    )
     monkeypatch.setattr(relay, "_relay_base_url", lambda: "https://relay.invalid/")
     start = Mock(return_value=True)
     monkeypatch.setattr(relay, "start_desktop_relay_poller", start)

@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -41,37 +42,86 @@ def test_product_entry_gate_runs_the_registered_suites_once():
         "src/components/DutyRunPanel.admin-console.test.ts",
         "src/components/chat/EnterpriseIntelligencePicker.test.ts",
         "src/views/ChatTaskNavigation.mod.test.ts",
+        "src/components/settings/MobilePairingQrCard.test.ts",
     } <= set(suites)
 
 
-@pytest.mark.parametrize("failing_script", ["", "test:product-entries", "tokens:check", "build:strict"])
-def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, failing_script):
+MARKET = "成都修茈科技有限公司/MODstore_deploy/market"
+WEB_COMMANDS = [
+    ["xc/frontend", "npm", "ci", "--no-audit", "--no-fund"],
+    [MARKET, "npm", "ci", "--no-audit", "--no-fund"],
+    [MARKET, "node", "--check", "../../contact-intake.js"],
+    [
+        MARKET,
+        "npx",
+        "--no-install",
+        "vitest",
+        "run",
+        "src/components/EnterpriseSolutionOffers.test.ts",
+        "src/coverage.contact-intake-bridge.test.ts",
+        "src/router/index.test.ts",
+        "src/router/guards.test.ts",
+        "src/api/catalog.test.ts",
+    ],
+    [
+        MARKET,
+        "npx",
+        "--no-install",
+        "vitest",
+        "run",
+        "src/corp-butler/CorpButlerRoot.reception.test.ts",
+        "src/corp-butler/corpReceptionSession.test.ts",
+        "src/composables/agent/useCorpAgentEngine.test.ts",
+        "src/utils/lightMarkdown.test.ts",
+    ],
+    [MARKET, "npm", "run", "build:corp-butler"],
+    [
+        MARKET,
+        "npx",
+        "--no-install",
+        "playwright",
+        "test",
+        "public-trust-pages.spec.ts",
+        "public-trust-market.spec.ts",
+        "--workers=1",
+        "--reporter=list",
+    ],
+    ["xc/frontend", "npm", "run", "test:product-entries"],
+    ["xc/admin-console", "npm", "run", "build"],
+    ["xc/frontend", "npm", "run", "tokens:check"],
+    ["xc/frontend", "npm", "run", "build:strict"],
+    ["xc/sunbird-console", "npm", "run", "build"],
+]
+
+
+@pytest.mark.parametrize("fail_index", [-1, *range(len(WEB_COMMANDS))])
+def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fail_index):
     workflow = yaml.safe_load((ROOT / ".github/workflows/engineering-checks.yml").read_text())
     job = workflow["jobs"]["web-builds"]
     assert not job.get("if") and not job.get("continue-on-error")
     steps = [step for step in job["steps"] if "run" in step]
-    expected = [
-        ("xc/frontend", "ci"),
-        ("xc/frontend", "test:product-entries"),
-        ("xc/admin-console", "build"),
-        ("xc/frontend", "tokens:check"),
-        ("xc/frontend", "build:strict"),
-        ("xc/sunbird-console", "build"),
-    ]
     setup = next(
         step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-node@")
     )
     assert setup["with"]["cache-dependency-path"] == "xc/frontend/package-lock.json"
     assert (ROOT / setup["with"]["cache-dependency-path"]).is_file()
     calls = tmp_path / "calls"
-    npm = tmp_path / "npm"
-    npm.write_text(
-        "#!/bin/sh\n"
-        'if [ "$1" = run ]; then shift; fi\n'
-        'echo "$PWD $1" >> "$CALLS"\n'
-        'test "$1" != "$FAIL_SCRIPT"\n'
+    # Keep every subprocess in the isolated contract probe, including node and npx.
+    stub = (
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "calls = Path(os.environ['CALLS'])\n"
+        "index = len(calls.read_text().splitlines()) if calls.exists() else 0\n"
+        "entry = [str(Path.cwd().relative_to(os.environ['PROBE_ROOT'])), "
+        "Path(sys.argv[0]).name, *sys.argv[1:]]\n"
+        "with calls.open('a') as log: log.write(json.dumps(entry) + '\\n')\n"
+        "sys.exit(index == int(os.environ['FAIL_INDEX']))\n"
     )
-    npm.chmod(0o755)
+    for executable in ("npm", "node", "npx"):
+        shim = tmp_path / executable
+        shim.write_text(stub)
+        shim.chmod(0o755)
     for step in steps:
         assert not step.get("if") and not step.get("continue-on-error")
         result = subprocess.run(
@@ -81,25 +131,23 @@ def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fai
                 **os.environ,
                 "PATH": f"{tmp_path}:{os.environ['PATH']}",
                 "CALLS": str(calls),
-                "FAIL_SCRIPT": failing_script,
+                "PROBE_ROOT": str(ROOT),
+                "FAIL_INDEX": str(fail_index),
             },
             capture_output=True,
         )
         if result.returncode:
             break
-    got = []
-    for line in calls.read_text().splitlines():
-        folder, script = line.rsplit(" ", 1)
-        got.append((str(Path(folder).relative_to(ROOT)), script))
-    if failing_script:
+    got = [json.loads(line) for line in calls.read_text().splitlines()]
+    if fail_index >= 0:
         assert result.returncode != 0
-        expected = expected[: expected.index(("xc/frontend", failing_script)) + 1]
+        assert got == WEB_COMMANDS[: fail_index + 1]
     else:
         assert result.returncode == 0
-    assert got == expected
-    for folder, script in got:
-        if script != "ci":
-            assert script in json.loads((ROOT / folder / "package.json").read_text())["scripts"]
+        assert got == WEB_COMMANDS
+    for folder, executable, *args in got:
+        if executable == "npm" and args[0] == "run":
+            assert args[1] in json.loads((ROOT / folder / "package.json").read_text())["scripts"]
 
 
 @pytest.mark.parametrize("name", ["vitest", "frontend-smoke"])

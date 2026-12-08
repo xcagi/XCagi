@@ -53,7 +53,11 @@ def runtime(monkeypatch):
         monkeypatch.setattr(deferred, name, mocks[name])
     monkeypatch.setattr(deferred, "_ensure_spa_fallback_after_deferred", Mock())
     isolate("app.mod_sdk.desktop_deliverable", asynchronous=["ensure_deliverable_runtime"])
-    isolate("app.utils.performance.performance_initializer", ["init_performance_optimization"])
+    isolate(
+        "app.utils.performance.performance_initializer",
+        ["init_performance_optimization"],
+        asynchronous=["init_performance_optimization_deferred"],
+    )
     isolate(
         "app.desktop_runtime.backup_scheduler", ["start_backup_scheduler", "stop_backup_scheduler"]
     )
@@ -117,6 +121,8 @@ def test_scheduler_and_elt_survive_lifespan(runtime, monkeypatch, passive, fast_
                 calls["start_backup_scheduler"].assert_not_called()
                 calls["start_sync_outbox_scheduler"].assert_not_called()
                 await app.state.deferred_startup_task
+            assert calls["init_performance_optimization"].call_count == int(not fast_start)
+            assert calls["init_performance_optimization_deferred"].await_count == int(fast_start)
             assert calls["start_backup_scheduler"].call_count == int(not passive)
             assert calls["start_sync_outbox_scheduler"].call_count == int(not passive)
             calls["stop_backup_scheduler"].assert_not_called()
