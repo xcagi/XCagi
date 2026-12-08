@@ -54,8 +54,14 @@ elif tool == "rsync":
 elif tool == "curl":
     url = urlsplit(args[-1])
     assert url.hostname == "xiu-ci.com"
+    public_path = url.path.lstrip("/")
+    if public_path.startswith("releases/stable/"):
+        public_path = "update/" + public_path
     if "/enterprise/" in url.path:
-        data = (server / url.path.lstrip("/")).read_bytes()
+        data = (server / public_path).read_bytes()
+        if url.path.startswith("/releases/stable/") and os.environ.get("FAIL_FEED") == "1":
+            sys.stdout.buffer.write(b"wrong stable feed")
+            sys.exit(0)
         failure = os.environ.get("FAIL_INSTALLER", "")
         if failure == "wrong":
             data = bytes(len(data))  # Same length, different public bytes.
@@ -72,7 +78,7 @@ elif tool == "curl":
     if url.path == "/download-release.json":
         path = Path(os.environ["FIRST_SITE"]) / "download-release.json"
     else:
-        path = server / url.path.lstrip("/")
+        path = server / public_path
     if url.path.endswith("/manifest.json") and os.environ["FAIL_READBACK"] == "1":
         (server / "manifest-seen-at-readback").write_bytes(path.read_bytes())
         sys.stdout.buffer.write(b"wrong public manifest")
@@ -96,6 +102,9 @@ class TestPublishHandshake(unittest.TestCase):
                 official / "manifest.json",
                 official / "download-release.json",
                 server / "update/releases/stable/download-release.json",
+                server / "update/releases/stable/manifest.json",
+                server / "update/releases/stable/enterprise/latest.yml",
+                server / "update/releases/stable/enterprise/latest-mac.yml",
             ]
             for site in sites:
                 targets.extend(
@@ -122,7 +131,13 @@ class TestPublishHandshake(unittest.TestCase):
             existing_stat = existing.stat()
             (enterprise / existing.name).write_bytes(existing.read_bytes())
             (stage / "download-release.json").write_bytes(b'{"release":"candidate"}\n')
-            (version_dir / "manifest.json").write_bytes(b'{"manifest":"candidate"}\n')
+            import json
+            sig = "ed25519:" + "A" * 86 + "=="
+            for feed in ("latest.yml", "latest-mac.yml"):
+                (enterprise / feed).write_text("version: 1.2.3\nsignature: " + sig + "\n")
+            (version_dir / "manifest.json").write_text(json.dumps(
+                {"manifest": "candidate", "update_metadata_signatures": {"win": sig, "mac": sig}}
+            ))
             tools = workspace / "bin"
             tools.mkdir()
             transport = tools / "local_transport"
@@ -159,7 +174,7 @@ class TestPublishHandshake(unittest.TestCase):
             existing_key.parent.mkdir()
             existing_key.write_bytes(b"pre-existing relay identity")
 
-            def publish(attempt, *, fail_readback=False, stop=False, fail_installer=""):
+            def publish(attempt, *, fail_readback=False, stop=False, fail_installer="", fail_feed=False):
                 return subprocess.run(
                     ["bash", "-c", step],
                     cwd=workspace,
@@ -169,6 +184,7 @@ class TestPublishHandshake(unittest.TestCase):
                     env=dict(
                         env, GITHUB_RUN_ATTEMPT=str(attempt), FAIL_READBACK=str(int(fail_readback)),
                         STOP_PUBLISH=str(int(stop)), FAIL_INSTALLER=fail_installer,
+                        FAIL_FEED=str(int(fail_feed)),
                     ),
                 )
 
@@ -187,6 +203,11 @@ class TestPublishHandshake(unittest.TestCase):
                 self.assertFalse((official / "enterprise/installer.zip").exists())
                 self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
                 self.assertEqual(existing.read_bytes(), b"already published")
+            result = publish(20, fail_feed=True)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertEqual({p: p.read_bytes() for p in targets}, originals)
+            self.assertFalse((official / "enterprise/latest.yml").exists())
+            check_credential_cleanup()
             for attempt in (1, 2):
                 result = publish(attempt, fail_readback=attempt == 1)
                 check_credential_cleanup()
@@ -204,7 +225,8 @@ class TestPublishHandshake(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     for target in targets:
-                        source = version_dir if target.name == "manifest.json" else stage
+                        source = (enterprise if target.suffix == ".yml" else
+                                  version_dir if target.name == "manifest.json" else stage)
                         self.assertEqual(target.read_bytes(), (source / target.name).read_bytes())
                     self.assertEqual(
                         (official / "enterprise/installer.zip").read_bytes(), b"accepted bytes"

@@ -42,6 +42,8 @@ SCP=(scp "${SCP_OPTS[@]}")
 RSYNC_SHELL=""
 printf -v RSYNC_SHELL '%q ' "${SSH[@]}"
 
+OFFICIAL_MAIN_RELEASE="${FHD_PUSH_OFFICIAL_MAIN_RELEASE:-0}"
+case "$OFFICIAL_MAIN_RELEASE" in 0|1) ;; *) echo "invalid official release policy flag" >&2; exit 64 ;; esac
 APPLY_NOW="${FHD_PUSH_APPLY_NOW:-}"
 if [[ -z "$APPLY_NOW" ]]; then
   case "${FHD_CVM_PUSH_STRICT:-false}" in
@@ -575,9 +577,9 @@ if [[ "$APPLY_NOW" == "1" ]]; then
   REMOTE_MANIFEST="${REMOTE_DIR}/fhd-manifest.json"
   REMOTE_TARBALL="${REMOTE_DIR}/${ARTIFACT}"
   printf -v APPLY_COMMAND \
-    'set -euo pipefail; VERIFY=%q; EXPECTED_VERIFY=%q; ACTUAL_VERIFY=$(sha256sum -- "$VERIFY" | awk '\''{print $1}'\''); test "$ACTUAL_VERIFY" = "$EXPECTED_VERIFY"; python3 "$VERIFY" --archive %q; BOOTSTRAP=$(mktemp -d /tmp/fhd-release-bootstrap.XXXXXX); trap '\''rm -rf -- "$BOOTSTRAP"'\'' EXIT; tar -xzf %q -C "$BOOTSTRAP" ./scripts/deploy; test -x "$BOOTSTRAP/scripts/deploy/fhd-auto-update.sh"; XCMAX_PRESERVE_RELEASE_HISTORY=%q FHD_AUTO_UPDATE_LOCK_WAIT_SECONDS=%q FHD_MANIFEST_PATH=%q FHD_ARTIFACT_DIR=%q FHD_DEPLOY_ROOT=%q FHD_EXPECTED_RELEASE_SHA=%q FHD_EXPECTED_ARTIFACT_SHA256=%q bash "$BOOTSTRAP/scripts/deploy/fhd-auto-update.sh"' \
+    'set -euo pipefail; VERIFY=%q; EXPECTED_VERIFY=%q; ACTUAL_VERIFY=$(sha256sum -- "$VERIFY" | awk '\''{print $1}'\''); test "$ACTUAL_VERIFY" = "$EXPECTED_VERIFY"; python3 "$VERIFY" --archive %q; BOOTSTRAP=$(mktemp -d /tmp/fhd-release-bootstrap.XXXXXX); trap '\''rm -rf -- "$BOOTSTRAP"'\'' EXIT; tar -xzf %q -C "$BOOTSTRAP" ./scripts/deploy; test -x "$BOOTSTRAP/scripts/deploy/fhd-auto-update.sh"; XCMAX_PRESERVE_RELEASE_HISTORY=%q FHD_AUTO_UPDATE_LOCK_WAIT_SECONDS=%q FHD_MANIFEST_PATH=%q FHD_ARTIFACT_DIR=%q FHD_DEPLOY_ROOT=%q FHD_EXPECTED_RELEASE_SHA=%q FHD_EXPECTED_ARTIFACT_SHA256=%q FHD_OFFICIAL_MAIN_RELEASE=%q bash "$BOOTSTRAP/scripts/deploy/fhd-auto-update.sh"' \
     "$REMOTE_DEPLOY_ROOT/scripts/deploy/lib/verify_release_archive.py" "$ARCHIVE_VERIFY_SHA256" "$REMOTE_TARBALL" \
-    "$REMOTE_TARBALL" "${XCMAX_PRESERVE_RELEASE_HISTORY:-0}" "$APPLY_LOCK_WAIT_SECONDS" "$REMOTE_MANIFEST" "$REMOTE_DIR" "$REMOTE_DEPLOY_ROOT" "$GIT_SHA" "$SHA256"
+    "$REMOTE_TARBALL" "${XCMAX_PRESERVE_RELEASE_HISTORY:-0}" "$APPLY_LOCK_WAIT_SECONDS" "$REMOTE_MANIFEST" "$REMOTE_DIR" "$REMOTE_DEPLOY_ROOT" "$GIT_SHA" "$SHA256" "$OFFICIAL_MAIN_RELEASE"
 
   deploy_emit apply started "host=$HOST git_sha=$GIT_SHA mode=${DEPLOY_MODE:-tarball}"
   if ! "${SSH[@]}" "$REMOTE" "$APPLY_COMMAND"; then

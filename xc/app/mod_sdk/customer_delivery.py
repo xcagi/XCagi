@@ -13,8 +13,9 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any, cast
+from typing import Any
 
+from app.mod_sdk.host_profile import read_config_object as _load_json
 from app.mod_sdk.host_profile import resolve_fhd_config_dir
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -25,22 +26,13 @@ TRACK_MODULES_LEGACY = "business"
 CANONICAL_TRACKS = (TRACK_MODULES, TRACK_EMPLOYEES)
 
 
-def _load_json(path):
-    import json
-
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except RECOVERABLE_ERRORS:
-        return None
-
-
 @lru_cache(maxsize=1)
 def load_customer_delivery_document() -> dict[str, Any]:
     cfg = resolve_fhd_config_dir()
     if cfg:
         doc = _load_json(cfg / "customer_delivery.json")
         if doc and isinstance(doc.get("deliveries"), list):
-            return cast("dict[str, Any]", doc)
+            return doc
     return {"schema_version": 1, "deliveries": []}
 
 

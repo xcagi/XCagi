@@ -13,13 +13,11 @@
 
 from __future__ import annotations
 
-import json
 from functools import lru_cache
-from pathlib import Path
 from typing import Any, cast
 
+from app.mod_sdk.host_profile import read_config_object as _read_json
 from app.mod_sdk.host_profile import resolve_fhd_config_dir
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 # 文件缺失/损坏时的 fail-safe 兜底：与 ai_workforce.json 中的声明保持一致。
 _FALLBACK_DOC: dict[str, Any] = {
@@ -150,16 +148,6 @@ _FALLBACK_DOC: dict[str, Any] = {
         },
     },
 }
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    try:
-        if not path.is_file():
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except RECOVERABLE_ERRORS:
-        return None
 
 
 @lru_cache(maxsize=1)
