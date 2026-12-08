@@ -89,6 +89,25 @@ def test_originals_for_every_arch_are_staged(promotion):
     }
 
 
+def test_release_without_recorded_deliveries_bootstraps_from_native_receipts(promotion):
+    catalog, _, stage, version, *_ = promotion
+    catalog["release_history"][0]["deliveries"] = []
+    stage_approved(*promotion)
+    assert {p.name for p in stage.iterdir()} == {name for *_, name in packages(version)}
+
+
+def test_bootstrap_still_rejects_a_tampered_receipt(promotion):
+    catalog, artifacts, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"] = []
+    proof = artifacts / "windows/windows-signing-receipt.json"
+    record = json.loads(proof.read_text())
+    record["authenticode_status"] = "NotSigned"
+    proof.write_text(json.dumps(record))
+    with pytest.raises(ValueError):
+        stage_approved(*promotion)
+    assert not list(stage.iterdir())
+
+
 def test_an_older_build_receipt_does_not_hide_the_approved_original(promotion):
     catalog, _, stage, *_ = promotion
     rows = catalog["release_history"][0]["deliveries"]
