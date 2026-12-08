@@ -99,6 +99,31 @@ def _doctor(
     scheduler_summary: dict[str, Any] = (
         raw_scheduler_summary if isinstance(raw_scheduler_summary, dict) else {}
     )
+    scheduler_status = runtime.get("status") or ("healthy" if runtime.get("ok") else "degraded")
+    ledger_available = not scheduler_summary.get("error")
+
+    def scheduler_count(state: str) -> int | None:
+        if not ledger_available:
+            return None
+        return int(scheduler_summary.get(f"actionable_{state}", scheduler_summary.get(state)) or 0)
+
+    if scheduler_status == "degraded" and not any(
+        entry["severity"] == "error" for entry in scheduler_evidence
+    ):
+        # The runtime may be degraded without an observable failing job, e.g.
+        # a ledger read failure, a registered duty with no receipt, or storage pressure.
+        items.insert(
+            0,
+            item(
+                "scheduler",
+                "error",
+                "调度运行态降级",
+                scheduler_summary.get("error") or "请核对岗位执行回执和存储健康状态",
+                source="scheduler_runtime",
+                reference="scheduler:runtime",
+                data={"actionable_never_run": scheduler_count("never_run")},
+            ),
+        )
     status = status_for(items)
     attention = delivery_summary["pending_install"] + delivery_summary["pending_first_login"]
     if status == "healthy" and attention:
@@ -108,15 +133,10 @@ def _doctor(
         "git_sha": deploy.get("git_sha"),
         "artifact_sha256": deploy.get("artifact_sha256"),
         "database": "ok",
-        "scheduler_status": runtime.get("status")
-        or ("healthy" if runtime.get("ok") else "degraded"),
-        "scheduler_failing": int(
-            scheduler_summary.get("actionable_failing") or scheduler_summary.get("failing") or 0
-        ),
-        "scheduler_stale": int(
-            scheduler_summary.get("actionable_stale") or scheduler_summary.get("stale") or 0
-        ),
-        "scheduler_deferred": int(scheduler_summary.get("deferred") or 0),
+        "scheduler_status": scheduler_status,
+        "scheduler_failing": scheduler_count("failing"),
+        "scheduler_stale": scheduler_count("stale"),
+        "scheduler_deferred": scheduler_count("deferred"),
         "unresolved_dlq": dlq_count,
         "system_events_24h": event_count,
         **delivery_summary,
@@ -211,6 +231,13 @@ def _dispatch_query_command(
         items = scheduler_items(runtime, parsed.query, parsed.limit)
         raw_metrics = runtime.get("summary")
         scheduler_metrics: dict[str, Any] = raw_metrics if isinstance(raw_metrics, dict) else {}
+        if scheduler_metrics.get("error"):
+            return envelope(
+                parsed,
+                summary="调度账本未读取，任务状态待核实",
+                status="degraded",
+                metrics={"error": scheduler_metrics["error"]},
+            )
         return envelope(
             parsed,
             summary=f"匹配调度任务 {len(items)} 个",
