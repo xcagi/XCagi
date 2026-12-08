@@ -20,6 +20,7 @@ See ../06-structure-gates.md for rule text.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -58,7 +59,7 @@ BASELINE = {
     # debt19 ratchets
     "ports_repo_wide": 15,
     "ports_layer_count": 3,
-    "blueprints_py": 40,
+    "blueprints_py": 40,  # non-package entrypoints; declared independent packages are reported separately
     "py_gt_100kb_nontest": 1,  # reviewed_excel_template fastapi routes under source-growth review
     "fastapi_routes_ports": 0,
 }
@@ -209,6 +210,47 @@ def first_party_python_files(repo: Path) -> list[Path]:
         for path in files
         if path.is_file() and "node_modules" not in path.relative_to(repo).parts
     )
+
+
+# Only package entrypoints in the existing editing/market roots are independent
+# of the host blueprint ratchet. Other G12 and ecosystem checks still apply.
+PACKAGE_BLUEPRINT_ROOTS = (
+    Path("xc/mods"),
+    Path("xc/mods_admin"),
+    Path("成都修茈科技有限公司/MODstore_deploy/library"),
+    Path("成都修茈科技有限公司/MODstore_deploy/examples"),
+    Path("成都修茈科技有限公司/MODstore_deploy/templates"),
+)
+
+
+def split_blueprint_sources(repo: Path, python_files: Iterable[Path]) -> tuple[list[Path], list[Path]]:
+    non_package: list[Path] = []
+    packages: list[Path] = []
+    for path in python_files:
+        if path.name != "blueprints.py" or any(p in path.parts for p in (".git", "node_modules")):
+            continue
+        package_dir = path.parent.parent
+        relative_dir = path.relative_to(repo).parent.parent
+        declared = False
+        if path.parent.name == "backend" and any(
+            relative_dir != root and relative_dir.is_relative_to(root)
+            for root in PACKAGE_BLUEPRINT_ROOTS
+        ):
+            manifest = package_dir / "manifest.json"
+            if not manifest.is_symlink() and not path.is_symlink():
+                try:
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, ValueError):
+                    data = None
+                if isinstance(data, dict):
+                    backend = data.get("backend")
+                    declared = (
+                        all(isinstance(data.get(key), str) and data[key].strip() for key in ("id", "version"))
+                        and isinstance(backend, dict)
+                        and backend.get("entry") in ("blueprints", "blueprints.py")
+                    )
+        (packages if declared else non_package).append(path)
+    return non_package, packages
 
 
 def count_py_gt_40kb(python_files: Iterable[Path]) -> tuple[list[Path], list[Path]]:
@@ -533,18 +575,13 @@ def main() -> int:
         errors.append(f"G12: fastapi_routes ports {len(fr_ports)} > 0")
     if (app / "domain" / "services").exists():
         errors.append("G12: domain/services directory must not exist")
-    bps = [
-        port_path
-        for port_path in python_files
-        if port_path.name == "blueprints.py"
-        and ".git" not in port_path.parts
-        and "node_modules" not in port_path.parts
-    ]
-    infos.append(f"blueprints.py={len(bps)} (baseline {BASELINE.get('blueprints_py', 40)})")
-    if len(bps) > BASELINE.get("blueprints_py", 40):
-        errors.append(
-            f"G12: blueprints.py {len(bps)} > baseline {BASELINE.get('blueprints_py', 40)}"
-        )
+    bps, package_bps = split_blueprint_sources(repo, python_files)
+    infos.append(
+        f"blueprints.py={len(bps)} (non-package baseline {BASELINE['blueprints_py']}); "
+        f"declared_package_blueprints={len(package_bps)}"
+    )
+    if len(bps) > BASELINE["blueprints_py"]:
+        errors.append(f"G12: non-package blueprints.py {len(bps)} > baseline {BASELINE['blueprints_py']}")
     big100 = []
     for py_path in python_files:
         if any(x in py_path.parts for x in (".git", "node_modules", "__pycache__", ".venv")):
@@ -589,8 +626,6 @@ def main() -> int:
         "infos": len(infos),
     }
     if args.json:
-        import json
-
         print(json.dumps(summary, ensure_ascii=False))
 
     print(

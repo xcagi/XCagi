@@ -1,8 +1,9 @@
-"""First-party structure counts must not depend on submodule checkout state."""
+"""First-party structure counts respect Git ownership and independent package boundaries."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -101,3 +102,66 @@ def test_missing_git_ownership_fails_instead_of_reporting_partial_counts(
     result = capsys.readouterr()
     assert "cannot read Git index ownership" in result.err
     assert "py>40KB" not in result.out
+
+
+def _write_blueprint(repo: Path, package_dir: str, manifest: str | None) -> Path:
+    root = repo / package_dir
+    path = root / "backend" / "blueprints.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# fixture\n", encoding="utf-8")
+    if manifest is not None:
+        (root / "manifest.json").write_text(manifest, encoding="utf-8")
+    return path
+
+
+def test_declared_package_blueprints_are_independent_of_host_ratchet(tmp_path, monkeypatch, capsys):
+    git(tmp_path, "init", "-q")
+    (tmp_path / "xc/app/fastapi_routes").mkdir(parents=True)
+    for i in range(45):
+        manifest = json.dumps(
+            {"id": f"system-{i}", "version": "1.0.0", "backend": {"entry": "blueprints"}}
+        )
+        _write_blueprint(tmp_path, f"xc/mods/system-{i}", manifest)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--repo", str(tmp_path)])
+    gates.main()
+    output = capsys.readouterr().out
+    assert "blueprints.py=0 (non-package baseline 40); declared_package_blueprints=45" in output
+    assert "G12: non-package blueprints.py" not in output
+
+    # The original cap still blocks actual non-package growth.
+    for i in range(41):
+        _write_blueprint(tmp_path, f"external/host-{i}", None)
+    assert gates.main() == 1
+    output = capsys.readouterr().out
+    assert "blueprints.py=41 (non-package baseline 40); declared_package_blueprints=45" in output
+    assert "G12: non-package blueprints.py 41 > baseline 40" in output
+
+
+def test_blueprint_scope_requires_canonical_package_root_and_explicit_manifest(tmp_path):
+    valid = json.dumps({"id": "example", "version": "1.0", "backend": {"entry": "blueprints"}})
+    roots = (
+        "xc/mods/example",
+        "xc/mods/industry/example",
+        "xc/mods_admin/_employees/example",
+        "成都修茈科技有限公司/MODstore_deploy/library/example",
+        "成都修茈科技有限公司/MODstore_deploy/examples/example",
+        "成都修茈科技有限公司/MODstore_deploy/templates/skeleton",
+    )
+    packages = [_write_blueprint(tmp_path, root, valid) for root in roots]
+    packages.append(
+        _write_blueprint(tmp_path, "xc/mods/explicit-suffix", valid.replace('"blueprints"', '"blueprints.py"'))
+    )
+    non_packages = [
+        _write_blueprint(tmp_path, "xc/app/example", valid),
+        _write_blueprint(tmp_path, "xc/mods", valid),
+        _write_blueprint(tmp_path, "xc/mods/missing", None),
+        _write_blueprint(tmp_path, "xc/mods/invalid", "{"),
+        _write_blueprint(tmp_path, "xc/mods/list", "[]"),
+        _write_blueprint(tmp_path, "xc/mods/other-entry", valid.replace('"blueprints"', '"other"')),
+        _write_blueprint(tmp_path, "xc/mods/no-version", '{"id":"example","backend":{"entry":"blueprints"}}'),
+        _write_blueprint(tmp_path, "xc/mods/bad-backend", '{"id":"example","version":"1","backend":[]}'),
+    ]
+    root_blueprint = tmp_path / "blueprints.py"
+    root_blueprint.touch()
+    non_packages.append(root_blueprint)
+    assert gates.split_blueprint_sources(tmp_path, packages + non_packages) == (non_packages, packages)

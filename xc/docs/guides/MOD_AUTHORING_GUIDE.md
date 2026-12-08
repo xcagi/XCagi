@@ -110,6 +110,8 @@ mods/<mod_id>/
 4. **同名文件别怕冲突**：两个 Mod 都叫 `services.py` 不会相互覆盖，ModManager 用 `importlib` 按独立 spec name `_xcagi_mod_<mod_id>_<stem>` 加载；详见 §15。
 5. **文件夹内不允许再嵌套同级 Mod**。Bundle 有自己的组合方式（§14），不走嵌套目录。
 
+**结构门禁 G12：** 宿主及其他非包业务入口继续使用 40 个 `blueprints.py` 上限；在既有 `xc/mods/`、`xc/mods_admin/` 和市场 library、examples、templates 根内，由独立 `manifest.json` 显式声明 `backend.entry` 为 `blueprints`（或 `blueprints.py`）的包入口单独统计，不占用宿主上限。无有效声明的入口仍计入原门槛。其他 G12 规则和原 Mod 生态校验继续执行；源码存在不代表默认安装、授权或生产可用。
+
 ### 开发树 SSOT（FHD 仓库）
 
 本 monorepo 存在 **`xc/mods/`** 与 **`xc/XCAGI/mods/`** 两份 Mod 目录，但**只允许在一个地方改**：
