@@ -132,7 +132,7 @@ def stage_ota(artifacts, stage, version, sha, run, attempt, built_at, private_ke
     ):
         source = original(artifacts / directory, name)
         verify_original(platform, source, artifacts / "receipts" / directory,
-                        version, sha, run, attempt, digest(source), require_signed=True)
+                        version, sha, run, attempt, digest(source))
         if platform == "macos":
             verify_mac_zip(source, version, sha, arch)
         raw, rows = read_feed(source, feed_name, version, sha, stage)

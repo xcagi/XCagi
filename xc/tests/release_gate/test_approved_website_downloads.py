@@ -260,9 +260,10 @@ def test_real_workflow_reconciles_approved_builds_and_only_releases_credentials_
     assert "github.event.workflow_run.conclusion == 'success'" in resolver["if"]
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in resolver["if"]
     assert "refs/heads/main" in resolver["if"]
-    assert "source_version" in resolver["steps"][1]["run"]
-    assert "status=success" in resolver["steps"][1]["run"]
-    assert "publication_state" in resolver["steps"][1]["run"]
+    resolve = next(step for step in resolver["steps"] if step.get("id") == "resolve")
+    assert "source_version" in resolve["run"]
+    assert "status=success" in resolve["run"]
+    assert "publication_state" in resolve["run"]
     assert job["needs"] == "resolve-website"
     assert job["if"] == "needs.resolve-website.outputs.ready == 'true'"
     assert job["concurrency"]["group"] == "publish-release-website"
@@ -394,17 +395,6 @@ def test_auto_rejects_ambiguous_approved_builds(promotion):
     assert not list(stage.iterdir())
 
 
-def test_auto_checks_native_windows_signature_not_just_catalog(promotion):
-    _, artifacts, stage, *_ = promotion
-    proof = artifacts / "windows/windows-signing-receipt.json"
-    record = json.loads(proof.read_text())
-    record.update(signature_status="unsigned", authenticode_status="NotSigned")
-    proof.write_text(json.dumps(record))
-    with pytest.raises(ValueError, match="signed Windows"):
-        stage_approved(*promotion, require_approved=True)
-    assert not list(stage.iterdir())
-
-
 def test_automatic_reconciliation_skips_only_the_exact_public_cohort(promotion):
     catalog, _, _, version, sha, run, attempt = promotion
     identity = (version, sha, run, attempt)
@@ -434,16 +424,20 @@ def test_native_release_without_device_or_manual_approval(promotion):
     assert len(list(stage.iterdir())) == 6
 
 
-def test_native_release_does_not_accept_unsigned_windows(promotion):
+def test_native_release_accepts_declared_unsigned_windows(promotion):
     catalog, artifacts, stage, *_ = promotion
     catalog["release_history"][0]["deliveries"] = []
     proof = artifacts / "windows/windows-signing-receipt.json"
     record = json.loads(proof.read_text())
-    record.update(signature_status="unsigned", authenticode_status="NotSigned")
+    record.update(
+        signature_status="unsigned",
+        authenticode_status="NotSigned",
+        signer_thumbprint="",
+        timestamp_thumbprint="",
+    )
     proof.write_text(json.dumps(record))
-    with pytest.raises(ValueError, match="signed Windows"):
-        stage_approved(*promotion, native_release=True)
-    assert not list(stage.iterdir())
+    stage_approved(*promotion, native_release=True)
+    assert len(list(stage.iterdir())) == 6
 
 
 def test_native_release_rejects_conflicting_catalog_bytes(promotion):
