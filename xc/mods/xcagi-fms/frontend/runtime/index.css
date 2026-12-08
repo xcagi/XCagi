@@ -1,0 +1,77 @@
+/* xc/mods/xcagi-fms/frontend/src/workspace.css */
+.fms-workspace {
+  padding: clamp(12px, 3vw, 32px);
+  color: inherit;
+  font: inherit;
+}
+.fms-workspace header,
+.fms-workspace nav,
+.fms-workspace footer,
+.fms-workspace .fms-period {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .7rem;
+  align-items: center;
+}
+.fms-workspace header {
+  justify-content: space-between;
+}
+.fms-workspace h1 {
+  font-size: 1.6rem;
+}
+.fms-workspace h2 {
+  font-size: 1.15rem;
+  margin-top: 1.5rem;
+}
+.fms-workspace :is(button, input, select) {
+  font: inherit;
+  border: 1px solid #879ba4;
+  border-radius: .35rem;
+  padding: .4rem .65rem;
+}
+.fms-workspace button:not(:disabled) {
+  cursor: pointer;
+}
+.fms-workspace button[aria-pressed=true],
+.fms-workspace button[type=submit] {
+  color: #fff;
+  background: #1a5262;
+  border-color: #1a5262;
+}
+.fms-workspace .fms-scroll {
+  overflow-x: auto;
+}
+.fms-workspace table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-block: .6rem;
+  font-variant-numeric: tabular-nums;
+}
+.fms-workspace :is(th, td) {
+  text-align: left;
+  padding: .55rem .75rem;
+  border-bottom: 1px solid #9caeb680;
+  white-space: nowrap;
+}
+.fms-workspace fieldset {
+  display: flex;
+  gap: .75rem;
+  align-items: end;
+  flex-wrap: wrap;
+  padding: 1rem;
+  border: 1px solid #9caeb6;
+}
+.fms-workspace label {
+  display: grid;
+  gap: .25rem;
+}
+.fms-workspace [role=status] {
+  overflow-wrap: anywhere;
+}
+.fms-workspace [role=status]:empty {
+  display: none;
+}
+.fms-workspace .fms-period {
+  align-items: end;
+  margin-block: 1rem;
+}

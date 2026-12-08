@@ -60,6 +60,7 @@ LEGACY_PROTECTED: tuple[str, ...] = (
     "xcagi-crm",
     "xcagi-crm-after-sales",
     "xcagi-crm-sales-planning",
+    "xcagi-fms",
     "attendance-industry",
     "coating-industry",
     "taiyangniao-pro",
