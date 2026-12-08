@@ -173,6 +173,40 @@ def select_approved_build(catalog):
     return complete[0] if complete else None
 
 
+def public_cohort_matches(catalog, identity, pointer, manifest):
+    """Detect already published original bytes without trusting history prose."""
+    version, sha, run, attempt = identity
+    if not all(
+        obj.get("git_sha") == sha
+        and str(obj.get("build_workflow_run_id")) == run
+        and obj.get("release_ready") is True
+        for obj in (pointer, manifest)
+    ) or pointer.get("download_version") != version or manifest.get("version") != version:
+        return False
+    names = {(p, a): name for p, a, _, _, name in packages(version)}
+    expected = {
+        names[row["platform"], row["arch"]]: row["artifact_sha256"]
+        for row in catalog["release_history"][0]["deliveries"]
+        if (row.get("product"), row.get("sku"), row.get("channel")) ==
+           ("xcagi", "enterprise", "official-download")
+        and (row.get("source_sha"), str(row.get("build_run_id")), str(row.get("build_run_attempt")))
+            == (sha, run, attempt)
+        and (row.get("platform"), row.get("arch")) in names
+    }
+    entries = (manifest.get("channels") or {}).get("official_download", {}).get("enterprise", {})
+    actual = {}
+    for key in ("win", "mac", "android", "ios", "harmony"):
+        value = entries.get(key)
+        for entry in value if isinstance(value, list) else [value]:
+            if not isinstance(entry, dict) or entry.get("filename") in actual:
+                return False
+            name = entry.get("filename")
+            if entry.get("url") != f"https://xiu-ci.com/xcagi-v{version}/enterprise/{name}":
+                return False
+            actual[name] = entry.get("sha256")
+    return len(expected) == len(names) and actual == expected
+
+
 def stage_approved(catalog, artifacts, stage, version, sha, run, attempt, *, require_approved=False):
     if require_approved and select_approved_build(catalog) != (version, sha, run, attempt):
         raise ValueError("automatic publication requires complete original acceptance and authorization")
