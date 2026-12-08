@@ -131,6 +131,8 @@ jobs:
       - name: Install the locked employee frontend compiler
         run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - name: Verify worksheet selection and submission receipts
         run: npm test -- src/composables/useChatOfficeDocking.test.ts src/components/chat/ChatOfficeDockingReview.test.ts src/api/salesContract.test.ts
         working-directory: xc/frontend
