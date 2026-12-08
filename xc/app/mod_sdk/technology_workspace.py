@@ -72,6 +72,16 @@ def check_commitment_limit(
     )
 
 
+def prepare_test_execution_order(conn: sqlite3.Connection) -> None:
+    """Migrate owner-local software records inside the existing write transaction."""
+    if not any(row["name"] == "executed_seq" for row in conn.execute("PRAGMA table_info(business_records)")):
+        conn.execute("ALTER TABLE business_records ADD COLUMN executed_seq INTEGER")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS business_test_execution_order "
+        "ON business_records(executed_seq) WHERE executed_seq IS NOT NULL"
+    )
+
+
 def register_workspace_routes(app, mod_id: str, path: Path) -> None:
     contract = json.loads(path.read_text(encoding="utf-8"))
     if contract["mod_id"] != mod_id or contract["schema_version"] != 1:
@@ -129,6 +139,7 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             values = json.loads(parent["data"])
 
     def require_project_delivery(conn, code):
+        prepare_test_execution_order(conn)
         # Keep each level scoped through its actual parent, inside the same write transaction.
         parent_codes = "SELECT code FROM business_records WHERE section=? AND code=?"
         params = [chain[0], code]
@@ -148,7 +159,7 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
                     count(*) FILTER (WHERE stage<>? AND NOT (
                         section='tests' AND stage=1 AND json_extract(data, '$.outcome')='fail' AND EXISTS (
                             SELECT 1 FROM business_records rerun WHERE rerun.section='tests'
-                            AND rerun.rowid > business_records.rowid AND rerun.stage=?
+                            AND rerun.executed_seq > business_records.executed_seq AND rerun.stage=?
                             AND json_extract(rerun.data, '$.development_id')=json_extract(business_records.data, '$.development_id')
                             AND json_extract(rerun.data, '$.case_id')=json_extract(business_records.data, '$.case_id')
                             AND json_extract(rerun.data, '$.outcome')='pass'
@@ -163,6 +174,7 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
 
     def present(row: sqlite3.Row, conn) -> dict:
         value = record(row)
+        value.pop("executed_seq", None)
         entity_id = row["section"]
         value["status"] = entities[entity_id]["statuses"][row["stage"]]
         value["metrics"] = (
@@ -231,6 +243,16 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             check_commitment_limit(
                 conn, entity, code, proposed["fields"], proposed["status"], resolve
             )
+            if chain and entity_id == "tests" and proposed["status"] == "executed":
+                prepare_test_execution_order(conn)
+                # BEGIN IMMEDIATE orders executions across connections. Legacy NULLs
+                # have no proven execution order and cannot clear a failed test.
+                conn.execute(
+                    """UPDATE business_records SET executed_seq=(
+                        SELECT COALESCE(MAX(executed_seq), 0) + 1 FROM business_records
+                        WHERE executed_seq IS NOT NULL
+                    ) WHERE section='tests' AND code=?""", (code,),
+                )
             conn.execute(
                 "UPDATE business_records SET stage=stage+1,revision=revision+1 WHERE section=? AND code=?",
                 (entity_id, code),
