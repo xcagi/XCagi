@@ -10,9 +10,8 @@ import pytest
 from app.infrastructure.browser.runtime import execute_browser_plan
 from tests.fixtures.browser_runtime import browser_executable as browser_executable
 from tests.fixtures.browser_runtime import playwright_runtime as playwright_runtime
+from tests.fixtures.browser_runtime import text_check
 from tests.fixtures.browser_runtime import website as website
-
-from .test_browser_runtime import text_check
 
 
 @pytest.mark.parametrize(

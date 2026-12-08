@@ -7,10 +7,11 @@ import re
 import threading
 from typing import Any
 
+from app.domain.super_employee import DISPATCHER_MESSAGE_KIND as DISPATCHER_MESSAGE_KIND
+from app.domain.super_employee import PARA_TERMINAL_TASK_STATUSES as PARA_TERMINAL_TASK_STATUSES
 from app.utils.time import utc_now_iso
 
 DEFAULT_PARA_API_URL = "http://127.0.0.1:3001"
-DISPATCHER_MESSAGE_KIND = "dispatcher"
 
 # 持久复用 worktree 的串行锁（按 worktree 路径隔离）。中继真仓库模式下，同一工具复用一个
 # worktree（620M 只建一次），并发任务必须排队使用，避免 git 状态相互踩踏。
@@ -30,7 +31,6 @@ def _relay_wt_lock(key: str) -> threading.Lock:
 _PARA_TOKEN_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
 _PARA_TOKEN_TTL = float(os.environ.get("MODSTORE_PARA_TOKEN_TTL_SEC") or "600")
 
-PARA_TERMINAL_TASK_STATUSES = {"completed", "failed", "merged", "merge_conflict", "cancelled"}
 TASK_ID_RE = re.compile(r"任务\s*ID[:：]\s*([A-Za-z0-9][A-Za-z0-9._:-]{5,})")
 
 # 任务类关键词：命中则走 Para 多设备派工，否则走 CLI 直答。工具无关，共享。

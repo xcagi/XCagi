@@ -14,7 +14,7 @@ from pathlib import Path
 
 from cryptography.fernet import InvalidToken
 
-from .common import DISPATCHER_MESSAGE_KIND, PARA_TERMINAL_TASK_STATUSES
+from app.domain.super_employee import DISPATCHER_MESSAGE_KIND, PARA_TERMINAL_TASK_STATUSES
 
 
 class HistoryIndexUnavailable(Exception):
