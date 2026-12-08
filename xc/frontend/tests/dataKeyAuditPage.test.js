@@ -6,7 +6,8 @@ const receipt = () => ({
     success: true,
     data: {
       schema: 'business_key_audit.v1', record_count: 3, verdict: 'review_required',
-      missing_key_records: [3], duplicate_groups: [[1, 2]],
+      key_columns: ['id', 'site'], record_index_base: 1,
+      missing_key_records: [3], duplicate_groups: [[1, 2]], duplicate_record_count: 2,
       source_sha256: 'a'.repeat(64), source_modified: false,
     },
   }),
@@ -72,4 +73,30 @@ it('clearing or unmounting never shows a late response or retains input', async 
   expect(ui.root.childElementCount).toBe(0)
   expect(ui.csv.value).toBe('')
   expect(ui.output.textContent).toBe('')
+})
+
+it.each([
+  ['false pass', {verdict: 'pass'}],
+  ['wrong columns', {key_columns: ['site', 'id']}],
+  ['out-of-range record', {missing_key_records: [4]}],
+  ['overlapping records', {missing_key_records: [2]}],
+  ['singleton duplicate', {duplicate_groups: [[1]], duplicate_record_count: 1}],
+  ['wrong duplicate count', {duplicate_record_count: 1}],
+  ['repeated ordinal', {duplicate_groups: [[1, 1]]}],
+  ['zero records', {record_count: 0}],
+  ['wrong ordinal base', {record_index_base: 0}],
+  ['invalid group shape', {duplicate_groups: ['12']}],
+  ['non-string digest', {source_sha256: ['a'.repeat(64)]}],
+])('rejects inconsistent audit receipt: %s', async (_, patch) => {
+  const original = await receipt().json()
+  const request = vi.fn(async () => ({ok: true, json: async () => ({
+    ...original, data: {...original.data, ...patch},
+  })}))
+  const ui = setup(request)
+  ui.csv.value = 'id,site\n001,A\n001,A\n,B'
+  ui.keys.value = 'id\nsite'
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.status.textContent).toContain('回执不完整'))
+  expect(ui.output.textContent).toBe('')
+  ui.close()
 })
