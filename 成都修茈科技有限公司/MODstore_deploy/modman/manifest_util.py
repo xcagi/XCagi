@@ -116,20 +116,46 @@ def validate_manifest_dict(data: Dict[str, Any]) -> List[str]:
         return errors
 
     # artifact == mod（默认）
+    fe = data.get("frontend") or {}
+    runtime = fe.get("runtime") if isinstance(fe, dict) else None
     be = data.get("backend") or {}
     if not isinstance(be, dict):
         errors.append("backend 须为对象")
     else:
         if not (be.get("entry") or "").strip():
             errors.append("backend.entry 建议填写（如 blueprints）")
-        if not (be.get("init") or "").strip():
+        if runtime is None and not (be.get("init") or "").strip():
             errors.append("backend.init 建议填写（如 mod_init）")
-    fe = data.get("frontend") or {}
     if not isinstance(fe, dict):
         errors.append("frontend 须为对象")
-    else:
-        if not (fe.get("routes") or "").strip():
-            errors.append("frontend.routes 建议填写（相对 Mod 根的路径）")
+    elif runtime is not None:
+        # The host loads signed SDK-v1 pages directly. These packages do not need
+        # a legacy Vue routes.js bundle or an optional startup hook.
+        if not isinstance(runtime, dict) or runtime.get("sdk_version") != 1:
+            errors.append("frontend.runtime 须声明 sdk_version=1")
+        else:
+            entry = runtime.get("entry")
+            if not isinstance(entry, str) or not re.fullmatch(
+                r"frontend/runtime/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.js",
+                entry,
+            ):
+                errors.append(
+                    "frontend.runtime.entry 须位于 frontend/runtime/ 并指向 JavaScript 文件"
+                )
+            routes = runtime.get("routes")
+            if not isinstance(routes, list) or not 1 <= len(routes) <= 32:
+                errors.append("frontend.runtime.routes 须声明 1 至 32 个页面")
+            else:
+                for route in routes:
+                    path = route.get("path") if isinstance(route, dict) else None
+                    if not isinstance(path, str) or not re.fullmatch(
+                        rf"/mod/{re.escape(str(mid))}(?:/[A-Za-z0-9_-]+)*",
+                        path,
+                    ):
+                        errors.append("frontend.runtime.routes 路径须位于本模块内")
+                        break
+    elif not (fe.get("routes") or "").strip():
+        errors.append("frontend.routes 建议填写（相对 Mod 根的路径）")
     hooks = data.get("hooks")
     if hooks is not None and not isinstance(hooks, dict):
         errors.append("hooks 须为对象（可为空）")

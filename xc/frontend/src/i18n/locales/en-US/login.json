@@ -14,6 +14,7 @@
     "headingAdmin": "Admin sign-in",
     "headingEnterprise": "Sign in to XCAGI",
     "subheadingAdmin": "Admin accounts · Ops staff only",
+    "adminLoginRequired": "Please sign in with an administrator account.",
     "dataProcessingNotice": "Read the {agreement} and {privacy} before signing in. Online AI may send task content to model services disclosed in the privacy policy and incur charges.",
     "serviceAgreement": "Service Agreement",
     "privacyPolicy": "Privacy Policy",

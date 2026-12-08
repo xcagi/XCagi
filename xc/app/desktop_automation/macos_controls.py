@@ -144,6 +144,7 @@ def inspect_window_controls():
                     "source": "ax",
                     "process_id": pid,
                     "window_handle": number,
+                    **({"native_save_panel": True} if api.text(window, "AXIdentifier") == "save-panel" else {}),
                     "input_size": list(size),
                     "controls": controls,
                     "truncated": not complete,

@@ -11,7 +11,6 @@ import pytest
 from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
 from tests.fixtures.computer_use_runtime import request_desktop_effect
 from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
-from tests.fixtures.macos_capture_session import start_private_capture as start_private_capture
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or os.environ.get("XCAGI_TEST_MACOS_AX_LIVE") != "1",
@@ -19,9 +18,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_macos_approved_ax_button_writes_exactly_one_effect(
-    agent_setup, tmp_path, monkeypatch, start_private_capture
-):
+def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_path, monkeypatch):
     from Quartz import CGPreflightScreenCaptureAccess
 
     from app.application.computer_use import ComputerUseService
@@ -46,7 +43,6 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(
             }
             fixture_pid = process.pid
             stable_sha, stable_since = None, 0.0
-            capture_started = False
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 assert process.poll() is None, "AppKit fixture exited before observation"
@@ -67,9 +63,6 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(
                     diagnostics["provider"] = type(exc).__name__
                     diagnostics["foreground_pid_match"] = False
                 if diagnostics["foreground_pid_match"]:
-                    if not capture_started:
-                        start_private_capture(fixture_pid)
-                        capture_started = True
                     result = service.invoke(
                         "computer_observe",
                         {"include_controls": True, "grounding_query": "Record test click"},
@@ -90,6 +83,8 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(
                 time.sleep(0.1)
             else:
                 pytest.fail(f"private fixture observation failed: {diagnostics}")
+            if tuple(map(int, os.uname().release.split(".")[:2])) >= (24, 2):
+                assert result["capture_method"] == "screencapturekit"
             assert (
                 result["grounding"]["source"] == "ax"
                 and result["grounding"]["status"] == "candidate"

@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
 from typing import Any, Protocol, TypeAlias
 
-from fastapi import BackgroundTasks, Response
+from fastapi import BackgroundTasks, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -19,7 +19,7 @@ Database: TypeAlias = Callable[[], AbstractContextManager[Session]]
 ErrorTypes: TypeAlias = Callable[[], tuple[type[Exception], ...]]
 MarketPasswordLogin: TypeAlias = Callable[[str, str], Awaitable[JsonObject]]
 JitCreate: TypeAlias = Callable[[str, str, str], bool]
-AttachCookie: TypeAlias = Callable[[Response, str | None], Response]
+AttachCookie: TypeAlias = Callable[[Response, str | None, Request | None], Response]
 
 
 class PublicUser(Protocol):

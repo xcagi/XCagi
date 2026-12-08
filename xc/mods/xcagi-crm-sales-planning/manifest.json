@@ -1,0 +1,23 @@
+{
+  "id": "xcagi-crm-sales-planning",
+  "name": "CRM 销售目标与预测",
+  "version": "1.0.0",
+  "artifact": "mod",
+  "author": "成都修茈科技有限公司",
+  "description": "按月设置人民币销售目标，按商机填报、修订预测，查看预测差额及历史版本。需兼容 CRM 工作台的宿主及两个模块的授权。",
+  "scope": "global",
+  "public_listing": true,
+  "primary": false,
+  "required_entitlement_mod_ids": ["xcagi-crm", "xcagi-crm-sales-planning"],
+  "dependencies": {"xcagi-crm": ">=1.0.0"},
+  "backend": {"entry": "blueprints", "init": "mod_init"},
+  "frontend": {
+    "menu": [{"id": "crm-sales-planning", "label": "销售目标与预测", "path": "/mod/xcagi-crm-sales-planning/plans", "icon": "fa-chart-line"}],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [{"path": "/mod/xcagi-crm-sales-planning/plans", "title": "销售目标与预测"}]
+    }
+  }
+}
