@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import agentRunsApi from '@/api/agentRuns'
 import { approveRunWithFreshGrant } from '@/api/agentRunApproval'
-import type { AgentRun, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
+import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
 import { taskEmployeeIds } from '@/utils/workflowEmployeeTaskState'
@@ -20,6 +20,25 @@ function errorMessage(error: unknown): string {
 function isUnauthorized(error: unknown): boolean {
   const status = Number((error as { status?: number } | null)?.status || 0)
   return status === 401 || status === 403
+}
+
+function hasRequestedDetail(response: AgentTaskResponse, id: string): response is AgentTaskResponse & { data: AgentTaskSummary } {
+  const task = response?.data
+  return response?.success === true && task?.task_id === id &&
+    typeof task.status === 'string' && task.status.trim().length > 0 &&
+    (!task.active_run_id || !task.active_run || task.active_run_id === task.active_run.run_id)
+}
+
+function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
+  return {
+    ...detail,
+    ...summary,
+    runs: detail.runs ?? summary.runs,
+    active_run: detail.active_run && summary.active_run
+      ? { ...detail.active_run, ...summary.active_run }
+      : summary.active_run ?? detail.active_run,
+    capabilities: Object.keys(summary.capabilities || {}).length ? summary.capabilities : detail.capabilities,
+  }
 }
 
 function mergeTaskSnapshot(incoming: AgentTaskSummary, known?: AgentTaskSummary | null): AgentTaskSummary {
@@ -77,6 +96,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   let detailRequestVersion = 0
   let snapshotRevision = 0
   let refreshInFlight: Promise<void> | null = null
+  let detailInFlight: Promise<void> | null = null
 
   const attentionCount = computed(() => tasks.value.filter((task) => [
     'waiting_user', 'waiting_approval', 'waiting_input', 'waiting_verification', 'verification_failed',
@@ -109,15 +129,11 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     const summary = tasks.value.find((task) => task.task_id === selectedTaskId.value)
     if (summary) {
       const detail = selectedTask.value
-      if (!detail?.runs?.length || detail.active_run_id !== summary.active_run_id) selectedTask.value = summary
-      else
-        selectedTask.value = {
-          ...detail,
-          ...summary,
-          runs: detail.runs,
-          active_run: summary.active_run || detail.active_run,
-          capabilities: Object.keys(summary.capabilities || {}).length ? summary.capabilities : detail.capabilities,
-        }
+      const sameRun = detail?.task_id === summary.task_id && detail.active_run_id === summary.active_run_id && detail.attempt === summary.attempt
+      if (!sameRun && selectedDetailRead.value.status === 'ready') {
+        detailRead.value = { taskId: selectedTaskId.value, status: 'idle', message: '' }
+      }
+      selectedTask.value = sameRun ? mergeDetailWithSummary(detail, summary) : summary
     }
     if (!summary && !selectedTask.value) selectedTaskId.value = ''
   }
@@ -174,7 +190,16 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     }
   }
 
-  async function refreshDetail(): Promise<void> {
+  function refreshDetail(): Promise<void> {
+    if (detailInFlight && selectedDetailRead.value.status === 'loading') return detailInFlight
+    const request = readSelectedDetail()
+    detailInFlight = request
+    return request.finally(() => {
+      if (detailInFlight === request) detailInFlight = null
+    })
+  }
+
+  async function readSelectedDetail(): Promise<void> {
     if (!selectedTaskId.value) return
     const requestedTaskId = selectedTaskId.value
     const requestedScopeVersion = scopeVersion
@@ -185,11 +210,16 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     try {
       const response = await agentRunsApi.getTask(requestedTaskId)
       if (!isCurrent()) return
-      if (response.success === false || response.data?.task_id !== requestedTaskId || typeof response.data.status !== 'string') {
+      if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
       }
       const summary = tasks.value.find((task) => task.task_id === requestedTaskId)
-      selectedTask.value = mergeTaskSnapshot(mergeTaskSnapshot(response.data, summary), selectedTask.value)
+      const detail = response.data
+      const latest = mergeTaskSnapshot(mergeTaskSnapshot(detail, summary), selectedTask.value)
+      if (latest.active_run_id !== detail.active_run_id || latest.attempt !== detail.attempt) {
+        throw new Error('任务的当前运行已变更，请重新读取详情')
+      }
+      selectedTask.value = mergeDetailWithSummary(detail, latest)
       detailRead.value = { taskId: requestedTaskId, status: 'ready', message: '' }
       error.value = ''
     } catch (reason) {
@@ -242,16 +272,9 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     selectedTaskId.value = ''
   }
 
-  function activeRunOf(task: AgentTaskSummary | null): AgentRun | null {
-    if (!task) return null
-    if (task.active_run) return task.active_run
-    const runs = task.runs || []
-    return runs.find((run) => run.run_id === task.active_run_id) || runs[runs.length - 1] || null
-  }
-
   async function applyControl(task: AgentTaskSummary, action: TaskControlAction, requestedScopeVersion: number): Promise<void> {
     if (requestedScopeVersion !== scopeVersion) return
-    const runId = activeRunOf(task)?.run_id || task.active_run_id
+    const runId = task.active_run_id || task.active_run?.run_id
     if (!runId) throw new Error('工作区当前没有可控制的运行')
     const result =
       action === 'approve'
@@ -268,15 +291,18 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   async function controlTask(taskId: string, action: TaskControlAction): Promise<void> {
     const id = String(taskId || '').trim()
     if (!id || actionPending.value) return
+    const observed = selectedTask.value?.task_id === id ? selectedTask.value : tasks.value.find(task => task.task_id === id)
     const requestedScopeVersion = scopeVersion
     actionPending.value = action
     error.value = ''
     try {
       const response = await agentRunsApi.getTask(id)
       if (requestedScopeVersion !== scopeVersion) return
-      const task = response.data
-      if (response.success === false || !task) throw new Error('工作区任务不存在或状态读取失败')
-      await applyControl(task, action, requestedScopeVersion)
+      if (!hasRequestedDetail(response, id)) throw new Error('工作区任务不存在或状态读取失败')
+      if (observed && (observed.active_run_id !== response.data.active_run_id || observed.attempt !== response.data.attempt)) {
+        throw new Error('任务的当前运行已变更，请重新读取详情')
+      }
+      await applyControl(response.data, action, requestedScopeVersion)
       if (requestedScopeVersion !== scopeVersion) return
       await refresh(true)
       if (requestedScopeVersion !== scopeVersion) return

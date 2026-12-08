@@ -373,6 +373,45 @@ describe('agent task center store', () => {
     expect(store.selectedDetailRead.status).toBe('idle')
   })
 
+  it.each([403, 404, 500])('settles a detail HTTP %i and recovers via GET without replay', async status => {
+    const store = useAgentTaskCenterStore()
+    apiMock.getTask.mockRejectedValueOnce(Object.assign(new Error(`HTTP ${status}`), { status }))
+    await store.openTask(task.task_id)
+    expect(store.selectedDetailRead).toEqual({ taskId: task.task_id, status: 'failed', message: `HTTP ${status}` })
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+  })
+
+  it('requires fresh detail after a summary advances to another run', async () => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    const nextRun = { ...task.active_run, run_id: 'run-2' }
+    const summary = { ...task, attempt: 2, active_run_id: nextRun.run_id, active_run: undefined }
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [summary] })
+    await store.refresh()
+    expect(store.selectedDetailRead.status).toBe('idle')
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('failed')
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: { ...summary, active_run: nextRun, runs: [nextRun] } })
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.selectedTask?.active_run?.run_id).toBe('run-2')
+  })
+
+  it('retains fetched run history alongside a newer same-run summary', async () => {
+    const store = useAgentTaskCenterStore()
+    const detail = { ...task, updated_at: '2026-12-08T01:00:00Z', runs: [task.active_run] }
+    const summary = { ...task, updated_at: '2026-12-08T01:00:01Z', active_run: undefined, runs: [] }
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [summary] })
+    await store.refresh()
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: detail })
+    await store.openTask(task.task_id)
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.selectedTask?.runs).toEqual(detail.runs)
+    expect(store.selectedTask?.updated_at).toBe(summary.updated_at)
+  })
+
   it('reports malformed payloads without clearing the current selection', async () => {
     const store = useAgentTaskCenterStore()
     store.selectedTaskId = 'stale-task'
@@ -445,6 +484,58 @@ describe('agent task center store', () => {
     await store.controlTask('missing-task', 'cancel')
     expect(store.error).toContain('工作区任务不存在')
     expect(apiMock.cancelRun).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { success: true, data: { ...task, task_id: 'other-task' } },
+    { data: task },
+    { success: true, data: { ...task, status: '' } },
+    { success: true, data: { ...task, active_run: { ...task.active_run, run_id: 'other-run' } } },
+  ])('rejects unverified detail before dispatching a lifecycle command', async response => {
+    const store = useAgentTaskCenterStore()
+    apiMock.getTask.mockResolvedValueOnce(response)
+    await store.controlTask(task.task_id, 'retry')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+    expect(apiMock.listTasks).not.toHaveBeenCalled()
+    expect(store.actionPending).toBe('')
+    expect(store.error).toBeTruthy()
+  })
+
+  it('does not retry a new attempt on behalf of the run the operator saw', async () => {
+    const store = useAgentTaskCenterStore()
+    await store.refresh()
+    apiMock.getTask.mockResolvedValueOnce({
+      success: true, data: { ...task, attempt: 2, active_run_id: 'new', active_run: { ...task.active_run, run_id: 'new' } },
+    })
+    await store.controlTask(task.task_id, 'retry')
+    expect(store.error).toContain('当前运行已变更')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+  })
+
+  it('does not use the last historical run as a control target', async () => {
+    const store = useAgentTaskCenterStore()
+    apiMock.getTask.mockResolvedValueOnce({
+      success: true, data: { ...task, active_run: undefined, active_run_id: undefined, runs: [task.active_run] },
+    })
+    await store.controlTask(task.task_id, 'retry')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+    expect(store.error).toContain('没有可控制的运行')
+  })
+
+  it('shares a pending detail read across update bursts and settles every waiter', async () => {
+    const store = useAgentTaskCenterStore()
+    store.selectedTaskId = task.task_id
+    let reject!: (error: Error) => void
+    apiMock.getTask.mockImplementation(() => new Promise((_resolve, fail) => { reject = fail }))
+    const readers = [store.refreshDetail(), store.refreshDetail(), store.refreshDetail()]
+    expect(apiMock.getTask).toHaveBeenCalledOnce()
+    reject(new Error('详情读取超时'))
+    await Promise.all(readers)
+    expect(store.selectedDetailRead.status).toBe('failed')
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: task })
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
   })
 
   it('fails closed when approval has no grant and ignores missing runs', async () => {
@@ -676,14 +767,14 @@ describe('shared office stream consistency', () => {
       await store.refresh()
       expect(Stream.current).toBe(current)
       expect(apiMock.listTasks).toHaveBeenCalledTimes(lists + 2)
-      expect(apiMock.getTask).toHaveBeenCalledTimes(details + 3)
+      expect(apiMock.getTask).toHaveBeenCalledTimes(details + 2)
       store.stop()
       expect(current.closed).toBe(true)
       document.dispatchEvent(new Event('visibilitychange'))
       window.dispatchEvent(new Event('focus'))
       await vi.advanceTimersByTimeAsync(30_000)
       expect(apiMock.listTasks).toHaveBeenCalledTimes(lists + 2)
-      expect(apiMock.getTask).toHaveBeenCalledTimes(details + 3)
+      expect(apiMock.getTask).toHaveBeenCalledTimes(details + 2)
       expect(Stream.current).toBe(current)
     } finally {
       store.stop()

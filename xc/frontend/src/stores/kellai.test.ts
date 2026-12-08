@@ -40,6 +40,25 @@ describe('Kellai shared account and delivery state', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
+  it('clears a stale binding when the authorized status cannot be read and recovers on refresh', async () => {
+    const store = useKellaiStore()
+    expect(store.statusLabel).toBe('连接状态待确认')
+    await store.refreshAll()
+    expect(store.statusLabel).toBe('已连接')
+    expect(store.canSend).toBe(true)
+    api.status.mockRejectedValueOnce(new Error('客来来绑定仅允许本机桌面端访问'))
+    await store.refreshAll()
+    expect(store.statusLabel).toBe('连接状态待确认')
+    expect(store.canSend).toBe(false)
+    expect(store.customers).toEqual([])
+    expect(store.error).toBe('客来来绑定仅允许本机桌面端访问')
+    await store.refreshAll()
+    expect(store.statusLabel).toBe('已连接')
+    api.status.mockResolvedValueOnce({ state: 'not_connected' })
+    await store.refreshAll()
+    expect(store.statusLabel).toBe('未连接')
+  })
+
   it('shares one binding and never reads channel capability under the old read-only grant', async () => {
     api.status.mockResolvedValue({ ...connection, connection: { ...connection.connection, authorized_scopes: allScopes.slice(0, 2) } })
     const store = useKellaiStore()

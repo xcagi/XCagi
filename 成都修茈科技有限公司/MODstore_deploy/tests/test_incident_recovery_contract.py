@@ -283,6 +283,54 @@ def test_empty_webhook_200_is_not_execution_success(monkeypatch):
     assert result["requires_reconciliation"]
 
 
+
+@pytest.mark.parametrize(
+    ("code", "overrides"),
+    [
+        (302, {}), (503, {}),
+        (200, {"task_id": "another-task"}),
+        (200, {"para_task_id": "another-task"}),
+        (200, {"request_id": "another-request"}),
+        (200, {"success": False}), (200, {"ok": False}),
+        (200, {"task_id": ["original"]}),
+    ],
+)
+def test_webhook_conflict_waits_for_original_task(monkeypatch, code, overrides):
+    body = {"accepted": True, "completed": True, "ok": True, "task_id": "original", **overrides}
+    monkeypatch.setattr(para, "_webhook_url", lambda: "https://controlled.invalid/webhook")
+    post = Mock(return_value=httpx.Response(code, json=body))
+    monkeypatch.setattr(para.httpx, "post", post)
+    result = para._post_webhook({"request_id": "attempt", "para_task_id": "original"})
+    post.assert_called_once()
+    assert result["task_id"] == "original"
+    assert result["status"] == "para_webhook_unknown"
+    assert not result["accepted"] and not result["completed"]
+    assert execution_requires_reconciliation(result) and not execution_succeeded(result)
+    assert result["retryable"] is False
+
+
+@pytest.mark.parametrize(
+    ("original_task", "fields", "terminal"),
+    [
+        ("", {"request_id": "attempt"}, True),
+        ("original", {}, True),
+        ("", {}, False),
+        ("original", {"partial": True}, False),
+        ("original", {"requires_reconciliation": True}, False),
+    ],
+)
+def test_webhook_completion_requires_original_identity_and_final_result(
+    monkeypatch, original_task, fields, terminal
+):
+    body = {"accepted": True, "completed": True, "ok": True, "task_id": "original", **fields}
+    monkeypatch.setattr(para, "_webhook_url", lambda: "https://controlled.invalid/webhook")
+    monkeypatch.setattr(para.httpx, "post", lambda *a, **kw: httpx.Response(200, json=body))
+    result = para._post_webhook({"request_id": "attempt", "para_task_id": original_task})
+    assert result["accepted"] and result["task_id"] == "original"
+    assert execution_succeeded(result) is terminal
+    assert execution_requires_reconciliation(result) is not terminal
+
+
 def test_new_fix_always_invalidates_old_successful_verify(monkeypatch):
     calls = []
 
