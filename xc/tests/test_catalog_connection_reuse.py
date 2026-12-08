@@ -153,3 +153,65 @@ async def test_failed_catalog_read_closes_client_without_retry(capture_clients, 
     assert exc.value.status_code == 502
     assert len(requests) == 1
     assert len(clients) == 1 and clients[0].is_closed
+
+
+@pytest.mark.parametrize("total", [0, 2000, 2200, 2201, 2400, 4000])
+async def test_market_catalog_returns_all_rows(monkeypatch, capture_clients, total):
+    requests = []
+    monkeypatch.setenv("XCAGI_CATALOG_USE_MARKET", "1")
+    monkeypatch.setenv("XCAGI_MARKET_CATALOG_URL", "https://market.example/catalog")
+
+    def respond(request):
+        start = int(request.url.params["offset"])
+        limit = int(request.url.params["limit"])
+        requests.append(start)
+        items = [
+            {"pkg_id": f"public-probe-{i}", "version": "2.0.0"}
+            for i in range(start, min(total, start + limit))
+        ]
+        return httpx.Response(200, json={"items": items, "total": total})
+
+    clients = capture_clients(respond)
+    rows = [row async for row in catalog.iter_catalog_packages()]
+    assert [row["pkg_id"] for row in rows] == [f"public-probe-{i}" for i in range(total)]
+    assert requests == (list(range(0, total, 200)) or [0])
+    assert len(clients) == 1 and clients[0].is_closed
+
+
+@pytest.mark.parametrize("mode", ["budget", "empty", "drift", "invalid-total", "short-pages", "http"])
+async def test_market_catalog_incomplete_never_falls_back(monkeypatch, capture_clients, mode):
+    requests = []
+    monkeypatch.setenv("XCAGI_CATALOG_USE_MARKET", "1")
+    monkeypatch.setenv("XCAGI_MARKET_CATALOG_URL", "https://market.example/catalog")
+    fallback = AsyncMock(return_value={"packages": [{"id": "stale"}]})
+    monkeypatch.setattr(catalog, "catalog_get_json", fallback)
+
+    def respond(request):
+        requests.append(request)
+        offset = int(request.url.params["offset"])
+        total = 4001 if mode == "budget" else 401
+        if mode == "http" and offset:
+            return httpx.Response(403)
+        if mode == "drift" and offset:
+            total += 1
+        if mode == "invalid-total":
+            total = None
+        size = 1 if mode == "short-pages" else 200
+        items = [
+            {"pkg_id": f"public-probe-{i}"} for i in range(offset, offset + size)
+        ]
+        if mode == "empty" and offset:
+            items = []
+        return httpx.Response(200, json={"items": items, "total": total})
+
+    clients = capture_clients(respond)
+    with pytest.raises(HTTPException) as exc:
+        async for _ in catalog.iter_catalog_packages():
+            pytest.fail("incomplete public catalog must not yield partial rows")
+    assert exc.value.status_code == 502
+    expected_calls = 20 if mode == "short-pages" else (
+        1 if mode in {"budget", "invalid-total"} else 2
+    )
+    assert len(requests) == expected_calls
+    fallback.assert_not_awaited()
+    assert len(clients) == 1 and clients[0].is_closed
