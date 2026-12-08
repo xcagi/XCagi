@@ -629,3 +629,24 @@ def test_cancel_and_invoice_share_order_lock(db_session, monkeypatch):
             ("cancel", "not_invoiced", 0),
             ("quote", "invoiced", 1),
         }
+
+
+def test_cancel_needs_the_orders_tenant_and_preserves_the_order_on_denial(db_session):
+    from app.application.sales_lifecycle_service import (
+        SalesLifecycleNotFound,
+        SalesLifecycleService,
+    )
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    with tenant_scope(1):
+        order_id = _make_order(db_session).id
+    with tenant_scope(None), pytest.raises(SalesLifecycleNotFound):
+        SalesLifecycleService(db_session).cancel(order_id)
+    db_session.rollback()
+    with tenant_scope(2), pytest.raises(SalesLifecycleNotFound):
+        SalesLifecycleService(db_session, tenant_id=2).cancel(order_id)
+    db_session.rollback()
+    with tenant_scope(1):
+        assert db_session.get(SalesOrder, order_id).state == "quote"
+        assert _sale_entries(db_session, order_id) == []
+        assert SalesLifecycleService(db_session).cancel(order_id).state == "cancel"

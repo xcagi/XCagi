@@ -152,3 +152,21 @@ it('blocks empty, invalid, oversize and unsuccessful workbook selections', async
   await wrapper.get('form').trigger('submit')
   expect(answer).not.toHaveBeenCalled()
 })
+
+it('shows the persisted deadline and disables the same question exactly at expiry', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2030-01-01T00:00:00Z'))
+  try {
+    const due = { ...question, input_deadline: { at: '2030-01-01T00:00:01Z', wait_event: 'wait-1' } }
+    const wrapper = mount(AgentClarificationForm, { props: { runId: 'r1', question: due } })
+    expect(wrapper.get('time').attributes('datetime')).toBe(due.input_deadline.at)
+    await wrapper.get('input').setValue('客户甲')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('button').element.disabled).toBe(true)
+    expect(wrapper.text()).toContain('已到期')
+    answer.mockClear()
+    await wrapper.get('form').trigger('submit')
+    expect(answer).not.toHaveBeenCalled()
+    wrapper.unmount()
+  } finally { vi.useRealTimers() }
+})

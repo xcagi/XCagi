@@ -54,7 +54,7 @@ class SalesLifecycleService:
     """销售订单商业单状态命令服务。
 
     :param session: 可用的 SQLAlchemy 会话。
-    :param tenant_id: 当前租户作用域；为 ``None`` 时不校验（测试/系统态）。
+    :param tenant_id: 显式订单租户。取消操作省略该参数时使用当前租户作用域。
     :param now: 命令发生的日期（注入以便断言；默认取今天）。
     """
 

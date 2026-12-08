@@ -1,6 +1,6 @@
 """Original HTTP upload, clarification queue, durable document identity and real workbook read."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -38,7 +38,18 @@ def _workbook(header):
 
 @pytest.mark.parametrize(
     "scenario",
-    ["valid", "after_queue", "foreign_owner", "foreign_tenant", "expired", "wrong_digest"],
+    [
+        "valid",
+        "after_queue",
+        "foreign_owner",
+        "foreign_tenant",
+        "expired",
+        "wrong_digest",
+        "deadline_accepted",
+        "deadline_elapsed",
+        "deadline_stop",
+        "deadline_rollback",
+    ],
 )
 def test_original_workbook_form_reopens_the_same_owned_bytes(
     trusted_actor, monkeypatch, tmp_path, scenario
@@ -46,6 +57,10 @@ def test_original_workbook_form_reopens_the_same_owned_bytes(
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
     monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(tmp_path / "claims.sqlite"))
+    if scenario.startswith("deadline_"):
+        monkeypatch.setenv("XCAGI_NATIVE_READ_CLARIFICATION_DEADLINES", "1")
+    else:
+        monkeypatch.delenv("XCAGI_NATIVE_READ_CLARIFICATION_DEADLINES", raising=False)
     actor = trusted_actor(user_id=7, tenant_id=7, role="admin")
     runs = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
@@ -96,6 +111,69 @@ def test_original_workbook_form_reopens_the_same_owned_bytes(
         }
         path = f"/api/agent/runs/{run.run_id}/clarification"
         assert client.post(path, json={**answer, "file_upload_id": None}).status_code == 400
+        if not scenario.startswith("deadline_"):
+            assert "input_deadline" not in form
+        else:
+            from app.application.agent_orchestrator import (
+                clarification_deadlines,
+                run_sql_repository,
+            )
+
+            receipt = form["input_deadline"]
+            due = datetime.fromisoformat(receipt["at"])
+            reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+            assert (
+                reopened.get(run.run_id).final_output["clarification"]["input_deadline"] == receipt
+            )
+            monkeypatch.delenv("XCAGI_NATIVE_READ_CLARIFICATION_DEADLINES")
+            now = due - timedelta(microseconds=1)
+            monkeypatch.setattr(clarification_deadlines, "utc_now_iso", lambda: now.isoformat())
+            monkeypatch.setattr(run_sql_repository, "utc_now_iso", lambda: now.isoformat())
+
+            def scan():
+                return clarification_deadlines.reconcile_input_deadlines(
+                    repository=reopened, stopped=lambda: False, cursor={}
+                )
+
+            assert scan() == 0
+            if scenario == "deadline_stop":
+                reopened.request_task_control(run.run_id, "cancel", requested_by="7")
+                assert client.post(path, json=answer).status_code < 500
+                assert not any(
+                    e.event_type == "step.clarification_answered"
+                    for e in reopened.get(run.run_id).events
+                )
+                now = due
+                assert scan() == 0
+                return
+            if scenario in {"deadline_elapsed", "deadline_rollback"}:
+                now = due
+                assert client.post(path, json=answer).status_code == 400
+                original = reopened.get(run.run_id)
+                assert original.status == "waiting_user" and original.tool_calls == []
+                if scenario == "deadline_rollback":
+                    with monkeypatch.context() as patch:
+
+                        def unavailable(*args, **kwargs):
+                            raise RuntimeError("isolated storage outage")
+
+                        patch.setattr(reopened, "save_if_unchanged_in_session", unavailable)
+                        with pytest.raises(RuntimeError, match="isolated storage outage"):
+                            scan()
+                    assert reopened.get(run.run_id).to_dict() == original.to_dict()
+                assert scan() == 1
+                assert scan() == 0
+                assert client.post(path, json=answer).status_code == 400
+                settled = reopened.get(run.run_id)
+                assert settled.status == "blocked" and settled.steps[1].status == "pending"
+                assert settled.final_output["error_code"] == "input_expired"
+                assert settled.final_output["clarification"]["input_deadline"] == receipt
+                assert (
+                    sum(e.event_type == "step.clarification_expired" for e in settled.events) == 1
+                )
+                assert settled.tool_calls == []
+                assert queue.claim("unexpected-worker", lease_seconds=30, run_id=run.run_id) is None
+                return
         changes = {
             "foreign_owner": ("owner_user_id", 8),
             "foreign_tenant": ("tenant_id", 8),

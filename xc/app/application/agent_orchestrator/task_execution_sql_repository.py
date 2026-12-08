@@ -278,6 +278,10 @@ class SQLAlchemyTaskExecutionRepository:
         else:
             from app.domain.task_lifecycle.adapters import execution_requeue_allowed
 
+            if record.last_error_code == "input_expired":
+                from app.domain.task_lifecycle.control import TaskLifecycleError
+
+                raise TaskLifecycleError("原补答已到期，请重新发起或核对原任务")
             if record.state in LEASED_STATES or not execution_requeue_allowed(
                 str(record.state), retryable=retryable
             ):

@@ -14,6 +14,7 @@ from app.application.group_chat.employee_registry import (
 from app.application.group_chat.projections import ChatProjection
 from app.application.group_chat.protocols import DirectoryActions, GroupStore, MessageStore
 from app.application.group_chat.storage import GroupChatRepository, group_row_visible
+from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 
 
 class GroupCatalog:
@@ -204,6 +205,8 @@ class GroupCatalog:
         employee_id = str(member.get("employee_id") or "").strip()
         if not employee_id:
             raise ValueError("employee_id 不能为空")
+        if is_retired_duty_employee_id(employee_id):
+            raise ValueError("员工岗位已退役")
         if self.mode != "admin" and employee_id in _SUPER_EMPLOYEE_IDS:
             raise ValueError("超级员工仅管理端可邀请")
         groups = self.groups.for_user(user_id)

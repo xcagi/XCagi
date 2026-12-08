@@ -1,21 +1,25 @@
 <template>
   <form class="agent-clarification" @submit.prevent="submit">
     <p>{{ question.question }}</p>
+    <p v-if="question.input_deadline" role="status">
+      补答截止 <time :datetime="question.input_deadline.at">{{ deadlineLabel }}</time>
+      <span v-if="expired"> · 已到期，请重新核对任务</span>
+    </p>
     <template v-if="supported">
       <label v-for="field in question.fields" :key="questionIdentity + field.key">
         {{ field.label }}
         <template v-if="field.input_kind === 'workbook_upload'">
-          <input type="file" :accept="field.accept" :disabled="busy || submitted" @change="selectWorkbook($event, field)" />
+          <input type="file" :accept="field.accept" :disabled="busy || submitted || expired" @change="selectWorkbook($event, field)" />
           <span v-if="uploading" role="status">正在上传工作簿…</span>
         </template>
-        <select v-else-if="field.options?.length" v-model="answers[field.key]" required :disabled="busy || submitted">
+        <select v-else-if="field.options?.length" v-model="answers[field.key]" required :disabled="busy || submitted || expired">
           <option :value="undefined" disabled>请选择</option>
           <option v-for="option in field.options" :key="option" :value="option">{{ option }}</option>
         </select>
         <input v-else v-model="answers[field.key]" :type="field.type === 'number' || field.type === 'integer' ? 'number' : 'text'"
-          :step="field.type === 'integer' ? 1 : 'any'" required :disabled="busy || submitted" />
+          :step="field.type === 'integer' ? 1 : 'any'" required :disabled="busy || submitted || expired" />
       </label>
-      <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || submitted || uploading || (needsWorkbook && !uploadId)">
+      <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || submitted || expired || uploading || (needsWorkbook && !uploadId)">
         {{ submitted ? '已提交，等待任务继续' : busy ? '正在提交…' : '补充信息并继续' }}
       </button>
     </template>
@@ -42,6 +46,8 @@ export interface ClarificationQuestion {
   step_id: string
   question: string
   fields: ClarificationField[]
+  input_deadline?: { at: string; wait_event: string }
+  input_status?: string
 }
 const props = defineProps<{ runId: string; question: ClarificationQuestion }>()
 const answers = reactive<Record<string, string | number>>({})
@@ -52,8 +58,21 @@ const uploadId = ref('')
 const needsWorkbook = computed(() => props.question.fields.some(field => field.input_kind === 'workbook_upload'))
 let uploadAttempt = 0
 const error = ref('')
+const localElapsed = ref(false)
+const deadlineMs = computed(() => Date.parse(props.question.input_deadline?.at ?? ''))
+const deadlineLabel = computed(() => Number.isFinite(deadlineMs.value)
+  ? new Date(deadlineMs.value).toLocaleString() : props.question.input_deadline?.at)
+const expired = computed(() => props.question.input_status === 'input_expired' || localElapsed.value)
+let timer: ReturnType<typeof setTimeout> | undefined
+function updateClock() {
+  clearTimeout(timer)
+  const remaining = deadlineMs.value - Date.now()
+  localElapsed.value = Number.isFinite(remaining) && remaining <= 0
+  if (Number.isFinite(remaining) && remaining > 0) timer = setTimeout(updateClock, Math.min(remaining, 2147483647))
+}
+watch(deadlineMs, updateClock, { immediate: true })
 const supported = computed(() => props.question.fields?.length > 0 && props.question.fields.every(field => ['string', 'number', 'integer'].includes(field.type)))
-const questionIdentity = computed(() => JSON.stringify([props.runId, props.question.step_id, props.question.question, props.question.fields]))
+const questionIdentity = computed(() => JSON.stringify([props.runId, props.question.step_id, props.question.question, props.question.fields, props.question.input_deadline]))
 let revision = 0
 watch(questionIdentity, () => {
   revision++
@@ -65,7 +84,7 @@ watch(questionIdentity, () => {
   submitted.value = false
   error.value = ''
 })
-onBeforeUnmount(() => { revision++; uploadAttempt++ })
+onBeforeUnmount(() => { clearTimeout(timer); revision++; uploadAttempt++ })
 async function selectWorkbook(event: Event, field: ClarificationField) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -76,7 +95,7 @@ async function selectWorkbook(event: Event, field: ClarificationField) {
   uploadId.value = ''
   delete answers[field.key]
   error.value = ''
-  if (!file) return
+  if (!file || expired.value) return
   if (input.files?.length !== 1 || !/\.xlsx$/i.test(file.name) || file.size === 0
     || !field.max_bytes || file.size > field.max_bytes) {
     input.value = ''
@@ -100,7 +119,8 @@ async function selectWorkbook(event: Event, field: ClarificationField) {
   }
 }
 async function submit() {
-  if (busy.value || submitted.value || uploading.value || (needsWorkbook.value && !uploadId.value) || !supported.value) return
+  updateClock()
+  if (expired.value || busy.value || submitted.value || uploading.value || (needsWorkbook.value && !uploadId.value) || !supported.value) return
   const parameters: Record<string, unknown> = {}
   for (const field of props.question.fields) {
     const value = answers[field.key]
