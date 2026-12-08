@@ -1,0 +1,118 @@
+"""Record-level acceptance and archival through the six construction Mod entry points."""
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from tests.fixtures.industry_entry import installed_entry
+
+from app.infrastructure.auth import dependencies
+from app.infrastructure.mods.mod_auth import ModContext
+from app.mod_sdk import construction_business, owner_workspace
+from app.mod_sdk.industry_seed import industry_mod_id_for
+
+ROOT = Path(__file__).resolve().parents[1]
+# Ancestors use their existing IDs. The final two nodes are the business record and its evidence.
+CASES = (
+    ("建筑工程", ("projects", "construction", "construction_receipts")),
+    ("工程安装", ("equipment", "install", "install_receipts")),
+    ("房地产", ("units", "sales", "contracts", "filings")),
+    ("物业", ("properties", "repairs", "repair_receipts")),
+    ("装修设计", ("designs", "construction", "renovation_receipts")),
+    ("建材", ("projects", "delivery", "delivery_receipts")),
+)
+
+
+def new_record(section, code=None, **overrides):
+    defaults = {"date": "2027-05-02", "positive": "12", "percent": "75", "money": "76.31"}
+    data = {f["key"]: f.get("ref") or defaults.get(f["type"], "REF-01") for f in section["fields"]}
+    return {"code": code or section["id"], "title": section["label"], "data": {**data, **overrides}}
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    user = SimpleNamespace(id=17, is_active=True)
+    monkeypatch.setattr(dependencies, "resolve_session_user", lambda request: user)
+    monkeypatch.setattr(construction_business, "enterprise_intelligence_scope", lambda actor: ("tenant:17", True))
+    monkeypatch.setattr(owner_workspace, "workspace_root", lambda: tmp_path)
+
+    def open_industry(industry):
+        mid = industry_mod_id_for(industry)
+        root = ROOT / "mods/industry" / mid
+        module = installed_entry(root, mid)
+        app = FastAPI()
+
+        @app.middleware("http")
+        async def attach_context(request, call_next):
+            request.state.mod_context = ModContext(mod_id=mid)
+            return await call_next(request)
+
+        module.register_fastapi_routes(app, mid)
+        client = TestClient(app)
+        base = f"/api/mod/{mid}/workspace"
+        sections = {s["id"]: s for s in client.get(base).json()["sections"]}
+        return client, base, sections
+
+    return open_industry
+
+
+@pytest.mark.parametrize("industry,chain", CASES)
+def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry, chain):
+    client, base, sections = workspace(industry)
+    current, receipts = chain[-2:]
+    link = next(f["key"] for f in sections[receipts]["fields"] if f.get("ref") == current)
+    for key in chain[:-1]:
+        assert client.post(base + "/" + key, json=new_record(sections[key])).status_code == 201
+    work_url = f"{base}/{current}"
+    receipt_url = f"{base}/{receipts}"
+    def advance(section, code, revision):
+        return client.patch(f"{base}/{section}/{code}/advance", json={"revision": revision})
+
+    # A second job and its successfully verified evidence cannot satisfy the first.
+    assert client.post(work_url, json=new_record(sections[current], "OTHER")).status_code == 201
+    assert client.post(receipt_url, json=new_record(sections[receipts], "R-OTHER", **{link: "OTHER"})).status_code == 201
+    assert advance(receipts, "R-OTHER", 1).status_code == 200
+    assert advance(current, current, 1).status_code == 200
+    assert advance(current, current, 2).status_code == 409
+
+    receipt = new_record(sections[receipts])
+    assert client.post(receipt_url, json=receipt).status_code == 201
+    assert advance(current, current, 2).status_code == 409
+    assert advance(receipts, receipts, 1).status_code == 200
+    assert advance(current, current, 2).status_code == 200
+    assert advance(current, current, 2).status_code == 409
+    assert client.post(receipt_url, json=receipt).status_code == 201
+    assert client.post(receipt_url, json={**receipt, "code": "LATE"}).status_code == 409
+
+    if industry == "装修设计":
+        # Confirming a design leaves it available as a reference for future work.
+        assert advance("designs", "designs", 1).status_code == 200
+        assert advance("designs", "designs", 2).status_code == 200
+        assert client.post(work_url, json=new_record(sections[current], "NEXT")).status_code == 201
+    else:
+        parent = chain[-3]
+        assert advance(parent, parent, 1).status_code == 200
+        assert advance(parent, parent, 2).status_code == 409  # OTHER is still outstanding.
+        assert advance(current, "OTHER", 1).status_code == 200
+        assert advance(current, "OTHER", 2).status_code == 200
+        assert advance(parent, parent, 2).status_code == 200
+        assert client.post(work_url, json=new_record(sections[current], "LATE")).status_code == 409
+    if industry == "房地产":
+        # Follow-up on a registered contract can include a later collection plan.
+        assert client.post(base + "/collections", json=new_record(sections["collections"])).status_code == 201
+    reopened, _, _ = workspace(industry)
+    rows = reopened.get(work_url).json()["records"]
+    assert next(r for r in rows if r["code"] == current)["stage"] == 2
+
+
+def test_project_dates_allow_one_day_and_reject_inverted_period(workspace):
+    client, base, sections = workspace("建筑工程")
+    url = base + "/projects"
+    assert client.post(url, json=new_record(sections["projects"], finish="2027-05-01")).status_code == 422
+    assert client.post(url, json=new_record(sections["projects"])).status_code == 201
+    # An empty collection of linked work is insufficient to accept a project.
+    end = url + "/projects/advance"
+    assert client.patch(end, json={"revision": 1}).status_code == 200
+    assert client.patch(end, json={"revision": 2}).status_code == 409

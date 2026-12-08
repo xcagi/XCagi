@@ -189,6 +189,12 @@ class ModLifecycle:
             return False
 
     def load_backend(self, mod_id: str, mod_path: str, metadata: ModMetadata):
+        from .industry_entries import ENTRY
+
+        if metadata.backend_entry == ENTRY:
+            # Declarative packages have no Python entry, initialization code or local hooks.
+            self._state._backend_entry_modules[mod_id] = self._ports.import_backend(mod_path, mod_id, ENTRY)
+            return
         backend_path = self._ports.child(mod_path, "backend", directory=True)
         if backend_path is None:
             self._ports.logger.debug("No backend directory for mod: %s", mod_id)
