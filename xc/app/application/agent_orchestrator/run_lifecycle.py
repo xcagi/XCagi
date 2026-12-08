@@ -931,7 +931,7 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         if run.status != "queued":
             return cast("AgentRun | None", self._repo.get(run_id))
         self._execute_with_durable_lease(run, runtime_context=context)
-        return cast("AgentRun | None", self._repo.save(run))
+        return cast("AgentRun | None", self._repo.get(run_id))
 
     def retry_run(
         self,

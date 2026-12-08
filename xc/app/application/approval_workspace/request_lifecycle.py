@@ -21,6 +21,7 @@ from app.db.models.approval import (
 )
 from app.db.models.user import User
 from app.domain.context.current_request import current_tenant_id, tenant_scope
+from app.domain.shared_services.ai_action_audit_service import has_approval_submission
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.neuro_bus.application_neuro_bridge import notify_committed_approval
 from app.utils.operational_errors import INFRA_TRANSIENT
@@ -151,6 +152,10 @@ class RequestLifecycle:
                 )
                 db.add(req)
                 db.flush()
+                # Hold the unique request number before checking its permanent
+                # creation audit, including a deletion concurrent with this insert.
+                if key is not None and has_approval_submission(db, actor, request_no):
+                    raise HTTPException(status_code=410, detail="原审批申请已清理")
                 self.audit(
                     db,
                     actor=actor,

@@ -150,3 +150,29 @@ def test_unknown_ack_preserves_original_number_until_scoped_readback(submission,
         row = db.query(ApprovalRequest).one()
         assert (row.request_no, row.applicant_id, row.tenant_id) == (uncertain["request_no"], 7, 1)
     assert counts(factory) == (1, 1)
+
+
+@pytest.mark.parametrize("cleanup", [False, True], ids=["delete", "bulk_cleanup"])
+def test_retired_submission_cannot_reopen_approval(submission, cleanup):
+    client, factory, _ = submission
+    form = {**FORM, "idempotency_key": "retired"}
+    submitted = client.post(HOST, json=form)
+    assert submitted.status_code == 200, submitted.text
+    request_id = submitted.json()["data"]["id"]
+    withdrawn = client.post(f"{HOST}/{request_id}/withdraw", json={})
+    assert withdrawn.status_code == 200, withdrawn.text
+    if cleanup:
+        deleted = client.post(f"{HOST}/cleanup", json={"statuses": ["withdrawn"]})
+    else:
+        deleted = client.delete(f"{HOST}/{request_id}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"]["deleted"] == 1
+    assert counts(factory) == (0, 1)
+
+    for title in (form["title"], "Changed intent"):
+        replay = client.post(MOD, json={**form, "title": title})
+        assert replay.status_code == 410, replay.text
+    assert counts(factory) == (0, 1)
+    new_intent = client.post(MOD, json={**form, "idempotency_key": "fresh"})
+    assert new_intent.status_code == 200, new_intent.text
+    assert counts(factory) == (1, 2)

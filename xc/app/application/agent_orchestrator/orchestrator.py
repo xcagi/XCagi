@@ -321,7 +321,10 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         auto_execute: bool = True,
         persist: bool = True,
         execution_queue: Any = None,
+        stage_approval: bool = False,
     ) -> AgentRun:
+        if stage_approval and (auto_execute or execution_queue is not None):
+            raise ValueError("首次审批必须在派发前登记")
         if auto_execute and not persist:
             raise ValueError("未持久化的任务不能执行")
         if execution_queue is not None:
@@ -340,9 +343,6 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 raise ValueError("后台计划必须通过原 SQL 任务和执行队列准入")
             assert_shared_task_storage(self._repo, execution_queue)
 
-        def checkpoint(value: AgentRun) -> AgentRun:
-            return cast("AgentRun", self._repo.save(value)) if persist else value
-
         context = dict(runtime_context or {})
         from app.application.agent_orchestrator.approval_grant import (
             authorization_scope_hash,
@@ -357,6 +357,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
             scope["user_id"] = str(user_id or "")
         authorization_scope = authorization_scope_hash(scope)
 
+        approval_plan = plan if stage_approval else None
         plan = copy.deepcopy(plan)
         self._apply_approval_risk_policy(plan)
         # Live capability projection can change after revocation. It must not
@@ -403,7 +404,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 "执行幂等键发生冲突，已拒绝启动",
                 {"plan_id": str(plan.plan_id or ""), "execution_started": False},
             )
-            return checkpoint(conflict)
+            return cast("AgentRun", self._repo.save(conflict)) if persist else conflict
 
         existing = self._repo.get(run_id)
         if existing is not None:
@@ -435,6 +436,8 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
             )
 
             prepare_subtask_contract(run, self._repo.get)
+            if approval_plan is not None:
+                self._stage_first_task_approval(run, approval_plan, runtime_context)
             if persist:
                 if execution_queue is not None:
                     run.metadata["dispatch"] = {
@@ -458,20 +461,39 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
             self._execute_with_durable_lease(
                 run, runtime_context=dict(run.metadata.get("runtime_context") or {})
             )
-            return checkpoint(run)
+        except WorkerLeaseLost:
+            # A worker that lost its claim cannot publish failure for its successor.
+            raise
         except BOUNDARY_ERRORS:
             logger.exception("agent run from plan failed")
             if execution_queue is not None:
                 # Task, Run, parent link and queue share one admission commit.
                 # A failed enqueue must not leave an independently runnable row.
                 raise
+            if admitted:
+                current = self._repo.get(run.run_id)
+                if current is None:
+                    raise
+                if current.status not in {"queued", "planning", "running", "retrying"}:
+                    # Cleanup cannot turn an already settled outcome into a failed run.
+                    return current
+            previous = copy.deepcopy(run) if admitted else None
             run.status = "failed"
             run.error = _INTERNAL_RUN_ERROR
             run.add_event("run.failed", "Agent run 失败", {"error_code": _INTERNAL_RUN_ERROR})
-            if persist and not admitted:
+            if not persist:
+                return run
+            if previous is None:
                 published, created = self._repo.create_task_run(run, initial_only=False)
                 return published if created else replay(published)
-            return checkpoint(run)
+            self._repo.save_if_unchanged(run, previous)
+
+        # The executor already relinquished ownership. Read the current receipt
+        # so that a new approval, cancellation or reconciliation remains durable.
+        stored = self._repo.get(run.run_id)
+        if stored is None:
+            raise ValueError("原任务的执行回执已不存在")
+        return cast("AgentRun", stored)
 
     def continue_run(
         self,
@@ -485,6 +507,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         run: AgentRun | None = getattr(self._repo, "get_for_execution", self._repo.get)(run_id)
         if run is None or run.status in AGENT_TERMINAL_STATES | {"unknown", "paused"}:
             return run
+        previous = copy.deepcopy(run)
         waiting_step = self._find_waiting_step(run, approved_step_id=approved_step_id)
         if waiting_step is None:
             run.add_event(
@@ -492,8 +515,9 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 "没有等待确认的步骤",
                 {"approved_by": approved_by, "approved_step_id": approved_step_id},
             )
-            return cast("AgentRun | None", self._repo.save(run))
-        previous = copy.deepcopy(run)
+            if self._repo.save_if_unchanged(run, previous):
+                return run
+            return cast("AgentRun | None", self._repo.get(run_id))
         from app.application.agent_orchestrator.tool_permission import overlay_resume_context
 
         context = overlay_resume_context(run.metadata.get("runtime_context") or {}, runtime_context)
@@ -662,7 +686,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         self._execute_with_durable_lease(
             run, runtime_context=context, approved_step_id=waiting_step.step_id
         )
-        return cast("AgentRun | None", self._repo.save(run))
+        return cast("AgentRun | None", self._repo.get(run_id))
 
     @staticmethod
     def _durable_plan(run: AgentRun) -> PlanGraph | None:
@@ -769,7 +793,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         if not self._repo.save_if_unchanged(run, previous):
             return None
         self._execute_with_durable_lease(run, runtime_context=context)
-        return cast("AgentRun", self._repo.save(run))
+        return cast("AgentRun | None", self._repo.get(run_id))
 
     def continue_plan_confirmation(
         self,
@@ -807,7 +831,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
             self._release_browser_run_resources(stored)
             return stored
         self._execute_with_durable_lease(run, runtime_context=context)
-        return cast("AgentRun", self._repo.save(run))
+        return cast("AgentRun | None", self._repo.get(run_id))
 
     def reject_waiting_step(self, run_id: str, *, rejector: str, reason: str) -> AgentRun | None:
         """Stop a waiting sensitive step. Rejection records who, when, and why, and does not execute."""

@@ -86,40 +86,67 @@ def test_dispatcher_rejects_missing_persisted_plan(actor):
     assert executor.contexts == []
 
 
+@pytest.fixture
+def plan_admission(actor):
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+    from app.application.workflow.workflow_types import plan_from_dict
+
+    repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
+    service = AgentOrchestrator(repository=repo)
+
+    def submit(task_id, *, enqueue=True, persist=True):
+        plan = plan_from_dict(_queued_run(actor, task_id).metadata["plan"])
+        return service.start_run_from_plan(
+            user_id=str(actor.user_id),
+            message=task_id,
+            plan=plan,
+            runtime_context=actor.context,
+            auto_execute=False,
+            persist=persist,
+            execution_queue=queue if enqueue else None,
+        )
+
+    return submit, repo, queue
+
+
 @pytest.mark.parametrize("status", ["planning", "running", "retrying", "unknown", "paused"])
-def test_dispatch_staging_cannot_requeue_an_existing_attempt(actor, status):
-    repository = InMemoryAgentRunRepository()
-    run = _queued_run(actor, "existing-attempt")
+def test_plan_admission_cannot_requeue_an_existing_attempt(plan_admission, status):
+    submit, repo, queue = plan_admission
+    run = submit("existing-attempt", enqueue=False, persist=False)
     run.status = status
-    previous = repository.save(run)
-    service = AgentOrchestrator(repository=repository)
-    assert service.stage_run_for_dispatch(run.run_id).to_dict() == previous.to_dict()
-    assert repository.get(run.run_id).to_dict() == previous.to_dict()
+    previous = repo.save(run)
+    assert submit("existing-attempt").to_dict() == previous.to_dict()
+    assert repo.get(run.run_id).to_dict() == previous.to_dict()
+    assert queue.get(run.run_id) is None
 
 
-def test_dispatch_staging_is_idempotent_and_loses_to_concurrent_cancel(actor, monkeypatch):
-    repository = InMemoryAgentRunRepository()
-    service = AgentOrchestrator(repository=repository)
-    queued = repository.save(_queued_run(actor, "stage-once"))
-    first = service.stage_run_for_dispatch(queued.run_id)
-    assert first.status == "queued"
-    assert service.stage_run_for_dispatch(queued.run_id).to_dict() == first.to_dict()
+def test_plan_admission_is_idempotent_and_loses_to_concurrent_cancel(plan_admission, monkeypatch):
+    submit, repo, queue = plan_admission
+    first = submit("enqueue-once")
+    execution = queue.get(first.run_id)
+    assert execution is not None and execution.state == "queued"
+    assert submit("enqueue-once").to_dict() == first.to_dict()
+    assert queue.get(first.run_id) == execution
     assert sum(event.event_type == "task.queued" for event in first.events) == 1
 
-    other = repository.save(_queued_run(actor, "cancel-before-stage"))
-    save_cas = repository.save_if_unchanged
+    other = submit("cancel-before-admission", enqueue=False, persist=False)
+    create = repo.create_task_run
 
-    def cancel_before_cas(candidate, previous):
-        cancelled = repository.get(previous.run_id)
-        cancelled.status = "cancelled"
-        repository.save(cancelled)
-        return save_cas(candidate, previous)
+    def cancel_before_insert(candidate, **kwargs):
+        other.status = "cancelled"
+        repo.save(other)
+        return create(candidate, **kwargs)
 
-    monkeypatch.setattr(repository, "save_if_unchanged", cancel_before_cas)
-    stopped = service.stage_run_for_dispatch(other.run_id)
+    monkeypatch.setattr(repo, "create_task_run", cancel_before_insert)
+    stopped = submit("cancel-before-admission")
     assert stopped.status == "cancelled"
     assert "dispatch" not in stopped.metadata
     assert not any(event.event_type == "task.queued" for event in stopped.events)
+    assert queue.get(stopped.run_id) is None
 
 
 class _ConcurrentExecutor:

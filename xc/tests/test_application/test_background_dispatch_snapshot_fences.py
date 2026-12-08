@@ -65,6 +65,61 @@ def test_dispatch_does_not_execute_after_concurrent_cancel(background):
     assert not repo.blind_writes
 
 
+@pytest.mark.parametrize("owner", ["dispatch", "direct"])
+@pytest.mark.parametrize("status", ["running", "retrying"])
+def test_dispatch_observes_existing_execution_owner(background, owner, status):
+    run = AgentRun(user_id="owner", message="dispatch", status=status)
+    if owner == "dispatch":
+        # Dispatch ownership is published before the execution lease is acquired.
+        run.metadata["dispatch"] = {"state": "running", "started_at": "original"}
+    else:
+        # A synchronous plan can own execution even with legacy dispatch metadata.
+        run.metadata["dispatch"] = "legacy"
+        run.metadata["execution"] = {"state": "active", "started_at": "original"}
+    repo = background._repo = SnapshotRepository(run)
+    background._execute_with_durable_lease = lambda *args, **kwargs: pytest.fail(
+        "a second dispatch entered the original execution"
+    )
+    assert background.execute_dispatched_run(run.run_id).to_dict() == run.to_dict()
+    assert repo.current.to_dict() == run.to_dict()
+
+
+def test_overlapping_dispatch_reads_first_sql_claim_before_execution(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'dispatch-race.sqlite'}")
+    sessions = sessionmaker(bind=engine)
+    owner = AgentOrchestrator(repository=SQLAlchemyAgentRunRepository(session_factory=sessions))
+    caller = AgentOrchestrator(repository=SQLAlchemyAgentRunRepository(session_factory=sessions))
+    run = owner._repo.save(AgentRun(user_id="owner", message="race", status="queued"))
+    calls = []
+
+    def execute(staged, **kwargs):
+        calls.append(staged.run_id)
+        duplicate = caller.execute_dispatched_run(staged.run_id)
+        assert duplicate.metadata["dispatch"] == staged.metadata["dispatch"]
+        assert len(duplicate.events) == len(staged.events)
+        staged.status = "failed"
+        staged.error = "tool_unavailable"
+        owner._repo.save(staged)
+
+    monkeypatch.setattr(owner, "_execute_with_durable_lease", execute)
+    monkeypatch.setattr(
+        caller, "_execute_with_durable_lease", lambda staged, **kwargs: calls.append(staged.run_id)
+    )
+    try:
+        receipt = owner.execute_dispatched_run(run.run_id)
+        assert calls == [run.run_id]
+        assert receipt.status == "failed" and receipt.error == "tool_unavailable"
+        assert receipt.to_dict() == caller.get_run(run.run_id).to_dict()
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.parametrize("new_owner", [False, True])
 def test_dispatch_finalization_uses_only_current_owner_receipt(background, new_owner):
     run = AgentRun(user_id="owner", message="dispatch", status="queued")
