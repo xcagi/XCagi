@@ -76,7 +76,7 @@ def website():
                 return self.send(
                     '<button id="submit">Submit</button><p id="state">ready</p>'
                     '<script>document.querySelector("#submit").onclick = async () => {'
-                    f'if ({prompt}) {{'
+                    f"if ({prompt}) {{"
                     "await fetch('/submit',{method:'POST', body:'{}'});"
                     "document.querySelector('#state').textContent='saved'; } else {"
                     "document.querySelector('#state').textContent='dismissed'; } };</script>"
@@ -110,6 +110,20 @@ def website():
                     status=200 if record else 404,
                     content_type="application/json",
                 )
+            if self.path == "/chooser":
+                return self.send("""<button id="attach">Attach</button><p id="state">ready</p>
+                    <script>document.querySelector('#attach').onclick = () => {
+                      const input = document.createElement('input');
+                      input.type = 'file';
+                      input.onchange = async () => {
+                        const f = input.files[0];
+                        const response = await fetch('/chooser-file', {
+                          method:'POST', headers:{'X-File-Name':f.name}, body:f});
+                        document.querySelector('#state').textContent = await response.text();
+                      };
+                      document.body.append(input);
+                      input.click();
+                    };</script>""")
             if self.path == "/status-redirect":
                 return self.send("", status=302, headers={"Location": "/status-404"})
             if self.path in {"/status-200", "/status-404", "/status-500"}:
@@ -242,6 +256,14 @@ def website():
 
         def do_POST(self):
             state["requests"].append(self.path)
+            if self.path == "/chooser-file":
+                import hashlib
+
+                data = self.rfile.read(int(self.headers["Content-Length"]))
+                state["submissions"].append(
+                    (self.headers["X-File-Name"], hashlib.sha256(data).hexdigest())
+                )
+                return self.send("received", content_type="text/plain")
             if self.path == "/redirect-after-write":
                 self.rfile.read(int(self.headers["Content-Length"]))
                 state["submissions"].append("saved")
@@ -250,10 +272,12 @@ def website():
             state["submissions"].append(body)
             state["submitted"].set()
             self.send(
-                json.dumps({
-                    "id": f"receipt-{len(state['submissions'])}",
-                    "accepted": body.get("accepted"),
-                }),
+                json.dumps(
+                    {
+                        "id": f"receipt-{len(state['submissions'])}",
+                        "accepted": body.get("accepted"),
+                    }
+                ),
                 content_type="application/json",
             )
 
