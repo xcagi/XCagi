@@ -1,4 +1,4 @@
-"""Standalone Tk Save As target. Tk invokes the native common dialog on Windows."""
+"""Standalone Tk Save As target on the isolated X11 display."""
 
 import sys
 import tkinter as tk
@@ -36,8 +36,7 @@ def mark_ready():
     marker.write_text("ready", encoding="ascii")
 
 
-if sys.platform != "win32":
-    root.after(30, mark_ready)
+root.after(30, mark_ready)
 path = filedialog.asksaveasfilename(
     parent=root, title=title, initialdir=str(directory), defaultextension=".txt"
 )

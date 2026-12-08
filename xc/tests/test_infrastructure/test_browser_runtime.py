@@ -25,6 +25,8 @@ import pytest
 from app.infrastructure.browser.runtime import execute_browser_plan
 from tests.fixtures.browser_runtime import (
     browser_executable as browser_executable,
+    resource_worker,
+    text_check,
 )
 from tests.fixtures.browser_runtime import (
     playwright_runtime as playwright_runtime,
@@ -49,10 +51,6 @@ def run(plan, tmp_path, origin, executable, seconds=10, *, additional_origins=()
         # abbreviated dictionary repr, without exposing production exception text.
         print(json.dumps(result, indent=2))
     return result
-
-
-def text_check(selector, expected):
-    return {"kind": "text", "locator": {"selector": selector}, "expected": expected}
 
 
 @pytest.mark.parametrize(
@@ -350,72 +348,6 @@ def _computer_observation(origin, executable):
     return result["observation"]
 
 
-def _browser_resource_worker(control, start, deadline, origin, executable, artifact_dir):
-    import resource
-
-    import psutil
-
-    from app.application.agent_orchestrator.tool_process import _worker_start
-
-    inherited_as = resource.getrlimit(resource.RLIMIT_AS)
-    sandbox_checked = False
-
-    def check_sandbox_launch():
-        nonlocal sandbox_checked
-        browser_arguments = []
-        for child in psutil.Process().children(recursive=True):
-            try:
-                arguments = child.cmdline()
-            except psutil.NoSuchProcess:
-                continue
-            if "--remote-debugging-pipe" in arguments:
-                browser_arguments.append(arguments)
-        assert browser_arguments and all("--no-sandbox" not in args for args in browser_arguments)
-        sandbox_checked = True
-
-    try:
-        if not _worker_start(control, start, deadline, monitored_memory=True):
-            return
-        limits = {
-            name: resource.getrlimit(getattr(resource, name))[0]
-            for name in ("RLIMIT_CPU", "RLIMIT_AS", "RLIMIT_NOFILE")
-        }
-        result = asyncio.run(
-            execute_browser_plan(
-                {
-                    "url": origin,
-                    "steps": [
-                        {"action": "fill", "locator": {"label": "Name"}, "value": "Limited"},
-                        {"action": "click", "locator": {"selector": "#submit"}},
-                    ],
-                    "verify": [text_check("#receipt", "receipt-1:Limited")],
-                },
-                artifact_dir=artifact_dir,
-                allowed_origins=frozenset({origin}),
-                executable_path=executable,
-                deadline_monotonic=deadline,
-                before_action=check_sandbox_launch,
-            )
-        )
-        (artifact_dir / "resource-result.json").write_text(
-            json.dumps(
-                {
-                    "limits": limits,
-                    "inherited_as": inherited_as,
-                    "chromium_sandbox_checked": sandbox_checked,
-                    "result": result,
-                }
-            ),
-            encoding="utf-8",
-        )
-        control.send_bytes(b"d")
-        # Preserve ancestry until the same production parent supervisor reaps it.
-        start.clear()
-        start.wait()
-    finally:
-        control.close()
-
-
 def test_browser_executes_under_default_tool_worker_resource_limits(
     website, browser_executable, tmp_path, monkeypatch
 ):
@@ -435,7 +367,7 @@ def test_browser_executes_under_default_tool_worker_resource_limits(
     control, sender = context.Pipe(duplex=False)
     start = context.Event()
     process = context.Process(
-        target=_browser_resource_worker,
+        target=resource_worker,
         args=(sender, start, deadline, origin, browser_executable, tmp_path),
     )
     budget = 2048 * 1024 * 1024

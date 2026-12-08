@@ -48,7 +48,10 @@ def link_installers(incoming, destination_dir):
                 os.link(source, destination)
             except FileExistsError:
                 if not _regular_or_missing(destination) or _sha256(destination) != digest:
-                    raise ValueError(f"existing public installer differs: {name}")
+                    raise ValueError(
+                        f"existing public installer differs: {name}; preserve the public bytes "
+                        "and reconcile the original release before retrying"
+                    )
             else:
                 owned.append((source, destination))
         _sync_dir(destination_dir)

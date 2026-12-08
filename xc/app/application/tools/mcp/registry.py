@@ -24,6 +24,7 @@ from app.infrastructure.mcp.client import (
     RESOURCE_ACTIONS,
     McpToolInfo,
     call_tool,
+    contract_digest,
     list_tools,
 )
 from app.infrastructure.mcp.config import McpServerConfig, load_server_configs, mcp_enabled
@@ -136,6 +137,7 @@ def _action_spec(info: McpToolInfo, config: McpServerConfig) -> dict[str, Any]:
         "read_only": read_only,
         "input_schema": deepcopy(schema),
         "wire_input_schema": deepcopy(wire_schema),
+        "mcp_contract_sha256": contract_digest(info),
         "required_params": required_params,
         "availability": "shared",
         "description": description,
@@ -349,6 +351,15 @@ def call_mcp_tool(
                 "retryable": False,
             }
         options["session_scope"] = scope
+        if action not in RESOURCE_ACTIONS:
+            options["expected_contract"] = spec["mcp_contract_sha256"]
+
+            def still_configured() -> bool:
+                return mcp_enabled() and [
+                    entry for entry in load_server_configs() if tool_id_for(entry.name) == tool_id
+                ] == [config]
+
+            options["confirm_catalog_config"] = still_configured
         try:
             outputs = (
                 browser_session_outputs(context, str(tool_id))

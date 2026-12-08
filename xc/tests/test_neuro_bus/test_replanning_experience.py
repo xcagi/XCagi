@@ -49,7 +49,12 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     """Original admission, SQL, MCP and verifier; only external SDK/model I/O is controlled."""
     from app.application.agent_runtime import gateway
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+    from app.infrastructure import experience_readback
 
+    # These integration cases require a successful original SQL read before
+    # checking evidence and withdrawal. Scheduling latency is covered separately
+    # by the native deadline, saturation and cancellation tests.
+    monkeypatch.setattr(experience_readback, "MAX_READBACK_SECONDS", 5.0)
     state = dynamic_chat_runtime
     factory = state.actor.factory
     for model in (NeuroEventLog, TaskLifecycleIdempotency, TaskLifecycleRecord):
@@ -76,7 +81,9 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
             history = plan_read["strategy_history"]
             assert plan_read["planning_only"] and not plan_read["verified"]
             if withdrawn_event_id:
-                assert plan_read["strategy_history_recall"]["status"] in {"RECALLED", "EMPTY"}
+                assert plan_read["strategy_history_recall"]["status"] in {"RECALLED", "EMPTY"}, (
+                    plan_read["strategy_history_recall"]
+                )
                 assert all(
                     withdrawn_event_id not in item["supporting_source_ids"] for item in history
                 )

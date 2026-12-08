@@ -19,10 +19,10 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_path, monkeypatch):
-    from AppKit import NSWorkspace
     from Quartz import CGPreflightScreenCaptureAccess
 
     from app.application.computer_use import ComputerUseService
+    from app.desktop_automation import macos_ax
     from app.desktop_automation.drivers import MacDriver
 
     assert MacDriver().accessibility_trusted(), "AX permission must be granted to this runner"
@@ -32,26 +32,45 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
     effect = tmp_path / "button-effect"
     fixture = Path(__file__).parent / "fixtures" / "macos_controls_window.py"
     service = ComputerUseService()
-    with subprocess.Popen([sys.executable, str(fixture), str(effect)]) as process:
+    ready = tmp_path / "private-window-pid"
+    with subprocess.Popen([sys.executable, str(fixture), str(effect), str(ready)]) as process:
         try:
-            deadline = time.monotonic() + 20
+            diagnostics = {
+                "fixture_ready": False,
+                "foreground_pid_match": False,
+                "observation": "not_attempted",
+                "provider": "not_attempted",
+            }
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 assert process.poll() is None, "AppKit fixture exited before observation"
-                front = NSWorkspace.sharedWorkspace().frontmostApplication()
-                if front is not None and front.processIdentifier() == process.pid:
+                diagnostics["fixture_ready"] = ready.is_file()
+                fixture_pid = (
+                    int(ready.read_text(encoding="ascii")) if ready.is_file() else process.pid
+                )
+                try:
+                    with macos_ax.session() as api:
+                        pid, _ = api.foreground()
+                    diagnostics["foreground_pid_match"] = pid == fixture_pid
+                    diagnostics["provider"] = "focused_window_read"
+                except (OSError, ValueError, AttributeError) as exc:
+                    diagnostics["provider"] = type(exc).__name__
+                    diagnostics["foreground_pid_match"] = False
+                if diagnostics["fixture_ready"] and diagnostics["foreground_pid_match"]:
                     result = service.invoke(
                         "computer_observe",
-                        {
-                            "include_controls": True,
-                            "grounding_query": "Record test click",
-                        },
+                        {"include_controls": True, "grounding_query": "Record test click"},
                         actor,
                     )
-                    if result.get("native_controls", {}).get("process_id") == process.pid:
+                    diagnostics["observation"] = result.get("code") or result.get(
+                        "status", "missing"
+                    )
+                    native = result.get("native_controls") or {}
+                    if native.get("process_id") == fixture_pid:
                         break
                 time.sleep(0.1)
             else:
-                pytest.fail("could not observe the focused private AppKit window")
+                pytest.fail(f"private fixture observation failed: {diagnostics}")
             assert (
                 result["grounding"]["source"] == "ax"
                 and result["grounding"]["status"] == "candidate"

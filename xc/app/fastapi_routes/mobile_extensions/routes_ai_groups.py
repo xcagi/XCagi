@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -134,7 +135,9 @@ class GroupRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401), status_code=401
                 )
             try:
-                groups = self._service(request, meta).list_groups(user_id=uid)
+                groups = await asyncio.to_thread(
+                    self._service(request, meta).list_groups, user_id=uid
+                )
                 return format_mobile_response(data={"groups": groups})
             except RECOVERABLE_ERRORS:
                 logger.exception("mobile_ai_groups_list")

@@ -10,7 +10,7 @@
 - refund/reversal 生成反向凭证并更新分配为 refunded
 - Decimal 安全金额比较与失败回滚
 
-用真实 sqlite（临时文件，连接间共享同一库），通过 patch 覆盖
+使用 SQLite 和 PostgreSQL 独立数据库，通过 patch 覆盖
 ``accounting_services.get_db`` 与 ``payment_service.get_db`` 指向同一会话；
 并暴露会话工厂，便于故障注入后“新建独立会话”验证事务原子性。
 """
@@ -21,7 +21,6 @@ from contextlib import contextmanager
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.application import payment_service as psvc
@@ -35,24 +34,18 @@ from app.db.models import (
 )
 from app.infrastructure.tenant_scope import tenant_scope
 from app.services import accounting_services as asvc
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 @pytest.fixture(scope="function")
-def db_session(tmp_path):
-    """真实 sqlite 会话（临时文件库，跨连接共享，供新建独立会话验证原子性）。"""
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'test_payment_service.db'}",
-        connect_args={"check_same_thread": False, "timeout": 30},
-    )
+def db_session(admission_sessions):
+    with admission_sessions() as scoped:
+        engine = scoped.get_bind()
     Base.metadata.create_all(engine)
-    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = SessionLocal()
-    # 暴露会话工厂：故障注入后打开“全新会话”证明无半成品落库
-    db.info["session_factory"] = SessionLocal
-    try:
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    with sessions() as db:
+        db.info["session_factory"] = sessions
         yield db
-    finally:
-        db.close()
 
 
 @pytest.fixture(autouse=True)
@@ -437,22 +430,6 @@ class TestFailureInjection:
 # payment(..., db=session)：不自开 get_db、不 commit/rollback/close，
 # 凭证与分配跨会话可见性受调用方事务控制。
 # ---------------------------------------------------------------------------
-@pytest.fixture(scope="function")
-def owner_db(tmp_path):
-    """文件落盘 sqlite：跨会话可见性断言需同一文件库多个连接。"""
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'payment_owner.db'}",
-        connect_args={"check_same_thread": False, "timeout": 30},
-    )
-    Base.metadata.create_all(engine)
-    session_factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = session_factory()
-    db.info["session_factory"] = session_factory
-    try:
-        yield db
-    finally:
-        db.close()
-
 
 def _owner_order(db, total: Decimal = Decimal("1000.00")) -> SalesOrder:
     with tenant_scope(1):
@@ -482,8 +459,8 @@ def _owner_order(db, total: Decimal = Decimal("1000.00")) -> SalesOrder:
 class TestPaymentCallerOwnedSession:
     """payment 在调用方会话内执行：不 commit/rollback/close，跨会话可见性受调用方事务控制。"""
 
-    def test_payment_uses_session_never_commits_rollbacks_closes(self, owner_db):
-        db = owner_db
+    def test_payment_uses_session_never_commits_rollbacks_closes(self, db_session):
+        db = db_session
         order = _owner_order(db)
         fresh = db.info["session_factory"]()
         try:
@@ -518,8 +495,8 @@ class TestPaymentCallerOwnedSession:
             db.close()
             fresh.close()
 
-    def test_payment_caller_rollback_removes(self, owner_db):
-        db = owner_db
+    def test_payment_caller_rollback_removes(self, db_session):
+        db = db_session
         order = _owner_order(db)
         fresh = db.info["session_factory"]()
         try:

@@ -295,7 +295,10 @@ def _shipment_output_file(
 
 @contextmanager
 def workflow_file_snapshot(file_path: str, context: dict[str, Any]) -> Iterator[Path]:
-    from app.application.agent_runtime.conversation_attachments import resolve_conversation_upload
+    from app.application.agent_runtime.conversation_attachments import (
+        require_current_upload_receipt,
+        resolve_conversation_upload,
+    )
 
     actor = _bound_actor(context)
     file_path = str(file_path or "").strip()
@@ -316,12 +319,7 @@ def workflow_file_snapshot(file_path: str, context: dict[str, Any]) -> Iterator[
             )
             if selected is None:
                 raise PermissionError("文件不属于当前账号或当前任务，请明确选择 upload_id")
-            if reference and (
-                (selected.id, selected.sha256) != (reference.upload_id, reference.sha256)
-                or selected.expires_at is None
-                or selected.expires_at.replace(tzinfo=None) <= utc_now_naive()
-            ):
-                raise PermissionError("原附件已过期或内容已变化，请重新上传原件")
+            require_current_upload_receipt(selected, reference, context)
             upload = get_elt_service()._owned_upload(db, selected.id, actor.id)
             suffix = Path(upload.file_name).suffix.lower()
             with open_elt_input_file(upload.storage_path, owner_user_id=actor.id) as source:

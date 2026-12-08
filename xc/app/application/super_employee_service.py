@@ -33,6 +33,11 @@ from app.application.workspaces import get_workspace_registry
 from app.domain.app_pure.execution_scope import CONTEXT_TOKEN_KEY, CapabilityGrant
 from app.domain.app_pure.execution_scope import FACTORY_TOKEN_ENV as FACTORY_TOKEN_ENV
 from app.domain.app_pure.git_workspace_manager import GitWorkspaceManager
+from app.infrastructure.persistence.super_employee_history_index import (
+    HistoryIndex,
+    HistoryIndexUnavailable,
+    RecoveryRows,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.json_records import encode_json_line as _safe_json_line
 from app.utils.path_io.path_utils import get_app_data_dir
@@ -62,7 +67,6 @@ from .super_employee.development import DevelopmentWorkflow
 from .super_employee.devices import DeviceSelection
 from .super_employee.dispatch import EmployeeDispatcher
 from .super_employee.execution import ExecutionPolicy
-from .super_employee.history_index import HistoryIndex, HistoryIndexUnavailable, RecoveryRows
 from .super_employee.messages import MessageSynchronizer
 from .super_employee.output import CliOutput
 from .super_employee.para import ParaClient

@@ -1,5 +1,6 @@
 """Exercise interrupted website/OTA releases with separate processes and real files."""
 
+import hashlib
 import json
 import select
 import signal
@@ -190,6 +191,49 @@ class TestPublicReleaseTransaction(unittest.TestCase):
         result = run(retry, recover=True)
         assert result.returncode == 0, result.stderr
         assert read_targets(consumers) == old
+
+    def test_killed_before_promotion_preserves_exposed_package_across_retries(self):
+        targets = make_consumers(self.root)
+        previous = read_targets(targets)
+        public = self.root / "official" / "enterprise"
+
+        def install(run_id, data):
+            attempt = candidate(self.root, run_id, "same-version", targets)
+            (attempt / "enterprise").mkdir()
+            (attempt / "enterprise" / "package.zip").write_bytes(data)
+            (attempt / "SHA256SUMS").write_text(
+                f"{hashlib.sha256(data).hexdigest()}  package.zip\n"
+            )
+            return attempt, [*command(attempt), "--installers-dir", str(public)]
+
+        first, cmd = install("401-1", b"public original")
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 10)[0])
+                self.assertEqual(proc.stdout.readline(), b"PACKAGES_READY\n")
+            finally:
+                proc.kill()
+                proc.wait(timeout=10)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+        exposed = public / "package.zip"
+        inode = exposed.stat().st_ino
+        self.assertTrue(exposed.samefile(first / "enterprise" / exposed.name))
+
+        retry, changed_cmd = install("401-2", b"different approved bytes")
+        self.assertEqual(run(retry, recover=True).returncode, 0)
+        refused = subprocess.run(changed_cmd, input=b"", capture_output=True, timeout=10)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"reconcile the original release", refused.stderr)
+        self.assertEqual(exposed.read_bytes(), b"public original")
+        self.assertEqual(read_targets(targets), previous)
+
+        matching, identical_cmd = install("402-1", b"public original")
+        accepted = subprocess.run(
+            identical_cmd, input=b"PROMOTE\nCOMMIT\n", capture_output=True, timeout=10
+        )
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertEqual(exposed.stat().st_ino, inode)
+        self.assertEqual(read_targets(targets), expected(matching, targets))
 
     def test_competing_candidate_cannot_recover_or_commit_live_publisher(self):
         tmp_path = self.root

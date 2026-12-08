@@ -14,7 +14,21 @@ from pathlib import Path
 
 from cryptography.fernet import InvalidToken
 
-from .common import DISPATCHER_MESSAGE_KIND, PARA_TERMINAL_TASK_STATUSES
+from app.domain.super_employee import DISPATCHER_MESSAGE_KIND, PARA_TERMINAL_TASK_STATUSES
+
+
+
+_RELATED_ROW_QUERIES = {
+    ("request", "direct"): (
+        "SELECT n,pos,width FROM rows WHERE owner=? AND request=? AND direct=1 ORDER BY n LIMIT 1"
+    ),
+    ("request", "result"): (
+        "SELECT n,pos,width FROM rows WHERE owner=? AND request=? AND result=1 ORDER BY n LIMIT 1"
+    ),
+    ("task", "result"): (
+        "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND result=1 ORDER BY n LIMIT 1"
+    ),
+}
 
 
 class HistoryIndexUnavailable(Exception):
@@ -227,10 +241,7 @@ class HistoryIndex:
                 if task:
                     related.add(("task", task, "result"))
         for field, value, kind in related:
-            support = db.execute(
-                f"SELECT n,pos,width FROM rows WHERE owner=? AND {field}=? AND {kind}=1 ORDER BY n LIMIT 1",
-                (owner, value),
-            ).fetchone()
+            support = db.execute(_RELATED_ROW_QUERIES[field, kind], (owner, value)).fetchone()
             if support:
                 entries[support[0]] = support
         return RecoveryRows(self, db, sorted(entries.values()), uid, stream)

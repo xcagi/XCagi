@@ -295,6 +295,24 @@ def recalled_attachment_view(run: AgentRun, context: dict[str, Any]) -> Attachme
     return observed if observed == expected else None
 
 
+def require_current_upload_receipt(
+    selected: Any, reference: ConversationUpload | None, context: dict[str, Any]
+) -> None:
+    """Recheck the persisted identity and expiry of an expressly confirmed upload."""
+    from app.utils.time import utc_now_naive
+
+    digest = (context.get("_clarification_workbook_digests") or {}).get(selected.id)
+    if reference is None and digest is None:
+        return
+    if (
+        (reference and (selected.id, selected.sha256) != (reference.upload_id, reference.sha256))
+        or (digest is not None and digest != selected.sha256)
+        or selected.expires_at is None
+        or selected.expires_at.replace(tzinfo=None) <= utc_now_naive()
+    ):
+        raise PermissionError("原附件已过期或内容已变化，请重新上传原件")
+
+
 def resolve_conversation_upload(value: str, context: dict[str, Any]) -> ConversationUpload | None:
     if not value.startswith(REFERENCE_PREFIX):
         return None

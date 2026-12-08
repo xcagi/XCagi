@@ -111,6 +111,7 @@ class TestPublishHandshake(unittest.TestCase):
                 HOST="local-test",
                 GITHUB_RUN_ID="400",
                 GITHUB_WORKSPACE=folder,
+                RUNNER_TEMP=folder,
                 GITHUB_REPOSITORY="xcagi/XCagi",
                 VERSION="1.2.3.4",
                 SERVER_SSH_KEY="local-test",
@@ -133,6 +134,7 @@ class TestPublishHandshake(unittest.TestCase):
 
             for attempt in (1, 2):
                 result = publish(attempt, fail_readback=attempt == 1)
+                self.assertFalse(list(workspace.glob("xcagi-publish.*")))
                 self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
                 self.assertEqual(existing.read_bytes(), b"already published")
                 if attempt == 1:
@@ -158,6 +160,7 @@ class TestPublishHandshake(unittest.TestCase):
             result = publish(3)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("existing public installer differs", result.stderr)
+            self.assertFalse(list(workspace.glob("xcagi-publish.*")))
             self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
             self.assertEqual(existing.read_bytes(), b"already published")
             self.assertEqual({p: p.read_bytes() for p in targets}, stable_bytes)

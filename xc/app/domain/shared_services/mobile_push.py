@@ -161,28 +161,41 @@ def _exclusive_fcm_rows(db, user_id):
 
     other = aliased(MobileDeviceToken)
     token = token_for(MobileDeviceToken)
-    conflicting_owner = db.query(other.id).filter(
-        other.user_id != MobileDeviceToken.user_id,
-        is_fcm(other),
-        token_for(other) == token,
-    ).exists()
-    return db.query(MobileDeviceToken).filter(
-        MobileDeviceToken.user_id == user_id,
-        ~is_fcm(MobileDeviceToken) | ~conflicting_owner,
-    ).all()
+    conflicting_owner = (
+        db.query(other.id)
+        .filter(
+            other.user_id != MobileDeviceToken.user_id,
+            is_fcm(other),
+            token_for(other) == token,
+        )
+        .exists()
+    )
+    return (
+        db.query(MobileDeviceToken)
+        .filter(
+            MobileDeviceToken.user_id == user_id,
+            ~is_fcm(MobileDeviceToken)
+            | MobileDeviceToken.binding_hash.is_not(None)
+            | ~conflicting_owner,
+        )
+        .all()
+    )
 
 
 def notify_user(
     user_id: int, title: str, body: str, data: Optional[Dict[str, Any]] = None
 ) -> Dict[str, bool]:
     from app.db.models.mobile_device import MobileDeviceToken
-    from app.db.session import get_db
+    from app.db.session import get_host_db
 
-    with get_db() as db:
+    queued = enqueue_outbox(user_id, title, body, data)
+    with get_host_db() as db:
         bind = db.get_bind()
         if not sa_inspect(bind).has_table(MobileDeviceToken.__tablename__):
             cast("Table", MobileDeviceToken.__table__).create(bind, checkfirst=True)
-        rows = _exclusive_fcm_rows(db, user_id)
+        from app.domain.shared_services.mobile_push_binding import eligible
+
+        rows = [row for row in _exclusive_fcm_rows(db, user_id) if eligible(db, row)]
         devices = [
             {
                 "push_provider": getattr(r, "push_provider", None) or "fcm",
@@ -191,7 +204,10 @@ def notify_user(
             }
             for r in rows
         ]
-    result = send_to_user_devices(devices, title, body, data)
-    # 自建推送后台通道:无论 FCM 是否送达,都入离线队列供轮询补发。
-    result["outbox"] = enqueue_outbox(user_id, title, body, data)
+    # FCM may retain a previously accepted packet through an offline account
+    # switch. Keep private notification content exclusively in the authorized outbox.
+    result = send_to_user_devices(
+        devices, "XCAGI", "请打开应用查看当前账号通知", {"type": "notifications_pending"}
+    )
+    result["outbox"] = queued
     return result

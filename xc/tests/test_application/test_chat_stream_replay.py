@@ -20,6 +20,7 @@ from app.infrastructure.auth.agent_principal import AgentPrincipal
 from app.utils.performance import redis_cache as rc_mod
 from app.utils.performance.redis_cache import RedisCache
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.test_neurobus_streams_lifecycle import redis_client as redis_client
 
 
 class _FakeRedis:
@@ -1081,3 +1082,147 @@ async def test_resume_preflight_reads_run_in_thread_pool(monkeypatch):
     assert exc_info.value.status_code == 404
     assert [call[0] for call in calls] == ["has", "finish"]
     assert all(call[1] != loop_thread and call[2:] == ("missing", "7", "2") for call in calls)
+
+async def test_generation_replaced_after_worker_reply_cannot_release_event(trusted_actor, monkeypatch):
+    actor = trusted_actor()
+    turn = "scope-continuation"
+    _start_scoped_replay(actor, turn)
+    identity = {"owner": str(actor.user_id), "tenant": str(actor.tenant_id)}
+    replay.append(turn, {"type": "token", "text": "original pending"}, **identity)
+    original = chat_routes.run_in_threadpool
+    proofs = 0
+
+    async def replaced_before_resume(call, *args, **kwargs):
+        nonlocal proofs
+        result = await original(call, *args, **kwargs)
+        if call.__name__ == "original_at_source":
+            proofs += 1
+            if proofs == 4:
+                replay.mark_finished(turn, **identity)
+                _start_scoped_replay(actor, turn)
+                replay.append(turn, {"type": "token", "text": "replacement"}, **identity)
+                replay.mark_finished(turn, **identity)
+        return result
+    monkeypatch.setattr(chat_routes, "run_in_threadpool", replaced_before_resume)
+    response = await chat_routes.ai_chat_stream_resume(actor.request, turn_id=turn, after="0")
+    content = b"".join([chunk async for chunk in response.body_iterator])
+    assert proofs == 4
+    assert b"original pending" not in content and b"replacement" not in content
+    assert b"STREAM_ACCESS_REVOKED" in content
+
+
+async def test_twenty_scoped_resumes_use_real_redis_off_loop(trusted_actor, redis_client, monkeypatch, record_property):
+    import statistics
+    import time
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    actor = trusted_actor()
+    turn = uuid.uuid4().hex
+    prefix = "scoped-replay-test:" + uuid.uuid4().hex + ":"
+    monkeypatch.setattr(rc_mod, "_redis_cache_instance", RedisCache(redis_client, prefix=prefix))
+    identity = {"owner": str(actor.user_id), "tenant": str(actor.tenant_id)}
+    _start_scoped_replay(actor, turn)
+    original_runner = replay.runner_for(turn, **identity)
+    replay.append(turn, {"type": "token", "text": "same original receipt"}, runner=original_runner, **identity)
+    replay.mark_finished(turn, runner=original_runner, **identity)
+    loop_thread = threading.get_ident()
+    reader_threads = set()
+    xrange = redis_client.xrange
+
+    def slow_read(*args, **kwargs):
+        reader_threads.add(threading.get_ident())
+        time.sleep(0.010)
+        return xrange(*args, **kwargs)
+    monkeypatch.setattr(redis_client, "xrange", slow_read)
+    app = FastAPI()
+    app.include_router(chat_routes.router)
+
+    @app.get("/health")
+    async def health():
+        return True
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://local") as client:
+        async def resume():
+            response = await client.get("/ai/chat/stream/resume", params={"turn_id": turn}, headers=actor.headers)
+            assert response.status_code == 200, response.text
+            assert response.text.count("same original receipt") == 1, response.text
+        batch = asyncio.gather(*(resume() for _ in range(20)))
+        while not reader_threads and not batch.done():
+            await asyncio.sleep(0.002)
+        assert (await client.get("/health")).json() is True
+        delays = []
+        while not batch.done():
+            due = time.perf_counter() + 0.005
+            await asyncio.sleep(0.005)
+            delays.append(max(0, time.perf_counter() - due) * 1000)
+        await batch
+    if delays:
+        record_property("heartbeat_samples", len(delays))
+        record_property("heartbeat_lag_p50_ms", round(statistics.median(delays), 3))
+        record_property("heartbeat_lag_p95_ms", round(sorted(delays)[int(len(delays) * .95)], 3))
+    record_property("reader_threads", len(reader_threads))
+    assert 1 <= len(reader_threads) <= 40 and loop_thread not in reader_threads
+    stream, status, lease = replay._redis_keys(replay.scope_key(turn, **identity), prefix)
+    redis_client.delete(stream, status, lease)
+
+
+async def test_cancelled_scope_publication_releases_original_slot_and_does_not_start_work(
+    trusted_actor, monkeypatch
+):
+    actor = trusted_actor()
+    started, proceed = threading.Event(), threading.Event()
+    published, released = [], []
+    loop_thread = threading.get_ident()
+    original = replay.append
+    def delayed(*args, **kwargs):
+        started.set()
+        assert proceed.wait(5)
+        published.append(threading.get_ident())
+        return original(*args, **kwargs)
+    monkeypatch.setattr(replay, "append", delayed)
+    monkeypatch.setattr(chat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None)
+    monkeypatch.setattr(chat_routes, "resolve_ai_tier", lambda request: "p1")
+    monkeypatch.setattr("app.middleware.chat_stream_limit.acquire_chat_stream_slot", lambda: True)
+    monkeypatch.setattr("app.middleware.chat_stream_limit.release_chat_stream_slot", lambda: released.append(True))
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", lambda *a, **kw: pytest.fail("started business"))
+    caller = asyncio.create_task(chat_routes.ai_unified_chat_stream(actor.request,
+        chat_routes.XcagiCompatChatBody(message="observe", context={"turn_id": "cancel-marker", "conversation_id": "auth-session"})))
+    assert await asyncio.to_thread(started.wait, 5)
+    caller.cancel()
+    await asyncio.sleep(0)
+    caller.cancel()
+    assert not released
+    proceed.set()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert released == [True] and len(published) == 1 and published[0] != loop_thread
+    assert not replay.lease_alive("cancel-marker", owner=str(actor.user_id), tenant=str(actor.tenant_id))
+
+
+async def test_real_redis_replacement_rejects_cancelled_original_write(redis_client, monkeypatch):
+    turn = uuid.uuid4().hex
+    owner = {"owner": "37", "tenant": "8"}
+    prefix = "fenced-write-test:" + uuid.uuid4().hex + ":"
+    monkeypatch.setattr(rc_mod, "_redis_cache_instance", RedisCache(redis_client, prefix=prefix))
+    claimed, original = replay.claim_runner_with_token(turn, **owner)
+    assert claimed and original is not None
+    entered, advance = threading.Event(), threading.Event()
+
+    def delayed():
+        entered.set()
+        assert advance.wait(5)
+        replay.append(turn, {"type": "token", "text": "stale write"}, runner=original, **owner)
+    pending = asyncio.create_task(chat_routes._replay_write(delayed, skip_before_start=True))
+    assert await asyncio.to_thread(entered.wait, 5)
+    pending.cancel()
+    replay.release_runner(turn, runner=original, **owner)
+    claimed, replacement = replay.claim_runner_with_token(turn, **owner)
+    assert claimed and replacement is not None
+    replay.append(turn, {"type": "token", "text": "new owner"}, runner=replacement, **owner)
+    advance.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    replay.mark_finished(turn, runner=replacement, **owner)
+    assert [r["payload"]["text"] for r in replay.events_after(turn, **owner)] == ["new owner"]
+    redis_client.delete(*replay._redis_keys(replay.scope_key(turn, **owner), prefix))

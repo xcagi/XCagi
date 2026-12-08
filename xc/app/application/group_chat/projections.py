@@ -188,16 +188,28 @@ class ChatProjection:
         return row
 
     @staticmethod
-    def latest_previews(rows: list[dict[str, Any]], user_id: int) -> dict[str, dict[str, Any]]:
-        previews: dict[str, dict[str, Any]] = {}
-        for r in rows:
-            if int(r.get("user_id") or 0) != int(user_id) or not group_row_visible(r):
+    def latest_previews(
+        rows: list[dict[str, Any]], user_id: int, *, latest_by_group: dict[str, str] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        visible_rows: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if int(row.get("user_id") or 0) != int(user_id):
                 continue
-            gid = str(r.get("group_id"))
-            sender = str(r.get("sender_name") or "")
-            body = str(r.get("body") or "")
+            group_id = row.get("group_id")
+            if latest_by_group is not None:
+                gid = str(group_id or "")
+                created = str(row.get("created_at") or "")
+                if created >= latest_by_group.get(gid, ""):
+                    latest_by_group[gid] = created
+            if group_row_visible(row):
+                visible_rows[str(group_id)] = row
+
+        previews: dict[str, dict[str, Any]] = {}
+        for gid, row in visible_rows.items():
+            sender = str(row.get("sender_name") or "")
+            body = str(row.get("body") or "")
             previews[gid] = {
                 "preview": f"{sender}：{body}"[:60] if sender else body[:60],
-                "created_at": str(r.get("created_at") or ""),
+                "created_at": str(row.get("created_at") or ""),
             }
         return previews

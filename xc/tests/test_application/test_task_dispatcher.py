@@ -778,7 +778,10 @@ def test_dispatcher_restart_claims_expired_lease_and_completes_idempotent_task(a
 
     dispatcher.start()
     try:
-        assert _wait_until(lambda: (repository.get(run.run_id) or run).status == "completed")
+        assert _wait_until(
+            lambda: (receipt := queue.get(run.run_id)) is not None and receipt.state == "succeeded",
+            timeout=30,
+        )
     finally:
         dispatcher.stop()
 
@@ -786,7 +789,8 @@ def test_dispatcher_restart_claims_expired_lease_and_completes_idempotent_task(a
     recovered = repository.get(run.run_id)
     assert execution is not None and execution.recovery_count == 1
     assert execution.state == "succeeded"
-    assert recovered is not None and len(recovered.tool_calls) == 2
+    assert recovered is not None and recovered.status == "completed"
+    assert len(recovered.tool_calls) == 2 and len(executor.contexts) == 1
     assert recovered.tool_calls[0].error == "worker_lease_expired"
 
 

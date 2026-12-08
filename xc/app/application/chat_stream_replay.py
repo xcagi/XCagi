@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -36,6 +37,25 @@ _status: dict[str, str] = {}
 _running: set[str] = set()
 _touched: dict[str, float] = {}
 _leases: dict[str, Any] = {}
+# A subscriber holds a strong reference only while checking an event. Idle/unknown
+# turns allocate no permanent process state. Redis remains the cross-worker authority.
+_read_generations: weakref.WeakValueDictionary[str, threading.Event] = weakref.WeakValueDictionary()
+
+
+def generation_guard(turn_id: str, *, owner: str, tenant: str) -> threading.Event:
+    scoped = scope_key(turn_id, owner, tenant)
+    with _lock:
+        guard = _read_generations.get(scoped)
+        if guard is None:
+            guard = threading.Event()
+            _read_generations[scoped] = guard
+        return guard
+
+
+def _invalidate_generation_locked(scoped: str) -> None:
+    guard = _read_generations.pop(scoped, None)
+    if guard is not None:
+        guard.set()
 
 
 class ReplayBackendUnavailable(RuntimeError):
@@ -214,9 +234,14 @@ def has_replay(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
 
 
 def claim_runner(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
+    claimed, _ = claim_runner_with_token(turn_id, owner=owner, tenant=tenant)
+    return claimed
+
+
+def claim_runner_with_token(turn_id: str, *, owner: str = "", tenant: str = "") -> tuple[bool, Any]:
     """原子抢占生产权并清除旧回放；失败时保留当前生产者的数据。"""
     if not turn_id:
-        return True
+        return True, None
     scoped = scope_key(turn_id, owner, tenant)
     client, prefix = _require_client()
     if client is not None:
@@ -245,22 +270,24 @@ def claim_runner(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
                 keys=[stream_key, status_key, lease_key],
                 args=[token, LEASE_TTL_SECONDS * 1000],
             ):
-                return False
+                return False, None
             lease.local.token = token
         except RECOVERABLE_ERRORS:
             raise ReplayBackendUnavailable("生产权租约不可用") from None
         with _lock:
+            _invalidate_generation_locked(scoped)
             _leases[scoped] = lease
-        return True
+        return True, lease
     with _lock:
         _prune_locked()
         if scoped in _running:
-            return False
+            return False, None
+        _invalidate_generation_locked(scoped)
         _running.add(scoped)
         _events.pop(scoped, None)
         _status.pop(scoped, None)
         _touched.pop(scoped, None)
-    return True
+    return True, None
 
 
 def runner_for(turn_id: str, *, owner: str = "", tenant: str = "") -> Any:
@@ -384,6 +411,7 @@ def clear(turn_id: str, *, owner: str = "", tenant: str = "", runner: Any = None
         return
     scoped = scope_key(turn_id, owner, tenant)
     with _lock:
+        _invalidate_generation_locked(scoped)
         _events.pop(scoped, None)
         _status.pop(scoped, None)
         _touched.pop(scoped, None)

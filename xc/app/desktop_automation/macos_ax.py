@@ -20,7 +20,6 @@ def _frameworks():
     # An undeclared ctypes return type would truncate native pointers.
     for lib, name, result, args in (
         (ax, "AXIsProcessTrusted", C.c_bool, []),
-        (ax, "AXUIElementCreateApplication", P, [C.c_int32]),
         (ax, "AXUIElementCreateSystemWide", P, []),
         (
             ax,
@@ -142,15 +141,13 @@ class AXSession:
         return [self.cf.CFArrayGetValueAtIndex(result, i) for i in range(count.value)]
 
     def foreground(self):
-        from AppKit import NSWorkspace
-
-        front = NSWorkspace.sharedWorkspace().frontmostApplication()
-        if front is None:
-            raise ValueError("no foreground application")
-        pid = int(front.processIdentifier())
-        app = self.own(self.ax.AXUIElementCreateApplication(pid))
-        if self.checked_pid(app) != pid:
-            raise ValueError("application changed")
+        # NSWorkspace caches frontmostApplication and requires a running Cocoa
+        # event loop for updates. Host workers may never run that loop.
+        system = self.own(self.ax.AXUIElementCreateSystemWide())
+        app = self.attr(system, "AXFocusedApplication")
+        if not app:
+            raise ValueError("no focused application")
+        pid = self.checked_pid(app)
         window = self.attr(app, "AXFocusedWindow")
         if (
             not window
