@@ -28,6 +28,8 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use
+      - name: Check application-addressed native folder navigation
+        run: uv run --no-sync python tests/fixtures/macos_save_panel_probe.py
       - name: Exercise the approved native Mac Save As result
         env:
           XCAGI_TEST_MACOS_AX_LIVE: "1"
