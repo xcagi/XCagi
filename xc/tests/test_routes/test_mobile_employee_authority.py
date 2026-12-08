@@ -78,7 +78,7 @@ async def test_group_post_binds_request_not_body(trusted_actor, group_entry, wro
         AiGroupMessageBody(
             message="核验原任务",
             dispatch=True,
-            mentions=["artifact-generator"],
+            mentions=[entry.employee_id],
             context={"_actor_authorization": {"role": "admin"}, "user_id": 99999},
         ),
         SimpleNamespace(id=actor.user_id),
@@ -89,6 +89,8 @@ async def test_group_post_binds_request_not_body(trusted_actor, group_entry, wro
         assert result.status_code >= 400 and not runs
     else:
         assert result["success"], result
+        [report] = result["data"]["work_orders"]
+        assert report["employee_id"] == entry.employee_id
         [run] = runs
         assert run.status == "queued" and not run.tool_calls
         assert (
