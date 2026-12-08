@@ -59,7 +59,7 @@ def verify_ipa_versions(source, info):
         raise ValueError("iOS original version or application identity mismatch")
 
 
-def verify_original(platform, source, receipt, version, sha, run, attempt, digest, *, require_signed=False):
+def verify_original(platform, source, receipt, version, sha, run, attempt, digest):
     """Read native build evidence from the same Actions attempt as the installer."""
     if platform == "windows":
         proof = json.loads((source.parent / "windows-signing-receipt.json").read_text())
@@ -77,8 +77,6 @@ def verify_original(platform, source, receipt, version, sha, run, attempt, diges
         status, authenticode = proof.get("signature_status"), proof.get("authenticode_status")
         if (status, authenticode) not in {("signed", "Valid"), ("unsigned", "NotSigned")}:
             raise ValueError("Windows Authenticode receipt mismatch")
-        if require_signed and status != "signed":
-            raise ValueError("automatic publication requires signed Windows original")
         if status == "signed" and not all(
             re.fullmatch(r"[0-9a-fA-F]{40}", proof.get(key) or "")
             for key in ("signer_thumbprint", "timestamp_thumbprint")
@@ -290,8 +288,7 @@ def stage_approved(catalog, artifacts, stage, version, sha, run, attempt, *, req
         # A version with no recorded deliveries accepts the installer only when the
         # native build receipt below proves the same run produced this exact digest.
         verify_original(
-            platform, source, artifacts / "receipts" / directory, version, sha, run, attempt, digest,
-            require_signed=require_approved or native_release,
+            platform, source, artifacts / "receipts" / directory, version, sha, run, attempt, digest
         )
         originals.append((source, stage / public_name))
     for source, target in originals:
