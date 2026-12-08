@@ -45,7 +45,7 @@ jobs:
         (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     env:
       GH_TOKEN: ${{ secrets.CI_COMMIT_TOKEN || github.token }}
       REPO: ${{ github.repository }}
@@ -207,3 +207,32 @@ jobs:
           args+=(-f "windows_signing_mode=${WINDOWS_SIGNING_MODE:-unsigned}")
           gh workflow run build-all-packages.yml "${args[@]}"
           echo "已触发 Build All Packages：$PRODUCT_VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the verified build through the relay
+        if: >-
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.changelog.outputs.skip != 'true' && steps.prepare.outputs.skipped != 'true'
+        env:
+          SOURCE_SHA: ${{ steps.publish_candidate.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          : "${SOURCE_SHA:?The verified candidate SHA is required}"
+          build=""
+          for attempt in $(seq 1 30); do
+            build=$(gh run list --repo "$REPO" --workflow build-all-packages.yml --limit 20 \
+              --json databaseId,headSha \
+              --jq "[.[] | select(.headSha == \"$SOURCE_SHA\")] | sort_by(.databaseId) | last | .databaseId // empty")
+            [[ -n "$build" ]] && break
+            sleep 10
+          done
+          [[ -n "$build" ]] || { echo "::error::No build run found for $SOURCE_SHA"; exit 1; }
+          echo "Waiting for build $build" >> "$GITHUB_STEP_SUMMARY"
+          # Publish only what the manifest accepted; a failed or cancelled build
+          # leaves the live pointer untouched.
+          if ! gh run watch "$build" --repo "$REPO" --interval 60 --exit-status >/dev/null; then
+            echo "::error::Build $build did not succeed; publishing skipped"
+            exit 1
+          fi
+          gh workflow run publish-release.yml --repo "$REPO" --ref main \
+            -f "run_id=$build" -f "run_attempt=1"
+          echo "已触发发布（构建 ${build}），由中继下载并上传安装包。" >> "$GITHUB_STEP_SUMMARY"
