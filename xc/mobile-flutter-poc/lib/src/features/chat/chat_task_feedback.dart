@@ -110,9 +110,9 @@ class _ChatTaskFeedbackState extends State<ChatTaskFeedback>
     if (_busy || target == null || message.isEmpty) {
       return;
     }
-    if (message.runes.length > 16000) {
-      setState(() =>
-          _notice = '补充要求最多 16000 个 Unicode 码点，当前为 ${message.runes.length} 个。');
+    final codePoints = message.runes.length;
+    if (codePoints > 16000) {
+      setState(() => _notice = '补充要求最多 16000 个 Unicode 码点，当前为 $codePoints 个。');
       return;
     }
     setState(() => _busy = true);
@@ -169,8 +169,9 @@ class _ChatTaskFeedbackState extends State<ChatTaskFeedback>
             readOnly: _busy,
             minLines: 1,
             maxLines: 3,
-            maxLength: 16000,
-            decoration: const InputDecoration(labelText: '补充要求')),
+            // Validate the intact text in _send using the host's code-point limit.
+            decoration: const InputDecoration(
+                labelText: '补充要求', helperText: '最多 16000 个 Unicode 码点')),
         Wrap(children: [
           TextButton(
               onPressed: _busy ? null : _send,
