@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -102,8 +103,22 @@ def read_snapshot(target, archive):
     return _read(actual), previous, _read(archive / "replacement")
 
 
+def validate_pointer_source(target, data, *, allow_update_feed=False):
+    if data is None:
+        raise ValueError("promotion source is missing")
+    if allow_update_feed and target.name in {"latest.yml", "latest-mac.yml"}:
+        # Cryptographic verification is performed by the trusted publication
+        # controller before upload. The group transaction binds these exact bytes.
+        if not re.search(rb"\nsignature: ed25519:[A-Za-z0-9+/]{86}==\n?$", data):
+            raise ValueError("expected signed OTA metadata")
+        return
+    if not isinstance(json.loads(data), dict):
+        raise ValueError("expected a JSON object")
+
+
 def locked_pointer_transaction(
-    target, archive, *, snapshot=False, source=None, restore=False, source_sha256=None
+    target, archive, *, snapshot=False, source=None, restore=False, source_sha256=None,
+    allow_update_feed=False,
 ):
     """Operate on a single original archive while the caller holds the publication lock."""
     if sum((snapshot, source is not None, restore)) != 1:
@@ -151,8 +166,7 @@ def locked_pointer_transaction(
         raise ValueError("promotion source is missing")
     if source_sha256 is not None and _digest(incoming) != source_sha256:
         raise ValueError("promotion source changed since preparation")
-    if not isinstance(json.loads(incoming), dict):
-        raise ValueError("expected a JSON object")
+    validate_pointer_source(target, incoming, allow_update_feed=allow_update_feed)
     if replacement is not None and replacement != incoming:
         raise ValueError("archive belongs to another publication")
     if replacement == incoming and current == incoming:
