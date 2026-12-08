@@ -215,5 +215,12 @@
     }
   ],
   "delivery_status": "workspace_candidate",
-  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled"
+  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled",
+  "project_delivery_chain": [
+    "projects",
+    "requirements",
+    "development",
+    "tests",
+    "deliveries"
+  ]
 }

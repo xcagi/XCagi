@@ -38,6 +38,7 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
       mounted_business_rows: document.querySelectorAll('tbody tr[data-row-id]').length,
       loaded_label: document.querySelector('#record-count')?.textContent ?? '',
       loaded_records: window.__xcmaxListBench.count(),
+      selected_records: window.__xcmaxListBench.selectedCount(),
     }))
     points.push({
       label, at_ms: Date.now(), mount_ms: mountMs, ...dom,

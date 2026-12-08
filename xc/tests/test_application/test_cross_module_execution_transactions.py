@@ -677,7 +677,10 @@ def test_drive_parks_when_dispatcher_already_owns_the_queue(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("dialect", _dialects())
-def test_rejected_approval_finishes_the_claim_without_import(tmp_path, monkeypatch, dialect):
+@pytest.mark.parametrize("background", [False, True], ids=["direct", "dispatcher"])
+def test_rejected_approval_finishes_the_claim_without_import(
+    tmp_path, monkeypatch, dialect, background
+):
     from app.application.agent_orchestrator.cross_module_execution import (
         execute_claimed_cross_module,
     )
@@ -691,17 +694,25 @@ def test_rejected_approval_finishes_the_claim_without_import(tmp_path, monkeypat
         run.status = "rejected"
         run.error = "不得写入"
         env["runs"].save(run)
-        receipt = execute_claimed_cross_module(
-            AgentOrchestrator(),
-            env["runs"].get(run.run_id),
-            owner="worker-reject",
-            queue=env["queue"],
-            request_id=str(run.metadata["approval_request_id"]),
-            finish=True,
-            execution=claimed,
-        )
-        assert receipt["success"] is False
-        assert receipt["loaded_from_storage"] is True
+        if background:
+            from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
+
+            dispatcher = AgentTaskDispatcher(
+                run_repository=env["runs"], execution_repository=env["queue"]
+            )
+            dispatcher._execute_claim(claimed, "worker-reject")
+        else:
+            receipt = execute_claimed_cross_module(
+                AgentOrchestrator(),
+                env["runs"].get(run.run_id),
+                owner="worker-reject",
+                queue=env["queue"],
+                request_id=str(run.metadata["approval_request_id"]),
+                finish=True,
+                execution=claimed,
+            )
+            assert receipt["success"] is False
+            assert receipt["loaded_from_storage"] is True
         finished = env["queue"].get(run.run_id)
         assert finished is not None
         assert finished.state == "failed"

@@ -130,3 +130,35 @@ def test_overlapping_hotel_requests_and_rebooking_after_cancel(mount_service):
     invalid = booking("E", "2030-05-06T06:00:00Z", "2030-05-06T05:00:00Z")
     assert client.post(bookings, json=invalid).status_code == 422
     assert {r["code"] for r in client.get(bookings).json()["records"]} == {winner, "C", "D"}
+
+
+def test_existing_bookings_are_indexed_for_each_exclusive_resource(tmp_path):
+    section = {
+        "id": "appointments",
+        "period": {"exclusive_resources": ["staff", "room"], "start": "begins", "end": "ends"},
+    }
+    first = {"staff": "S", "room": "R", "begins": "2027-01-01", "ends": "2027-01-02"}
+    from contextlib import closing
+    from fastapi import HTTPException
+
+    with closing(construction_business.connect(tmp_path / "legacy.db")) as conn, conn:
+        conn.execute(
+            "INSERT INTO business_records(section,code,title,data) VALUES(?,?,?,?)",
+            ("appointments", "original", "Existing booking", json.dumps(first)),
+        )
+        calls = []
+        conn.set_trace_callback(calls.append)
+        adjacent = {**first, "begins": "2027-01-02", "ends": "2027-01-03"}
+        construction_business.check_reservation(conn, section, adjacent)
+        probes = [sql for sql in calls if sql.startswith("SELECT 1 FROM business_records")]
+        conn.set_trace_callback(None)
+        assert len(probes) == 2
+        for sql in probes:
+            plan = conn.execute("EXPLAIN QUERY PLAN " + sql).fetchone()[3]
+            assert "USING INDEX reservation_" in plan and "<expr>>?" in plan
+        for changes in [{"staff": "other"}, {"room": "other"}]:
+            with pytest.raises(HTTPException) as exc:
+                construction_business.check_reservation(conn, section, {**first, **changes})
+            assert exc.value.status_code == 409
+        conn.execute("UPDATE business_records SET stage=-1")
+        construction_business.check_reservation(conn, section, first)

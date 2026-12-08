@@ -565,6 +565,74 @@ async def test_fresh_download_after_reported_failure_has_new_immutable_receipts(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("installed_reported", [False, True])
+async def test_fresh_grant_recovers_when_unconfirmed_old_grant_expires(
+    pending, monkeypatch, installed_reported
+):
+    from fastapi import HTTPException
+
+    request, root = pending
+    old_path = next(root.glob("mod-delivery-receipts/*/*.json"))
+    old = json.loads(old_path.read_text())
+    old["installed_reported"] = installed_reported
+    outbox._save(old_path, old)
+    before = old_path.read_bytes()
+    grant = dict(
+        owner="tenant:1",
+        ticket_id=9,
+        artifact_kind="module",
+        artifact_id="fixture-mod",
+        version="1.1.0",
+        package_sha256="b" * 64,
+        receipt_token="fresh-server-grant",
+    )
+    new_id = outbox.record_installed_delivery(**grant)
+    assert new_id != old["payload"]["receipt_id"].removesuffix(":installed")
+    new_path = old_path.parent / (new_id + ".json")
+    new_before = new_path.read_bytes()
+    assert outbox.record_installed_delivery(**grant) == new_id
+    assert new_path.read_bytes() == new_before
+    assert old_path.read_bytes() == before
+    accepted = []
+
+    async def post(token, path, *, method, payload):
+        if payload["receipt_token"] != grant["receipt_token"]:
+            raise HTTPException(409, "old grant no longer retained")
+        accepted.append(payload.copy())
+        return {
+            "record": {
+                "receipt_id": payload["receipt_id"],
+                "stage": payload["stage"],
+                "verified": payload["stage"] == "running",
+            }
+        }
+
+    async def runtime(request, row):
+        payload = row["payload"]
+        return dict(
+            payload,
+            stage="running",
+            receipt_id=payload["receipt_id"].removesuffix(":installed") + ":running",
+        )
+
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.custom_delivery_remote_json", post
+    )
+    monkeypatch.setattr(outbox, "_runtime_payload", runtime)
+    assert await outbox.retry_delivery_receipts(request, "token") == {
+        "installed_reported": 1,
+        "runtime_reported": 1,
+        "pending": 1,
+    }
+    assert [row["stage"] for row in accepted] == ["installed", "running"]
+    assert all(row["receipt_token"] == grant["receipt_token"] for row in accepted)
+    assert json.loads(new_path.read_text())["runtime_reported"] is True
+    retained = json.loads(old_path.read_text())
+    assert retained["payload"] == old["payload"]
+    assert retained["runtime_reported"] is False
+
+
+@pytest.mark.asyncio
 async def test_legacy_global_employee_grant_does_not_claim_installation(pending, monkeypatch):
     request, root = pending
     path = next(root.glob("mod-delivery-receipts/*/*.json"))
