@@ -366,6 +366,7 @@ class _ClaimedRuntimeRepository(SQLAlchemyAgentRunRepository):
                 lock_execution_claim(
                     db,
                     run_id=self._execution.run_id,
+                    execution=self._execution,
                     owner_id=self._owner,
                     execution_count=self._execution.execution_count,
                 )

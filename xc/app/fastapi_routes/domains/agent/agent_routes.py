@@ -27,7 +27,7 @@ from app.application.agent_orchestrator.run_repository import get_agent_run_repo
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.runtime_context import RuntimeContextOwnershipError
 from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
-from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+from app.application.agent_orchestrator.task_execution_models import same_execution_run
 from app.application.agent_orchestrator.task_execution_repository import (
     get_task_execution_repository,
 )
@@ -51,6 +51,7 @@ from app.fastapi_routes.domains.agent.route_support import (
 )
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
+    execution_for_run,
     project_execution_failure,
 )
 from app.fastapi_routes.domains.agent.route_support import (
@@ -70,9 +71,6 @@ from app.fastapi_routes.domains.agent.route_support import (
 )
 from app.fastapi_routes.domains.agent.route_support import (
     success as _success,
-)
-from app.fastapi_routes.domains.agent.route_support import (
-    sync_execution_terminal_state as _sync_execution_terminal_state,
 )
 from app.fastapi_routes.domains.agent.task_routes import router as task_router
 from app.infrastructure.auth.agent_principal import AgentPrincipal, require_agent_principal
@@ -317,7 +315,9 @@ def list_agent_runs(
             return _success(
                 [
                     _public_run_dict(
-                        project_execution_failure(run, executions.get(run.run_id)),
+                        project_execution_failure(
+                            run, execution_for_run(run, executions.get(run.run_id))
+                        ),
                         read_run=repository.get,
                     )
                     for run in runs
@@ -746,8 +746,6 @@ def _control_agent_run(
             )
         if run.status == "queued" and action == "resume":
             notify_agent_task_dispatcher()
-        else:
-            _sync_execution_terminal_state(run)
         response = _run_response(run, principal=principal)
         return JSONResponse(response, status_code=202 if run.status == "queued" else 200)
 
@@ -847,7 +845,7 @@ def retry_agent_run(
                     receipt = queue.get(run_id)
                     if (
                         receipt is not None
-                        and _same_execution_run(replay, receipt)
+                        and same_execution_run(replay, receipt)
                         and (replay.status not in active or receipt.state in active | {"claimed"})
                     ):
                         return _run_reference_response(replay)

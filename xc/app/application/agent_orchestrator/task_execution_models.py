@@ -136,7 +136,7 @@ def cross_module_queue_outcome(run: AgentRun, receipt: dict[str, Any]) -> tuple[
     return "unknown", "needs_verification"
 
 
-def _same_execution_run(run: AgentRun | None, execution: Any) -> bool:
+def same_execution_run(run: AgentRun | None, execution: Any) -> bool:
     return run is not None and (
         run.run_id,
         run.user_id,
@@ -155,7 +155,7 @@ def _approval_timeout_run(
 ) -> AgentRun | None:
     """Bind the queue's actual timeout to its original run without changing execution."""
     if (
-        not _same_execution_run(run, execution)
+        not same_execution_run(run, execution)
         or run is None
         or run.status != "waiting_user"
         or run.metadata.get("runtime_type") == "xiaox"

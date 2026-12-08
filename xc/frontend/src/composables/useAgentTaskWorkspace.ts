@@ -6,6 +6,7 @@ import type { AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import type { TaskItem } from './useChatPersistence'
 import { activeRunIdOfTask, conversationIdOfTask, groupAgentRunsIntoTasks, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
+import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
 import { completeFirstAiTaskFromRun } from '@/constants/productFlow'
 
 const chatWorkspaceHiders = new Set<() => void>()
@@ -262,19 +263,17 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   async function archiveCompletedTasks(): Promise<void> {
     const requestedVersion = lifecycleVersion
-    const completed = options.taskList.value.filter(
-      (task) => task.type === 'agent_task' && ['success', 'failed', 'cancelled'].includes(task.status),
-    )
-    await Promise.all(
-      completed.map(async (task) => {
-        const taskId = String(task.payload?.taskId || '').trim()
-        if (taskId) await agentRunsApi.archiveTask(taskId)
-      }),
-    )
+    const ids = new Set(options.taskList.value
+      .filter(task => task.type === 'agent_task' && AGENT_TERMINAL_STATES.has(String(task.payload?.rawRunStatus || '')))
+      .map(task => String(task.payload?.taskId || '').trim())
+      .filter(Boolean))
+    if (!ids.size) return
+    const results = await Promise.allSettled(Array.from(ids, id => agentRunsApi.archiveTask(id)))
     if (requestedVersion !== lifecycleVersion) return
-    const archivedIds = new Set(completed.map((task) => task.id))
-    options.taskList.value = options.taskList.value.filter((task) => !archivedIds.has(task.id))
-    options.onPersist?.()
+    await refreshTasks(true)
+    if (requestedVersion !== lifecycleVersion) return
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure?.status === 'rejected') throw failure.reason
   }
 
   return {

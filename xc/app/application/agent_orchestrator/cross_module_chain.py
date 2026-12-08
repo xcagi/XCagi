@@ -19,7 +19,6 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.unified_task import (
@@ -43,6 +42,7 @@ from app.application.shipment_excel_elt_security import (
 from app.application.workflow.approval_policy import WorkflowApprovalPolicy
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 from app.db.models.elt import EltRun, EltRunRow, EltUpload
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.infrastructure.tenant_scope import current_tenant_id, tenant_scope
 from app.utils.logging.audit_logger import audit_log
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -409,12 +409,12 @@ def reject_cross_module_task(run_id: str, reason: str) -> AgentRun | None:
     import copy
 
     from app.application.agent_orchestrator.approval_transaction import reserve_approval_queue
-    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.task_execution_models import same_execution_run
     from app.application.agent_orchestrator.task_execution_repository import (
         get_task_execution_repository,
     )
     from app.application.agent_orchestrator.worker_repository import assert_shared_task_storage
-    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.workflow.approval_persistence_writes import original_import_approval
     from app.db.models.agent import AgentTaskExecutionRecord
 
@@ -436,7 +436,7 @@ def reject_cross_module_task(run_id: str, reason: str) -> AgentRun | None:
             return previous
         row = db.get(AgentTaskExecutionRecord, run_id)
         if row is not None:
-            if not _same_execution_run(previous, row):
+            if not same_execution_run(previous, row):
                 return previous
             if row.state != "rejected" and (
                 not reserve_approval_queue(db, row)
@@ -578,13 +578,13 @@ def _create_cross_module_task(**request: Any) -> UnifiedTaskResult:
         execution = queue.get(run.run_id)
         if execution is not None and not run.metadata.get("approval_request_id"):
             # The first run read can precede another process's atomic registration.
-            from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+            from app.application.agent_orchestrator.task_execution_models import same_execution_run
 
             current = orchestrator.get_run(run.run_id)
             if (
                 current
                 and current.metadata.get("approval_request_id")
-                and _same_execution_run(current, execution)
+                and same_execution_run(current, execution)
             ):
                 return UnifiedTaskResult(run=current, deduplicated=True)
             raise UnifiedTaskError("原执行已有队列回执，不能另建审批")

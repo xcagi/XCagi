@@ -19,7 +19,10 @@ from app.application.agent_orchestrator.run_lifecycle import requires_retry_reco
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
+from app.application.agent_orchestrator.task_execution_models import (
+    AgentTaskExecution,
+    same_execution_run,
+)
 from app.application.agent_orchestrator.task_execution_repository import (
     get_task_execution_repository,
 )
@@ -110,14 +113,29 @@ _XIAOX_PUBLIC_CONTROL_CODES = {
 _TaskResult = TypeVar("_TaskResult", AgentRun, AgentTask)
 
 
+def execution_for_run(
+    run: AgentRun | None, execution: AgentTaskExecution | None
+) -> AgentTaskExecution | None:
+    """Only the original scoped queue row can supply state or a public receipt."""
+    return execution if execution is not None and same_execution_run(run, execution) else None
+
+
+def execution_stop_state(result: AgentRun | AgentTask, execution: AgentTaskExecution | None) -> str:
+    if execution is None or result.status not in {"queued", "planning", "running", "retrying"}:
+        return ""
+    state = canonical_execution_state(execution.state)
+    return state if state in {"failed", "unknown"} else ""
+
+
 def project_execution_failure(
-    result: _TaskResult, execution: AgentTaskExecution | None
+    result: _TaskResult,
+    execution: AgentTaskExecution | None,
+    *,
+    current_run: AgentRun | None = None,
 ) -> _TaskResult:
     """Expose a stopped lease without rewriting business receipts or stored state."""
-    if execution is None or result.status not in {"queued", "planning", "running", "retrying"}:
-        return result
-    state = canonical_execution_state(execution.state)
-    if state not in {"failed", "unknown"}:
+    state = execution_stop_state(result, execution)
+    if execution is None or not state:
         return result
     code = "needs_verification" if state == "unknown" else execution.last_error_code
     uncertain = state == "unknown" or code == "needs_verification"
@@ -141,6 +159,10 @@ def project_execution_failure(
         "updated_at": updated_at,
     }
     if isinstance(result, AgentTask):
+        if current_run is not None:
+            from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+
+            metadata["state_dimensions"] = run_state_dimensions(current_run)
         progress = result.to_dict()["progress"]
         stage = fallback_task_progress_snapshot(
             status=status, attempt=result.attempt, updated_at=updated_at
@@ -270,8 +292,8 @@ def public_run_dict(
                 )
             )
     if native_runtime:
-        from app.application.agent_runtime.gateway import public_runtime_result
         from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
+        from app.application.agent_runtime.gateway import public_runtime_result
 
         if (run.metadata.get("xiaox_runtime") or {}).get("model_requests"):
             data["context_capacity"] = runtime_model_observation(run)["context_capacity"]
@@ -363,7 +385,7 @@ def run_response(
             if not run_owned_by(run, principal):
                 raise PermissionError("原任务的主体或授权范围已变化")
             read_run = repository.get
-        execution = queue.get(run.run_id)
+        execution = execution_for_run(run, queue.get(run.run_id))
         run = project_execution_failure(run, execution)
         from app.application.agent_orchestrator.approval_grant import waiting_step
         from app.domain.office_draft import DRAFT, OFFICE_ACTION
@@ -418,16 +440,6 @@ def owned_run(
             {"success": False, "message": "无权访问该 agent run"}, status_code=403
         )
     return run, None
-
-
-def sync_execution_terminal_state(run: Any) -> None:
-    state = {
-        "blocked": "blocked",
-        "completed": "completed",
-        "failed": "failed",
-    }.get(str(run.status or ""))
-    if state:
-        get_task_execution_repository().transition(run.run_id, state)
 
 
 def _children(store: XiaoxBindingStore, run: Any) -> list[Any]:
@@ -537,13 +549,9 @@ def control_xiaox_run(
             # revoke the grant before stopping any already-published child.
             method = orchestrator.pause_run if action == "pause" else orchestrator.cancel_run
             controlled = method(run.run_id, requested_by=principal.user_id)
-            if controlled is not None:
-                sync_execution_terminal_state(controlled)
             store.close(run.run_id, "paused" if action == "pause" else "cancelled")
             for child in _children(store, store.repository.get(run.run_id)):
-                controlled_child = method(child.run_id, requested_by=principal.user_id)
-                if controlled_child is not None:
-                    sync_execution_terminal_state(controlled_child)
+                method(child.run_id, requested_by=principal.user_id)
             if (controlled.metadata.get("xiaox_runtime") or {}).get("calls"):
                 store.receipt_snapshot(run.run_id)
             return JSONResponse(run_response(store.repository.get(run.run_id), principal=principal))
@@ -780,6 +788,7 @@ def control_xiaox_run(
 __all__ = [
     "PUBLIC_APPROVAL_ERROR",
     "control_xiaox_run",
+    "execution_for_run",
     "guard_xiaox_child_control",
     "internal_error_response",
     "owned_run",
@@ -789,5 +798,4 @@ __all__ = [
     "run_reference_response",
     "run_response",
     "success",
-    "sync_execution_terminal_state",
 ]

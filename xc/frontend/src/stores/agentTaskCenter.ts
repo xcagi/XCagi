@@ -5,10 +5,10 @@ import agentRunsApi from '@/api/agentRuns'
 import { approveRunWithFreshGrant } from '@/api/agentRunApproval'
 import type { AgentRun, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
+import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
 import { taskEmployeeIds } from '@/utils/workflowEmployeeTaskState'
 import { taskNeedsApproval, taskStatusOf } from '@/utils/taskWorkspacePresentation'
 
-const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled'])
 let sessionUnauthorizedBound = false
 type TaskControlAction = 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'
 
@@ -284,15 +284,17 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
 
   async function archiveSelected(): Promise<void> {
     const task = selectedTask.value
-    if (!task || !TERMINAL_STATES.has(task.status) || actionPending.value) return
+    if (!task || !AGENT_TERMINAL_STATES.has(task.status) || actionPending.value) return
     const requestedScopeVersion = scopeVersion
     actionPending.value = 'archive'
     try {
       await agentRunsApi.archiveTask(task.task_id)
       if (requestedScopeVersion !== scopeVersion) return
-      selectedTask.value = null
-      selectedTaskId.value = ''
-      await refresh()
+      if (selectedTask.value?.task_id === task.task_id && selectedTask.value.active_run_id === task.active_run_id) {
+        selectedTask.value = null
+        selectedTaskId.value = ''
+      }
+      await refresh(true)
     } catch (reason) {
       if (requestedScopeVersion !== scopeVersion) return
       error.value = errorMessage(reason)

@@ -1773,6 +1773,8 @@ class SQLAlchemyAgentRunRepository:
                 tenant_id = scopes[0][0]
             scoped = query.filter(AgentTaskRecord.tenant_id == tenant_id)
             target = scoped
+            if archived_at:
+                target = target.filter(AgentTaskRecord.status.in_(AGENT_TERMINAL_STATES))
             if expected_task is not None:
                 target = target.filter(
                     func.coalesce(AgentTaskRecord.active_run_id, "") == expected_task.active_run_id,

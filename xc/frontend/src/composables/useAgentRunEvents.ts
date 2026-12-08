@@ -3,7 +3,7 @@ import agentRunsApi from '@/api/agentRuns'
 import type { TaskItem } from './useChatPersistence'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
 import { normalizeTaskDisplayText } from '@/utils/chatTaskLabels'
-import { hasAgentRunExecutionEvidence, hasConfirmedAgentRunExecution } from '@/utils/agentRunExecution'
+import { AGENT_TERMINAL_STATES, hasAgentRunExecutionEvidence, hasConfirmedAgentRunExecution } from '@/utils/agentRunExecution'
 import { groupAgentRunsIntoTasks, type TaskWorkspaceRun } from '@/utils/agentTaskWorkspaceModel'
 import { bindPendingFirstAiTaskRun, completeFirstAiTaskFromRun } from '@/constants/productFlow'
 import { resolveChatIdentity } from '@/utils/chatStorageKeys'
@@ -19,12 +19,11 @@ export interface UseAgentRunEventSyncOptions {
 const TERMINAL_EVENT_STATUS = new Map([['run.completed', 'completed'], ['run.failed', 'failed'], ['planner.blocked', 'failed']])
 const OBSERVED_STATUSES: Record<string, TaskItem['status']> = {
   queued: 'queued', planning: 'running', running: 'running', retrying: 'running',
-  completed: 'success', failed: 'failed', blocked: 'blocked', waiting_user: 'queued',
+  completed: 'success', succeeded: 'success', timed_out: 'failed', failed: 'failed', blocked: 'blocked', waiting_user: 'queued',
   paused: 'paused', cancelled: 'cancelled', rejected: 'blocked',
 }
-const OBSERVED_TERMINAL = new Set(['completed', 'failed', 'cancelled', 'rejected'])
 /** Observation stops here; none of these may be turned into a resubmission. */
-const FOLLOW_TERMINAL = new Set([...OBSERVED_TERMINAL, 'blocked', 'waiting_user', 'paused', 'unknown'])
+const FOLLOW_TERMINAL = new Set([...AGENT_TERMINAL_STATES, 'blocked', 'waiting_user', 'paused', 'unknown'])
 const FOLLOW_INTERVAL_MS = 2000
 
 /** 视为「只读查询」的工具 action（答案优先，不创建任务面板行）。 */
@@ -109,7 +108,7 @@ export function extractAgentRunId(payload: unknown): string {
 
 function eventLabel(event: AgentRunEvent): string {
   if (event.event_type === 'run.observed') {
-    const labels: Record<string, string> = { completed: '智能任务执行完成', failed: '智能任务执行失败',
+    const labels: Record<string, string> = { completed: '智能任务执行完成', succeeded: '智能任务执行完成', timed_out: '智能任务执行超时', failed: '智能任务执行失败',
       blocked: '任务已阻断', waiting_user: '等待用户确认', paused: '任务已暂停', cancelled: '任务已取消', rejected: '任务已拒绝' }
     if (labels[asString(event.data?.status)]) return labels[asString(event.data?.status)]
   }
@@ -134,7 +133,7 @@ function eventLabel(event: AgentRunEvent): string {
 
 function statusFromEvents(events: AgentRunEvent[], runStatus: string): TaskItem['status'] {
   if (OBSERVED_STATUSES[runStatus]) {
-    return runStatus === 'completed' && !hasConfirmedAgentRunExecution(events) ? 'failed' : OBSERVED_STATUSES[runStatus]
+    return ['completed', 'succeeded'].includes(runStatus) && !hasConfirmedAgentRunExecution(events) ? 'failed' : OBSERVED_STATUSES[runStatus]
   }
   if (events.some((event) => ['run.failed', 'tool.failed', 'planner.blocked', 'step.blocked'].includes(event.event_type))) {
     return 'failed'
@@ -144,7 +143,7 @@ function statusFromEvents(events: AgentRunEvent[], runStatus: string): TaskItem[
 }
 
 function progressFromEvents(events: AgentRunEvent[], runStatus: string): number {
-  if (OBSERVED_TERMINAL.has(runStatus)) return 100
+  if (AGENT_TERMINAL_STATES.has(runStatus)) return 100
   if (runStatus === 'waiting_user') return 85
   if (events.some((event) => event.event_type === 'step.waiting_user')) return 85
   if (events.some((event) => event.event_type === 'tool.completed')) return 80
@@ -169,7 +168,7 @@ export function buildAgentRunTaskUpdate(params: {
   const runStatus = stateEvent?.event_type === 'run.observed' ? asString(stateEvent.data?.status)
     : TERMINAL_EVENT_STATUS.get(stateEvent?.event_type || '') ?? ''
   const status = statusFromEvents(events, runStatus)
-  const unconfirmedCompletion = runStatus === 'completed' && status === 'failed'
+  const unconfirmedCompletion = ['completed', 'succeeded'].includes(runStatus) && status === 'failed'
   const stage = unconfirmedCompletion ? '未确认执行结果' : last ? eventLabel(last) : '等待执行状态'
   const errorEvent = [...events]
     .reverse()
@@ -190,7 +189,7 @@ export function buildAgentRunTaskUpdate(params: {
       agentRunId: params.runId,
       agentEvents: events,
       lastAgentEventId: asString(last?.event_id),
-      terminal: OBSERVED_TERMINAL.has(runStatus),
+      terminal: AGENT_TERMINAL_STATES.has(runStatus),
     },
   }
 }

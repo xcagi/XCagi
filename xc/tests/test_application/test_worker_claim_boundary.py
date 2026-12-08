@@ -58,6 +58,9 @@ def claim_db(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "change",
     [
+        {"task_id": "other-task"},
+        {"tenant_id": "other-tenant"},
+        {"user_id": "other-user"},
         {"lease_owner": "other"},
         {"execution_count": 2},
         {"lease_expires_at": "2000-01-01T00:00:00+00:00"},
