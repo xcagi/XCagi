@@ -16,6 +16,8 @@ from app.desktop_automation import macos_ax
 
 def inspect(fixture):
     with macos_ax.session() as api:
+        api.ax.AXUIElementCreateApplication.argtypes = [C.c_int32]
+        api.ax.AXUIElementCreateApplication.restype = C.c_void_p
         app = api.own(api.ax.AXUIElementCreateApplication(fixture))
         try:
             foreground_pid, foreground = api.foreground()
