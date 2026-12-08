@@ -42,18 +42,20 @@ def employee_account(tmp_path, monkeypatch, trusted_actor):
     monkeypatch.setattr(edition_policy, "bundled_mods_dir", lambda: bundled.parents[1])
     monkeypatch.setattr(mod_manager, "_default_mods_root", lambda: str(mods))
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    employee_tool_registry._cached_tool_rows.cache_clear()
+    employee_tool_registry.invalidate_employee_tool_cache()
     try:
-        yield _ledger(trusted_actor(permissions=PERMISSIONS), monkeypatch)
+        ledger = _ledger(trusted_actor(permissions=PERMISSIONS), monkeypatch)
+        ledger.installed = installed
+        yield ledger
     finally:
-        employee_tool_registry._cached_tool_rows.cache_clear()
+        employee_tool_registry.invalidate_employee_tool_cache()
 
 
-def _binding(actor):
+def _binding(actor, *, context=None):
     run = AgentRun(user_id=str(actor.user_id), message="检查客户任务", status="running")
     run.metadata.update(
         runtime_type="xiaox",
-        runtime_context=actor.context,
+        runtime_context=actor.context if context is None else context,
         xiaox_runtime={"allowed_actions": ["employee.execute"]},
     )
     goal = build_goal_contract(run)
@@ -128,3 +130,49 @@ def test_delegation_existence_does_not_read_employee_task_history(
         path = Path(report_dir) / f"employee-queries-{task_count}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["missing_list", "missing_execute", "wrong_tenant", "retired", "bad_signature", "no_runtime"],
+)
+def test_delegation_remains_closed_when_admission_fails(employee_account, reason):
+    from app.application.employee_runtime import loader
+    from app.db.models.permission import Role
+    from app.mod_sdk.duty_roster import retired_duty_employee_ids
+    from app.mod_sdk.employee_tool_registry import invalidate_employee_tool_cache
+
+    ledger = employee_account
+    actor = ledger.actor
+    binding = _binding(actor)
+    if reason in {"missing_list", "missing_execute"}:
+        revoked = {"missing_list": "employee.list", "missing_execute": "employee.execute"}[reason]
+        with actor.factory.begin() as db:
+            role = db.query(Role).filter_by(name="user").one()
+            role.permissions = [permission for permission in role.permissions if permission.code != revoked]
+    elif reason == "wrong_tenant":
+        binding = _binding(actor, context={**actor.context, "tenant_id": str(actor.tenant_id + 1)})
+    elif reason == "retired":
+        retired = sorted(retired_duty_employee_ids())[0]
+        dest = ledger.installed.rename(ledger.installed.with_name(retired))
+        manifest = dest / "manifest.json"
+        config = json.loads(manifest.read_text(encoding="utf-8"))
+        config["id"] = retired
+        manifest.write_text(json.dumps(config), encoding="utf-8")
+        assert loader.resolve_pack_dir(retired) is None
+    elif reason == "bad_signature":
+        receipt = ledger.installed / ".xcagi-install-receipt.json"
+        receipt.write_text(json.dumps({"signature_verified": False}), encoding="utf-8")
+        assert loader.verify_direct_python_pack_trust(ledger.installed) == (
+            False, "missing_verified_install_receipt"
+        )
+    elif reason == "no_runtime":
+        shutil.rmtree(ledger.installed / "backend")
+        (ledger.installed / "rule_spec.json").unlink()
+        assert not loader.pack_has_direct_python_runtime(ledger.installed)
+
+    invalidate_employee_tool_cache()
+    assert capability_catalog.available_employees(binding.context) == []
+    assert capability_catalog.available_employees(binding.context, include_execution_facts=False) == []
+    result = assess_task(XiaoxToolBridge, binding, {})
+    assert result["success"] and result["host_facts"]["can_delegate"] is False

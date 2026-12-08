@@ -40,6 +40,13 @@ jobs:
           uv run --no-sync pytest -q
           'tests/test_application/test_task_complexity_employee_queries.py::test_delegation_existence_does_not_read_employee_task_history[${{ matrix.tasks }}]'
           --junitxml="${{ runner.temp }}/employee-query-evidence/queries.xml"
+      - name: Check real admission failures and detailed execution facts
+        if: matrix.tasks == 0
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_task_complexity_employee_queries.py::test_delegation_remains_closed_when_admission_fails
+          tests/test_application/test_employee_catalog_contract_facts.py
+          --junitxml="${{ runner.temp }}/employee-query-evidence/semantics.xml"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
