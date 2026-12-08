@@ -446,6 +446,7 @@ for _ in $(seq 1 "$HEALTH_RETRIES"); do
 done
 
 if [[ "$API_CODE" == "200" ]] && ! python3 "$DEPLOY_ROOT/scripts/deploy/lib/verify_admin_console.py" \
+    --root "$TMP/templates/admin-vue-dist" \
     --base-url "http://127.0.0.1:${HEALTH_PORT}/admin/" \
     --expected-git-sha "$EXPECTED_GIT_SHA" \
     --expected-sha256 "$EXPECTED_ADMIN_CONSOLE_SHA256"; then

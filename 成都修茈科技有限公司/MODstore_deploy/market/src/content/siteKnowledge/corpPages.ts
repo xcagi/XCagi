@@ -24,7 +24,7 @@ export const CORP_LINKS = {
 } as const
 
 export const CORP_RECEPTION_NAME = '小 C · 在线接待'
-export const CORP_RECEPTION_GREETING = '您好，我是修茈科技的小 C，很高兴为您服务。请问今天有什么可以帮您？'
+export const CORP_RECEPTION_GREETING = '你好，我是修茈科技的小C，负责介绍 XCAGI、AI 员工、产品价格和使用方式。想看看你的行业适合哪些模块和员工，或者制定企业方案？我可以帮你对接小X，选择「定制企业方案」就可以开始咨询。'
 export const CORP_RECEPTION_ACTIONS: QuickAction[] = [
   { label: '了解 AI 员工', message: '了解 AI 员工' },
   { label: '咨询产品价格', message: '咨询产品价格' },

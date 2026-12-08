@@ -281,7 +281,7 @@ def test_historical_unlinked_chunk_requires_tenant_and_preserves_its_acl(tmp_pat
     assert (tmp_path / "datasets.json").read_bytes() == original
 
 
-def test_clear_dataset_reports_remaining_restored_chunks(tmp_path) -> None:
+def test_clear_dataset_removes_authorized_standalone_chunks(tmp_path) -> None:
     service = _service(tmp_path)
     archive = {
         "documents": [],
@@ -306,26 +306,30 @@ def test_clear_dataset_reports_remaining_restored_chunks(tmp_path) -> None:
         access_context=_ctx(),
     )
     assert normal["success"]
+    other = service.ingest_document(
+        dataset_id="copy", source="other", text="other tenant survives", tenant_id="t2",
+        access_context=_ctx("t2"),
+    )
+    assert other["success"]
+    with service._repository.lock:
+        from copy import deepcopy
+
+        state = service._repository.datasets["copy"]
+        hidden = deepcopy(state.chunks[0])
+        hidden.metadata["acl"] = {"allow_actors": ["bob"]}
+        state.chunks.append(hidden)
+        service._persist_locked()
     cleared = service.clear_dataset("copy", access_context=_ctx())
-    assert cleared["success"] is False
-    assert cleared["error_code"] == "dataset_clear_incomplete"
-    assert cleared["deleted_documents"] == 1
-    assert cleared["deleted_chunks"] == normal["chunk_count"]
-    assert cleared["remaining_documents"] == 0
-    assert cleared["remaining_chunks"] == 1
+    assert cleared["success"] and cleared["deleted_documents"] == 1
+    assert cleared["deleted_chunks"] == 1 + normal["chunk_count"]
     fresh = _service(tmp_path)
-    saved = fresh.export_dataset("copy", access_context=_ctx())
-    assert saved["document_count"] == 0
-    assert saved["chunk_count"] == 1
-    assert saved["chunks"][0]["text"] == "legacy manual"
-    # A repeat must not report the still-present chunk as cleared.
+    assert fresh.export_dataset("copy", access_context=_ctx())["chunk_count"] == 0
+    assert fresh.query(dataset_id="copy", query="legacy manual", access_context=_ctx())["chunks"] == []
+    assert fresh.export_dataset("copy", access_context=_ctx("t2"))["chunk_count"] == other["chunk_count"]
+    bob = DatasetAccessContext(actor_id="bob", tenant_id="t1", permissions=frozenset({"dataset.read"}))
+    assert fresh.export_dataset("copy", access_context=bob)["chunk_count"] == 1
     again = fresh.clear_dataset("copy", access_context=_ctx())
-    assert again["success"] is False
-    assert again["deleted_documents"] == again["deleted_chunks"] == 0
-    assert again["remaining_chunks"] == 1
-    # An unrelated tenant's scoped empty dataset stays empty.
-    assert fresh.clear_dataset("copy", access_context=_ctx("t2"))["success"] is True
-    assert fresh.export_dataset("copy", access_context=_ctx())["chunk_count"] == 1
+    assert again["success"] and again["deleted_documents"] == again["deleted_chunks"] == 0
 
 
 def test_clear_empty_dataset_still_requires_write_permission(tmp_path) -> None:

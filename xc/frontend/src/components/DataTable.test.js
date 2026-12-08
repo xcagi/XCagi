@@ -157,6 +157,41 @@ describe('Business data table', () => {
     expect(view.findAll('tbody input').map((item) => item.element.checked)).toEqual([false, true])
   })
 
+  it('updates select-all across loaded pages, external selection and replacement data', async () => {
+    const data = Array.from({ length: 1000 }, (_, index) => ({ recordId: String(index), name: 'A' }))
+    const ids = data.map(row => row.recordId)
+    const view = open({ selectable: true, rowKey: 'recordId', data, selectedIds: ids })
+    expect(view.get('thead input').element.checked).toBe(true)
+    await view.get('.data-table-pages button:last-child').trigger('click')
+    expect(view.get('thead input').element.checked).toBe(true)
+    await view.setProps({ selectedIds: ids.slice(0, -1) })
+    await nextTick()
+    expect(view.get('thead input').element.checked).toBe(false)
+    await view.setProps({ data: data.slice(0, -1) })
+    expect(view.get('thead input').element.checked).toBe(true)
+    await view.setProps({ data: [] })
+    expect(view.get('thead input').element.checked).toBe(false)
+    expect(view.emitted('update:selectedIds')).toBeUndefined()
+  })
+
+  it('keeps numeric and string identifiers distinct and tolerates extra selected IDs', async () => {
+    const view = open({ selectable: true, data: [{ id: 1 }, { id: '2' }], selectedIds: ['1', '2'] })
+    expect(view.get('thead input').element.checked).toBe(false)
+    await view.setProps({ selectedIds: [1, '2', 'extra'] })
+    await nextTick()
+    expect(view.get('thead input').element.checked).toBe(true)
+    expect(view.emitted('update:selectedIds')).toBeUndefined()
+  })
+
+  it('preserves identity selection for rows without scalar IDs', async () => {
+    const row = { name: 'fallback' }
+    const view = open({ selectable: true, data: [row], selectedIds: [row] })
+    expect(view.get('thead input').element.checked).toBe(true)
+    await view.setProps({ selectedIds: [{ name: 'fallback' }] })
+    await nextTick()
+    expect(view.get('thead input').element.checked).toBe(false)
+  })
+
   it('requests the next page only near the bottom of the actual scroll container', async () => {
     const view = open({ data: [{ id: 1, name: 'A' }] })
     const scroll = view.get('.data-table-wrapper')

@@ -31,6 +31,11 @@ def initialize_event_store(connection: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_events_stream ON neuro_events(stream_id, sequence_number)",
         "CREATE INDEX IF NOT EXISTS idx_events_type ON neuro_events(event_type)",
         "CREATE INDEX IF NOT EXISTS idx_events_stored_at ON neuro_events(stored_at)",
+        # Global sequence allocation includes logically deleted history. The partial
+        # index covers live capacity checks and oldest-first retention only.
+        "CREATE INDEX IF NOT EXISTS idx_events_sequence ON neuro_events(sequence_number)",
+        "CREATE INDEX IF NOT EXISTS idx_events_active_sequence "
+        "ON neuro_events(sequence_number) WHERE is_deleted = 0",
         """CREATE TABLE IF NOT EXISTS neuro_snapshots (
             snapshot_id TEXT PRIMARY KEY, stream_id TEXT NOT NULL,
             sequence_number INTEGER NOT NULL, state TEXT NOT NULL,

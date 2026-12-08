@@ -10,10 +10,11 @@ from fastapi import FastAPI
 from starlette.routing import BaseRoute
 
 from ..manifest import ModMetadata
+from .industry_entries import IndustryBusinessEntry
 
 Payload = dict[str, Any]
 ParseManifest = Callable[[str], ModMetadata | None]
-ImportBackend = Callable[[str, str, str], ModuleType]
+ImportBackend = Callable[[str, str, str], ModuleType | IndustryBusinessEntry]
 RecordFailure = Callable[[str, str, str], None]
 
 
