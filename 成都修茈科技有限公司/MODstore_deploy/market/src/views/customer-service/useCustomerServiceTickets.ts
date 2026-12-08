@@ -12,7 +12,7 @@ import type { CustomerTicket } from './customerServiceTypes'
 
 export type TicketListState = 'loading' | 'ready' | 'error' | 'unauthorized' | 'forbidden'
 
-export function useCustomerServiceTickets(clearConversation: () => void) {
+export function useCustomerServiceTickets(clearConversation: () => void, options: { recheckOnTokenRotation?: boolean } = {}) {
   const auth = useAuthStore()
   const listState = ref<TicketListState>('loading')
   let accountToken = getAccessToken()
@@ -62,7 +62,10 @@ export function useCustomerServiceTickets(clearConversation: () => void) {
     ++listGeneration
     accountToken = getAccessToken()
     clearTickets()
-    if (accountToken && auth.user) void loadTickets()
+    // The independent website does not initialize the market profile store.
+    // A rotated token must be rechecked by the original authenticated API,
+    // never by reusing a prior ticket list or treating token presence as authorization.
+    if (accountToken && (auth.user || options.recheckOnTokenRotation)) void loadTickets()
     else listState.value = 'unauthorized'
   }
 

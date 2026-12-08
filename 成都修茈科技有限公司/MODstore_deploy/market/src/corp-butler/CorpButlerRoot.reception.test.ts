@@ -55,7 +55,7 @@ describe('public reception', () => {
     const { wrapper, store } = visit()
     try {
       store.addMessage({ id: 'corp-msg-x', role: 'user', content: '我的企业方案', timestamp: 1 })
-      await wrapper.get('#advisor-input, #career-advisor-input').setValue('小X草稿')
+      await wrapper.get('#career-advisor-input').setValue('小X草稿')
       await wrapper.get('[data-consultation-role-switch]').trigger('click')
       expect(location.search).toContain('role=c')
       expect(wrapper.get('[data-consultation-role-switch]').text()).toContain('小C')
@@ -66,10 +66,10 @@ describe('public reception', () => {
       await wrapper.get('#career-advisor-input').setValue('小C草稿')
       await wrapper.get('[data-consultation-role-switch]').trigger('click')
       expect(store.messages.map(m => m.content)).toEqual(['我的企业方案'])
-      expect(wrapper.get<HTMLInputElement>('#career-advisor-input').element.value).toBe('小X草稿')
+      expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('小X草稿')
       await wrapper.get('[data-consultation-role-switch]').trigger('click')
       expect(store.messages.map(m => m.content)).toEqual(['安装方法'])
-      expect(wrapper.get<HTMLInputElement>('#career-advisor-input').element.value).toBe('小C草稿')
+      expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('小C草稿')
     } finally {
       wrapper.unmount()
       history.replaceState({}, '', originalPath)

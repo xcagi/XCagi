@@ -170,7 +170,10 @@ const { isOpen, position } = storeToRefs(agentStore)
 const introSpeaking = ref(false)
 const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
 function marketTokenPresent() {
-  try { return Boolean(getAccessToken()) } catch { return false }
+  try {
+    const token = getAccessToken()
+    return Boolean(token && token !== 'undefined' && token !== 'null')
+  } catch { return false }
 }
 // Presence only chooses the existing authenticated API path; it grants no rights.
 // Every original ticket/API operation still enforces the server's account scope.
@@ -178,7 +181,7 @@ const hasMarketToken = ref(isAdvisorPage && marketTokenPresent())
 const activeRole = ref<ConsultationRole>(isAdvisorPage ? initialConsultationRole(location.search) : 'x')
 const supportOpened = ref(activeRole.value === 'c' && hasMarketToken.value)
 const publicRole = ref<ConsultationRole>(activeRole.value === 'c' && !hasMarketToken.value ? 'c' : 'x')
-const loginHref = supportLoginHref(location.search)
+const loginHref = isAdvisorPage ? supportLoginHref(location.search) : ''
 const publicHistories: Record<ConsultationRole, AgentMessage[] | null> = { x: null, c: null }
 let stopPublicBinding = isAdvisorPage
   ? bindCorpReceptionSession(agentStore, publicRole.value === 'x' ? 'advisor' : 'reception')

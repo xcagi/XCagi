@@ -160,7 +160,7 @@ import { useCustomerServiceDecision } from '../views/customer-service/useCustome
 import { useCustomerServiceImage } from '../views/customer-service/useCustomerServiceImage'
 import { useCustomerServiceTickets } from '../views/customer-service/useCustomerServiceTickets'
 
-defineProps<{ embedded?: boolean; loginHref?: string }>()
+const props = defineProps<{ embedded?: boolean; loginHref?: string }>()
 const route = useRoute()
 
 const image = useCustomerServiceImage()
@@ -169,7 +169,7 @@ const {
   openImagePicker, clearPendingImage, onImagePicked,
 } = image
 
-const ticketStore = useCustomerServiceTickets((): void => newSession())
+const ticketStore = useCustomerServiceTickets((): void => newSession(), { recheckOnTokenRotation: props.embedded })
 const { tickets, listState, expandedTicketIds, allTicketsExpanded, toggleTicket, toggleAllTickets, loadTickets } = ticketStore
 
 const chat = useCustomerServiceChat({
@@ -194,8 +194,9 @@ let initialTicketHandled = false
 watch(listState, (state) => {
   if (initialTicketHandled || state !== 'ready') return
   initialTicketHandled = true
-  const id = route.query.ticket_id
-  const no = route.query.ticket_no
+  const query = route.query || {}
+  const id = query.ticket_id
+  const no = query.ticket_no
   if (typeof id !== 'string' && typeof no !== 'string') return
   const ticket = tickets.value.find(item =>
     (typeof id !== 'string' || String(item.id) === id)
