@@ -463,6 +463,7 @@ def test_unknown_mode_never_dispatches_and_original_request_can_resume(tmp_path,
     "status,body",
     [
         (302, {"accepted": True}),
+        (200, {"accepted": True, "request_id": "other-request"}),
         (200, {"ok": True, "accepted": False}),
         (200, {"accepted": True, "success": False}),
     ],

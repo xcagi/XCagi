@@ -10,7 +10,8 @@
   ],
   "system_mod_ids": [
     "attendance-industry",
-    "xcagi-crm"
+    "xcagi-crm",
+    "xcagi-fms"
   ],
   "bundled_system_seed_ids": ["attendance-industry"],
   "legacy_only_industry_ids": [
@@ -529,6 +530,7 @@
     "accessories-packaging-industry": "饰品包装行业包",
     "attendance-industry": "通用考勤模块",
     "xcagi-crm": "CRM 客户工作台",
+    "xcagi-fms": "FMS 财务管理",
     "xcagi-erp-domain-bridge": "ERP 业务菜单与 API 门面",
     "xcagi-core-workflow-employees": "工作流员工侧栏桥接",
     "xcagi-planner-excel-tools": "Planner 表格与文档工具",

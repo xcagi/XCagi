@@ -641,12 +641,72 @@ class TestSyncPushRoute:
         """Should return push result."""
         with patch(
             "app.application.xcmax_sync_app.push_outbox",
-            return_value={"pushed": 5},
+            return_value={"sent": 5, "failed": 0, "total_pending": 5},
         ):
             response = client.post("/api/xcmax/sync/push")
             assert response.status_code == 200
             data = response.json()
             assert data["success"] is True
+
+    @pytest.mark.parametrize("sent,failed,total", [(0, 1, 3), (1, 1, 3), (1, 0, 2)])
+    def test_incomplete_push_preserves_batch_counts(self, client, sent, failed, total):
+        counts = {"sent": sent, "failed": failed, "total_pending": total}
+        with patch("app.application.xcmax_sync_app.push_outbox", return_value=counts):
+            response = client.post("/api/xcmax/sync/push")
+        assert response.json() == {"success": False, "message": "本批同步推送未完成", "data": counts}
+
+    @pytest.mark.parametrize("counts", [{}, {"sent": True, "failed": 0, "total_pending": 1}])
+    def test_invalid_push_receipt(self, client, counts):
+        with patch("app.application.xcmax_sync_app.push_outbox", return_value=counts):
+            response = client.post("/api/xcmax/sync/push")
+        assert response.status_code == 502
+        assert response.json()["success"] is False
+
+    def test_admin_sync_requires_configured_peer(self, client, monkeypatch):
+        monkeypatch.delenv("XCMAX_REMOTE_HOST", raising=False)
+        with patch("app.db.xcmax_sync.SyncDb") as store:
+            for action in ("push", "pull"):
+                response = client.post(f"/api/xcmax/sync/{action}")
+                assert response.json()["success"] is False
+            store.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "host,acknowledge", [("", False), ("peer.test", False), ("peer.test", True)]
+    )
+    def test_entitlement_receipt_matches_the_queued_change(
+        self, client, tmp_path, monkeypatch, host, acknowledge
+    ):
+        from app.db import xcmax_sync
+        from app.domain.shared_services import xcmax_sync_service
+
+        monkeypatch.setattr(xcmax_sync, "_db_path", tmp_path / "sync.db")
+        monkeypatch.setenv("XCMAX_REMOTE_HOST", host)
+        monkeypatch.setattr(admin_routes, "_require_market_admin_session", lambda req: None)
+        store = xcmax_sync.SyncDb()
+        xcmax_sync_service.record_change("ecosystem", "unrelated", "sync", {})
+
+        def push(*, remote_host, remote_port):
+            assert remote_host == host
+            xcmax_sync_service._peer_base_url(remote_host, remote_port)
+            items = store.get_pending_outbox()
+            store.mark_outbox_sent(items[0]["id"])
+            if acknowledge:
+                store.mark_outbox_sent(items[1]["id"])
+            count = 2 if acknowledge else 1
+            return {"sent": count, "failed": 0, "total_pending": count}
+
+        with (
+            patch("app.application.xcmax_sync_app.push_outbox", side_effect=push),
+            patch("app.application.session_account_meta.audit_admin_action") as audit,
+        ):
+            response = client.post(
+                "/api/xcmax/admin/market/users/10/entitlements/push", json={"username": "test-user"}
+            )
+        body = response.json()
+        assert response.status_code == (200 if acknowledge else 502)
+        assert body["success"] is acknowledge
+        assert store.outbox_change_was_sent(body["data"]["change_id"]) is acknowledge
+        assert audit.called is acknowledge
 
     def test_sync_push_failure(self, client: TestClient):
         """Should return 500 when push fails."""
