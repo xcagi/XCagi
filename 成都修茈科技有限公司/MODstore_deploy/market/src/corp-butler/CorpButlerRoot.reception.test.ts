@@ -150,7 +150,9 @@ describe('public reception', () => {
       await wrapper.get('.career-advisor-plan').trigger('submit')
       expect(applyAdvisorSummary).toHaveBeenLastCalledWith(source, 'workflow')
       await wrapper.get('.career-advisor-solution-body button').trigger('click')
-      await wrapper.get('.career-advisor-plan button.career-advisor-text-action:last-of-type').trigger('click')
+      const revise = wrapper.findAll('.career-advisor-plan button').find(button => button.text() === '调整业务需求')!
+      expect(revise.exists()).toBe(true)
+      await revise.trigger('click')
       expect(wrapper.find('.career-advisor-plan').exists()).toBe(false)
       expect(applyAdvisorSummary).toHaveBeenCalledTimes(2)
     } finally {
