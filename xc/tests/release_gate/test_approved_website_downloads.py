@@ -1,7 +1,9 @@
 import hashlib
 import json
+import plistlib
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -22,7 +24,15 @@ def promotion(tmp_path):
     for platform, arch, directory, name, public_name in packages(version):
         source = artifacts / directory / name
         source.parent.mkdir(parents=True)
-        source.write_bytes(public_name.encode())
+        if platform == "ios":
+            with zipfile.ZipFile(source, "w") as ipa:
+                ipa.writestr("Payload/Runner.app/Info.plist", plistlib.dumps({
+                    "CFBundleIdentifier": "com.xiuci.xcagi.mobile.enterprise",
+                    "CFBundleShortVersionString": "2.3.4",
+                    "CFBundleVersion": "123",
+                }))
+        else:
+            source.write_bytes(public_name.encode())
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
         receipt = artifacts / "receipts" / directory
         receipt.mkdir(parents=True)
@@ -55,7 +65,7 @@ def promotion(tmp_path):
             (receipt / "SHA256SUMS").write_text(f"{digest}  {name}\n")
         if platform == "ios":
             (receipt / "ios-candidate.txt").write_text(
-                f"product_version={version}\nsource_sha={'a' * 40}\nrun_id=44\nrun_attempt=2\ncodesign=verified\nembedded_profile=verified\n"
+                f"product_version={version}\nmarketing_version=2.3.4\nbuild_number=123\nsource_sha={'a' * 40}\nrun_id=44\nrun_attempt=2\ncodesign=verified\nembedded_profile=verified\n"
             )
             (receipt / "ios-candidate.sha256").write_text(f"{digest}  {name}\n")
         if platform == "harmonyos":
@@ -82,10 +92,11 @@ def promotion(tmp_path):
 
 
 def test_originals_for_every_arch_are_staged(promotion):
-    _, _, stage, version, *_ = promotion
+    _, artifacts, stage, version, *_ = promotion
     stage_approved(*promotion)
     assert {p.name: p.read_bytes() for p in stage.iterdir()} == {
-        name: name.encode() for *_, name in packages(version)
+        public_name: (artifacts / directory / source_name).read_bytes()
+        for _, _, directory, source_name, public_name in packages(version)
     }
 
 
@@ -253,3 +264,51 @@ def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_
     for step in steps:
         if "run" in step:
             subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+
+
+@pytest.mark.parametrize("case", [
+    "missing-marketing", "empty-marketing", "wrong-marketing", "wrong-build",
+    "missing-build", "bad-receipt", "missing-receipt", "wrong-id", "no-plist",
+    "two-apps", "bad-zip", "bad-plist",
+])
+def test_ios_invalid_original_or_version_receipt_leaves_stage_empty(promotion, case):
+    catalog, artifacts, stage, *_ = promotion
+    source = artifacts / "ios/XCAGI.ipa"
+    receipt = artifacts / "receipts/ios"
+    proof = receipt / "ios-candidate.txt"
+    metadata = {"CFBundleIdentifier": "com.xiuci.xcagi.mobile.enterprise",
+                "CFBundleShortVersionString": "2.3.4", "CFBundleVersion": "123"}
+    if case == "missing-marketing":
+        metadata.pop("CFBundleShortVersionString")
+    if case == "empty-marketing":
+        metadata["CFBundleShortVersionString"] = ""
+    if case == "wrong-marketing":
+        metadata["CFBundleShortVersionString"] = "9.0.0"
+    if case == "wrong-build":
+        metadata["CFBundleVersion"] = "1"
+    if case == "missing-build":
+        metadata.pop("CFBundleVersion")
+    if case == "bad-receipt":
+        proof.write_text(proof.read_text().replace("build_number=123", "build_number=0"))
+    if case == "missing-receipt":
+        proof.write_text(proof.read_text().replace("marketing_version=2.3.4\n", ""))
+    if case == "wrong-id":
+        metadata["CFBundleIdentifier"] = "example.test"
+    if case == "bad-zip":
+        source.write_bytes(b"not zip")
+    else:
+        with zipfile.ZipFile(source, "w") as ipa:
+            if case != "no-plist":
+                ipa.writestr("Payload/Runner.app/Info.plist",
+                             b"not plist" if case == "bad-plist" else plistlib.dumps(metadata))
+            if case == "two-apps":
+                ipa.writestr("Payload/Other.app/Info.plist", plistlib.dumps(metadata))
+    # Bind the mutated original to its receipt and approved digest, so that
+    # the version check, not a mismatched hash, must reject it.
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    (receipt / "ios-candidate.sha256").write_text(f"{digest}  XCAGI.ipa\n")
+    next(row for row in catalog["release_history"][0]["deliveries"]
+         if row["platform"] == "ios")["artifact_sha256"] = digest
+    with pytest.raises(ValueError, match="iOS"):
+        stage_approved(*promotion)
+    assert not list(stage.iterdir())
