@@ -103,6 +103,49 @@ class TestUploadRoute:
         assert resp.status_code == 400
 
 
+    @pytest.mark.parametrize(
+        "query,form,expected",
+        [
+            ("", {}, True),
+            ("", {"activate": "false"}, False),
+            ("", {"activate": "true"}, True),
+            ("?activate=false", {}, False),
+            ("?activate=false", {"activate": "false"}, False),
+            ("?activate=true", {"activate": "false"}, None),
+            ("?activate=false", {"activate": "true"}, None),
+            ("", {"activate": "invalid"}, None),
+        ],
+    )
+    def test_upload_activate_intent(self, query, form, expected):
+        from app.fastapi_routes.mod_store.packages import PackageInstaller
+
+        with (
+            patch(
+                "app.infrastructure.auth.dependencies.session_id_from_request",
+                return_value="",
+            ),
+            patch.object(
+                PackageInstaller,
+                "upload",
+                AsyncMock(
+                    return_value=store_routes.ModStoreInstallResult(success=True, message="ok")
+                ),
+            ) as mock_upload,
+            store_client() as client,
+        ):
+            resp = client.post(
+                "/upload" + query,
+                files={"file": ("synthetic.zip", b"synthetic", "application/zip")},
+                data=form,
+            )
+        if expected is None:
+            assert resp.status_code == 422
+            mock_upload.assert_not_awaited()
+        else:
+            assert resp.status_code == 200
+            assert mock_upload.await_args.args[1] is expected
+
+
 class TestInstallRoute:
     def _patch_install(self):
         return patch.object(
@@ -560,6 +603,10 @@ class TestInstallFromCatalog:
 
 class TestInstallRouteActivateFlag:
     """Cover the activate flag parsing in mod_store_install."""
+
+    @pytest.mark.parametrize("activate", [False, 0, 0.0])
+    def test_activate_false_json_value(self, activate):
+        assert_install_activate_setting(activate)
 
     def test_activate_false_string(self):
         """Branch: activate='false' → activate=False."""

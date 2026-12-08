@@ -528,3 +528,152 @@ def test_dispatch_reader_never_backfills_or_invokes(state, tmp_path):
     service._read_all_message_rows.assert_not_called()
     service.invoke.assert_not_called()
     service._compose_direct_chat_reply.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+@pytest.mark.parametrize("tool", ["codex", "trae"])
+async def test_explicit_mobile_host_uses_original_device_scope(
+    bound_super, monkeypatch, stream, tool
+):
+    monkeypatch.delenv("PARA_MESHCENTRAL_URL", raising=False)
+    component, actor, service = bound_super
+    body = _body()
+    body["context"].update(device_scope="local_device")
+    result = {"response": "original host receipt"}
+    service.invoke.return_value = result
+
+    async def events(**kwargs):
+        yield {"type": "done", "result": result}
+
+    service.invoke_stream.side_effect = events
+
+    async def send():
+        if stream:
+            response = await component._stream_super_employee_invoke(
+                actor.request, tool, body, None
+            )
+            if response.status_code == 200:
+                await _events(response)
+            return response.status_code
+        response = await component._invoke(
+            actor.request, tool, CodexSuperEmployeeMobileMessageBody(**body), None
+        )
+        return 200 if isinstance(response, dict) else response.status_code
+
+    assert await send() == 200
+    invoke = service.invoke_stream if stream else service.invoke
+    assert invoke.call_args.kwargs["context"]["device_scope"] == "local_device"
+    assert "target_devices" not in invoke.call_args.kwargs["context"]
+    assert await send() == 200
+    body["context"]["target_devices"] = ["all"]
+    assert await send() == 409
+    invoke.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_explicit_mobile_fleet_target_does_not_alias_a_later_host_only_turn(
+    bound_super, monkeypatch
+):
+    component, actor, service = bound_super
+    monkeypatch.delenv("PARA_MESHCENTRAL_URL", raising=False)
+    body = _body()
+    body["context"].update(device_scope="local_device", target_devices=["all"])
+    service.invoke.return_value = {
+        "success": False,
+        "error_code": "remote_device_binding_required",
+        "execution_state": "blocked",
+    }
+
+    async def send():
+        return await component._invoke(
+            actor.request, "codex", CodexSuperEmployeeMobileMessageBody(**body), None
+        )
+
+    original = await send()
+    assert original["data"]["error_code"] == "remote_device_binding_required"
+    assert service.invoke.call_args.kwargs["context"]["target_devices"] == ["all"]
+    del body["context"]["target_devices"]
+    assert (await send()).status_code == 409
+    service.invoke.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+@pytest.mark.parametrize("live", [False, True], ids=["settled", "in_flight"])
+async def test_host_only_upgrade_reads_original_mobile_turn_without_dispatch(
+    bound_super, monkeypatch, live, stream
+):
+    import hashlib
+
+    from app.application.ai_chat.dialogue_memory import prepare_chat_turn, settle_chat_turn
+    from app.fastapi_routes.domains.agent import route_support
+
+    component, actor, service = bound_super
+    monkeypatch.delenv("PARA_MESHCENTRAL_URL", raising=False)
+    principal = {"user_id": str(actor.user_id), "tenant_id": str(actor.tenant_id)}
+    monkeypatch.setattr(
+        route_support,
+        "request_runtime_context",
+        lambda request, raw=None: {**(raw or {}), **principal},
+    )
+    body = _body()
+    body["context"]["device_scope"] = "local_device"
+    # The old mobile adapter stored this exact identity even when no target was supplied.
+    old_options = {
+        "source": "mobile_im",
+        "client_surface": "mobile",
+        "device_scope": "local_device",
+        "target_devices": ["all"],
+    }
+    old_identity = json.dumps(
+        ["codex", "stream" if stream else "invoke", "product", None, old_options],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    original = {
+        **principal,
+        "local_user_id": actor.user_id,
+        "conversation_id": "pinned:codex",
+        "session_id": "pinned:codex",
+        "turn_id": "original-turn",
+        "idempotency_key": "original-turn",
+        "execution_tool": "codex",
+        "_execution_identity": hashlib.sha256(old_identity).hexdigest(),
+    }
+    receipt = {"execution_state": "completed", "response": "original output"}
+    with tenant_scope(actor.tenant_id):
+        assert prepare_chat_turn(body["message"], original) is None
+        if not live:
+            settle_chat_turn(body["message"], original, receipt, "completed")
+
+    async def send():
+        if stream:
+            response = await component._stream_super_employee_invoke(
+                actor.request, "codex", body, None
+            )
+            if response.status_code == 200:
+                return {"data": (await _events(response))[-1]["result"]}
+            return response
+        return await component._invoke(
+            actor.request, "codex", CodexSuperEmployeeMobileMessageBody(**body), None
+        )
+
+    try:
+        reply = await send()
+        assert reply["data"]["execution_state"] == ("running" if live else "completed")
+        if not live:
+            assert reply["data"]["response"] == "original output"
+        body["message"] += " changed"
+        assert (await send()).status_code == 409
+        body["message"] = "execute once"
+        for target in ("all", "specific-device"):
+            body["context"]["target_devices"] = [target]
+            assert (await send()).status_code == 409
+        service.invoke.assert_not_called()
+        service.invoke_stream.assert_not_called()
+    finally:
+        if live:
+            with tenant_scope(actor.tenant_id):
+                settle_chat_turn("execute once", original, receipt, "completed")

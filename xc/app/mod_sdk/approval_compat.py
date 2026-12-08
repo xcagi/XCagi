@@ -7,9 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from app.utils.deployment import env_flag
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .mod_source_paths import read_bridge_manifest, resolve_registered_or_source_mod_dir
+from .mod_source_paths import (
+    is_bridge_mod_installed,
+    read_bridge_manifest,
+    resolve_registered_or_source_mod_dir,
+)
 
 APPROVAL_BRIDGE_MOD_ID = "xcagi-approval-bridge"
 
@@ -28,17 +31,7 @@ def _read_manifest() -> dict[str, Any]:
 
 
 def is_approval_mod_installed() -> bool:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager, is_mods_disabled
-
-        if is_mods_disabled():
-            return False
-        for row in get_mod_manager().list_all_mods():
-            if str(row.get("id") or "").strip() == APPROVAL_BRIDGE_MOD_ID:
-                return True
-    except RECOVERABLE_ERRORS:
-        pass
-    return _resolve_mod_dir() is not None
+    return is_bridge_mod_installed(APPROVAL_BRIDGE_MOD_ID, _resolve_mod_dir)
 
 
 def is_approval_via_mod_enabled() -> bool:

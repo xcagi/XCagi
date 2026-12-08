@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 
 from .commands import LocalCommands
 from .packages import PackageInstaller
@@ -26,7 +26,8 @@ class InstallRoutes:
         async def mod_store_upload(
             request: Request,
             file: UploadFile = File(..., description="Mod 包文件 (.xcemp 或 .zip)"),
-            activate: bool = Query(True, description="安装后是否立即激活"),
+            activate: bool | None = Query(None, description="安装后是否立即激活"),
+            form_activate: bool | None = Form(None, alias="activate"),
         ) -> ModStoreInstallResult:
             """上传 Mod 包到本机并自动安装。
 
@@ -55,11 +56,21 @@ class InstallRoutes:
 
             try:
                 owner_scope = resolve_owner_scope()
+                if (
+                    activate is not None
+                    and form_activate is not None
+                    and activate != form_activate
+                ):
+                    raise HTTPException(status_code=422, detail="activate 参数冲突")
             except HTTPException:
                 await file.close()
                 raise
+            resolved_activate = activate if activate is not None else form_activate
             return await packages().upload(
-                file, activate, owner_scope=owner_scope, owner_scope_check=resolve_owner_scope
+                file,
+                True if resolved_activate is None else resolved_activate,
+                owner_scope=owner_scope,
+                owner_scope_check=resolve_owner_scope,
             )
 
         self.mod_store_upload = mod_store_upload
