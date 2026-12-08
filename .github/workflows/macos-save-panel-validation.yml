@@ -1,0 +1,32 @@
+name: Native macOS Save panel validation
+on:
+  pull_request:
+    branches: [ci/desktop-evidence-base-20261208]
+    paths:
+      - '.github/workflows/macos-save-panel-validation.yml'
+      - 'xc/tests/fixtures/macos_save_panel_*.py'
+      - 'xc/app/desktop_automation/macos_save_panel.py'
+      - 'xc/tests/test_computer_use_macos_save_panel_live.py'
+permissions:
+  contents: read
+jobs:
+  native-save-panel:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      PYTHONPATH: .
+      XCAGI_SKIP_INTENT_LLM: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use
+      - name: Inspect dedicated native save panel
+        run: uv run --no-sync python tests/fixtures/macos_save_panel_probe.py
