@@ -1,0 +1,361 @@
+{
+  "id": "social-work-service-industry",
+  "name": "社会工作与服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "社会工作与服务独立行业配置；复用通用 ERP。专属模块需完成真实业务实现及独立验收后启用。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "社会服务",
+    "name": "社会工作与服务",
+    "description": "服务对象、项目、活动与记录",
+    "subsystems": {
+      "service-beneficiaries": {
+        "label": "服务对象",
+        "entity": "服务对象",
+        "visible": false,
+        "fields": [
+          {
+            "key": "beneficiary_id",
+            "label": "服务对象编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "display_name",
+            "label": "受控显示名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "consent_reference",
+            "label": "服务授权引用",
+            "type": "text"
+          },
+          {
+            "key": "intake_on",
+            "label": "接案日期",
+            "type": "date",
+            "required": true
+          },
+          {
+            "key": "status",
+            "label": "服务状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "登记、服务授权、转介及退出；不将敏感个案复制到通用 CRM。"
+      },
+      "social-cases": {
+        "label": "个案管理",
+        "entity": "个案管理",
+        "visible": false,
+        "fields": [
+          {
+            "key": "case_id",
+            "label": "个案编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "beneficiary_id",
+            "label": "服务对象编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "caseworker_id",
+            "label": "负责社工",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "needs_reference",
+            "label": "需求评估引用",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "plan_reference",
+            "label": "介入方案引用",
+            "type": "text"
+          },
+          {
+            "key": "opened_on",
+            "label": "立案日期",
+            "type": "date",
+            "required": true
+          },
+          {
+            "key": "status",
+            "label": "个案状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "受理→评估→介入→跟进→结案或转介；转介和敏感信息共享须授权。"
+      },
+      "social-activities": {
+        "label": "活动管理",
+        "entity": "活动管理",
+        "visible": false,
+        "fields": [
+          {
+            "key": "activity_id",
+            "label": "活动编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "title",
+            "label": "活动名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "organizer_id",
+            "label": "负责人",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "scheduled_at",
+            "label": "活动时间",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "capacity",
+            "label": "参与容量",
+            "type": "number",
+            "required": true
+          },
+          {
+            "key": "attendance_reference",
+            "label": "签到记录引用",
+            "type": "text"
+          },
+          {
+            "key": "status",
+            "label": "活动状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "计划→报名→实施→归档；容量与重复签到校验。"
+      },
+      "social-assessments": {
+        "label": "服务评估",
+        "entity": "服务评估",
+        "visible": false,
+        "fields": [
+          {
+            "key": "assessment_id",
+            "label": "评估编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "case_id",
+            "label": "个案编号",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "assessor_id",
+            "label": "评估人员",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "baseline_reference",
+            "label": "基线引用",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "outcome_reference",
+            "label": "结果引用",
+            "type": "text"
+          },
+          {
+            "key": "assessed_on",
+            "label": "评估日期",
+            "type": "date",
+            "required": true
+          },
+          {
+            "key": "status",
+            "label": "评估状态",
+            "type": "text",
+            "required": true
+          }
+        ],
+        "implementation_status": "not_implemented",
+        "business_contract": "基线→过程评估→结果评估→复核；独立保存原始证据，不能以任务数量代替服务成效。"
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "商品",
+    "entity_plural": "商品",
+    "query_title": "商品查询",
+    "query_description": "查询通用 ERP 商品",
+    "query_placeholder": "输入商品名称或货号",
+    "records": "业务记录",
+    "entity_list": "商品管理"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/social-work-service-industry/workspace",
+    "menu": [
+      {
+        "id": "social-work-service-industry-workspace",
+        "label": "社会工作与服务工作区",
+        "path": "/mod/social-work-service-industry/workspace",
+        "icon": "fa-briefcase"
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "public_service_workspace": {
+    "schema_version": 1,
+    "contract_id": "social-activities",
+    "scope": "社工活动名额、去重报名和出勤核验",
+    "sections": [
+      {
+        "id": "events",
+        "label": "社工活动",
+        "states": [
+          "筹备中",
+          "开放报名",
+          "已归档"
+        ],
+        "fields": [
+          {
+            "key": "organizer",
+            "label": "主办单位代号",
+            "type": "text"
+          },
+          {
+            "key": "venue",
+            "label": "活动地点",
+            "type": "text"
+          },
+          {
+            "key": "capacity",
+            "label": "参加名额",
+            "type": "positive_integer"
+          },
+          {
+            "key": "scheduled",
+            "label": "活动日期",
+            "type": "date"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "enrollments",
+            "field": "event"
+          }
+        ]
+      },
+      {
+        "id": "enrollments",
+        "label": "活动报名",
+        "states": [
+          "已登记",
+          "待确认",
+          "已归档"
+        ],
+        "fields": [
+          {
+            "key": "event",
+            "label": "活动编号",
+            "type": "text",
+            "ref": "events",
+            "requires_open": true
+          },
+          {
+            "key": "participant",
+            "label": "参与人授权代号",
+            "type": "text"
+          },
+          {
+            "key": "consent_ref",
+            "label": "报名与授权凭据编号",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "attendance",
+            "field": "enrollment"
+          }
+        ],
+        "unique_fields": [
+          "event",
+          "participant"
+        ],
+        "parent_limit": {
+          "ref": "event",
+          "maximum": "capacity"
+        },
+        "allow_cancel_booking": true
+      },
+      {
+        "id": "attendance",
+        "label": "出勤核验",
+        "states": [
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "enrollment",
+            "label": "业务记录编号",
+            "type": "text",
+            "ref": "enrollments",
+            "requires_open": true
+          },
+          {
+            "key": "outcome",
+            "label": "出勤结果",
+            "type": "choice",
+            "choices": [
+              "已到场",
+              "未到场"
+            ]
+          },
+          {
+            "key": "evidence_ref",
+            "label": "签到或缺席记录编号",
+            "type": "text"
+          },
+          {
+            "key": "recorded",
+            "label": "记录日期",
+            "type": "date"
+          }
+        ],
+        "unique_fields": [
+          "enrollment"
+        ]
+      }
+    ]
+  }
+}

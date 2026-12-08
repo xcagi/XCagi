@@ -1,0 +1,56 @@
+{
+  "id": "telecom-infrastructure-industry",
+  "name": "通信与数字基础设施行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "网络资源、设备、工单、运维的业务登记与状态核验。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/telecom-infrastructure-industry/workspace",
+    "menu": [
+      {
+        "id": "telecom-infrastructure-industry-workspace",
+        "label": "通信与数字基础设施工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/telecom-infrastructure-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "通信",
+    "name": "通信与数字基础设施",
+    "description": "网络资源、设备、工单、运维",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "business_contract": "config/business.json"
+}
