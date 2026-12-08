@@ -20,8 +20,7 @@ def run_cli(path, *flags):
             sys.executable,
             "-m",
             "app.infrastructure.billing.model_usage_reconcile",
-            "--database",
-            str(path),
+            *(["--database", str(path)] if path is not None else []),
             *flags,
         ],
         capture_output=True,
@@ -76,7 +75,7 @@ def ledger(tmp_path, monkeypatch):
     return usage.model_usage_database_path()
 
 
-def test_preview_repair_repeat_export_and_tenant_ownership(ledger, tmp_path):
+def test_preview_repair_repeat_export_and_tenant_ownership(ledger, tmp_path, monkeypatch):
     tenant_views = [usage.tenant_usage_summary(t) for t in ("tenant-a", "tenant-b")]
     assert [v["settled_usage_units"] for v in tenant_views] == [7, 4]
     assert [v["refunded_units"] for v in tenant_views] == [0, 4]
@@ -96,25 +95,42 @@ def test_preview_repair_repeat_export_and_tenant_ownership(ledger, tmp_path):
     }
     with closing(sqlite3.connect(ledger)) as db:
         assert dict(db.execute("SELECT * FROM summary")) == drifted
-    applied = run_cli(ledger, "--apply")
+    workspace = tmp_path / "repair-output"
+    apply_flags = ["--workspace", str(workspace), "--apply", "--expect", report["plan_sha256"]]
+    assert run_cli(ledger, "--apply").returncode == 2
+    source_bytes = ledger.read_bytes()
+    applied = run_cli(ledger, *apply_flags)
     assert applied.returncode == 0, applied.stderr
-    assert json.loads(applied.stdout) == {**report, "status": "repaired"}
-    with closing(sqlite3.connect(ledger)) as db, db:
+    applied_report = json.loads(applied.stdout)
+    assert applied_report["status"] == "repaired_copy"
+    assert applied_report["snapshot_sha256"] == report["source_sha256"]
+    assert (workspace / "snapshot.sqlite3").read_bytes() == source_bytes
+    repaired = workspace / "repaired.sqlite3"
+    with closing(sqlite3.connect(repaired)) as db:
         assert dict(db.execute("SELECT * FROM summary")) == sql_summary(db)
         assert original_records(db) == original
-        db.execute(
-            "CREATE TRIGGER forbid_rewrite BEFORE INSERT ON summary "
-            "BEGIN SELECT RAISE(ABORT,'unexpected rewrite'); END"
-        )
+    repeated = run_cli(ledger, *apply_flags)
+    assert repeated.returncode == 0, repeated.stderr
+    assert json.loads(repeated.stdout)["status"] == "already_published"
+    assert ledger.read_bytes() == source_bytes
+    with closing(sqlite3.connect(ledger)) as db:
+        assert dict(db.execute("SELECT * FROM summary")) == drifted
+        assert original_records(db) == original
+    assert run_cli(repaired).returncode == 0
+    restore_flags = [
+        "--workspace",
+        str(workspace),
+        "--restore",
+        "--expect",
+        report["source_sha256"],
+    ]
+    for status in ("restored_copy", "already_restored"):
+        restored = run_cli(None, *restore_flags)
+        assert restored.returncode == 0, restored.stderr
+        assert json.loads(restored.stdout)["status"] == status
+        assert (workspace / "restored.sqlite3").read_bytes() == source_bytes
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(repaired.with_suffix("")))
     assert [usage.tenant_usage_summary(t) for t in ("tenant-a", "tenant-b")] == tenant_views
-    for flags in ((), ("--apply",)):
-        rerun = run_cli(ledger, *flags)
-        assert rerun.returncode == 0, rerun.stderr
-        assert json.loads(rerun.stdout) == {
-            "status": "clean",
-            "expected": expected,
-            "differences": {},
-        }
     exported = tmp_path / "snapshot.json"
     usage.export_model_usage_ledger(exported)
     snapshot = json.loads(exported.read_text())
@@ -202,3 +218,74 @@ assert reconcile_summary(Path(sys.argv[1]), apply=True)['status'] == 'repaired'
         expected = sql_summary(db)
         assert expected["entry_count"] == 3 and expected["cost_units_total"] == 20
         assert dict(db.execute("SELECT * FROM summary")) == expected
+
+
+def test_interrupted_publication_resumes_one_verified_plan(ledger, tmp_path):
+    with closing(sqlite3.connect(ledger)) as db, db:
+        db.execute("UPDATE summary SET value=value+1")
+    workspace = tmp_path / "recovery"
+    report = json.loads(run_cli(ledger).stdout)
+    expect = report["plan_sha256"]
+    source = ledger.read_bytes()
+    child = """
+import os, sys
+from pathlib import Path
+from app.infrastructure.billing import model_usage_reconcile as cli
+original = cli.reconcile_summary
+def crash_after_private_commit(*args, **kwargs):
+    result = original(*args, **kwargs)
+    if kwargs.get('apply'):
+        os._exit(41)
+    return result
+cli.reconcile_summary = crash_after_private_commit
+cli.offline_summary(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+"""
+    crash = subprocess.run(
+        [sys.executable, "-c", child, str(ledger), str(workspace), expect], timeout=45
+    )
+    assert crash.returncode == 41
+    assert (workspace / "snapshot.sqlite3").read_bytes() == source
+    assert not (workspace / "repaired.sqlite3").exists() and ledger.read_bytes() == source
+    args = [
+        sys.executable,
+        "-m",
+        "app.infrastructure.billing.model_usage_reconcile",
+        "--database",
+        str(ledger),
+        "--workspace",
+        str(workspace),
+        "--apply",
+        "--expect",
+        expect,
+    ]
+    with (
+        subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as a,
+        subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as b,
+    ):
+        statuses = [json.loads(p.communicate(timeout=45)[0])["status"] for p in (a, b)]
+        assert a.returncode == b.returncode == 0
+    assert sorted(statuses) == ["already_published", "repaired_copy"]
+    snapshot = workspace / "snapshot.sqlite3"
+    snapshot.write_bytes(source + b"changed")
+    rejected = run_cli(
+        None, "--workspace", str(workspace), "--restore", "--expect", report["source_sha256"]
+    )
+    assert rejected.returncode == 2 and not (workspace / "restored.sqlite3").exists()
+    assert ledger.read_bytes() == source
+
+
+def test_stale_or_live_source_never_publishes(ledger, tmp_path):
+    workspace = tmp_path / "out"
+    report = json.loads(run_cli(ledger).stdout)
+    with closing(sqlite3.connect(ledger)) as db, db:
+        db.execute("UPDATE summary SET value=value+1")
+    flags = ["--workspace", str(workspace), "--apply", "--expect", report["plan_sha256"]]
+    assert run_cli(ledger, *flags).returncode == 2 and not workspace.exists()
+    with closing(sqlite3.connect(ledger)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("UPDATE summary SET value=value+1")
+        assert run_cli(ledger).returncode == 2
+        assert run_cli(ledger, *flags).returncode == 2
+        db.rollback()
+    assert not workspace.exists()
