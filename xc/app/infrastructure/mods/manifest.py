@@ -206,6 +206,7 @@ def is_host_dependency(dependency_id: str) -> bool:
 
 _HOST_WORKSPACE_APIS = {
     "host:crm-workspace": ("app.mod_sdk.crm_workspace", "CRM_WORKSPACE_API_VERSION"),
+    "host:fms-workspace": ("app.mod_sdk.fms_workspace", "FMS_WORKSPACE_API_VERSION"),
     "host:mes-workspace": ("app.mod_sdk.mes_workspace", "MES_WORKSPACE_API_VERSION"),
 }
 

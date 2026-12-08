@@ -21,7 +21,20 @@ from app.infrastructure.tenant_scope import owned_tenant_scope
 
 @pytest.fixture
 def factory(isolated_business_engine, monkeypatch):
-    Base.metadata.create_all(isolated_business_engine)
+    names = (
+        "uom_categories",
+        "uom_units",
+        "products",
+        "warehouses",
+        "boms",
+        "bom_lines",
+        "manufacturing_orders",
+        "manufacturing_order_lines",
+        "manufacturing_work_reports",
+    )
+    Base.metadata.create_all(
+        isolated_business_engine, tables=[Base.metadata.tables[n] for n in names]
+    )
     sessions = sessionmaker(bind=isolated_business_engine)
     monkeypatch.setattr(reports, "get_db", sessions.begin)
     with owned_tenant_scope(13), sessions.begin() as db:
@@ -110,6 +123,7 @@ def test_upgrade_and_bootstrap_preserve_existing_mrp(factory, isolated_business_
         .module
     )
     engine = isolated_business_engine
+    Base.metadata.create_all(engine)
     with sessions.begin() as db:
         existing = Permission(code="mes.view", name="自定义查看", module="existing")
         db.add(Role(name="retained-mes-read", permissions=[existing]))

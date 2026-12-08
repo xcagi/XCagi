@@ -67,7 +67,7 @@
     "/api/auth",
     "/api/system"
   ],
-  "protected_client_mod_ids": ["xcagi-mes", "taiyangniao-pro", "sz-qsm-pro", "xcagi-crm", "xcagi-crm-after-sales", "xcagi-crm-sales-planning"],
+  "protected_client_mod_ids": ["taiyangniao-pro", "sz-qsm-pro", "xcagi-crm", "xcagi-crm-after-sales", "xcagi-crm-sales-planning", "xcagi-fms", "xcagi-mes"],
   "core_workflow_mod_id": "xcagi-workflow-visualization-bridge",
   "client_mod_policies": {
     "client_primary_erp_mod_id": "taiyangniao-pro",

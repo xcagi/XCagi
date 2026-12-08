@@ -19,7 +19,7 @@ def upgrade():
     ManufacturingWorkReport.__table__.create(bind, checkfirst=True)
     bind.execute(
         sa.text(
-            "INSERT INTO permissions (code, name, module) VALUES (:code, :name, 'mes') "
+            "INSERT INTO permissions (code, name, module, description) VALUES (:code, :name, 'mes', '') "
             "ON CONFLICT (code) DO NOTHING"
         ),
         [{"code": code, "name": name} for code, name in MES_PERMISSIONS.items()],
