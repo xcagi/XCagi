@@ -23,5 +23,29 @@
     "数据质量",
     "CSV",
     "导入审计"
-  ]
+  ],
+  "required_entitlement_mod_ids": [
+    "xcagi-data-key-audit"
+  ],
+  "frontend": {
+    "menu": [
+      {
+        "id": "data-key-audit",
+        "label": "业务数据主键审计",
+        "path": "/mod/xcagi-data-key-audit/audit",
+        "icon": "fa-list-check"
+      }
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [
+        {
+          "path": "/mod/xcagi-data-key-audit/audit",
+          "title": "业务数据主键审计"
+        }
+      ]
+    }
+  }
 }
