@@ -59,7 +59,7 @@ def verify_ipa_versions(source, info):
         raise ValueError("iOS original version or application identity mismatch")
 
 
-def verify_original(platform, source, receipt, version, sha, run, attempt, digest):
+def verify_original(platform, source, receipt, version, sha, run, attempt, digest, *, require_signed=False):
     """Read native build evidence from the same Actions attempt as the installer."""
     if platform == "windows":
         proof = json.loads((source.parent / "windows-signing-receipt.json").read_text())
@@ -77,6 +77,8 @@ def verify_original(platform, source, receipt, version, sha, run, attempt, diges
         status, authenticode = proof.get("signature_status"), proof.get("authenticode_status")
         if (status, authenticode) not in {("signed", "Valid"), ("unsigned", "NotSigned")}:
             raise ValueError("Windows Authenticode receipt mismatch")
+        if require_signed and status != "signed":
+            raise ValueError("automatic publication requires signed Windows original")
         if status == "signed" and not all(
             re.fullmatch(r"[0-9a-fA-F]{40}", proof.get(key) or "")
             for key in ("signer_thumbprint", "timestamp_thumbprint")
@@ -124,7 +126,56 @@ def verify_original(platform, source, receipt, version, sha, run, attempt, diges
         verify_ipa_versions(source, info)
 
 
-def stage_approved(catalog, artifacts, stage, version, sha, run, attempt):
+def select_approved_build(catalog):
+    """Resolve a single complete, authorized official-download cohort, never a candidate guess."""
+    errors = release_inventory_errors(catalog)
+    if errors:
+        raise ValueError("; ".join(errors))
+    release = catalog["release_history"][0]
+    version = release["version"]
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version):
+        raise ValueError("invalid product version")
+    if (catalog.get("version_lock"), catalog.get("download_version")) != (version, version):
+        raise ValueError("catalog version identity mismatch")
+    if release["publication_state"] not in {"candidate", "accepted", "published"}:
+        return None
+    expected = {(platform, arch) for platform, arch, *_ in packages(version)}
+    groups = {}
+    for row in release.get("deliveries") or []:
+        platform_arch = (row.get("platform"), row.get("arch"))
+        if ((row.get("product"), row.get("sku"), row.get("channel"))
+                != ("xcagi", "enterprise", "official-download")
+                or platform_arch not in expected):
+            continue
+        identity = (row.get("source_sha"), str(row.get("build_run_id", "")),
+                    str(row.get("build_run_attempt", "")))
+        if not all(re.fullmatch(pattern, value or "") for pattern, value in zip(
+            (r"[0-9a-f]{40}", r"[1-9][0-9]*", r"[1-9][0-9]*"), identity
+        )):
+            continue
+        groups.setdefault(identity, []).append(row)
+    complete = []
+    for identity, rows in groups.items():
+        if len(rows) != len(expected) or {(r["platform"], r["arch"]) for r in rows} != expected:
+            continue
+        if not all(
+            row.get("state") in {"accepted", "published"}
+            and row.get("signature") == "signed"
+            and (row["platform"] != "macos" or row.get("notarization") == "accepted")
+            and all(isinstance((row.get("evidence") or {}).get(key), str)
+                    and row["evidence"][key].strip() for key in ("acceptance", "authorization"))
+            for row in rows
+        ):
+            continue
+        complete.append((version, *identity))
+    if len(complete) > 1:
+        raise ValueError("multiple authorized builds for one version; reconcile the catalog")
+    return complete[0] if complete else None
+
+
+def stage_approved(catalog, artifacts, stage, version, sha, run, attempt, *, require_approved=False):
+    if require_approved and select_approved_build(catalog) != (version, sha, run, attempt):
+        raise ValueError("automatic publication requires complete original acceptance and authorization")
     errors = release_inventory_errors(catalog)
     if errors:
         raise ValueError("; ".join(errors))
@@ -181,7 +232,8 @@ def stage_approved(catalog, artifacts, stage, version, sha, run, attempt):
         # A version with no recorded deliveries accepts the installer only when the
         # native build receipt below proves the same run produced this exact digest.
         verify_original(
-            platform, source, artifacts / "receipts" / directory, version, sha, run, attempt, digest
+            platform, source, artifacts / "receipts" / directory, version, sha, run, attempt, digest,
+            require_signed=require_approved,
         )
         originals.append((source, stage / public_name))
     for source, target in originals:
@@ -194,6 +246,7 @@ if __name__ == "__main__":
         parser.add_argument(f"--{key}", required=True, type=Path)
     for key in ("version", "sha", "run", "attempt"):
         parser.add_argument(f"--{key}", required=True)
+    parser.add_argument("--require-approved", action="store_true")
     args = parser.parse_args()
     stage_approved(
         json.loads(args.catalog.read_text()),
@@ -203,4 +256,5 @@ if __name__ == "__main__":
         args.sha,
         args.run,
         args.attempt,
+        require_approved=args.require_approved,
     )
