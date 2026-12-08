@@ -15,6 +15,7 @@ from modstore_server.api.deps import get_current_user, get_db
 from modstore_server.db.delivery_commerce import UpdateInstallationReceipt
 from modstore_server.metrics import observe_mod_install
 from modstore_server.models import User
+from modstore_server.release_acceptance import installed_receipt_matches_target
 from modstore_server.standard_delivery_api import configured_internal_installation_ids
 
 router = APIRouter(prefix="/api/update-installations", tags=["update-installations"])
@@ -59,14 +60,8 @@ def record_update_installation_receipt(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    if body.status == "installed" and not body.installed_build_sha:
-        raise HTTPException(422, "成功安装回执必须包含完整 installed_build_sha")
-    if (
-        body.status == "installed"
-        and body.target_build_sha
-        and body.target_build_sha.lower() != body.installed_build_sha.lower()
-    ):
-        raise HTTPException(422, "成功安装回执的目标 SHA 与实际 SHA 不一致")
+    if body.status == "installed" and not installed_receipt_matches_target(body):
+        raise HTTPException(422, "成功安装回执必须包含匹配的目标/实际版本及完整实际 SHA")
     existing = (
         db.query(UpdateInstallationReceipt)
         .filter(UpdateInstallationReceipt.idempotency_key == body.idempotency_key)

@@ -72,6 +72,23 @@ describe('update installation receipts', () => {
     expect(readPendingUpdateInstallReceipt()).toBeNull()
   })
 
+  it.each(['', 'unknown'])('reports unverified target version %j as failed', async (targetVersion) => {
+    stageUpdateInstallReceipt({ targetVersion, targetBuildSha: 'a'.repeat(40) })
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      expect(body.status).toBe('failed')
+      expect(body.target_version).toBe(targetVersion)
+      expect(body.installed_version).toBe('1.0.1.1')
+      return new Response('{"ok":true}', { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(reportPendingUpdateInstallation({
+      backendPort: 17600, installedVersion: '1.0.1.1', installedBuildSha: 'a'.repeat(40),
+    })).resolves.toEqual({ reported: true, status: 'failed' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(readPendingUpdateInstallReceipt()).toBeNull()
+  })
+
   it('keeps the marker for retry when the receipt endpoint fails', async () => {
     stageUpdateInstallReceipt({ targetVersion: '1.0.0.1', targetBuildSha: 'expected-sha' })
     vi.stubGlobal('fetch', vi.fn(async () => new Response('offline', { status: 503 })))

@@ -82,6 +82,8 @@ class _Receipt:
     status: str
     target_version: str
     target_build_sha: str
+    installed_version: str
+    installed_build_sha: str
     error: str = ""
     reported_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -109,6 +111,8 @@ class _ReceiptStore:
                 status=status,
                 target_version=version,
                 target_build_sha=build_sha,
+                installed_version=version if status == "installed" else "",
+                installed_build_sha=build_sha if status == "installed" else "",
                 error=error,
             )
         )
@@ -472,3 +476,14 @@ class TestDeliveryCloseout:
         assert rc == 0
         assert wo.get_work_order(wo_id)["status"] != "closed"
         assert pipeline.gh.comment_count == 0, "pending 不得回写/关闭"
+
+
+def test_wrong_actual_version_does_not_close_original(isolates, pipeline):
+    version, sha, number = "1.0.1.1", "a" * 40, 911
+    _make_work_order(isolates, number)
+    pipeline.gh.new_issue(number)
+    _shared_setup_case_0(version, sha, pipeline)
+    pipeline.store.rows[-1].installed_version = "1.0.1.0"
+    closeout.run(_args(_config(isolates, version, sha, [number])))
+    assert pipeline.gh.issues[number]["state"] == "open"
+    assert pipeline.gh.wo_acceptance_calls[-1]["verdict"] == "rejected"

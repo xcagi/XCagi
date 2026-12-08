@@ -210,7 +210,8 @@ export async function reportPendingUpdateInstallation(input: {
   const expectedBuildSha = String(pending.targetBuildSha || '').trim()
   const expectedVersion = String(pending.targetVersion || '').trim()
   const shaMatches = !expectedBuildSha || installedBuildSha === expectedBuildSha
-  const versionMatches = !expectedVersion || expectedVersion === 'unknown' || installedVersion === expectedVersion
+  const versionMatches = Boolean(expectedVersion) && expectedVersion.toLowerCase() !== 'unknown'
+    && installedVersion === expectedVersion
   const identityMatches = shaMatches && versionMatches
   const status = input.rollback ? 'rolled_back' : identityMatches ? 'installed' : 'failed'
   const error = input.rollback?.reason
