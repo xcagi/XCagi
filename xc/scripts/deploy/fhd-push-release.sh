@@ -167,7 +167,10 @@ print(base64.b64encode(source).decode("ascii"))
 PY
 )"
 
-IMMUTABLE_REMOTE_DIR="${FHD_IMMUTABLE_REMOTE_DIR:-/var/www/update/releases/builds/${VERSION}/${GIT_SHA}/server}"
+IMMUTABLE_DEFAULT="/var/www/update/releases/builds/${VERSION}/${GIT_SHA}/server"
+# Staging has its own manifest/channel identity. Never overwrite a stable original.
+if [[ "$CHANNEL" == staging ]]; then IMMUTABLE_DEFAULT="${IMMUTABLE_DEFAULT}-staging"; fi
+IMMUTABLE_REMOTE_DIR="${FHD_IMMUTABLE_REMOTE_DIR:-$IMMUTABLE_DEFAULT}"
 [[ "$IMMUTABLE_REMOTE_DIR" == /* && "$IMMUTABLE_REMOTE_DIR" != *$'\n'* ]] || {
   echo "[err] FHD_IMMUTABLE_REMOTE_DIR 必须是绝对路径" >&2
   deploy_emit push failed "invalid_immutable_remote_dir"
@@ -187,7 +190,10 @@ atomic_upload() {
   local_digest="$(python3 - "$src" <<'PY_HASH'
 import hashlib, sys
 with open(sys.argv[1], "rb") as stream:
-    print(hashlib.file_digest(stream, "sha256").hexdigest())
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
+    print(digest.hexdigest())
 PY_HASH
 )"
   # The same workflow run may resume its own partial on a later attempt.
