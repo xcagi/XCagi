@@ -142,6 +142,8 @@ onUnmounted(() => {
 
       <div class="login-panel-inner">
         <h1 id="login-heading" class="login-heading">{{ loginHeading }}</h1>
+        <p v-if="isAdminConsoleSpa() && route.query.notice === 'admin-login-required' && !errorMessage && !loading"
+          class="login-subheading" role="status" data-testid="admin-login-notice">{{ $t('login.adminLoginRequired') }}</p>
 
         <div v-if="accountKind === 'enterprise'" class="login-mode-tabs" role="tablist">
           <button type="button" role="tab" :class="{ active: loginMode === 'password' }" @click="switchLoginMode('password')">

@@ -135,7 +135,7 @@ router.beforeEach(async (to, _from, finish) => {
           name: 'login',
           query: {
             redirect: to.path === '/' && !to.query.taskId ? '/xcmax-admin' : to.fullPath,
-            error: '需要管理员账号登录后访问',
+            notice: 'admin-login-required',
           },
           replace: true,
         })
