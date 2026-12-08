@@ -45,7 +45,7 @@ def test_tms_optional_host_contract(monkeypatch):
     assert MOD not in open_industry_seed_mod_ids()
     assert not is_new_industry_choice_allowed(MOD, None)
     assert MOD not in build_industry_baseline_plan("物流")["required_mod_ids"]
-    monkeypatch.delattr(owner_workspace, "workspace_actor_permissions")
+    monkeypatch.delattr(owner_workspace, "WORKSPACE_PERMISSIONS_API_VERSION")
     assert not validate_dependencies(metadata, ["host:workspace-permissions"])
 
 
