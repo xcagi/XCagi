@@ -258,5 +258,6 @@ def test_original_approval_submission_is_shared_across_host_and_mod(approval_htt
         second = client.post(alternate + "/requests", json=body)
     assert second.status_code == 200 and second.json()["replayed"], second.text
     assert first.json()["data"]["id"] == second.json()["data"]["id"]
-    with Session(engine) as reader:
-        assert reader.query(ApprovalRequest).count() == 1
+    with tenant_scope(10), Session(engine) as reader:
+        original = reader.query(ApprovalRequest).one()
+        assert (original.id, original.tenant_id) == (first.json()["data"]["id"], 10)
