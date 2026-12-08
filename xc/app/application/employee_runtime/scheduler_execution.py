@@ -327,7 +327,7 @@ def _tick_still_active(configured, original_due):
     )
 
 
-def _automatic_tick(job, configured, original_due, repository, dependencies):
+def _automatic_tick(job, configured, original_due, repository, dependencies, candidates=None):
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
     from app.application.employee_runtime.scheduler_admission import observe_discovery
@@ -360,7 +360,8 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
     try:
         if not isinstance(repository, SQLAlchemyAgentRunRepository):
             raise UnifiedTaskConflictError("定时任务需要统一 SQL 事实源")
-        contexts = registered_contexts(job, repository)
+        contexts = (registered_contexts(job, repository) if candidates is None
+                    else registered_contexts(job, repository, candidates))
     except (UnifiedTaskConflictError, *RECOVERABLE_ERRORS):
         contexts = []
         discovery_failed = True
@@ -494,6 +495,7 @@ def run_employee_cron_job(
     session_id: str | None = None,
     source: str = "manual",
     runtime_context: dict[str, Any] | None = None,
+    _discovery_candidates=None,
 ) -> dict[str, Any]:
     """Submit one configured occurrence under the original SQL task identity.
 
@@ -531,7 +533,9 @@ def run_employee_cron_job(
                 job, datetime.now(ZoneInfo(job.timezone or "UTC"))
             )
     if source == "cron" and runtime_context is None:
-        return _automatic_tick(job, configured, original_due, get_agent_run_repository(), dependencies)
+        return _automatic_tick(
+            job, configured, original_due, get_agent_run_repository(), dependencies, _discovery_candidates
+        )
     started = datetime.now(UTC)
     ok, result, error = _facade()._execute_job_task(
         job,

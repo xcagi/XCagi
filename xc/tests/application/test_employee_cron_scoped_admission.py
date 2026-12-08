@@ -367,3 +367,103 @@ def test_run_metadata_prefilter_preserves_legacy_and_identity():
     assert _record_to_run(
         record({"cron_occurrence": occurrence}), metadata_match=expected,
     ).metadata["cron_occurrence"] == occurrence
+
+
+def test_due_batch_uses_current_registration_and_active_run(canonical_cron, monkeypatch):
+    from copy import copy
+    from app.db.models.agent import AgentTaskRecord
+    from app.application.agent_orchestrator import run_record_mapping
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    second = copy(job)
+    second.job_id = "second-cron"
+    unrelated = copy(job)
+    unrelated.job_id = "unrelated-cron"
+    receipts = []
+    for configured in (job, second, unrelated):
+        receipts.append(cron.submit_occurrence(
+            configured, task=configured.task, payload={}, context=case.actor.context,
+            scheduled_for=configured.next_run_at, repository=case.repository, queue=case.queue,
+        )["run_id"])
+
+    candidates = cron.discover_due_candidates([job.job_id, second.job_id], case.repository)
+    expected = cron.registered_contexts(job, case.repository)
+    built = []
+    decode = run_record_mapping.agent_run_from_dict
+
+    def observe(data):
+        built.append(data["run_id"])
+        return decode(data)
+
+    monkeypatch.setattr(run_record_mapping, "agent_run_from_dict", observe)
+    assert cron.registered_contexts(job, case.repository, candidates[job.job_id]) == expected
+    assert built == receipts[:1]
+    # A newly written opt-out must also suppress a legacy run in the batch.
+    cron.set_registration(job, case.actor.context, enabled=False, repository=case.repository)
+    assert cron.registered_contexts(job, case.repository, candidates[job.job_id]) == []
+    # Removal/replacement of the active attempt is authoritative at use, not discovery.
+    with case.repository.transaction() as db:
+        db.query(AgentTaskRecord).filter_by(active_run_id=receipts[1]).update({"active_run_id": None})
+    assert cron.registered_contexts(second, case.repository, candidates[second.job_id]) == []
+    assert receipts[2] not in built
+
+
+def test_scheduler_loop_discovers_once_and_routes_only_its_own_candidates(canonical_cron, monkeypatch):
+    from threading import Event
+
+    stop = Event()
+    calls = []
+    discovered = []
+    real_discover = cron.discover_due_candidates
+
+    def discover(ids, repository):
+        discovered.append(tuple(ids))
+        return real_discover(ids, repository)
+
+    def run(job_id, *, source, _discovery_candidates):
+        calls.append((job_id, source, _discovery_candidates))
+        if len(calls) == 2:
+            stop.set()
+
+    monkeypatch.setattr(cron, "discover_due_candidates", discover)
+    monkeypatch.setattr(scheduler, "_stop_event", stop)
+    monkeypatch.setattr(scheduler, "_seconds_until_next_due", lambda: 0)
+    monkeypatch.setattr(scheduler, "_due_job_ids", lambda: ["one", "two"])
+    monkeypatch.setattr(scheduler, "run_employee_cron_job", run)
+    scheduler._scheduler_loop()
+    assert discovered == [("one", "two")]
+    assert [(job, source) for job, source, _ in calls] == [("one", "cron"), ("two", "cron")]
+    assert calls[0][2] is not calls[1][2]
+    assert all(item.repository is canonical_cron.repository for _, _, item in calls)
+
+
+def test_batch_preserves_malformed_legacy_rows_without_losing_valid_jobs(admission_sessions):
+    import json
+    from types import SimpleNamespace
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.db.models import UserPreference
+    from app.db.models.agent import AgentTaskRecord
+
+    stamp = utc_now_naive().isoformat()
+    job = SimpleNamespace(job_id="daily", employee_id="clerk", weekdays=tuple(range(1, 8)))
+    actor = {"user_id": "2", "tenant_id": "1"}
+    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions, auto_create=False)
+    candidate = {"run_id": "active", "user_id": "2", "message": "original", "metadata": {
+        "runtime_context": actor,
+        "cron_occurrence": {"job_id": job.job_id, "employee_id": job.employee_id},
+    }}
+    with admission_sessions() as db:
+        for model in (UserPreference, AgentTaskRecord, AgentRunRecord):
+            model.__table__.create(db.get_bind(), checkfirst=True)
+        encoded = json.dumps(candidate).replace('"job_id": "daily"', '"job_id": "stale", "job_id": "daily"')
+        for run_id, payload in (("active", encoded), ("damaged", "{")):
+            db.add(AgentRunRecord(run_id=run_id, user_id="2", status="queued", message="",
+                                  payload_json=payload, created_at=stamp, updated_at=stamp))
+            db.add(AgentTaskRecord(task_id=run_id, tenant_id="1", user_id="2", title=run_id,
+                                   source="employee_cron", status="queued", active_run_id=run_id,
+                                   created_at=stamp, updated_at=stamp))
+        db.commit()
+    before = cron.registered_contexts(job, repo)
+    candidates = cron.discover_due_candidates(["daily", "other"], repo)
+    assert cron.registered_contexts(job, repo, candidates["daily"]) == before == [actor]
