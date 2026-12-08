@@ -212,12 +212,12 @@ def mod_allowed_for_api_load(mod_id: str, session_id: str | None = None) -> bool
         return False
     try:
         from app.enterprise.mod_entitlements import (
-            enterprise_mod_filter_active,
             is_mod_visible_for_enterprise,
+            session_has_personal_plan,
         )
 
-        if not enterprise_mod_filter_active():
-            return True
+        if session_id and session_has_personal_plan(session_id):
+            return False
         if is_mod_visible_for_enterprise(mid):
             return True
     except RECOVERABLE_ERRORS:

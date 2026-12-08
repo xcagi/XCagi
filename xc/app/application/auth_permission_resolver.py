@@ -74,7 +74,10 @@ def resolve_permissions(
     mod_allowed = True
     mod_reason = ""
     mid = str(mod_id or "").strip()
-    if mid and kind == "enterprise":
+    if mid and (kind == "personal" or getattr(user, "account_tier", None) == "personal"):
+        mod_allowed = False
+        mod_reason = "personal_mod_denied"
+    elif mid and kind == "enterprise":
         try:
             from app.enterprise.mod_entitlements import is_mod_visible_for_enterprise
 
