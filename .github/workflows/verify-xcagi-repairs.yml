@@ -1,4 +1,4 @@
-name: Verify XCagi repair candidates
+name: Verify integrated XCagi repairs
 
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - suite: release
-            head: 'ad5bb74f75556113f275dd58651da1e9c62b6b4a'
+            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
             backend: >-
               tests/release_gate/test_approved_website_downloads.py
               tests/release_gate/test_public_release_transaction.py
@@ -28,7 +28,7 @@ jobs:
               tests/release_gate/test_publish_release_handshake.py
             frontend: ''
           - suite: history
-            head: '449f8c44fa0507875c983784af0f1e71650b7d2f'
+            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
             backend: >-
               tests/test_application/test_super_employee_ack_fairness.py
               tests/test_application/test_super_employee_dispatch_recovery.py
@@ -38,7 +38,7 @@ jobs:
               tests/test_routes/test_mobile_super_employee_receipts.py
             frontend: ''
           - suite: admin
-            head: 'f5902c4465fe97e5b2332e20e99c637a829b97ec'
+            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
             backend: >-
               tests/test_services/test_xcmax_sync_service.py
               tests/test_services/test_xcmax_sync_dal_boundary.py
@@ -55,7 +55,7 @@ jobs:
               src/composables/adminStatusObservation.test.js
               src/components/XCmaxAdminOpsTab.admin-console.test.ts
           - suite: scm
-            head: 'cdf746155fe5cf881b32e81afc2411fdf5692db9'
+            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
             backend: >-
               tests/test_deep_mods/test_scm_procurement.py
               tests/test_deep_mods/test_scm_workspace.py
@@ -63,7 +63,7 @@ jobs:
             frontend: >-
               tests/scmSupplyPlanPage.test.js
           - suite: workbench
-            head: 'b6845bdd230779a175618556a2f1bd1e2bd13e52'
+            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
             backend: >-
               tests/test_dev/test_para_issue_dispatch.py
               tests/test_dev/test_original_pr_promotion.py
@@ -73,7 +73,14 @@ jobs:
               src/components/chat/chatFailureRecovery.test.ts
               src/api/agentRuns.test.ts
           - suite: durable
-            head: 'c45b78df3818d97e4db96179fc0f61d113191f57'
+            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
+            backend: tests/test_routes/test_platform_model_proxy.py
+            frontend: >-
+              src/api/macControl.test.ts
+              tests/macControlPanel.test.ts
+              src/components/MacControlPanel.admin-console.test.ts
+          - suite: market-head
+            head: '2a2cc82136d98e2bb284dde89308e70a7400ac10'
             backend: tests/test_routes/test_platform_model_proxy.py
             frontend: >-
               src/api/macControl.test.ts
@@ -103,7 +110,7 @@ jobs:
           read -ra targets <<< "$PYTHON_TESTS"
           uv run --no-sync pytest -q --tb=short --junitxml="$RUNNER_TEMP/backend.xml" "${targets[@]}"
       - name: Verify pinned market sources and run market receipt tests
-        if: ${{ !cancelled() && matrix.suite == 'durable' }}
+        if: ${{ !cancelled() && (matrix.suite == 'durable' || matrix.suite == 'market-head') }}
         run: |
           xc/.venv/bin/python xc/scripts/dev/modstore_contract.py --verify-repo .
           venv_python="$GITHUB_WORKSPACE/xc/.venv/bin/python"
