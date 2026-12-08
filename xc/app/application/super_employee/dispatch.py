@@ -138,6 +138,8 @@ class EmployeeDispatcher:
                 body = {"raw": resp.text[:1000]}
             if not isinstance(body, dict):
                 body = {"raw": body}
+            if "request_id" in body and body["request_id"] != request["request_id"]:
+                return self._unknown_dispatch(request, "webhook request identity mismatch")
             flags = [body.get(key) for key in ("ok", "success", "accepted")]
             accepted = (
                 200 <= resp.status_code < 300

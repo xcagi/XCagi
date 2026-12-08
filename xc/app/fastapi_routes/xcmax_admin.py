@@ -173,9 +173,14 @@ _profiles = UserProfiles(
 admin_set_user_profile = _profiles.admin_set_user_profile
 admin_list_user_profiles = _profiles.admin_list_user_profiles
 
+def _sync_remote_host() -> str:
+    # Sync sends private records and the node token only to the configured peer.
+    return os.environ.get("XCMAX_REMOTE_HOST", "").strip()
+
+
 _entitlements = AccountEntitlements(
     errors=_errors,
-    remote_host=lambda: REMOTE_HOST,
+    remote_host=_sync_remote_host,
     remote_port=lambda: REMOTE_PORT,
     valid_tiers=lambda: _VALID_TIERS,
     clean_strings=lambda value: _clean_string_list(value),
@@ -258,7 +263,7 @@ _synchronization = Synchronization(
     store=open_sync_store,
     errors=_errors,
     poll_interval=lambda: SYNC_POLL_INTERVAL_S,
-    remote_host=lambda: REMOTE_HOST,
+    remote_host=_sync_remote_host,
     remote_port=lambda: REMOTE_PORT,
     stream=lambda request, since_cursor: _sync_sse_generator(request, since_cursor),
 )
