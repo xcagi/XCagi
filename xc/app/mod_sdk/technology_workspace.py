@@ -5,25 +5,31 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from decimal import DecimalException
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.application.facades.session_facade import get_auth_service
 from app.application.tenant_workspace_prefs import enterprise_intelligence_scope
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.mods.mod_auth import get_mod_context
 from app.mod_sdk import industry_business_contract as domain
 from app.mod_sdk.construction_business import connect, record, record_page
 from app.mod_sdk.owner_workspace import owner_workspace
+from app.mod_sdk.runtime_frontend import authorized_install
 from app.mod_sdk.software_delivery import (
     VERIFIED_RETESTS,
     SupersedeDraft,
     prepare_evidence,
     register_supersession,
 )
+from app.mod_sdk.workspace_plans import ChangePlan, change_plan, plan_history
+
+PMS_WORKSPACE_API_VERSION = 1
 
 
 class CreateRecord(BaseModel):
@@ -78,20 +84,59 @@ def check_commitment_limit(
     )
 
 
-def register_workspace_routes(app, mod_id: str, path: Path) -> None:
+def workspace_access(
+    request: Request, mod_id: str, permissions: tuple[str, str] | None, *, require_mod_context: bool = True
+) -> tuple[Path, bool]:
+    """Resolve this request's enterprise ledger and its current write grant."""
+    if require_mod_context and get_mod_context(request).mod_id != mod_id:
+        raise HTTPException(403, "扩展上下文不匹配")
+    user = get_logged_in_user(request)
+    scope = enterprise_intelligence_scope(user)
+    if scope is None:
+        raise HTTPException(403, "需要有效企业账号")
+    owner, is_owner = scope
+    if permissions:
+        _, _, install_owner = authorized_install(request, mod_id)
+        if install_owner != owner:
+            raise HTTPException(403, "扩展账号与企业数据归属不一致")
+    can_edit = is_owner
+    if not is_owner:
+        if not permissions:
+            raise HTTPException(403, "需要有效企业主账号")
+        view, edit = permissions
+        codes = get_auth_service().get_user_permissions(user)
+        if view not in codes:
+            raise HTTPException(403, "缺少工作区查看权限")
+        can_edit = edit in codes
+    return owner_workspace(mod_id, owner_id=owner).file_path("business.db"), can_edit
+
+
+def verify_workspace_read(request: Request, mod_id: str, permissions: tuple[str, str], entity_id: str):
+    path, _ = workspace_access(request, mod_id, permissions, require_mod_context=False)
+    with closing(connect(path)) as conn:
+        conn.execute("SELECT code FROM business_records WHERE section=? LIMIT 1", (entity_id,)).fetchone()
+    return {"passed": True, "observations": {"tenant_ledger_readable": True}}
+
+
+def register_workspace_routes(
+    app, mod_id: str, path: Path, *, install_permissions: tuple[str, str] | None = None
+) -> None:
     contract = json.loads(path.read_text(encoding="utf-8"))
     if contract["mod_id"] != mod_id or contract["schema_version"] != 1:
         raise ValueError("Technology workspace contract identity mismatch")
     entities = {entity["id"]: entity for entity in contract["entities"]}
     router = APIRouter(prefix=f"/api/mod/{mod_id}/workspace", tags=[f"mod-{mod_id}"])
 
-    def storage(request: Request) -> Path:
-        if get_mod_context(request).mod_id != mod_id:
-            raise HTTPException(403, "扩展上下文不匹配")
-        scope = enterprise_intelligence_scope(get_logged_in_user(request))
-        if scope is None or not scope[1]:
-            raise HTTPException(403, "需要有效企业主账号")
-        return owner_workspace(mod_id, owner_id=scope[0]).file_path("business.db")
+    def access(request: Request) -> tuple[Path, bool]:
+        return workspace_access(request, mod_id, install_permissions)
+
+    def storage(grant: tuple[Path, bool] = Depends(access)) -> Path:
+        return grant[0]
+
+    def write_storage(grant: tuple[Path, bool] = Depends(access)) -> Path:
+        if not grant[1]:
+            raise HTTPException(403, "缺少工作区编辑权限")
+        return grant[0]
 
     def entity_for(entity_id: str) -> dict:
         if entity_id not in entities:
@@ -148,12 +193,13 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
         for child_id, link in completion_parents.items():
             if link["target"] != entity_id:
                 continue
-            unfinished = conn.execute(
-                "SELECT 1 FROM business_records WHERE section=? AND stage<>? "
-                "AND json_extract(data, ?)=? LIMIT 1",
-                (child_id, len(entities[child_id]["statuses"]) - 1, "$." + link["key"], code),
+            child = entities[child_id]
+            total, unfinished = conn.execute(
+                "SELECT count(*), count(*) FILTER (WHERE stage<>?) FROM business_records "
+                "WHERE section=? AND json_extract(data, ?)=?",
+                (len(child["statuses"]) - 1, child_id, "$." + link["key"], code),
             ).fetchone()
-            if unfinished is not None:
+            if unfinished or (not total and child.get("required_for_parent_completion")):
                 raise HTTPException(409, f"请先完成关联的{entities[child_id]['label']}记录")
 
     def require_open_project(conn, entity_id, values):
@@ -209,9 +255,13 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
     def present(row: sqlite3.Row, conn) -> dict:
         value = record(row)
         value.pop("executed_seq", None)
+        value.pop("initial_plan", None)
         receipt = value.pop("delivery_supersession", None)
         if receipt:
             value["supersession"] = json.loads(receipt)
+        verification = value.pop("verification", None)
+        if verification:
+            value["verification"] = json.loads(verification)
         entity_id = row["section"]
         value["status"] = entities[entity_id]["statuses"][row["stage"]]
         value["metrics"] = (
@@ -221,8 +271,11 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
         return value
 
     @router.get("")
-    def workspace(path: Path = Depends(storage)):
-        return {"name": contract["name"], "entities": contract["entities"]}
+    def workspace(grant: tuple[Path, bool] = Depends(access)):
+        result = {"name": contract["name"], "entities": contract["entities"]}
+        if install_permissions:
+            result["can_edit"] = grant[1]
+        return result
 
     @router.get("/{entity_id}")
     def list_records(entity_id: str, after: str = "", ref_field: str = "", ref_code: str = "",
@@ -239,14 +292,17 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             }
 
     @router.post("/{entity_id}", status_code=201)
-    def create(entity_id: str, body: CreateRecord, path: Path = Depends(storage)):
+    def create(entity_id: str, body: CreateRecord, path: Path = Depends(write_storage)):
         entity_for(entity_id)
         with closing(connect(path)) as conn, conn, contract_errors():
             conn.execute("BEGIN IMMEDIATE")
-            values = domain.validate_record(contract, entity_id, body.data, resolve_with(conn))
             existing = read(conn, entity_id, body.code)
+            values = domain.validate_record(
+                contract, entity_id, body.data, resolve_with(conn), check_schedule=existing is None,
+            )
             if existing is not None:
-                if json.loads(existing["data"]) != values:
+                initial = existing["initial_plan"] if "initial_plan" in existing.keys() else None
+                if json.loads(initial or existing["data"]) != values:
                     raise HTTPException(409, "业务编号已有不同记录")
                 return present(existing, conn)
             require_open_project(conn, entity_id, values)
@@ -259,7 +315,7 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             return present(read(conn, entity_id, body.code), conn)
 
     @router.patch("/{entity_id}/{code}/advance")
-    def advance(entity_id: str, code: str, body: AdvanceRecord, path: Path = Depends(storage)):
+    def advance(entity_id: str, code: str, body: AdvanceRecord, request: Request, path: Path = Depends(write_storage)):
         entity = entity_for(entity_id)
         with closing(connect(path)) as conn, conn, contract_errors():
             conn.execute("BEGIN IMMEDIATE")
@@ -285,6 +341,17 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             check_commitment_limit(
                 conn, entity, code, proposed["fields"], proposed["status"], resolve
             )
+            if proposed["status"] == entity.get("record_verification_at"):
+                if "verification" not in row.keys():
+                    conn.execute("ALTER TABLE business_records ADD COLUMN verification TEXT")
+                receipt = {
+                    "verified_by": get_logged_in_user(request).id,
+                    "verified_at": datetime.now(timezone.utc).isoformat(),
+                }
+                conn.execute(
+                    "UPDATE business_records SET verification=? WHERE section=? AND code=?",
+                    (json.dumps(receipt), entity_id, code),
+                )
             if chain and entity_id == "tests" and proposed["status"] == "executed":
                 prepare_evidence(conn)
                 # BEGIN IMMEDIATE orders executions across connections. Legacy NULLs
@@ -301,9 +368,35 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             )
             return present(read(conn, entity_id, code), conn)
 
+    if any(entity.get("editable_plan_fields") for entity in entities.values()):
+        @router.patch("/{entity_id}/{code}/plan")
+        def edit_plan(entity_id: str, code: str, body: ChangePlan,
+                      request: Request, path: Path = Depends(write_storage)):
+            entity = entity_for(entity_id)
+            with closing(connect(path)) as conn, conn, contract_errors():
+                conn.execute("BEGIN IMMEDIATE")
+                row = read(conn, entity_id, code)
+                if row is None:
+                    raise HTTPException(404, "记录不存在")
+                receipt = change_plan(
+                    conn, contract, entities, entity, row, body,
+                    resolve_with(conn), get_logged_in_user(request).id,
+                )
+                return {**present(read(conn, entity_id, code), conn), "plan_change": receipt}
+
+        @router.get("/{entity_id}/{code}/plan-history")
+        def history(entity_id: str, code: str, after: int = Query(0, ge=0, le=2**63 - 1),
+                    path: Path = Depends(storage)):
+            entity_for(entity_id)
+            with closing(connect(path)) as conn, conn:
+                conn.execute("BEGIN")
+                if read(conn, entity_id, code) is None:
+                    raise HTTPException(404, "记录不存在")
+                return plan_history(conn, entity_id, code, after)
+
     if entities.get("deliveries", {}).get("supersede_failed_drafts"):
         @router.patch("/deliveries/{code}/supersede")
-        def supersede(code: str, body: SupersedeDraft, request: Request, path: Path = Depends(storage)):
+        def supersede(code: str, body: SupersedeDraft, request: Request, path: Path = Depends(write_storage)):
             with closing(connect(path)) as conn, conn, contract_errors():
                 conn.execute("BEGIN IMMEDIATE")
                 prepare_evidence(conn)

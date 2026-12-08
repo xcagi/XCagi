@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app.db.models.inventory import (
@@ -33,8 +33,7 @@ SOURCE = Path(__file__).resolve().parents[2] / "mods" / MOD
 def floor(mod_accounts, signed_runtime_mod, monkeypatch):
     rights = {"shipment.view", "shipment.edit", "tool.inventory.inventory_count"}
     monkeypatch.setattr(
-        wms_workspace,
-        "get_auth_service",
+        "app.application.facades.session_facade.get_auth_service",
         lambda: SimpleNamespace(get_user_permissions=lambda _: rights),
     )
     root = signed_runtime_mod.install(mod_id=MOD, source=SOURCE, owner="")
@@ -123,7 +122,7 @@ def test_pick_shortage_rework_handover_and_unchanged_stock(floor, mod_accounts):
     assert client.get(URL + "/tasks?wave=W-01&status=closed").json()["total"] == 1
     stock = client.get(URL + "/stock").json()["data"]
     assert len(stock) == 1 and stock[0]["quantity"] == "7.0000"
-    with mod_accounts.sessions() as db:
+    with owned_tenant_scope(1), mod_accounts.sessions() as db:
         assert db.query(InventoryTransaction).filter_by(tenant_id=1).count() == 2
 
 
@@ -140,7 +139,7 @@ def test_stock_directories_count_preview_and_session_isolation(floor, mod_accoun
     assert preview.status_code == 200, preview.text
     assert Decimal(str(preview.json()["diff"])) == Decimal("-0.25")
     assert len(preview.json()["baseline_version"]) == 64
-    with mod_accounts.sessions() as db:
+    with owned_tenant_scope(1), mod_accounts.sessions() as db:
         assert db.get(InventoryLedger, stock["id"]).quantity == 7
     rights.remove("tool.inventory.inventory_count")
     assert client.get(URL + "/stock").json()["can_count"] is False
@@ -168,3 +167,27 @@ def test_stock_directories_count_preview_and_session_isolation(floor, mod_accoun
         ).one().entitled_mod_ids_json = "[]"
     assert client.get(URL + "/stock").status_code == 403
     assert client.get(URL + "/tasks").status_code == 403
+
+
+def test_tutorial_uses_validated_tutorial_tenant_and_requires_tenant_filter(floor, monkeypatch):
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": URL + "/stock",
+            "headers": [(b"cookie", b"session_id=mod-session-1")],
+            "state": {"tutorial_active": True, "tenant_id": 7101, "tutorial_tenant_id": 7101},
+        }
+    )
+    tutorial, actor, _ = wms_workspace.access(request)
+    assert (tutorial, actor[0]) == (7101, 1)
+    assert wms_workspace.stock_directory(tutorial)["data"] == []
+    request.state.tenant_id = 1
+    with pytest.raises(HTTPException) as wrong_scope:
+        wms_workspace.access(request)
+    assert wrong_scope.value.status_code == 403
+    request.state.tutorial_active = False
+    monkeypatch.setattr(wms_workspace, "tenant_filter_installed", lambda: False)
+    with pytest.raises(HTTPException) as disabled_filter:
+        wms_workspace.access(request)
+    assert disabled_filter.value.status_code == 503

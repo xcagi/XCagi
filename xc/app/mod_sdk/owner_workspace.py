@@ -20,6 +20,8 @@ from app.application.tenant_workspace_prefs import resolve_workspace_owner_id
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.workspace import resolve_existing_file_under_root, workspace_root
 
+WORKSPACE_PERMISSIONS_API_VERSION = 1
+
 _current_owner: ContextVar[str | None] = ContextVar("mod_workspace_owner", default=None)
 _MOD_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,95}\Z")
 
@@ -28,6 +30,14 @@ def validate_mod_id(mod_id: str) -> str:
     if not isinstance(mod_id, str) or not _MOD_ID.fullmatch(mod_id):
         raise HTTPException(400, "无效的扩展包编号")
     return mod_id
+
+
+def workspace_actor_permissions(request: Request):
+    """Resolve the active session and its current host RBAC grants."""
+    from app.application.facades.session_facade import get_auth_service
+
+    user = get_logged_in_user(request)
+    return user, set(get_auth_service().get_user_permissions(user))
 
 
 def authenticated_owner(request: Request) -> str:

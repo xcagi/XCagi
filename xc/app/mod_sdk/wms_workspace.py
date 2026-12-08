@@ -5,7 +5,6 @@ from decimal import Decimal
 from fastapi import HTTPException, Request
 from sqlalchemy import and_, or_
 
-from app.application.facades.session_facade import get_auth_service
 from app.db.models.inventory import (
     InventoryLedger,
     InventoryTransaction,
@@ -14,9 +13,10 @@ from app.db.models.inventory import (
 )
 from app.db.models.product import Product
 from app.db.session import get_db
+from app.db.tenant_filter import tenant_filter_installed
 from app.domain.shared_services.inventory_service import InventoryService
-from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.tenant_scope import owned_tenant_scope
+from app.mod_sdk.owner_workspace import workspace_actor_permissions
 from app.mod_sdk.runtime_frontend import authorized_install
 
 WMS_WORKSPACE_API_VERSION = 1
@@ -24,14 +24,23 @@ MOD_ID = "xcagi-wms"
 
 
 def access(request: Request, *, edit=False, count=False):
-    user = get_logged_in_user(request)
+    _, manifest, _ = authorized_install(request, MOD_ID)
+    user, permissions = workspace_actor_permissions(request)
     tenant = getattr(user, "tenant_id", None)
     if type(tenant) is not int or tenant < 1 or type(user.id) is not int or user.id < 1:
         raise HTTPException(403, "仓储作业需要已绑定企业的具名账号")
-    _, manifest, _ = authorized_install(request, MOD_ID)
+    if getattr(request.state, "tutorial_active", False) is True:
+        tenant = getattr(request.state, "tutorial_tenant_id", None)
+        if (
+            type(tenant) is not int
+            or tenant <= 0
+            or tenant != getattr(request.state, "tenant_id", None)
+        ):
+            raise HTTPException(403, "无法确认仓储演练的数据范围")
+    if not tenant_filter_installed():
+        raise HTTPException(503, "企业库存数据隔离尚未就绪")
     if MOD_ID not in manifest.get("required_entitlement_mod_ids", ()):
         raise HTTPException(403, "仓储扩展缺少其必需的权益声明")
-    permissions = set(get_auth_service().get_user_permissions(user))
     can_edit = "shipment.edit" in permissions and (
         not count or "tool.inventory.inventory_count" in permissions
     )
@@ -188,13 +197,18 @@ def count_preview(tenant, actor, ledger_id, actual):
 
 
 def count_confirm(request, tenant, actor, ledger_id, actual, baseline, request_id):
+    from starlette.datastructures import MutableHeaders
+
     from app.fastapi_routes.tools_execute import run_tools_execute_agent
 
+    # Approval and recovery recheck the captured session's WMS entitlement.
+    scope = {**request.scope, "headers": list(request.scope["headers"])}
+    MutableHeaders(scope=scope)["X-XCAGI-Active-Mod-Id"] = MOD_ID
     with owned_tenant_scope(tenant):
         params = _count_params(tenant, ledger_id, actual, actor)
         params.update(confirmed=True, expected_baseline_version=baseline)
         return run_tools_execute_agent(
-            request=request,
+            request=Request(scope),
             body={
                 "tool_id": "inventory",
                 "action": "inventory_count",

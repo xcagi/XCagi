@@ -1,9 +1,11 @@
 """A registered count must reconcile to its own tenant's committed adjustment."""
 
+import json
 from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -14,15 +16,28 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
 from app.application.rbac_app_service import RbacAppService
 from app.db.models import InventoryLedger, InventoryTransaction, Product, Warehouse
 from app.db.models.approval import ApprovalRequest
+from app.db.models.user import Session as LoginSession
+from app.domain.shared_services.ai_action_audit_service import ensure_ai_action_audit_table
 from app.fastapi_routes import approval
 from app.infrastructure.tenant_scope import tenant_scope
 from app.mod_sdk import wms_workspace
 from app.mod_sdk.mods_bus import import_mod_backend_py
-from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.backend_ci_isolation import trusted_actors_on_engine
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
+@pytest.fixture
+def trusted_actor(monkeypatch, admission_sessions):
+    with admission_sessions() as db:
+        engine = db.get_bind()
+    # TestClient mounts only these routers; create the production startup audit table.
+    ensure_ai_action_audit_table(engine)
+    yield from trusted_actors_on_engine(engine, monkeypatch)
+
+
+@pytest.mark.parametrize("revoke", [False, True], ids=["approved", "revoked"])
 def test_confirmed_inventory_count_is_approved_posted_verified_and_replayed(
-    trusted_actor, monkeypatch, tmp_path
+    trusted_actor, monkeypatch, tmp_path, revoke
 ):
     monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_DB_PATH", str(tmp_path / "audit.sqlite"))
@@ -40,6 +55,11 @@ def test_confirmed_inventory_count_is_approved_posted_verified_and_replayed(
         ],
     )
     actor = trusted_actor(user_id=7, role="wms_counter", tenant_id=7)
+    with actor.factory.begin() as db:
+        session = db.get(LoginSession, actor.session_row_id)
+        session.tenant_id = actor.tenant_id
+        session.market_user_id = actor.user_id
+        session.entitled_mod_ids_json = json.dumps(["xcagi-wms"])
     runs = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     tasks = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
     monkeypatch.setattr(
@@ -102,7 +122,11 @@ def test_confirmed_inventory_count_is_approved_posted_verified_and_replayed(
         assert (
             client.post(stock_url + "/count", json=body, headers=viewer.headers).status_code == 403
         )
-        initial = client.post(stock_url + "/count", json=body)
+        initial = client.post(
+            stock_url + "/count",
+            json=body,
+            headers={"X-XCAGI-Active-Mod-Id": "stale-client-selection"},
+        )
         assert initial.status_code == 202, initial.text
         response = initial.json()
         assert response["pending_approval"], response
@@ -115,9 +139,22 @@ def test_confirmed_inventory_count_is_approved_posted_verified_and_replayed(
                 .one()
                 .id
             )
+        pending = runs.get(run_id)
+        binding = pending.metadata["runtime_context"]["_mod_authorization"]
+        assert binding["mod_id"] == "xcagi-wms"
+        if revoke:
+            with actor.factory.begin() as db:
+                db.get(LoginSession, actor.session_row_id).entitled_mod_ids_json = "[]"
         approved = client.post(f"/api/approval/requests/{request_id}/approve", json={})
-        assert approved.status_code == 200, approved.text
+        if revoke:
+            assert 200 < approved.status_code < 500, approved.text
+            assert runs.get(run_id).status != "completed"
+            with actor.factory() as db:
+                assert db.query(InventoryTransaction).count() == 0
+                assert db.query(InventoryLedger).one().quantity == 10
+            return
         run = runs.get(run_id)
+        assert approved.status_code == 200, (run.status, run.error)
         assert run.status == "completed", (run.status, run.final_output, run.steps[0])
         verification = run.final_output["verification"]["steps"][0]
         assert (
