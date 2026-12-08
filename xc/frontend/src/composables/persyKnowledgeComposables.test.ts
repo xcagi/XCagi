@@ -197,6 +197,89 @@ describe('Persy knowledge composables', () => {
     expect(recall.answerText.value).toBe('回退答案')
   })
 
+  function receiptRecall(dataset = 'office-docking') {
+    const onRecallCommitted = vi.fn()
+    const recall = usePersyRecallQuery({
+      activeDatasetId: ref(dataset),
+      adminOmniscient: computed(() => false),
+      omniscientQueryEnabled: ref(false),
+      refreshMemories: vi.fn().mockResolvedValue(undefined),
+      refreshGraph: vi.fn().mockResolvedValue(undefined),
+      onRecallCommitted,
+    })
+    recall.queryText.value = '退款流程'
+    return { recall, onRecallCommitted }
+  }
+
+  it.each([
+    { name: 'permission refusal', meta: { success: false }, done: { answer: '权限不足', no_answer: true } },
+    { name: 'invalid filter', meta: { success: false }, done: { answer: '非法条件', no_answer: true } },
+    { name: 'missing meta', meta: undefined, done: { answer: '误成功', no_answer: true } },
+    { name: 'failed terminal', meta: { success: true, chunks: [{ source: 'partial' }] }, done: { success: false, message: '终态失败' } },
+  ])('does not commit a failed stream: $name', async ({ meta, done }) => {
+    mocks.queryStream.mockImplementationOnce(async (_payload, handlers) => {
+      if (meta !== undefined) handlers.onMeta?.(meta)
+      handlers.onDelta?.('失败流文本')
+      handlers.onDone?.(done)
+    })
+    const { recall, onRecallCommitted } = receiptRecall()
+    await recall.queryKnowledge()
+    expect(recall.queryError.value).toContain('知识检索失败')
+    expect(recall.queryMessage.value).toBe('')
+    expect(recall.answerText.value).toBe('')
+    expect(recall.resultChunks.value).toEqual([])
+    expect(recall.recallState.value).toBeNull()
+    expect(onRecallCommitted).not.toHaveBeenCalled()
+    expect(mocks.query).not.toHaveBeenCalled()
+  })
+
+  it('commits a successful empty refusal as a legitimate no-answer', async () => {
+    mocks.queryStream.mockImplementationOnce(async (_payload, handlers) => {
+      handlers.onMeta?.({ success: true, chunks: [] })
+      handlers.onDone?.({ answer: '无匹配', no_answer: true })
+    })
+    const { recall, onRecallCommitted } = receiptRecall()
+    await recall.queryKnowledge()
+    expect(recall.queryError.value).toBe('')
+    expect(recall.queryMessage.value).toBe('未检索到相关知识')
+    expect(recall.noAnswer.value).toBe(true)
+    expect(onRecallCommitted).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears provisional evidence when streaming and fallback both fail', async () => {
+    mocks.queryStream.mockImplementationOnce(async (_payload, handlers) => {
+      handlers.onMeta?.({ success: true, chunks: [{ source: 'partial' }] })
+      handlers.onDelta?.('partial')
+      throw new Error('stream interrupted')
+    })
+    mocks.query.mockRejectedValueOnce(new Error('fallback interrupted'))
+    const { recall, onRecallCommitted } = receiptRecall()
+    await recall.queryKnowledge()
+    expect(recall.queryError.value).toContain('fallback interrupted')
+    expect(recall.answerText.value).toBe('')
+    expect(recall.resultChunks.value).toEqual([])
+    expect(onRecallCommitted).not.toHaveBeenCalled()
+    expect(mocks.query).toHaveBeenCalledTimes(1)
+  })
+
+  it('labels partial success when only memory recall returns evidence', async () => {
+    mocks.queryStream.mockImplementationOnce(async (_payload, handlers) => {
+      handlers.onMeta?.({ success: false, grounding: 0, answer_grounded: false })
+      handlers.onDone?.({ answer: '权限不足', no_answer: true })
+    })
+    const memoryChunk = { source: 'memory', text: '周五交付', metadata: { memory_id: 'm1' } }
+    mocks.queryMemories.mockResolvedValueOnce({ success: true, chunks: [memoryChunk] })
+    const { recall, onRecallCommitted } = receiptRecall('persy-knowledge')
+    await recall.queryKnowledge()
+    expect(recall.resultChunks.value).toEqual([memoryChunk])
+    expect(recall.queryMessage.value).toContain('仅为长期记忆')
+    expect(recall.answerText.value).not.toContain('权限不足')
+    expect(recall.grounding.value).toBeNull()
+    expect(recall.answerGrounded.value).toBeNull()
+    expect(recall.noAnswer.value).toBe(false)
+    expect(onRecallCommitted).toHaveBeenCalledTimes(1)
+  })
+
   it('queries every dataset when cross-dataset recall is enabled', async () => {
     mocks.multiQuery.mockResolvedValue({
       success: true,

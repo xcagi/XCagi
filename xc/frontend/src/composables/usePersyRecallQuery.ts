@@ -99,28 +99,37 @@ export function usePersyRecallQuery(options: {
             await knowledgeBaseApi.queryStream(payload, {
               onMeta: (data) => {
                 meta = data
-                if (Array.isArray(data.chunks)) {
+                if (data.success === true && Array.isArray(data.chunks)) {
                   resultChunks.value = data.chunks as KnowledgeBaseChunk[]
                 }
               },
               onDelta: (text) => {
                 streamed += text
-                answerText.value = streamed
+                if (meta.success === true) answerText.value = streamed
               },
               onDone: (data) => {
                 done = data
               },
             })
+            const success = meta.success === true && done.success !== false
             knowledge = {
               ...(meta as unknown as KnowledgeBaseQueryResponse),
               ...(done as unknown as KnowledgeBaseQueryResponse),
-              success: true,
+              success,
               dataset_id: activeDatasetId.value,
               chunks: Array.isArray(meta.chunks)
                 ? (meta.chunks as KnowledgeBaseChunk[])
                 : [],
+              ...(!success ? {
+                message: typeof meta.message === 'string' ? meta.message
+                  : typeof done.message === 'string' ? done.message
+                    : meta.success === false && typeof done.answer === 'string' ? done.answer
+                      : '知识库检索失败或缺少成功回执',
+              } : {}),
             }
           } catch {
+            resultChunks.value = []
+            answerText.value = ''
             knowledge = await knowledgeBaseApi.query(payload)
           }
         } else {
@@ -160,21 +169,26 @@ export function usePersyRecallQuery(options: {
         .slice(0, boundedTopK * 2)
       lastQuery.value = query
       resultChunks.value = mergedChunks
-      answerText.value = normalizeAnswer(knowledge?.answer, resultChunks.value.length)
-      grounding.value = typeof knowledge?.grounding === 'number' ? knowledge.grounding : null
+      const successfulKnowledge = knowledge?.success ? knowledge : null
+      answerText.value = normalizeAnswer(successfulKnowledge?.answer, resultChunks.value.length)
+      grounding.value = typeof successfulKnowledge?.grounding === 'number' ? successfulKnowledge.grounding : null
       answerGrounded.value =
-        typeof knowledge?.answer_grounded === 'boolean' ? knowledge.answer_grounded : null
-      noAnswer.value = knowledge?.no_answer === true
+        typeof successfulKnowledge?.answer_grounded === 'boolean' ? successfulKnowledge.answer_grounded : null
+      noAnswer.value = successfulKnowledge?.no_answer === true
       const recalledMemoryCount = mergedChunks.filter((chunk) => isMemoryChunk(chunk)).length
       if (!answerText.value && recalledMemoryCount) {
         answerText.value = `已从长期记忆中召回 ${recalledMemoryCount} 条相关事实。`
       }
-      queryMessage.value = resultChunks.value.length ? '' : '未检索到相关知识'
+      queryMessage.value = !successfulKnowledge
+        ? '知识库检索失败，以下仅为长期记忆召回结果。'
+        : resultChunks.value.length ? '' : '未检索到相关知识'
       onRecallCommitted()
       if (recalledMemoryCount) {
         await Promise.allSettled([refreshMemories(), refreshGraph()])
       }
     } catch (error) {
+      answerText.value = ''
+      resultChunks.value = []
       queryError.value = `知识检索失败：${errorText(error)}。请再次发送当前问题重试。`
     } finally {
       querying.value = false
