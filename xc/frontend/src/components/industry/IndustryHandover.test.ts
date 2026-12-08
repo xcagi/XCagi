@@ -44,3 +44,39 @@ it('records the disposition on the original discrepancy and reads it back', asyn
     wrapper.unmount()
   }
 })
+
+
+it('preserves exact applied filters while paging and clears them on reset', async () => {
+  const modId = 'wholesale-distribution-industry'
+  const base = '/api/mod/' + modId + '/handovers'
+  const workflow = {title: '经销交付', source: 'ERP 出货单号', receiver: '经销商', units: ['件']}
+  const row = {code: 'D-1', subject: '商品', unit: '件', status: 'open', outstanding: '3'}
+  const page = {workflow, records: [row], next_after: null}
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockClear()
+  fetch.mockResolvedValueOnce(Response.json(page))
+    .mockResolvedValueOnce(Response.json({...page, next_after: 'D-1'}))
+    .mockResolvedValueOnce(Response.json({...page, records: [{...row, code: 'D-2'}]}))
+    .mockResolvedValueOnce(Response.json(page))
+  const wrapper = mount(IndustryHandover, {props: {modId}})
+  try {
+    await flushPromises()
+    await wrapper.get('[name="source_filter"]').setValue('ERP/1')
+    await wrapper.get('[name="receiver_filter"]').setValue('Dealer A')
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+    expect(fetch.mock.calls[1][0]).toBe(base + '?source_ref=ERP%2F1&receiver=Dealer+A')
+    await wrapper.get('[name="source_filter"]').setValue('unsubmitted')
+    const more = wrapper.findAll('button').find(b => b.text() === '加载更多')!
+    await more.trigger('click')
+    await flushPromises()
+    expect(fetch.mock.calls[2][0]).toBe(base + '?after=D-1&source_ref=ERP%2F1&receiver=Dealer+A')
+    expect(wrapper.text()).toContain('D-2')
+    await wrapper.get('button[type="button"]').trigger('click')
+    await flushPromises()
+    expect(fetch.mock.calls[3][0]).toBe(base)
+    expect(wrapper.text()).not.toContain('D-2')
+  } finally {
+    wrapper.unmount()
+  }
+})
