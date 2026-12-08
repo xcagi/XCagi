@@ -126,6 +126,10 @@ def _validate(plan: dict[str, Any]) -> None:
             ):
                 raise ValueError("invalid_browser_popup_tab")
             tabs.add(opened)
+        if "chooser_origin" in step:
+            if step["action"] != "upload" or step.get("frame") or opened or step.get("confirm"):
+                raise ValueError("invalid_file_chooser_scope")
+            canonical_origin(step["chooser_origin"], configured=True)
         if step.get("confirm") is not None:
             if step["action"] != "click" or step.get("frame") or step.get("open_tab"):
                 raise ValueError("unexpected_browser_confirm")
@@ -173,6 +177,7 @@ async def execute_browser_plan(
     deadline_monotonic: float,
     executable_path: str | None = None,
     before_action: Callable[[], None] | None = None,
+    recheck_upload: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Execute once, verify explicitly, and release this run's isolated context.
 
@@ -204,6 +209,8 @@ async def execute_browser_plan(
     crashed = False
     active_confirm: tuple[Any, dict, dict] | None = None
     dialog_blocked = False
+    chooser_page: Page | None = None
+    chooser_event: Any = None
     navigation: ExplicitGetNavigation | None = None
 
     def require_allowed(url: str) -> None:
@@ -414,7 +421,15 @@ async def execute_browser_plan(
             nonlocal crashed
             crashed = True
 
+        def on_chooser(event: Any) -> None:
+            nonlocal chooser_event
+            if new_page is not chooser_page or chooser_event is not None:
+                blocked.add("unexpected_file_chooser")
+            else:
+                chooser_event = event
+
         new_page.on("crash", on_crash)
+        new_page.on("filechooser", on_chooser)
 
         async def navigated(frame: Any) -> None:
             if frame == new_page.main_frame and frame.url != "about:blank":
@@ -522,6 +537,10 @@ async def execute_browser_plan(
                             timeout = _timeout(deadline_monotonic)
                             action = step["action"]
                             locator = _locator(page, step["locator"], step.get("frame"))
+                            trigger = None
+                            if "chooser_origin" in step:
+                                trigger = await locator.element_handle(timeout=timeout)
+                                check_network(step.get("tab", "main"))
                             receipt = {"index": index, "action": action, "status": "running"}
                             if "tab" in step:
                                 receipt["tab"] = step["tab"]
@@ -537,19 +556,54 @@ async def execute_browser_plan(
                                     download, {"step_index": index, "tab": step.get("tab", "main")}
                                 )
                             elif action == "upload":
-                                await locator.set_input_files(
-                                    [
-                                        {
-                                            "name": file["name"],
-                                            "mimeType": file.get(
-                                                "mime_type", "application/octet-stream"
-                                            ),
-                                            "buffer": file["buffer"],
-                                        }
-                                        for file in step["files"]
-                                    ],
-                                    timeout=timeout,
-                                )
+                                files = [
+                                    {
+                                        "name": file["name"],
+                                        "mimeType": file.get(
+                                            "mime_type", "application/octet-stream"
+                                        ),
+                                        "buffer": file["buffer"],
+                                    }
+                                    for file in step["files"]
+                                ]
+                                if "chooser_origin" not in step:
+                                    await locator.set_input_files(files, timeout=timeout)
+                                else:
+                                    origin = canonical_origin(
+                                        step["chooser_origin"], configured=True
+                                    )
+                                    if (
+                                        before_action is None
+                                        or recheck_upload is None
+                                        or _origin(page.url) != origin
+                                    ):
+                                        raise BrowserPolicyError("file_chooser_scope_mismatch")
+                                    chooser_event = None
+                                    chooser_page = page
+                                    try:
+                                        async with page.expect_file_chooser(
+                                            timeout=timeout
+                                        ) as pending:
+                                            await trigger.click(timeout=timeout)
+                                        chooser = await pending.value
+                                        frame = await chooser.element.owner_frame()
+                                        active = check_network(step.get("tab", "main"))
+                                        if (
+                                            chooser is not chooser_event
+                                            or chooser.page is not active
+                                            or frame != active.main_frame
+                                            or _origin(active.url) != origin
+                                        ):
+                                            raise BrowserPolicyError(
+                                                "file_chooser_identity_mismatch"
+                                            )
+                                        recheck_upload(index)
+                                        before_action()
+                                        await chooser.set_files(
+                                            files, timeout=_timeout(deadline_monotonic)
+                                        )
+                                    finally:
+                                        chooser_page = None
                             elif action == "click" and step.get("open_tab") is not None:
                                 alias = step["open_tab"]
                                 opening_tab = alias
@@ -592,6 +646,14 @@ async def execute_browser_plan(
                                 await locator.set_checked(step["value"], timeout=timeout)
                             else:
                                 await getattr(locator, action)(step["value"], timeout=timeout)
+                            if action in {"click", "dblclick"} and any(
+                                "chooser_origin" in candidate for candidate in plan["steps"]
+                            ):
+                                # Chromium delivers native chooser events asynchronously after a click.
+                                # Finish a renderer task before admitting another approved action.
+                                await page.evaluate(
+                                    "() => new Promise(done => setTimeout(done, 0))"
+                                )
                             check_network()
                             receipt["verification"] = await verify(step.get("verify", []))
                             receipt["status"] = "completed"

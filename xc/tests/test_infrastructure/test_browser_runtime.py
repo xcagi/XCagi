@@ -148,6 +148,65 @@ def test_form_receipt_upload_and_durable_download(website, browser_executable, t
     assert any(item["mime_type"] == "image/png" for item in result["artifacts"])
 
 
+@pytest.mark.parametrize(
+    "case", ["approved", "wrong_origin", "revoked", "undeclared", "duplicate", "missing"]
+)
+def test_dynamic_file_chooser_uses_only_approved_bytes(website, browser_executable, tmp_path, case):
+    origin, state = website
+    data = b"controlled attachment bytes"
+    step = {
+        "action": "upload",
+        "locator": {"selector": "#attach"},
+        "chooser_origin": "https://other.example" if case == "wrong_origin" else origin,
+        "files": [{"name": "proof.txt", "buffer": data}],
+    }
+    if case == "undeclared":
+        step = {"action": "click", "locator": {"selector": "#attach"}}
+    if case == "missing":
+        step["locator"] = {"selector": "#state"}
+    steps = [step]
+    if case == "duplicate":
+        step["verify"] = [text_check("#state", "received")]
+        steps.append({"action": "click", "locator": {"selector": "#attach"}})
+        steps.append(step)
+    checks = []
+
+    def recheck(index):
+        assert index == 0
+        checks.append(index)
+        if case == "revoked":
+            raise PermissionError("fixture artifact revoked")
+
+    result = asyncio.run(
+        execute_browser_plan(
+            {
+                "url": origin + "/chooser",
+                "steps": steps,
+                "verify": [text_check("#state", "received")],
+            },
+            artifact_dir=tmp_path,
+            allowed_origins=frozenset([origin]),
+            executable_path=browser_executable,
+            deadline_monotonic=time.monotonic() + 10,
+            before_action=lambda: None,
+            recheck_upload=recheck,
+        )
+    )
+    assert result["verified"] is (case == "approved"), result
+    assert "controlled attachment bytes" not in json.dumps(result)
+    if case == "approved":
+        assert state["submissions"] == [("proof.txt", hashlib.sha256(data).hexdigest())]
+        assert result["steps"][0]["status"] == "completed"
+        assert checks == [0]
+    else:
+        assert not result["success"] and not result["retryable"]
+        expected = [("proof.txt", hashlib.sha256(data).hexdigest())] if case == "duplicate" else []
+        assert state["submissions"] == expected
+        if case == "duplicate":
+            assert checks == [0]
+            assert all(receipt["status"] != "completed" for receipt in result["steps"][2:])
+
+
 @pytest.mark.parametrize(("expected", "submit"), [("false", True), ("true", False)])
 def test_checkbox_readback_gates_form_submission(
     website, browser_executable, tmp_path, expected, submit
@@ -992,13 +1051,19 @@ def test_changing_native_confirm_invalidates_original_approval_hash(change):
     spec = {"origin": "https://a.test", "decision": "accept", "message_sha256": "a" * 64}
     step = {"action": "click", "locator": {"selector": "#button"}, "confirm": spec}
     plan = {"url": "https://a.test", "steps": [step], "verify": [text_check("#state", "ok")]}
+
     def params_hash():
         params = BrowserExecute.model_validate(plan).model_dump(exclude_none=True)
-        return _params_hash(AgentStep(node_id="review", tool_id="browser", action="execute", params=params))
+        return _params_hash(
+            AgentStep(node_id="review", tool_id="browser", action="execute", params=params)
+        )
 
     expected = params_hash()
-    field, value = {"origin": ("origin", "https://b.test"), "decision": ("decision", "dismiss"),
-                    "message": ("message_sha256", "b" * 64)}[change]
+    field, value = {
+        "origin": ("origin", "https://b.test"),
+        "decision": ("decision", "dismiss"),
+        "message": ("message_sha256", "b" * 64),
+    }[change]
     spec[field] = value
     assert params_hash() != expected
 
