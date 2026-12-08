@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -16,6 +16,7 @@ from app.application.group_chat.constants import (
     _XIAOC_ASSISTANT_ID,
 )
 from app.mod_sdk.assistant_ssot import xiaoc_display_name
+from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.time import utc_now_iso
 
@@ -128,14 +129,20 @@ def _member_public_shape(member: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _active_group_members(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in rows
+        if isinstance(row, dict) and not is_retired_duty_employee_id(row.get("employee_id"))
+    ]
+
+
 def _with_required_group_members(
     members: list[dict[str, Any]], assistant_name: str = ""
 ) -> list[dict[str, Any]]:
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
-    for member in [_xiaoc_assistant_member(assistant_name), *members]:
-        if not isinstance(member, dict):
-            continue
+    for member in [_xiaoc_assistant_member(assistant_name), *_active_group_members(members)]:
         shaped = _member_public_shape(member)
         employee_id = shaped["employee_id"]
         if not employee_id or employee_id in seen:
