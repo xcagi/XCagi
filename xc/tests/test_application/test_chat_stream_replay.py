@@ -237,14 +237,18 @@ async def test_idle_local_replay_maintenance_prunes_without_requests(monkeypatch
     clock[0] += 10
 
     async def wait_for_prune():
-        while len(replay._touched) > 1:
+        while True:
+            with replay._lock:
+                if set(replay._touched) == {active}:
+                    return
             await asyncio.sleep(0.01)
 
     async with replay.local_replay_maintenance():
         await asyncio.wait_for(wait_for_prune(), timeout=2)
-        assert set(replay._events) == {active}
-        assert not replay._status
-        assert set(replay._touched) == {active}
+        with replay._lock:
+            assert set(replay._events) == {active}
+            assert not replay._status
+            assert set(replay._touched) == {active}
         assert replay.events_after("active")[0]["payload"] == {"text": "running"}
 
     # After leaving the host lifetime no independent cleanup keeps running.
