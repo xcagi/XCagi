@@ -121,7 +121,7 @@ jobs:
         with:
           name: desktop-soak-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desktop-soak-${{ github.run_id }}-${{ github.run_attempt }}/${{ matrix.platform }}.json
-          retention-days: 120
+          retention-days: 90
           if-no-files-found: error
 
   aggregate:
@@ -144,6 +144,7 @@ jobs:
           merge-multiple: true
       - name: Recompute measurement verdict without certifying machine provenance
         if: always()
+        working-directory: xc
         env:
           RELEASE_SHA: ${{ inputs.release_sha }}
           PRODUCT_VERSION: ${{ inputs.product_version }}
@@ -161,5 +162,5 @@ jobs:
           name: xcagi-desktop-soak
           path: ${{ runner.temp }}/desktop-soak
           overwrite: true
-          retention-days: 120
+          retention-days: 90
           if-no-files-found: error

@@ -1,7 +1,7 @@
 name: Publish Release
 
 # Build All Packages already retains immutable per-platform candidate artifacts.
-# Automatic promotion requires a complete, explicitly accepted and authorized catalog cohort.
+# Successful signed main builds publish automatically; device acceptance is recorded after publication.
 # Completed main builds also feed the existing management/server updater.
 on:
   workflow_run:
@@ -12,7 +12,7 @@ on:
     branches: [main]
     paths: [xc/config/download_release.json]
   schedule:
-    - cron: "17 * * * *" # Reconcile approved deliveries after transient failures.
+    - cron: "17 * * * *" # Reconcile successful builds after transient failures.
   workflow_dispatch:
     inputs:
       run_id:
@@ -52,7 +52,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: xc
-      - name: Resolve website promotion from current approval records
+      - name: Resolve website promotion from trusted main builds
         id: resolve
         env:
           EVENT: ${{ github.event_name }}
@@ -61,6 +61,7 @@ jobs:
           EVENT_RUN: ${{ github.event.workflow_run.id }}
           EVENT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           EVENT_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ "$EVENT" == workflow_dispatch ]]; then
@@ -69,25 +70,58 @@ jobs:
             exit 0
           fi
           PYTHONPATH=xc/scripts/package python3 - <<'PY'
+          import base64
           import json
           import os
           import re
+          import subprocess
+          import tempfile
           import time
           from pathlib import Path
           from urllib.request import urlopen
-          from stage_approved_downloads import select_approved_build, public_cohort_matches
+          import stage_approved_downloads  # supplies the existing release catalog import path
 
           catalog = json.loads(Path("xc/config/download_release.json").read_text())
-          identity = select_approved_build(catalog)
-          if not identity:
-              print("No complete authorized original cohort; preserve the current public release.")
+          from xcagi_common.release_catalog import release_inventory_errors
+          from sys import path
+          path.insert(0, "xc/scripts/dev")
+          from verify_version_anchors import canonical_version
+
+          errors = release_inventory_errors(catalog)
+          if errors:
+              raise ValueError("; ".join(errors))
+          release = catalog["release_history"][0]
+          version = canonical_version()
+          if release["publication_state"] == "withdrawn":
               raise SystemExit(0)
-          version, sha, run, attempt = identity
-          if os.environ["EVENT"] == "workflow_run" and (
-              sha, run, attempt
-          ) != tuple(os.environ[key] for key in ("EVENT_SHA", "EVENT_RUN", "EVENT_ATTEMPT")):
-              print("This build is not the approved cohort; await catalog reconciliation.")
-              raise SystemExit(0)
+          if (catalog["download_version"], catalog["version_lock"], release["version"]) != (version,) * 3:
+              raise ValueError("catalog/source version mismatch")
+          def api(endpoint):
+              return json.loads(subprocess.check_output(["gh", "api", endpoint], text=True))
+          repo = os.environ["GITHUB_REPOSITORY"]
+          def source_version(sha):
+              data = api(f"repos/{repo}/contents/xc/VERSION.md?ref={sha}")
+              with tempfile.TemporaryDirectory() as directory:
+                  source = Path(directory) / "VERSION.md"
+                  source.write_bytes(base64.b64decode(data["content"]))
+                  return canonical_version(source)
+          if os.environ["EVENT"] == "workflow_run":
+              sha, run, attempt = (os.environ[key] for key in ("EVENT_SHA", "EVENT_RUN", "EVENT_ATTEMPT"))
+              if source_version(sha) != version:
+                  print("Completed build is not for the current product version.")
+                  raise SystemExit(0)
+          else:
+              # Retry the most recent successful original of this version, never a newer or older version.
+              builds = api(f"repos/{repo}/actions/workflows/build-all-packages.yml/runs?branch=main&event=workflow_dispatch&status=success&per_page=30")
+              identity = next(((b["head_sha"], str(b["id"]), str(b["run_attempt"]))
+                               for b in builds["workflow_runs"]
+                               if b["head_repository"]["full_name"] == repo
+                               and source_version(b["head_sha"]) == version), None)
+              if not identity:
+                  print("No successful build for the current version.")
+                  raise SystemExit(0)
+              sha, run, attempt = identity
+          identity = (version, sha, run, attempt)
           def read_public(path):
               with urlopen(f"https://xiu-ci.com/{path}?reconcile={time.time_ns()}", timeout=30) as response:
                   data = response.read(4 * 1024 * 1024 + 1)
@@ -103,10 +137,19 @@ jobs:
               raise SystemExit(0)
           if current == version:
               manifest = read_public(f"xcagi-v{version}/manifest.json")
-              if not public_cohort_matches(catalog, identity, pointer, manifest):
-                  raise ValueError("same public version has conflicting original identity; reconcile before retry")
-              print("Exact original cohort already publicly published; no work needed.")
-              raise SystemExit(0)
+              if (pointer.get("git_sha") != manifest.get("git_sha")
+                  or pointer.get("build_workflow_run_id") != manifest.get("build_workflow_run_id")
+                  or manifest.get("version") != current
+                  or not (pointer.get("release_ready") is True and manifest.get("release_ready") is True)):
+                  raise ValueError("same public version has inconsistent public identity; reconcile before retry")
+              # A website-only publication may acquire OTA metadata from the
+              # very same retained original. Never replace an existing build.
+              if (manifest.get("channels", {}).get("auto_update")
+                  and set(manifest.get("update_metadata_signatures", {})) >= {"win", "mac"}):
+                  print("Current version and both OTA feeds already published.")
+                  raise SystemExit(0)
+              if (pointer.get("git_sha"), str(pointer.get("build_workflow_run_id"))) != (sha, run):
+                  raise ValueError("website-only release must reuse its exact original build for OTA migration")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"ready=true\nrun_id={run}\nrun_attempt={attempt}", file=output)
           PY
@@ -308,26 +351,54 @@ jobs:
             jq -e --argjson id "$(basename "$cached" .zip)" '.[] | select(.id == $id)' \
               "$RUNNER_TEMP/build-artifacts.json" >/dev/null || rm -f "$cached"
           done
+      - name: Install existing metadata signing dependencies
+        run: uv pip install --python "$(command -v python3)" cryptography PyYAML
       - name: Stage installers and generate manifests
         env:
           VERSION: ${{ steps.version.outputs.version }}
           BUILT_AT: ${{ steps.identity.outputs.built }}
           RELEASE_SHA: ${{ steps.identity.outputs.sha }}
+          XCAGI_UPDATE_ED25519_PRIVATE_KEY: ${{ secrets.XCAGI_UPDATE_ED25519_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           stage="stage/xcagi-v${VERSION}/enterprise"
           mkdir -p "$stage"
-          approval=()
-          if [[ "$PUBLICATION_EVENT" != workflow_dispatch ]]; then approval=(--require-approved); fi
           python3 xc/scripts/package/stage_approved_downloads.py \
             --catalog xc/config/download_release.json --artifacts artifacts --stage "$stage" \
-            --version "$VERSION" --sha "$RELEASE_SHA" --run "$RUN_ID" --attempt "$RUN_ATTEMPT" ${approval[@]+"${approval[@]}"}
+            --version "$VERSION" --sha "$RELEASE_SHA" --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --native-release
+          jq -e --arg v "$VERSION" '
+            (.windows_interim_release | (.test_only != true or .version != $v)) and
+            ([.release_history[0].deliveries[]? | select(.channel == "stable-ota" and .state == "withdrawn")] | length == 0)
+          ' xc/config/download_release.json >/dev/null
+          python3 xc/scripts/package/stage_desktop_ota.py \
+            --artifacts artifacts --stage "$stage" --version "$VERSION" --sha "$RELEASE_SHA" \
+            --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --built-at "$BUILT_AT"
+          unset XCAGI_UPDATE_ED25519_PRIVATE_KEY
+          # Bind work-order links to the previous actual public pointer, not
+          # the source candidate catalog. On same-build retries retain original links.
+          linked_issues=""
+          previous=$(curl --disable -fsSL --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 -H 'Cache-Control: no-cache' \
+            "https://xiu-ci.com/download-release.json?reconcile=$GITHUB_RUN_ID") || exit 1
+          prev_sha=$(jq -er '.git_sha | select(type=="string" and test("^[0-9a-f]{40}$"))' <<< "$previous") || prev_sha=""
+          if [[ "$prev_sha" == "$RELEASE_SHA" ]]; then
+            linked_issues=$(jq -er '(.linked_issues // []) | select(type=="array") | map(select(type=="number" and . > 0 and . == floor)) | unique | join(",")' <<< "$previous")
+          elif [[ -n "$prev_sha" ]]; then
+            if comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$prev_sha...$RELEASE_SHA" --jq .status) && [[ "$comparison" == ahead ]]; then
+              linked_issues=$(python3 xc/scripts/dev/extract_release_linked_issues.py \
+                --from "$prev_sha" --to "$RELEASE_SHA" --repo "$GITHUB_REPOSITORY" --format csv)
+            else
+              echo "::warning::Previous public SHA cannot be linked to this exact main build; no work-order closures inferred."
+            fi
+          fi
           python3 xc/scripts/package/generate-download-manifest.py \
-            --version "$VERSION" --official-download-only --generated-at "$BUILT_AT" \
+            --version "$VERSION" --generated-at "$BUILT_AT" \
+            --auto-update-base "https://xiu-ci.com/xcagi-v${VERSION}" \
             --release-dir stage \
             --release-subdir "xcagi-v${VERSION}" \
             --git-sha "$RELEASE_SHA" \
             --build-workflow-run-id "$RUN_ID" \
+            --linked-issues "$linked_issues" \
             --android-version "$VERSION" \
             --android-git-sha "$RELEASE_SHA" \
             --release-metadata-source xc/config/download_release.json \
@@ -409,9 +480,23 @@ jobs:
           scp "${SSH_OPTS[@]}" stage/SHA256SUMS "stage/xcagi-v${VERSION}/manifest.json" \
             stage/download-release.json "$remote:$incoming/"
 
+          # Both feeds and the website use the same recoverable publication.
+          ota=0
+          if [[ -f "stage/xcagi-v$VERSION/enterprise/latest.yml" || -f "stage/xcagi-v$VERSION/enterprise/latest-mac.yml" ]]; then
+            test -s "stage/xcagi-v$VERSION/enterprise/latest.yml"
+            test -s "stage/xcagi-v$VERSION/enterprise/latest-mac.yml"
+            ota=1
+            scp "${SSH_OPTS[@]}" "stage/xcagi-v$VERSION/enterprise/latest.yml" \
+              "stage/xcagi-v$VERSION/enterprise/latest-mac.yml" "$remote:$incoming/"
+            ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p '$stable/enterprise'"
+          fi
           # Include each existing website consumer in the durable transaction.
           printf '%s\n' "$official/manifest.json" "$official/download-release.json" \
             "$stable/download-release.json" > stage/targets
+          if [[ "$ota" == 1 ]]; then
+            printf '%s\n' "$stable/manifest.json" "$stable/enterprise/latest.yml" \
+              "$stable/enterprise/latest-mac.yml" >> stage/targets
+          fi
           export XCMAX_PUBLIC_SITE_LIVE_ROOTS="${SITE_ROOT:-/opt/xcmax/current/成都修茈科技有限公司}"
           python3 xc/scripts/release/public_site_pointer_targets.py > stage/site-targets
           while IFS= read -r target; do
@@ -488,6 +573,14 @@ jobs:
             | cmp - stage/download-release.json
           curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json?run=$cache_key" \
             | cmp - "stage/xcagi-v${VERSION}/manifest.json"
+          if [[ "$ota" == 1 ]]; then
+            curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/releases/stable/manifest.json?run=$cache_key" \
+              | cmp - "stage/xcagi-v$VERSION/manifest.json"
+            for feed in latest.yml latest-mac.yml; do
+              curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/releases/stable/enterprise/$feed?run=$cache_key" \
+                | cmp - "stage/xcagi-v$VERSION/enterprise/$feed"
+            done
+          fi
           current_catalog
           printf 'COMMIT\n' >&3
           exec 3>&-
@@ -589,6 +682,7 @@ jobs:
           FHD_SKIP_PACK: '1'
           FHD_PUSH_IMAGE_TAR: '0'
           FHD_PUSH_APPLY_NOW: '1'
+          FHD_PUSH_OFFICIAL_MAIN_RELEASE: '1'
           XCMAX_PRESERVE_RELEASE_HISTORY: '1'
         run: |
           set -euo pipefail
@@ -602,6 +696,7 @@ jobs:
           # Old frozen candidates must not use a pre-fix uploader or unbound activation.
           grep -Fq "CHECK_IMMUTABLE" scripts/deploy/fhd-push-release.sh
           grep -Fq "FHD_EXPECTED_RELEASE_SHA=%q FHD_EXPECTED_ARTIFACT_SHA256=%q" scripts/deploy/fhd-push-release.sh
-          # The original stable updater still enforces its production approval and rollback.
+          grep -Fq "FHD_OFFICIAL_MAIN_RELEASE=%q" scripts/deploy/fhd-push-release.sh
+          # The authenticated, exact-bound main release uses standing authority, with freeze and rollback intact.
           bash scripts/deploy/fhd-push-release.sh
           echo "Management/server activated and exact source, archive and admin-console identity read back." >> "$GITHUB_STEP_SUMMARY"
