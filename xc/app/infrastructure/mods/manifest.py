@@ -198,6 +198,22 @@ def parse_manifest(mod_path: str) -> ModMetadata | None:
         return None
 
 
+def is_host_dependency(dependency_id: str) -> bool:
+    """Host API contracts are supplied by XCAGI and cannot be installed as Mods."""
+    return dependency_id == "xcagi" or dependency_id.startswith("host:")
+
+
+def _host_api_matches(dependency_id: str, version_spec: str) -> bool:
+    if dependency_id != "host:crm-workspace":
+        return False
+    try:
+        from app.mod_sdk.crm_workspace import CRM_WORKSPACE_API_VERSION
+    except ImportError:
+        return False
+    # Exact API generations are independent of the product release number.
+    return version_spec == f"=={CRM_WORKSPACE_API_VERSION}"
+
+
 def validate_dependencies(metadata: ModMetadata, loaded_mods: list[str]) -> bool:
     # Normalize defensively: most metadata flows through ``from_dict`` (already a
     # dict), but a ``ModMetadata`` constructed directly may still carry a list.
@@ -209,6 +225,12 @@ def validate_dependencies(metadata: ModMetadata, loaded_mods: list[str]) -> bool
                     metadata.id,
                     version_spec,
                     host_xcagi_version(),
+                )
+                return False
+        elif is_host_dependency(dep_id):
+            if not _host_api_matches(dep_id, version_spec):
+                logger.warning(
+                    "Mod %s requires unavailable host API %s %s", metadata.id, dep_id, version_spec
                 )
                 return False
         elif dep_id not in loaded_mods:

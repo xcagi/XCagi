@@ -23,9 +23,36 @@ function localPath(value, prefix) {
 const source = localPath(runtime.source, 'frontend/src/')
 const output = localPath(runtime.entry, 'frontend/runtime/')
 await mkdir(dirname(output), { recursive: true })
+// Vue workspace pages use the same signed, self-contained entry as plain JS Mods.
+const vueSfc = {
+  name: 'runtime-mod-vue',
+  setup(build) {
+    build.onResolve({ filter: /^vue$/ }, () => ({ path: require.resolve('vue/dist/vue.runtime.esm-bundler.js') }))
+    build.onLoad({ filter: /\.vue$/ }, async ({ path }) => {
+      const { parse, compileScript } = require('@vue/compiler-sfc')
+      const source = await readFile(path, 'utf8')
+      const { descriptor, errors } = parse(source, { filename: path })
+      if (errors.length) throw Error(errors.map(String).join('\n'))
+      if (!descriptor.scriptSetup || descriptor.styles.length) {
+        throw Error('Runtime Vue files require script setup and separate CSS imports: ' + path)
+      }
+      const compiled = compileScript(descriptor, {
+        id: relative(modRoot, path), inlineTemplate: true, isProd: true,
+      })
+      return { contents: compiled.content, loader: descriptor.scriptSetup.lang === 'ts' ? 'ts' : 'js' }
+    })
+  },
+}
 const result = await build({
   entryPoints: [source], outfile: output, bundle: true, format: 'esm',
   platform: 'browser', target: 'es2022', metafile: true, write: false,
+  ...(runtime.compiler === 'vue' && {
+    plugins: [vueSfc],
+    absWorkingDir: modRoot,
+    minifyWhitespace: true,
+    legalComments: 'inline',
+    define: { 'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
+  }),
 })
 for (const entry of Object.values(result.metafile.outputs)) {
   if (entry.imports.some((item) => item.external)) throw new Error('Runtime Mod must bundle its dependencies; external imports are forbidden')

@@ -113,6 +113,20 @@ jobs:
       - name: Verify LAN branding and registered duty roster labels
         run: npm test -- src/components/lan/LanGatePanel.test.ts src/domain/yuangonDutyRoster.test.ts
         working-directory: xc/frontend
+      - name: Verify CRM package builds and optional workspaces
+        working-directory: .
+        run: |
+          for id in xcagi-crm xcagi-crm-after-sales xcagi-crm-sales-planning
+          do
+            node xc/scripts/dev/build-runtime-mod-frontend.mjs "xc/mods/$id"
+            git diff --exit-code -- "xc/mods/$id/frontend/runtime"
+          done
+          npm --prefix xc/frontend test -- tests/crmAfterSalesPage.test.js tests/crmSalesPlanningPage.test.js
+      - name: Verify signed CRM installation, tenant access and ERP sales
+        run: >-
+          uv run --no-sync pytest -q tests/test_crm_mod_installation.py
+          tests/test_application/test_crm_core.py tests/test_deep_mods/test_crm_workspace.py
+          tests/test_deep_mods/test_crm_after_sales.py
       - name: Verify Mod store and rollback controls
         run: >-
           npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
@@ -834,6 +848,7 @@ jobs:
           python -m pytest -q --tb=short tests/test_agent_butler_api.py tests/test_solution_advisor_catalog.py
           tests/test_xiaoc_cs_ssot.py tests/test_public_contact_privacy.py
           tests/test_site_backend_update_receipts.py
+          tests/test_crm_module_release.py
           tests/test_immutable_release_contract.py::test_release_builds_the_public_advisor
   web-builds:
     runs-on: ubuntu-latest
