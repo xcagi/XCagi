@@ -142,10 +142,11 @@ def test_corrupt_excel_does_not_abort_batch(tmp_path, monkeypatch, suffix, bad_f
         assert "Excel" in failure["message"]
         assert "artifact" not in failure
         assert success["artifact"]["elt_upload_id"] == "elt-good"
-        good_id = hashlib.sha1(good_body, usedforsecurity=False).hexdigest()
+        good_id = success["artifact"]["id"]
+        good_digest = hashlib.sha1(good_body, usedforsecurity=False).hexdigest()
         bad_id = hashlib.sha1(bad_body, usedforsecurity=False).hexdigest()
-        assert success["artifact"]["id"] == good_id
         store = ArtifactStore(tmp_path, scope=ArtifactScope(owner_user_id="11", tenant_id="7"))
+        assert store.get(good_id).sha1 == good_digest
         assert store.get(bad_id) is None
         assert store.load_rows(good_id) == {"Sheet": [["12"]]}
         assert [item["id"] for item in store.list_all()] == [good_id]
@@ -179,17 +180,17 @@ def test_csv_field_limit_isolated_in_batch(tmp_path, monkeypatch, bad_first, ove
         by_name = {item["name"]: item for item in results}
         assert by_name["good.csv"]["status"] == "ok"
         assert by_name["long.csv"]["status"] == ("failed" if overflow else "ok")
-        good_id = hashlib.sha1(good_body, usedforsecurity=False).hexdigest()
-        long_id = hashlib.sha1(long_body, usedforsecurity=False).hexdigest()
+        good_id = by_name["good.csv"]["artifact"]["id"]
         store = ArtifactStore(tmp_path, scope=ArtifactScope(owner_user_id="11", tenant_id="7"))
-        assert by_name["good.csv"]["artifact"]["id"] == good_id
+        assert store.get(good_id).sha1 == hashlib.sha1(good_body, usedforsecurity=False).hexdigest()
         assert store.load_rows(good_id) == {"good": [["12"]]}
         if overflow:
             assert "CSV" in by_name["long.csv"]["message"]
             assert "artifact" not in by_name["long.csv"]
-            assert store.get(long_id) is None
             assert {item["id"] for item in store.list_all()} == {good_id}
         else:
+            long_id = by_name["long.csv"]["artifact"]["id"]
+            assert store.get(long_id).sha1 == hashlib.sha1(long_body, usedforsecurity=False).hexdigest()
             assert store.load_rows(long_id) == {"long": [["a" * limit]]}
             assert {item["id"] for item in store.list_all()} == {good_id, long_id}
         _login(monkeypatch, user_id=22, tenant_id=7)
