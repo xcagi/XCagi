@@ -136,7 +136,8 @@ jobs:
           fetch() {
             local id=$1 dir=$2 size digest chunk parts start end i
             local expected actual parts_dir="$dir/.parts"
-            local cache_dir="$HOME/.xcagi-relay-cache" cache="$cache_dir/$1.zip"
+            local cache_dir="$HOME/.xcagi-relay-cache"
+            local cache="$cache_dir/$id.zip"
             size=$(jq -er --argjson id "$id" '.[] | select(.id == $id) | .size_in_bytes' \
               "$RUNNER_TEMP/build-artifacts.json")
             digest=$(jq -er --argjson id "$id" '.[] | select(.id == $id) | .digest' \
