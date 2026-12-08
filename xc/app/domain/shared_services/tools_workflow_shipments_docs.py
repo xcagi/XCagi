@@ -336,6 +336,12 @@ def _registered_router_business_docking_family(
     all_sheets = _extract_excel_all_sheets_preview(
         source(), sample_limit=8, max_rows=24, max_cols=14
     )
+    # A verified snapshot already supplied each preview's name in workbook order.
+    # Keep the independent read for mutable paths or an unsuccessful first listing.
+    if frozen_content is not None and all_sheets:
+        sheet_names = [sheet["sheet_name"] for sheet in all_sheets]
+    else:
+        sheet_names = _list_excel_sheet_names(source())
     artifact: dict[str, Any] = {
         "artifact_type": "template_analysis",
         "name": os.path.basename(file_path) or "template-analysis",
@@ -347,7 +353,7 @@ def _registered_router_business_docking_family(
         "preview": {
             "sample_rows": structured.get("sample_rows") or [],
             "grid_preview": grid_preview,
-            "sheet_names": _list_excel_sheet_names(source()),
+            "sheet_names": sheet_names,
         },
         "metadata": {"parser_used": "template_extract", "sheet_name": sheet_name or ""},
     }

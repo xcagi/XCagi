@@ -234,7 +234,7 @@ def test_read_persisted_receipt_by_id(tmp_path, monkeypatch, isolated_login_host
 
     path = tmp_path / "audit.jsonl"
     monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
-    receipt = audit_log("tool.revoked", actor_id="operator")
+    receipt = audit_log("tool.revoked", actor_id="operator", details={"password": "test-only"})
     assert isinstance(receipt, int)
     app = FastAPI()
     app.include_router(router)
@@ -252,6 +252,10 @@ def test_read_persisted_receipt_by_id(tmp_path, monkeypatch, isolated_login_host
         assert response.status_code == 200
         assert response.json()["audit_id"] == str(receipt)
         assert response.json()["data"] == json.loads(path.read_bytes())
+        listed = client.get("/api/admin/audit-logs").json()["data"]["items"]
+        assert listed == [response.json()["data"]]
+        assert listed[0]["actor"] == "operator"
+        assert listed[0]["details"] == {}
         assert client.get("/api/admin/audit-logs/0").status_code == 404
 
         record = path.read_bytes()

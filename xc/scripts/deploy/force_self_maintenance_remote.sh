@@ -106,48 +106,55 @@ PY
 post_run_http() {
   local base="$1"
   printf 'Authorization: Bearer %s\n' "${BEARER_TOKEN:-$TOKEN}" > "$WORK_DIR/authorization"
-  local code ok_run
+  local code curl_status=0
   printf '%s' "$REASON" | python3 -c 'import json,sys; json.dump({"reason":sys.stdin.read()}, sys.stdout)' > "$WORK_DIR/reason.json"
   code="$(curl --noproxy '*' -sS --max-time 2400 -o "$WORK_DIR/loop-run.json" -w '%{http_code}' \
     -X POST "${base}/api/ops/self-maintenance/run" \
     -H @"$WORK_DIR/authorization" \
     -H "Content-Type: application/json" \
-    --data-binary @"$WORK_DIR/reason.json" || true)"
-  echo "POST /run HTTP ${code}"
-  [[ "${code}" == 2* ]] || return 1
-  # HTTP 200 + skipped_active_lease must not count as success.
-  ok_run="$(python3 - <<'PY'
+    --data-binary @"$WORK_DIR/reason.json")" || curl_status=$?
+  echo "POST /run HTTP ${code} (curl ${curl_status})"
+  # This remote helper runs standalone. Keep its terminal receipt contract in
+  # sync with the administrator route and preserve uncertain run IDs for readback.
+  python3 - "$WORK_DIR/loop-run.json" "$WORK_DIR/run-id.json" <<'PY' || return 1
 import json
-import os
+import re
+import sys
+
 try:
-    d = json.load(open(os.path.join(os.environ["WORK_DIR"], "loop-run.json")))
-except Exception:
-    print("0")
-    raise SystemExit(0)
-result = d.get("result") if isinstance(d, dict) else None
-status = ""
-if isinstance(result, dict):
-    status = str(result.get("status") or "")
-elif isinstance(d, dict):
-    status = str(d.get("status") or "")
-success = status == "completed" or status.startswith("completed_")
-print("1" if success else "0")
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        payload = json.load(handle)
+except (OSError, ValueError):
+    sys.exit(1)
+if not isinstance(payload, dict):
+    sys.exit(1)
+receipt = payload.get("result", payload)
+if not isinstance(receipt, dict):
+    sys.exit(1)
+run_id = receipt.get("run_id")
+if not isinstance(run_id, str) or not run_id.strip():
+    sys.exit(1)
+# Serialize the original ID, including characters shell variables cannot retain.
+with open(sys.argv[2], "w", encoding="utf-8") as handle:
+    json.dump(run_id, handle)
+
+if any(node.get(flag) is False for node in (payload, receipt) for flag in ("ok", "success")):
+    sys.exit(1)
+if receipt.get("status") == "completed":
+    sys.exit(0)
+policy = receipt.get("policy_decision")
+if (receipt.get("status") != "completed_merged" or not isinstance(policy, dict)
+        or policy.get("action") != "auto_merged_low_risk"):
+    sys.exit(1)
+merge = policy.get("merge_result")
+if not isinstance(merge, dict) or merge.get("ok") is not True or merge.get("merge_requested"):
+    sys.exit(1)
+commit = merge.get("merge_commit_sha")
+confirmed = (isinstance(commit, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)
+             and bool(commit.strip("0")))
+sys.exit(0 if confirmed else 1)
 PY
-)"
-  RUN_ID="$(python3 - <<'PY'
-import json
-import os
-try:
-    payload = json.load(open(os.path.join(os.environ["WORK_DIR"], "loop-run.json")))
-except Exception:
-    print("")
-    raise SystemExit(0)
-result = payload.get("result") if isinstance(payload, dict) else None
-source = result if isinstance(result, dict) else payload
-print(str(source.get("run_id") or ""))
-PY
-)"
-  [[ "${ok_run}" == "1" && -n "$RUN_ID" ]]
+  [[ "$curl_status" == 0 && "$code" == 2* ]]
 }
 
 # Machine-readable outcome for the GitHub job summary.  Emitted on every exit
@@ -155,11 +162,16 @@ PY
 emit_summary() {
   local outcome="$1"
   local detail="$2"
-  python3 - "${DEPLOYED_SHA:-}" "${GATE_SUMMARY:-null}" "$outcome" "$detail" "${RUN_ID:-}" <<'PY'
+  python3 - "${DEPLOYED_SHA:-}" "${GATE_SUMMARY:-null}" "$outcome" "$detail" "$WORK_DIR/run-id.json" <<'PY'
 import json
 import sys
 
-deployed, gate, outcome, detail, run_id = sys.argv[1:]
+deployed, gate, outcome, detail, run_id_path = sys.argv[1:]
+try:
+    with open(run_id_path, encoding="utf-8") as handle:
+        run_id = json.load(handle)
+except (OSError, ValueError):
+    run_id = ""
 try:
     gate_payload = json.loads(gate)
 except ValueError:
@@ -174,7 +186,6 @@ print(
             "outcome": outcome,
             "run_id": run_id,
         },
-        ensure_ascii=False,
     )
 )
 PY

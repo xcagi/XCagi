@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -12,9 +13,9 @@ from app.application.agent_orchestrator import InMemoryAgentRunRepository
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
-def workbook_bytes(customer: str = "Original customer") -> bytes:
+def workbook_bytes(customer: str = "Original customer", sheet_name: str = "Orders") -> bytes:
     workbook = Workbook()
-    workbook.active.title = "Orders"
+    workbook.active.title = sheet_name
     workbook.active.append(["Customer", "Product", "Quantity"])
     workbook.active.append([customer, "P-1", 3])
     buffer = BytesIO()
@@ -75,8 +76,12 @@ def test_analyze_same_content_retry_keeps_original_task_and_input(template_runti
     assert list(inputs.rglob("*.xlsx")) == [original_path]
 
 
-def test_analyze_reads_verified_snapshot_after_file_changes(template_runtime, monkeypatch):
+@pytest.mark.parametrize("retry_names", [False, True])
+def test_analyze_reads_verified_snapshot_after_file_changes(
+    template_runtime, monkeypatch, retry_names
+):
     from app.domain.shared_services import document_templates as document_templates_service
+    from app.domain.shared_services.document_templates import renderer
     from app.domain.shared_services.tools_workflow_shipments_docs import (
         _registered_router_business_docking_family,
     )
@@ -96,9 +101,13 @@ def test_analyze_reads_verified_snapshot_after_file_changes(template_runtime, mo
     )
     path = _capability_upload_directory(actor.context, "template-analysis") / receipt["saved_name"]
     real_extract = document_templates_service._extract_structured_excel_preview
+    list_names = Mock(wraps=renderer._list_excel_sheet_names)
+    preview_names = Mock(return_value=[]) if retry_names else list_names
+    monkeypatch.setattr(renderer, "_list_excel_sheet_names", preview_names)
+    monkeypatch.setattr(document_templates_service, "_list_excel_sheet_names", list_names)
 
     def change_after_verification(source, **options):
-        path.write_bytes(workbook_bytes("Changed after verification"))
+        path.write_bytes(workbook_bytes("Changed after verification", "Replacement"))
         return real_extract(source, **options)
 
     monkeypatch.setattr(
@@ -109,4 +118,10 @@ def test_analyze_reads_verified_snapshot_after_file_changes(template_runtime, mo
     )
     assert result["success"] is True
     assert result["grid_preview"]["rows"][1][0]["text"] == "Original customer"
-    assert result["sheets"][0]["grid_preview"]["rows"][1][0]["text"] == "Original customer"
+    assert result["sheet_names"] == result["artifacts"][0]["preview"]["sheet_names"] == ["Orders"]
+    if retry_names:
+        assert result["sheets"] == []
+        preview_names.assert_called_once()
+    else:
+        assert result["sheets"][0]["grid_preview"]["rows"][1][0]["text"] == "Original customer"
+    list_names.assert_called_once()
