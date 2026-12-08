@@ -70,10 +70,23 @@ def test_electron_resources_metadata_appears_in_real_health_route(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("receipt_mode", ["matching", "missing", "mismatch"])
+@pytest.mark.parametrize(
+    "receipt_mode",
+    ["matching", "duplicate", "missing_receipt"] + [
+        f"{mode}:{field}"
+        for mode in ("missing", "mismatch")
+        for field in (
+            "installation_id", "channel", "platform", "target_version", "target_build_sha",
+            "installed_version", "installed_build_sha", "status", "error", "source",
+        )
+    ],
+)
 async def test_normal_login_receipt_and_health_share_packaged_identity(
     packaged_identity, tmp_path, monkeypatch, receipt_mode
 ):
+    import hashlib
+    import platform
+
     from app.application.desktop_delivery_receipt import report_desktop_login_delivery_receipt
 
     monkeypatch.setenv("XCAGI_DESKTOP_RESOURCES", str(packaged_identity))
@@ -81,29 +94,52 @@ async def test_normal_login_receipt_and_health_share_packaged_identity(
     user_data.mkdir()
     (user_data / "installation-id").write_text("isolated-installation-00001")
     monkeypatch.setenv("XCAGI_DATA_DIR", str(user_data))
-    async def respond(*args, json_body, **kwargs):
-        if receipt_mode == "missing":
-            return {"ok": True}
-        receipt = {key: value for key, value in json_body.items() if key != "idempotency_key"}
-        if receipt_mode == "mismatch":
-            receipt["installed_build_sha"] = "f" * 40
-        return {"ok": True, "duplicate": False, "receipt": receipt}
+    monkeypatch.setenv("XCAGI_UPDATE_CHANNEL", "stable")
+    # Build the authoritative receipt independently of the submitted body. Echoing
+    # the request would also accept an incorrectly constructed installation receipt.
+    expected = {
+        "installation_id": "isolated-installation-00001",
+        "channel": "stable",
+        "platform": (platform.system() or platform.platform()).lower()[:32],
+        "target_version": VERSION,
+        "target_build_sha": SHA,
+        "installed_version": VERSION,
+        "installed_build_sha": SHA,
+        "status": "installed",
+        "error": "",
+        "source": "desktop_login",
+    }
+    if receipt_mode == "missing_receipt":
+        response = {"ok": True}
+    else:
+        receipt = expected.copy()
+        if ":" in receipt_mode:
+            mode, field = receipt_mode.split(":", 1)
+            if mode == "missing":
+                receipt.pop(field)
+            else:
+                receipt[field] = "unexpected-value"
+        response = {"ok": True, "duplicate": receipt_mode == "duplicate", "receipt": receipt}
 
-    proxy = AsyncMock(side_effect=respond)
+    proxy = AsyncMock(return_value=response)
     monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", proxy)
     result = await report_desktop_login_delivery_receipt("fixture-market-token")
-    if receipt_mode == "matching":
-        assert result == {"reported": True, "duplicate": False, "source": "desktop_login"}
+    if receipt_mode in {"matching", "duplicate"}:
+        assert result == {
+            "reported": True, "duplicate": receipt_mode == "duplicate", "source": "desktop_login",
+        }
     else:
         assert result == {"reported": False, "reason": "market_receipt_unverified"}
     identity = build_identity()
-    body = proxy.call_args.kwargs["json_body"]
-    assert body["installed_build_sha"] == body["target_build_sha"] == identity["git_sha"] == SHA
-    assert (
-        body["installed_version"]
-        == body["target_version"]
-        == identity["product_version"]
-        == VERSION
+    assert identity["git_sha"] == SHA
+    assert identity["product_version"] == VERSION
+    key = hashlib.sha256(
+        json.dumps(expected, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    proxy.assert_awaited_once_with(
+        "POST", "/api/update-installations/receipts",
+        json_body={**expected, "idempotency_key": key},
+        authorization="fixture-market-token", return_error_payload=True, timeout=10.0, retries=2,
     )
 
 
