@@ -450,6 +450,8 @@ class TestEnsureUserProfileColumns:
             "failed_login_attempts",
             "locked_until",
             "email_verified",
+            "account_license_plan_id",
+            "account_license_expires_at",
         ]
         eng = _make_mock_engine("sqlite")
         with (
@@ -779,6 +781,7 @@ class TestEnsureSessionsAccountMetaColumns:
             "impersonating_username",
             "tenant_id",
             "market_membership_tier",
+            "verified_trial_expires_at",
         ]
         eng = _make_mock_engine("sqlite")
         with (

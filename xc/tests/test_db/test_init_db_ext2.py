@@ -513,6 +513,7 @@ class TestEnsureSessionsAccountMetaColumnsDeep:
             {"name": "impersonating_username"},
             {"name": "tenant_id"},
             {"name": "market_membership_tier"},
+            {"name": "verified_trial_expires_at"},
         ]
 
         with (

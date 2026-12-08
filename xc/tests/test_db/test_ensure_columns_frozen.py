@@ -166,6 +166,8 @@ _SQL_KEYWORDS = {"if", "not", "exists"}
 FROZEN_EMITTED_COLUMNS = frozenset(
     {
         "account_kind",
+        "account_license_expires_at",
+        "account_license_plan_id",
         "account_tier",
         "action",
         "analyzed_data",
@@ -201,6 +203,7 @@ FROZEN_EMITTED_COLUMNS = frozenset(
         "tenant_id",
         "tier",
         "updated_at",
+        "verified_trial_expires_at",
         "version",
         "zone_config",
     }
