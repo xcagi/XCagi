@@ -19,11 +19,11 @@ permissions:
 
 defaults:
   run:
-    working-directory: FHD
+    working-directory: xc
 
 jobs:
   native:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main'
     name: Desktop soak (${{ matrix.platform }})
     # xcagi-physical is assigned only to enrolled acceptance devices. The label
     # routes work; independent original job metadata is verified at closeout.
@@ -55,12 +55,12 @@ jobs:
             user_secret: XCAGI_SOAK_MACOS_USER
             pass_secret: XCAGI_SOAK_MACOS_PASS
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
       - name: Validate mainline identity and native runner
@@ -98,6 +98,7 @@ jobs:
       - name: Exercise the installed application for eight hours
         shell: python
         env:
+          REPORT_DIR: ${{ runner.temp }}/desktop-soak-${{ github.run_id }}-${{ github.run_attempt }}
           SOAK_PYTHON: ${{ steps.tools.outputs.python }}
           DESKTOP_BINARY: ${{ vars[matrix.binary_var] }}
           XCAGI_TEST_USER: ${{ secrets[matrix.user_secret] }}
@@ -105,9 +106,10 @@ jobs:
           RELEASE_SHA: ${{ inputs.release_sha }}
           PRODUCT_VERSION: ${{ inputs.product_version }}
           TARGET_PLATFORM: ${{ matrix.platform }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           import os, pathlib, subprocess
-          output = pathlib.Path(os.environ['RUNNER_TEMP']) / 'desktop-soak' / (os.environ['TARGET_PLATFORM'] + '.json')
+          output = pathlib.Path(os.environ['REPORT_DIR']) / (os.environ['TARGET_PLATFORM'] + '.json')
           subprocess.run([os.environ['SOAK_PYTHON'], 'scripts/release/desktop_soak.py',
                           '--binary', os.environ['DESKTOP_BINARY'], '--release-sha', os.environ['RELEASE_SHA'],
                           '--platform', os.environ['TARGET_PLATFORM'],
@@ -115,27 +117,27 @@ jobs:
                           '--duration-seconds', '28800', '--interval-seconds', '30'], check=True)
       - name: Preserve raw native measurements on every outcome
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-soak-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/desktop-soak/${{ matrix.platform }}.json
+          path: ${{ runner.temp }}/desktop-soak-${{ github.run_id }}-${{ github.run_attempt }}/${{ matrix.platform }}.json
           retention-days: 120
           if-no-files-found: error
 
   aggregate:
-    if: always() && github.ref == 'refs/heads/main'
+    if: always() && github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main'
     needs: native
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: desktop-soak-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desktop-soak
@@ -154,7 +156,7 @@ jobs:
             --measurements-only --output "${RUNNER_TEMP}/desktop-soak/verification.json"
       - name: Preserve combined evidence and blockers
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: xcagi-desktop-soak
           path: ${{ runner.temp }}/desktop-soak
