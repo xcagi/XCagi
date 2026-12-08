@@ -1,0 +1,56 @@
+{
+  "id": "ai-data-industry",
+  "name": "人工智能与数据服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "模型、算力、数据、任务、成本核算的业务登记与状态核验。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/ai-data-industry/workspace",
+    "menu": [
+      {
+        "id": "ai-data-industry-workspace",
+        "label": "人工智能与数据服务工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/ai-data-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "人工智能",
+    "name": "人工智能与数据服务",
+    "description": "模型、算力、数据、任务、成本核算",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "business_contract": "config/business.json"
+}

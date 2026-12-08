@@ -120,15 +120,64 @@ def test_onboarding_industry_catalog_neutral_names():
 
 
 def test_industry_baseline_generic_minimal():
+    core = ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"]
+    data = build_industry_baseline_plan("通用", installed_mod_ids=core)
+    assert data["baseline_ready"] is False
+    assert data["missing_required_mod_ids"] == ["xcagi-erp-domain-bridge"]
     data = build_industry_baseline_plan(
-        "通用",
-        installed_mod_ids=[
-            "xcagi-planner-bridge",
-            "xcagi-neuro-bus-bridge",
-        ],
+        "通用", installed_mod_ids=[*core, "xcagi-erp-domain-bridge"]
     )
     assert data["baseline_ready"] is True
     assert data["industry_mod_ids"] == ["xcagi-planner-bridge"]
+    assert data["missing_initialization_profile_mod_ids"] == []
+
+
+@pytest.mark.parametrize(
+    "industry,profile",
+    [
+        ("通用", None),
+        ("饰品包装", "accessories-packaging-industry"),
+        ("涂料", "coating-industry"),
+        ("批发", "wholesale-distribution-industry"),
+        ("电商", "ecommerce-retail-industry"),
+        ("餐饮", "restaurant-dining-industry"),
+        ("酒店", "hotel-accommodation-industry"),
+        ("旅游文体", "tourism-sports-venue-industry"),
+        ("生活服务", "resident-repair-industry"),
+        ("美容健康", "beauty-wellness-industry"),
+        ("家政", "housekeeping-community-industry"),
+        ("物流", "logistics-transport-industry"),
+        ("连锁零售", "chain-retail-industry"),
+        ("进出口", "import-export-industry"),
+        ("供应链贸易", "supply-chain-trade-industry"),
+        ("汽车流通", "automotive-sales-service-industry"),
+        ("农产品流通", "agricultural-products-distribution-industry"),
+        ("仓储配送", "warehousing-distribution-industry"),
+        ("农业", "agriculture-planting-industry"),
+        ("林牧渔业", "forestry-livestock-fisheries-industry"),
+        ("能源电力", "energy-power-industry"),
+        ("环保水务", "environment-water-industry"),
+        ("采矿资源", "mining-resources-industry"),
+        ("自定义行业", None),
+    ],
+)
+def test_fresh_workspace_default_erp_and_only_neutral_profile(industry, profile):
+    core = ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"]
+    erp = "xcagi-erp-domain-bridge"
+    data = build_industry_baseline_plan(
+        industry, installed_mod_ids=core, entitled_mod_ids=set()
+    )
+    assert data["missing_required_mod_ids"] == [erp]
+    assert data["missing_initialization_profile_mod_ids"] == ([profile] if profile else [])
+    installed = [*core, erp, *([profile] if profile else [])]
+    data = build_industry_baseline_plan(
+        industry, installed_mod_ids=installed, entitled_mod_ids=set()
+    )
+    assert data["baseline_ready"]
+    assert not data["missing_initialization_profile_mod_ids"]
+    if industry == "饰品包装":
+        assert "attendance-industry" in data["missing_optional_mod_ids"]
+        assert "attendance-industry" not in data["missing_required_mod_ids"]
 
 
 def test_industry_baseline_industry_package_installed():

@@ -39,7 +39,11 @@ def load_industry_baseline_document() -> dict[str, Any]:
         "core_mod_ids": ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"],
         "mod_labels": {},
         "industries": {
-            "通用": {"host_mod_ids": [], "optional_host_mod_ids": [], "industry_mod_ids": []}
+            "通用": {
+                "host_mod_ids": ["xcagi-erp-domain-bridge"],
+                "optional_host_mod_ids": [],
+                "industry_mod_ids": [],
+            }
         },
     }
 

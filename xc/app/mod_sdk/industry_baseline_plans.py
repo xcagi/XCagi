@@ -154,6 +154,12 @@ def build_industry_baseline_plan(
         ]
     )
     industry_package_mod_ids = facade._industry_package_mod_ids_for(industry_key)
+    # Only the neutral industry profile is part of fresh initialization.
+    # Recommended business modules remain visible but are not auto-installed.
+    package = facade._industry_package(industry_key)
+    initialization_profile_mod_ids = (
+        industry_package_mod_ids if package.get("initialization_profile") is True else []
+    )
     capability_mod_ids = facade._industry_capability_mod_ids_for(row)
     legacy_industry_mod_ids = (
         []
@@ -248,8 +254,8 @@ def build_industry_baseline_plan(
         },
         {
             "id": "host",
-            "title": "行业侧栏基础线",
-            "hint": "按行业补侧栏业务菜单与表格工具等宿主能力卡片（不含 AI 员工）",
+            "title": "默认 ERP 与必要配置",
+            "hint": "企业首次使用默认 ERP，其他业务能力按需安装；既有合同交付仍按原授权处理。",
             "items": [
                 item(mod_id, "host", True) for mod_id in required_ids if mod_id not in core_ids
             ],
@@ -349,6 +355,9 @@ def build_industry_baseline_plan(
 
     host_ready = not missing_required
     industry_ready = not missing_industry
+    missing_initialization_profile_mod_ids = [
+        mid for mid in initialization_profile_mod_ids if not facade._mod_installed(mid, installed)
+    ]
     account_ready = skip_account_custom_gate or not missing_account_custom
     industry_package = None
     package = facade._industry_package(industry_key)
@@ -367,6 +376,7 @@ def build_industry_baseline_plan(
         "optional_mod_ids": optional_ids,
         "industry_mod_ids": industry_mod_ids,
         "industry_package_mod_ids": industry_package_mod_ids,
+        "missing_initialization_profile_mod_ids": missing_initialization_profile_mod_ids,
         "capability_mod_ids": capability_mod_ids,
         "custom_mod_ids": custom_mod_ids,
         "missing_required_mod_ids": missing_required,
