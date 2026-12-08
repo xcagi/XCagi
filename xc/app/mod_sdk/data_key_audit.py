@@ -72,7 +72,7 @@ def employee_admission_denial(
         }
     # This SKU has only a deterministic audit handler. Do not let a caller
     # divert the employee to the generic specialized-tool dispatcher.
-    if (payload or {}).get("handler") == "specialized":
+    if str((payload or {}).get("handler") or "").strip() == "specialized":
         return {
             "success": False,
             "error_code": "data_key_audit_action_unsupported",

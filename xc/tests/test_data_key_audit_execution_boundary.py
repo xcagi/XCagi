@@ -134,9 +134,10 @@ def test_http_other_tenant_install_is_denied(boundary):
     assert boundary.control.imports == 0
 
 
-def test_employee_admission_rejects_specialized_dispatch(boundary):
+@pytest.mark.parametrize("handler", ["specialized", " specialized "])
+def test_employee_admission_rejects_specialized_dispatch(boundary, handler):
     result = bridge.employee_admission_denial(
-        bridge.EMPLOYEE_ID, boundary.actor, payload={"handler": "specialized"}
+        bridge.EMPLOYEE_ID, boundary.actor, payload={"handler": handler}
     )
     assert result["success"] is False
     assert result["error_code"] == "data_key_audit_action_unsupported"
