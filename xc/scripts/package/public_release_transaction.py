@@ -18,12 +18,14 @@ from public_release_pointer import (
     locked_pointer_transaction,
     publication_lock,
     read_snapshot,
+    validate_pointer_source,
 )
 
 ATTEMPT = re.compile(r"[1-9][0-9]*-[1-9][0-9]*")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 STATE = "publication-state.json"
-TARGET_NAMES = {"manifest.json", "download-release.json"}
+FEED_NAMES = {"latest.yml", "latest-mac.yml"}
+TARGET_NAMES = {"manifest.json", "download-release.json"} | FEED_NAMES
 
 
 def _write_json(path, value):
@@ -59,8 +61,15 @@ def _prepare(incoming, targets_file):
             by_destination[destination]["aliases"].append(str(target))
             continue
         source = _read(incoming / target.name)
-        if source is None or not isinstance(json.loads(source), dict):
-            raise ValueError(f"missing or invalid JSON object for {target.name}")
+        validate_pointer_source(target, source, allow_update_feed=True)
+        if target.name in FEED_NAMES:
+            if source != _read(incoming / "enterprise" / target.name):
+                raise ValueError("stable OTA pointer differs from the staged original feed")
+            manifest = json.loads(_read(incoming / "manifest.json"))
+            platform = "win" if target.name == "latest.yml" else "mac"
+            signature = source.decode().rstrip().splitlines()[-1].partition(": ")[2]
+            if manifest.get("update_metadata_signatures", {}).get(platform) != signature:
+                raise ValueError("OTA pointer differs from release manifest signature")
         archive = _archive(incoming, len(entries))
         locked_pointer_transaction(target, archive, snapshot=True)
         entry = {
@@ -192,6 +201,7 @@ def run(incoming, lock, targets_file, installers_dir):
                     _archive(incoming, index),
                     source=incoming / target.name,
                     source_sha256=entry["source_sha256"],
+                    allow_update_feed=True,
                 )
             _check(incoming, entries, expected="promoted")
             _confirm("PROMOTED", b"COMMIT\n", 900)
