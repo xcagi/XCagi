@@ -256,8 +256,10 @@ async def test_attachment_parse_does_not_block_unrelated_http(tmp_path, monkeypa
         results = response.json()["results"]
         assert [item["status"] for item in results] == ["ok", "unsupported"]
         artifact_id = results[0]["artifact"]["id"]
-        assert artifact_id == hashlib.sha1(body, usedforsecurity=False).hexdigest()
         store = ArtifactStore(tmp_path, scope=ArtifactScope(owner_user_id="11", tenant_id="7"))
+        saved = store.get(artifact_id)
+        assert saved is not None and saved.name == "good.csv" and saved.id == artifact_id
+        assert saved.sha1 == hashlib.sha1(body, usedforsecurity=False).hexdigest()
         assert store.load_rows(artifact_id) == {"good": [["12"]]}
         _login(monkeypatch, user_id=22, tenant_id=7)
         assert (await client.get(f"/api/attachments/{artifact_id}")).status_code == 404
