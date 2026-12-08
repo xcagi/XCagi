@@ -477,3 +477,105 @@ def test_bridge_installed_preserves_probe_order(
         assert probe() is expected
     assert events == calls
     assert manifest.read_text(encoding="utf-8") == "{}"
+
+_PAGE_FLAG_CASES = [
+    ("mod_views_compat", "is_mod_views_physical_enabled", ("xcagi-planner-bridge",),
+     "views_physical", "XCAGI_DISABLE_MOD_PHYSICAL_VIEWS", "XCAGI_MOD_PHYSICAL_VIEWS"),
+    ("mod_views_compat", "is_mod_views_physical_enabled", ("unknown-mod",),
+     "views_physical", "XCAGI_DISABLE_MOD_PHYSICAL_VIEWS", "XCAGI_MOD_PHYSICAL_VIEWS"),
+    ("planner_pages_compat", "is_planner_pages_via_mod_enabled", (),
+     "planner_pages_via_mod", "XCAGI_DISABLE_PLANNER_PAGES_MOD", "XCAGI_PLANNER_PAGES_VIA_MOD"),
+    ("customer_service_pages_compat", "is_customer_service_pages_via_mod_enabled", (),
+     "customer_service_pages_via_mod", "XCAGI_DISABLE_CUSTOMER_SERVICE_PAGES_MOD",
+     "XCAGI_CUSTOMER_SERVICE_PAGES_VIA_MOD"),
+]
+
+
+@pytest.mark.parametrize("module_name,fn,args,key,disable,enable", _PAGE_FLAG_CASES)
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (b'{"config":{"FLAG":true}}', True),
+        (b'{"config":{"FLAG":false}}', False),
+        (b'{"config":{"FLAG":1}}', False),
+        (b'{"config":{"FLAG":"true"}}', False),
+        (b'{"config":{"FLAG":null}}', False),
+        (b'{"config":{"FLAG":[]}}', False),
+        (b'{"config":{"FLAG":{}}}', False),
+        (b"{}", False),
+        (b"{", False),
+        (b"\xff", False),
+        (None, False),
+        (b"[]", AttributeError),
+        (b"null", AttributeError),
+        (b'"x"', AttributeError),
+        (b'{"config":[1]}', False),
+        (b'{"config":1}', False),
+        (b'{"config":null}', False),
+    ],
+)
+def test_page_manifest_flag_contract(
+    monkeypatch, tmp_path, module_name, fn, args, key, disable, enable, raw, expected
+):
+    from importlib import import_module
+
+    module = import_module(f"app.mod_sdk.{module_name}")
+    monkeypatch.delenv(disable, raising=False)
+    monkeypatch.delenv(enable, raising=False)
+    calls = []
+
+    def resolve(*values):
+        calls.append(values)
+        return tmp_path
+
+    monkeypatch.setattr(module, "_resolve_mod_dir", resolve)
+    manifest = tmp_path / "manifest.json"
+    if raw is not None:
+        raw = raw.replace(b"FLAG", key.encode())
+        manifest.write_bytes(raw)
+    probe = getattr(module, fn)
+    if isinstance(expected, type):
+        with pytest.raises(expected):
+            probe(*args)
+    else:
+        assert probe(*args) is expected
+    assert calls == [args]
+    if raw is not None:
+        assert manifest.read_bytes() == raw
+    else:
+        assert not manifest.exists()
+    for value in (True, False):
+        manifest.write_text(
+            '{"config":{"' + key + '":' + str(value).lower() + "}}", encoding="utf-8"
+        )
+        assert probe(*args) is value
+
+
+@pytest.mark.parametrize("module_name,fn,args,key,disable,enable", _PAGE_FLAG_CASES)
+@pytest.mark.parametrize("error", [None, OSError, TypeError, RuntimeError])
+def test_page_manifest_resolver_boundary(
+    monkeypatch, module_name, fn, args, key, disable, enable, error
+):
+    from importlib import import_module
+
+    module = import_module(f"app.mod_sdk.{module_name}")
+    monkeypatch.delenv(disable, raising=False)
+    monkeypatch.delenv(enable, raising=False)
+
+    def resolve(*values):
+        if error is not None:
+            raise error("resolver failed")
+        return None
+
+    monkeypatch.setattr(module, "_resolve_mod_dir", resolve)
+    probe = getattr(module, fn)
+    if error is None:
+        assert probe(*args) is False
+    else:
+        with pytest.raises(error, match="resolver failed"):
+            probe(*args)
+    monkeypatch.setenv(enable, " YES ")
+    assert probe(*args) is (args != ("unknown-mod",))
+    monkeypatch.setenv(disable, "on")
+    assert probe(*args) is False
+

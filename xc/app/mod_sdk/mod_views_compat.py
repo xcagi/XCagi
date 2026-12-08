@@ -75,21 +75,25 @@ def _resolve_mod_dir(mod_id: str) -> Path | None:
     return mod_source_dir(mod_id)
 
 
-def is_mod_views_physical_enabled(mod_id: str) -> bool:
-    if env_flag("XCAGI_DISABLE_MOD_PHYSICAL_VIEWS"):
-        return False
-    if env_flag("XCAGI_MOD_PHYSICAL_VIEWS"):
-        return mod_id in PHYSICAL_VIEW_MODS
-    mod_dir = _resolve_mod_dir(mod_id)
+def _manifest_config_flag_enabled(mod_dir: Path | None, key: str) -> bool:
+    """Read a strict manifest config flag without changing malformed-object errors."""
     if not mod_dir:
         return False
     try:
         cfg = (
             json.loads((mod_dir / "manifest.json").read_text(encoding="utf-8")).get("config") or {}
         )
-        return isinstance(cfg, dict) and cfg.get("views_physical") is True
+        return isinstance(cfg, dict) and cfg.get(key) is True
     except RECOVERABLE_ERRORS:
         return False
+
+
+def is_mod_views_physical_enabled(mod_id: str) -> bool:
+    if env_flag("XCAGI_DISABLE_MOD_PHYSICAL_VIEWS"):
+        return False
+    if env_flag("XCAGI_MOD_PHYSICAL_VIEWS"):
+        return mod_id in PHYSICAL_VIEW_MODS
+    return _manifest_config_flag_enabled(_resolve_mod_dir(mod_id), "views_physical")
 
 
 def list_mod_physical_views_registry() -> dict[str, Any]:
