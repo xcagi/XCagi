@@ -348,9 +348,22 @@ jobs:
           rm -- "$channel/commands" "$channel/events"
           IFS= read -r phase <&4
           [[ "$phase" == PACKAGES_READY ]]
-          while read -r digest name; do
-            curl -fsSL --max-time 900 "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name" \
-              | shasum -a 256 | cut -d' ' -f1 | grep -Fx "$digest"
+          # Verify what the site will serve without pulling gigabytes back over
+          # the same slow cross-border link: hash the staged packages on the
+          # host, then confirm each is reachable with the published length.
+          ssh "${SSH_OPTS[@]}" "$remote" \
+            "cd '$official/enterprise' && (sha256sum -- * 2>/dev/null || shasum -a 256 -- *)" \
+            > stage/remote-sums
+          sort stage/SHA256SUMS > stage/local-sorted
+          sort stage/remote-sums > stage/remote-sorted
+          cmp stage/local-sorted stage/remote-sorted
+          while read -r _digest name; do
+            size=$(wc -c < "stage/xcagi-v${VERSION}/enterprise/$name" | tr -d ' ')
+            curl -fsS --max-time 30 -r 0-0 -D - -o /dev/null \
+              "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name" \
+              | tr -d '\r' | awk -v want="$size" '
+                tolower($1) == "content-range:" { split($0, span, "/"); found = (span[2] == want) }
+                END { exit !found }'
           done < stage/SHA256SUMS
           current_catalog
           printf 'PROMOTE\n' >&3
