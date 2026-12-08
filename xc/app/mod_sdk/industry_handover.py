@@ -145,6 +145,27 @@ def _validate_electronics_serial(conn, current: dict, body: Receipt, accepted: i
 
 
 
+def _validate_automotive_label(current: dict, body: Receipt, accepted: int, rejected: int):
+    """Validate explicitly tagged line-side receipts against the original dispatch."""
+    if not body.reason.startswith("LS1|"):
+        return
+    try:
+        fields = json.loads(body.reason[4:])
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, "线边标签回执格式无效") from exc
+    if not isinstance(fields, list) or len(fields) != 2:
+        raise HTTPException(422, "线边标签回执格式无效")
+    actual, note = fields
+    if (not isinstance(actual, str) or not actual or len(actual) > 160 or actual != actual.strip()
+            or not isinstance(note, str) or len(note) > 80 or note != note.strip()
+            or any(ord(c) < 32 or ord(c) == 127 for c in actual + note)
+            or (rejected and not note) or (actual != current["subject"] and accepted)):
+        raise HTTPException(422, "标签不符不得记合格，差异须有原因")
+    if (current["unit"] not in {"件", "箱"} or accepted % 1000 or rejected % 1000
+            or any(units(current[k]) % 1000 for k in ("expected", "accepted", "rejected", "outstanding"))):
+        raise HTTPException(422, "线边点收数量须为整数件或箱")
+
+
 def register_handover(app, mod_id: str, manifest_path: Path):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["id"] != mod_id:
@@ -228,6 +249,8 @@ def register_handover(app, mod_id: str, manifest_path: Path):
                 raise HTTPException(409, "回执编号或凭证已经使用")
             if mod_id == "electronics-appliance-industry":
                 _validate_electronics_serial(conn, current, body, accepted, rejected)
+            if mod_id == "automotive-components-industry":
+                _validate_automotive_label(current, body, accepted, rejected)
             if current["revision"] != body.revision or accepted + rejected > units(current["outstanding"]):
                 raise HTTPException(409, "单据已变更或本次确认量超过未交接量")
             conn.execute("INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES(?,?,?,?,?,?)",

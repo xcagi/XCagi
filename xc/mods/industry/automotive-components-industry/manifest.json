@@ -1,7 +1,7 @@
 {
   "id": "automotive-components-industry",
   "name": "汽车与零部件行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -40,7 +40,7 @@
   "backend": {
     "entry": "industry_business"
   },
-  "description": "零部件线边交付支持分批确认、差异登记与回执查询。",
+  "description": "零部件线边交付支持分批确认、差异登记与回执查询。 支持实际标签核对及差异点收。",
   "frontend": {
     "routes": "frontend/routes",
     "pro_entry_path": "/mod/automotive-components-industry/handover",
@@ -50,6 +50,12 @@
         "label": "零部件线边交付",
         "icon": "fa-briefcase",
         "path": "/mod/automotive-components-industry/handover"
+      },
+      {
+        "id": "automotive-components-industry-line-receipt",
+        "label": "线边标签点收",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/automotive-components-industry/line-receipt"
       }
     ]
   }
