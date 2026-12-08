@@ -3,9 +3,10 @@ import { useRoute } from 'vue-router'
 import { fetchImUnreadTotal } from '@/api/im'
 import { XCMAX_SYNC_IM_MESSAGE_EVENT, XCMAX_SYNC_IM_READ_EVENT } from '@/composables/useXcmaxSync'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
+import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCache'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 const imUnreadTotal = ref(0)
-let pollTimer: ReturnType<typeof setInterval> | null = null
 let loggedOut = false
 
 function isPublicRoute(name: unknown): boolean {
@@ -15,34 +16,69 @@ function isPublicRoute(name: unknown): boolean {
 
 export function useImUnreadBadge() {
   const route = useRoute()
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+  let pending: Promise<void> | null = null
+  let queued = false
+  let disposed = false
+  let controller: AbortController | null = null
 
   function stopPolling(): void {
     if (pollTimer) clearInterval(pollTimer)
     pollTimer = null
   }
 
-  function onLoggedOut(): void {
-    loggedOut = true
-    imUnreadTotal.value = 0
-    stopPolling()
+  function canRead(): boolean {
+    return !disposed && !loggedOut && !isPublicRoute(route.name) && !isAdminConsoleSpa()
   }
 
-  async function refreshImUnreadTotal(): Promise<void> {
-    // 公共页或已确认未登录时不再请求，避免未读接口 401 轮询。
-    if (loggedOut || isPublicRoute(route.name) || isAdminConsoleSpa()) {
-      imUnreadTotal.value = 0
-      return
-    }
-    // fetchImUnreadTotal 内部已吞掉所有异常并返回 0
-    const total = await fetchImUnreadTotal()
-    imUnreadTotal.value = total
+  async function setDesktopBadge(total: number): Promise<void> {
     try {
-      if (window.xcagiDesktop?.setBadge) {
-        await window.xcagiDesktop.setBadge(total)
-      }
+      await window.xcagiDesktop?.setBadge?.(total)
     } catch {
       /* ignore */
     }
+  }
+
+  function retireRead(): void {
+    queued = false
+    controller?.abort()
+    imUnreadTotal.value = 0
+    void setDesktopBadge(0)
+  }
+
+  function onLoggedOut(): void {
+    loggedOut = true
+    retireRead()
+    stopPolling()
+  }
+
+  function refreshImUnreadTotal(): Promise<void> {
+    if (!canRead()) {
+      if (!disposed) retireRead()
+      return Promise.resolve()
+    }
+    queued = true
+    if (pending) return pending
+    // Coalesce the current burst; while a read is active, remember only one trailing refresh.
+    pending = Promise.resolve().then(async () => {
+      try {
+        while (queued && canRead()) {
+          queued = false
+          const sessionCurrent = captureAuthSession()
+          const read = controller = new AbortController()
+          const total = await fetchImUnreadTotal(read.signal)
+          if (!read.signal.aborted && sessionCurrent() && canRead()) {
+            imUnreadTotal.value = total
+            void setDesktopBadge(total)
+          }
+          if (controller === read) controller = null
+        }
+      } finally {
+        controller = null
+        pending = null
+      }
+    })
+    return pending
   }
 
   function onSyncImActivity(): void {
@@ -55,25 +91,37 @@ export function useImUnreadBadge() {
     loggedOut = false
   }
 
+  function startPolling(): void {
+    if (!pollTimer && canRead()) pollTimer = setInterval(() => void refreshImUnreadTotal(), 30_000)
+  }
+
+  watch([getAuthSessionEpoch, productReadAccountEpoch], retireRead, { flush: 'sync' })
   watch(
     () => route.name,
     (name, previous) => {
-      if (!loggedOut || !isPublicRoute(previous) || isPublicRoute(name)) return
-      loggedOut = false
-      void refreshImUnreadTotal()
-      if (!pollTimer) pollTimer = setInterval(() => void refreshImUnreadTotal(), 30_000)
+      if (isPublicRoute(name) || isAdminConsoleSpa()) {
+        retireRead()
+        stopPolling()
+      } else if (isPublicRoute(previous)) {
+        loggedOut = false
+        void refreshImUnreadTotal()
+        startPolling()
+      }
     },
+    { flush: 'sync' },
   )
 
   onMounted(() => {
     resumeAfterAuthenticatedRemount()
     void refreshImUnreadTotal()
-    pollTimer = setInterval(() => void refreshImUnreadTotal(), 30_000)
+    startPolling()
     window.addEventListener(XCMAX_SYNC_IM_MESSAGE_EVENT, onSyncImActivity)
     window.addEventListener(XCMAX_SYNC_IM_READ_EVENT, onSyncImActivity)
     window.addEventListener('xcagi:session-unauthorized', onLoggedOut)
   })
   onUnmounted(() => {
+    disposed = true
+    retireRead()
     stopPolling()
     window.removeEventListener(XCMAX_SYNC_IM_MESSAGE_EVENT, onSyncImActivity)
     window.removeEventListener(XCMAX_SYNC_IM_READ_EVENT, onSyncImActivity)
