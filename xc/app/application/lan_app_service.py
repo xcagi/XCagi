@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from app.utils.deployment import env_flag
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 LAN_BRIDGE_MOD_ID = "xcagi-lan-license-bridge"
 
@@ -27,17 +26,9 @@ def _read_manifest() -> dict[str, Any]:
 
 
 def is_lan_mod_installed() -> bool:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager, is_mods_disabled
+    from app.mod_sdk.mod_source_paths import is_bridge_mod_installed
 
-        if is_mods_disabled():
-            return False
-        for row in get_mod_manager().list_all_mods():
-            if str(row.get("id") or "").strip() == LAN_BRIDGE_MOD_ID:
-                return True
-    except RECOVERABLE_ERRORS:
-        pass
-    return _resolve_mod_dir() is not None
+    return is_bridge_mod_installed(LAN_BRIDGE_MOD_ID, _resolve_mod_dir)
 
 
 def is_lan_via_mod_enabled() -> bool:
