@@ -366,6 +366,8 @@ def test_pack_manifests_resolve_one_registered_entry_per_product():
     import ast
     import json
 
+    from app.infrastructure.mods.mod_manager import import_mod_backend_py
+
     root = Path(__file__).resolve().parents[2]
     seen = {}
     for directory in ("mods/_employees", "mods_admin/_employees", "mods/employees"):
@@ -373,24 +375,16 @@ def test_pack_manifests_resolve_one_registered_entry_per_product():
             src = surface.read_text()
             if "app.mod_sdk.employee_pack_runtime" not in src:
                 continue
-            fields = {
-                n.targets[0].id: n.value.value
-                for n in ast.parse(src).body
-                if isinstance(n, ast.Assign)
-                and isinstance(n.targets[0], ast.Name)
-                and isinstance(n.value, ast.Constant)
-            }
             pack = surface.parents[1]
+            entry = import_mod_backend_py(str(pack), pack.name, "pack_surface")
             manifest = json.loads((pack / "manifest.json").read_text())
-            assert manifest["id"] == fields["EMPLOYEE_ID"] == pack.name
+            assert manifest["id"] == entry.EMPLOYEE_ID == pack.name
             assert manifest["id"] not in seen
             seen[manifest["id"]] = directory
             actions = manifest["employee_config_v2"]["actions"]
             assert actions["handlers"]
-            assert (actions.get("direct_python") or {}).get("module", fields["STEM"]) == fields[
-                "STEM"
-            ]
-            worker = surface.parent / "employees" / (fields["STEM"] + ".py")
+            assert (actions.get("direct_python") or {}).get("module", entry.STEM) == entry.STEM
+            worker = surface.parent / "employees" / (entry.STEM + ".py")
             module = ast.parse(worker.read_text())
             assert any(
                 getattr(n, "name", "") == "run"
