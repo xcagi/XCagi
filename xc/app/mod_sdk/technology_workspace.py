@@ -123,6 +123,39 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
         for parent, child in zip(chain, chain[1:])
     }
 
+    # Opt-in direct parent/child completion contract; unrelated industry flows are unchanged.
+    completion_parents = {
+        entity_id: next(
+            field for field in entity["fields"]
+            if field["key"] == entity["completion_parent"] and field["type"] == "reference"
+        )
+        for entity_id, entity in entities.items()
+        if "completion_parent" in entity
+    }
+
+    def require_open_completion_parent(conn, entity_id, values):
+        link = completion_parents.get(entity_id)
+        if link is None:
+            return
+        parent_id = link["target"]
+        parent = read(conn, parent_id, values[link["key"]])
+        if parent is None:
+            raise ValueError("missing or unauthorized related record")
+        if parent["stage"] == len(entities[parent_id]["statuses"]) - 1:
+            raise HTTPException(409, "关联记录已结案，无法追加业务记录")
+
+    def require_completed_children(conn, entity_id, code):
+        for child_id, link in completion_parents.items():
+            if link["target"] != entity_id:
+                continue
+            unfinished = conn.execute(
+                "SELECT 1 FROM business_records WHERE section=? AND stage<>? "
+                "AND json_extract(data, ?)=? LIMIT 1",
+                (child_id, len(entities[child_id]["statuses"]) - 1, "$." + link["key"], code),
+            ).fetchone()
+            if unfinished is not None:
+                raise HTTPException(409, f"请先完成关联的{entities[child_id]['label']}记录")
+
     def require_open_project(conn, entity_id, values):
         while entity_id in parents:
             link = parents[entity_id]
@@ -217,6 +250,7 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
                     raise HTTPException(409, "业务编号已有不同记录")
                 return present(existing, conn)
             require_open_project(conn, entity_id, values)
+            require_open_completion_parent(conn, entity_id, values)
             conn.execute(
                 "INSERT INTO business_records(section,code,title,data) VALUES(?,?,?,?)",
                 (entity_id, body.code, values.get("title") or values.get("name") or body.code,
@@ -239,6 +273,8 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             states, stage = entity["statuses"], row["stage"]
             if stage + 1 >= len(states):
                 raise HTTPException(409, "已到最终状态")
+            if stage + 1 == len(states) - 1:
+                require_completed_children(conn, entity_id, code)
             if chain and entity_id == chain[0] and stage + 1 == len(states) - 1:
                 require_project_delivery(conn, code)
             resolve = resolve_with(conn)

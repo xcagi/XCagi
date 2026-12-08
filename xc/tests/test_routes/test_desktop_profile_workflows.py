@@ -119,13 +119,39 @@ def test_registered_list_reads_current_profile_registry(monkeypatch, trusted_act
     assert check["evidence"]["business_effect_verified"] is False
 
 
+def test_profile_changes_require_host_admin(tmp_path, monkeypatch, trusted_actor):
+    path = tmp_path / "desktop_automation_profiles.json"
+    monkeypatch.setattr("app.desktop_automation.profiles._default_path", lambda: path)
+    app = FastAPI()
+    app.include_router(router)
+    reader = trusted_actor(role="desktop-reader", permissions=["tool.desktop_automation.list"])
+    admin = trusted_actor(tier="admin")
+    client = TestClient(app)
+    endpoint = "/api/desktop/automation/profiles"
+    profile = {
+        "app_id": "inventory",
+        "name": "Inventory",
+        "mac_bundle_id": "com.example.inventory",
+    }
+    saved = client.post(endpoint, json={"profile": profile}, headers=admin.headers)
+    assert saved.status_code == 200 and saved.json()["success"]
+    original = path.read_bytes()
+    replacement = {**profile, "mac_bundle_id": "com.example.other"}
+    refused = client.post(endpoint, json={"profile": replacement}, headers=reader.headers)
+    assert refused.status_code == 403
+    assert path.read_bytes() == original
+    reread = client.get(f"{endpoint}/inventory", headers=admin.headers)
+    assert reread.status_code == 200
+    assert reread.json()["data"]["mac_bundle_id"] == profile["mac_bundle_id"]
+
+
 def test_unreadable_profile_file_returns_service_unavailable(tmp_path, monkeypatch, trusted_actor):
     path = tmp_path / "desktop_automation_profiles.json"
     path.write_text("{", encoding="utf-8")
     monkeypatch.setattr("app.desktop_automation.profiles._default_path", lambda: path)
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app, headers=trusted_actor().headers)
+    client = TestClient(app, headers=trusted_actor(tier="admin").headers)
     base = "/api/desktop/automation"
     for response in (
         client.get(f"{base}/profiles"),

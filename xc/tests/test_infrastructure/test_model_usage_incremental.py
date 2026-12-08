@@ -677,6 +677,19 @@ def test_historical_complete_market_receipt_is_reconciled_read_only(ledger, monk
     }
     with usage._usage_db(write=True) as db:
         usage._save_entry(db, original)
+    expected = {
+        "entry_count": 1,
+        "cost_units_total": 7,
+        "token_total": 10,
+        "model_entry_count": 1,
+        "model_cost_units_total": 7,
+        "tool_entry_count": 0,
+        "tool_cost_units_total": 0,
+        "refund_entry_count": 0,
+        "refund_cost_units_total": 0,
+    }
+    assert usage._load_usage_state()["summary"] == expected
+    pending_summary = dict.fromkeys(expected, 0)
     committed = {
         "hold_no": "H",
         "request_id": "old-market",
@@ -706,9 +719,11 @@ def test_historical_complete_market_receipt_is_reconciled_read_only(ledger, monk
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "changed-account")
     first = usage.record_model_usage(usage_key="old-market", user_id="other", cost_units=999)
     assert first["billing_status"] == "market_debit_pending" and not reads
+    assert usage._load_usage_state()["summary"] == pending_summary
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "original")
     pending = usage.record_model_usage(usage_key="old-market")
     assert pending["billing_status"] == "market_debit_pending"
+    assert usage._load_usage_state()["summary"] == pending_summary
     with pytest.raises(RuntimeError, match="Pending"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
     success = usage.record_model_usage(usage_key="old-market")
@@ -717,3 +732,6 @@ def test_historical_complete_market_receipt_is_reconciled_read_only(ledger, monk
     assert success["wallet_debit"]["settlement_readback"] == committed
     assert usage.record_model_usage(usage_key="old-market") == success
     assert reads == ["Bearer original", "Bearer original"] and not responses
+    assert usage._load_usage_state()["summary"] == expected
+    with usage._usage_db() as db:
+        assert db.execute("SELECT state FROM entries").fetchall() == [("complete",)]

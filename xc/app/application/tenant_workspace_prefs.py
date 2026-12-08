@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-from contextlib import contextmanager
 from typing import Any
 
 from fastapi import Request
 
 from app.infrastructure.auth.dependencies import resolve_session_user, session_id_from_request
+from app.request_active_mod_ctx import without_request_active_mod
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -19,26 +19,6 @@ WORKSPACE_PREFS_REVISION_KEY = "_revision"
 ENTERPRISE_LEVEL_KEY = "enterprise_intelligence_level"
 ENTERPRISE_MODEL_KEY = "enterprise_model"
 PERSONAL_LEVEL_KEY = "personal_intelligence_level"
-
-
-@contextmanager
-def _workspace_base_db_scope():
-    """Preferences are host-owned even when a mobile or Mod route is active.
-
-    Only the preference DB operation is routed to the host. Restore the Mod
-    context immediately so downstream enterprise business reads keep their
-    original scope and authorization decisions.
-    """
-    from app.request_active_mod_ctx import (
-        reset_request_active_mod_id,
-        set_request_active_mod_id,
-    )
-
-    token = set_request_active_mod_id("")
-    try:
-        yield
-    finally:
-        reset_request_active_mod_id(token)
 
 
 class WorkspaceIdentityHostRequired(ValueError):
@@ -127,7 +107,7 @@ def get_workspace_prefs(owner_id: str, *, strict: bool = False) -> dict[str, Any
     try:
         from app.domain.shared_services.user_preference_service import get_user_preference_service
 
-        with _workspace_base_db_scope():
+        with without_request_active_mod():
             raw = get_user_preference_service().get_preference(owner, WORKSPACE_PREFS_KEY)
         if not raw:
             return {}
@@ -683,7 +663,7 @@ def get_owner_preferences(owner_id: str) -> dict[str, str]:
     """设置页等零散键值偏好，与工作区偏好同库、按工作区归属隔离。"""
     from app.domain.shared_services.user_preference_service import get_user_preference_service
 
-    with _workspace_base_db_scope():
+    with without_request_active_mod():
         rows = get_user_preference_service().get_all_preferences(owner_id)
     n = len(_OWNER_PREF_PREFIX)
     return {k[n:]: v for k, v in rows.items() if k.startswith(_OWNER_PREF_PREFIX)}
@@ -692,14 +672,14 @@ def get_owner_preferences(owner_id: str) -> dict[str, str]:
 def set_owner_preference(owner_id: str, key: str, value: str) -> None:
     from app.domain.shared_services.user_preference_service import get_user_preference_service
 
-    with _workspace_base_db_scope():
+    with without_request_active_mod():
         get_user_preference_service().set_preference(owner_id, _OWNER_PREF_PREFIX + key, value)
 
 
 def delete_owner_preference(owner_id: str, key: str) -> bool:
     from app.domain.shared_services.user_preference_service import get_user_preference_service
 
-    with _workspace_base_db_scope():
+    with without_request_active_mod():
         return get_user_preference_service().delete_preference(owner_id, _OWNER_PREF_PREFIX + key)
 
 
@@ -839,7 +819,7 @@ def patch_workspace_prefs(
         merged[WORKSPACE_PREFS_REVISION_KEY] = revision + 1
         return json.dumps(merged, ensure_ascii=False)
 
-    with _workspace_base_db_scope():
+    with without_request_active_mod():
         validation = {"validate": authorize} if enterprise_actor_id or personal_actor_id else {}
         saved = get_user_preference_service().mutate_preference(
             owner, WORKSPACE_PREFS_KEY, merge, **validation
@@ -872,7 +852,7 @@ def bind_selected_industry_for_user(
                 init_entitled_industries_for_user,
             )
 
-            with _workspace_base_db_scope(), get_db() as db:
+            with without_request_active_mod(), get_db() as db:
                 db_user = db.query(User).filter(User.id == uid).first()
                 if db_user is not None:
                     db_user.industry_id = iid
@@ -911,7 +891,7 @@ def bind_selected_industry_for_username(
         from app.db.models.user import User
         from app.db.session import get_db
 
-        with _workspace_base_db_scope(), get_db() as db:
+        with without_request_active_mod(), get_db() as db:
             user = db.query(User).filter(User.username == uname).first()
             if user is None:
                 return {}

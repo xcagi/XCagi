@@ -1,5 +1,5 @@
 // 员工上架 / 工作台域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
-import { authHeaders, req } from './shared'
+import { authHeaders, req } from '../shared'
 
 export const employeeWorkbenchEndpoints = {
   /** 员工上架：LLM 生成 1-5 级测试任务 → 执行 → 量化打分 → 五维审核 */

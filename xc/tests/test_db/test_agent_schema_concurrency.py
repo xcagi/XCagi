@@ -96,9 +96,18 @@ def test_parallel_agent_schema_creation_waits_before_inspection(schema_engines, 
 
 
 @pytest.mark.parametrize(
-    "repository_type", [SQLAlchemyAgentRunRepository, SQLAlchemyTaskExecutionRepository]
+    ("repository_type", "expected_tables"),
+    [
+        (SQLAlchemyAgentRunRepository, {"agent_runs", "agent_tasks", "agent_task_commands"}),
+        (
+            SQLAlchemyTaskExecutionRepository,
+            {"agent_task_executions", "task_lifecycle_records", "task_lifecycle_idempotency"},
+        ),
+    ],
 )
-def test_failed_agent_schema_bootstrap_rolls_back_then_retries(schema_engines, repository_type):
+def test_failed_agent_schema_bootstrap_rolls_back_then_retries(
+    schema_engines, repository_type, expected_tables
+):
     engine, reader = schema_engines
     repository = repository_type(session_factory=sessionmaker(bind=engine))
     created = []
@@ -119,7 +128,7 @@ def test_failed_agent_schema_bootstrap_rolls_back_then_retries(schema_engines, r
     assert inspect(reader).get_table_names() == []
     repository._ensure_schema()
     assert repository._schema_ready is True
-    assert len(inspect(reader).get_table_names()) == 3
+    assert set(inspect(reader).get_table_names()) == expected_tables
 
 
 def test_schema_lock_timeout_rolls_back_and_allows_later_retry(schema_engines):

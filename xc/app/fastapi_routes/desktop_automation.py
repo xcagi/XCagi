@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.application.computer_use import ComputerUseService
 from app.desktop_automation.profiles import ProfileStoreUnavailable
 from app.fastapi_routes.tools_execute import run_tools_execute_agent
-from app.infrastructure.auth.dependencies import get_logged_in_user
+from app.infrastructure.auth.dependencies import get_logged_in_user, require_admin_user
 
 router = APIRouter(
     prefix="/api/desktop/automation",
@@ -86,7 +86,7 @@ def get_profile(app_id: str):
     return {"success": True, "data": profile}
 
 
-@router.post("/profiles", responses=_PROFILE_RESPONSES)
+@router.post("/profiles", dependencies=[Depends(require_admin_user)], responses=_PROFILE_RESPONSES)
 def register_profile(body: RegisterProfileBody):
     result = ComputerUseService().register_profile(body.profile)
     if result.get("error_code") == "desktop_profiles_unavailable":

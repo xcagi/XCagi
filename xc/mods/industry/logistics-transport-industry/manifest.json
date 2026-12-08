@@ -1,9 +1,9 @@
 {
   "id": "logistics-transport-industry",
   "name": "物流运输行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "运单交付签收支持分批确认、差异登记与回执查询。",
+  "description": "运单交付签收支持分批确认、差异登记与回执查询。 支持按托运单分站点、货物和单位核对原凭证及重复编号。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -86,6 +86,12 @@
         "label": "运单交付签收",
         "icon": "fa-briefcase",
         "path": "/mod/logistics-transport-industry/handover"
+      },
+      {
+        "id": "logistics-transport-industry-waybill-review",
+        "label": "托运单分站签收核对",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/logistics-transport-industry/waybill-review"
       }
     ],
     "routes": "frontend/routes",

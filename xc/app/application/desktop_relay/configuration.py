@@ -126,6 +126,28 @@ class RelayConfigStore:
                 self.ports.write_config(updated)
             return updated
 
+    def update_receipt(
+        self,
+        expected: RelayBinding,
+        task_id: str,
+        previous: JsonObject | None,
+        receipt: JsonObject | None,
+    ) -> bool:
+        """Compare and update a single original receipt under the binding's existing lock."""
+        with self._lock:
+            current = self.ports.read_config()
+            if RelayBinding.from_config(current, self.ports.base_url()) != expected:
+                return False
+            receipts = dict(current.get("pending_result_receipts") or {})
+            if receipts.get(task_id) != previous:
+                return False
+            if receipt is None:
+                receipts.pop(task_id, None)
+            else:
+                receipts[task_id] = receipt
+            self.ports.write_config({**current, "pending_result_receipts": receipts})
+            return True
+
     def migrate_legacy_once(self) -> None:
         with self._lock:
             if self.ports.migration_done():

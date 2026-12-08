@@ -27,17 +27,8 @@ def owned_payment_order(
     user = get_logged_in_user(request)
     require_local_payment_backend()
     order = order_store.get_order(out_trade_no)
-    owner = order.get("local_user_id") if order else None
-    tenant = order.get("tenant_id") if order else None
-    if (
-        not order
-        or order.get("out_trade_no") != out_trade_no
-        or type(owner) is not int
-        or owner <= 0
-        or owner != user.id
-        or "tenant_id" not in order
-        or (tenant is not None and (type(tenant) is not int or tenant <= 0))
-        or tenant != user.tenant_id
+    if not order or not order_store.order_matches_owner(
+        order, out_trade_no, local_user_id=user.id, tenant_id=user.tenant_id
     ):
         raise HTTPException(status_code=404, detail="订单不存在")
     if permission:

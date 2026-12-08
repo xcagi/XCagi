@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import contextvars
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 
 _active_mod_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
     "xcagi_request_active_mod_id",
@@ -34,6 +35,16 @@ def set_request_active_mod_id(active_mod_id: str | None):
 
 def reset_request_active_mod_id(token) -> None:
     _active_mod_id_ctx.reset(token)
+
+
+@contextmanager
+def without_request_active_mod() -> Iterator[None]:
+    """Clear the ambient Mod for this operation and restore the caller's context."""
+    token = set_request_active_mod_id("")
+    try:
+        yield
+    finally:
+        reset_request_active_mod_id(token)
 
 
 def get_request_active_mod_id() -> str:

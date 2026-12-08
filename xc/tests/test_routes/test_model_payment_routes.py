@@ -633,11 +633,18 @@ class TestEntitlements:
     def test_entitlements_local_sot_returns_list(self, client_mp):
         with (
             patch("app.fastapi_routes.model_payment.is_modstore_payment_sot", return_value=False),
+            patch(
+                "app.infrastructure.auth.dependencies.get_logged_in_user",
+                return_value=SimpleNamespace(id=71, tenant_id=11),
+            ),
             patch("app.fastapi_routes.model_payment.mp_orders") as mock_orders,
             patch("app.fastapi_routes.model_payment.model_payment_backend", return_value="json"),
         ):
-            mock_orders.list_entitlements.return_value = [{"plan_id": "demo-starter"}]
+            mock_orders.list_owned_entitlements.return_value = [{"plan_id": "demo-starter"}]
             r = client_mp.get("/api/model-payment/entitlements")
+            mock_orders.list_owned_entitlements.assert_called_once_with(
+                local_user_id=71, tenant_id=11
+            )
             assert r.status_code == 200
             body = r.json()
             assert body["success"] is True

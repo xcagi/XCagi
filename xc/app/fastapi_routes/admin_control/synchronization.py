@@ -184,11 +184,27 @@ class Synchronization:
             pull_result = pull_from_remote(
                 remote_host=self._remote_host(), remote_port=self._remote_port()
             )
-            apply_result = apply_inbox()
-            return {"success": True, "data": {"pull": pull_result, "apply": apply_result}}
+            if "error" in pull_result:
+                # Keep previously staged inbox entries for a later authorized retry.
+                # Do not expose peer or database exception details to the client.
+                return JSONResponse(
+                    {"success": False, "message": "远端同步拉取未确认，请稍后核对并重试"},
+                    status_code=502,
+                )
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("sync_pull failed: %s", exc)
             return JSONResponse({"success": False, "message": "同步拉取失败"}, status_code=500)
+
+        try:
+            apply_result = apply_inbox()
+        except self._errors.recoverable() as exc:
+            self._errors.logger.warning("sync_pull inbox apply failed: %s", exc)
+            apply_result = None
+        data = {"pull": pull_result, "apply": apply_result}
+        if apply_result is None or apply_result.get("errors") != 0:
+            # The pull checkpoint is already committed; only local application is incomplete.
+            return {"success": False, "message": "远端拉取已确认，本地收件应用未完成", "data": data}
+        return {"success": True, "data": data}
 
     async def list_conflicts(self, request: Request, limit: int = Query(50, ge=1, le=500)):
         """列出 inbox 中待处理的冲突条目。"""

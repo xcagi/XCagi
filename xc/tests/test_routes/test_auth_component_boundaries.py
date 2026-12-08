@@ -102,9 +102,15 @@ def test_mfa_rejects_only_explicitly_disabled_accounts(
     monkeypatch: pytest.MonkeyPatch, active: bool | None
 ) -> None:
     principal, db = fake_account(monkeypatch, active=active)
+    transition = db.query.return_value.filter.return_value.update
+    transition.return_value = 1
     response = routes.auth_mfa_setup(request())
     assert isinstance(response, dict) and response["success"] is True
-    assert principal.totp_secret == "replacement-secret"
+    assert response["data"]["secret"] == "replacement-secret"
+    transition.assert_called_once_with(
+        {"totp_secret": "replacement-secret"}, synchronize_session=False
+    )
+    assert principal.is_active is active
     db.commit.assert_called_once()
 
 
@@ -317,6 +323,90 @@ def test_mfa_rechecks_disabled_database_row_after_principal_resolution(
             and current.totp_secret == "existing-secret"
             and not current.mfa_enabled
         )
+
+
+@pytest.mark.parametrize(
+    (
+        "initially_enabled",
+        "operation",
+        "concurrent_operation",
+        "expected_enabled",
+        "expected_secret",
+    ),
+    [
+        (False, "setup", "enable", True, "JBSWY3DPEHPK3PXP"),
+        (False, "enable", "setup", False, "KRUGS4ZANFZSAYJA"),
+        (False, "setup", "setup", False, "KRUGS4ZANFZSAYJA"),
+        (False, "disable", "enable", True, "JBSWY3DPEHPK3PXP"),
+        (False, "disable", "setup", False, "KRUGS4ZANFZSAYJA"),
+        (True, "enable", "disable", False, None),
+        (True, "disable", "deactivate", True, "JBSWY3DPEHPK3PXP"),
+        (False, "setup", "deactivate", False, "JBSWY3DPEHPK3PXP"),
+        (False, "enable", "deactivate", False, "JBSWY3DPEHPK3PXP"),
+    ],
+)
+def test_mfa_stale_transition_preserves_concurrent_commit(
+    mfa_database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    initially_enabled: bool,
+    operation: str,
+    concurrent_operation: str,
+    expected_enabled: bool,
+    expected_secret: str | None,
+) -> None:
+    original_secret = "JBSWY3DPEHPK3PXP"
+    with mfa_database() as db:
+        current = db.get(User, 71)
+        assert current is not None
+        current.totp_secret = original_secret
+        current.mfa_enabled = initially_enabled
+
+    code = account_security.totp_now(original_secret, at=1_700_000_000)
+    other = replace(isolated_security(mfa_database), generate_secret=lambda: "KRUGS4ZANFZSAYJA")
+    intervened = False
+
+    @contextmanager
+    def stale_database() -> Iterator[Session]:
+        nonlocal intervened
+        with mfa_database() as db:
+            original_get = db.get
+
+            def get_with_intervening_commit(model: type[User], identity: int) -> User | None:
+                nonlocal intervened
+                row = original_get(model, identity)
+                assert not intervened
+                intervened = True
+                if concurrent_operation == "deactivate":
+                    with mfa_database() as writer:
+                        account = writer.get(User, 71)
+                        assert account is not None
+                        account.is_active = False
+                else:
+                    other_result = (
+                        other.setup(request())
+                        if concurrent_operation == "setup"
+                        else getattr(other, concurrent_operation)(request(), {"code": code})
+                    )
+                    assert isinstance(other_result, dict) and other_result["success"] is True
+                return row
+
+            monkeypatch.setattr(db, "get", get_with_intervening_commit)
+            yield db
+
+    stale = replace(isolated_security(stale_database), generate_secret=lambda: "MZXW6YTBOI======")
+    result = (
+        stale.setup(request())
+        if operation == "setup"
+        else getattr(stale, operation)(request(), {"code": code})
+    )
+    assert intervened
+    assert isinstance(result, Response) and result.status_code == 409
+    with mfa_database() as db:
+        current = db.get(User, 71)
+        assert current is not None
+        assert current.mfa_enabled is expected_enabled
+        assert current.totp_secret == expected_secret
+        assert current.is_active is (concurrent_operation != "deactivate")
 
 
 @pytest.mark.asyncio

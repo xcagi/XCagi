@@ -1,9 +1,12 @@
 """Physical SQLite checks for peer page replay and recovery across transactions."""
 
+import json
 import multiprocessing
 import sqlite3
+import threading
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -72,3 +75,52 @@ def test_two_processes_commit_same_received_page_once(store):
         futures = [workers.submit(_worker, path, barrier) for _ in range(2)]
         assert sorted(f.result(timeout=30) for f in futures) == [0, 2]
     assert _physical_state(path) == (["1", "4"], 4)
+
+
+def test_remote_pull_rejects_unconfirmed_pages_and_replays_after_recovery(store):
+    from app.domain.shared_services.xcmax_sync_service import pull_from_remote
+
+    db, path = store
+    assert db.store_pulled_changes([_change(1)]) == 1
+    responses = [
+        (503, b"unavailable"),
+        (403, b"denied"),
+        (200, b"not json"),
+        (200, b'{"success":false,"data":[]}'),
+        (200, b'{"success":true,"data":[],"note":"unavailable"}'),
+        (200, b'{"success":true,"data":{}}'),
+        (200, b'{"data":[]}'),
+        (200, b'{"success":true,"data":[]}'),
+        (200, json.dumps({"success": True, "data": [_change(3)]}).encode()),
+        (200, json.dumps({"success": True, "data": [_change(3)]}).encode()),
+    ]
+    requests = []
+
+    class Peer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            status, body = responses.pop(0)
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            for _ in range(7):
+                result = pull_from_remote("127.0.0.1", server.server_port)
+                assert result["pulled"] == 0
+                assert "error" in result
+                assert _physical_state(path) == (["1"], 1)
+            result = pull_from_remote("127.0.0.1", server.server_port)
+            assert result == {"pulled": 0, "since_cursor": 1}
+            assert _physical_state(path) == (["1"], 1)
+            assert pull_from_remote("127.0.0.1", server.server_port)["pulled"] == 1
+            assert _physical_state(path) == (["1", "3"], 3)
+            assert pull_from_remote("127.0.0.1", server.server_port, since_cursor=1)["pulled"] == 0
+            assert _physical_state(path) == (["1", "3"], 3)
+            assert all("since_cursor=1" in request for request in requests)
+        finally:
+            server.shutdown()
+            worker.join()
