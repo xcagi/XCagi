@@ -445,6 +445,43 @@ def test_native_child_discovers_catalogue_without_expanding_scope_text(completed
 
 
 @pytest.mark.parametrize(
+    "granted", [None, [], ["catalogue.read_0"]], ids=["discovery", "explicit-empty", "explicit"]
+)
+def test_wide_discovered_catalogue_is_frozen_without_becoming_task_requirements(
+    monkeypatch, granted
+):
+    from app.application.agent_orchestrator import tool_spec
+    from app.application.agent_orchestrator.subtask_contracts import prepare_subtask_contract
+    from tests.test_application.test_subtask_contract_lifecycle import _run
+
+    catalogue = {("catalogue", f"read_{n}") for n in range(300)}
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda: catalogue)
+    parent = _run("native-parent")
+    child = _run("native-child", parent=parent, prepare=False)
+    child.metadata.update(runtime_type="xiaox", runtime_allowed_actions=granted)
+
+    def read_run(run_id):
+        return parent if run_id == parent.run_id else None
+
+    contract = prepare_subtask_contract(child, read_run)
+    assert contract["required_capabilities"] == (granted or [])
+    assert contract["allowed_actions"] == (
+        sorted(f"{tool}.{action}" for tool, action in catalogue) if granted is None else granted
+    )
+    if granted is not None:
+        assert "catalogue.read_1" in contract["forbidden_actions"]
+        with pytest.raises(SubtaskContractError) as outside_grant:
+            check_subtask_execution(child, read_run, action="catalogue.read_1")
+        assert outside_grant.value.code == "subtask_action_denied"
+
+    catalogue.add(("catalogue", "later_action"))
+    assert prepare_subtask_contract(child, read_run) == contract
+    with pytest.raises(SubtaskContractError) as denied:
+        check_subtask_execution(child, read_run, action="catalogue.later_action")
+    assert denied.value.code == "subtask_action_denied"
+
+
+@pytest.mark.parametrize(
     "required,available,code",
     [
         (["business_db.write"], ["business_db.read"], "subtask_capability_missing"),
