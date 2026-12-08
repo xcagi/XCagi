@@ -21,6 +21,7 @@ from app.infrastructure.auth.dependencies import resolve_session_user
 from app.utils.time import utc_now_naive
 from tests.application.test_employee_runtime_scheduler import _reset_scheduler, canonical_cron
 from tests.fixtures.backend_ci_isolation import trusted_actor
+from tests.fixtures.task_admission import admission_sessions
 
 
 def enrolled(case, monkeypatch):
@@ -87,13 +88,14 @@ job = scheduler._jobs.get("daily-orchestrator")
 if job is None:
     scheduler.refresh_employee_scheduler_jobs()
     job = scheduler._jobs["daily-orchestrator"]
+job.employee_id = sys.argv[3]  # The parent fixture installs the tenant receipt-clerk job.
 job.next_run_at = datetime.fromisoformat(sys.argv[1])
 ctx, = cron.registered_contexts(job, repo)
 generation = ctx.pop("_cron_registration_generation")
 prior = scoped_status(job, ctx, repo)
 assert prior["status"] == "pending" and prior["notification_id"] == int(sys.argv[2])
 assert observe_scoped(job, ctx, generation, repo, job.next_run_at, failure="admission_unconfirmed") == "pending"
-""", due.isoformat(), str(note["notification_id"])], env=child_env, check=True, timeout=40)
+""", due.isoformat(), str(note["notification_id"]), job.employee_id], env=child_env, check=True, timeout=40)
     app = FastAPI()
     ports = DeviceRoutesPorts(database=actor.factory.begin, warning=lambda *_: None,
                               ensure_mobile_device_table=lambda: None, now=utc_now_naive,
@@ -196,3 +198,107 @@ def test_read_only_host_reports_unknown_then_recovers(canonical_cron, monkeypatc
         assert observe_scoped(*args, case.repository, slot, failure="admission_unconfirmed") == "pending"
         with case.actor.factory() as db:
             assert db.query(MobileNotificationOutbox).count() == (2 if delay == 300 else 1)
+
+
+def test_registration_window_blocks_late_admission_and_preserves_generation(canonical_cron, monkeypatch):
+    import pytest
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+
+    case = canonical_cron
+    job, clock = enrolled(case, monkeypatch)
+    monkeypatch.setattr(cron, "datetime", clock)
+    slot = job.next_run_at
+    clock.instant = slot - timedelta(hours=1)
+    bounds = {"effective_start": slot.isoformat(), "effective_end": (slot + timedelta(hours=2)).isoformat()}
+
+    def update(window=None, enabled=True):
+        return scheduler.set_employee_cron_registration(job.job_id, enabled=enabled,
+            runtime_context=case.actor.context, window=window)
+
+    assert update(bounds)["success"]
+    assert cron.registered_contexts(job, case.repository) == []
+    assert cron.registration_details(job, case.actor.context, case.repository)["registration_status"] == "upcoming"
+    clock.instant = slot
+    context, = cron.registered_contexts(job, case.repository)
+    generation = context.pop("_cron_registration_generation")
+    assert update()["success"]
+    assert cron.registered_contexts(job, case.repository)[0]["_cron_registration_generation"] == generation
+    clock.instant = slot + timedelta(hours=2)
+    assert cron.registration_details(job, context, case.repository)["registration_status"] == "expired"
+    assert cron.registered_contexts(job, case.repository) == []
+    with case.repository.transaction() as db:
+        row = cron._registration_record(db, job, context)
+        with pytest.raises(UnifiedTaskConflictError):
+            cron._assert_registration_matches(row, context, slot, generation, job=job, new_admission=True)
+        assert db.query(AgentTaskExecutionRecord).count() == 0
+    for bad in ({"effective_end": "invalid"}, {"effective_start": "2027-01-01T01:00:00"},
+                {"effective_end": bounds["effective_start"]}):
+        assert update(bad)["error_code"] == "invalid_cron_window"
+    assert update(enabled=False)["success"]
+    assert update()["success"]
+    assert cron.registration_details(job, context, case.repository)["registration_status"] == "expired"
+    assert update({"effective_end": None})["success"]
+    with case.repository.transaction() as db:
+        row = cron._registration_record(db, job, context)
+        assert cron._registration_generation(cron._registration_payload(row)) != generation
+        with pytest.raises(UnifiedTaskConflictError):
+            cron._assert_registration_matches(row, context, slot, generation, job=job, new_admission=True)
+
+
+def test_expired_registration_keeps_one_original_queued_occurrence(canonical_cron, monkeypatch):
+    case = canonical_cron
+    job, clock = enrolled(case, monkeypatch)
+    monkeypatch.setattr(cron, "datetime", clock)
+    slot = job.next_run_at
+    ctx = case.actor.context
+    clock.instant = slot - timedelta(minutes=1)
+    assert scheduler.set_employee_cron_registration(job.job_id, enabled=True, runtime_context=ctx,
+        window={"effective_start": slot.isoformat(), "effective_end": (slot + timedelta(hours=1)).isoformat()}
+    )["success"]
+    assert cron.registered_contexts(job, case.repository) == []
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 0
+    clock.instant = slot
+    scheduler.run_employee_cron_job(job.job_id, source="cron")
+    with case.actor.factory() as db:
+        run_id = db.query(AgentRunRecord).one().run_id
+        assert db.query(AgentTaskExecutionRecord).one().run_id == run_id
+    clock.instant = slot + timedelta(days=1)
+    scheduler.run_employee_cron_job(job.job_id, source="cron")
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).one().run_id == run_id
+        assert db.query(AgentTaskExecutionRecord).one().run_id == run_id
+
+def test_window_admission_uses_persisted_locked_registration(
+    canonical_cron, admission_sessions, monkeypatch
+):
+    import pytest
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.db.models import UserPreference
+
+    case = canonical_cron
+    job, clock = enrolled(case, monkeypatch)
+    monkeypatch.setattr(cron, "datetime", clock)
+    with admission_sessions() as db:
+        UserPreference.__table__.create(db.get_bind(), checkfirst=True)
+    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    slot = job.next_run_at
+    end = slot + timedelta(minutes=30)
+    context = case.actor.context
+    cron.set_registration(job, context, enabled=True, repository=repo, window={
+        "effective_start": slot.isoformat(), "effective_end": end.isoformat(),
+    })
+    recovered, = cron.registered_contexts(job, repo)
+    generation = recovered.pop("_cron_registration_generation")
+    with repo.transaction() as db:
+        row = cron._registration_record(db, job, recovered, lock=True)
+        cron._assert_registration_matches(row, recovered, slot, generation, job=job, new_admission=True)
+    clock.instant = end
+    assert cron.registered_contexts(job, repo) == []
+    with repo.transaction() as db:
+        row = cron._registration_record(db, job, recovered, lock=True)
+        with pytest.raises(UnifiedTaskConflictError):
+            cron._assert_registration_matches(row, recovered, slot, generation, job=job, new_admission=True)
+        assert db.query(AgentRunRecord).count() == 0
