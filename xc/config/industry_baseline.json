@@ -9,6 +9,8 @@
     "xcagi-office-employee-pack-bridge"
   ],
   "system_mod_ids": [
+    "xcagi-scm",
+    "xcagi-mes",
     "attendance-industry",
     "xcagi-crm",
     "xcagi-fms",
@@ -526,6 +528,8 @@
     "education-training-industry": "教育与培训行业包",
     "eldercare-nursing-industry": "养老与护理行业包",
     "social-work-service-industry": "社会工作与服务行业包",
+    "xcagi-scm": "SCM 供应链管理",
+    "xcagi-mes": "MES 生产执行管理",
     "xcagi-planner-bridge": "智能对话 / Planner 底座",
     "xcagi-neuro-bus-bridge": "智能生态事件总线",
     "accessories-packaging-industry": "饰品包装行业包",

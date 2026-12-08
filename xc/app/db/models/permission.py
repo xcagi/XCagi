@@ -66,7 +66,21 @@ class _RoleSeed(TypedDict):
     permissions: list[str]
 
 
+MES_PERMISSIONS = {
+    "mes.view": "查看生产工单及物料需求",
+    "mes.create_order": "创建生产工单",
+    "mes.confirm_order": "下达生产工单",
+    "mes.consume": "生产领料过账",
+    "mes.finish": "生产完工入库",
+    "mes.report": "登记生产工序报工",
+}
+
+
 DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
+    {"name": "查看供应链补货计划", "code": "scm.plan.view", "module": "scm"},
+    {"name": "查看采购订单", "code": "tool.purchase.query_orders", "module": "purchase"},
+    {"name": "创建采购订单", "code": "tool.purchase.create_order", "module": "purchase"},
+    *[{"name": name, "code": code, "module": "mes"} for code, name in MES_PERMISSIONS.items()],
     {"name": "退款本人所属订单", "code": "model_payment.refund", "module": "payment"},
     {"name": "查看项目工作台", "code": "project.view", "module": "project"},
     {"name": "更新项目与验收记录", "code": "project.edit", "module": "project"},
@@ -189,6 +203,7 @@ DEFAULT_ROLES: list[_RoleSeed] = [
         "name": "admin",
         "description": "管理员",
         "permissions": [
+            "scm.plan.view",
             "customer.view",
             "customer.edit",
             "product.view",
