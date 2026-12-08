@@ -532,7 +532,15 @@ async def run_xiaox_agent(
         if decision == "context_repair" and (compact := getattr(active, "compact_thread", None)):
             # Reuse the SDK operation on this original thread, under the same
             # model gateway and task deadline. A failed/unknown operation is not retried.
-            await compact()
+            receipt = await compact()
+            if isinstance(receipt, dict) and receipt.get("item_id"):
+                from app.infrastructure.xiaox.lifecycle import record_recovery_compaction
+
+                def save_compaction(run: AgentRun, metadata: dict[str, Any]) -> None:
+                    store._validate_current(run, metadata, generation)
+                    record_recovery_compaction(run, metadata, receipt)
+
+                mutate(save_compaction)
         current = store.get(run_id)
         # New receipts invalidate the old gap's exact evidence snapshot. Ask for
         # a candidate reply to review those receipts before reusing missing-goal
