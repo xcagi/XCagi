@@ -322,6 +322,7 @@ async def _patch_locked(
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
+            newline="",
             prefix=".tmp-patch-",
             suffix=".diff",
             dir=root,
@@ -341,16 +342,7 @@ async def _patch_locked(
             return _err("patch 只能修改 params.path 指定的单个文件")
         require_same_target(expected, single_link_stat(target))
         prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
-        if os.name == "posix":
-            apply = await _apply_private_patch(ports, root, target, before, patch_tmp, expected)
-        else:
-            require_same_target(expected, single_link_stat(target))
-            apply = await ports.run(
-                ["git", "apply", str(patch_tmp)],
-                cwd=root,
-                timeout=15,
-                env={"GIT_CEILING_DIRECTORIES": str(root.parent)},
-            )
+        apply = await _apply_private_patch(ports, root, target, before, patch_tmp, expected)
         if not apply.get("ok"):
             return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
         after = target.read_bytes() if target.is_file() else None
@@ -383,9 +375,14 @@ async def _apply_private_patch(
         staged = directory / target.relative_to(root)
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.write_bytes(before)
-        staged.chmod(stat.S_IMODE(original.st_mode))
+        if os.name == "posix":
+            staged.chmod(stat.S_IMODE(original.st_mode))
+        # A global autocrlf=true must not change an LF source into CRLF on checkout.
+        crlf = before.count(b"\r\n")
+        only_crlf = crlf > 0 and crlf == before.count(b"\n")
+        git = ["git"] if only_crlf else ["git", "-c", "core.autocrlf=false"]
         result = await ports.run(
-            ["git", "apply", str(patch_file)],
+            [*git, "apply", str(patch_file)],
             cwd=directory,
             timeout=15,
             env={"GIT_CEILING_DIRECTORIES": str(directory.parent)},
@@ -398,14 +395,19 @@ async def _apply_private_patch(
         try:
             replacement = staged.lstat()
         except FileNotFoundError:
-            creator = directory.stat()
-            if (creator.st_uid, creator.st_gid) != (original.st_uid, original.st_gid):
-                return {"ok": False, "stderr": "无法保证还原原文件的所属用户和组"}
+            if os.name == "posix":
+                creator = directory.stat()
+                if (creator.st_uid, creator.st_gid) != (original.st_uid, original.st_gid):
+                    return {"ok": False, "stderr": "无法保证还原原文件的所属用户和组"}
             require_same_target(original, single_link_stat(target))
             target.unlink()
             return result
         if not stat.S_ISREG(replacement.st_mode):
             return {"ok": False, "stderr": "补丁产物必须是普通文件"}
+        if os.name != "posix":
+            # Keep the original Windows file and its ACL. Git only sees the private copy.
+            write_snapshot_bytes(target, staged.read_bytes(), before=before, expected=original)
+            return result
         if (replacement.st_uid, replacement.st_gid) != (original.st_uid, original.st_gid):
             os.chown(staged, original.st_uid, original.st_gid)
         # A directory default ACL can give a new file named entries absent from the original.

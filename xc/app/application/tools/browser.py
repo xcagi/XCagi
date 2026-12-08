@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -79,6 +80,7 @@ def _persist_artifacts(
     tenant_id: str,
     binding: dict | None = None,
     *,
+    expected_download_steps: dict[int, str] | None = None,
     direct_attachment: bool = False,
 ) -> None:
     from app.application.agent_orchestrator.artifact_files import (
@@ -104,13 +106,28 @@ def _persist_artifacts(
         )
         return artifact
 
+    expected_download_steps = expected_download_steps or {}
     unsaved = []
+    # Only this host's verified storage readback can attest delivered downloads.
+    result.pop("downloads", None)
     total_bytes = 0
-    for item in result.pop("artifacts", []):
+    artifacts = result.pop("artifacts", [])
+    events = [item["download"] for item in artifacts if item.get("download") is not None]
+    # Decide attribution before publishing any file, including the first event.
+    # Multiple observations for a single approved action have no confirmed winner.
+    ambiguous_single = (direct_attachment or len(expected_download_steps) == 1) and len(events) > 1
+    events_per_step = Counter(
+        event["step_index"]
+        for event in events
+        if isinstance(event, dict) and type(event.get("step_index")) is int
+    )
+    for item in artifacts:
         evidence: dict = {"name": Path(item["name"]).name, "status": "not_saved"}
         error_code = "browser_artifact_invalid"
         try:
             download = item.get("download")
+            if download is not None and ambiguous_single:
+                raise ValueError("ambiguous download events for one approved action")
             if direct_attachment:
                 if not isinstance(download, dict) or download.get("source") != "direct_attachment":
                     raise ValueError("expected a direct navigation attachment")
@@ -129,6 +146,9 @@ def _persist_artifacts(
                     or steps[index].get("index") != index
                     or steps[index].get("action") != "download"
                     or download.get("tab") != steps[index].get("tab", "main")
+                    or index not in expected_download_steps
+                    or expected_download_steps[index] != download.get("tab")
+                    or events_per_step[index] != 1
                 ):
                     raise ValueError("download event does not match its original step")
                 evidence["download"] = {
@@ -179,6 +199,13 @@ def _persist_artifacts(
         except RECOVERABLE_ERRORS:
             unsaved.append({**evidence, "error_code": error_code})
     if direct_attachment and result.get("success") and len(result.get("downloads", [])) != 1:
+        mark_delivery_incomplete(result, "browser_attachment_unconfirmed")
+    if (
+        not direct_attachment
+        and result.get("success")
+        and sorted((d["step_index"], d["tab"]) for d in result.get("downloads", []))
+        != sorted(expected_download_steps.items())
+    ):
         mark_delivery_incomplete(result, "browser_attachment_unconfirmed")
     result["artifacts"] = persisted
     if unsaved:
@@ -289,6 +316,11 @@ def execute_browser(action: str, params: dict, context: dict) -> dict:
                 str(context["tenant_id"]),
                 execution_surface_binding(run, params, context),
                 direct_attachment=plan.get("direct_attachment") is True,
+                expected_download_steps={
+                    index: step.get("tab", "main")
+                    for index, step in enumerate(plan.get("steps", []))
+                    if step["action"] == "download"
+                },
             )
         return {**result, "run_id": run.run_id, "untrusted_page_content": True}
     except RECOVERABLE_ERRORS:

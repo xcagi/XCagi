@@ -50,6 +50,21 @@ def test_write_returns_diff_and_undo_restores_original(tmp_path):
     assert target.read_text(encoding="utf-8") == "第一行\n旧内容\n"
 
 
+def test_undo_after_editing_an_existing_file(tmp_path):
+    target = tmp_path / "edited.txt"
+    target.write_bytes(b"first")
+    target.write_bytes(b"latest edit")
+    os.utime(target, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    ctx = {"workspace_root": str(tmp_path)}
+    params = {"confirm": True, "path": target.name}
+    written = run(write_file(None, {**params, "content": "proposed"}, ctx))
+    assert written["ok"], written
+    assert written["snapshot_status"] == "retained", written
+    restored = run(write_file(None, {**params, "undo_snapshot_id": written["snapshot_id"]}, ctx))
+    assert restored["ok"], restored
+    assert target.read_bytes() == b"latest edit"
+
+
 def test_undo_removes_file_created_by_write(tmp_path):
     ctx = {"workspace_root": str(tmp_path)}
     created = run(write_file(None, {"confirm": True, "path": "new.txt", "content": "内容"}, ctx))
@@ -153,18 +168,23 @@ def test_undo_preserves_original_bytes_and_rejects_corrupted_backup(tmp_path):
 
 
 @pytest.mark.parametrize("delete", [False, True])
-def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, delete):
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, delete, ending):
     target = tmp_path / "notes.txt"
-    target.write_bytes(b"old\n")
+    original = b"old" + ending
+    target.write_bytes(original)
     ctx = {"workspace_root": str(tmp_path)}
 
     async def git_run(args, *, cwd, timeout, env=None):
         if "--check" not in args:
+            assert cwd.resolve() != tmp_path.resolve()
+            assert (cwd / target.name).read_bytes() == target.read_bytes() == original
+            assert Path(args[-1]).read_bytes() == patch.encode("utf-8")
             snapshots = list(preview.snapshot_root(target, ctx).glob("*.bak"))
             assert len(snapshots) == 1
-            assert snapshots[0].read_bytes() == b"old\n"
+            assert snapshots[0].read_bytes() == original
         result = subprocess.run(
-            args,
+            [args[0], "-c", "core.autocrlf=true", *args[1:]],
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -182,6 +202,8 @@ def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, 
     written = run(patch_file(ports, {"confirm": True, "path": target.name, "patch": patch}, ctx))
     assert written["ok"] is True
     assert target.exists() is not delete
+    if not delete:
+        assert target.read_bytes() == b"new" + ending
     restored = run(
         patch_file(
             ports,
@@ -190,7 +212,7 @@ def test_real_git_patch_is_snapshotted_before_write_and_can_be_undone(tmp_path, 
         )
     )
     assert restored["ok"] is True
-    assert target.read_bytes() == b"old\n"
+    assert target.read_bytes() == original
 
 
 def test_host_budget_blocks_write_and_retains_undo_after_reopen(tmp_path, monkeypatch):
@@ -601,7 +623,6 @@ def test_write_reports_committed_file_and_unavailable_undo(tmp_path, monkeypatch
     assert not undo["ok"] and target.read_bytes() == b"new"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
 @pytest.mark.parametrize("action", ["write", "patch", "undo", "undo_new"])
 def test_multi_link_target_is_not_modified_or_detached(tmp_path, action):
     target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
@@ -638,7 +659,6 @@ def test_multi_link_target_is_not_modified_or_detached(tmp_path, action):
     assert target.stat().st_nlink == 2
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
 def test_link_added_while_opening_target_is_refused_before_truncation(tmp_path, monkeypatch):
     target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
     target.write_bytes(b"old")
@@ -662,7 +682,6 @@ def test_link_added_while_opening_target_is_refused_before_truncation(tmp_path, 
     assert target.read_bytes() == alias.read_bytes() == b"old"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX link identity regression")
 def test_link_added_during_private_patch_is_refused(tmp_path):
     target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"
     target.write_bytes(b"old\n")
@@ -710,7 +729,6 @@ def test_undo_refuses_a_replacement_with_identical_bytes_and_mode(tmp_path, new_
     assert target.read_bytes() == b"recorded"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="requires an unprivileged symlink fixture")
 @pytest.mark.parametrize("action", ["write", "patch", "undo"])
 def test_lexical_symbolic_link_is_refused_by_employee_entrypoint(tmp_path, action):
     target = tmp_path / "document"
@@ -720,7 +738,12 @@ def test_lexical_symbolic_link_is_refused_by_employee_entrypoint(tmp_path, actio
         write_file(None, {"confirm": True, "path": target.name, "content": "recorded"}, ctx)
     )
     alias = tmp_path / "alias"
-    alias.symlink_to(target.name)
+    try:
+        alias.symlink_to(target.name)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows host does not grant symbolic link creation")
+        raise
     params = {"confirm": True, "path": alias.name, "content": "changed"}
     if action == "undo":
         params["undo_snapshot_id"] = written["snapshot_id"]
