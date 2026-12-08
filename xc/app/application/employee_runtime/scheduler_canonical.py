@@ -780,13 +780,14 @@ def registered_contexts(
             .filter(AgentTaskRecord.source == SOURCE)
         )
         for record in records.yield_per(100):
-            run = repository._record_to_run(record)
+            run = repository._record_to_run(record, metadata_match=(
+                "cron_occurrence", {"job_id": job.job_id, "employee_id": job.employee_id},
+            ))
             if run is None:
                 continue
             occurrence = run.metadata.get("cron_occurrence") or {}
-            if (
-                occurrence.get("job_id") == job.job_id
-                and occurrence.get("employee_id") == job.employee_id
+            if (occurrence.get("job_id"), occurrence.get("employee_id")) == (
+                job.job_id, job.employee_id,
             ):
                 context = run.metadata["runtime_context"]
                 if (

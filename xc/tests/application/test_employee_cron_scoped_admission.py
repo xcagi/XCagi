@@ -302,3 +302,68 @@ def test_window_admission_uses_persisted_locked_registration(
         with pytest.raises(UnifiedTaskConflictError):
             cron._assert_registration_matches(row, recovered, slot, generation, job=job, new_admission=True)
         assert db.query(AgentRunRecord).count() == 0
+
+def test_cron_discovery_skips_unrelated_run_models(canonical_cron, monkeypatch):
+    from copy import copy
+
+    from app.application.agent_orchestrator import run_record_mapping
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    other = copy(job)
+    other.job_id = "unrelated-cron"
+    ids = []
+    for configured in (job, other):
+        receipt = cron.submit_occurrence(
+            configured, task=configured.task, payload={}, context=case.actor.context,
+            scheduled_for=configured.next_run_at, repository=case.repository, queue=case.queue,
+        )
+        ids.append(receipt["run_id"])
+
+    loaded = []
+    decode = run_record_mapping.agent_run_from_dict
+
+    def observed(data):
+        loaded.append(data["run_id"])
+        return decode(data)
+
+    monkeypatch.setattr(run_record_mapping, "agent_run_from_dict", observed)
+    recovered, = cron.registered_contexts(job, case.repository)
+    assert str(recovered["user_id"]) == str(case.actor.user_id)
+    assert loaded == ids[:1]
+
+    # A disabled explicit enrollment still suppresses the old run.
+    cron.set_registration(job, case.actor.context, enabled=False, repository=case.repository)
+    loaded.clear()
+    assert cron.registered_contexts(job, case.repository) == []
+    assert loaded == ids[:1]
+
+
+def test_run_metadata_prefilter_preserves_legacy_and_identity():
+    import json
+    from types import SimpleNamespace
+
+    from app.application.agent_orchestrator.run_record_mapping import _record_to_run
+
+    expected = ("cron_occurrence", {"job_id": "daily", "employee_id": "employee"})
+    occurrence = {"job_id": "daily", "employee_id": "employee"}
+
+    def record(metadata, run_id="saved"):
+        return SimpleNamespace(
+            run_id="saved",
+            payload_json=json.dumps({"run_id": run_id, "metadata": metadata}),
+        )
+
+    assert _record_to_run(
+        record([["cron_occurrence", occurrence]]), metadata_match=expected,
+    ).metadata["cron_occurrence"] == occurrence
+    assert _record_to_run(
+        record({"cron_occurrence": {**occurrence, "employee_id": "other"}}),
+        metadata_match=expected,
+    ) is None
+    assert _record_to_run(
+        record({"cron_occurrence": occurrence}, run_id="wrong"), metadata_match=expected,
+    ) is None
+    assert _record_to_run(
+        record({"cron_occurrence": occurrence}), metadata_match=expected,
+    ).metadata["cron_occurrence"] == occurrence

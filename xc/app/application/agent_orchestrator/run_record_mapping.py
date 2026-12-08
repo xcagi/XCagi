@@ -59,12 +59,27 @@ def _command_record_to_model(record) -> TaskControlCommand:
     )
 
 
-def _record_to_run(record) -> AgentRun | None:
+def _record_to_run(
+    record, *, metadata_match: tuple[str, dict[str, str]] | None = None
+) -> AgentRun | None:
+    """Skip known nonmatching metadata before constructing the full run.
+
+    Legacy or missing sections still use the original decoder. A caller must
+    recheck the returned run; the optional filter is not an authorization check.
+    """
     payload = record.payload_json
     identity = record.run_id
     try:
         data = json.loads(payload)
         if identity and isinstance(data, dict) and data.get("run_id") == identity:
+            if metadata_match is not None:
+                key, expected = metadata_match
+                metadata = data.get("metadata")
+                section = metadata.get(key) if isinstance(metadata, dict) else None
+                if isinstance(section, dict) and any(
+                    section.get(field) != value for field, value in expected.items()
+                ):
+                    return None
             return agent_run_from_dict(data)
     except (TypeError, ValueError, OverflowError) as exc:
         logger.warning("agent run payload invalid: %s", exc)
