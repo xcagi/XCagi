@@ -314,9 +314,12 @@ async def _application_lifespan(app: FastAPI):
     except RECOVERABLE_ERRORS as exc:
         logger.warning("desktop memory guard skipped: %s", exc)
 
+    from app.application.chat_stream_replay import local_replay_maintenance
+
     parent_watchdog = _start_parent_watchdog()
     try:
-        yield
+        async with local_replay_maintenance():
+            yield
     finally:
         if parent_watchdog is not None:
             parent_watchdog.cancel()

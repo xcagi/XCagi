@@ -221,6 +221,49 @@ def test_local_expiry_preserves_running_producer(monkeypatch):
     assert replay.finish_status("active") == "done"
 
 
+async def test_idle_local_replay_maintenance_prunes_without_requests(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(replay, "time", type("Clock", (), {"monotonic": lambda: clock[0]}))
+    monkeypatch.setattr(replay, "REPLAY_TTL_SECONDS", 10)
+    monkeypatch.setattr(replay, "_LOCAL_PRUNE_INTERVAL_SECONDS", 0.01)
+    for i in range(100):
+        turn = f"idle-{i}"
+        replay.claim_runner(turn, owner="7", tenant="2")
+        replay.append(turn, {"text": str(i)}, owner="7", tenant="2")
+        replay.mark_finished(turn, owner="7", tenant="2")
+    replay.claim_runner("active")
+    replay.append("active", {"text": "running"})
+    active = replay.scope_key("active", "", "")
+    clock[0] += 10
+
+    async def wait_for_prune():
+        while len(replay._touched) > 1:
+            await asyncio.sleep(0.01)
+
+    async with replay.local_replay_maintenance():
+        await asyncio.wait_for(wait_for_prune(), timeout=2)
+        assert set(replay._events) == {active}
+        assert not replay._status
+        assert set(replay._touched) == {active}
+        assert replay.events_after("active")[0]["payload"] == {"text": "running"}
+
+    # After leaving the host lifetime no independent cleanup keeps running.
+    replay.mark_finished("active")
+    clock[0] += 10
+    await asyncio.sleep(0.04)
+    assert active in replay._events
+
+
+async def test_local_replay_maintenance_joins_on_exception(monkeypatch):
+    monkeypatch.setattr(replay, "_LOCAL_PRUNE_INTERVAL_SECONDS", 60.0)
+    before = asyncio.all_tasks()
+    with pytest.raises(RuntimeError, match="shutdown"):
+        async with replay.local_replay_maintenance():
+            assert asyncio.all_tasks() - before
+            raise RuntimeError("shutdown")
+    assert asyncio.all_tasks() == before
+
+
 def test_redis_claim_does_not_accumulate_local_timestamps():
     _use_redis(_FakeRedis())
     for i in range(10):
