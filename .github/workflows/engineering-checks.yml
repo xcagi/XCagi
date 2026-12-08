@@ -122,11 +122,15 @@ jobs:
             git diff --exit-code -- "xc/mods/$id/frontend/runtime"
           done
           npm --prefix xc/frontend test -- tests/crmAfterSalesPage.test.js tests/crmSalesPlanningPage.test.js
-      - name: Verify signed CRM installation, tenant access and ERP sales
-        run: >-
-          uv run --no-sync pytest -q tests/test_crm_mod_installation.py
-          tests/test_application/test_crm_core.py tests/test_deep_mods/test_crm_workspace.py
-          tests/test_deep_mods/test_crm_after_sales.py
+      - name: Verify signed CRM installation, browser workspace, tenant access and ERP sales
+        run: |
+          CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome || command -v chromium)"
+          export CHROMIUM_EXECUTABLE_PATH
+          "$CHROMIUM_EXECUTABLE_PATH" --version
+          test -f frontend/node_modules/playwright/package.json
+          uv run --no-sync pytest -q tests/test_crm_mod_installation.py \
+            tests/test_application/test_crm_core.py tests/test_deep_mods/test_crm_workspace.py \
+            tests/test_deep_mods/test_crm_after_sales.py
       - name: Verify Mod store and rollback controls
         run: >-
           npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
