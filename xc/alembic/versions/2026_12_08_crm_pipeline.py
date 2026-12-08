@@ -10,7 +10,7 @@ from app.db.models.crm_pipeline import (
 )
 
 revision = "2026_12_08_crm_pipeline"
-down_revision = "2026_12_07_shipment_lookup"
+down_revision = "2026_12_08_push_binding"
 branch_labels = None
 depends_on = None
 

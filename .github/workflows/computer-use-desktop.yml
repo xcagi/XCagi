@@ -36,6 +36,8 @@ on:
       - "xc/app/mod_sdk/employee_tools/host_interpreter.py"
       - "xc/tests/test_mod_sdk/test_host_interpreter.py"
       - "xc/tests/fixtures/macos_controls*"
+      - "xc/tests/fixtures/macos_capture_session.py"
+      - "xc/tests/fixtures/macos_private_capture.m"
       - "xc/tests/test_macos_controls_live.py"
       - "xc/tests/test_computer_use_macos_live.py"
       - "xc/tests/test_computer_use_x11_live.py"

@@ -29,6 +29,7 @@ class EncryptedMobileSessionStore implements MobileSessionStore {
       marketRefreshToken: await _decrypt(data.marketRefreshToken),
       relaySessionToken: await _decrypt(data.relaySessionToken),
       fcmToken: await _decrypt(data.fcmToken),
+      installationSecret: await _decrypt(data.installationSecret),
     );
   }
 
@@ -42,6 +43,7 @@ class EncryptedMobileSessionStore implements MobileSessionStore {
         marketRefreshToken: await _encrypt(data.marketRefreshToken),
         relaySessionToken: await _encrypt(data.relaySessionToken),
         fcmToken: await _encrypt(data.fcmToken),
+        installationSecret: await _encrypt(data.installationSecret),
       ),
     );
   }

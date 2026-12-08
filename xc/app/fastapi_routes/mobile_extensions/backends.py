@@ -178,6 +178,12 @@ def database() -> AbstractContextManager[Session]:
     return cast("AbstractContextManager[Session]", operation())
 
 
+def host_database() -> AbstractContextManager[Session]:
+    from app.db.session import get_host_db
+
+    return cast("AbstractContextManager[Session]", get_host_db())
+
+
 def mod_manager() -> ModManager:
     from app.infrastructure.mods.mod_manager import get_mod_manager as operation
 

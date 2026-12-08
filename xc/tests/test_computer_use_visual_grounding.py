@@ -260,6 +260,36 @@ def test_screen_change_during_inference_invalidates_the_suggestion(screen):
     gui.click.assert_not_called()
 
 
+@pytest.mark.parametrize("mode", ["text", "visual"])
+def test_screen_changes_during_approved_recheck_report_zero_input_stale(screen, mode):
+    computer, gui, frame, ocr, predictor = screen
+    if mode == "visual":
+        step = {"action": "click_visual", "query": "gear", "x": 8, "y": 6}
+        bind = computer_desktop.control_grounding.bind_visual_target
+        reader = predictor
+    else:
+        step = {"action": "click_text", "text": "gear"}
+        bind = computer_desktop.control_grounding.bind_text_target
+        reader = ocr
+        ocr.return_value = {
+            "source": "local_ocr", "status": "candidate",
+            "coordinate_space": "input", "candidate": {"x": 8, "y": 6},
+        }
+    observed = computer.observe(grounding_query="gear", grounding_mode=mode)
+    expected = {**observed, f"{mode}_target": bind("gear", observed)}
+
+    def change_during_read(*_args):
+        frame.putpixel((0, 0), (1, 2, 3))
+        return reader.return_value
+
+    reader.side_effect = change_during_read
+    result = computer.execute([step], None, expected, lambda: False)
+    assert result["code"] == result["status"] == "stale_observation"
+    assert result["executed"] is result["may_have_executed"] is False
+    assert result["steps_completed"] == 0 and "fresh_observation" not in result
+    gui.click.assert_not_called()
+
+
 def test_model_failure_retains_screen_and_hides_private_diagnostics(screen):
     computer, _, _, _, predictor = screen
     predictor.side_effect = RuntimeError("private screen or model path")
