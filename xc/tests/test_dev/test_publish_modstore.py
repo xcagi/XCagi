@@ -117,6 +117,8 @@ def test_publish_verifies_review_listing_and_download(tmp_path: Path, signing_ke
                             "pkg_id": "receipt-verifier",
                             "version": "1.2.3",
                             "compliance_status": "approved",
+                            "product_type": "module",
+                            "material_category": "mod_asset",
                         }
                     ],
                     "total": 1,
@@ -140,7 +142,9 @@ def test_publish_verifies_review_listing_and_download(tmp_path: Path, signing_ke
     assert receipt["sha256"] == digest
     assert receipt["semantic_indexed"] is False
     assert receipt["catalog_item_id"] == 42
-    assert [method for method, _ in calls] == ["POST", "GET", "GET", "GET"]
+    assert receipt["material_category"] == "mod_asset"
+    assert [method for method, _ in calls] == ["POST", "GET", "GET", "GET", "GET"]
+    assert "material_category=mod_asset" in calls[3][1]
 
 
 def test_publish_fails_closed_when_public_listing_is_missing(tmp_path: Path, signing_key) -> None:
@@ -277,3 +281,60 @@ def test_retired_identity_cannot_upload_under_another_artifact(tmp_path, artifac
             opener=lambda *args, **kwargs: requests.append(args),
         )
     assert requests == []
+
+
+@pytest.mark.parametrize("kind,category,artifact", [
+    ("module", "mod_asset", "mod"),
+    ("employee", "ai_employee", "employee_pack"),
+    ("employee", "ai_employee", "mod"),  # historical mod-format employee
+])
+def test_catalog_category_readback_preserves_server_product_type(kind, category, artifact):
+    row = {"id": 42, "pkg_id": "pair", "version": "1.0.0", "product_type": kind,
+           "material_category": category, "compliance_status": "approved"}
+    calls = []
+
+    def opener(request, timeout=0):
+        calls.append(request.full_url)
+        assert request.get_method() == "GET"
+        assert "Authorization" not in request.headers
+        return _Response({"items": [row]})
+
+    assert publisher._verify_market_listing("https://store.example", "pair", "1.0.0",
+                                            artifact, opener=opener) == row
+    assert len(calls) == 2
+    assert f"material_category={category}" in calls[1]
+
+
+@pytest.mark.parametrize("case", [
+    "missing_approval", "wrong_class", "missing_category", "empty_category",
+    "different_id", "different_type", "different_category", "duplicate", "unapproved_category",
+])
+def test_catalog_category_readback_rejects_incomplete_or_conflicting_receipts(case):
+    row = {"id": 42, "pkg_id": "pair", "version": "1.0.0", "product_type": "employee",
+           "material_category": "ai_employee", "compliance_status": "approved"}
+    initial, filtered = [dict(row)], [dict(row)]
+    if case == "missing_approval":
+        initial[0].pop("compliance_status")
+    elif case == "wrong_class":
+        initial[0].update(product_type="module", material_category="mod_asset")
+    elif case == "missing_category":
+        initial[0].pop("material_category")
+    elif case == "empty_category":
+        filtered = []
+    elif case == "different_id":
+        filtered[0]["id"] = 43
+    elif case == "different_type":
+        filtered[0]["product_type"] = "module"
+    elif case == "different_category":
+        filtered[0]["material_category"] = "mod_asset"
+    elif case == "duplicate":
+        filtered.append(dict(row))
+    elif case == "unapproved_category":
+        filtered[0]["compliance_status"] = "pending"
+
+    def opener(request, timeout=0):
+        return _Response({"items": filtered if "material_category=" in request.full_url else initial})
+
+    with pytest.raises(publisher.PublishError):
+        publisher._verify_market_listing("https://store.example", "pair", "1.0.0",
+                                         "employee_pack", opener=opener)
