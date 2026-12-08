@@ -9,6 +9,7 @@ from typing import Any, Protocol
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.application.mobile_extensions.protocols import MobilePrincipal, UserDependency
 from app.utils.device_system.mobile_api import format_mobile_response
@@ -35,6 +36,7 @@ class TaskRoutesPorts:
     list_tasks: TaskListCall
     get_task: TaskGetCall
     get_run: Callable[[str], Any | None] | None = None
+    get_runs: Callable[[list[str]], dict[str, Any]] | None = None
 
 
 def _json_payload(task: Any) -> dict[str, Any]:
@@ -149,7 +151,7 @@ class TaskRoutes:
             )
 
         def scoped_summary(
-            task: Any, ports: TaskRoutesPorts, user_id: str, tenant_id: str
+            task: Any, get_run: Callable[[str], Any] | None, user_id: str, tenant_id: str
         ) -> dict[str, Any]:
             from app.application.agent_orchestrator.task_models import AgentTask
             from app.request_active_mod_ctx import normalize_active_mod_id
@@ -157,7 +159,7 @@ class TaskRoutes:
             if not isinstance(task, AgentTask):
                 return task_summary(task)
             run = (
-                ports.get_run(task.active_run_id) if task.active_run_id and ports.get_run else None
+                get_run(task.active_run_id) if task.active_run_id and get_run else None
             )
             if (
                 task.user_id != user_id
@@ -185,6 +187,19 @@ class TaskRoutes:
         def _scope(user: MobilePrincipal) -> tuple[str, str]:
             return str(user.id), str(getattr(user, "tenant_id", "") or "")
 
+        def list_items(user_id: str, tenant_id: str, limit: int, include_archived: bool):
+            from app.application.agent_orchestrator.task_models import AgentTask
+
+            with read_tasks() as ports:
+                tasks = ports.list_tasks(
+                    user_id=user_id, tenant_id=tenant_id, limit=limit, include_archived=include_archived,
+                )
+                get_run = ports.get_run
+                if ports.get_runs:
+                    ids = [t.active_run_id for t in tasks if isinstance(t, AgentTask) and t.active_run_id]
+                    get_run = ports.get_runs(ids).get
+                return [scoped_summary(t, get_run, user_id, tenant_id) for t in tasks]
+
         @router.get("/tasks", response_model=None)
         async def mobile_task_list(
             limit: int = Query(default=50, ge=1, le=200),
@@ -195,14 +210,7 @@ class TaskRoutes:
                 return _unauthorized()
             user_id, tenant_id = _scope(user)
             try:
-                with read_tasks() as ports:
-                    tasks = ports.list_tasks(
-                        user_id=user_id,
-                        tenant_id=tenant_id,
-                        limit=limit,
-                        include_archived=include_archived,
-                    )
-                    items = [scoped_summary(task, ports, user_id, tenant_id) for task in tasks]
+                items = await run_in_threadpool(list_items, user_id, tenant_id, limit, include_archived)
                 return format_mobile_response({"items": items, "count": len(items)})
             except RECOVERABLE_ERRORS:
                 return JSONResponse(
@@ -225,7 +233,7 @@ class TaskRoutes:
                     task = ports.get_task(user_id=user_id, tenant_id=tenant_id, task_id=task_id)
                     if task is not None:
                         return format_mobile_response(
-                            scoped_summary(task, ports, user_id, tenant_id)
+                            scoped_summary(task, ports.get_run, user_id, tenant_id)
                         )
             except RECOVERABLE_ERRORS:
                 return JSONResponse(

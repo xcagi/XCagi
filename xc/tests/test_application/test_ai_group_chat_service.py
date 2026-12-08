@@ -352,7 +352,11 @@ async def test_dispatch_message_creates_work_order_and_reports(tmp_path: Path):
     assert all("分支：mobile-group/clean-test" in m["body"] for m in reports)
     assert all("风险：" in m["body"] for m in reports)
     assert len(result["work_orders"]) == 2
-    assert len(svc.get_messages(user_id=7, group_id=gid)) == 4
+    history = svc.get_messages(user_id=7, group_id=gid)
+    assert [row["id"] for row in history[:-1]] == [row["id"] for row in result["messages"]]
+    assert history[-1]["kind"] == "work_progress_summary"
+    assert history[-1]["status"] == "needs_review"
+    assert history[-1]["work_order_id"] == work_order["work_order_id"]
 
 
 @pytest.mark.asyncio

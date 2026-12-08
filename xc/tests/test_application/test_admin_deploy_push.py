@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
+from app.domain.app_pure import admin_deploy_push as deploy
 from app.domain.app_pure.admin_deploy_push import (
     DeployJob,
     DeployStep,
@@ -298,6 +301,7 @@ class TestCheckDeployUpdates:
 class TestStartDeployPush:
     @patch("app.domain.app_pure.admin_deploy_push.asyncio.create_task")
     @patch("app.domain.app_pure.admin_deploy_push._JOB_LOCK")
+    @patch("app.domain.app_pure.admin_deploy_push._ACTIVE_JOB", None)
     async def test_start_push_creates_job(self, mock_lock, mock_create_task):
         mock_create_task.side_effect = _consume_scheduled_coroutine
         mock_lock.__aenter__ = AsyncMock(return_value=None)
@@ -321,3 +325,85 @@ class TestStartDeployPush:
         assert job.options["include_frontend"] is True
         assert job.options["skip_pack"] is False
         assert job.options["channel"] == "stable"
+
+
+class TestDeployProbeExecution:
+    @pytest.fixture(autouse=True)
+    def reset_jobs(self, monkeypatch):
+        monkeypatch.setattr(deploy, "_JOBS", {})
+        monkeypatch.setattr(deploy, "_ACTIVE_JOB", None)
+        monkeypatch.setattr(deploy, "_JOB_LOCK", asyncio.Lock())
+        monkeypatch.setattr(
+            deploy, "_run_shell_step", AsyncMock(side_effect=AssertionError("no real deployment"))
+        )
+
+    @pytest.mark.parametrize("hub_sha,expected", [("abc", "done"), ("old", "error"), ("", "error")])
+    async def test_both_probes_off_loop(self, monkeypatch, hub_sha, expected):
+        thread_ids = []
+
+        def check(channel):
+            thread_ids.append(threading.get_ident())
+            return {"admin_local": {"git_sha": "abc"}, "update_hub": {"git_sha": hub_sha}}
+
+        monkeypatch.setattr(deploy, "check_deploy_updates", check)
+        opts = {"include_backend": False, "include_frontend": False}
+        job = DeployJob("id", opts, steps=_build_steps(opts))
+        await deploy._execute_deploy_job(job)
+        assert job.status == expected
+        assert [s.status for s in job.steps] == ["done", expected]
+        assert job.finished_at is not None
+        assert len(thread_ids) == 2
+        assert all(i != threading.get_ident() for i in thread_ids)
+
+    async def test_probe_error(self, monkeypatch):
+        monkeypatch.setattr(deploy, "check_deploy_updates", Mock(side_effect=OSError("offline")))
+        opts = {"include_backend": False, "include_frontend": False}
+        job = DeployJob("id", opts, steps=_build_steps(opts))
+        await deploy._execute_deploy_job(job)
+        assert job.status == "error"
+        assert job.error == "offline"
+        assert [s.status for s in job.steps] == ["error", "pending"]
+
+    async def test_cancel_during_read_only_probe(self, monkeypatch):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def check(channel):
+            entered.set()
+            release.wait(2)
+            return {"admin_local": {"git_sha": "abc"}, "update_hub": {"git_sha": "abc"}}
+
+        monkeypatch.setattr(deploy, "check_deploy_updates", check)
+        opts = {"include_backend": False, "include_frontend": False}
+        job = DeployJob("id", opts, steps=_build_steps(opts))
+        monkeypatch.setattr(deploy, "_ACTIVE_JOB", job.job_id)
+        task = asyncio.create_task(deploy._execute_deploy_job(job))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert job.status == "error"
+            assert job.steps[0].status == "error"
+            assert job.steps[1].status == "pending"
+            assert deploy._ACTIVE_JOB is None
+        finally:
+            release.set()
+
+    async def test_queued_job_excludes_second_job(self, monkeypatch):
+        monkeypatch.setattr(
+            deploy,
+            "check_deploy_updates",
+            Mock(return_value={"admin_local": {"git_sha": "abc"}, "update_hub": {"git_sha": "abc"}}),
+        )
+        opts = {"include_backend": False, "include_frontend": False}
+        job = await start_deploy_push(opts)
+        try:
+            with pytest.raises(RuntimeError, match="已有推送任务"):
+                await start_deploy_push(opts)
+        finally:
+            for _ in range(300):
+                if job.finished_at is not None:
+                    break
+                await asyncio.sleep(0.01)
+        assert job.status == "done"

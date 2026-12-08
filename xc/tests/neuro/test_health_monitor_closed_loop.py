@@ -10,8 +10,12 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import Counter
+
 import pytest
 
+from app.neuro_bus.event_store import EventStore, EventStoreMode
 from app.neuro_bus.health_monitor import (
     REASON_EVENT_STORE_UNAVAILABLE,
     STATUS_EVIDENCE_UNAVAILABLE,
@@ -207,3 +211,142 @@ async def test_run_check_absent_store_evidence_unavailable_outcome():
     assert outcome.reason_code == REASON_EVENT_STORE_UNAVAILABLE
     assert calls == []
     assert not m._recovery_emitted
+
+
+class _CountingEventStore:
+    def __init__(self, fail_stage=None):
+        self.fail_stage = fail_stage
+        self.calls = 0
+
+    def append(self, event, stream_id=None):
+        if event.event_type == self.fail_stage:
+            raise OSError("receipt unavailable")
+        self.calls += 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("_repeat", range(3))
+async def test_recovered_incidents_do_not_accumulate_dedup_ids(_repeat):
+    store = _CountingEventStore()
+    m = _fresh_monitor(store)
+    m.register_check("db", lambda: _result("db", HealthStatus.HEALTHY))
+    m.register_remediation("db", "restart_db", lambda r: None)
+    for _ in range(50_000):
+        outcome = await m.run_remediation_closed_loop(_result("db", HealthStatus.UNHEALTHY))
+        assert outcome.recovered
+    assert store.calls == 150_000
+    assert not m._open_incidents
+    assert not m._remediated_incidents
+    assert not m._inflight_incidents
+
+
+@pytest.mark.asyncio
+async def test_retired_incidents_keep_durable_receipts(tmp_path):
+    path = str(tmp_path / "health.db")
+    store = EventStore(mode=EventStoreMode.SQLITE, storage_path=path)
+    ids = set()
+    try:
+        m = _fresh_monitor(store)
+        m.register_check("db", lambda: _result("db", HealthStatus.HEALTHY))
+        m.register_remediation("db", "restart_db", lambda r: None)
+        for _ in range(200):
+            outcome = await m.run_remediation_closed_loop(_result("db", HealthStatus.UNHEALTHY))
+            assert outcome.recovered and outcome.durable_receipts
+            ids.add(outcome.incident_id)
+        assert not m._remediated_incidents
+        assert not m._inflight_incidents
+    finally:
+        store.close()
+    assert len(ids) == 200
+    reader = EventStore(mode=EventStoreMode.SQLITE, storage_path=path)
+    try:
+        receipts = Counter(
+            (stored.event.payload["incident_id"], stored.event.event_type)
+            for stored in reader.get_all()
+        )
+        assert receipts == Counter(
+            (incident_id, stage)
+            for incident_id in ids
+            for stage in (
+                "health.incident.reported",
+                "health.remediation.reported",
+                "health.recovery.reported",
+            )
+        )
+    finally:
+        reader.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fail_stage",
+    ["health.remediation.reported", "health.recovery.reported", "health.recovery.failed"],
+)
+async def test_failed_receipt_retains_dedup_until_healthy(fail_stage):
+    m = _fresh_monitor(_CountingEventStore(fail_stage))
+    calls = []
+    post_status = (
+        HealthStatus.UNHEALTHY if fail_stage == "health.recovery.failed" else HealthStatus.HEALTHY
+    )
+    m.register_check("db", lambda: _result("db", post_status))
+    m.register_remediation("db", "restart_db", lambda r: calls.append(r))
+    unhealthy = _result("db", HealthStatus.UNHEALTHY)
+    outcome = await m.run_remediation_closed_loop(unhealthy)
+    assert outcome.status == STATUS_EVIDENCE_UNAVAILABLE
+    assert m._remediated_incidents == {outcome.incident_id}
+    assert not m._inflight_incidents
+    assert (await m.run_remediation_closed_loop(unhealthy)).status == "already_attempted"
+    m.unregister_remediation("db")
+    assert (await m.run_remediation_closed_loop(unhealthy)).status == "already_attempted"
+    assert len(calls) == 1
+    await m.run_remediation_closed_loop(_result("db", HealthStatus.HEALTHY))
+    assert not m._open_incidents
+    assert not m._remediated_incidents
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_inflight_incident_survives_parallel_health_observation(cancel):
+    m = _fresh_monitor(_CountingEventStore())
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def handler(result):
+        calls.append(result)
+        entered.set()
+        await release.wait()
+
+    m.register_remediation("db", "restart_db", handler)
+    m.register_check("db", lambda: _result("db", HealthStatus.HEALTHY))
+    unhealthy = _result("db", HealthStatus.UNHEALTHY)
+    task = asyncio.create_task(m.run_remediation_closed_loop(unhealthy))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        incident_id = m._open_incidents["db"]
+        await m.run_remediation_closed_loop(_result("db", HealthStatus.HEALTHY))
+        assert m._open_incidents["db"] == incident_id
+        assert m._remediated_incidents == {incident_id}
+        m.unregister_remediation("db")
+        assert (await m.run_remediation_closed_loop(unhealthy)).status == "already_attempted"
+        assert len(calls) == 1
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert m._remediated_incidents == {incident_id}
+            assert not m._inflight_incidents
+            await m.run_remediation_closed_loop(_result("db", HealthStatus.HEALTHY))
+        else:
+            release.set()
+            assert (await task).recovered
+        assert not m._open_incidents
+        assert not m._remediated_incidents
+        assert not m._inflight_incidents
+        m.register_remediation("db", "restart_db", lambda r: calls.append(r))
+        next_outcome = await m.run_remediation_closed_loop(unhealthy)
+        assert next_outcome.recovered and next_outcome.incident_id != incident_id
+    finally:
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task

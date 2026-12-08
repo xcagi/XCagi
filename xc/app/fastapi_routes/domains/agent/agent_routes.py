@@ -17,7 +17,10 @@ from app.application.agent_orchestrator.approval_grant import (
 )
 from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
 from app.application.agent_orchestrator.catalog_product_edit import create_edit, original
-from app.application.agent_orchestrator.clarification import ClarificationAnswerError
+from app.application.agent_orchestrator.clarification import (
+    ClarificationAnswerError,
+    validate_workbook_upload_answer,
+)
 from app.application.agent_orchestrator.run_control import run_operation_lock
 from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
@@ -531,6 +534,7 @@ def answer_agent_clarification(
         and body["prepare_kellai_question"] is True
     )
     external = set(body) == {"step_id", "kellai_reply"}
+    structured_file = "file_upload_id" in body
     if (
         not isinstance(step_id, str)
         or not step_id.strip()
@@ -538,6 +542,7 @@ def answer_agent_clarification(
             ("kellai_reply" in body or "prepare_kellai_question" in body)
             and not (external or prepare)
         )
+        or (structured_file and set(body) != {"step_id", "parameters", "file_upload_id"})
         or not (prepare or external or isinstance(parameters, dict))
     ):
         return JSONResponse(
@@ -576,12 +581,17 @@ def answer_agent_clarification(
                     queue=queue,
                 )
             else:
+                if structured_file:
+                    validate_workbook_upload_answer(
+                        current, step_id=step_id, parameters=parameters, upload_id=body["file_upload_id"]
+                    )
                 run = orchestrator.stage_clarification_answer(
                     run_id,
                     step_id=step_id,
                     parameters=parameters,
                     requested_by=principal.user_id,
                     queue=queue,
+                    expected_run=current if structured_file else None,
                 )
             if run is None:
                 return JSONResponse(
