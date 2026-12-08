@@ -540,3 +540,60 @@ def test_observation_query_uses_original_authority_and_schema(harness):
     assert result["success"] and not result["verified"] and result["run_id"] == run.run_id
     assert harness.calls[0][0]["query"] == "order-42"
     assert harness.calls[0][1]["allowed_origins"] == frozenset({"https://allowed.example"})
+
+
+def test_single_download_contract_rejects_multi_file_intent_before_dispatch(harness):
+    from app.domain.browser_contract import parse_browser_plan
+
+    params = execute_params()
+    download = {"action": "download", "locator": {"role": "button", "name": "Export"}}
+    params["steps"] = [download]
+    assert validate_tool_call("browser", "execute", params).ok
+    download["expected_downloads"] = 1
+    assert validate_tool_call("browser", "execute", params).ok
+    assert parse_browser_plan("execute", params).steps[0].expected_downloads == 1
+    for value in (True, "1", None, 0, 2):
+        download["expected_downloads"] = value
+        rejected = validate_tool_call("browser", "execute", params)
+        assert not rejected.ok
+        with pytest.raises(ValueError):
+            parse_browser_plan("execute", params)
+    assert "多附件导出未执行" in rejected.message
+    assert (
+        browser.execute_browser("execute", params, {})["error_code"]
+        == "browser_multi_download_unsupported"
+    )
+    run, step, context = harness.task(params=params)
+    result = AgentToolExecutor().execute(step, runtime_context=context)
+    assert not result["success"] and not harness.calls
+
+
+def test_saved_download_readback_error_is_not_a_successful_delivery(harness, tmp_path, monkeypatch):
+    run, _, _ = harness.task()
+    data = b"test-owned export"
+    source = tmp_path / "download-report.txt"
+    source.write_bytes(data)
+    result = {
+        "success": True,
+        "verified": True,
+        "outcome": "succeeded",
+        "steps": [{"index": 0, "action": "download", "status": "completed"}],
+        "artifacts": [
+            {
+                "path": str(source),
+                "name": source.name,
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "download": {"tab": "main", "step_index": 0, "display_name": "report.txt"},
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        artifact_files, "read_verified_run_file", lambda *_: b"different stored bytes"
+    )
+    browser._persist_artifacts(result, tmp_path, run.run_id, 71, "7", {})
+    assert not result["success"] and not result["retryable"]
+    assert result["delivery_status"] == "incomplete" and result["reconciliation_required"]
+    assert not result.get("downloads")
+    assert result["unsaved_artifacts"][0]["download"]["display_name"] == "report.txt"
+    assert [item["name"] for item in result["artifacts"]] == ["browser-receipt.json"]

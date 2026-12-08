@@ -1000,3 +1000,29 @@ def test_long_observation_query_uses_existing_privacy_boundary(
         not frames["success"] and "snapshot" not in frames and "snapshot_match_count" not in frames
     )
     assert "private-frame-secret" not in json.dumps(frames)
+
+
+def test_explicit_multiple_downloads_are_declined_before_opening_the_site(
+    website, browser_executable, tmp_path
+):
+    origin, state = website
+    plan = {
+        "url": origin + "/named-downloads",
+        "steps": [
+            {
+                "action": "download",
+                "locator": {"role": "link", "name": "Report A"},
+                "expected_downloads": 2,
+            }
+        ],
+        "verify": [text_check("#ready", "ready")],
+    }
+    denied = run(plan, tmp_path, origin, browser_executable)
+    assert denied["error_code"] == "browser_multi_download_unsupported"
+    assert not denied["success"] and not denied["retryable"] and not denied["steps"]
+    assert not state["requests"] and not denied["artifacts"]
+    plan["steps"][0]["expected_downloads"] = 1
+    accepted = run(plan, tmp_path, origin, browser_executable)
+    assert accepted["success"] and len(accepted["artifacts"]) == 1
+    assert Path(accepted["artifacts"][0]["path"]).read_bytes() == b"same report"
+    assert state["requests"].count("/named-a") == 1

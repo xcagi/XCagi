@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from app.application.tools.surface_authority import require_surface_authority
-from app.domain.browser_contract import parse_browser_plan
+from app.domain.browser_contract import UnsupportedDownloadCount, parse_browser_plan
 from app.domain.browser_policy import canonical_origin
 from app.domain.browser_receipt import download_display_name, mark_delivery_incomplete
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -160,7 +160,7 @@ def _persist_artifacts(
                 raise ValueError("unsupported run file format")
             error_code = "browser_artifact_storage_failed"
             artifact = store(content, item["name"])
-            if direct_attachment and read_verified_run_file(run_id, artifact) != content:
+            if download is not None and read_verified_run_file(run_id, artifact) != content:
                 raise ValueError("stored attachment readback mismatch")
             if download is not None:
                 # One content-addressed artifact can belong to several download actions.
@@ -221,6 +221,14 @@ def execute_browser(action: str, params: dict, context: dict) -> dict:
         plan = request.model_dump(exclude_none=True)
         plan["observe"] = action == "observe"
         _uploads(plan, int(actor.id), str(context["tenant_id"]))
+    except UnsupportedDownloadCount as exc:
+        return {
+            "success": False,
+            "error_code": "browser_multi_download_unsupported",
+            "execution_status": "not_started",
+            "retryable": False,
+            "message": str(exc),
+        }
     except (ValidationError, ValueError, PermissionError, ImportError):
         return {
             "success": False,

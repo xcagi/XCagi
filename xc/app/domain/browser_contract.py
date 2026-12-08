@@ -48,11 +48,41 @@ class BrowserConfirm(BrowserInput):
         return self
 
 
+class UnsupportedDownloadCount(ValueError):
+    """The native browser can bind one download event to an approved step."""
+
+
+def validate_download_count(step: dict) -> None:
+    if "expected_downloads" not in step:
+        return
+    count = step["expected_downloads"]
+    if step.get("action") != "download" or type(count) is not int or count < 1:
+        raise ValueError("expected_downloads 仅允许用于下载动作，且必须是正整数")
+    if count != 1:
+        raise UnsupportedDownloadCount(
+            "一次下载动作仅支持一个已确认附件；多附件导出未执行，请勿重复点击。"
+        )
+
+
+def validate_plan_download_counts(params: dict) -> None:
+    steps = params.get("steps")
+    if isinstance(steps, list) and len(steps) <= 30:
+        for step in steps:
+            if isinstance(step, dict):
+                validate_download_count(step)
+
+
 class BrowserStep(BrowserInput):
     action: BrowserAction
     locator: BrowserLocator
     tab: BrowserTab | None = Field(
         default=None, description="Previously opened tab; defaults to main"
+    )
+    expected_downloads: int | None = Field(
+        default=None,
+        ge=1,
+        le=1,
+        description="Expected attachments from this single download action. Only one is supported.",
     )
     chooser_origin: str | None = Field(
         default=None,
@@ -71,6 +101,10 @@ class BrowserStep(BrowserInput):
 
     @model_validator(mode="after")
     def action_arguments(self):
+        if "expected_downloads" in self.model_fields_set:
+            validate_download_count(
+                {"action": self.action, "expected_downloads": self.expected_downloads}
+            )
         if self.chooser_origin is not None:
             if self.action != "upload" or self.frame or self.open_tab or self.confirm:
                 raise ValueError("file chooser requires a top-level upload trigger")
@@ -163,6 +197,7 @@ _execute_plan = TypeAdapter(BrowserExecute | BrowserAttachment)
 
 def parse_browser_plan(action: str, params: dict):
     if action == "execute":
+        validate_plan_download_counts(params)
         return _execute_plan.validate_python(params)
     return BrowserObserve.model_validate(params)
 
