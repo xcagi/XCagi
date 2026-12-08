@@ -64,6 +64,57 @@ def _registered_handoff_child(parent: AgentRun, child: AgentRun) -> bool:
     )
 
 
+def _matches_recovery_parent(
+    parent: AgentRun, child: AgentRun, task_id: str, scope: tuple[str, str, str]
+) -> bool:
+    from app.application.agent_orchestrator.run_audit_scope import _result_scope
+    from app.application.agent_orchestrator.task_context import task_context_of
+    from app.application.employee_runtime.handoff_commit import is_handoff_bridge
+
+    context = child.metadata.get("runtime_context") or {}
+    original = parent.metadata.get("runtime_context") or {}
+    receipt = (parent.metadata.get("child_results") or {}).get(child.run_id)
+    # 合同冻结会为子任务补写 root_run_id；根父任务的原始上下文没有该字段，
+    # 因此按父任务自身的根身份归一比较，仍拒绝指向其他根的伪造值。
+    expected_root = str(original.get("root_run_id") or parent.run_id)
+    child_root = str(context.get("root_run_id") or "")
+    if (
+        scope != _result_scope(parent)
+        or task_context_of(parent).get("task_id") != task_id
+        or not isinstance(receipt, dict)
+        or not context.get("employee_id")
+        or child_root not in {"", expected_root}
+        or any(
+            receipt.get(key) != value
+            for key, value in {
+                "parent_run_id": parent.run_id,
+                "parent_task_id": task_id,
+                "tenant_id": scope[1],
+                "user_id": scope[0],
+                "mod_id": scope[2],
+                "employee_id": context.get("employee_id"),
+            }.items()
+        )
+        or any(
+            context.get(key) != original.get(key)
+            for key in (
+                "_actor_authorization",
+                "_mod_authorization",
+                "_credential_authorization",
+                "workspace_id",
+                "workspace_path",
+                "user_id",
+            )
+        )
+    ):
+        return False
+    if (is_handoff_bridge(parent) or _declares_handoff(child.metadata)) and not (
+        _registered_handoff_child(parent, child)
+    ):
+        return False
+    return True
+
+
 def _handoff_recovery_grant(db: Any, child: AgentRun) -> bool | None:
     """True permits queue admission, False denies it, None defers this row for a later check."""
     from app.application.employee_runtime.handoff_commit import is_handoff_bridge
