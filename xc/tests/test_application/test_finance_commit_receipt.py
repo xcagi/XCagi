@@ -1,9 +1,9 @@
 """Finance receipt commit boundary, using the real model and unit of work."""
+
 from decimal import Decimal
 from unittest.mock import Mock
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.application.finance_app_service import FinanceAppService
@@ -11,6 +11,7 @@ from app.db import session as sessions
 from app.db.models.finance import FinancialTransaction
 from app.domain.context.current_request import owned_tenant_scope
 from app.neuro_bus import application_neuro_bridge as bridge
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 @pytest.mark.parametrize("update", [False, True])
@@ -26,9 +27,11 @@ from app.neuro_bus import application_neuro_bridge as bridge
         ("event_declined", True, True, False, "unconfirmed"),
     ],
 )
-def test_finance_commit_receipt(tmp_path, monkeypatch, update, fault, stored, success,
-                                unknown, event_status):
-    engine = create_engine(f"sqlite:///{tmp_path / 'finance.db'}")
+def test_finance_commit_receipt(
+    admission_sessions, monkeypatch, update, fault, stored, success, unknown, event_status
+):
+    with admission_sessions() as session:
+        engine = session.get_bind()
     FinancialTransaction.__table__.create(engine)
     commits = []
 
@@ -55,45 +58,40 @@ def test_finance_commit_receipt(tmp_path, monkeypatch, update, fault, stored, su
         publisher.side_effect = OSError("bus unavailable")
     monkeypatch.setattr(bridge, "neuro_notify_transaction_changed", publisher)
     service = FinanceAppService()
-    try:
-        with owned_tenant_scope(7):
-            if update:
-                with Session(engine) as db:
-                    txn = FinancialTransaction(
-                        tenant_id=7, transaction_type="receipt", amount=100, status="draft"
-                    )
-                    db.add(txn)
-                    db.flush()
-                    txn_id = txn.id
-                    db.commit()
-                response = service.update_transaction(txn_id, {"amount": "125"})
-            else:
-                response = service.create_transaction(
-                    {"transaction_type": "receipt", "amount": "100"}
+    with owned_tenant_scope(7):
+        if update:
+            with Session(engine) as db:
+                txn = FinancialTransaction(
+                    tenant_id=7, transaction_type="receipt", amount=100, status="draft"
                 )
-            assert response["success"] is success
-            assert response.get("reconciliation_required", False) is unknown
-            assert len(commits) == (0 if fault == "refresh" else 1)
-            if unknown:
-                assert response["outcome"] == "unknown"
-                assert response["retryable"] is False
-                assert response["candidate_transaction_id"] > 0
-                assert "data" not in response
-            if success:
-                assert response["event_delivery"]["status"] == event_status
-                publisher.assert_called_once()
+                db.add(txn)
+                db.flush()
+                txn_id = txn.id
+                db.commit()
+            response = service.update_transaction(txn_id, {"amount": "125"})
+        else:
+            response = service.create_transaction({"transaction_type": "receipt", "amount": "100"})
+        assert response["success"] is success
+        assert response.get("reconciliation_required", False) is unknown
+        assert len(commits) == (0 if fault == "refresh" else 1)
+        if unknown:
+            assert response["outcome"] == "unknown"
+            assert response["retryable"] is False
+            assert response["candidate_transaction_id"] > 0
+            assert "data" not in response
+        if success:
+            assert response["event_delivery"]["status"] == event_status
+            publisher.assert_called_once()
+        else:
+            publisher.assert_not_called()
+        with Session(engine) as reader:
+            rows = reader.query(FinancialTransaction).all()
+            if update:
+                assert len(rows) == 1
+                assert rows[0].amount == Decimal("125" if stored else "100")
             else:
-                publisher.assert_not_called()
-            with Session(engine) as reader:
-                rows = reader.query(FinancialTransaction).all()
-                if update:
-                    assert len(rows) == 1
-                    assert rows[0].amount == Decimal("125" if stored else "100")
-                else:
-                    assert len(rows) == int(stored)
-                if success:
-                    assert rows[0].to_dict() == response["data"]
-        with owned_tenant_scope(8), Session(engine) as other:
-            assert other.query(FinancialTransaction).count() == 0
-    finally:
-        engine.dispose()
+                assert len(rows) == int(stored)
+            if success:
+                assert rows[0].to_dict() == response["data"]
+    with owned_tenant_scope(8), Session(engine) as other:
+        assert other.query(FinancialTransaction).count() == 0
