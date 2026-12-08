@@ -28,7 +28,9 @@ EMPLOYEE_FIELDS = [
     "user_id",
 ]
 EMPLOYEE_SELECT = (
-    "SELECT id, " + ", ".join(EMPLOYEE_FIELDS) + " FROM attendance_employees WHERE id = ?"
+    "SELECT id, "
+    + ", ".join(EMPLOYEE_FIELDS)
+    + " FROM attendance_employees WHERE id = ? AND hrm_departed_at IS NULL"
 )
 
 
@@ -95,7 +97,7 @@ def register(router, *, logger, get_database_path) -> None:
             with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as conn:
                 groups = conn.execute(
                     "SELECT attendance_group, COUNT(*) FROM attendance_employees "
-                    "WHERE TRIM(attendance_group) <> '' AND owner_user_id = ? "
+                    "WHERE TRIM(attendance_group) <> '' AND owner_user_id = ? AND hrm_departed_at IS NULL "
                     "GROUP BY attendance_group ORDER BY attendance_group",
                     (owner,),
                 )
@@ -271,7 +273,7 @@ def register(router, *, logger, get_database_path) -> None:
         conn = _connect_for_write(get_database_path())
         try:
             cur = conn.execute(
-                "DELETE FROM attendance_employees WHERE id = ? AND owner_user_id = ?",
+                "DELETE FROM attendance_employees WHERE id = ? AND owner_user_id = ? AND hrm_departed_at IS NULL",
                 (employee_id, owner),
             )
             if cur.rowcount == 0:
@@ -279,6 +281,9 @@ def register(router, *, logger, get_database_path) -> None:
                 return _error("人员不存在", 404)
             conn.commit()
             return {"success": True, "data": {"id": employee_id}}
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            return _error("该人员有关联记录，请保留档案并在 HRM 办理离职", 409)
         except sqlite3.Error:
             conn.rollback()
             logger.exception("删除人员失败")
@@ -314,7 +319,7 @@ def register(router, *, logger, get_database_path) -> None:
             offset = (page - 1) * page_size
             cur.execute(
                 "SELECT d.id, d.department, d.main_department, d.attendance_group, "
-                "(SELECT COUNT(*) FROM attendance_employees e WHERE e.department = d.department AND e.owner_user_id = d.owner_user_id) AS employee_count "
+                "(SELECT COUNT(*) FROM attendance_employees e WHERE e.department = d.department AND e.owner_user_id = d.owner_user_id AND e.hrm_departed_at IS NULL) AS employee_count "
                 "FROM attendance_departments d "
                 "WHERE d.owner_user_id = ? AND (d.department LIKE ? OR d.main_department LIKE ? OR d.attendance_group LIKE ?) "
                 "ORDER BY d.id LIMIT ? OFFSET ?",
@@ -406,12 +411,12 @@ def register(router, *, logger, get_database_path) -> None:
                 conn.execute(
                     "UPDATE attendance_employees SET department = ?, "
                     "main_department = CASE WHEN main_department = ? THEN ? ELSE main_department END "
-                    "WHERE department = ? AND owner_user_id = ?",
+                    "WHERE department = ? AND owner_user_id = ? AND hrm_departed_at IS NULL",
                     (department, old_department, main_department, old_department, owner),
                 )
             row = conn.execute(
                 "SELECT d.id, d.department, d.main_department, d.attendance_group, "
-                "(SELECT COUNT(*) FROM attendance_employees e WHERE e.department = d.department AND e.owner_user_id = d.owner_user_id) AS employee_count "
+                "(SELECT COUNT(*) FROM attendance_employees e WHERE e.department = d.department AND e.owner_user_id = d.owner_user_id AND e.hrm_departed_at IS NULL) AS employee_count "
                 "FROM attendance_departments d WHERE d.id = ?",
                 (department_id,),
             ).fetchone()
@@ -444,7 +449,7 @@ def register(router, *, logger, get_database_path) -> None:
             department = str(row["department"] or "")
             employee_count = int(
                 conn.execute(
-                    "SELECT COUNT(*) FROM attendance_employees WHERE department = ? AND owner_user_id = ?",
+                    "SELECT COUNT(*) FROM attendance_employees WHERE department = ? AND owner_user_id = ? AND hrm_departed_at IS NULL",
                     (department, owner),
                 ).fetchone()[0]
                 or 0

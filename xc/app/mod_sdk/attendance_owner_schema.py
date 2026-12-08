@@ -2,6 +2,8 @@
 
 import re
 import sqlite3
+import threading
+from pathlib import Path
 
 LEGACY_KEYS = {
     "attendance_employees": ("source_file", "employee_name", "department"),
@@ -72,3 +74,64 @@ def upgrade_unique_constraints(conn: sqlite3.Connection, table: str) -> None:
         )
         if changed.rowcount == 0:
             conn.execute("INSERT INTO sqlite_sequence(name,seq) VALUES (?,?)", (table, sequence[0]))
+
+
+# 历史交付 seed 的归属账号。
+LEGACY_OWNER_USERNAME = "SUNBIRD"
+
+_TABLES = (
+    "attendance_employees",
+    "attendance_departments",
+    "attendance_daily_records",
+)
+
+_MIGRATE_LOCK = threading.Lock()
+
+
+def migrate_owner_column(db_path: Path) -> None:
+    """原子升级归属列和唯一约束；每次重查，支持同路径恢复旧数据库。"""
+    with _MIGRATE_LOCK:
+        if not db_path.is_file():
+            return
+        conn = sqlite3.connect(str(db_path), timeout=30)
+        try:
+            # SQLite's documented table-rebuild sequence: disable FK actions before
+            # BEGIN, then verify references before committing the complete upgrade.
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("PRAGMA legacy_alter_table=ON")
+            conn.execute("BEGIN IMMEDIATE")
+            for table in _TABLES:
+                has_table = (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                    ).fetchone()
+                    is not None
+                )
+                if not has_table:
+                    continue
+                cols = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if "owner_user_id" not in cols:
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT ''"
+                    )
+                    update_owner = f"UPDATE {table} SET owner_user_id = ? WHERE owner_user_id = ''"
+                    params = [LEGACY_OWNER_USERNAME]
+                    if (
+                        table in {"attendance_employees", "attendance_departments"}
+                        and "source_file" in cols
+                    ):
+                        # The retired XCmax writer supplied this marker without an authenticated owner.
+                        update_owner += " AND source_file != ?"
+                        params.append("xcmax_sync")
+                    conn.execute(update_owner, params)
+                if table == "attendance_employees" and "hrm_departed_at" not in cols:
+                    conn.execute("ALTER TABLE attendance_employees ADD COLUMN hrm_departed_at TEXT")
+                upgrade_unique_constraints(conn, table)
+            if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise sqlite3.IntegrityError("attendance owner upgrade: invalid foreign key")
+            conn.commit()
+        except sqlite3.Error:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
