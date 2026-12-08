@@ -516,11 +516,8 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('补充原任务'));
     await tester.pump();
-    final boundary = List.filled(15999, '𠮷').join() + '好';
-    for (final pasted in [
-      boundary + '字',
-      List.filled(8001, 'e\u0301').join()
-    ]) {
+    final boundary = List.filled(16000, '𠮷').join();
+    for (final pasted in ['$boundary!', List.filled(8001, 'e\u0301').join()]) {
       await tester.enterText(find.byType(TextField), pasted);
       await tester.tap(find.text('提交补充'));
       await tester.pump();
