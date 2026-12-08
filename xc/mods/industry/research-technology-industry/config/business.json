@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "mod_id": "research-technology-industry",
+  "industry_id": "科研技术",
+  "batch_number": 42,
+  "name": "科研与技术服务",
+  "entities": [
+    {
+      "id": "subjects",
+      "label": "课题",
+      "fields": [
+        {
+          "key": "title",
+          "label": "课题名称",
+          "type": "text"
+        },
+        {
+          "key": "objective",
+          "label": "研究目标",
+          "type": "text"
+        },
+        {
+          "key": "ethics_or_scope_ref",
+          "label": "研究授权或范围记录",
+          "type": "text"
+        },
+        {
+          "key": "due_on",
+          "label": "结题日期",
+          "type": "date"
+        }
+      ],
+      "statuses": [
+        "proposed",
+        "approved",
+        "closed"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "experiments",
+      "label": "实验",
+      "fields": [
+        {
+          "key": "subject_id",
+          "label": "课题",
+          "type": "reference",
+          "target": "subjects"
+        },
+        {
+          "key": "protocol_ref",
+          "label": "实验方案版本",
+          "type": "text"
+        },
+        {
+          "key": "input_ref",
+          "label": "原始输入摘要",
+          "type": "text"
+        },
+        {
+          "key": "result_ref",
+          "label": "原始结果摘要",
+          "type": "text"
+        },
+        {
+          "key": "reproduction_ref",
+          "label": "复现记录",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "executed",
+        "verified"
+      ],
+      "guards": {
+        "executed": [
+          {
+            "reference": "subject_id",
+            "states": [
+              "approved"
+            ]
+          }
+        ],
+        "verified": [
+          {
+            "reference": "subject_id",
+            "states": [
+              "approved"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "results",
+      "label": "成果",
+      "fields": [
+        {
+          "key": "experiment_id",
+          "label": "实验",
+          "type": "reference",
+          "target": "experiments"
+        },
+        {
+          "key": "title",
+          "label": "成果名称",
+          "type": "text"
+        },
+        {
+          "key": "evidence_ref",
+          "label": "证据摘要",
+          "type": "text"
+        },
+        {
+          "key": "review_ref",
+          "label": "独立评审记录",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "draft",
+        "reviewed",
+        "accepted"
+      ],
+      "guards": {
+        "accepted": [
+          {
+            "reference": "experiment_id",
+            "states": [
+              "verified"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "knowledge_assets",
+      "label": "知识资产",
+      "fields": [
+        {
+          "key": "result_id",
+          "label": "成果",
+          "type": "reference",
+          "target": "results"
+        },
+        {
+          "key": "dataset_ref",
+          "label": "现有知识库数据集编号",
+          "type": "text"
+        },
+        {
+          "key": "document_ref",
+          "label": "现有知识库文档编号",
+          "type": "text"
+        },
+        {
+          "key": "authorization_ref",
+          "label": "资产授权记录",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "registered",
+        "reviewed",
+        "archived"
+      ],
+      "guards": {
+        "archived": [
+          {
+            "reference": "result_id",
+            "states": [
+              "accepted"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    }
+  ],
+  "delivery_status": "workspace_candidate",
+  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled"
+}

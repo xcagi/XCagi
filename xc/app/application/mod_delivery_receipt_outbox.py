@@ -127,14 +127,11 @@ def _record_delivery_grant(
             or not isinstance(previous.get("payload"), dict)
         ):
             raise ValueError("Delivery receipt identity mismatch")
-        if (
-            previous["payload"].get("receipt_token") == receipt_token
-            or not (previous.get("failure_reported") or previous.get("runtime_reported"))
-        ):
+        if previous["payload"].get("receipt_token") == receipt_token:
             return identity
-        # An explicit new server grant may belong to a new production generation,
-        # even when the artifact bytes have not changed. Preserve the old terminal
-        # evidence and use a fresh stable receipt ID for the new grant.
+        # Explicit re-downloads can replace an expired grant even before the old
+        # receipt is confirmed. Never change an existing receipt's signed content;
+        # retain it for reconciliation and give the new grant its own stable ID.
         identity = _digest([identity, receipt_token])
         path = directory / (identity + ".json")
         if path.exists():

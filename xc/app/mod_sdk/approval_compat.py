@@ -10,7 +10,7 @@ from typing import Any
 from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .mod_source_paths import mod_source_dir
+from .mod_source_paths import resolve_registered_or_source_mod_dir
 
 APPROVAL_BRIDGE_MOD_ID = "xcagi-approval-bridge"
 
@@ -21,15 +21,7 @@ FACADE_PREFIX = f"/api/mod/{APPROVAL_BRIDGE_MOD_ID}"
 
 
 def _resolve_mod_dir() -> Path | None:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager
-
-        meta = get_mod_manager().get_mod(APPROVAL_BRIDGE_MOD_ID)
-        if meta and meta.mod_path and (Path(meta.mod_path) / "manifest.json").is_file():
-            return Path(meta.mod_path)
-    except RECOVERABLE_ERRORS:
-        pass
-    return mod_source_dir(APPROVAL_BRIDGE_MOD_ID)
+    return resolve_registered_or_source_mod_dir(APPROVAL_BRIDGE_MOD_ID)
 
 
 def _read_manifest() -> dict[str, Any]:

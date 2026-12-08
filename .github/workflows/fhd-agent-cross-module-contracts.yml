@@ -63,13 +63,14 @@ jobs:
         run: |
           python -m pytest -q --no-cov \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_reviewed_routing_release_uses_exact_evidence_and_separate_rollout_grants \
+            tests/test_application/test_plan_selection_verified_history.py \
             tests/test_application/test_enterprise_cognition_api.py::test_invoice_signal_binds_strategy_and_rechecks_before_original_task \
             tests/test_application/test_enterprise_cognition_api.py::test_committed_order_signal_requires_live_owner_grant_and_reads_authority \
             --junitxml=test_reports/agent-cross-module-contracts/operating-decisions.xml
           python - <<'PYTHON'
           from xml.etree import ElementTree
           suite, = ElementTree.parse("test_reports/agent-cross-module-contracts/operating-decisions.xml").findall("./testsuite")
-          assert int(suite.attrib["tests"]) == 3
+          assert int(suite.attrib["tests"]) == 4
           assert all(int(suite.attrib[key]) == 0 for key in ("skipped", "errors", "failures"))
           PYTHON
       - name: Verify cross-module contracts and injected faults

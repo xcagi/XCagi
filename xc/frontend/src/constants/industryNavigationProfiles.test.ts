@@ -68,4 +68,34 @@ describe('industry navigation profiles', () => {
 
     expect(INDUSTRY_NAVIGATION_PROFILES.manufacturing.menuLabels.materials).toBe('物料管理')
   })
+
+  it('keeps six consumer-service industries distinct without exposing unsupported modules', () => {
+    const cases = [
+      { id: '餐饮', product: '菜品与食材目录', deferred: ['点餐', '桌台管理', '厨房出餐', '食材批次与领用', '门店收银'] },
+      { id: '酒店', product: '住宿服务项目', deferred: ['房态管理', '客房预订', '入住登记', '退房办理', '客房清洁与维护'] },
+      { id: '旅游文体', product: '文旅文体服务目录', deferred: ['门票与核销', '活动管理', '场地管理', '会员管理', '场地与活动预约'] },
+      { id: '生活服务', product: '居民服务项目', deferred: ['服务预约', '服务工单', '服务派工', '服务履约', '服务结算'] },
+      { id: '美容健康', product: '美容服务项目', deferred: ['预约管理', '会员管理', '次卡发行与核销', '服务项目执行', '耗材领用与成本'] },
+      { id: '家政', product: '家政服务项目', deferred: ['服务人员档案', '服务派单', '人员排班', '上门服务履约', '服务评价'] },
+    ]
+    for (const item of cases) {
+      const resolved = resolveIndustryNavigationProfile(item.id)
+      expect(resolved.id).toBe(item.id)
+      expect(resolved.categoryId).toBe('consumer-services')
+      expect(resolved.menuLabels.products).toBe(item.product)
+      expect(resolved.menuLabels.orders).toBe('销售订单')
+      expect(resolved.deferredCapabilities).toEqual(item.deferred)
+      expect(resolved.businessMenuKeys).toEqual(expect.arrayContaining(['products', 'customers', 'orders', 'approval-hub', 'template-preview']))
+      for (const capability of item.deferred) {
+        expect(resolved.businessMenuKeys.map(key => resolved.menuLabels[key])).not.toContain(capability)
+        expect(resolved.previewMenuKeys.map(key => resolved.menuLabels[key])).not.toContain(capability)
+      }
+    }
+    expect(resolveIndustryNavigationProfile('餐饮').businessMenuKeys).toContain('inventory')
+    expect(resolveIndustryNavigationProfile('美容健康').businessMenuKeys).toContain('purchase')
+    expect(resolveIndustryNavigationProfile('酒店').businessMenuKeys).not.toContain('shipment-records')
+    expect(resolveIndustryNavigationProfile('家政').businessMenuKeys).not.toContain('shipment-records')
+    expect(INDUSTRY_NAVIGATION_PROFILES['consumer-services'].deferredCapabilities).toEqual(['门店管理', '预约排班', '会员体系'])
+  })
+
 })

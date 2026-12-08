@@ -215,6 +215,7 @@ def create_crm_invoice_for_pipeline(
 def list_crm_invoices(
     *,
     market_user_id: int | None = None,
+    market_user_ids: set[int] | None = None,
     status: str | None = None,
     limit: int = 50,
     offset: int = 0,
@@ -225,6 +226,10 @@ def list_crm_invoices(
     if market_user_id:
         clauses.append("market_user_id = ?")
         params.append(int(market_user_id))
+    # None preserves existing callers; an explicit empty set must never read all accounts.
+    if market_user_ids is not None:
+        clauses.append("market_user_id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(sorted(market_user_ids)))
     if status:
         clauses.append("status = ?")
         params.append(str(status).strip())
