@@ -1836,17 +1836,26 @@ class TestArchiveFromCrmInvoice:
 
 class TestRebuildLedgerArchive:
     def test_rebuild_empty(self):
-        with patch(
-            "app.domain.shared_services.user_cs_crm_store.list_crm_invoices",
-            return_value={"items": [], "total": 0},
+        with (
+            patch.object(fin_archive, "_ledger_tenant_id", return_value=7),
+            patch.object(fin_archive, "_ledger_market_accounts", return_value={1}),
+            patch(
+                "app.domain.shared_services.user_cs_crm_store.list_crm_invoices",
+                return_value={"items": [], "total": 0},
+            ),
         ):
             result = fin_archive.rebuild_ledger_archive(market_user_id=1)
         assert result["rebuilt"] == 0
         assert result["complete"] is True
 
     def test_rebuild_with_items(self):
-        items = [{"id": 1, "amount_cents": 100}, {"id": 2, "amount_cents": 200}]
+        items = [
+            {"id": 1, "market_user_id": 1, "amount_cents": 100},
+            {"id": 2, "market_user_id": 1, "amount_cents": 200},
+        ]
         with (
+            patch.object(fin_archive, "_ledger_tenant_id", return_value=7),
+            patch.object(fin_archive, "_ledger_market_accounts", return_value={1}),
             patch(
                 "app.domain.shared_services.user_cs_crm_store.list_crm_invoices",
                 return_value={"items": items, "total": len(items)},
