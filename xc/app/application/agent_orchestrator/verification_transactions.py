@@ -354,6 +354,8 @@ def _accounting(db, tenant, order, step, data, before):
     from app.application.sales.payment_verification import verified_sales_payment_total
 
     action = step.action
+    if action == "invoice" and order.state == "cancel":
+        return None
     row_id = data.get("id")
     if type(row_id) is not int or row_id <= 0:
         return None
