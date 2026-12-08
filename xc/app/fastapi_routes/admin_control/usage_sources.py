@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
-from collections.abc import Callable
-from typing import Any
+import stat
+from collections import OrderedDict
+from collections.abc import Callable, Iterable
+from threading import Lock
+from typing import Any, TextIO
 
 from app.application.admin_control.protocols import ErrorPolicy
+
+
+_CODEX_CACHE_READ_LIMIT = 1024 * 1024
+_CODEX_CACHE_MAX_ENTRIES = 1024
+_CodexFileUsage = tuple[tuple[int, int, int, int, int], dict[str, dict[str, int]], bool, bool]
 
 
 class UsageSources:
@@ -21,6 +31,8 @@ class UsageSources:
         self._errors = errors
         self._call_to_float = to_float
         self._call_to_int = to_int
+        self._codex_cache: OrderedDict[bytes, _CodexFileUsage] = OrderedDict()
+        self._codex_cache_lock = Lock()
 
     def _to_int(self, value: Any) -> int:
         try:
@@ -121,6 +133,95 @@ class UsageSources:
             ),
         }
 
+    def _parse_codex_lines(self, lines: Iterable[str]) -> _CodexFileUsage:
+        session_model = "unknown"
+        has_token = False
+        total_input = total_cached = total_output = total_reasoning = total_total = 0
+        by_model: dict[str, dict[str, int]] = {}
+        complete = True
+        try:
+            for line in lines:
+                try:
+                    evt = json.loads(line)
+                except self._errors.recoverable():
+                    continue
+                if evt.get("type") == "session_meta":
+                    payload = evt.get("payload") or {}
+                    session_model = (
+                        payload.get("model") or payload.get("model_provider") or "unknown"
+                    )
+                if (
+                    evt.get("type") == "event_msg"
+                    and (evt.get("payload") or {}).get("type") == "token_count"
+                ):
+                    info = (evt.get("payload") or {}).get("info") or {}
+                    usage = info.get("total_token_usage") or {}
+                    i = self._call_to_int(usage.get("input_tokens"))
+                    c = self._call_to_int(usage.get("cached_input_tokens"))
+                    o = self._call_to_int(usage.get("output_tokens"))
+                    r = self._call_to_int(usage.get("reasoning_output_tokens"))
+                    t = self._call_to_int(usage.get("total_tokens"))
+                    total_input += i
+                    total_cached += c
+                    total_output += o
+                    total_reasoning += r
+                    total_total += t
+                    slot = by_model.setdefault(
+                        session_model,
+                        {"input": 0, "cached": 0, "output": 0, "reasoning": 0, "total": 0, "count": 0},
+                    )
+                    slot["input"] += i
+                    slot["cached"] += c
+                    slot["output"] += o
+                    slot["reasoning"] += r
+                    slot["total"] += t
+                    slot["count"] += 1
+                    has_token = True
+        except self._errors.recoverable():
+            # Preserve the previous partial totals, but do not count or cache a failed session.
+            complete = False
+            has_token = False
+        return (
+            (total_input, total_cached, total_output, total_reasoning, total_total),
+            by_model,
+            has_token,
+            complete,
+        )
+
+    def _read_codex_file(self, handle: TextIO) -> _CodexFileUsage:
+        # Reopen and read the authorized source on every request. Content, not path or mtime,
+        # keys the bounded cache; neither raw conversation text nor file paths are retained.
+        try:
+            file_stat = os.fstat(handle.fileno())
+        except OSError:
+            return self._parse_codex_lines(handle)
+        if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > _CODEX_CACHE_READ_LIMIT:
+            return self._parse_codex_lines(handle)
+        try:
+            content = handle.read(_CODEX_CACHE_READ_LIMIT + 1)
+        except self._errors.recoverable():
+            handle.seek(0)
+            return self._parse_codex_lines(handle)
+        if len(content) > _CODEX_CACHE_READ_LIMIT:
+            handle.seek(0)
+            return self._parse_codex_lines(handle)
+        key = hashlib.sha256(content.encode("utf-8")).digest()
+        with self._codex_cache_lock:
+            cached = self._codex_cache.get(key)
+            if cached is not None:
+                self._codex_cache.move_to_end(key)
+                return cached
+        result = self._parse_codex_lines(io.StringIO(content))
+        if result[3] and len(result[1]) <= 64 and all(
+            isinstance(model, str) and len(model) <= 256 for model in result[1]
+        ):
+            with self._codex_cache_lock:
+                self._codex_cache[key] = result
+                self._codex_cache.move_to_end(key)
+                while len(self._codex_cache) > _CODEX_CACHE_MAX_ENTRIES:
+                    self._codex_cache.popitem(last=False)
+        return result
+
     def _collect_codex_usage(self) -> dict[str, Any]:
         """Codex 用量（~/.codex/archived_sessions/*.jsonl）。"""
         archived = os.path.expanduser("~/.codex/archived_sessions")
@@ -131,58 +232,19 @@ class UsageSources:
             for f in (os.path.join(archived, x) for x in os.listdir(archived))
             if f.endswith(".jsonl")
         )
-        total_input = total_cached = total_output = total_reasoning = total_total = 0
+        totals = [0, 0, 0, 0, 0]
         by_model: dict[str, dict[str, Any]] = {}
         session_count = 0
         for fpath in jsonl_files:
-            session_model = "unknown"
-            has_token = False
             try:
                 with open(fpath, encoding="utf-8") as f:
-                    for line in f:
-                        try:
-                            evt = json.loads(line)
-                        except self._errors.recoverable():
-                            continue
-                        if evt.get("type") == "session_meta":
-                            payload = evt.get("payload") or {}
-                            session_model = (
-                                payload.get("model") or payload.get("model_provider") or "unknown"
-                            )
-                        if (
-                            evt.get("type") == "event_msg"
-                            and (evt.get("payload") or {}).get("type") == "token_count"
-                        ):
-                            info = (evt.get("payload") or {}).get("info") or {}
-                            usage = info.get("total_token_usage") or {}
-                            i = self._call_to_int(usage.get("input_tokens"))
-                            c = self._call_to_int(usage.get("cached_input_tokens"))
-                            o = self._call_to_int(usage.get("output_tokens"))
-                            r = self._call_to_int(usage.get("reasoning_output_tokens"))
-                            t = self._call_to_int(usage.get("total_tokens"))
-                            total_input += i
-                            total_cached += c
-                            total_output += o
-                            total_reasoning += r
-                            total_total += t
-                            slot = by_model.setdefault(
-                                session_model,
-                                {
-                                    "input": 0,
-                                    "cached": 0,
-                                    "output": 0,
-                                    "reasoning": 0,
-                                    "total": 0,
-                                    "count": 0,
-                                },
-                            )
-                            slot["input"] += i
-                            slot["cached"] += c
-                            slot["output"] += o
-                            slot["reasoning"] += r
-                            slot["total"] += t
-                            slot["count"] += 1
-                            has_token = True
+                    file_totals, file_models, has_token, _complete = self._read_codex_file(f)
+                    for index, value in enumerate(file_totals):
+                        totals[index] += value
+                    for model, values in file_models.items():
+                        slot = by_model.setdefault(model, dict.fromkeys(values, 0))
+                        for field, value in values.items():
+                            slot[field] += value
             except self._errors.recoverable():
                 continue
             if has_token:
@@ -192,11 +254,11 @@ class UsageSources:
             "source": "Codex (~/.codex/archived_sessions)",
             "jsonl_files": len(jsonl_files),
             "sessions_with_tokens": session_count,
-            "prompt_tokens": total_input,
-            "cached_tokens": total_cached,
-            "completion_tokens": total_output,
-            "reasoning_tokens": total_reasoning,
-            "total_tokens": total_total,
+            "prompt_tokens": totals[0],
+            "cached_tokens": totals[1],
+            "completion_tokens": totals[2],
+            "reasoning_tokens": totals[3],
+            "total_tokens": totals[4],
             "by_model": dict(sorted(by_model.items(), key=lambda x: -x[1]["total"])),
         }
 
