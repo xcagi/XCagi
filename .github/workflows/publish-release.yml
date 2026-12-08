@@ -360,13 +360,18 @@ jobs:
           sort stage/SHA256SUMS > stage/local-sorted
           sort stage/remote-sums > stage/remote-sorted
           cmp stage/local-sorted stage/remote-sorted
+          ssh "${SSH_OPTS[@]}" "$remote" "ls -l '$official/enterprise'" >&2
           while read -r _digest name; do
             size=$(wc -c < "stage/xcagi-v${VERSION}/enterprise/$name" | tr -d ' ')
-            curl -fsS --max-time 30 -r 0-0 -D - -o /dev/null \
-              "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name" \
-              | tr -d '\r' | awk -v want="$size" '
-                tolower($1) == "content-range:" { split($0, span, "/"); found = (span[2] == want) }
-                END { exit !found }'
+            code=$(curl -sS --max-time 30 -r 0-0 -o /dev/null -D "$channel/headers" \
+              -w '%{http_code}' "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name")
+            total=$(tr -d '\r' < "$channel/headers" \
+              | awk 'tolower($1) == "content-range:" { split($0, span, "/"); print span[2] }')
+            echo "$name http=$code size=$size served=${total:-none}"
+            if [[ "$code" != 206 || "$total" != "$size" ]]; then
+              echo "::error::Published $name is not served as expected"
+              exit 1
+            fi
           done < stage/SHA256SUMS
           current_catalog
           printf 'PROMOTE\n' >&3
