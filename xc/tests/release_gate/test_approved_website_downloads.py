@@ -261,7 +261,12 @@ def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_
     assert "github.event.workflow_run.conclusion == 'success'" in server["if"]
     assert server["environment"] == "production"
     server_steps = server["steps"]
-    assert "verify_security_scan_pair.py" in server_steps[2]["run"]
+    source_step = server_steps[2]["run"]
+    assert "fhd-security-full-scan.yml" not in str(server_steps)
+    assert "verify_security_scan_pair.py" not in str(server_steps)
+    assert '.conclusion == "success"' in source_step
+    assert "git merge-base --is-ancestor" in source_step
+    assert "sha256sum" in str(server_steps)
     assert "fhd-pack-release.sh" in str(server_steps)
     assert "fhd-push-release.sh" in str(server_steps)
     assert server_steps[-1]["env"]["FHD_PUSH_APPLY_NOW"] == "0"
