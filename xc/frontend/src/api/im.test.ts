@@ -71,8 +71,11 @@ describe('IM request and response contracts', () => {
     }
   })
   it.each([
-    [{ success: true, unread_total: 5 }, {}, 5], [{ success: true }, {}, 0], [{ success: false }, {}, 0],
-    [{}, { ok: false, status: 500 }, 0], [{}, { ct: 'text/html' }, 0], [{}, { ct: '' }, 0],
+    [{ success: true, unread_total: 5 }, {}, 5], [{ success: true, unread_total: 0 }, {}, 0],
+    [{ success: true }, {}, null], [{ success: false }, {}, null],
+    [{}, { ok: false, status: 500 }, null], [{}, { ct: 'text/html' }, null], [{}, { ct: '' }, null],
+    [{ success: true, unread_total: -1 }, {}, null], [{ success: true, unread_total: 1.5 }, {}, null],
+    [{ success: true, unread_total: '0' }, {}, null], [null, {}, null], [{ success: 'true', unread_total: 0 }, {}, null],
   ] as const)('normalizes unread response %j', async (body, options, expected) => {
     apiFetch.mockResolvedValue(jsonRes(body, options))
     expect(await im.fetchImUnreadTotal()).toBe(expected)
@@ -106,7 +109,7 @@ describe('IM request and response contracts', () => {
     const unauthorized = vi.fn()
     window.addEventListener('xcagi:session-unauthorized', unauthorized)
     apiFetch.mockResolvedValue(jsonRes({}, { ok: false, status: 403 }))
-    await expect(im.fetchImUnreadTotal()).resolves.toBe(0)
+    await expect(im.fetchImUnreadTotal()).resolves.toBeNull()
     expect(unauthorized).toHaveBeenCalledOnce()
     window.removeEventListener('xcagi:session-unauthorized', unauthorized)
   })
@@ -121,7 +124,7 @@ describe('IM request and response contracts', () => {
         controller.abort()
         return jsonRes({}, { ok: false, status: 401 })
       })
-      await expect(im.fetchImUnreadTotal(controller.signal)).resolves.toBe(0)
+      await expect(im.fetchImUnreadTotal(controller.signal)).resolves.toBeNull()
       expect(unauthorized).not.toHaveBeenCalled()
       expect(apiFetch).toHaveBeenCalledWith('/api/im/unread-total', {
         headers: { 'Content-Type': 'application/json' },
@@ -141,7 +144,7 @@ describe('IM request and response contracts', () => {
         productReadAccountEpoch.value++
         return jsonRes({}, { ok: false, status: 403 })
       })
-      await expect(im.fetchImUnreadTotal()).resolves.toBe(0)
+      await expect(im.fetchImUnreadTotal()).resolves.toBeNull()
       expect(unauthorized).not.toHaveBeenCalled()
       apiFetch.mockResolvedValueOnce({
         ...jsonRes({}),
@@ -150,7 +153,7 @@ describe('IM request and response contracts', () => {
           return { success: true, unread_total: 999 }
         },
       })
-      await expect(im.fetchImUnreadTotal()).resolves.toBe(0)
+      await expect(im.fetchImUnreadTotal()).resolves.toBeNull()
     } finally {
       window.removeEventListener('xcagi:session-unauthorized', unauthorized)
     }
@@ -158,7 +161,7 @@ describe('IM request and response contracts', () => {
 
   it('handles unread network errors and rejects missing mutation records with server messages', async () => {
     apiFetch.mockRejectedValueOnce(new Error('net'))
-    expect(await im.fetchImUnreadTotal()).toBe(0)
+    expect(await im.fetchImUnreadTotal()).toBeNull()
     for (const request of [() => im.createDirectConversation(1), () => im.updateCsInboxMode(1, 'ai')]) {
       apiFetch.mockResolvedValueOnce(jsonRes({ success: true, message: '没权限' }))
       await expect(request()).rejects.toThrow('没权限')
