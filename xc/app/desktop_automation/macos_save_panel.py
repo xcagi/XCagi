@@ -47,6 +47,29 @@ def _set_value(api, node, value):
     _require(api.text(node, "AXValue") == value, "native_field_value_mismatch")
 
 
+def _post_shortcut(api, app, keys):
+    """Post only to the panel's owning application, releasing every pressed key."""
+    post = api.ax.AXUIElementPostKeyboardEvent
+    post.argtypes, post.restype = [C.c_void_p, C.c_uint16, C.c_uint16, C.c_bool], C.c_int32
+    pressed = []
+    release_error = False
+    try:
+        for char, code in keys:
+            pressed.append((char, code))
+            _require(post(app, char, code, True) == 0, "native_key_unconfirmed")
+            time.sleep(0.03)
+    finally:
+        for char, code in reversed(pressed):
+            release_error |= post(app, char, code, False) != 0
+            time.sleep(0.03)
+        _require(not release_error, "native_key_release_unconfirmed")
+
+
+# AppKit virtual key codes for Command, Shift, G, and Return on the native folder sheet.
+_GO_TO_FOLDER = ((0, 55), (0, 56), (ord("G"), 5))
+_RETURN = ((13, 36),)
+
+
 def _foreground_pid():
     for row in macos_ax.onscreen_windows():
         if row.get("kCGWindowLayer") == 0 and row.get("kCGWindowOwnerPID"):
@@ -54,9 +77,7 @@ def _foreground_pid():
     return None
 
 
-def save_to_slot(
-    path: Path, expected: dict, cancelled: Callable, before_action: Callable, press_keys: Callable
-) -> None:
+def save_to_slot(path: Path, expected: dict, cancelled: Callable, before_action: Callable) -> None:
     """Only the fixed folder shortcut, its Return key and named AX controls can act."""
     from app.application.shipment_excel_elt_security import _open_directory_under_root
     from app.utils.path_io.path_utils import get_app_data_dir
@@ -156,8 +177,12 @@ def save_to_slot(
 
             controls()
             before_action()
-            controls()
-            press_keys(["command", "shift", "g"])
+            name, _, _ = controls()
+            _require(
+                api.equal(api.attr(app, "AXFocusedUIElement"), name),
+                "native_filename_focus_changed",
+            )
+            _post_shortcut(api, app, _GO_TO_FOLDER)
             field = wait_for(folder_field, "native_folder_sheet_unavailable")
             before_action()
             _require(api.equal(folder_field(), field), "native_path_identity_changed")
@@ -167,7 +192,7 @@ def save_to_slot(
                 api.equal(folder_field(), field) and api.text(field, "AXValue") == str(path.parent),
                 "native_path_unconfirmed",
             )
-            press_keys(["enter"])
+            _post_shortcut(api, app, _RETURN)
 
             def selected_controls():
                 if not api.equal(guard(), panel):
@@ -184,6 +209,7 @@ def save_to_slot(
             _require(selected and api.equal(selected[0], name), "native_filename_identity_changed")
             _set_value(api, name, path.name)
             before_action()
+            fresh_slot()
             selected = selected_controls()
             _require(
                 selected
@@ -192,8 +218,6 @@ def save_to_slot(
                 and api.enabled(selected[2]) is True,
                 "native_filename_unconfirmed",
             )
-            fresh_slot()
-            _require(api.equal(guard(), panel), "native_save_focus_changed")
             api.press(selected[2])
     finally:
         os.close(pinned)
