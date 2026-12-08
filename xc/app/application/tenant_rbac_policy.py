@@ -19,6 +19,8 @@ TENANT_PERMISSION_CODES = frozenset(
         "elt.rollback",
         "elt.target.manage",
         "customer.view",
+        "qms.view",
+        "qms.edit",
     }
 )
 

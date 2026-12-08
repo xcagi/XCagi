@@ -38,6 +38,13 @@ def authenticated_owner(request: Request) -> str:
     return owner
 
 
+def get_user_permissions(user) -> set[str]:
+    """Resolve the host's current permissions for a session user."""
+    from app.application.facades.session_facade import get_auth_service
+
+    return set(get_auth_service().get_user_permissions(user))
+
+
 async def require_owner_workspace(request: Request) -> AsyncIterator[str]:
     owner = authenticated_owner(request)
     with owner_context(owner):
