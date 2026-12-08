@@ -367,7 +367,7 @@ def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_contex
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
     from app.application.employee_runtime.scheduler_canonical import set_registration
-    from app.application.employee_runtime.scheduler_registration_window import InvalidRegistrationWindow
+    from app.domain.employee.registration_window import InvalidRegistrationWindow
 
     with _lock:
         _ensure_jobs_locked()
