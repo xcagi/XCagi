@@ -121,12 +121,17 @@ async def write_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
         return _err("缺少 params.path")
     workspace_root = str(ctx.get("workspace_root") or os.getcwd())
     root = Path(workspace_root).resolve()
-    target = (root / rel_path).resolve()
+    target = root / rel_path
     try:
-        target.relative_to(root)
+        target.resolve().relative_to(root)
+    except (OSError, RuntimeError):
+        return _err(
+            "文件身份无法核验", snapshot_status="blocked", snapshot_reason="unsupported_link_target"
+        )
     except ValueError:
         return _err(f"路径 {rel_path} 越出 workspace_root")
     try:
+        single_link_stat(target)
         with snapshot_write_lock(target, ctx):
             return _write_locked(
                 rel_path, content, target, ctx, str(params.get("undo_snapshot_id") or "").strip()
@@ -276,12 +281,17 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
         return _err("缺少 params.path 或 params.patch")
     workspace_root = str(ctx.get("workspace_root") or os.getcwd())
     root = Path(workspace_root).resolve()
-    target = (root / rel_path).resolve()
+    target = root / rel_path
     try:
-        target.relative_to(root)
+        target.resolve().relative_to(root)
+    except (OSError, RuntimeError):
+        return _err(
+            "文件身份无法核验", snapshot_status="blocked", snapshot_reason="unsupported_link_target"
+        )
     except ValueError:
         return _err(f"路径 {rel_path} 越出 workspace_root")
     try:
+        single_link_stat(target)
         with snapshot_write_lock(target, ctx):
             return await _patch_locked(ports, ctx, root, target, rel_path, patch)
     except (SnapshotBudgetBlocked, SnapshotTargetBlocked) as exc:
