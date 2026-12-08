@@ -414,6 +414,7 @@ async def test_legacy_task_projection_does_not_borrow_foreign_approval(
         assert view["approval_required"] is False
         assert view["metadata"]["state_dimensions"] == {}
         assert view["active_run"] is None
+        assert view["execution"] is None
         assert view["capabilities"] == {}
     with factory() as db:
         row = (
@@ -520,6 +521,8 @@ async def test_legacy_current_queue_is_read_alongside_indexed_history(
     for view in (listed[task_id], streamed[task_id], detail):
         assert (view["active_run_id"], view["attempt"]) == (current.run_id, 2)
         assert (view["execution"], view["status"]) == (stopped.to_dict(), queue_state)
+        assert view["execution_status"] == detail["active_run"]["execution_status"]
+        assert view["delivery_status"] == detail["active_run"]["delivery_status"]
         if queue_state == "unknown":
             assert view["metadata"]["non_retryable"] is True
             assert view["metadata"]["recovery"]["state"] == "manual_reconciliation_required"
@@ -619,3 +622,74 @@ def test_one_run_lookup_for_a_full_mobile_page(state_book, admission_sessions):
         finally:
             event.remove(engine, "before_cursor_execute", trace)
     assert len(statements) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["user_id", "tenant_id", "task_id"])
+async def test_native_task_and_run_views_only_project_their_own_queue_receipt(
+    state_book, monkeypatch, field
+):
+    from app.application.agent_orchestrator import run_repository, task_execution_repository
+    from app.fastapi_routes.domains.agent import agent_routes, route_support, task_routes
+    from app.infrastructure.auth.agent_principal import AgentPrincipal
+
+    runs, queue, run = state_book
+    monkeypatch.setattr(run_repository, "_agent_run_repository", runs)
+    monkeypatch.setattr(task_execution_repository, "_task_execution_repository", queue)
+    viewer = AgentPrincipal(user_id=run.user_id, tenant_id="tenant")
+    with runs.transaction() as db:
+        row = db.get(AgentTaskExecutionRecord, run.run_id)
+        setattr(row, field, "unrelated")
+        row.state = "failed"
+
+    original = _stored_task_facts(runs._session_factory)
+    listing, detail, stream = await _public_task_views(runs, queue, monkeypatch, "task")
+    for task in (listing["task"], detail, stream["task"]):
+        assert task["status"] == "running"
+        assert task["execution"] is None
+    assert detail["active_run"]["status"] == detail["runs"][0]["status"] == "running"
+    response = route_support.run_response(run, principal=viewer)
+    assert response["data"]["status"] == "running" and "execution" not in response
+    assert agent_routes.list_agent_runs(limit=1, principal=viewer)["data"][0]["status"] == "running"
+    progress = task_routes.get_agent_task_runtime(principal=viewer)["data"]["progress"]
+    assert (progress["active_count"], progress["attention_count"]) == (1, 0)
+    assert _stored_task_facts(runs._session_factory) == original
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel", "resume"])
+def test_noop_control_after_run_completion_preserves_live_worker_lease(
+    state_book, monkeypatch, action
+):
+    from app.application.agent_orchestrator import run_repository, task_execution_repository
+    from app.fastapi_routes.domains.agent import agent_routes
+    from app.infrastructure.auth.agent_principal import AgentPrincipal
+
+    runs, queue, run = state_book
+    monkeypatch.setattr(run_repository, "_agent_run_repository", runs)
+    monkeypatch.setattr(task_execution_repository, "_task_execution_repository", queue)
+    run.status = "completed"
+    runs.save(run)
+    before = queue.get(run.run_id)
+    assert before.state == "running" and before.lease_owner == "worker"
+    response = agent_routes._control_agent_run(
+        run.run_id, action=action, principal=AgentPrincipal(user_id="owner", tenant_id="tenant")
+    )
+    assert response.status_code == 200
+    assert json.loads(response.body)["execution"] == before.to_dict()
+    assert queue.get(run.run_id) == before
+    assert queue.finish(run.run_id, "worker", "succeeded", execution_count=before.execution_count)
+
+
+def test_runtime_overview_uses_stored_progress_without_loading_active_run_payloads(
+    state_book, monkeypatch
+):
+    from app.fastapi_routes.domains.agent.task_routes import _task_progress_overview
+    from app.infrastructure.auth.agent_principal import AgentPrincipal
+
+    runs, queue, run = state_book
+    viewer = AgentPrincipal(user_id="owner", tenant_id="tenant")
+    task = runs.get_task(user_id="owner", task_id="task", tenant_id="tenant")
+    monkeypatch.setattr(runs, "get_many", lambda *_: pytest.fail("unneeded run payload read"))
+    progress = _task_progress_overview([task], runs, queue, viewer)
+    assert progress["active_count"] == progress["task_count"] == 1
+    assert progress["attention_count"] == 0

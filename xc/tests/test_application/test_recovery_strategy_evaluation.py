@@ -59,6 +59,7 @@ def recovery_facts(tmp_path, monkeypatch):
         tampered=False,
         name="A",
         original_node_id="original",
+        inspection_action="inspect",
     ):
         nonlocal sequence
         sequence += 1
@@ -100,7 +101,7 @@ def recovery_facts(tmp_path, monkeypatch):
         write_spec = runner.dependencies.action_spec(original.tool_id, original.action)
         read_spec = ToolActionSpecV2(
             tool_id="custom_business",
-            action="inspect",
+            action=inspection_action,
             risk="low",
             idempotent=True,
             read_only=True,
@@ -108,7 +109,7 @@ def recovery_facts(tmp_path, monkeypatch):
         dispatch_write = runner.executor.execute
 
         def independent_readback(**kwargs):
-            if kwargs["step"].action != "inspect":
+            if kwargs["step"].action != inspection_action:
                 return readback(**kwargs)
             with sqlite3.connect(database) as db:
                 count = db.execute("SELECT COUNT(*) FROM effects").fetchone()[0]
@@ -160,7 +161,7 @@ def recovery_facts(tmp_path, monkeypatch):
         if outcome == "baseline":
             return repository.save(run) if committed else run
 
-        inspect = AgentStep("inspect", "custom_business", "inspect", idempotent=True)
+        inspect = AgentStep("inspect", "custom_business", inspection_action, idempotent=True)
         write = AgentStep(
             "write",
             original.tool_id,
@@ -172,7 +173,7 @@ def recovery_facts(tmp_path, monkeypatch):
             plan_id=run.plan_id,
             intent=initial.intent,
             nodes=[
-                WorkflowNode("inspect", "custom_business", "inspect", idempotent=True),
+                WorkflowNode("inspect", "custom_business", inspection_action, idempotent=True),
                 WorkflowNode(
                     "write",
                     write.tool_id,
@@ -214,7 +215,7 @@ def recovery_facts(tmp_path, monkeypatch):
         # The native test below separately verifies the original SQL publication path.
         runner.repository = InMemoryAgentRunRepository()
         runner.repository.save(run)
-        specs = {"inspect": read_spec, "create": write_spec}
+        specs = {inspection_action: read_spec, "create": write_spec}
         runner.dependencies = SimpleNamespace(
             action_spec=lambda _tool, action: specs[action],
             validate=lambda tool, action, _params: ToolValidationResult(
@@ -223,9 +224,12 @@ def recovery_facts(tmp_path, monkeypatch):
         )
 
         def execute(step, *, runtime_context):
-            if step.action == "inspect":
+            if step.action == inspection_action:
                 with sqlite3.connect(database) as db:
-                    count = db.execute("SELECT COUNT(*) FROM effects").fetchone()[0]
+                    if inspection_action == "list_effects":
+                        count = len(db.execute("SELECT rowid FROM effects").fetchall())
+                    else:
+                        count = db.execute("SELECT COUNT(*) FROM effects").fetchone()[0]
                 assert count == 0
                 return {"success": True, "count": count}
             if outcome == "failed":
@@ -382,6 +386,38 @@ def test_independent_improvement_is_advisory_scoped_and_replay_safe(recovery_fac
     for owner, tenant in (("10", "7"), ("9", "8")):
         foreign = facts.make(owner=owner, tenant=tenant, outcome="baseline")
         assert effective_recovery_strategy(facts.reopen(), foreign) == {}
+
+
+def test_next_recovery_prefers_the_better_supported_qualified_method(recovery_facts):
+    facts = recovery_facts
+    target = facts.make(outcome="baseline")
+    for _ in range(4):
+        _observe(facts, facts.make())
+    original = effective_recovery_strategy(facts.reopen(), target)
+    assert original["independent_sample_count"] == 3
+
+    # Both methods genuinely read and write their own business database. The
+    # newer one initially has only two independent holdouts, versus three.
+    for _ in range(3):
+        _observe(facts, facts.make(inspection_action="list_effects"))
+    retained = effective_recovery_strategy(facts.reopen(), target)
+    assert retained["candidate_id"] == original["candidate_id"]
+
+    # Further independent receipts can change the recommendation after restart.
+    for _ in range(2):
+        _observe(facts, facts.make(inspection_action="list_effects"))
+    preferred = effective_recovery_strategy(facts.reopen(), target)
+    assert preferred["strategy_digest"] != original["strategy_digest"]
+    assert preferred["independent_sample_count"] == 4
+    assert preferred["advisory_only"] is True
+
+    # One independently observed failure leaves the method qualified (4/5),
+    # but moves the better-supported original method back ahead of it.
+    _observe(facts, facts.make(inspection_action="list_effects", outcome="failed"))
+    restored = effective_recovery_strategy(facts.reopen(), target)
+    assert restored["candidate_id"] == original["candidate_id"]
+    with sqlite3.connect(facts.databases[target.run_id]) as db:
+        assert db.execute("SELECT COUNT(*) FROM effects").fetchone()[0] == 0
 
 
 def test_late_original_outcome_withdraws_advice_once_and_survives_restart(recovery_facts):

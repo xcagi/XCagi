@@ -17,9 +17,9 @@ from app.application.agent_orchestrator.task_execution_models import (
     AgentTaskExecution,
     _approval_timeout_run,
     _deadline,
-    _same_execution_run,
     approval_deadline_elapsed,
     approval_request_time,
+    same_execution_run,
 )
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.domain.task_lifecycle.adapters import (
@@ -130,7 +130,7 @@ def expire_sql_approvals(
         )
         parent = _record_to_run(saved) if saved is not None else None
         if (
-            _same_execution_run(parent, record)
+            same_execution_run(parent, record)
             and parent is not None
             and parent.metadata.get("runtime_type") == "xiaox"
         ):
@@ -544,7 +544,7 @@ class SQLAlchemyTaskExecutionRepository:
                         run = _record_to_run(saved) if saved is not None else None
                         if (
                             run is not None
-                            and _same_execution_run(run, candidate)
+                            and same_execution_run(run, candidate)
                             and saved.user_id == run.user_id
                             and saved.status == run.status
                         ):
@@ -802,10 +802,9 @@ class SQLAlchemyTaskExecutionRepository:
                 if (
                     saved is not None
                     and persisted is not None
-                    and persisted.run_id == existing.run_id
-                    and persisted.user_id == saved.user_id == existing.user_id
+                    and same_execution_run(persisted, existing)
+                    and persisted.user_id == saved.user_id
                     and persisted.status == saved.status
-                    and tenant_id_of_run(persisted) == str(existing.tenant_id or "")
                     and persisted.metadata.get("runtime_type") != "xiaox"
                     and dispatched_run_state(persisted)[0] == requested
                 ):

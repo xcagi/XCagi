@@ -368,7 +368,15 @@ def worker_write_guard(business_db):
         if claim is not None:
             _, execution, owner_id = claim
             _lock_claim(db, execution, owner_id)
-            check_subtask_write(db, repository, execution.run_id)
+            from app.application.agent_orchestrator.task_execution_models import same_execution_run
+            from app.db.models.agent import AgentTaskExecutionRecord
+
+            # The queue lease and original run are locked in this transaction.
+            # Re-read their identities even for a claim restored across spawn.
+            current_run = check_subtask_write(db, repository, execution.run_id)
+            queue_row = db.get(AgentTaskExecutionRecord, execution.run_id, populate_existing=True)
+            if queue_row is None or not same_execution_run(current_run, queue_row):
+                raise WorkerLeaseLost("queue identity changed before business write")
         if subtask is not None:
             from app.db.models.agent import AgentRunRecord
             from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
