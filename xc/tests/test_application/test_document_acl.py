@@ -593,3 +593,56 @@ def test_ingest_existing_id_uses_current_acl_after_other_writer_revokes(tmp_path
     assert _service(tmp_path).query(
         dataset_id="kb", query="权限说明", access_context=_ctx("carol")
     )["chunks"]
+
+@pytest.mark.parametrize("file_input", [False, True])
+@pytest.mark.parametrize("restricted", ["document", "chunk"])
+def test_ingest_dedup_rechecks_original_object_acl(tmp_path, file_input, restricted):
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        allowed_roots=[tmp_path],
+        embedder=lambda text: [float(len(text)), 1.0],
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
+    )
+    path = tmp_path / "policy.txt"
+    path.write_text(_TEXT, encoding="utf-8")
+    params = {
+        "dataset_id": "kb",
+        "tenant_id": "t1",
+        **({"file_path": str(path)} if file_input else {"text": _TEXT, "source": "original"}),
+    }
+    acl = {"allow_actors": ["alice"]}
+    first = service.ingest_document(
+        **params,
+        metadata={"acl": acl} if restricted == "document" else {},
+        access_context=_ctx("alice"),
+    )
+    assert first["success"]
+    if restricted == "chunk":
+        with service._repository.lock:
+            state = service._repository.datasets["kb"]
+            state.chunks[0].metadata["acl"] = acl
+            service._repository._persist_locked()
+    snapshot = tmp_path / "datasets.json"
+    before = snapshot.read_bytes()
+    retry = params if file_input else {**params, "source": "mirror"}
+    authorized = service.ingest_document(**retry, access_context=_ctx("alice"))
+    assert authorized["success"] and authorized["duplicate"]
+    assert authorized["document"]["document_id"] == first["document"]["document_id"]
+    assert snapshot.read_bytes() == before
+
+    result = service.ingest_document(**retry, access_context=_ctx("bob"))
+    if file_input:
+        assert result == {"success": False, "error_code": "dataset_document_not_found"}
+        assert snapshot.read_bytes() == before
+    else:
+        # Cross-source text may be independently ingested, but not reuse a
+        # restricted original receipt or disclose its identity.
+        assert result["success"] and not result.get("duplicate")
+        assert "duplicate_of" not in result
+        assert result["document"]["document_id"] != first["document"]["document_id"]
+        with service._repository.lock:
+            original = service._repository.datasets["kb"].documents[
+                first["document"]["document_id"]
+            ]
+            assert original.to_dict() == first["document"]
