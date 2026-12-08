@@ -334,7 +334,7 @@ class TestSyncPull:
             ),
             patch(
                 "app.application.xcmax_sync_app.apply_inbox",
-                return_value={"applied": 3},
+                return_value={"applied": 3, "errors": 0, "conflicts": 0},
             ),
         ):
             response = client.post("/api/xcmax/sync/pull")

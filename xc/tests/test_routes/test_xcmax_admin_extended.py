@@ -458,7 +458,8 @@ class TestCoreModules:
 
     def test_kellai_has_one_canonical_registry_entry(self):
         entries = [
-            m for m in CORE_MODULES
+            m
+            for m in CORE_MODULES
             if m["module_id"] == "data-sources" or m["display_name"] == "客来来"
         ]
         assert len(entries) == 1
@@ -925,7 +926,7 @@ class TestSyncPullRoute:
             ),
             patch(
                 "app.application.xcmax_sync_app.apply_inbox",
-                return_value={"applied": 3},
+                return_value={"applied": 3, "errors": 0, "conflicts": 0},
             ),
         ):
             response = client.post("/api/xcmax/sync/pull")
@@ -948,6 +949,91 @@ class TestSyncPullRoute:
         assert response.json()["success"] is False
         assert "internal peer detail" not in response.text
         apply.assert_not_called()
+
+    def test_confirmed_page_survives_locked_inbox_and_partial_application(
+        self, client, tmp_path, monkeypatch
+    ):
+        import sqlite3
+        from contextlib import closing, contextmanager
+
+        from app.db import xcmax_sync
+        from app.domain.shared_services import xcmax_sync_service
+
+        path = tmp_path / "sync.db"
+        monkeypatch.setattr(xcmax_sync, "_db_path", path)
+        store = xcmax_sync.SyncDb()
+        applied_ids = []
+        monkeypatch.setitem(
+            xcmax_sync_service._ENTITY_APPLIERS,
+            "test_known_entity",
+            lambda change: applied_ids.append(change["entity_id"]),
+        )
+        page = [
+            {"id": 1, "entity_id": "ok", "entity_type": "test_known_entity"},
+            {"id": 2, "entity_id": "unhandled", "entity_type": "test_unknown_entity"},
+        ]
+
+        def pull(**_):
+            cursor = store.get_status()["remote_cursor"] or 0
+            return {"pulled": store.store_pulled_changes(page), "since_cursor": cursor}
+
+        monkeypatch.setattr("app.application.xcmax_sync_app.pull_from_remote", pull)
+        original_connection = xcmax_sync._get_conn
+        original_read = store.get_pending_inbox
+
+        @contextmanager
+        def fast_lock_timeout():
+            with original_connection() as connection:
+                connection.execute("PRAGMA busy_timeout=30")
+                yield connection
+
+        def locked_read(_self, limit):
+            with closing(sqlite3.connect(path)) as blocker:
+                blocker.execute("BEGIN EXCLUSIVE")
+                return original_read(limit=limit)
+
+        with monkeypatch.context() as lock:
+            lock.setattr(xcmax_sync, "_get_conn", fast_lock_timeout)
+            lock.setattr(xcmax_sync.SyncDb, "get_pending_inbox", locked_read)
+            failed = client.post("/api/xcmax/sync/pull")
+        assert failed.status_code == 200
+        receipt = failed.json()
+        assert receipt["success"] is False
+        assert receipt["data"] == {
+            "pull": {"pulled": 2, "since_cursor": 0},
+            "apply": {"applied": 0, "errors": 1},
+        }
+        assert len(store.get_pending_inbox()) == 2
+        assert store.get_status()["remote_cursor"] == 2
+        assert applied_ids == []
+
+        partial = client.post("/api/xcmax/sync/pull").json()
+        assert partial["success"] is False
+        assert partial["data"] == {
+            "pull": {"pulled": 0, "since_cursor": 2},
+            "apply": {"applied": 1, "conflicts": 1, "errors": 1},
+        }
+        completed = client.post("/api/xcmax/sync/pull").json()
+        assert completed["success"] is True
+        assert completed["data"] == {
+            "pull": {"pulled": 0, "since_cursor": 2},
+            "apply": {"applied": 0, "conflicts": 0, "errors": 0},
+        }
+        assert applied_ids == ["ok"]
+        assert store.get_pending_inbox() == []
+        assert len(store.list_conflicts(limit=10)) == 1
+        assert store.get_status()["remote_cursor"] == 2
+
+    def test_local_apply_exception_retains_pull_receipt(self, client):
+        with (
+            patch("app.application.xcmax_sync_app.pull_from_remote", return_value={"pulled": 2}),
+            patch("app.application.xcmax_sync_app.apply_inbox", side_effect=OSError("internal")),
+        ):
+            response = client.post("/api/xcmax/sync/pull")
+        assert response.status_code == 200
+        assert response.json()["success"] is False
+        assert response.json()["data"] == {"pull": {"pulled": 2}, "apply": None}
+        assert "internal" not in response.text
 
     def test_sync_pull_failure(self, client: TestClient):
         """Should return 500 when pull fails."""

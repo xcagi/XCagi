@@ -47,10 +47,28 @@ describe('admin status observations', () => {
     expect(mocks.get).not.toHaveBeenCalled()
     expect(sync.syncing.value).toBe(false)
   })
+  it.each([
+    [false, { applied: 0, errors: 1 }, '已应用 0 条，冲突数待核对'],
+    [false, { applied: 1, errors: 1, conflicts: 1 }, '已应用 1 条，冲突 1 条'],
+    [false, null, '应用数待核对，冲突数待核对'],
+    [true, { applied: 1, errors: 1, conflicts: 1 }, '已应用 1 条，冲突 1 条'],
+  ])('records the confirmed pull and incomplete local application', async (success, apply, details) => {
+    const recentErrors = ref([])
+    const sync = useXcmaxSync({ recentErrors })
+    mocks.post.mockResolvedValue({ success, data: { pull: { pulled: 2 }, apply } })
+    mocks.get.mockResolvedValue({ success: true, data: snapshot })
+    await sync.triggerPull()
+    const message = `远端已获取 2 条，本地应用未完成（${details}）`
+    expect(mocks.alert).toHaveBeenCalledWith(message)
+    expect(recentErrors.value.map(item => item.message)).toEqual([message])
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+    expect(sync.syncing.value).toBe(false)
+  })
+
   it('reports a confirmed empty pull as completion', async () => {
     const recentErrors = ref([])
     const sync = useXcmaxSync({ recentErrors })
-    mocks.post.mockResolvedValue({ success: true, data: { pull: { pulled: 0 }, apply: { applied: 0 } } })
+    mocks.post.mockResolvedValue({ success: true, data: { pull: { pulled: 0 }, apply: { applied: 0, errors: 0, conflicts: 0 } } })
     mocks.get.mockResolvedValue({ success: true, data: snapshot })
     await sync.triggerPull()
     expect(recentErrors.value).toHaveLength(0)

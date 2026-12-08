@@ -44,18 +44,28 @@ export function useXcmaxSync({ recentErrors }) {
     }
   }
 
+  const isCount = value => Number.isInteger(value) && value >= 0
+
   async function triggerPull() {
     if (syncing.value) return
     syncing.value = true
     try {
       const res = await api.post('/api/xcmax/sync/pull', {})
       const d = res?.data
-      if (res?.success !== true || !d?.pull || typeof d.pull !== 'object' || 'error' in d.pull
-        || !Number.isInteger(d.pull.pulled) || d.pull.pulled < 0) {
+      if (!d?.pull || typeof d.pull !== 'object' || 'error' in d.pull || !isCount(d.pull.pulled)) {
         throw new Error('远端同步拉取未确认')
       }
       await loadSyncStatus()
-      await appAlert(`拉取完成：获取 ${d.pull.pulled} 条，应用 ${d.apply?.applied ?? 0} 条，冲突 ${d.apply?.conflicts ?? 0} 条`)
+      const apply = d.apply
+      if (res.success !== true || apply?.errors !== 0 || !isCount(apply.applied) || !isCount(apply.conflicts)) {
+        const applied = isCount(apply?.applied) ? `已应用 ${apply.applied} 条` : '应用数待核对'
+        const conflicts = isCount(apply?.conflicts) ? `冲突 ${apply.conflicts} 条` : '冲突数待核对'
+        const message = `远端已获取 ${d.pull.pulled} 条，本地应用未完成（${applied}，${conflicts}）`
+        recentErrors.value.unshift({ time: new Date().toLocaleTimeString(), message })
+        await appAlert(message)
+        return
+      }
+      await appAlert(`拉取完成：获取 ${d.pull.pulled} 条，应用 ${apply.applied} 条，冲突 ${apply.conflicts} 条`)
     } catch (e) {
       recentErrors.value.unshift({ time: new Date().toLocaleTimeString(), message: `拉取失败: ${e.message}` })
       await appAlert('拉取失败: ' + (e.message || '未知错误'))
