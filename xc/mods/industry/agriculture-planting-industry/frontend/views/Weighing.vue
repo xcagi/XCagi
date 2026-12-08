@@ -4,7 +4,7 @@
     <p>按现有采收交接单登记净重、合格重量及拒收重量。原始毛重和皮重请保留在称重单上，本页不另建称重台账。</p>
     <form @submit.prevent="load">
       <fieldset :disabled="busy">
-        <label>交接单号 <input v-model.trim="code" required maxlength="64" pattern="[A-Za-z0-9_\\-]+" @input="clearSelection" /></label>
+        <label>交接单号 <input v-model.trim="code" required maxlength="64" pattern="[A-Za-z0-9_\-]+" @input="clearSelection" /></label>
         <button>读取交接单</button>
       </fieldset>
     </form>
@@ -16,7 +16,7 @@
       <p>应交 {{ detail.expected }}，已验收 {{ detail.accepted }}，差异 {{ detail.rejected }}，待确认 {{ detail.outstanding }} {{ detail.unit }}</p>
       <form v-if="detail.unit === '千克' && detail.outstanding !== '0'" @submit.prevent="submit">
         <fieldset :disabled="busy">
-          <label>回执编号 <input v-model.trim="form.code" required maxlength="64" pattern="[A-Za-z0-9_\\-]+" /></label>
+          <label>回执编号 <input v-model.trim="form.code" required maxlength="64" pattern="[A-Za-z0-9_\-]+" /></label>
           <label>称重验收单号 <input v-model.trim="form.evidence" required maxlength="200" /></label>
           <label>毛重（千克） <input v-model.trim="form.gross" inputmode="decimal" required /></label>
           <label>皮重（千克） <input v-model.trim="form.tare" inputmode="decimal" required /></label>

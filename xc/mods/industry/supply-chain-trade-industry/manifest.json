@@ -1,9 +1,9 @@
 {
   "id": "supply-chain-trade-industry",
   "name": "供应链贸易行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "采购到货核对支持分批确认、差异登记与回执查询。",
+  "description": "采购到货核对支持分批确认、差异登记、回执查询与采购订单行跨交接核对。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -86,6 +86,12 @@
         "label": "采购到货核对",
         "icon": "fa-briefcase",
         "path": "/mod/supply-chain-trade-industry/handover"
+      },
+      {
+        "id": "supply-chain-trade-industry-purchase-review",
+        "label": "采购订单到货核对",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/supply-chain-trade-industry/purchase-review"
       }
     ],
     "routes": "frontend/routes",

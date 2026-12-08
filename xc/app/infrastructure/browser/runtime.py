@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 from uuid import uuid4
 
-from app.domain.browser_contract import BrowserAction, BrowserConfirm
+from app.domain.browser_contract import BrowserAction, BrowserConfirm, BrowserObserve
 from app.domain.browser_policy import canonical_origin, css_selector, locator_strategy
 from app.domain.browser_policy import receipt_url as _receipt_url
 from app.domain.browser_receipt import download_display_name
@@ -28,7 +28,11 @@ from app.infrastructure.browser.navigation import (
     UnconfirmedRedirect,
     same_navigation_target,
 )
-from app.infrastructure.browser.snapshot import SCREENSHOT_MASK_SELECTOR, redacted_page_snapshot
+from app.infrastructure.browser.snapshot import (
+    SCREENSHOT_MASK_SELECTOR,
+    observation_snapshot,
+    redacted_page_snapshot,
+)
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page
@@ -96,6 +100,10 @@ def _validate(plan: dict[str, Any]) -> None:
             raise ValueError("download_requires_execute")
         BrowserAttachment.model_validate({k: v for k, v in plan.items() if k != "observe"})
         return
+    if "query" in plan:
+        if not plan.get("observe"):
+            raise ValueError("query_requires_observe")
+        BrowserObserve.model_validate({"url": plan.get("url"), "query": plan["query"]})
     steps = plan.get("steps", [])
     if not isinstance(steps, list) or len(steps) > 30:
         raise ValueError("invalid_browser_steps")
@@ -527,8 +535,9 @@ async def execute_browser_plan(
                         )
                         check_network()
                         result.update(
-                            snapshot=snapshot[:MAX_SNAPSHOT_CHARS],
-                            truncated=len(snapshot) > MAX_SNAPSHOT_CHARS,
+                            **observation_snapshot(
+                                snapshot, plan.get("query"), max_chars=MAX_SNAPSHOT_CHARS
+                            ),
                             form_values_redacted=True,
                         )
                     else:

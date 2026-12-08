@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
 
 from app.db.models.user import User
 from app.domain.auth.ports import (
@@ -22,6 +23,29 @@ from app.http.error_codes import (
     WEAK_PASSWORD,
     error_envelope,
 )
+
+
+def _commit_mfa_transition(
+    db: Session, user: User, values: dict[str, str | bool | None]
+) -> JSONResponse | None:
+    """Commit only the binding and active state observed by the caller."""
+    changed = (
+        db.query(User)
+        .filter(
+            User.id == user.id,
+            User.is_active.is_not(False),
+            User.mfa_enabled == user.mfa_enabled,
+            User.totp_secret == user.totp_secret,
+        )
+        .update(values, synchronize_session=False)
+    )
+    if changed != 1:
+        db.rollback()
+        return JSONResponse(
+            error_envelope(INVALID_INPUT, "MFA 状态已变化，请刷新后重试"), status_code=409
+        )
+    db.commit()
+    return None
 
 
 @dataclass(frozen=True)
@@ -54,9 +78,10 @@ class AccountSecurity:
                     status_code=409,
                 )
             secret = self.generate_secret()
-            u.totp_secret = secret
-            db.commit()
             username = u.username
+            conflict = _commit_mfa_transition(db, u, {"totp_secret": secret})
+            if conflict is not None:
+                return conflict
         return {
             "success": True,
             "data": {"secret": secret, "otpauth_uri": self.provisioning_uri(secret, username)},
@@ -85,8 +110,9 @@ class AccountSecurity:
                 return JSONResponse(
                     error_envelope(INVALID_INPUT, "动态验证码错误"), status_code=400
                 )
-            u.mfa_enabled = True
-            db.commit()
+            conflict = _commit_mfa_transition(db, u, {"mfa_enabled": True})
+            if conflict is not None:
+                return conflict
         return {"success": True, "message": "MFA 已开启"}
 
     def disable(self, request: Request, body: JsonObject) -> RouteResult:
@@ -109,9 +135,9 @@ class AccountSecurity:
                 return JSONResponse(
                     error_envelope(INVALID_INPUT, "动态验证码错误"), status_code=400
                 )
-            u.mfa_enabled = False
-            u.totp_secret = None
-            db.commit()
+            conflict = _commit_mfa_transition(db, u, {"mfa_enabled": False, "totp_secret": None})
+            if conflict is not None:
+                return conflict
         return {"success": True, "message": "MFA 已关闭"}
 
     def change_password(self, body: JsonObject, user: User) -> RouteResult:

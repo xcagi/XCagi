@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from contextvars import ContextVar
 from typing import Any
 
 import pytest
@@ -301,3 +304,48 @@ async def test_default_provider_stream_normal_completion(tmp_path, monkeypatch):
     events = await _events(service, "退款流程")
     assert [event["event"] for event in events] == ["meta", "delta", "delta", "done"]
     assert events[-1]["data"]["answer"] == "退款流程需要审核"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["_query", "_prepare_answer_prompt"])
+async def test_stream_sync_work_allows_event_loop_progress(tmp_path, monkeypatch, stage):
+    service = _service(tmp_path)
+    service.ingest_document(
+        dataset_id="kb",
+        source="退款.md",
+        text="退款流程需要审核退款申请并核对金额。",
+        tenant_id="t1",
+        access_context=_ctx(),
+    )
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    request_context = ContextVar("test_request_context", default="")
+    original = getattr(service._answers, stage)
+    loop_thread = threading.get_ident()
+
+    def blocked(*args, **kwargs):
+        assert request_context.get() == "alice/t1"
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(2), "synchronous work blocked the event loop"
+        assert threading.get_ident() != loop_thread
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service._answers, stage, blocked)
+    token = request_context.set("alice/t1")
+    task = asyncio.create_task(_events(service, "退款流程", llm_stream=_tokens))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert not task.done()
+        release.set()
+        events = await asyncio.wait_for(task, timeout=5)
+    finally:
+        release.set()
+        request_context.reset(token)
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert events[0]["event"] == "meta"
+    assert events[-1]["event"] == "done"
+    assert events[0]["data"]["chunk_count"] >= 1

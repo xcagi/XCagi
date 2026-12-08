@@ -1,9 +1,9 @@
 {
   "id": "ecommerce-retail-industry",
   "name": "电商零售行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "包裹履约核销支持分批确认、差异登记与回执查询。",
+  "description": "包裹履约核销、分批确认、差异处置与履约数量核对。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -86,6 +86,12 @@
         "label": "包裹履约核销",
         "icon": "fa-briefcase",
         "path": "/mod/ecommerce-retail-industry/handover"
+      },
+      {
+        "id": "ecommerce-retail-industry-fulfillment-review",
+        "label": "履约差异核对",
+        "icon": "fa-briefcase",
+        "path": "/mod/ecommerce-retail-industry/fulfillment-review"
       }
     ],
     "routes": "frontend/routes",

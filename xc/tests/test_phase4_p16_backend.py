@@ -287,7 +287,7 @@ def test_pull_from_remote_with_changes() -> None:
     fake_db = MagicMock()
     fake_db.store_pulled_changes.return_value = 1
     fake_db.get_status.return_value = {"remote_cursor": 0}
-    body = json.dumps({"data": [{"id": 5, "entity_type": "x"}]}).encode("utf-8")
+    body = json.dumps({"success": True, "data": [{"id": 5, "entity_type": "x"}]}).encode("utf-8")
     with (
         patch("app.db.xcmax_sync.SyncDb", return_value=fake_db),
         patch("urllib.request.urlopen", return_value=_FakeResp(body)),
@@ -300,7 +300,7 @@ def test_pull_from_remote_with_changes() -> None:
 def test_pull_from_remote_empty() -> None:
     fake_db = MagicMock()
     fake_db.get_status.return_value = {"remote_cursor": 3}
-    body = json.dumps({"data": []}).encode("utf-8")
+    body = json.dumps({"success": True, "data": []}).encode("utf-8")
     with (
         patch("app.db.xcmax_sync.SyncDb", return_value=fake_db),
         patch("urllib.request.urlopen", return_value=_FakeResp(body)),

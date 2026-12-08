@@ -128,12 +128,26 @@ class BrowserCheck(BrowserInput):
         return self
 
 
-class BrowserObserve(BrowserInput):
+class _BrowserPage(BrowserInput):
     url: str = Field(min_length=1, max_length=4096)
     screenshot: bool = False
 
 
-class BrowserExecute(BrowserObserve):
+class BrowserObserve(_BrowserPage):
+    query: str | None = Field(
+        default=None,
+        max_length=256,
+        description="Find lines containing every term in the redacted body snapshot",
+    )
+
+    @model_validator(mode="after")
+    def bounded_query(self):
+        if self.query is not None and len(self.query.split()) > 16:
+            raise ValueError("browser observation query has too many terms")
+        return self
+
+
+class BrowserExecute(_BrowserPage):
     steps: list[BrowserStep] = Field(min_length=1, max_length=30)
     verify: list[BrowserCheck] = Field(min_length=1, max_length=20)
 

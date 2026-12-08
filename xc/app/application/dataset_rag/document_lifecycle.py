@@ -314,18 +314,30 @@ class DocumentLifecycle:
                 # version reconstruction, or vector index replacement.
                 for chunk in retrieved_chunks:
                     chunk.metadata = {**(chunk.metadata or {}), "document_id": doc_id}
+                def original_object_visible(original: DatasetDocument) -> bool:
+                    return document_visible_to(original.metadata, access_context) and not any(
+                        (chunk.metadata or {}).get("document_id") == original.document_id
+                        and not document_visible_to(chunk.metadata, access_context)
+                        for chunk in state.chunks
+                    )
+
                 previous = state.documents.get(doc_id)
                 if source_write_guard is not None:
                     source_write_guard()
-                if expected_document_snapshot is not None and (
-                    previous is None or previous.to_dict() != expected_document_snapshot
-                ):
-                    return {"success": False, "error_code": "dataset_source_changed_during_refresh"}
                 if previous is not None:
                     # Explicit IDs are dataset-wide; admin permission does not
                     # authorize overwriting another tenant's document identity.
                     if previous.tenant_id != tenant_key:
                         return {"success": False, "error_code": "dataset_document_conflict"}
+                    # Match deletion's existing object boundary, on the committed
+                    # snapshot, before comparing or returning any old receipt.
+                    if not original_object_visible(previous):
+                        return {"success": False, "error_code": "dataset_document_not_found"}
+                if expected_document_snapshot is not None and (
+                    previous is None or previous.to_dict() != expected_document_snapshot
+                ):
+                    return {"success": False, "error_code": "dataset_source_changed_during_refresh"}
+                if previous is not None:
                     if idempotency_key:
                         if (
                             previous.metadata.get("ingest_idempotency_key") == idempotency_key
@@ -349,9 +361,9 @@ class DocumentLifecycle:
                             for doc in state.documents.values()
                             if doc.tenant_id == tenant_key
                             and doc.source != source_label
-                            and document_visible_to(doc.metadata, access_context)
                             and str((doc.metadata or {}).get("document_content_hash") or "")
                             == document_content_hash
+                            and original_object_visible(doc)
                         ),
                         None,
                     )
@@ -400,6 +412,10 @@ class DocumentLifecycle:
                         None,
                     )
                     if duplicate is not None:
+                        # Do not disclose a restricted latest version or silently create
+                        # a new version for an otherwise identical file retry.
+                        if not original_object_visible(duplicate):
+                            return {"success": False, "error_code": "dataset_document_not_found"}
                         return document_output(duplicate, state, duplicate=True)
                 if auto_version:
                     document.version = latest_version + 1

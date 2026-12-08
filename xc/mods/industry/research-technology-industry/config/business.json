@@ -41,6 +41,7 @@
     {
       "id": "experiments",
       "label": "实验",
+      "completion_parent": "subject_id",
       "fields": [
         {
           "key": "subject_id",

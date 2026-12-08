@@ -214,3 +214,40 @@ def test_historical_discrepancy_can_be_resolved_after_upgrade(accounts, tmp_path
     with closing(sqlite3.connect(db_path)) as conn:
         assert conn.execute("SELECT * FROM receipt").fetchall() == original
         assert conn.execute("SELECT evidence FROM discrepancy_resolution").fetchall() == [("ACK-HISTORY",)]
+
+
+
+def test_wholesale_source_and_receiver_filters_keep_scope_across_pages(accounts):
+    owner, other, employee = accounts
+    mid = "wholesale-distribution-industry"
+    path = f"/api/mod/{mid}/handovers"
+    with client_for(mid) as client:
+        payload = dispatch("件")
+        for i in range(53):
+            row = {**payload, "code": f"A{i:03}"}
+            assert client.post(path, headers=owner, json=row).status_code == 201
+        for code, changes in (
+            ("A005X", {"source_ref": "O420"}),
+            ("A006X", {"receiver": "R420"}),
+            ("Z", {"source_ref": "' OR 1=1 --"}),
+        ):
+            assert client.post(path, headers=owner, json={**payload, "code": code, **changes}).status_code == 201
+        assert client.post(path + "/A000/receipts", headers=owner,
+                           json=receipt("R1", "4", "1", 1, "缺件")).status_code == 201
+        filters = {"source_ref": "O42", "receiver": "R42"}
+        first = client.get(path, headers=owner, params=filters).json()
+        assert len(first["records"]) == 50
+        assert first["records"][0]["unresolved_receipts"] == 1
+        second = client.get(path, headers=owner,
+                            params={**filters, "after": first["next_after"]}).json()
+        assert second["next_after"] is None
+        assert [r["code"] for r in first["records"] + second["records"]] == [
+            f"A{i:03}" for i in range(53)
+        ]
+        exact = client.get(path, headers=owner, params={"source_ref": "O420"}).json()
+        assert [r["code"] for r in exact["records"]] == ["A005X"]
+        injected = client.get(path, headers=owner, params={"source_ref": "' OR 1=1 --"}).json()
+        assert [r["code"] for r in injected["records"]] == ["Z"]
+        assert client.get(path, headers=other, params=filters).json()["records"] == []
+        assert client.get(path, headers=employee, params=filters).status_code == 403
+        assert client.get(path, headers=owner, params={"source_ref": "x" * 201}).status_code == 422
