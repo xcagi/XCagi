@@ -15,6 +15,7 @@ import shutil
 import tempfile
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
 from dataclasses import asdict
 from multiprocessing.connection import wait
@@ -85,6 +86,20 @@ def _worker_loop(executor_type, folder, commands, control, start, stream, scope,
         start.wait()
 
 
+@contextmanager
+def _startup_resources(executor):
+    """Keep the reservation if releasing a partially allocated resource fails."""
+    resources = ExitStack()
+    try:
+        yield resources
+    finally:
+        try:
+            resources.close()
+        except BOUNDARY_ERRORS:
+            executor._tool_cleanup_failed = True
+            raise
+
+
 class _BrowserWorker:
     def __init__(self, executor, config, scope, tool_id, fingerprint):
         self.executor, self.config = executor, config
@@ -98,44 +113,52 @@ class _BrowserWorker:
         self.sender: threading.Thread | None = None
         self.expires_at = time.monotonic() + config.session_idle_seconds
         self.failure_code = "mcp_session_lost"
-        self.folder = tempfile.mkdtemp(prefix="xcagi-browser-tool-")
-        self.memory_limit = boundary._limit_from_env("XCAGI_BROWSER_MEMORY_MB", 4096) * 1024 * 1024
-        ctx = multiprocessing.get_context("spawn")
-        self.start = ctx.Event()
-        commands, self.commands = ctx.Pipe(duplex=False)
-        self.control, control = ctx.Pipe(duplex=False)
-        self.stream, stream = ctx.Pipe(duplex=False)
-        self._owned: boundary._OwnedWorker = boundary._OwnedWorker(
-            ctx,
-            _worker_loop,
-            type(executor),
-            (
-                self.folder,
-                commands,
-                control,
-                self.start,
-                stream,
-                scope,
-                tool_id,
-            ),
-            (commands, control, stream),
-        )
-        self.process = self._owned.process
-        self.memory_guard = None
-        try:
-            self._owned.start()
-            self.memory_guard = boundary._ProcessTreeMemoryGuard(
-                self.process.pid, self.memory_limit
+        with _startup_resources(executor) as unstarted:
+            self.folder = tempfile.mkdtemp(prefix="xcagi-browser-tool-")
+            unstarted.callback(
+                shutil.rmtree, self.folder, onerror=boundary._ignore_missing_cleanup_entry
             )
-            self.memory_guard.check()
-            threading.Thread(target=self._watchdog, daemon=True, name="browser-watchdog").start()
-        except BOUNDARY_ERRORS:
-            self.close()
-            raise
-        finally:
-            commands.close()
-            control.close()
-            stream.close()
+            self.memory_limit = (
+                boundary._limit_from_env("XCAGI_BROWSER_MEMORY_MB", 4096) * 1024 * 1024
+            )
+            ctx = multiprocessing.get_context("spawn")
+            self.start = ctx.Event()
+            owns_process = False
+            try:
+                with _startup_resources(executor) as child_ends:
+                    commands, self.commands = ctx.Pipe(duplex=False)
+                    child_ends.callback(commands.close)
+                    unstarted.callback(self.commands.close)
+                    self.control, control = ctx.Pipe(duplex=False)
+                    unstarted.callback(self.control.close)
+                    child_ends.callback(control.close)
+                    self.stream, stream = ctx.Pipe(duplex=False)
+                    unstarted.callback(self.stream.close)
+                    child_ends.callback(stream.close)
+                    self._owned: boundary._OwnedWorker = boundary._OwnedWorker(
+                        ctx,
+                        _worker_loop,
+                        type(executor),
+                        (self.folder, commands, control, self.start, stream, scope, tool_id),
+                        (commands, control, stream),
+                    )
+                    self.process = self._owned.process
+                    self.memory_guard = None
+                    # From here on, close() reaps the owned tree before removing its files.
+                    unstarted.pop_all()
+                    owns_process = True
+                    self._owned.start()
+                self.memory_guard = boundary._ProcessTreeMemoryGuard(
+                    self.process.pid, self.memory_limit
+                )
+                self.memory_guard.check()
+                threading.Thread(
+                    target=self._watchdog, daemon=True, name="browser-watchdog"
+                ).start()
+            except BOUNDARY_ERRORS:
+                if owns_process:
+                    self.close()
+                raise
 
     @property
     def consumer_pid(self) -> int | None:

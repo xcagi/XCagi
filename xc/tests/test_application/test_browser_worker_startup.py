@@ -14,6 +14,7 @@ from app.application.tools.mcp import registry
 
 @pytest.fixture
 def startup(monkeypatch):
+    worker_type = workers._BrowserWorker
     config = SimpleNamespace(
         name="browser", session_start_tools={"open"}, max_sessions=5, timeout_seconds=2
     )
@@ -73,6 +74,7 @@ def startup(monkeypatch):
         release=release,
         created=created,
         executor=executor,
+        worker_type=worker_type,
         entries=entries,
         invoke=invoke,
     )
@@ -144,3 +146,43 @@ def test_retirement_during_start_never_dispatches_revoked_generation(startup, re
         else:
             assert retiring.result()["error_code"] == "mcp_session_lost"
             assert startup.entries[("browser", "new")].clean is True
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 3, 4])
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_partial_pipe_allocation_closes_handles_and_accounts_for_folder(
+    startup, monkeypatch, tmp_path, fail_at, cleanup_fails
+):
+    # Allocate real OS pipe handles until the specified allocation fails.
+    ctx = workers.multiprocessing.get_context("spawn")
+    real_pipe = ctx.Pipe
+    handles = []
+
+    def limited_pipe(*args, **kwargs):
+        if len(handles) // 2 + 1 == fail_at:
+            raise OSError("synthetic descriptor limit")
+        pair = real_pipe(*args, **kwargs)
+        handles.extend(pair)
+        return pair
+
+    def deny_cleanup(*args, **kwargs):
+        raise PermissionError("synthetic directory lock")
+
+    monkeypatch.setattr(workers, "_BrowserWorker", startup.worker_type)
+    monkeypatch.setattr(workers.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(ctx, "Event", threading.Event)
+    monkeypatch.setattr(ctx, "Pipe", limited_pipe)
+    startup.config.session_idle_seconds = 20
+    if cleanup_fails:
+        monkeypatch.setattr(workers.shutil, "rmtree", deny_cleanup)
+    result = startup.invoke("new")
+    assert all(handle.closed for handle in handles)
+    assert len(list(tmp_path.glob("xcagi-browser-tool-*"))) == int(cleanup_fails)
+    if cleanup_fails:
+        assert result["error_code"] == "tool_cleanup_unresolved"
+        assert startup.entries[("browser", "new")].clean is False
+        startup.executor._tool_cleanup_failed = False  # an independent caller still hits the cap
+        assert startup.invoke("extra")["error_code"] == "mcp_session_limit"
+    else:
+        assert result["error_code"] == "tool_worker_not_started"
+        assert ("browser", "new") not in startup.entries
