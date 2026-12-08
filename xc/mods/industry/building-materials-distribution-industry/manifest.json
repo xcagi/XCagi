@@ -1,0 +1,234 @@
+{
+  "id": "building-materials-distribution-industry",
+  "name": "建材家居流通行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "建材家居流通行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/building-materials-distribution-industry/workspace",
+    "menu": [
+      {
+        "id": "building-materials-distribution-industry-workspace",
+        "label": "建材家居流通工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/building-materials-distribution-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "建材",
+    "name": "建材家居流通",
+    "description": "建材规格扩展、报价方案（草稿）、供货项目、配送跟踪（不生成出库）",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "construction_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "product-specs",
+        "label": "建材规格扩展",
+        "states": [
+          "待确认",
+          "可用",
+          "已停用"
+        ],
+        "fields": [
+          {
+            "key": "product_ref",
+            "label": "ERP 商品编号",
+            "type": "text"
+          },
+          {
+            "key": "spec",
+            "label": "建材规格",
+            "type": "text"
+          },
+          {
+            "key": "brand",
+            "label": "品牌",
+            "type": "text"
+          },
+          {
+            "key": "unit",
+            "label": "计量单位",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "quotes",
+            "field": "spec",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "id": "quotes",
+        "label": "报价方案（草稿）",
+        "states": [
+          "草稿",
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "spec",
+            "label": "规格档案编号",
+            "type": "text",
+            "ref": "product-specs",
+            "requires_open": true
+          },
+          {
+            "key": "customer_ref",
+            "label": "ERP 客户编号",
+            "type": "text"
+          },
+          {
+            "key": "quantity",
+            "label": "报价数量",
+            "type": "positive"
+          },
+          {
+            "key": "unit_price",
+            "label": "拟定单价（元）",
+            "type": "money"
+          }
+        ]
+      },
+      {
+        "id": "projects",
+        "label": "供货项目",
+        "states": [
+          "待跟进",
+          "供货中",
+          "已验收"
+        ],
+        "fields": [
+          {
+            "key": "customer_ref",
+            "label": "ERP 客户编号",
+            "type": "text"
+          },
+          {
+            "key": "site",
+            "label": "供货地址",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "计划交付日",
+            "type": "date"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "delivery",
+            "field": "project"
+          }
+        ]
+      },
+      {
+        "id": "delivery",
+        "label": "配送跟踪（不生成出库）",
+        "states": [
+          "待安排",
+          "配送中",
+          "已签收登记"
+        ],
+        "fields": [
+          {
+            "key": "project",
+            "label": "供货项目编号",
+            "type": "text",
+            "ref": "projects",
+            "requires_open": true
+          },
+          {
+            "key": "erp_ref",
+            "label": "ERP 出货单编号",
+            "type": "text"
+          },
+          {
+            "key": "receiver",
+            "label": "签收联系人",
+            "type": "text"
+          },
+          {
+            "key": "due",
+            "label": "计划送达日",
+            "type": "date"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "delivery_receipts",
+            "field": "delivery"
+          }
+        ]
+      },
+      {
+        "id": "delivery_receipts",
+        "label": "签收凭据核对",
+        "states": [
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "delivery",
+            "label": "配送单编号",
+            "type": "text",
+            "ref": "delivery",
+            "requires_open": true
+          },
+          {
+            "key": "evidence_ref",
+            "label": "原始凭据编号",
+            "type": "text"
+          },
+          {
+            "key": "reviewer",
+            "label": "核对人代号",
+            "type": "text"
+          },
+          {
+            "key": "recorded",
+            "label": "凭据日期",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  }
+}

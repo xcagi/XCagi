@@ -16,6 +16,8 @@ esac
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MODS_ROOTS=(
   "${ROOT}/mods"
+  "${ROOT}/mods/industry"
+  "${ROOT}/mods/bridge"
   "${ROOT}/XCAGI/mods"
 )
 STAGE_DIR="${ROOT}/build/staged-industry-seeds-${SKU}"

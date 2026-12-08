@@ -1,0 +1,56 @@
+{
+  "id": "new-energy-equipment-industry",
+  "name": "新能源与装备行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "新能源装备",
+    "name": "新能源与装备",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "quantity_handover": {
+    "title": "项目设备出厂交接",
+    "subject": "设备型号及交付批次",
+    "source": "项目装运指令",
+    "receiver": "项目收货方",
+    "evidence": "设备点收单号",
+    "units": [
+      "台",
+      "套"
+    ],
+    "instructions": "按项目装运指令登记应交量。根据设备点收单号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "description": "项目设备出厂交接支持分批确认、差异登记与回执查询。",
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/new-energy-equipment-industry/handover",
+    "menu": [
+      {
+        "id": "new-energy-equipment-industry-handover",
+        "label": "项目设备出厂交接",
+        "icon": "fa-briefcase",
+        "path": "/mod/new-energy-equipment-industry/handover"
+      }
+    ]
+  }
+}

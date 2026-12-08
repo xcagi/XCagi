@@ -1,0 +1,164 @@
+{
+  "id": "housekeeping-community-industry",
+  "name": "家政行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "家政人员档案、上门派工单与上门服务签收，可按时段预约和查回履约结果。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/housekeeping-community-industry/workspace",
+    "menu": [
+      {
+        "id": "housekeeping-community-industry-workspace",
+        "label": "家政工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/housekeeping-community-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "家政",
+    "name": "家政",
+    "description": "家政人员档案、上门派工单、上门服务签收",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "service_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "resources",
+        "label": "家政人员档案",
+        "states": [
+          "可预约",
+          "已停用"
+        ],
+        "fields": [
+          {
+            "key": "location",
+            "label": "服务片区",
+            "type": "text"
+          },
+          {
+            "key": "specialty",
+            "label": "可办家政项目",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "bookings",
+            "field": "resource",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "id": "bookings",
+        "label": "上门派工单",
+        "states": [
+          "已派工",
+          "已到岗",
+          "已交付"
+        ],
+        "fields": [
+          {
+            "key": "resource",
+            "label": "家政人员编号",
+            "type": "text",
+            "ref": "resources",
+            "requires_open": true
+          },
+          {
+            "key": "customer",
+            "label": "客户业务编号",
+            "type": "text"
+          },
+          {
+            "key": "service",
+            "label": "上门服务地点与项目",
+            "type": "text"
+          },
+          {
+            "key": "start",
+            "label": "开始时间（本地时间）",
+            "type": "datetime"
+          },
+          {
+            "key": "end",
+            "label": "结束时间（本地时间）",
+            "type": "datetime"
+          }
+        ],
+        "period": {
+          "start": "start",
+          "end": "end",
+          "exclusive_resource": "resource"
+        },
+        "allow_cancel_booking": true,
+        "complete_with": [
+          {
+            "section": "deliveries",
+            "field": "booking"
+          }
+        ]
+      },
+      {
+        "id": "deliveries",
+        "label": "上门服务签收",
+        "states": [
+          "已登记",
+          "已复核"
+        ],
+        "fields": [
+          {
+            "key": "booking",
+            "label": "上门派工单编号",
+            "type": "text",
+            "ref": "bookings",
+            "requires_open": true
+          },
+          {
+            "key": "accepted_by",
+            "label": "签收人编号",
+            "type": "text"
+          },
+          {
+            "key": "outcome",
+            "label": "完成事项与客户验收意见",
+            "type": "text"
+          }
+        ]
+      }
+    ]
+  }
+}

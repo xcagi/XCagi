@@ -1,0 +1,112 @@
+{
+  "id": "environment-water-industry",
+  "name": "环保与水务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "巡检样品移交支持分批确认、差异登记与回执查询。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "环保水务",
+    "name": "环保与水务",
+    "description": "监测、设备、处理、运维、报告",
+    "product_fields": {
+      "name": "物资名称",
+      "model": "物料编码",
+      "category": "物资类别",
+      "price": "单价",
+      "unit": "单位"
+    },
+    "order_types": {
+      "shipment": "业务订单",
+      "receipt": "入库单",
+      "return": "退货单"
+    },
+    "intent_keywords": {
+      "product": [
+        "物资",
+        "物料编码",
+        "商品",
+        "库存"
+      ],
+      "customer": [
+        "客户",
+        "联系人"
+      ]
+    },
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "ui_labels": {
+    "entity": "物资",
+    "entity_plural": "物资",
+    "query_title": "物资查询",
+    "query_description": "查询物资及物料编码",
+    "query_placeholder": "输入物料编码或名称",
+    "records": "出货记录",
+    "entity_list": "物资管理"
+  },
+  "ui_starter_pack": [
+    {
+      "text": "查询物资库存",
+      "label": "查商品",
+      "hint": "查询物资库存"
+    },
+    {
+      "text": "查看业务订单",
+      "label": "查订单",
+      "hint": "查看业务订单"
+    },
+    {
+      "text": "查看库存预警",
+      "label": "库存预警",
+      "hint": "查看库存预警"
+    }
+  ],
+  "frontend": {
+    "menu": [
+      {
+        "id": "environment-water-industry-handover",
+        "label": "巡检样品移交",
+        "icon": "fa-briefcase",
+        "path": "/mod/environment-water-industry/handover"
+      }
+    ],
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/environment-water-industry/handover"
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "quantity_handover": {
+    "title": "巡检样品移交",
+    "subject": "监测点及样品批次",
+    "source": "取样任务号",
+    "receiver": "接收实验室",
+    "evidence": "收样回执号",
+    "units": [
+      "份",
+      "瓶"
+    ],
+    "instructions": "按取样任务号登记应交量。根据收样回执号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "industry_business"
+  }
+}
