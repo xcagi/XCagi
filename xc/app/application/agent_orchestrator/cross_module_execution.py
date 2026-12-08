@@ -805,9 +805,9 @@ def _resume_cross_module_http(
     queue = get_task_execution_repository()
     current = queue.get(run.run_id)
     from app.application.agent_orchestrator.approval_transaction import publish_workspace_approval
-    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+    from app.application.agent_orchestrator.task_execution_models import same_execution_run
 
-    if current is None or not _same_execution_run(run, current):
+    if current is None or not same_execution_run(run, current):
         return chain._workflow_receipt(request_id, success=False, loaded_from_storage=True)
     if current.state in AGENT_TERMINAL_STATES:
         return _stored_receipt(run, request_id) or chain._workflow_receipt(

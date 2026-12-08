@@ -210,7 +210,7 @@ def publish_workspace_approval(
     cross_module_decision: tuple[str, str] | None = None,
 ) -> bool:
     """Release the original approved run and its queue in one host transaction."""
-    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+    from app.application.agent_orchestrator.task_execution_models import same_execution_run
     from app.application.agent_orchestrator.worker_repository import assert_shared_task_storage
     from app.db.models.agent import AgentTaskCommandRecord
     from app.domain.task_lifecycle.control import SessionBook
@@ -222,7 +222,7 @@ def publish_workspace_approval(
             current is None or current.state != "waiting_approval"
         ):
             return False
-        if current is not None and not _same_execution_run(previous, current):
+        if current is not None and not same_execution_run(previous, current):
             return False
         if queue.expire_approval_if_due_in_session(db, current, SessionBook(db), utc_now_iso()):
             return False

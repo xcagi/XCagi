@@ -20,7 +20,7 @@ from app.domain.task_lifecycle.results import execution_result_proven_not_execut
 from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
 from tests.fixtures.computer_use_runtime import request_desktop_effect
 from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
-from tests.test_computer_use_desktop import FakeGui
+from tests.fixtures.desktop_display import FakeGui
 
 
 @pytest.fixture

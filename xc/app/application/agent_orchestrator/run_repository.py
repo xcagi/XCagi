@@ -31,7 +31,11 @@ from app.application.agent_orchestrator.task_models import (
     task_from_run,
     tenant_id_of_run,
 )
-from app.domain.task_lifecycle.adapters import LegacyTransitionError, assert_legacy_transition
+from app.domain.task_lifecycle.adapters import (
+    AGENT_TERMINAL_STATES,
+    LegacyTransitionError,
+    assert_legacy_transition,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -605,7 +609,7 @@ class InMemoryAgentRunRepository:
     ) -> AgentTask | None:
         with self._lock:
             task = self.get_task(user_id=user_id, task_id=task_id, tenant_id=tenant_id)
-            if task is None:
+            if task is None or (archived_at and task.status not in AGENT_TERMINAL_STATES):
                 return None
             if expected_task is not None and (
                 task.active_run_id,

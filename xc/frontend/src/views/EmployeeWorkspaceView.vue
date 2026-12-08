@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import EmployeeScheduleRegistration from '@/components/workflow/EmployeeScheduleRegistration.vue'
 import PixelOfficeScene from '@/components/workflow/PixelOfficeScene.vue'
 import { resolveDeskStatusLine, useWorkflowEmployeeDesks } from '@/composables/useWorkflowEmployeeDesks'
 import { useDutyRoster } from '@/composables/useDutyRoster'
@@ -79,6 +80,7 @@ onMounted(() => { if (isAdminConsole) void ensureLoaded() })
           <span v-if="panelDepartment">{{ panelDepartment }}</span>
           <strong>{{ resolveDeskStatusLine(panelDesk) }}</strong>
         </div>
+        <EmployeeScheduleRegistration :key="panelDesk.empId" :employee-id="panelDesk.empId" />
         <h3>近期任务</h3>
         <ul v-if="panelDesk.tasks?.length" class="employee-panel-tasks">
           <li v-for="task in panelDesk.tasks.slice(0, 3)" :key="task.task_id">

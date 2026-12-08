@@ -197,7 +197,7 @@ describe('useAgentRunEvents', () => {
   it.each([
     ['completed', 'success', true], ['failed', 'failed', true], ['blocked', 'blocked', false],
     ['waiting_user', 'queued', false], ['paused', 'paused', false], ['cancelled', 'cancelled', true],
-    ['rejected', 'blocked', true], ['', 'running', false],
+    ['rejected', 'blocked', true], ['succeeded', 'success', true], ['timed_out', 'failed', true], ['', 'running', false],
   ])('uses explicit observed status %s in the event-only fallback', (status, expected, terminal) => {
     const update = buildAgentRunTaskUpdate({ runId: 'run-observed', events: [
       { event_id: 'tool', run_id: 'run-observed', event_type: 'tool.completed' },

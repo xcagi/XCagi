@@ -243,6 +243,28 @@ def test_http_queue_request_and_worker_turn_have_separate_stable_identities(
     assert len(state.calls) == 1 and state.queue.get(run_id).state == "succeeded"
 
 
+def test_wakeup_failure_preserves_committed_queue_receipt(runtime_entry, monkeypatch):
+    from app.application.agent_orchestrator import task_dispatcher
+
+    def unavailable():
+        raise OSError("dispatcher wakeup temporarily unavailable")
+
+    monkeypatch.setattr(task_dispatcher, "get_agent_task_dispatcher", unavailable)
+    state = runtime_entry
+    run_id = create(state)
+    assert state.queue.get(run_id).execution_count == 0
+    assert state.calls == []
+    replay = state.client.post(
+        "/api/agent/runs", json={"message": "解释库存含义", "request_id": "queued-request"}
+    )
+    result = replay.json()["runtime_result"]
+    assert replay.status_code == 202 and result["deduplicated"] is True
+    assert result["execution_state"] == "queued"
+    saved = state.drain(run_id)
+    assert saved.status == "completed"
+    assert len(state.calls) == state.queue.get(run_id).execution_count == 1
+
+
 @pytest.mark.parametrize("qualified_at_execution", [False, True])
 def test_queue_admission_needs_no_qualification_but_worker_still_requires_it(
     runtime_entry, qualified_at_execution

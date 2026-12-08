@@ -11,9 +11,13 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import Column, Index, MetaData, Table, bindparam, func, literal, literal_column, select
+from sqlalchemy.dialects import sqlite
+from sqlalchemy.schema import CreateIndex
 
 from app.application.tenant_workspace_prefs import enterprise_intelligence_scope
 from app.infrastructure.auth.dependencies import get_logged_in_user
@@ -121,6 +125,33 @@ def check_links(conn: sqlite3.Connection, section: dict, data: dict, sections: d
             raise HTTPException(409, f"{field['label']}已结案")
 
 
+@lru_cache(maxsize=128)
+def _reservation_statements(resource: str, start: str, end: str) -> tuple[str, str]:
+    """Compile the installed JSON paths identically in the index and its range probe."""
+    records = Table("business_records", MetaData(), Column("section"), Column("data"), Column("stage"))
+
+    def field(key):
+        return func.json_extract(records.c.data, literal("$." + key, literal_execute=True))
+
+    active = records.c.stage >= literal_column("0")
+    resource_value, end_value = field(resource), field(end)
+    index = Index(
+        f"reservation_{len(resource)}_{resource}_{end}",
+        records.c.section, resource_value, end_value, sqlite_where=active,
+    )
+    probe = select(literal_column("1")).where(
+        records.c.section == bindparam("section", required=False), active,
+        resource_value == bindparam("resource", required=False), end_value > bindparam("start", required=False),
+        field(start) < bindparam("end", required=False),
+    ).limit(literal_column("1")).offset(literal_column("0"))
+    dialect = sqlite.dialect(paramstyle="named")
+    # Only manifest JSON paths are literals. All business values remain driver parameters.
+    return (
+        str(CreateIndex(index, if_not_exists=True).compile(dialect=dialect)),
+        str(probe.compile(dialect=dialect, compile_kwargs={"render_postcompile": True})),
+    )
+
+
 def check_reservation(conn: sqlite3.Connection, section: dict, data: dict) -> None:
     period = section.get("period", {})
     resources = period.get("exclusive_resources", [])
@@ -133,18 +164,11 @@ def check_reservation(conn: sqlite3.Connection, section: dict, data: dict) -> No
         if not all(isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key)
                    for key in (resource, start, end)):
             raise ValueError("invalid reservation field in industry contract")
-        resource_expr = f"json_extract(data, '$.{resource}')"
-        end_expr = f"json_extract(data, '$.{end}')"
-        # Existing owner databases acquire the same index under their original write lock.
-        index = f"reservation_{len(resource)}_{resource}_{end}"
-        conn.execute(
-            f"CREATE INDEX IF NOT EXISTS {index} ON business_records"
-            f"(section, {resource_expr}, {end_expr}) WHERE stage>=0"
-        )
+        create_index, probe = _reservation_statements(resource, start, end)
+        conn.execute(create_index)
         conflict = conn.execute(
-            f"SELECT 1 FROM business_records WHERE section=? AND stage>=0 "
-            f"AND {resource_expr}=? AND {end_expr}>? AND json_extract(data, '$.{start}')<? LIMIT 1",
-            (section["id"], data[resource], data[start], data[end]),
+            probe,
+            {"section": section["id"], "resource": data[resource], "start": data[start], "end": data[end]},
         ).fetchone()
         if conflict:
             raise HTTPException(409, "该资源在所选日期已被预约")

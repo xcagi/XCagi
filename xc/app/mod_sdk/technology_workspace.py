@@ -143,20 +143,18 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
             last_stage = len(entities[child]["statuses"]) - 1
             # A failed test is immutable evidence. A later verified run of the same
             # case on the same change can satisfy it without rewriting that history.
-            outstanding = "stage<>?"
-            if child == "tests":
-                outstanding += """ AND NOT (
-                    stage=1 AND json_extract(data, '$.outcome')='fail' AND EXISTS (
-                        SELECT 1 FROM business_records rerun WHERE rerun.section='tests'
-                        AND rerun.rowid > business_records.rowid AND rerun.stage=?
-                        AND json_extract(rerun.data, '$.development_id')=json_extract(business_records.data, '$.development_id')
-                        AND json_extract(rerun.data, '$.case_id')=json_extract(business_records.data, '$.case_id')
-                        AND json_extract(rerun.data, '$.outcome')='pass'
-                    ))"""
             count, covered, unfinished = conn.execute(
-                "SELECT count(*), count(DISTINCT json_extract(data, ?)), "
-                f"count(*) FILTER (WHERE {outstanding})" + child_query,
-                ["$." + key, *([last_stage] * (2 if child == "tests" else 1)), *child_params],
+                """SELECT count(*), count(DISTINCT json_extract(data, ?)),
+                    count(*) FILTER (WHERE stage<>? AND NOT (
+                        section='tests' AND stage=1 AND json_extract(data, '$.outcome')='fail' AND EXISTS (
+                            SELECT 1 FROM business_records rerun WHERE rerun.section='tests'
+                            AND rerun.rowid > business_records.rowid AND rerun.stage=?
+                            AND json_extract(rerun.data, '$.development_id')=json_extract(business_records.data, '$.development_id')
+                            AND json_extract(rerun.data, '$.case_id')=json_extract(business_records.data, '$.case_id')
+                            AND json_extract(rerun.data, '$.outcome')='pass'
+                        )
+                    ))""" + child_query,
+                ["$." + key, last_stage, last_stage, *child_params],
             ).fetchone()
             if not count or unfinished or (child != chain[-1] and covered != parent_count):
                 raise HTTPException(409, f"请先完成本项目的{entities[child]['label']}记录")

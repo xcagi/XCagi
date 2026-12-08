@@ -443,6 +443,20 @@ describe('agent task center store', () => {
     expect(store.actionPending).toBe('')
   })
 
+  it('keeps the new selection while an earlier task archive finishes', async () => {
+    const store = useAgentTaskCenterStore()
+    store.selectedTask = { ...task, status: 'timed_out' }
+    let finish!: () => void
+    apiMock.archiveTask.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    const pending = store.archiveSelected()
+    store.selectedTask = { ...task, task_id: 'another-task' }
+    store.selectedTaskId = 'another-task'
+    finish()
+    await pending
+    expect(store.selectedTask?.task_id).toBe('another-task')
+    expect(store.selectedTaskId).toBe('another-task')
+  })
+
   it('rejects malformed snapshots and reconnects after a closed stream', async () => {
     vi.useFakeTimers()
     class FakeEventSource {

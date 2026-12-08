@@ -396,8 +396,12 @@ export const agentRunsApi = {
     return '/api/agent/tasks/events/stream'
   },
 
-  archiveTask(taskId: string): Promise<AgentTaskResponse> {
-    return api.post<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}/archive`, {})
+  async archiveTask(taskId: string): Promise<AgentTaskResponse> {
+    const result = await api.post<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}/archive`, {})
+    if (result?.success !== true || result.data?.task_id !== taskId || typeof result.data.archived_at !== 'string' || !result.data.archived_at.trim()) {
+      throw new Error('未取得该任务的归档回执，请刷新核对。')
+    }
+    return result
   },
 
   observeTool(payload: ObserveAgentToolPayload): Promise<ApiResponse<AgentRunReference>> {

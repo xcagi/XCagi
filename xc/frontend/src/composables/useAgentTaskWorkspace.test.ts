@@ -128,9 +128,9 @@ describe('useAgentTaskWorkspace', () => {
     expect(apiMock.listTasks).toHaveBeenCalledTimes(3)
   })
 
-  it('archives completed tasks in the server SSOT without deleting a run', async () => {
+  it.each(['completed', 'succeeded', 'timed_out', 'rejected'])('archives a %s task against the server without deleting a run', async status => {
     apiMock.listTasks
-      .mockResolvedValueOnce({ success: true, data: [serverTask('completed')] })
+      .mockResolvedValueOnce({ success: true, data: [serverTask(status)] })
       .mockResolvedValue({ success: true, data: [] })
     const state = setup()
     await state.workspace.refreshTasks()
@@ -141,6 +141,20 @@ describe('useAgentTaskWorkspace', () => {
     expect(state.taskList.value).toHaveLength(0)
     expect(apiMock.archiveTask).toHaveBeenCalledWith('conversation-monthly')
     expect(apiMock.cancelRun).not.toHaveBeenCalled()
+  })
+
+  it('reads back partial batch archives and keeps the task whose archive failed', async () => {
+    const first = serverTask('completed')
+    const second = { ...serverTask('timed_out'), task_id: 'another' }
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [first, second] })
+      .mockResolvedValue({ success: true, data: [second] })
+    apiMock.archiveTask.mockImplementation(async id => {
+      if (id === 'another') throw new Error('归档未确认')
+    })
+    const state = setup()
+    await state.workspace.refreshTasks()
+    await expect(state.workspace.archiveCompletedTasks()).rejects.toThrow('归档未确认')
+    expect(state.taskList.value.map(row => row.payload?.taskId)).toEqual(['another'])
   })
 
   it('approves through a fresh action-bound grant and refreshes evidence', async () => {
