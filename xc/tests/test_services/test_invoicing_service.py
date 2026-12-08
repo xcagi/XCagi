@@ -10,7 +10,7 @@
 - 重复 ``invoice()`` 幂等，不重复生成。
 - 复用通用平衡记账 API ``create_journal_entry``。
 
-用真实 sqlite :memory:，并通过 patch 覆盖 ``get_db`` 指向内存库。
+使用独立 SQLite / PostgreSQL 会话核验原始销售凭证。
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.application import invoicing_service
@@ -26,24 +25,21 @@ from app.db.db_base import Base
 from app.db.models import Customer, JournalEntry, Product, SalesOrder, SalesOrderItem
 from app.services import accounting_services as svc
 from app.utils.operational_errors import BOUNDARY_ERRORS
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 @pytest.fixture(scope="function")
-def db_session():
-    """真实 sqlite 内存库会话。"""
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+def db_session(admission_sessions):
+    with admission_sessions() as scoped:
+        engine = scoped.get_bind()
     Base.metadata.create_all(engine)
-    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = SessionLocal()
-    try:
+    with sessionmaker(bind=engine, autoflush=False)() as db:
         yield db
-    finally:
-        db.close()
 
 
 @pytest.fixture(autouse=True)
 def _override_get_db(monkeypatch, db_session):
-    """把 accounting_services 与 invoicing_service 的 get_db 都覆盖为内存库会话。"""
+    """把 accounting_services 与 invoicing_service 的 get_db 都覆盖为独立测试库会话。"""
 
     @contextmanager
     def _get_db():
@@ -423,47 +419,39 @@ def test_invoice_replay_rejects_duplicate_original_postings(db_session):
     assert len(_sale_entries(db_session, order_id)) == 2
 
 
-def test_concurrent_invoice_replays_one_committed_posting(tmp_path, monkeypatch):
+def test_concurrent_invoice_replays_one_committed_posting(db_session, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
     from app.infrastructure.tenant_scope import tenant_scope
 
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'invoice-replay.db'}",
-        connect_args={"timeout": 10, "check_same_thread": False},
-    )
-    try:
-        Base.metadata.create_all(engine)
-        make_session = sessionmaker(bind=engine, autoflush=False)
-        with make_session() as db, tenant_scope(1):
-            @contextmanager
-            def seed_db():
-                yield db
+    make_session = sessionmaker(bind=db_session.get_bind(), autoflush=False)
+    with make_session() as db, tenant_scope(1):
+        @contextmanager
+        def seed_db():
+            yield db
 
-            with monkeypatch.context() as patch:
-                patch.setattr(svc, "get_db", seed_db)
-                svc.seed_default_chart_of_accounts()
-            order_id = _make_order(db).id
+        with monkeypatch.context() as patch:
+            patch.setattr(svc, "get_db", seed_db)
+            svc.seed_default_chart_of_accounts()
+        order_id = _make_order(db).id
+        db.commit()
+
+    start = Barrier(2, timeout=10)
+
+    def post():
+        with make_session() as db, tenant_scope(1):
+            start.wait()
+            result = invoicing_service.invoice(order_id, db=db)
             db.commit()
+            return result
 
-        start = Barrier(2, timeout=10)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(post) for _ in range(2)]
+        results = [future.result(timeout=20) for future in futures]
 
-        def post():
-            with make_session() as db, tenant_scope(1):
-                start.wait()
-                result = invoicing_service.invoice(order_id, db=db)
-                db.commit()
-                return result
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(post) for _ in range(2)]
-            results = [future.result(timeout=20) for future in futures]
-
-        assert all(result["success"] for result in results), results
-        assert sum(bool(result.get("duplicate")) for result in results) == 1
-        with make_session() as db, tenant_scope(1):
-            assert len(_sale_entries(db, order_id)) == 1
-            assert db.get(SalesOrder, order_id).invoice_status == "invoiced"
-    finally:
-        engine.dispose()
+    assert all(result["success"] for result in results), results
+    assert sum(bool(result.get("duplicate")) for result in results) == 1
+    with make_session() as db, tenant_scope(1):
+        assert len(_sale_entries(db, order_id)) == 1
+        assert db.get(SalesOrder, order_id).invoice_status == "invoiced"
