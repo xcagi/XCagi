@@ -66,13 +66,8 @@ def _registered_handoff_child(parent: AgentRun, child: AgentRun) -> bool:
 
 def _handoff_recovery_grant(db: Any, child: AgentRun) -> bool | None:
     """True permits queue admission, False denies it, None defers this row for a later check."""
-    from sqlalchemy.exc import TimeoutError as PoolTimeout
-
-    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.application.employee_runtime.handoff_commit import is_handoff_bridge
-    from app.db import HostSessionLocal
     from app.db.models.agent import AgentRunRecord
-    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 
     context = child.metadata.get("runtime_context") or {}
     parent_id = str(context.get("parent_run_id") or "")
@@ -89,6 +84,17 @@ def _handoff_recovery_grant(db: Any, child: AgentRun) -> bool | None:
         or not _registered_handoff_child(parent, child)
     ):
         return False
+    return _handoff_actor_grant(child)
+
+
+def _handoff_actor_grant(child: AgentRun) -> bool | None:
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+    from app.db import HostSessionLocal
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
+
+    context = child.metadata.get("runtime_context") or {}
     try:
         with HostSessionLocal() as host:
             actor = _bound_actor(context, session=host)

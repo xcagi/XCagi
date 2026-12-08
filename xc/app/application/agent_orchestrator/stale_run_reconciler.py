@@ -27,6 +27,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict, utc_now_iso
 from app.application.agent_orchestrator.stale_handoff_authority import (
     _declares_handoff,
+    _handoff_actor_grant,
     _handoff_recovery_grant,
     _handoff_retry_witness,
     _load_payload,
@@ -556,6 +557,32 @@ def collect_startup_handoff_witnesses(
     return observed
 
 
+def _handoff_probe_candidate(
+    db: Any, repository: Any, retry_handoff: tuple[str, str]
+) -> AgentRun | None:
+    from app.application.agent_orchestrator.resume_transaction import unresolved_effects
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    run_id, witness = retry_handoff
+    record = db.get(AgentRunRecord, run_id)
+    if (
+        record is None
+        or record.status not in IN_FLIGHT_RUN_STATUSES
+        or db.get(AgentTaskExecutionRecord, run_id) is not None
+        or _startup_handoff_witness(db, record) != witness
+    ):
+        return None
+    child = agent_run_from_dict(_load_payload(record.payload_json))
+    proof = _checkpoint_recovery_steps(
+        db,
+        child,
+        None,
+        owned=_owns_current_task(db, repository, child),
+        effects=unresolved_effects(db, child),
+    )
+    return child if proof is not None else None
+
+
 def reconcile_stale_running_runs(
     *,
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
@@ -590,6 +617,8 @@ def reconcile_stale_running_runs(
     current_time = _parse_timestamp(current) or datetime.now(UTC)
     desktop = _desktop_single_process()
     reconciled = 0
+    if retry_handoff is not None and stopped is not None and stopped():
+        return 0
     # A former synchronous entry has no queue lease to reclaim. Only an expired
     # original grant can be parked for the existing independent-review scanner.
     # Read/authority checks run outside the reconciliation write transaction.
@@ -623,6 +652,13 @@ def reconcile_stale_running_runs(
             inventory_ready = not verification and inventory.get("state") in {"running", "frozen"}
             if verification_ready or inventory_ready:
                 direct_ids.append(record.run_id)
+        probe = _handoff_probe_candidate(db, repository, retry_handoff) if retry_handoff else None
+    # An external authority pool can remain unavailable while unrelated tasks need
+    # to commit. Only defer here. The fenced transaction still rechecks every grant.
+    if retry_handoff is not None and probe is not None and _handoff_actor_grant(probe) is None:
+        if deferred_handoffs is not None:
+            deferred_handoffs[probe.run_id] = retry_handoff[1]
+        return 0
     for run_id in direct_ids:
         try:
             if recover_abandoned_goal_verification(

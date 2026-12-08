@@ -295,6 +295,7 @@ def test_reconnect_reads_original_handoff_after_target_goes_offline(handoff_env,
         (True, "cancel_during_outage"),
         (True, "advance_during_outage"),
         (False, "startup_db_unavailable"),
+        (False, "startup_db_probe_revoked"),
         (False, "startup_db_explicit"),
         (True, "startup_db_explicit_boundary"),
         (False, "normal_explicit"),
@@ -487,6 +488,7 @@ def _exercise_startup_handoff(
             "cancel_during_outage",
             "advance_during_outage",
             "startup_db_unavailable",
+            "startup_db_probe_revoked",
             "startup_db_advance",
             "startup_db_explicit",
             "startup_db_explicit_boundary",
@@ -550,6 +552,7 @@ def _exercise_startup_handoff(
             monkeypatch.setattr(dispatcher, "_recover_outcome", observe_handoff)
             online, retried = threading.Event(), threading.Event()
             calls = []
+            live_row_saved = threading.Event()
 
             def host_session():
                 if online.is_set():
@@ -557,6 +560,9 @@ def _exercise_startup_handoff(
                 calls.append(threading.get_ident())
                 if control.startswith("startup_db_") or len(set(calls)) > 1:
                     retried.set()
+                    if control == "startup_db_unavailable":
+                        # An unrelated writer must commit while the host is still unavailable.
+                        assert live_row_saved.wait(3)
                 raise PoolTimeout("host database pool unavailable")
 
             monkeypatch.setattr("app.db.HostSessionLocal", host_session)
@@ -576,6 +582,7 @@ def _exercise_startup_handoff(
                 )
                 monkeypatch.setattr(other, "touch", lambda: setattr(other, "updated_at", now))
                 repo.save(other)
+                live_row_saved.set()
                 with repo.transaction(read_only=True) as db:
                     assert db.get(AgentRunRecord, other.run_id).updated_at == now
                 assert repo.get(other.run_id).updated_at == now
@@ -590,6 +597,19 @@ def _exercise_startup_handoff(
                     changed = repo.get(child_id)
                     changed.metadata["new_evidence"] = "original worker resumed"
                     repo.save(changed)
+                if control == "startup_db_probe_revoked":
+                    probe = startup._handoff_actor_grant
+                    revocations = []
+
+                    def revoke_after_probe(candidate):
+                        granted = probe(candidate)
+                        if granted is True:
+                            with HostSessionLocal() as db, db.begin():
+                                db.get(User, 11).is_active = False
+                            revocations.append(candidate.run_id)
+                        return granted
+
+                    monkeypatch.setattr(startup, "_handoff_actor_grant", revoke_after_probe)
                 online.set()
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
@@ -600,12 +620,15 @@ def _exercise_startup_handoff(
                 else:
                     pytest.fail("original deferred row did not settle after host restoration")
                 assert repo.get(other.run_id).status == "running"
+                if control == "startup_db_probe_revoked":
+                    assert revocations == [child_id]
                 if control in {"advance_during_outage", "startup_db_advance"}:
                     assert repo.get(child_id).to_dict() == changed.to_dict()
                     with repo.transaction(read_only=True) as db:
                         assert db.query(AgentTaskExecutionRecord).count() == 0
                     return
             finally:
+                live_row_saved.set()
                 dispatcher.stop()
         else:
             startup.reconcile_stale_running_runs(now=now)
