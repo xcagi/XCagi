@@ -4,66 +4,27 @@ from __future__ import annotations
 
 import os
 from copy import deepcopy
-from datetime import datetime
 
 from sqlalchemy import inspect, select
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_execution_models import _deadline, same_execution_run
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+from app.domain.task_lifecycle.clarification_deadline import (
+    input_deadline_elapsed,
+    input_wait_binding,
+    pending_question,
+    unexecuted_target,
+)
 from app.utils.time import utc_now_iso
-
-
-def _question(run):
-    if run is None or run.status != "waiting_user":
-        return {}
-    value = run.final_output.get("clarification")
-    return value if isinstance(value, dict) else {}
-
-
-def _parts(run, step_id):
-    step = next((s for s in run.steps if s.step_id == step_id), None)
-    if step is None or (step.tool_id, step.action, step.status) != (
-        "clarify",
-        "ask",
-        "waiting_user",
-    ):
-        return None
-    target = next((s for s in run.steps if s.node_id == step.params.get("target_node_id")), None)
-    if target is None or target.status != "pending" or target.attempt_count:
-        return None
-    if any(call.step_id in (target.step_id, step.step_id) for call in run.tool_calls):
-        return None
-    return step, target
-
-
-def _binding(run, step, target, event_id, deadline):
-    return canonical_digest(
-        {
-            "run": run.run_id,
-            "owner": run.user_id,
-            "tenant": tenant_id_of_run(run),
-            "plan": run.plan_id,
-            "wait": event_id,
-            "deadline": deadline,
-            "step": step.step_id,
-            "question": step.params,
-            "target": target.node_id,
-            "target_step": target.step_id,
-            "tool": target.tool_id,
-            "action": target.action,
-            "parameters": target.params,
-        }
-    )
 
 
 def publish_deadline(db, run: AgentRun, previous: AgentRun | None) -> None:
     """Called under the run row lock. Old waits never acquire a retroactive deadline."""
-    question = _question(run)
+    question = pending_question(run)
     if not question:
         return
-    parts = _parts(run, question.get("step_id"))
+    parts = unexecuted_target(run, question.get("step_id"))
     if not parts:
         return
     step, target = parts
@@ -121,37 +82,13 @@ def publish_deadline(db, run: AgentRun, previous: AgentRun | None) -> None:
         receipt = {
             "at": at,
             "wait_event": event.event_id,
-            "binding": _binding(run, step, target, event.event_id, at),
+            "binding": input_wait_binding(
+                run, step, target, event.event_id, at, tenant_id_of_run(run)
+            ),
         }
     if receipt:
         question["input_deadline"] = deepcopy(receipt)
         step.output["input_deadline"] = deepcopy(receipt)
-
-
-def _due(run, now):
-    question = _question(run)
-    receipt = question.get("input_deadline")
-    parts = _parts(run, question.get("step_id"))
-    if not isinstance(receipt, dict) or not parts:
-        return None
-    step, target = parts
-    event, at = receipt.get("wait_event"), receipt.get("at")
-    if not isinstance(at, str) or not any(
-        e.event_id == event
-        and e.run_id == run.run_id
-        and e.event_type == "step.clarification_required"
-        and (e.data.get("clarification") or {}).get("step_id") == step.step_id
-        for e in run.events
-    ):
-        return None
-    if receipt != step.output.get("input_deadline") or receipt.get("binding") != _binding(
-        run, step, target, event, at
-    ):
-        return None
-    try:
-        return datetime.fromisoformat(now) >= datetime.fromisoformat(at)
-    except (ValueError, TypeError):
-        return None
 
 
 def guard_answer(db, previous, candidate, *, now):
@@ -159,10 +96,10 @@ def guard_answer(db, previous, candidate, *, now):
     from app.application.agent_orchestrator.clarification import ClarificationAnswerError
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 
-    question = _question(previous)
+    question = pending_question(previous)
     if "input_deadline" not in question or candidate.status not in {"queued", "running"}:
         return False
-    if _due(previous, now) is not False:
+    if input_deadline_elapsed(previous, now, tenant_id_of_run(previous)) is not False:
         raise ClarificationAnswerError("原补答期限已过或凭据已变化，请重新核对任务")
     from app.db.models.agent import AgentTaskExecutionRecord
     from app.domain.task_lifecycle.control import SessionBook
@@ -179,7 +116,7 @@ def guard_answer(db, previous, candidate, *, now):
         or SessionBook(db).get("agent", tenant_id_of_run(previous), previous.run_id).get("effects")
     ):
         raise ClarificationAnswerError("原队列或未决效果需要独立核验")
-    step, original = _parts(previous, question["step_id"])
+    step, original = unexecuted_target(previous, question["step_id"])
     target = next((s for s in candidate.steps if s.step_id == original.step_id), None)
     if (
         candidate.user_id != previous.user_id
@@ -224,7 +161,7 @@ def _expire(repository, run_id):
         ):
             return False
         now = utc_now_iso()
-        if _due(run, now) is not True:
+        if input_deadline_elapsed(run, now, tenant_id_of_run(run)) is not True:
             return False
         book = SessionBook(db)
         tenant = tenant_id_of_run(run)
@@ -232,8 +169,8 @@ def _expire(repository, run_id):
         # This decision is exclusively about the missing answer. All original
         # calls, independent results and unsettled effect IDs stay intact.
         updated = deepcopy(run)
-        field = _question(updated)
-        step, _ = _parts(updated, field["step_id"])
+        field = pending_question(updated)
+        step, _ = unexecuted_target(updated, field["step_id"])
         updated.status = "blocked"
         step.status = "skipped"
         step.finished_at = now
@@ -300,7 +237,10 @@ def reconcile_input_deadlines(*, repository, stopped, cursor):
             break
         # Skip unconfigured and historical waits before obtaining a write lock.
         run = repository.get(run_id)
-        if run is not None and _due(run, utc_now_iso()) is True:
+        if (
+            run is not None
+            and input_deadline_elapsed(run, utc_now_iso(), tenant_id_of_run(run)) is True
+        ):
             count += _expire(repository, run_id)
         cursor["after"] = run_id
     return count
