@@ -30,6 +30,14 @@ def validate_mod_id(mod_id: str) -> str:
     return mod_id
 
 
+def workspace_actor_permissions(request: Request):
+    """Resolve the active session and its current host RBAC grants."""
+    from app.application.facades.session_facade import get_auth_service
+
+    user = get_logged_in_user(request)
+    return user, set(get_auth_service().get_user_permissions(user))
+
+
 def authenticated_owner(request: Request) -> str:
     user = get_logged_in_user(request)
     owner = resolve_workspace_owner_id(request, user)

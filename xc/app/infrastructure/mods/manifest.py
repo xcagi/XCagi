@@ -204,6 +204,12 @@ def is_host_dependency(dependency_id: str) -> bool:
 
 
 def _host_api_matches(dependency_id: str, version_spec: str) -> bool:
+    if dependency_id == "host:workspace-permissions":
+        from app.mod_sdk import owner_workspace
+
+        return version_spec == "==1" and callable(
+            getattr(owner_workspace, "workspace_actor_permissions", None)
+        )
     if dependency_id != "host:crm-workspace":
         return False
     try:
