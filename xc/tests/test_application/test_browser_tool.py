@@ -591,9 +591,103 @@ def test_saved_download_readback_error_is_not_a_successful_delivery(harness, tmp
     monkeypatch.setattr(
         artifact_files, "read_verified_run_file", lambda *_: b"different stored bytes"
     )
-    browser._persist_artifacts(result, tmp_path, run.run_id, 71, "7", {})
+    browser._persist_artifacts(
+        result, tmp_path, run.run_id, 71, "7", {}, expected_download_steps={0: "main"}
+    )
     assert not result["success"] and not result["retryable"]
     assert result["delivery_status"] == "incomplete" and result["reconciliation_required"]
     assert not result.get("downloads")
     assert result["unsaved_artifacts"][0]["download"]["display_name"] == "report.txt"
     assert [item["name"] for item in result["artifacts"]] == ["browser-receipt.json"]
+
+
+@pytest.mark.parametrize(
+    "case,events,success",
+    [
+        ("missing", [], False),
+        ("partial", [(0, "main")], False),
+        ("duplicate", [(0, "main"), (0, "main")], False),
+        ("partial_duplicate", [(0, "main"), (0, "main"), (1, "main")], False),
+        ("unbound", [(1, None)], False),
+        ("unapproved_step", [(1, "main")], False),
+        ("wrong_tab", [(0, "other")], False),
+        ("prefilled", [], False),
+        ("single", [(0, "main")], True),
+        ("two_steps", [(0, "main"), (1, "main")], True),
+    ],
+)
+def test_approved_download_steps_require_verified_delivery(harness, case, events, success):
+    params = execute_params()
+    params["steps"] = [
+        {"action": "download", "locator": {"role": "button", "name": "Export"}}
+    ]
+    if case in {"partial", "partial_duplicate", "two_steps"}:
+        params["steps"].append(deepcopy(params["steps"][0]))
+
+    def build(plan, options):
+        steps = [
+            {"index": i, "action": step["action"], "status": "completed"}
+            for i, step in enumerate(plan["steps"])
+        ]
+        artifacts = []
+        if case in {"unapproved_step", "unbound"}:
+            steps.append({"index": 1, "action": "download", "status": "completed"})
+        if case == "unbound":
+            steps[1]["tab"] = None
+        if case == "wrong_tab":
+            steps[0]["tab"] = "other"
+        for i, (index, tab) in enumerate(events):
+            path = options["artifact_dir"] / f"download-{i}.txt"
+            content = b"same approved report"
+            path.write_bytes(content)
+            artifacts.append(
+                {
+                    "path": str(path),
+                    "name": path.name,
+                    "size": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                    "download": {"step_index": index, "tab": tab, "display_name": "report.txt"},
+                }
+            )
+        result = {
+            "success": True,
+            "verified": True,
+            "outcome": "succeeded",
+            "steps": steps,
+            "artifacts": artifacts,
+        }
+        if case == "prefilled":
+            result["downloads"] = [{"step_index": 0, "tab": "main", "artifact_id": "unverified"}]
+        return result
+
+    harness.behavior["build"] = build
+    run, step, context = harness.task(params=params)
+    executor = AgentToolExecutor()
+    result = executor.execute(step, runtime_context=context)
+    assert result["success"] is success, result
+    receipt = next(item for item in result["artifacts"] if item["name"] == "browser-receipt.json")
+    saved = json.loads(artifact_files.read_verified_run_file(run.run_id, receipt))
+    assert saved["success"] is success
+    assert saved.get("downloads", []) == result.get("downloads", [])
+    if success:
+        assert len(result["downloads"]) == len(events)
+        # Identical content is stored once while distinct approved steps retain their receipts.
+        assert len({item["artifact_id"] for item in result["downloads"]}) == 1
+    else:
+        assert result["delivery_status"] == "incomplete"
+        assert result["execution_outcome"] == "succeeded"
+        assert not result["retryable"] and result["reconciliation_required"]
+        assert result["verified"] is True
+        if case in {"prefilled", "unapproved_step", "unbound", "wrong_tab", "missing", "duplicate"}:
+            assert not result.get("downloads")
+            assert [item["name"] for item in result["artifacts"]] == ["browser-receipt.json"]
+        if case == "partial_duplicate":
+            assert [(item["step_index"], item["tab"]) for item in result["downloads"]] == [
+                (1, "main")
+            ]
+            assert [item["name"] for item in result["artifacts"]] == [
+                "download-2.txt", "browser-receipt.json"
+            ]
+
+        repeated = executor.execute(step, runtime_context=context)
+        assert not repeated["success"] and len(harness.calls) == 1
