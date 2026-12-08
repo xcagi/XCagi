@@ -132,7 +132,7 @@ class TestSyncLocalPasswordForEmail:
             return_value=[],
         ):
             result = auth_mod._sync_local_password_for_email("a@b.com", "newpass")
-            assert result == 0
+            assert result == (0, 0)
 
     def test_updates_matching_users(self, auth_mod):
         mock_user = MagicMock()
@@ -147,7 +147,7 @@ class TestSyncLocalPasswordForEmail:
             patch("app.application.auth_app_service.get_auth_app_service", return_value=mock_auth),
         ):
             result = auth_mod._sync_local_password_for_email("a@b.com", "newpass")
-            assert result == 1
+            assert result == (1, 0)
 
 
 class TestJitCreateLocalUserForEnterprise:

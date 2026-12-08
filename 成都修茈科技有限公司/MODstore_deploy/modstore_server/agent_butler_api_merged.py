@@ -1078,6 +1078,12 @@ async def butler_corp_chat(
         elif not text and body.page_id != "solutions" and question == "了解ai员工":
             text = "AI 员工按岗位协助处理任务，例如整理考勤或单据。您想把团队里的哪项工作交给它？[查看产品介绍](/services.html)"
         if text:
+            # Direct product/price replies bypass the model prompt. Keep the existing
+            # review-first handoff discoverable there as well; never redirect support.
+            if body.page_id != "solutions" and question in ("了解ai员工", "咨询产品价格", "了解本地部署和收费"):
+                text += ("\n\n如果想了解哪些模块和 AI 员工适合您的业务，"
+                         "可以点击对话下方「带着需求找小X」，核对需求后继续咨询。"
+                         "也可以[找小X在线咨询](/solutions.html#online-consultation)。")
             return {"success": True, "content": text, "message": text}
     from modstore_server.xiaoc_cs_ssot import last_user_text
 

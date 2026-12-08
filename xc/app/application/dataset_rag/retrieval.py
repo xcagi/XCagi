@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from bisect import bisect_right
 from collections.abc import Callable
@@ -53,6 +55,7 @@ from app.application.dataset_rag.retrieval_policy import (
 from app.application.dataset_rag.vector_index import VectorIndexService
 from app.domain.app_pure.dataset_synonyms import expand_query, normalize_synonyms
 from app.infrastructure.rag import HybridRetriever, RetrievedChunk
+from app.infrastructure.rag.hybrid_retriever import BM25IndexCache
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -291,6 +294,7 @@ class DatasetRetrieval:
         self._repository = repository
         self._vector = vector
         self._retriever_factory = retriever_factory
+        self._keyword_cache = BM25IndexCache()
 
     def query(
         self,
@@ -434,7 +438,26 @@ class DatasetRetrieval:
         if float(keyword_weight) != 1.0:
             factory_kwargs["keyword_weight"] = float(keyword_weight)
         retriever = self._retriever_factory(**factory_kwargs)
-        retriever.index(chunks)
+        if isinstance(retriever, HybridRetriever) and mode != "vector":
+            # Only ranking statistics are reusable. Re-evaluate eligibility on
+            # every request and keep the authoritative post-ranking read below.
+            try:
+                encoded_filter = json.dumps(metadata_filter or {}, sort_keys=True).encode()
+            except (TypeError, ValueError):
+                # Internal callers may use non-JSON predicates.
+                retriever.index(chunks)
+            else:
+                actor = None if context is None else (
+                    context.actor_id, context.mod_id, context.tenant_id,
+                    context.is_admin, context.permissions,
+                )
+                retriever.index(
+                    chunks, keyword_cache=self._keyword_cache,
+                    scope=(dataset_key, tenant_key, str(version), actor,
+                           hashlib.sha256(encoded_filter).digest()),
+                )
+        else:
+            retriever.index(chunks)
         top = retriever.retrieve(retrieval_query)
         if effective_rerank:
             top = _semantic_rerank_chunks(
