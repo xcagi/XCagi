@@ -61,6 +61,10 @@ class WorkflowTooLarge(ValueError):
     """Simple-workflow input exceeds the review contract."""
 
 
+class PlanClarification(Exception):
+    """The customer needs to clarify a missing business goal before planning."""
+
+
 def workflow_actions(requirements: str) -> list[str]:
     steps = []
     for part in _BOUNDARIES.split(requirements):
@@ -138,7 +142,8 @@ def semantic_planning_messages(questions: list[str]) -> list[dict]:
             "包括规模、预算和既有系统等约束。所有原需求编号必须被steps.sources或context_sources覆盖，"
             "不能将需要完成的业务目标仅放进约束。编号从1开始。"
             "各文字字段使用单行短句，每个字段不超过80字，关键词2至32字。"
-            "必须输出完整JSON，不要输出Markdown或解释。"
+            "如客户只说想要方案但尚未说明行业或业务目标，先返回仅含clarifying_question的JSON，"
+            "提出一个必要问题；已有足够信息则直接完成规划，不重复追问。必须输出完整JSON，不要输出Markdown或解释。"
         )},
         {"role": "user", "content": json.dumps(
             [{"id": index, "text": text} for index, text in enumerate(sources, 1)], ensure_ascii=False
@@ -166,6 +171,11 @@ def semantic_requirements(questions: list[str], answer: str) -> str:
     """Serialize the reviewed plan into the existing intake contract, not a second store."""
     sources = planning_sources(questions)
     data = json.loads(answer)
+    if isinstance(data, dict) and set(data) == {"clarifying_question"}:
+        question = _plan_text(data["clarifying_question"], 180)
+        if question[-1:] not in ("?", "？") or question.count("?") + question.count("？") != 1:
+            raise ValueError("规划澄清必须是一个问题")
+        raise PlanClarification(question)
     if not isinstance(data, dict) or set(data) != {"steps", "context_sources"}:
         raise ValueError("规划结构不完整")
     steps = data["steps"]
