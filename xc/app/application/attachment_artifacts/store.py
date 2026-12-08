@@ -47,8 +47,12 @@ def _segment(value: str) -> str:
 
 def _write_json(path: Path, payload: Any) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        with tmp.open("x", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 class ArtifactStore:
@@ -62,6 +66,7 @@ class ArtifactStore:
         self.root = self._scoped_root()
         self.root.mkdir(parents=True, exist_ok=True)
         self.index_path = self.root / _INDEX_NAME
+        self._pending = self.root / ".pending-mutation.json"
 
     def _scoped_root(self) -> Path:
         if self.scope is None:
@@ -89,10 +94,12 @@ class ArtifactStore:
     def _load_index(self) -> dict[str, dict[str, Any]]:
         try:
             data = json.loads(self.index_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return {}
         items = data.get("items") if isinstance(data, dict) else None
-        return items if isinstance(items, dict) else {}
+        if not isinstance(items, dict):
+            raise ValueError("附件索引损坏")
+        return items
 
     def _allows(self, record: ArtifactRecord) -> bool:
         return self.scope is not None and self.scope.allows(record)
@@ -114,7 +121,7 @@ class ArtifactStore:
         return True
 
     @contextmanager
-    def _locked(self) -> Iterator[None]:
+    def _locked(self, *, audit: bool = False) -> Iterator[None]:
         with (
             _INDEX_LOCK,
             exclusive_file_lock(
@@ -123,7 +130,76 @@ class ArtifactStore:
                 timeout=_INDEX_LOCK_TIMEOUT_SECONDS,
             ),
         ):
+            if self._pending.is_symlink():
+                raise OSError("附件恢复记录路径非法")
+            try:
+                with self._pending.open(encoding="utf-8") as stream:
+                    pending = json.load(stream)
+            except FileNotFoundError:
+                pass
+            else:
+                if audit:
+                    raise OSError("附件有待恢复的写入，请在正常访问恢复后复核")
+                self._apply_mutation(pending)
             yield
+
+    def _commit_mutation(self, record: ArtifactRecord, *, delete: bool = False) -> None:
+        pending = {
+            "version": 1,
+            "action": "delete" if delete else "save",
+            "record": record.to_dict(),
+            "rows": {} if delete else {sheet.name: sheet.rows for sheet in record.sheets},
+        }
+        # Never overwrite an unreadable index or publish a doomed transaction.
+        index = self._load_index()
+        _write_json(self._pending, pending)
+        self._apply_mutation(pending, index)
+
+    def _apply_mutation(
+        self, pending: dict[str, Any], index: dict[str, dict[str, Any]] | None = None
+    ) -> None:
+        # Replaying under the partition lock finishes only the original local file writes.
+        if pending.get("version") != 1 or pending.get("action") not in {"save", "delete"}:
+            raise ValueError("附件恢复记录损坏")
+        record = ArtifactRecord.from_dict(pending["record"])
+        if not self.scope or (record.tenant_id, record.owner_user_id) != (
+            self.scope.tenant_id,
+            self.scope.owner_user_id,
+        ):
+            raise ValueError("附件恢复记录归属不匹配")
+        record_path = self._record_path(record.id)
+        rows_path = self._rows_path(record.id)
+        if record_path is None or rows_path is None:
+            raise ValueError("工件 id 非法")
+        if index is None:
+            index = self._load_index()
+        if pending["action"] == "delete":
+            record_path.unlink(missing_ok=True)
+            rows_path.unlink(missing_ok=True)
+            index.pop(record.id, None)
+        else:
+            rows = pending["rows"]
+            if not isinstance(rows, dict):
+                raise ValueError("附件恢复明细损坏")
+            _write_json(record_path, record.to_dict())
+            if any(rows.values()):
+                _write_json(rows_path, rows)
+            else:
+                rows_path.unlink(missing_ok=True)
+            index[record.id] = {
+                "id": record.id,
+                "name": record.name,
+                "suffix": record.suffix,
+                "created_at": record.created_at,
+                "sheets": len(record.sheets),
+                "row_count": sum(sheet.row_count for sheet in record.sheets),
+                "owner_user_id": record.owner_user_id,
+                "tenant_id": record.tenant_id,
+                "mod_id": record.mod_id,
+                "conversation_id": record.conversation_id,
+            }
+        _write_json(self.index_path, {"version": _INDEX_VERSION, "items": index})
+        self._pending.unlink()
 
     def _upload_id(self, record: ArtifactRecord) -> str:
         # Existing content-only IDs stay bound to the exact original name and scope.
@@ -147,27 +223,9 @@ class ArtifactStore:
         with self._locked():
             if uploaded:
                 record.id = self._upload_id(record)
-            record_path = self._record_path(record.id)
-            rows_path = self._rows_path(record.id)
-            if record_path is None or rows_path is None:
+            if self._record_path(record.id) is None or self._rows_path(record.id) is None:
                 raise ValueError("工件 id 非法")
-            _write_json(record_path, record.to_dict())
-            if any(sheet.rows for sheet in record.sheets):
-                _write_json(rows_path, {sheet.name: sheet.rows for sheet in record.sheets})
-            index = self._load_index()
-            index[record.id] = {
-                "id": record.id,
-                "name": record.name,
-                "suffix": record.suffix,
-                "created_at": record.created_at,
-                "sheets": len(record.sheets),
-                "row_count": sum(sheet.row_count for sheet in record.sheets),
-                "owner_user_id": record.owner_user_id,
-                "tenant_id": record.tenant_id,
-                "mod_id": record.mod_id,
-                "conversation_id": record.conversation_id,
-            }
-            _write_json(self.index_path, {"version": _INDEX_VERSION, "items": index})
+            self._commit_mutation(record)
         return record
 
     def _read_record(self, artifact_id: str) -> ArtifactRecord | None:
@@ -214,6 +272,17 @@ class ArtifactStore:
             str(name): [[str(cell) for cell in row] for row in rows] for name, rows in data.items()
         }
 
+    def unreadable_index_ids(self) -> list[str]:
+        """Explicit scoped audit of historical index entries; preserves all business files."""
+        if self.scope is None:
+            return []
+        with self._locked(audit=True):
+            return sorted(
+                key
+                for key, item in self._load_index().items()
+                if self._entry_allows(item) and self._get_unlocked(key) is None
+            )
+
     def list_all(self) -> list[dict[str, Any]]:
         if self.scope is None:
             return []
@@ -230,15 +299,8 @@ class ArtifactStore:
             return False
         with self._locked():
             # Recheck ownership after acquiring the same lock as save.
-            if self._get_unlocked(artifact_id) is None:
+            record = self._get_unlocked(artifact_id)
+            if record is None:
                 return False
-            index = self._load_index()
-            indexed = index.pop(artifact_id, None) is not None
-            removed = False
-            for path in (record_path, rows_path):
-                if path.is_file():
-                    path.unlink(missing_ok=True)
-                    removed = True
-            if indexed or removed:
-                _write_json(self.index_path, {"version": _INDEX_VERSION, "items": index})
-            return indexed or removed
+            self._commit_mutation(record, delete=True)
+            return True
