@@ -54,9 +54,9 @@ BOUNDARIES = FHD_ROOT / "config" / "autonomy_boundaries.yaml"
 
 def activation_evidence(store_server: Path):
     return {
-        "apply_release_to_cvm": (
+        "apply_release_to_cvm_auto": (
             FHD_ROOT / "scripts/deploy/fhd-auto-update.sh",
-            'evaluate_risk(\n    "apply_release_to_cvm"',
+            'evaluate_risk(\n    "apply_release_to_cvm_auto"',
         ),
         "rollback_release": (
             FHD_ROOT / "scripts/deploy/fhd-apply-release.sh",
