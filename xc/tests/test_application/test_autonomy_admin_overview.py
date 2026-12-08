@@ -190,3 +190,16 @@ def test_admin_audit_reads_off_the_request_thread_only_after_authorization(tmp_p
         assert len(read_threads) == 1 and read_threads[0] != request_thread
 
     asyncio.run(exercise())
+
+
+
+def test_tolerant_audit_tail_skips_bad_rows_across_blocks(tmp_path, monkeypatch):
+    from app.application.autonomy.admin_overview import _read_jsonl
+
+    path = tmp_path / "events.jsonl"
+    path.write_text('{"id":"old"}\n' + ('invalid ' + 'x' * 1024 + '\n') * 300
+                    + 'null\u2028\u00a0{"id":"new"}\u00a0\ninvalid', encoding="utf-8")
+    monkeypatch.setattr(Path, "read_text", Mock(side_effect=AssertionError("whole-file read")))
+    assert _read_jsonl(path, limit=2) == [{"id": "new"}, {"id": "old"}]
+    path.write_bytes(b"\xff\n" + b'{"id":"new"}\n' * 30000)
+    assert _read_jsonl(path, limit=1) == []

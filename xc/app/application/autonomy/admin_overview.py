@@ -38,41 +38,47 @@ def autonomy_metrics_path() -> Path:
 def _read_jsonl(path: Path, *, limit: int = 100, strict: bool = False) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
-    lines: list[str] | deque[str]
+    capacity = max(1, limit)
+    retained: deque[dict[str, Any] | Exception] = deque(maxlen=capacity)
     try:
-        if strict:
-            # Decode the entire source, but keep only the nonblank tail that strict
-            # newest-first parsing could inspect. Preserve splitlines separators.
-            with path.open(encoding="utf-8") as source:
-                lines = deque(
-                    (part for line in source for part in line.splitlines() if part.strip()),
-                    maxlen=max(1, limit),
+        with path.open(encoding="utf-8") as source:
+            # Decode through EOF, including old rows. Only the newest qualifying
+            # rows of each block can appear in a newest-first result.
+            while block := source.readlines(256 * 1024):
+                recent: list[dict[str, Any] | Exception] = []
+                lines = (
+                    line for physical in reversed(block) for line in reversed(physical.splitlines())
                 )
-        else:
-            lines = path.read_text(encoding="utf-8").splitlines()
+                for line in lines:
+                    text = line.strip()
+                    if not text:
+                        continue
+                    try:
+                        item = json.loads(text)
+                    except json.JSONDecodeError:
+                        if not strict:
+                            continue
+                        item = ValueError("审计记录格式无效")
+                    except (RecursionError, ValueError) as exc:
+                        # Only raise if the original scan would reach this row.
+                        item = exc.with_traceback(None)
+                    if not isinstance(item, (dict, Exception)):
+                        if not strict:
+                            continue
+                        item = ValueError("审计记录必须为对象")
+                    recent.append(item)
+                    if len(recent) == capacity:
+                        break
+                retained.extend(reversed(recent))
     except (OSError, UnicodeError):
         if strict:
             raise
         return []
-    items: list[dict[str, Any]] = []
-    for line in reversed(lines):
-        text = line.strip()
-        if not text:
-            continue
-        try:
-            row = json.loads(text)
-        except json.JSONDecodeError:
-            if strict:
-                raise ValueError("审计记录格式无效") from None
-            continue
-        if isinstance(row, dict):
-            items.append(row)
-        elif strict:
-            raise ValueError("审计记录必须为对象")
-        if len(items) >= max(1, limit):
-            break
-    if strict and any(line.strip() for line in lines) and not items:
-        raise ValueError("审计文件没有可解析的记录")
+    items = []
+    for row in reversed(retained):
+        if isinstance(row, Exception):
+            raise row
+        items.append(row)
     return items
 
 
