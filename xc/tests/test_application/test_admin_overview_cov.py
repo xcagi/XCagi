@@ -168,7 +168,7 @@ class TestReadJsonl:
         path = tmp_path / "f.jsonl"
         path.write_text(json.dumps({"i": 1}) + "\n", encoding="utf-8")
 
-        with patch.object(Path, "read_text", side_effect=OSError("boom")):
+        with patch.object(Path, "open", side_effect=OSError("boom")):
             assert ao._read_jsonl(path) == []
 
     def test_is_file_false_returns_empty(self, tmp_path: Path) -> None:
