@@ -28,7 +28,7 @@ from app.infrastructure.mcp.config import McpServerConfig
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 _LOCK = threading.Lock()
-_WORKERS: dict[tuple[str, str], _BrowserWorker] = {}
+_WORKERS: dict[tuple[str, str], _BrowserWorker | _StartingWorker] = {}
 _PAYLOAD_LIMIT = 8 * 1024 * 1024
 
 
@@ -344,6 +344,25 @@ class _BrowserWorker:
             self.lock.release()
 
 
+class _StartingWorker:
+    """Hold capacity and ownership while the process is starting outside the registry lock."""
+
+    def __init__(self, fingerprint: str, timeout_seconds: float):
+        self.fingerprint = fingerprint
+        self.ready = threading.Event()
+        self.lost = False
+        self.clean: bool | None = None
+        self.worker: _BrowserWorker | None = None
+        self.timeout_seconds = timeout_seconds
+
+    def close(self) -> bool:
+        # The creator sees lost under _LOCK before publishing or dispatching.
+        # If startup takes longer, leave the reservation for a later cleanup.
+        if not self.ready.wait(self.timeout_seconds):
+            return False
+        return self.worker.close() if self.worker is not None else self.clean is True
+
+
 def execute_browser_isolated(
     executor, step, context, deadline: float, config: McpServerConfig
 ) -> dict[str, Any]:
@@ -377,6 +396,7 @@ def execute_browser_isolated(
     original_session = next(iter(generations), "")
     key = (config.name, scope)
     retire = False
+    reservation = None
     with _LOCK:
         worker = _WORKERS.get(key)
         if worker is None:
@@ -394,11 +414,10 @@ def execute_browser_isolated(
                 or len(_WORKERS) >= 256
             ):
                 return _failure("mcp_session_limit", unknown=False)
-            try:
-                worker = _BrowserWorker(executor, config, scope, step.tool_id, fingerprint)
-            except BOUNDARY_ERRORS:
-                return _failure("tool_worker_not_started", unknown=False)
-            _WORKERS[key] = worker
+            if time.monotonic() >= deadline:
+                return _failure("mcp_session_busy", unknown=False)
+            reservation = _StartingWorker(fingerprint, float(config.timeout_seconds))
+            _WORKERS[key] = worker = reservation
         elif worker.fingerprint != fingerprint:
             # Invalidate before releasing the directory lock. Keep the entry
             # (and its capacity) until the existing cleanup protocol completes.
@@ -410,6 +429,34 @@ def execute_browser_isolated(
             "mcp_session_lost" if clean else "tool_cleanup_unresolved",
             session_id=original_session,
         )
+    if reservation is not None:
+        created = None
+        try:
+            created = _BrowserWorker(executor, config, scope, step.tool_id, fingerprint)
+        except BOUNDARY_ERRORS:
+            reservation.clean = not getattr(executor, "_tool_cleanup_failed", False)
+        finally:
+            with _LOCK:
+                if created is not None:
+                    if reservation.lost:
+                        created.lost = True
+                    reservation.worker = created
+                    _WORKERS[key] = created
+                elif reservation.clean is True:
+                    _WORKERS.pop(key)
+                reservation.ready.set()
+    if isinstance(worker, _StartingWorker):
+        if original_session:
+            return _failure("mcp_session_lost", session_id=original_session)
+        if not worker.ready.wait(max(0.0, deadline - time.monotonic())):
+            return _failure("mcp_session_busy", unknown=False)
+        if worker.worker is None:
+            if worker.clean is not True:
+                return _failure("tool_cleanup_unresolved")
+            return _failure("tool_worker_not_started", unknown=False)
+        worker = worker.worker
+        if time.monotonic() >= deadline and not worker.lost:
+            return _failure("mcp_session_busy", unknown=False)
     result = worker.call(step, context, deadline, business_url)
     if result.get("error_code") == "mcp_session_lost" and original_session:
         result.setdefault("session_id", original_session)
@@ -481,7 +528,7 @@ def read_browser_snapshot(run, step, call, context, config):
 
     with _LOCK:
         worker = _WORKERS.get((config.name, mcp_session_scope(context)))
-    if worker is None or worker.lost:
+    if worker is None or isinstance(worker, _StartingWorker) or worker.lost:
         return _failure("mcp_session_lost")
     try:
         check_invocation_deadline()
@@ -511,16 +558,22 @@ def read_browser_snapshot(run, step, call, context, config):
 def close_browser_worker_scope(scope: str) -> int:
     with _LOCK:
         entries = [(key, worker) for key, worker in _WORKERS.items() if key[1] == scope]
+        for _, worker in entries:
+            if isinstance(worker, _StartingWorker):
+                worker.lost = True
     closed = [(key, worker) for key, worker in entries if worker.close()]
     with _LOCK:
         for key, worker in closed:
-            if _WORKERS.get(key) is worker:
-                _WORKERS.pop(key)
+            current = _WORKERS.get(key)
+            if current is worker or (isinstance(worker, _StartingWorker) and current is worker.worker):
+                _WORKERS.pop(key, None)
     return len(closed)
 
 
 def close_all_browser_workers() -> None:
-    for scope in {key[1] for key in tuple(_WORKERS)}:
+    with _LOCK:
+        scopes = {key[1] for key in _WORKERS}
+    for scope in scopes:
         close_browser_worker_scope(scope)
 
 
