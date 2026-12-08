@@ -1,5 +1,6 @@
 """Private AppKit target for the opt-in AX acceptance test."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -13,10 +14,36 @@ from AppKit import (
     NSWindowStyleMaskTitled,
 )
 
-effect = Path(sys.argv[1])
+effect, ready = map(Path, sys.argv[1:])
+launched = False
+
+
+def mark_ready():
+    if launched and app.isActive() and window.isKeyWindow() and not ready.exists():
+        pending = ready.with_suffix(".tmp")
+        pending.write_text(str(os.getpid()), encoding="ascii")
+        pending.replace(ready)
 
 
 class Receiver(NSObject):
+    def applicationDidFinishLaunching_(self, _notification):
+        # A bare Python process becomes an AppKit application at launch. An
+        # activation request made before this notification can leave TextEdit key.
+        global launched
+        launched = True
+        app.activateIgnoringOtherApps_(True)
+        window.makeKeyAndOrderFront_(None)
+        window.orderFrontRegardless()
+        mark_ready()
+
+    def windowDidBecomeKey_(self, _notification):
+        mark_ready()
+
+    def applicationDidBecomeActive_(self, _notification):
+        if launched:
+            window.makeKeyAndOrderFront_(None)
+            mark_ready()
+
     def record_(self, _sender):
         with effect.open("a", encoding="utf-8") as output:
             output.write("pressed\n")
@@ -36,6 +63,6 @@ button.setTarget_(receiver)
 button.setAction_("record:")
 window.contentView().addSubview_(button)
 window.center()
-window.makeKeyAndOrderFront_(None)
-app.activateIgnoringOtherApps_(True)
+window.setDelegate_(receiver)
+app.setDelegate_(receiver)
 app.run()
