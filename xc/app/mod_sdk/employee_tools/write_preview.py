@@ -208,17 +208,80 @@ def build_unified_diff(
     return lines[:max_lines], len(lines) > max_lines
 
 
-def _file_mode(target: Path) -> int | None:
+class SnapshotTargetBlocked(OSError):
+    """The target cannot be treated as one independently reversible file."""
+
+    def __init__(self, reason: str):
+        super().__init__("文件身份不支持可撤销操作：" + reason)
+        self.receipt = {"snapshot_status": "blocked", "snapshot_reason": reason}
+
+
+def single_link_stat(target: Path) -> os.stat_result | None:
     try:
-        value = target.lstat().st_mode
+        info = target.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(value) or stat.S_IMODE(value) > 0o777:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise SnapshotTargetBlocked("unsupported_link_target")
+    return info
+
+
+def require_same_target(expected: os.stat_result | None, current: os.stat_result | None) -> None:
+    if expected is None and current is None:
+        return
+    if (
+        expected is None
+        or current is None
+        or current.st_nlink != 1
+        or not stat.S_ISREG(current.st_mode)
+        or not os.path.samestat(expected, current)
+        or expected.st_ctime_ns != current.st_ctime_ns
+    ):
+        raise SnapshotTargetBlocked("snapshot_target_changed")
+
+
+def write_snapshot_bytes(
+    target: Path,
+    content: bytes,
+    *,
+    before: bytes | None,
+    expected: os.stat_result | None,
+    mode: int | None = None,
+) -> None:
+    """Do not truncate until the opened file matches the inspected single-link target."""
+    require_same_target(expected, single_link_stat(target))
+    flags = os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    if expected is None:
+        flags |= os.O_CREAT | os.O_EXCL
+    fd = os.open(target, flags, 0o600 if mode is not None else 0o666)
+    with os.fdopen(fd, "r+b") as stream:
+        opened = os.fstat(stream.fileno())
+        require_same_target(expected if expected is not None else opened, opened)
+        if expected is not None and stream.read() != before:
+            raise SnapshotTargetBlocked("snapshot_target_changed")
+        require_same_target(opened, single_link_stat(target))
+        require_same_target(opened, os.fstat(stream.fileno()))
+        stream.seek(0)
+        stream.truncate()
+        stream.write(content)
+        stream.flush()
+        if mode is not None and stat.S_IMODE(os.fstat(stream.fileno()).st_mode) != mode:
+            os.fchmod(stream.fileno(), mode)
+
+
+def _file_mode(target: Path) -> int | None:
+    info = single_link_stat(target)
+    if info is None:
+        return None
+    value = info.st_mode
+    if stat.S_IMODE(value) > 0o777:
         raise OSError("此类文件或特殊权限不支持可撤销写入")
     return stat.S_IMODE(value)
 
 
 def prepare_snapshot(rel_path: str, before: bytes | None, *, target: Path, context: dict):
+    single_link_stat(target)
     if before is not None and len(before) > _MAX_SNAPSHOT_BYTES:
         if _scope_limits(snapshot_root(target, context)):
             raise SnapshotBudgetBlocked("snapshot_file_too_large")
@@ -236,6 +299,7 @@ def save_snapshot(
     pending: bool = False,
 ) -> dict[str, Any]:
     """Persist the pre-write content; returns metadata including ``snapshot_id``."""
+    single_link_stat(target)
     root = snapshot_root(target, context)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     snapshot_id = uuid.uuid4().hex
@@ -329,7 +393,8 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
     if backup is None or meta["pending"]:
         return {"ok": False, "error": "快照原始内容未就绪或已损坏，已拒绝撤销"}
     try:
-        current = target.read_bytes() if target.is_file() else None
+        expected = single_link_stat(target)
+        current = target.read_bytes() if expected is not None else None
         digest = _sha256(current) if current is not None else None
         if digest != meta.get("after_sha256"):
             return {"ok": False, "error": "文件在写入后又被修改，已拒绝撤销"}
@@ -340,25 +405,24 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
         elif meta["existed"] and current is None and os.name == "posix":
             return {"ok": False, "error": "快照缺少被删除文件的原权限，无法安全恢复"}
         if meta["existed"]:
-            if current is None and policy == "posix_rwx":
-                # Create privately; make the recorded ordinary bits visible only after writing.
-                fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(backup)
-                    stream.flush()
-                    os.fchmod(stream.fileno(), meta["before_mode"])
-            else:
-                target.write_bytes(backup)
-                if policy == "posix_rwx" and _file_mode(target) != meta["before_mode"]:
-                    target.chmod(meta["before_mode"])
+            write_snapshot_bytes(
+                target,
+                backup,
+                before=current,
+                expected=expected,
+                mode=meta["before_mode"] if policy == "posix_rwx" else None,
+            )
             if target.read_bytes() != backup or (
                 policy == "posix_rwx" and _file_mode(target) != meta["before_mode"]
             ):
                 return {"ok": False, "error": "未能核验恢复后的内容与权限"}
         else:
+            require_same_target(expected, single_link_stat(target))
             target.unlink(missing_ok=True)
             if target.exists():
                 return {"ok": False, "error": "未能核验恢复后的文件状态"}
+    except SnapshotTargetBlocked as exc:
+        return {"ok": False, "error": str(exc), **exc.receipt}
     except OSError:
         logger.warning("Write snapshot restoration failed", exc_info=True)
         return {"ok": False, "error": "撤销失败，请检查文件权限或稍后重试"}
