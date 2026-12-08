@@ -639,8 +639,24 @@ def test_scheduled_stability_discovery_preserves_blockers_without_originals(tmp_
 
 def test_desktop_workflow_routes_and_aggregates_all_three_native_architectures(tmp_path):
     fhd = Path(__file__).resolve().parents[2]
-    workflow = yaml.safe_load((fhd / ".github/workflows/desktop-soak.yml").read_text())
+    root = fhd.parent
+    workflow_name, artifact_name = _module().SOURCE_WORKFLOWS["desktop_soak"]
+    workflow = yaml.safe_load((root / ".github" / "workflows" / workflow_name).read_text())
+    triggers = workflow.get("on", workflow.get(True))
+    assert set(triggers) == {"workflow_dispatch"}
+    assert set(triggers["workflow_dispatch"]["inputs"]) == {"release_sha", "product_version"}
+    assert root / workflow["defaults"]["run"]["working-directory"] == fhd
+    assert workflow["permissions"] == {"contents": "read", "actions": "read"}
+    aggregate = workflow["jobs"]["aggregate"]
+    assert aggregate["steps"][-1]["with"]["name"] == artifact_name
     native = workflow["jobs"]["native"]
+    assert all("refs/heads/main" in job["if"] for job in (native, aggregate))
+    assert native["timeout-minutes"] >= 480 and native["concurrency"]["cancel-in-progress"] is False
+    capture = next(step for step in native["steps"] if "scripts/release/desktop_soak.py" in step.get("run", ""))
+    assert capture["env"]["RUNNER_ENVIRONMENT"] == "${{ runner.environment }}"
+    assert "'--duration-seconds', '28800'" in capture["run"]
+    assert "'--interval-seconds', '30'" in capture["run"]
+    assert native["steps"][-1]["with"]["path"] == capture["env"]["REPORT_DIR"] + "/${{ matrix.platform }}.json"
     matrix = native["strategy"]["matrix"]["include"]
     assert len(matrix) == 3 and {row["platform"] for row in matrix} == set(TARGETS)
     assert {"self-hosted", "xcagi-physical", "${{ matrix.os }}", "${{ matrix.arch }}"} <= set(

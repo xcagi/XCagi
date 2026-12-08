@@ -2,23 +2,29 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const root = process.argv[2]
-if (!root) throw new Error('Usage: node compare-memory.mjs <UI_PERF_ROOT>')
+const shas = process.argv.slice(3)
+const fullSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value)
+if (!root || (shas.length && (shas.length !== 2 || !shas.every(fullSha) || shas[0] === shas[1]))) {
+  throw new Error('Usage: node compare-memory.mjs <UI_PERF_ROOT> [<distinct baseline SHA> <candidate SHA>]')
+}
+const expected = shas.length ? { baseline: shas[0], candidate: shas[1] } : null
 
 function locate(dir, name) {
-  if (!fs.existsSync(dir)) return null
+  if (!fs.existsSync(dir)) return []
+  const found = []
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const file = path.join(dir, entry.name)
     if (entry.isDirectory()) {
-      const nested = locate(file, name)
-      if (nested) return nested
-    } else if (entry.name === name) return file
+      found.push(...locate(file, name))
+    } else if (entry.name === name) found.push(file)
   }
-  return null
+  return found
 }
 function read(side) {
-  const file = locate(path.join(root, side, 'long-list'), 'memory-curve.json')
-  if (!file) throw new Error(side + ': measured memory-curve.json is missing; do not fabricate evidence')
-  const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const files = locate(path.join(root, side, 'long-list'), 'memory-curve.json')
+  if (files.length !== 1) throw new Error(side + ': expected exactly one measured memory-curve.json')
+  const data = JSON.parse(fs.readFileSync(files[0], 'utf8'))
+  if (expected && data.source_sha !== expected[side]) throw new Error(side + ': raw curve SHA differs from requested checkout')
   if (data.evidence_type !== 'measured' || !Array.isArray(data.points) || !data.points.length) {
     throw new Error(side + ': invalid/empty measured curve')
   }
@@ -38,7 +44,7 @@ function read(side) {
     required.set('soak-cleared-' + cycle, 0)
   }
   if (data.completed !== true || data.baseline_or_candidate !== side ||
-      typeof data.source_sha !== 'string' || !/^[0-9a-f]{40}$/.test(data.source_sha) ||
+      !fullSha(data.source_sha) ||
       data.point_count !== data.points.length || !Array.isArray(data.page_errors) || data.page_errors.length) {
     throw new Error(side + ': incomplete run, invalid measurement identity, or page errors')
   }
@@ -81,6 +87,25 @@ function read(side) {
   return data
 }
 const data = { baseline: read('baseline'), candidate: read('candidate') }
+function readEnvironment(side) {
+  const environment = JSON.parse(fs.readFileSync(path.join(root, side, 'environment.json'), 'utf8'))
+  if (environment.source_sha !== expected[side] || environment.node !== data[side].runner?.node ||
+      data[side].runner?.browser !== 'chromium' || !/^[0-9a-f]{64}$/.test(environment.lock_sha256)) {
+    throw new Error(side + ': environment disagrees with the checkout or raw curve')
+  }
+  for (const key of ['node', 'chromium', 'platform', 'architecture']) {
+    if (typeof environment[key] !== 'string' || !environment[key]) throw new Error(side + ': missing ' + key)
+  }
+  if (!('run_id' in environment && 'attempt' in environment)) throw new Error(side + ': missing run identity')
+  return environment
+}
+let environments
+if (expected) {
+  environments = { baseline: readEnvironment('baseline'), candidate: readEnvironment('candidate') }
+  for (const key of ['node', 'chromium', 'platform', 'architecture', 'run_id', 'attempt']) {
+    if (environments.baseline[key] !== environments.candidate[key]) throw new Error('Different ' + key + ' across runs')
+  }
+}
 const baseline = new Map(data.baseline.points.map(p => [p.label, p]))
 const candidate = new Map(data.candidate.points.map(p => [p.label, p]))
 const labels = [...baseline.keys()].filter(label => candidate.has(label))
@@ -109,7 +134,8 @@ for (const label of ['selected-1000', 'selected-10000', 'soak-selected-30']) {
   rows.push(compare('selection_ms', label))
 }
 const output = {
-  scope: 'synthetic real Vue DataTable in Chromium on the same GitHub Actions runner; not an Electron/Flutter/production service endurance test',
+  scope: 'real Vue DataTable with synthetic records in Chromium, 30 short reopen cycles',
+  environments,
   baseline_sha: data.baseline.source_sha, candidate_sha: data.candidate.source_sha,
   labels, rows, raw: { baseline: data.baseline.points, candidate: data.candidate.points },
 }
@@ -117,7 +143,7 @@ fs.writeFileSync(path.join(root, 'long-list-comparison.json'), JSON.stringify(ou
 const lines = [
   '# XCMAX 长列表基线/候选内存实测对比',
   '',
-  '来源：Playwright Chromium + Chrome DevTools Protocol，固定合成数据与同一 CI Runner。每个堆采样前主动执行 GC。仅代表合成 Vue 组件，**不代表 Electron/Flutter 真机或 8h/72h 验收**。',
+  '来源：Playwright Chromium + Chrome DevTools Protocol，固定合成数据与同一运行环境。每个堆采样前主动执行 GC。仅代表合成 Vue 组件，**不代表 Electron/Flutter 真机或 8h/72h 验收**。',
   '',
   'Baseline: `' + data.baseline.source_sha + '`',
   'Candidate: `' + data.candidate.source_sha + '`',

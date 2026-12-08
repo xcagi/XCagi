@@ -97,6 +97,14 @@ verify_release_health_identity() {
     "$payload" "$expected_git_sha" "$expected_image_digest" "$expected_artifact_sha256" "$expected_admin_console_sha256" health
 }
 
+# Compare the served UI against its independently recorded release tree.
+verify_release_admin_files() {
+  local root="$1" git_sha="$2" admin_sha="$3"
+  python3 "${BASH_SOURCE[0]%/*}/verify_admin_console.py" \
+    --root "$root" --base-url "http://127.0.0.1:${HEALTH_PORT}/admin/" \
+    --expected-git-sha "$git_sha" --expected-sha256 "$admin_sha"
+}
+
 # The recovered service must report the previous complete identity, including
 # runtime readiness. A first deployment may have no prior verifiable identity.
 verify_restored_release_health() {

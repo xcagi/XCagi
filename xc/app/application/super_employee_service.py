@@ -775,8 +775,8 @@ class SuperEmployeeService:
     def _resolve_branch_ref(self, base_cwd: str, branch: str) -> str:
         return self._git_mgr.resolve_branch_ref(base_cwd, branch)
 
-    def _remove_worktree(self, base_cwd: str, wt_path: str) -> None:
-        self._git_mgr.remove_worktree(base_cwd, wt_path)
+    def _remove_worktree(self, base_cwd: str, wt_path: str) -> str:
+        return self._git_mgr.remove_worktree(base_cwd, wt_path)
 
     def _relay_persistent_worktree_path(self) -> str:
         return self._git_mgr.relay_persistent_worktree_path()

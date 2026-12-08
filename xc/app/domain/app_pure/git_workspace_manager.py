@@ -128,14 +128,33 @@ class GitWorkspaceManager:
             return ""
         return str(Path(get_desktop_state_dir()) / "relay_worktrees" / self._tool_name)
 
-    def remove_worktree(self, base_cwd: str, wt_path: str) -> None:
+    def remove_worktree(self, base_cwd: str, wt_path: str) -> str:
         persistent = self.relay_persistent_worktree_path()
         if persistent and os.path.realpath(wt_path) == os.path.realpath(persistent):
-            return  # 持久 worktree 保留；下次 prepare 先检查是否存在未确认的改动。
+            return "persistent"
         try:
-            self.git(base_cwd, "worktree", "remove", "--force", wt_path, timeout=60)
+            # Plain git worktree remove also discards ignored files. Such files may be
+            # private deliverables and must never be staged merely to permit cleanup.
+            state = self.git(
+                wt_path, "status", "--porcelain", "--ignored", "--untracked-files=normal",
+                "--ignore-submodules=none", timeout=30,
+            )
+            if state.returncode:
+                return "workspace_cleanup_unverified"
+            if state.stdout.strip():
+                return "workspace_dirty"
+            # Detached worktrees can contain new commits absent from the pushed branch.
+            archived = self.git(
+                wt_path, "for-each-ref", "--contains=HEAD", "--count=1", "--format=%(refname)",
+                "refs/remotes/origin/", timeout=30,
+            )
+            if archived.returncode or not archived.stdout.strip():
+                return "workspace_unarchived"
+            removed = self.git(base_cwd, "worktree", "remove", wt_path, timeout=60)
+            return "removed" if removed.returncode == 0 else "workspace_cleanup_unverified"
         except RECOVERABLE_ERRORS:
             logger.warning("worktree remove 失败 %s", wt_path, exc_info=True)
+            return "workspace_cleanup_unverified"
 
     def commit_and_push(self, cwd: str, branch: str, text: str) -> tuple[bool, str]:
         """push 阶段：add + commit + push 分支到 origin。"""
