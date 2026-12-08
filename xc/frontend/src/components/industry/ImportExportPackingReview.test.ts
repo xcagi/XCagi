@@ -132,3 +132,8 @@ it('rejects inconsistent or duplicated authoritative evidence', () => {
   expect(() => reviewPacking({...resolved, receipts: [{...resolved.receipts[0],resolution: {...resolved.receipts[0].resolution,evidence:'POD-1'}}]},input)).toThrow()
   expect(() => reviewPacking({...row, revision: 4}, input)).toThrow()
 })
+
+it('allows the full 300-character reason supported by the original receipt API', () => {
+  expect(reviewPacking({...row, receipts: [{...row.receipts[0], reason: '差'.repeat(300)}]}, input).state).toBe('pending')
+  expect(() => reviewPacking({...row, receipts: [{...row.receipts[0], reason: '差'.repeat(301)}]}, input)).toThrow()
+})

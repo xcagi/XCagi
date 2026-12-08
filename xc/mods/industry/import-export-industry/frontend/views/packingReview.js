@@ -4,8 +4,8 @@ function quantity(value) {
   return Number(whole) * 1000 + Number(fraction.padEnd(3, '0'))
 }
 
-function label(value) {
-  return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 200
+function label(value, maximum = 200) {
+  return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= maximum
 }
 
 export function reviewPacking(row, input) {
@@ -26,7 +26,7 @@ export function reviewPacking(row, input) {
     codes.add(receipt.code)
     evidence.add(receipt.evidence)
     const ra = quantity(receipt.accepted), rr = quantity(receipt.rejected)
-    if (!ra && !rr || rr && !label(receipt.reason)) throw new Error('签收数量或差异原因不完整')
+    if (!ra && !rr || rr && !label(receipt.reason, 300)) throw new Error('签收数量或差异原因不完整')
     a += ra; r += rr
     if (a > accepted || r > rejected) throw new Error('签收明细超过汇总')
     if (receipt.resolution !== null) {
