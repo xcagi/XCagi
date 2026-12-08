@@ -335,6 +335,44 @@ describe('agent task center store', () => {
     expect(store.error).toBe('工作区列表暂时不可用')
   })
 
+  it('keeps detail failure separate from a successful list refresh and allows read-only recovery', async () => {
+    const store = useAgentTaskCenterStore()
+    await store.refresh()
+    apiMock.getTask.mockRejectedValueOnce(new Error('详情读取超时'))
+    await store.openTask(task.task_id)
+    expect(store.selectedDetailRead).toEqual({ taskId: task.task_id, status: 'failed', message: '详情读取超时' })
+    await store.refresh()
+    expect(store.error).toBe('')
+    expect(store.selectedDetailRead.status).toBe('failed')
+    expect(store.tasks).toHaveLength(1)
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+  })
+
+  it('rejects mismatched detail identities and ignores late failures after selection changes', async () => {
+    const store = useAgentTaskCenterStore()
+    store.selectedTaskId = 'other-task'
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('failed')
+    expect(store.selectedTask).toBeNull()
+
+    let rejectOld!: (error: Error) => void
+    apiMock.getTask.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject }))
+    const old = store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('loading')
+    store.showTaskList()
+    store.selectedTaskId = task.task_id
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('ready')
+    rejectOld(new Error('旧任务超时'))
+    await old
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.selectedTask?.task_id).toBe(task.task_id)
+    store.restartForScope()
+    expect(store.selectedDetailRead.status).toBe('idle')
+  })
+
   it('reports malformed payloads without clearing the current selection', async () => {
     const store = useAgentTaskCenterStore()
     store.selectedTaskId = 'stale-task'

@@ -143,7 +143,7 @@ const routeReadinessHandlers = computed(() => {
             <Suspense v-on="routeReadinessHandlers">
               <component :is="Component" :key="!isDesktopShell() && !isAdminConsoleSpa() ? route.path : route.fullPath.split('#')[0]" class="route-view-shell" :data-route-scroll-key="route.fullPath" />
               <template #fallback>
-                <div class="route-view-shell route-view-shell--loading" aria-busy="true"><RouteLoadingFeedback active /></div>
+                <div class="route-view-shell route-view-shell--loading" aria-busy="true"><RouteLoadingFeedback active immediate /></div>
               </template>
             </Suspense>
           </keep-alive>

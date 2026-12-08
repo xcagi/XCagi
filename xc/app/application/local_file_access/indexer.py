@@ -519,13 +519,15 @@ def _purge_missing(
 ) -> None:
     with tenant_scope(tenant), get_db() as db:
         rows = (
-            db.query(LocalFileDocument)
+            db.query(
+                LocalFileDocument.id, LocalFileDocument.path, LocalFileDocument.document_id
+            )
             .filter(
                 LocalFileDocument.grant_id == int(grant_id),
                 LocalFileDocument.owner_user_id == int(owner_id),
                 LocalFileDocument.status != "deleted",
             )
-            .all()
+            .yield_per(500)
         )
         stale = [(row.id, row.path, row.document_id) for row in rows if row.path not in seen]
     for pk, path, document_id in stale:

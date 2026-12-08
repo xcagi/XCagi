@@ -12,7 +12,7 @@ import secrets
 from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
-from fastapi import Body, Header, Query, Request
+from fastapi import Body, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -103,6 +103,13 @@ def _audit(db: Session, *, actor: int | None, action: str, payload: JsonObject) 
     if action == "approval.submit":
         # The original application and its creation audit share one commit.
         write_ai_action(db, str(actor), action, payload)
+        return
+    if action in {"approval.delete", "approval.cleanup"}:
+        # Destructive retention writes must share the outer business transaction.
+        try:
+            write_ai_action(db, str(actor) if actor is not None else None, action, payload)
+        except (DBAPIError,) + RECOVERABLE_ERRORS as exc:
+            raise HTTPException(status_code=503, detail="审批删除审计写入失败，未执行删除") from exc
         return
     try:
         with db.begin_nested():

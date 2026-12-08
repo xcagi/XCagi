@@ -54,7 +54,21 @@ elif tool == "rsync":
 elif tool == "curl":
     url = urlsplit(args[-1])
     assert url.hostname == "xiu-ci.com"
-    assert url.path.endswith(("/download-release.json", "/manifest.json")), "unexpected installer download during promotion"
+    if "/enterprise/" in url.path:
+        data = (server / url.path.lstrip("/")).read_bytes()
+        failure = os.environ.get("FAIL_INSTALLER", "")
+        if failure == "wrong":
+            data = bytes(len(data))  # Same length, different public bytes.
+        elif failure == "short":
+            data = data[:-1]
+        elif failure == "403":
+            sys.exit(22)
+        elif failure == "interrupted":
+            sys.stdout.buffer.write(data)
+            sys.exit(56)
+        sys.stdout.buffer.write(data)
+        sys.exit(0)
+    assert url.path.endswith(("/download-release.json", "/manifest.json"))
     if url.path == "/download-release.json":
         path = Path(os.environ["FIRST_SITE"]) / "download-release.json"
     else:
@@ -145,7 +159,7 @@ class TestPublishHandshake(unittest.TestCase):
             existing_key.parent.mkdir()
             existing_key.write_bytes(b"pre-existing relay identity")
 
-            def publish(attempt, *, fail_readback=False, stop=False):
+            def publish(attempt, *, fail_readback=False, stop=False, fail_installer=""):
                 return subprocess.run(
                     ["bash", "-c", step],
                     cwd=workspace,
@@ -154,7 +168,7 @@ class TestPublishHandshake(unittest.TestCase):
                     timeout=20,
                     env=dict(
                         env, GITHUB_RUN_ATTEMPT=str(attempt), FAIL_READBACK=str(int(fail_readback)),
-                        STOP_PUBLISH=str(int(stop)),
+                        STOP_PUBLISH=str(int(stop)), FAIL_INSTALLER=fail_installer,
                     ),
                 )
 
@@ -164,6 +178,15 @@ class TestPublishHandshake(unittest.TestCase):
 
             self.assertEqual(publish(9, stop=True).returncode, 143)
             check_credential_cleanup()
+            for attempt, failure in enumerate(("wrong", "short", "403", "interrupted"), 10):
+                result = publish(attempt, fail_installer=failure)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Public installer", result.stderr)
+                check_credential_cleanup()
+                self.assertEqual({p: p.read_bytes() for p in targets}, originals)
+                self.assertFalse((official / "enterprise/installer.zip").exists())
+                self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
+                self.assertEqual(existing.read_bytes(), b"already published")
             for attempt in (1, 2):
                 result = publish(attempt, fail_readback=attempt == 1)
                 check_credential_cleanup()

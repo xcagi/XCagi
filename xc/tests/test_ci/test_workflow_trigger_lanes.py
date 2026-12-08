@@ -342,6 +342,7 @@ def test_holdout_status_requires_qualification_and_current_verified_report(
         "failure_categories": {},
         "unverified_categories": {},
         "model_responses": 39,
+        "missing_model_trials": [],
         "execution_mode": "model_workflow",
         "score_status": "VERIFIED",
         "startup_blocked_tasks": [],
