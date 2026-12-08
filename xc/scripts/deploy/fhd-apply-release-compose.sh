@@ -86,6 +86,14 @@ resolve_local_image_ref() {
   return 1
 }
 
+verify_served_admin() (
+  local candidate
+  candidate="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "$candidate"' EXIT
+  docker compose "${COMPOSE_OPTS[@]}" cp fhd-api:/app/templates/admin-vue-dist/. "$candidate/" || return 1
+  verify_release_admin_files "$candidate" "$1" "$2"
+)
+
 rollback_systemd() {
   autonomy_evaluate_action "rollback_release" "rollback:systemd:${FHD_GIT_SHA:-unknown}" || return $?
   log "回滚至 systemd tarball 模式"
@@ -95,7 +103,8 @@ rollback_systemd() {
   systemctl restart fhd-full.service || systemctl start fhd-full.service || return $?
   verify_restored_release_health \
     "http://127.0.0.1:${HEALTH_PORT}${FHD_HEALTH_PATH:-/api/health}?lite=true" \
-    "$PREV_GIT_SHA" "" "$PREV_ARTIFACT_SHA256" "$PREV_ADMIN_CONSOLE_SHA256"
+    "$PREV_GIT_SHA" "" "$PREV_ARTIFACT_SHA256" "$PREV_ADMIN_CONSOLE_SHA256" || return $?
+  verify_release_admin_files "$DEPLOY_ROOT/templates/admin-vue-dist" "$PREV_GIT_SHA" "$PREV_ADMIN_CONSOLE_SHA256"
 }
 
 if ! command -v docker >/dev/null 2>&1; then
@@ -173,7 +182,8 @@ rollback_compose() {
   docker compose "${COMPOSE_OPTS[@]}" up -d --pull never fhd-api || return 1
   verify_restored_release_health \
     "http://127.0.0.1:${HEALTH_PORT}${FHD_HEALTH_PATH:-/api/health}?lite=true" \
-    "$PREV_GIT_SHA" "$digest" "$PREV_ARTIFACT_SHA256" "$PREV_ADMIN_CONSOLE_SHA256"
+    "$PREV_GIT_SHA" "$digest" "$PREV_ARTIFACT_SHA256" "$PREV_ADMIN_CONSOLE_SHA256" || return $?
+  verify_served_admin "$PREV_GIT_SHA" "$PREV_ADMIN_CONSOLE_SHA256"
 }
 
 deploy_emit pull started
@@ -239,19 +249,7 @@ for _ in $(seq 1 "$HEALTH_RETRIES"); do
   sleep "$HEALTH_INTERVAL"
 done
 
-verify_served_admin() (
-  local candidate
-  candidate="$(mktemp -d)" || return 1
-  trap 'rm -rf -- "$candidate"' EXIT
-  docker compose "${COMPOSE_OPTS[@]}" cp fhd-api:/app/templates/admin-vue-dist/. "$candidate/" || return 1
-  python3 "$SCRIPT_DIR/lib/verify_admin_console.py" \
-    --root "$candidate" \
-    --base-url "http://127.0.0.1:${HEALTH_PORT}/admin/" \
-    --expected-git-sha "$EXPECTED_GIT_SHA" \
-    --expected-sha256 "$EXPECTED_ADMIN_CONSOLE_SHA256"
-)
-
-if [[ "$API_CODE" == "200" ]] && ! verify_served_admin; then
+if [[ "$API_CODE" == "200" ]] && ! verify_served_admin "$EXPECTED_GIT_SHA" "$EXPECTED_ADMIN_CONSOLE_SHA256"; then
   API_CODE=admin_identity_mismatch
 fi
 

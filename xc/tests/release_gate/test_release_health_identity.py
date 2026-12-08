@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,11 +25,22 @@ def call(function, payload, image):
 
 
 @pytest.fixture
-def health_server():
+def health_server(tmp_path):
     responses = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path.startswith("/admin/"):
+                name = self.path.removeprefix("/admin/") or "index.html"
+                if name == "login":
+                    name = "index.html"
+                media = {"html": "text/html", "js": "text/javascript", "json": "application/json"}
+                content = (tmp_path / "served" / name).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", media[name.rsplit(".", 1)[-1]])
+                self.end_headers()
+                self.wfile.write(content)
+                return
             status, body = responses.pop(0)
             self.send_response(status)
             self.end_headers()
@@ -78,31 +90,47 @@ def test_identity_only_contract_and_retry(health_server):
     assert call("verify_release_health_identity", url, "").returncode != 0
 
 @pytest.mark.parametrize("mode", ["compose", "systemd"])
-@pytest.mark.parametrize("result", ["retry", "blocked", "wrong_sha", "missing_identity"])
-def test_restored_service_checks_previous_release(health_server, mode, result):
+@pytest.mark.parametrize("result", ["retry", "blocked", "wrong_sha", "missing_identity", "stale_admin"])
+def test_restored_service_checks_previous_release(health_server, tmp_path, mode, result):
+    from scripts.deploy.lib.verify_admin_console import stamp_root
+
+    dist = tmp_path / "runtime" / "templates" / "admin-vue-dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text(
+        f'<meta name="xcmax-release-git-sha" content="{BUILD["git_sha"]}">'
+        '<script type="module" src="/admin/assets/entry.js"></script>'
+    )
+    (dist / "assets/entry.js").write_text("import('./lazy.js')")
+    (dist / "assets/lazy.js").write_text("export default 1")
+    build = {**BUILD, "admin_console_sha256": stamp_root(dist, BUILD["git_sha"])["sha256"]}
+    served = tmp_path / "served"
+    shutil.copytree(dist, served)
+    if result == "stale_admin":
+        (served / "assets/lazy.js").write_text("export default 0")
     url, replies = health_server
-    healthy = {"status": "healthy", "runtime": {"status": "healthy", "blockers": []}, "build": BUILD}
+    healthy = {"status": "healthy", "runtime": {"status": "healthy", "blockers": []}, "build": build}
     blocked = {**healthy, "runtime": {"status": "unhealthy", "blockers": ["scheduler"]}}
-    restore = {"retry": healthy, "blocked": blocked, "wrong_sha": {
-        **healthy, "build": {**BUILD, "git_sha": "e" * 40}
+    restore = {"retry": healthy, "stale_admin": healthy, "blocked": blocked, "wrong_sha": {
+        **healthy, "build": {**build, "git_sha": "e" * 40}
     }}.get(result)
     if restore:
         replies.extend([(200, blocked), (200, restore)])
     source = (HELPER.parents[1] / "fhd-apply-release-compose.sh").read_text()
+    copy_admin = re.search(r"^verify_served_admin\(\) \(\n.*?^\)", source, re.M | re.S).group()
     func = re.search(r"^rollback_" + mode + r"\(\) \{\n.*?^\}", source, re.M | re.S).group()
     # Exercise the deployed rollback functions. Containers/process control are
     # substitutes; the retry loop, health transport and receipt validation are real.
     script = "\n".join([
         'set -eu', 'source "$1"', 'autonomy_evaluate_action() { return 0; }',
-        'docker() { return 0; }', 'systemctl() { return 0; }', 'log() { :; }',
+        'docker() { if [[ "$2" == cp ]]; then cp -a "$DEPLOY_ROOT/templates/admin-vue-dist/." "${@: -1}"; fi; }', 'systemctl() { return 0; }', 'log() { :; }',
         'COMPOSE_OPTS=() FHD_API_IMAGE=fixture FHD_GIT_SHA=candidate',
-        func,
+        copy_admin, func,
         'if rollback_' + mode + ' "$2"; then exit 0; else exit $?; fi',
     ])
-    env = {**os.environ, "HEALTH_PORT": str(urlsplit(url).port),
+    env = {**os.environ, "DEPLOY_ROOT": str(tmp_path / "runtime"), "HEALTH_PORT": str(urlsplit(url).port),
            "FHD_HEALTH_RETRIES": "2", "FHD_HEALTH_INTERVAL": "0",
            "PREV_GIT_SHA": BUILD["git_sha"], "PREV_ARTIFACT_SHA256": BUILD["artifact_sha256"],
-           "PREV_ADMIN_CONSOLE_SHA256": "" if result == "missing_identity" else BUILD["admin_console_sha256"]}
+           "PREV_ADMIN_CONSOLE_SHA256": "" if result == "missing_identity" else build["admin_console_sha256"]}
     run = subprocess.run(["bash", "-c", script, "bash", str(HELPER), BUILD["image_digest"]],
                          env=env, capture_output=True, text=True, timeout=12)
     assert (run.returncode == 0) is (result == "retry"), run.stderr
