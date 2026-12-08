@@ -27,8 +27,23 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Apply the source-identical production lock
+        working-directory: .
+        run: |
+          test "$(git hash-object xc/uv.lock)" = e82bfba4ca965d6051f9becb0295be361e40530e
+          git apply .github/validation/macos-save-panel-locked-capture.patch
+          test "$(git hash-object xc/uv.lock)" = 031c4d63b32e58b98f243ecefc87990cd568460f
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use
       - name: Exercise the approved native Mac Save As result
         env:
           XCAGI_TEST_MACOS_AX_LIVE: "1"
-        run: uv run --no-sync python -m pytest -q -o addopts= tests/test_computer_use_macos_save_panel_live.py
+        run: |
+          uv run --no-sync python -m pytest -v -o addopts= --junitxml="$RUNNER_TEMP/save-panel.xml" tests/test_computer_use_macos_save_panel_live.py
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "save-panel.xml").findall("./testsuite")
+          assert suite.get("tests") == "2"
+          assert all(suite.get(key) == "0" for key in ("errors", "failures", "skipped"))
+          PYTHON

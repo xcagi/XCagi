@@ -25,7 +25,7 @@ from typing import Any
 
 from PIL import ImageChops
 
-from app.desktop_automation import control_grounding, macos_controls, windows_controls
+from app.desktop_automation import control_grounding, macos_capture, macos_controls, windows_controls
 from app.desktop_automation.drivers import MacDriver
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
@@ -206,6 +206,7 @@ class PyAutoGuiComputer:
 
     def __init__(self, *, gui: Any = None, clipboard: Any = None) -> None:
         self._gui = gui
+        self._use_native_capture = gui is None
         self._clipboard = clipboard
 
     def _load(self) -> Any:
@@ -235,7 +236,14 @@ class PyAutoGuiComputer:
         for value in size:
             _number(value, 1, 32768)
         try:
-            image = gui.screenshot()
+            image = None
+            capture_method = "pyautogui"
+            if self._use_native_capture and platform.system() == "Darwin":
+                image = macos_capture.primary_image()
+                if image is not None:
+                    capture_method = "screencapturekit"
+            if image is None:
+                image = gui.screenshot()
             width, height = image.size
             if not (1 <= width <= 32768 and 1 <= height <= 32768) or width * height > 40_000_000:
                 raise _DesktopError("capture_invalid", "截图尺寸超出限制")
@@ -258,6 +266,7 @@ class PyAutoGuiComputer:
             "status": "observed",
             "backend": "pyautogui",
             "display": "primary",
+            "capture_method": capture_method,
             "coordinate_space": "input",
             "width": width,
             "height": height,
@@ -561,39 +570,53 @@ class PyAutoGuiComputer:
             return restored, stopped
         return None, False
 
-    def execute_mac_save_panel(self, path: Path, expected: dict, cancelled: Callable[[], bool]) -> dict:
+    def execute_mac_save_panel(
+        self, path: Path, expected: dict, cancelled: Callable[[], bool]
+    ) -> dict:
         from app.desktop_automation.macos_save_panel import SavePanelError, save_to_slot
 
         started = False
+
+        def mark_started():
+            nonlocal started
+            started = True
+
         try:
             gui = self._load()
             if not MacDriver().accessibility_trusted():
                 return _failed("accessibility_required", "需要本机辅助功能权限")
-            before, _ = self._capture(gui)
-            if not _same_observation(before, expected):
-                return _failed("stale_observation", "已批准的存储面板发生变化", status="stale_observation")
 
             def before_action():
-                nonlocal started
-                if cancelled() or tuple(gui.size()) != (expected["input_width"], expected["input_height"]):
-                    raise ValueError("desktop operation interrupted")
+                if cancelled():
+                    raise _DesktopError("cancelled", "桌面操作已停止")
+                if tuple(gui.size()) != (expected["input_width"], expected["input_height"]):
+                    raise _DesktopError("stale_observation", "显示坐标发生变化")
                 gui.failSafeCheck()
                 if not started:
                     fresh, _ = self._capture(gui)
-                    if not _same_observation(fresh, expected) or cancelled():
-                        raise ValueError("approved panel changed")
-                started = True
+                    if not _same_observation(fresh, expected):
+                        raise _DesktopError("stale_observation", "已批准的保存面板发生变化")
 
-            save_to_slot(path, expected, cancelled, before_action)
+            save_to_slot(path, expected, cancelled, before_action, mark_started)
             return {
-                "status": "needs_verification", "success": False, "verified": False,
-                "executed": True, "steps_completed": 2,
+                "status": "needs_verification",
+                "success": False,
+                "verified": False,
+                "executed": True,
+                "steps_completed": 2,
             }
         except BOUNDARY_ERRORS as exc:
+            if isinstance(exc, _DesktopError):
+                code = exc.code
+            elif isinstance(exc, SavePanelError):
+                code = str(exc)
+            else:
+                code = "save_panel_interrupted" if started else "save_panel_unavailable"
+            status = "outcome_unknown" if started else "failed"
+            if not started and code in {"cancelled", "stale_observation"}:
+                status = code
             return _failed(
-                str(exc) if isinstance(exc, SavePanelError) else "save_panel_interrupted" if started else "save_panel_unavailable",
-                "原生存储面板、控件身份或目标目录无法确认",
-                status="outcome_unknown" if started else "failed", uncertain=started,
+                code, "原生保存面板、控件身份或目标目录无法确认", status=status, uncertain=started
             )
 
     def execute(
@@ -613,9 +636,20 @@ class PyAutoGuiComputer:
             if any(_uses_clipboard(step) for step in steps):
                 self._clipboard_text()
             text_query = None
-            if steps[0]["action"] == "click_visual":
-                step = steps[0]
-                observed = self.observe(grounding_query=step["query"], grounding_mode="visual")
+            step = steps[0]
+            action = step["action"]
+            if action in {"click_text", "click_visual"}:
+                visual = action == "click_visual"
+                observed = self.observe(
+                    grounding_query=step["query" if visual else "text"],
+                    grounding_mode="visual" if visual else "text",
+                )
+                if observed.get("code") == "stale_observation":
+                    return _failed(
+                        "stale_observation", "复核目标期间画面发生变化，请重新观察并审批",
+                        status="stale_observation",
+                    )
+            if action == "click_visual":
                 current = control_grounding.bind_visual_target(step["query"], observed)
                 original = expected["visual_target"]
                 if current is None or any(
@@ -636,9 +670,8 @@ class PyAutoGuiComputer:
                 if "created_at" in expected and not 0 <= time.time() - expected["created_at"] <= 120:
                     return _failed("stale_observation", "视觉复核期间快照已过期", status="stale_observation")
                 steps = [{"action": "click", "x": step["x"], "y": step["y"]}]
-            if steps[0]["action"] == "click_text":
-                text_query = steps[0]["text"]
-                observed = self.observe(grounding_query=text_query)
+            if action == "click_text":
+                text_query = step["text"]
                 current = control_grounding.bind_text_target(text_query, observed)
                 if current is None:
                     return _failed("control_unavailable", "无法重新确认唯一文字目标")

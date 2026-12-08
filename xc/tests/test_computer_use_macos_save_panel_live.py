@@ -14,7 +14,6 @@ from app.application.computer_use import ComputerUseService
 from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
 from tests.fixtures.computer_use_runtime import request_desktop_effect
 from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
-from tests.fixtures.macos_capture_session import start_private_capture as start_private_capture
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or os.environ.get("XCAGI_TEST_MACOS_AX_LIVE") != "1",
@@ -23,7 +22,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_approved_nssavepanel_publishes_the_requested_scoped_file(
-    agent_setup, monkeypatch, tmp_path, start_private_capture
+    agent_setup, monkeypatch, tmp_path
 ):
     from app.utils.path_io.path_utils import get_app_data_dir
 
@@ -39,28 +38,10 @@ def test_approved_nssavepanel_publishes_the_requested_scoped_file(
         deadline = time.monotonic() + 20
         reason = "fixture_starting"
         stable_hash, stable_since = None, 0.0
-        capture_started = False
         while time.monotonic() < deadline:
             assert process.poll() is None
             if marker.is_file():
                 expected_pid = int(marker.read_text(encoding="ascii"))
-                if not capture_started:
-                    from app.desktop_automation import macos_ax
-
-                    try:
-                        with macos_ax.session() as api:
-                            pid, front = api.foreground()
-                            active = (
-                                pid == expected_pid
-                                and api.text(front, "AXIdentifier") == "save-panel"
-                            )
-                    except (ValueError, OSError):
-                        active = False
-                    if not active:
-                        time.sleep(0.1)
-                        continue
-                    start_private_capture(expected_pid)
-                    capture_started = True
                 observation = service.invoke("computer_observe", {"include_controls": True}, actor)
                 controls = observation.get("native_controls") or {}
                 reason = observation.get("code") or observation.get("status")
@@ -78,6 +59,7 @@ def test_approved_nssavepanel_publishes_the_requested_scoped_file(
             time.sleep(0.15)
         else:
             pytest.fail(f"Native Save panel observation unavailable: {reason}")
+        assert observation["capture_method"] == "screencapturekit"
         content = b"native dialog export\n"
         params = {
             "request_id": "native-mac-save-as",
@@ -120,11 +102,7 @@ def test_approved_nssavepanel_publishes_the_requested_scoped_file(
         process.wait(timeout=10)
 
 
-def test_ordinary_native_window_cannot_receive_save_as_input(
-    agent_setup, monkeypatch, tmp_path, start_private_capture
-):
-    from app.desktop_automation import macos_ax
-
+def test_ordinary_native_window_cannot_receive_save_as_input(agent_setup, monkeypatch, tmp_path):
     agent, _, actor = agent_setup
     monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
     ready, effect = tmp_path / "window.ready", tmp_path / "effects"
@@ -133,32 +111,18 @@ def test_ordinary_native_window_cannot_receive_save_as_input(
     process = subprocess.Popen([sys.executable, str(program), str(effect), str(ready)])
     try:
         deadline = time.monotonic() + 20
-        capture_started = False
         while time.monotonic() < deadline:
             assert process.poll() is None
             if ready.exists():
                 fixture_pid = int(ready.read_text(encoding="ascii"))
-                try:
-                    with macos_ax.session() as api:
-                        pid, front = api.foreground()
-                        active = (
-                            pid == fixture_pid and api.text(front, "AXIdentifier") != "save-panel"
-                        )
-                except (ValueError, OSError):
-                    active = False
-                if active:
-                    if not capture_started:
-                        start_private_capture(pid)
-                        capture_started = True
-                    observation = service.invoke(
-                        "computer_observe", {"include_controls": True}, actor
-                    )
-                    native = observation.get("native_controls") or {}
-                    if native.get("process_id") == fixture_pid and native.get("window_handle"):
-                        break
+                observation = service.invoke("computer_observe", {"include_controls": True}, actor)
+                native = observation.get("native_controls") or {}
+                if native.get("process_id") == fixture_pid and native.get("window_handle"):
+                    break
             time.sleep(0.1)
         else:
             pytest.fail("Private ordinary window was unavailable")
+        assert observation["capture_method"] == "screencapturekit"
         assert native.get("native_save_panel") is not True
         params = {
             "request_id": "ordinary-window-save-as",

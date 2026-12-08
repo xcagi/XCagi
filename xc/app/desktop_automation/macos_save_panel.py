@@ -77,7 +77,9 @@ def _foreground_pid():
     return None
 
 
-def save_to_slot(path: Path, expected: dict, cancelled: Callable, before_action: Callable) -> None:
+def save_to_slot(
+    path: Path, expected: dict, cancelled: Callable, before_action: Callable, mark_started: Callable
+) -> None:
     """Only the fixed folder shortcut, its Return key and named AX controls can act."""
     from app.application.shipment_excel_elt_security import _open_directory_under_root
     from app.utils.path_io.path_utils import get_app_data_dir
@@ -182,6 +184,7 @@ def save_to_slot(path: Path, expected: dict, cancelled: Callable, before_action:
                 api.equal(api.attr(app, "AXFocusedUIElement"), name),
                 "native_filename_focus_changed",
             )
+            mark_started()
             _post_shortcut(api, app, _GO_TO_FOLDER)
             field = wait_for(folder_field, "native_folder_sheet_unavailable")
             before_action()

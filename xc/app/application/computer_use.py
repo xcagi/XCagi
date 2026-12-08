@@ -546,7 +546,8 @@ class ComputerUseService:
 
                 file_condition = output_file_condition(steps, verification)
                 mac_panel = (
-                    file_condition is not None and sys.platform == "darwin"
+                    file_condition is not None
+                    and sys.platform == "darwin"
                     and expected.get("native_save_panel") is True
                     and type(expected.get("window_handle")) is int
                     and type(expected.get("process_id")) is int
@@ -554,7 +555,7 @@ class ComputerUseService:
                 if file_condition is not None and not supports_native_save_as() and not mac_panel:
                     return _failure(
                         "computer_save_as_unsupported",
-                        "此桌面的已注册应用不支持核验过的完整路径保存对话框",
+                        "请在受支持的另存为对话框内观察并聚焦文件名输入框",
                     )
                 transition = sales_transition(verification)
                 if transition is not None:
@@ -591,7 +592,9 @@ class ComputerUseService:
             if file_condition is not None:
                 from app.application.desktop_file_readback import allocate_output_path
 
-                output_path = allocate_output_path(file_condition, record["binding"], owner, native_panel=mac_panel)
+                output_path = allocate_output_path(
+                    file_condition, record["binding"], owner, native_panel=mac_panel
+                )
                 if not mac_panel:
                     steps = [{"action": "type", "text": str(output_path)}, steps[1]]
             self._write(path, record)

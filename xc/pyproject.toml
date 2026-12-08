@@ -31,6 +31,7 @@ browser = ["playwright==1.65.1"]
 computer-use = [
     "playwright==1.65.1",
     "PyAutoGUI==0.9.54",
+    "pyobjc-framework-ScreenCaptureKit==13.0; sys_platform == 'darwin' and platform_release >= '24.2'",
     "pywinauto==0.6.9; sys_platform == 'win32'",
     "pyperclip==1.9.0",
 ]
