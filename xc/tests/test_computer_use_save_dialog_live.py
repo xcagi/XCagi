@@ -29,19 +29,42 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _windows_dialog_foreground(pid, title):
-    from ctypes import wintypes
+def _windows_dialog_state(pid, title):
+    import win32gui
+    import win32process
 
-    api = ctypes.windll.user32
-    api.GetForegroundWindow.restype = wintypes.HWND
-    handle = api.GetForegroundWindow()
+    handle = win32gui.GetForegroundWindow()
     if not handle:
-        return False
-    owner = wintypes.DWORD()
-    api.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(owner))
-    caption = ctypes.create_unicode_buffer(256)
-    api.GetWindowTextW(wintypes.HWND(handle), caption, len(caption))
-    return owner.value == pid and caption.value == title
+        return (False, False, 0)
+    foreground_pid = win32process.GetWindowThreadProcessId(handle)[1]
+    return (foreground_pid == pid, win32gui.GetWindowText(handle) == title, handle)
+
+
+def _start_dialog(directory, marker, title):
+    fixtures = Path(__file__).parent / "fixtures"
+    if sys.platform == "win32":
+        script = (fixtures / "windows_save_dialog_live.ps1").read_text(encoding="utf-8")
+        # A direct STA process owns the visible WPF window and its system Save As dialog.
+        # The Windows venv python.exe can be a redirector whose PID is not Tk's GUI PID.
+        return subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
+            env={
+                **os.environ,
+                "XCAGI_SAVE_DIALOG_TITLE": title,
+                "XCAGI_SAVE_DIALOG_ROOT": str(directory),
+                "XCAGI_SAVE_DIALOG_READY": str(marker),
+            },
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    return subprocess.Popen(
+        [
+            sys.executable,
+            str(fixtures / "computer_save_dialog.py"),
+            str(directory),
+            str(marker),
+            title,
+        ]
+    )
 
 
 def test_native_save_dialog_delivers_once_in_the_original_run(agent_setup, monkeypatch, tmp_path):
@@ -56,15 +79,8 @@ def test_native_save_dialog_delivers_once_in_the_original_run(agent_setup, monke
     private_root = Path(get_app_data_dir()).resolve()
     marker = tmp_path / "dialog.ready"
     title = "XCAGI Save " + uuid.uuid4().hex[:12]
-    command = [
-        sys.executable,
-        str(Path(__file__).parent / "fixtures/computer_save_dialog.py"),
-        str(private_root),
-        str(marker),
-        title,
-    ]
     service = ComputerUseService()
-    process = subprocess.Popen(command)
+    process = _start_dialog(private_root, marker, title)
     previous_blink = None
     try:
         if sys.platform == "win32":
@@ -72,15 +88,24 @@ def test_native_save_dialog_delivers_once_in_the_original_run(agent_setup, monke
             previous_blink = api.GetCaretBlinkTime()
             assert api.SetCaretBlinkTime(0xFFFFFFFF)
         deadline = time.monotonic() + 15
-        while not (
-            _windows_dialog_foreground(process.pid, title)
-            if sys.platform == "win32"
-            else marker.exists()
-        ):
+        while True:
+            ready = marker.exists()
+            state = _windows_dialog_state(process.pid, title) if sys.platform == "win32" else None
+            if ready and (state is None or all(state[:2])):
+                break
             assert process.poll() is None and time.monotonic() < deadline, (
-                "Save As dialog did not focus"
+                "Save As dialog did not focus",
+                ready,
+                state[:2] if state else None,
+                process.returncode,
             )
             time.sleep(0.05)
+        if state is not None:
+            import win32api
+            import win32gui
+
+            left, top, _, _ = win32gui.GetWindowRect(state[2])
+            win32api.SetCursorPos((left + 40, top + 12))
         # Allow the native dialog to finish painting before freezing the approved snapshot.
         time.sleep(0.4)
         observed = service.invoke("computer_observe", {}, actor)

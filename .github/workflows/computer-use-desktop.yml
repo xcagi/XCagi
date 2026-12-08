@@ -18,6 +18,7 @@ on:
       - "xc/tests/test_computer_use_output_file.py"
       - "xc/tests/test_computer_use_save_dialog_live.py"
       - "xc/tests/fixtures/computer_save_dialog.py"
+      - "xc/tests/fixtures/windows_save_dialog_live.ps1"
       - "xc/app/application/desktop_file_readback.py"
       - "xc/app/application/agent_orchestrator/artifact_files.py"
       - "xc/app/application/agent_orchestrator/result_verification.py"
@@ -53,6 +54,10 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            expected_tests: 3
+            extras: --extra computer-use --extra pdf-ocr
+          - os: ubuntu-24.04-arm
+            artifact_os: Linux-ARM64
             expected_tests: 3
             extras: --extra computer-use --extra pdf-ocr
           - os: windows-latest
@@ -144,7 +149,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: desktop-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: desktop-${{ matrix.artifact_os || runner.os }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desktop.xml
           if-no-files-found: error
           retention-days: 7
