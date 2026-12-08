@@ -178,6 +178,20 @@ jobs:
               git commit --amend --no-edit
             done
             if git push origin "$candidate:refs/heads/main"; then
+              # The dispatch below names "main", and a run created from a ref
+              # snapshot taken before this push lands builds the previous tip
+              # and rejects the candidate (run 48127573123). Wait until the
+              # remote reports the pushed commit, then release the output.
+              for wait in 1 2 3 4 5 6 7 8 9 10; do
+                if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$candidate" ]]; then
+                  break
+                fi
+                if [[ "$wait" == 10 ]]; then
+                  echo "::error::main does not report $candidate after push"
+                  exit 1
+                fi
+                sleep 3
+              done
               printf 'source_sha=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
               break
             fi
