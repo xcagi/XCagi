@@ -80,6 +80,7 @@ def _persist_artifacts(
     binding: dict | None = None,
     *,
     direct_attachment: bool = False,
+    expected_download_steps: dict[int, str] | None = None,
 ) -> None:
     from app.application.agent_orchestrator.artifact_files import (
         RUN_FILE_MIME_TYPES,
@@ -105,6 +106,8 @@ def _persist_artifacts(
         return artifact
 
     unsaved = []
+    # Only this host's verified storage readback can attest delivered downloads.
+    result.pop("downloads", None)
     total_bytes = 0
     for item in result.pop("artifacts", []):
         evidence: dict = {"name": Path(item["name"]).name, "status": "not_saved"}
@@ -129,6 +132,10 @@ def _persist_artifacts(
                     or steps[index].get("index") != index
                     or steps[index].get("action") != "download"
                     or download.get("tab") != steps[index].get("tab", "main")
+                    or (
+                        expected_download_steps is not None
+                        and expected_download_steps.get(index) != download.get("tab")
+                    )
                 ):
                     raise ValueError("download event does not match its original step")
                 evidence["download"] = {
@@ -179,6 +186,14 @@ def _persist_artifacts(
         except RECOVERABLE_ERRORS:
             unsaved.append({**evidence, "error_code": error_code})
     if direct_attachment and result.get("success") and len(result.get("downloads", [])) != 1:
+        mark_delivery_incomplete(result, "browser_attachment_unconfirmed")
+    if (
+        not direct_attachment
+        and expected_download_steps is not None
+        and result.get("success")
+        and sorted((d["step_index"], d["tab"]) for d in result.get("downloads", []))
+        != sorted(expected_download_steps.items())
+    ):
         mark_delivery_incomplete(result, "browser_attachment_unconfirmed")
     result["artifacts"] = persisted
     if unsaved:
@@ -289,6 +304,11 @@ def execute_browser(action: str, params: dict, context: dict) -> dict:
                 str(context["tenant_id"]),
                 execution_surface_binding(run, params, context),
                 direct_attachment=plan.get("direct_attachment") is True,
+                expected_download_steps={
+                    index: step.get("tab", "main")
+                    for index, step in enumerate(plan.get("steps", []))
+                    if step["action"] == "download"
+                },
             )
         return {**result, "run_id": run.run_id, "untrusted_page_content": True}
     except RECOVERABLE_ERRORS:
