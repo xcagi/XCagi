@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
+MAX_READBACK_SECONDS = 0.5
 EXPERIENCE_SLOTS = threading.BoundedSemaphore(2)
 Readback = tuple[list[dict[str, Any]], dict[str, Any]]
 
@@ -51,7 +52,7 @@ def _start(
     logger: logging.Logger,
     label: str,
 ) -> _Pending | Readback:
-    budget = min(0.5, max(0.0, remaining_seconds) * 0.05)
+    budget = min(MAX_READBACK_SECONDS, max(0.0, remaining_seconds) * 0.05)
     if budget <= 0:
         return blocked("original_runtime_deadline_exhausted")
     deadline = time.monotonic() + budget
