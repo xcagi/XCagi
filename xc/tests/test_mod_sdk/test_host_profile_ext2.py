@@ -846,7 +846,7 @@ class TestBuildHostProfileApiPayload:
         "not json",
     ],
 )
-def test_invalid_manifest_does_not_break_healthy_neighbor(tmp_path, monkeypatch):
+def test_invalid_manifest_does_not_break_healthy_neighbor(tmp_path, monkeypatch, raw):
     monkeypatch.setattr(
         hp,
         "load_workflow_employee_catalog",
