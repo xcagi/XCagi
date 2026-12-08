@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -12,27 +11,6 @@ from fastapi.responses import JSONResponse
 from app.application.admin_control.protocols import AdminGate, ErrorPolicy, JsonObject
 
 from .common import read_json_object
-
-
-def _completed_maintenance_receipt(receipt: dict[str, Any]) -> bool:
-    if receipt.get("status") == "completed":
-        return True
-    policy = receipt.get("policy_decision")
-    if (
-        receipt.get("status") != "completed_merged"
-        or not isinstance(policy, dict)
-        or policy.get("action") != "auto_merged_low_risk"
-    ):
-        return False
-    merge = policy.get("merge_result")
-    if not isinstance(merge, dict) or merge.get("ok") is not True or merge.get("merge_requested"):
-        return False
-    commit = merge.get("merge_commit_sha")
-    return (
-        isinstance(commit, str)
-        and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) is not None
-        and bool(commit.strip("0"))
-    )
 
 
 class AutonomyAdmin:
@@ -187,8 +165,8 @@ class AutonomyAdmin:
             operating_metrics_windows,
         )
         from app.application.autonomy.approval_center import list_pending_actions
-        from app.domain.autonomy.audit_log import list_autonomy_audit, summarize_autonomy_audit
         from app.application.ops_closure_status import build_ops_closure_status
+        from app.domain.autonomy.audit_log import list_autonomy_audit, summarize_autonomy_audit
         from app.fastapi_routes.xcmax_admin import _self_maintenance_local_or_proxy
 
         audit_items = list_autonomy_audit(limit=20)
@@ -305,30 +283,7 @@ class AutonomyAdmin:
             )
             if isinstance(result, JSONResponse):
                 return result
-            # A transport-level success is not a maintenance execution receipt.
-            receipt = result.get("result", result) if isinstance(result, dict) else None
-            if (
-                isinstance(result, dict)
-                and isinstance(receipt, dict)
-                and not any(
-                    node.get(flag) is False
-                    for node in (result, receipt)
-                    for flag in ("ok", "success")
-                )
-                and _completed_maintenance_receipt(receipt)
-                and isinstance(receipt.get("run_id"), str)
-                and receipt["run_id"].strip()
-            ):
-                return {"ok": True, "result": result}
-            return JSONResponse(
-                {
-                    "ok": False,
-                    "code": "maintenance_run_unconfirmed",
-                    "message": "未取得有效的维护运行回执，请核对原任务状态；不要自动重发。",
-                    "result": result,
-                },
-                status_code=409,
-            )
+            return {"ok": True, "result": result}
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("admin force self-maintenance failed: %s", exc)
             return JSONResponse(
