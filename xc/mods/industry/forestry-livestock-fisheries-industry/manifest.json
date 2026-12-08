@@ -1,9 +1,9 @@
 {
   "id": "forestry-livestock-fisheries-industry",
   "name": "林业、牧业与渔业行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "产出批次收储核对支持分批确认、差异登记与回执查询。",
+  "description": "产出批次收储核对支持分批确认、跨批次结案核对、差异处置与凭证查询。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -85,6 +85,12 @@
         "label": "产出批次收储核对",
         "icon": "fa-briefcase",
         "path": "/mod/forestry-livestock-fisheries-industry/handover"
+      },
+      {
+        "id": "forestry-livestock-fisheries-industry-storage-plan",
+        "label": "收储计划结案核对",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/forestry-livestock-fisheries-industry/storage-plan"
       }
     ],
     "routes": "frontend/routes",
