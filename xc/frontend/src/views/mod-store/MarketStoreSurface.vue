@@ -8,7 +8,9 @@
           <p class="store-sub">发现业务模块，挑选 AI 员工</p>
         </div>
         <div class="store-hero__stats">
-          <span><strong>{{ items.length }}</strong> 个结果</span>
+          <span v-if="loading && !items.length">正在读取目录</span>
+          <span v-else-if="loadError && !items.length">结果数量待确认</span>
+          <span v-else><strong>{{ items.length }}</strong> 个结果</span>
           <slot name="stats" />
         </div>
       </div>
@@ -92,7 +94,9 @@
           <div class="store-filterbar__left">
             <h2 id="store-results-heading" class="store-main__title">{{ mainListTitle }}</h2>
             <p class="store-main__meta">
-              共 {{ items.length }} 个{{ marketType === 'module' ? '模块' : '员工' }}
+              <template v-if="loading && !items.length">正在读取目录</template>
+              <template v-else-if="loadError && !items.length">结果数量待确认</template>
+              <template v-else>共 {{ items.length }} 个{{ marketType === 'module' ? '模块' : '员工' }}</template>
               <span v-if="refreshing" class="store-sync-hint"> <i class="fa fa-refresh fa-spin" aria-hidden="true"></i> 同步中… </span>
               <span v-else-if="fromCache" class="store-cache-hint muted">已缓存</span>
             </p>
@@ -119,7 +123,7 @@
           <i class="fa fa-exclamation-triangle"></i> {{ loadError }}
         </div>
 
-        <div v-else-if="items.length === 0" class="state-msg muted">暂无符合条件的{{ marketType === 'module' ? '模块' : '员工' }}，请调整搜索条件或切换分类。</div>
+        <div v-else-if="items.length === 0" class="state-msg muted"><slot name="empty">暂无符合条件的{{ marketType === 'module' ? '模块' : '员工' }}，请调整搜索条件或切换分类。</slot></div>
 
         <div v-if="loadError && items.length" class="state-msg store-load-warn">
           <i class="fa fa-info-circle"></i> {{ loadError }}
@@ -225,6 +229,7 @@ defineSlots<{
   banner?: () => unknown
   toolbar?: () => unknown
   filter?: () => unknown
+  empty?: () => unknown
   status?: (props: { item: T }) => unknown
   price?: (props: { item: T }) => unknown
   badges?: (props: { item: T }) => unknown
