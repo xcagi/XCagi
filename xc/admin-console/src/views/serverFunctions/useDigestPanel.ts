@@ -150,7 +150,7 @@ export function useDigestPanel(activeTab: Ref<TabKey>) {
       /* 远端未提供 digest-identity 时由 HTML 后备 */
     }
     if (!isCurrent()) return
-    if (fallbackHtml) {
+    if (fallbackHtml && (digestIdentityApiOk || !latestIdentityCode.value)) {
       const html = await fallbackHtml().catch(() => '')
       if (!isCurrent()) return
       const code = extractDigestIdentityCode(html)
@@ -263,7 +263,7 @@ export function useDigestPanel(activeTab: Ref<TabKey>) {
         ? selectDigest(wantedId)
         : null
       void syncDigestIdentityBadge(generation, async () => {
-        if (disposed || generation !== listGeneration || latestIdentityCode.value) return ''
+        if (disposed || generation !== listGeneration) return ''
         if (!Number.isSafeInteger(latestId) || latestId <= 0) return ''
         if (wantedId === latestId && detailRead) {
           const row = await detailRead
