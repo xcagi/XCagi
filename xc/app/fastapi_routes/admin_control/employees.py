@@ -76,6 +76,9 @@ class LocalEmployees:
 
         if tenant_id is None and not (is_platform_admin(principal.user) and principal.metadata.get("account_kind") == "admin"):
             return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
+        window = {key: body[key] for key in ("effective_start", "effective_end") if key in body}
+        if window and body.get("schedule_enabled") is not True:
+            return JSONResponse({"success": False, "message": "有效期仅适用于启用定时登记"}, status_code=400)
         registration = body.get("schedule_enabled")
         if "schedule_enabled" in body:
             if type(registration) is not bool:
@@ -86,9 +89,11 @@ class LocalEmployees:
 
             with owned_tenant_scope(tenant_id) if tenant_id else tenant_scope(None):
                 result = set_employee_cron_registration(
-                    job_id, enabled=registration,
+                    job_id, enabled=registration, **({"window": window} if window else {}),
                     runtime_context=_trusted_context(request, int(user.id), tenant_id),
                 )
+            if result.get("error_code") == "invalid_cron_window":
+                return JSONResponse(result, status_code=400)
             if result.get("error_code") == "unknown_employee_cron_job":
                 return JSONResponse(result, status_code=404)
             if not result.get("success"):
