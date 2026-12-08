@@ -320,7 +320,7 @@ def _find_local_users_by_email(email: str) -> list[User]:
     return _recovery().find_local_users(email)
 
 
-def _sync_local_password_for_email(email: str, new_password: str) -> int:
+def _sync_local_password_for_email(email: str, new_password: str) -> tuple[int, int]:
     return _recovery().sync_local_passwords(email, new_password)
 
 

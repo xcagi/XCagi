@@ -22,13 +22,19 @@ function read(side) {
   if (data.evidence_type !== 'measured' || !Array.isArray(data.points) || !data.points.length) {
     throw new Error(side + ': invalid/empty measured curve')
   }
-  const required = new Map([
-    ['empty', 0], ['loaded-1000', 1000], ['cleared-1000', 0],
-    ['loaded-10000', 10000], ['cleared-10000', 0],
-  ])
+  // Archived baseline runs predate selection sampling. A baseline that includes
+  // any selection measurement must supply the entire sequence.
+  const hasSelection = side === 'candidate' || data.points.some(p => typeof p?.label === 'string' && p.label.includes('selected-'))
+  const required = new Map([['empty', 0]])
+  for (const count of [1000, 10000]) {
+    required.set('loaded-' + count, count)
+    if (hasSelection) required.set('selected-' + count, count)
+    required.set('cleared-' + count, 0)
+  }
   const optional = new Map([['page-2-1000', 1000], ['page-2-10000', 10000]])
   for (let cycle = 1; cycle <= 30; cycle++) {
     required.set('soak-loaded-' + cycle, 10000)
+    if (hasSelection) required.set('soak-selected-' + cycle, 10000)
     required.set('soak-cleared-' + cycle, 0)
   }
   if (data.completed !== true || data.baseline_or_candidate !== side ||
@@ -48,7 +54,10 @@ function read(side) {
     }
     const count = required.get(point.label) ?? optional.get(point.label)
     const mounted = point.mounted_business_rows
+    const selected = point.label.includes('selected-')
     if (count === undefined || point.loaded_records !== count ||
+        (hasSelection && point.selected_records !== (selected ? count : 0)) ||
+        (selected && !numeric(point.selection_ms)) ||
         !integer(point.at_ms) || point.at_ms < previousTime ||
         !integer(mounted) || !integer(point.total_nodes) || point.total_nodes < mounted ||
         !integer(point.chromium_heap_used_bytes) || point.chromium_heap_used_bytes === 0 ||
@@ -96,6 +105,9 @@ const compare = (name, label) => {
 }
 const rows = labels.filter(l => ['loaded-1000', 'loaded-10000', 'cleared-10000', 'soak-loaded-30', 'soak-cleared-30'].includes(l))
   .flatMap(label => metrics.map(metric => compare(metric, label)))
+for (const label of ['selected-1000', 'selected-10000', 'soak-selected-30']) {
+  rows.push(compare('selection_ms', label))
+}
 const output = {
   scope: 'synthetic real Vue DataTable in Chromium on the same GitHub Actions runner; not an Electron/Flutter/production service endurance test',
   baseline_sha: data.baseline.source_sha, candidate_sha: data.candidate.source_sha,

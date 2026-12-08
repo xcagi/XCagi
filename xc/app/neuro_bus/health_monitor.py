@@ -107,8 +107,10 @@ class HealthMonitor(HealthCheckMixin, HealthRemediationMixin):
         self._remediation_handlers: dict[str, tuple[str, RemediationHandler]] = {}
         # 未决 incident：component -> incident_id（同一未决 incident 至多执行一次 handler）
         self._open_incidents: dict[str, str] = {}
-        # 已经执行过 handler 的 incident_id（至少一次保障）
+        # 已开始执行 handler 的未决 incident_id（同一 incident 至多一次）
         self._remediated_incidents: set[str] = set()
+        # handler 与后置复查尚在途的 incident_id，防止并发健康观测提前解除去重。
+        self._inflight_incidents: set[str] = set()
         # 已发出 recovery 接收单的 incident_id（有界：同一 incident 至多一条 recovery 接收单）
         self._recovery_emitted: set[str] = set()
 

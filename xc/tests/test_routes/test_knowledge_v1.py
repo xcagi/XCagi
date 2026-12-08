@@ -160,7 +160,10 @@ def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api
     assert client.get(_BASE + "/status").json()["document_count"] == 0
     # A revoked actor must not be able to restore their own visibility even
     # after a high-risk action is approved through the original HTTP path.
-    denied = client.post(_BASE + f"/documents/{document_id}/acl", json={"acl": {}})
+    denied = client.post(
+        _BASE + f"/documents/{document_id}/acl",
+        json={"acl": {"allow_actors": [str(actor.user_id)]}},
+    )
     assert denied.json()["success"] is False, denied.text
     run = client.repository.get(denied.json()["run_id"])
     assert run.tool_calls[0].output.get("error_code") == "dataset_document_not_found"
