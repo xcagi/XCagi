@@ -38,7 +38,7 @@
             <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
               :disabled="agentStore.isLoading" :aria-label="publicRole === 'x' ? '小X，切换小C客服' : '小C，切换小X咨询'"
               @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
-            <span>{{ publicRole === 'x' ? 'AI 职业顾问 · 企业方案咨询' : 'AI 客服 · 公开产品咨询' }}</span>
+            <span>{{ publicRole === 'x' ? 'AI 企业解决方案架构师' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
           <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">清空咨询</button>
           <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
@@ -50,7 +50,7 @@
             <span class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ publicRole === 'x' ? '小X' : '小C' }}</strong>
-              <p v-if="publicRole === 'x'">你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会帮你梳理适合的模块、AI 员工、实施步骤和费用边界。</p>
+              <p v-if="publicRole === 'x'">你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会为你设计业务方案、匹配模块和 AI 员工、核算费用。技术选型和核验由我负责。</p>
               <p v-else>你好，我是小C。可以直接问产品、使用方法和售后政策。登录后可以查看自己的工单、订单并提交需要跟进的问题。</p>
               <div v-if="!advisorMessages.length" class="career-advisor-quick" aria-label="快捷咨询">
                 <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="chooseAdvisorPrompt(prompt)">{{ prompt }} <span aria-hidden="true">↗</span></button>
@@ -101,7 +101,7 @@
             <label v-else for="advisor-plan-summary">确认业务需求</label>
             <button type="button" class="career-advisor-text-action" @click="reviewingPlan = false">取消</button>
           </div>
-          <div v-if="reviewingWorkflow" class="career-advisor-markdown career-advisor-suggestion" v-html="renderMarkdown(planPresentation)" />
+          <div v-if="reviewingWorkflow" ref="planView" tabindex="-1" class="career-advisor-markdown career-advisor-suggestion" v-html="renderMarkdown(planPresentation)" />
           <textarea v-else id="advisor-plan-summary" ref="planInput" v-model="planSummary" :maxlength="MAX_PUBLIC_REPLY_LENGTH * 2" rows="7"></textarea>
           <p v-if="reviewingWorkflow" class="career-advisor-note">模块选型、定制判断、费用与技术核验由小X和修茈科技负责。您只需确认业务方向；正式报价及授权另行确认。</p>
           <button v-if="reviewingWorkflow" type="button" class="career-advisor-text-action" @click="returnToAdvisorChat">调整业务需求</button>
@@ -331,6 +331,7 @@ const planPresentation = ref('')
 const reviewingWorkflow = ref(false)
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
+const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
 
 function clearAdvisor() {
@@ -356,7 +357,8 @@ async function reviewAdvisorPlan(message: AgentMessage) {
     ? (reviewingWorkflow.value ? '完整方案已保留，超过需求表容量。请回到对话让小X分阶段设计。' : `完整需求已保留。需求表最多接收 ${MAX_PUBLIC_REPLY_LENGTH} 字，请编辑后确认。`)
     : ''
   await nextTick()
-  planInput.value?.focus()
+  if (reviewingWorkflow.value) planView.value?.focus()
+  else planInput.value?.focus()
 }
 
 async function returnToAdvisorChat() {
