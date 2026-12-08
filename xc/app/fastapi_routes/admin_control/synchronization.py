@@ -184,6 +184,13 @@ class Synchronization:
             pull_result = pull_from_remote(
                 remote_host=self._remote_host(), remote_port=self._remote_port()
             )
+            if "error" in pull_result:
+                # Keep previously staged inbox entries for a later authorized retry.
+                # Do not expose peer or database exception details to the client.
+                return JSONResponse(
+                    {"success": False, "message": "远端同步拉取未确认，请稍后核对并重试"},
+                    status_code=502,
+                )
             apply_result = apply_inbox()
             return {"success": True, "data": {"pull": pull_result, "apply": apply_result}}
         except self._errors.recoverable() as exc:
