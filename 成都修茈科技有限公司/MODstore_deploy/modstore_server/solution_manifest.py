@@ -46,7 +46,7 @@ _TECHNICAL_HANDOFF = re.compile(
     r"[^。！？?；;\n]{0,12}(?:判断|核对|核验|验证|检查|选择|选型|评估|决定)"
     r"[^。！？?；;\n]{0,24}(?:是否(?:需要|可用|兼容|支持)|兼容性|依赖|版本兼容|"
     r"定制开发|需要开发|商品选型|模块选型|技术选型|(?:哪个|哪些|何种|哪种)(?:模块|Mod|员工))"
-    r"|(?:您|你)(?:想|要|需要|打算|能否|可以)?(?:选择|购买|安装|配置|使用)"
+    r"|(?:您|你)(?:想|要|希望|需要|打算|能否|可以|准备)?(?:选择|购买|安装|配置|使用)"
     r"(?:哪个|哪些|哪种|什么)(?:模块|Mod|AI\s*员工|系统包)",
     re.I,
 )
@@ -494,6 +494,22 @@ def _public_manifest_costs(db, manifest: dict, requirements: str) -> list[str]:
     return lines
 
 
+def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
+    """Present business actions, not the planner's search terms and source IDs."""
+    match = re.fullmatch(
+        r"能力：.+?；工作：(.+?)；输入：(.+?)；产出：(.+?)；验收：(.+?)"
+        r"；前置环节：(.+?)；需求依据：[\d、]+",
+        action,
+    )
+    if not match:
+        return action, []
+    work, inputs, output, acceptance, requires = match.groups()
+    details = [("输入", inputs), ("预期产出", output), ("验收标准", acceptance)]
+    if requires != "无":
+        details.append(("前置环节", requires))
+    return work, details
+
+
 def workflow_reply(manifest: dict, *, db=None, requirements: str = "") -> str:
     def plain(value: str) -> str:
         return re.sub(r"([\\`*_{}\[\]()<>#!|])", r"\\\1", value)
@@ -508,16 +524,19 @@ def workflow_reply(manifest: dict, *, db=None, requirements: str = "") -> str:
     for number, step in enumerate(manifest["steps"], 1):
         # Use headings and bullet points instead of nested Markdown numbering;
         # the original renderer restarted the sequence on some mobile clients.
-        lines.append(f"\n**{number}. {plain(step['action'])}**")
+        action, details = _customer_step(step["action"])
+        lines.append(f"\n**{number}. {plain(action)}**")
+        for label, value in details:
+            lines.append(f"- {label}：{plain(value)}")
         for item in step["items"]:
             if item["status"] == "ready":
                 lines.append(f"- {_LABELS[item['kind']]} · {plain(item['name'])}（{item['package_id']}，v{item['version']}）")
             else:
                 lines.append("- 交付缺口：当前公开目录尚未验证可覆盖此项的商品。"
-                             "由小X和修茈科技技术团队评估能否复用现有能力或需要定制，"
+                             "正式报价前由小X和修茈科技技术团队评估能否复用现有能力或需要定制，"
                              "暂不列入已核实安装清单，不要求您判断技术实现。")
     if gaps:
-        lines.append(f"\n**内部技术待办：** 当前有 {gaps} 项交付缺口尚需公司评估，"
+        lines.append(f"\n**由我方进一步评估的交付项：** 当前有 {gaps} 项交付缺口尚需公司评估，"
                      "未确认的能力不计为已具备，也不作为已完成的定制项目。")
     if db is not None and requirements.startswith(_PLAN_HEADER + "\n"):
         try:
