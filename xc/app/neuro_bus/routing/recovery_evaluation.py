@@ -45,14 +45,16 @@ def evaluate_recovery_strategy(
             families.setdefault(family, []).append(row)
     accepted: list[dict[str, Any]] = []
     for family, rows in sorted(families.items()):
-        # A second successful child cannot hide a failed or unknown sibling.
-        if any(type(row.get("success")) is not bool for row in rows):
+        # One confirmed failure settles the family. Success requires every sibling.
+        confirmed = [row for row in rows if type(row.get("success")) is bool]
+        failed = any(row["success"] is False for row in confirmed)
+        if not failed and len(confirmed) != len(rows):
             continue
         accepted.append(
             {
                 "root_family": family,
-                "success": all(row["success"] for row in rows),
-                "run_ids": sorted({str(row["run_id"]) for row in rows}),
+                "success": not failed,
+                "run_ids": sorted({str(row["run_id"]) for row in confirmed}),
             }
         )
     count = len(accepted)

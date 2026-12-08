@@ -347,6 +347,44 @@ def test_real_failed_replacements_without_improvement_do_not_promote(recovery_fa
     assert _events(facts.repository, source.run_id, "recovery.strategy_promoted") == []
 
 
+@pytest.mark.parametrize("siblings", [("failed", "unknown"), ("unknown", "failed")])
+def test_unknown_sibling_cannot_remove_confirmed_family_failure(recovery_facts, siblings):
+    facts = recovery_facts
+    source = facts.make(parent="training")
+    for family in ("first-success", "second-success"):
+        facts.make(parent=family)
+    mixed = {outcome: facts.make(parent="mixed-outcomes", outcome=outcome) for outcome in siblings}
+
+    score = observe_recovery_learning(facts.reopen(), source)
+    assert score["independent_sample_count"] == 3
+    assert score["recovery_success_rate"] == pytest.approx(2 / 3)
+    family = next(
+        row for row in score["holdout_families"] if row["root_family"] == "mixed-outcomes"
+    )
+    assert family["success"] is False
+    assert family["run_ids"] == [mixed["failed"].run_id]
+    assert score["status"] == "shadow"
+    assert _events(facts.reopen(), source.run_id, "recovery.strategy_promoted") == []
+    target = facts.make(outcome="baseline")
+    assert effective_recovery_strategy(facts.reopen(), target) == {}
+
+
+def test_mixed_family_withdraws_published_advice_on_read_after_restart(recovery_facts):
+    facts = recovery_facts
+    _, target, advice = _qualify(facts)
+    source_id = advice["source_run_id"]
+    facts.make(parent="mixed-outcomes", outcome="completed")
+    facts.make(parent="mixed-outcomes", outcome="unknown")
+    pending = effective_recovery_strategy(facts.reopen(), target)
+    assert pending["candidate_id"] == advice["candidate_id"]
+    assert pending["independent_sample_count"] == 2
+
+    facts.make(parent="mixed-outcomes", outcome="failed")
+    for _ in range(2):
+        assert effective_recovery_strategy(facts.reopen(), target) == {}
+    assert len(_events(facts.reopen(), source_id, "recovery.strategy_withdrawn")) == 1
+
+
 @pytest.mark.parametrize("invalid", ["uncommitted", "tampered", "unknown"])
 def test_only_original_committed_independent_business_facts_count_as_holdout(
     recovery_facts, invalid
