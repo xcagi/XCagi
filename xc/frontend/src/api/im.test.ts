@@ -111,6 +111,51 @@ describe('IM request and response contracts', () => {
     window.removeEventListener('xcagi:session-unauthorized', unauthorized)
   })
 
+
+  it('ignores an aborted unread response without dispatching unauthorized', async () => {
+    const unauthorized = vi.fn()
+    const controller = new AbortController()
+    window.addEventListener('xcagi:session-unauthorized', unauthorized)
+    try {
+      apiFetch.mockImplementationOnce(async () => {
+        controller.abort()
+        return jsonRes({}, { ok: false, status: 401 })
+      })
+      await expect(im.fetchImUnreadTotal(controller.signal)).resolves.toBe(0)
+      expect(unauthorized).not.toHaveBeenCalled()
+      expect(apiFetch).toHaveBeenCalledWith('/api/im/unread-total', {
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        timeoutMs: 30_000,
+      })
+    } finally {
+      window.removeEventListener('xcagi:session-unauthorized', unauthorized)
+    }
+  })
+
+  it('ignores unauthorized and body results from a previous account', async () => {
+    const unauthorized = vi.fn()
+    window.addEventListener('xcagi:session-unauthorized', unauthorized)
+    try {
+      apiFetch.mockImplementationOnce(async () => {
+        productReadAccountEpoch.value++
+        return jsonRes({}, { ok: false, status: 403 })
+      })
+      await expect(im.fetchImUnreadTotal()).resolves.toBe(0)
+      expect(unauthorized).not.toHaveBeenCalled()
+      apiFetch.mockResolvedValueOnce({
+        ...jsonRes({}),
+        json: async () => {
+          productReadAccountEpoch.value++
+          return { success: true, unread_total: 999 }
+        },
+      })
+      await expect(im.fetchImUnreadTotal()).resolves.toBe(0)
+    } finally {
+      window.removeEventListener('xcagi:session-unauthorized', unauthorized)
+    }
+  })
+
   it('handles unread network errors and rejects missing mutation records with server messages', async () => {
     apiFetch.mockRejectedValueOnce(new Error('net'))
     expect(await im.fetchImUnreadTotal()).toBe(0)

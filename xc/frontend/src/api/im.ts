@@ -109,9 +109,14 @@ export async function fetchImConversations(options?: {
   return first.conversations
 }
 
-export async function fetchImUnreadTotal(): Promise<number> {
+export async function fetchImUnreadTotal(signal?: AbortSignal): Promise<number> {
+  const accountEpoch = productReadAccountEpoch.value
   try {
-    const res = await apiFetch('/api/im/unread-total', { headers: jsonHeaders })
+    const res = await apiFetch('/api/im/unread-total', {
+      headers: jsonHeaders,
+      ...(signal ? { signal, timeoutMs: 30_000 } : {}),
+    })
+    if (signal?.aborted || accountEpoch !== productReadAccountEpoch.value) return 0
     if (res.status === 401 || res.status === 403) {
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('xcagi:session-unauthorized'))
       return 0
@@ -119,7 +124,7 @@ export async function fetchImUnreadTotal(): Promise<number> {
     const ct = res.headers.get('content-type') || ''
     if (!res.ok || !ct.toLowerCase().includes('application/json')) return 0
     const data = (await res.json()) as { success?: boolean; unread_total?: number }
-    if (!data.success) return 0
+    if (signal?.aborted || accountEpoch !== productReadAccountEpoch.value || !data.success) return 0
     return Number(data.unread_total ?? 0)
   } catch {
     return 0
