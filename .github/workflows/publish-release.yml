@@ -300,6 +300,9 @@ jobs:
           ssh "${SSH_OPTS[@]}" "$remote" "$transaction --recover-only"
 
           (cd "stage/xcagi-v${VERSION}/enterprise" && shasum -a 256 -- * > "$GITHUB_WORKSPACE/stage/SHA256SUMS")
+          # Artifact archives store some packages as 0600; the web server must
+          # be able to read every published installer.
+          chmod -R a+rX "stage/xcagi-v${VERSION}/enterprise"
           (
             # rsync parses -e as a command string. Use a relative key inside
             # the private directory so spaces in RUNNER_TEMP remain harmless.
