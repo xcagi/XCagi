@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import HTTPException
@@ -25,6 +26,7 @@ _RECOVERY = "未能确认企业方案核销结果。可先不填邀请码登录�
 class _Scope:
     market_user_id: int
     life_id: str
+    owner: str
     token: str = field(repr=False)
 
 
@@ -60,12 +62,12 @@ def _scope(user_id: int, session_id: str) -> _Scope:
     identity = workspace_life_identity(user_id)
     if not identity or identity["owner_user_id"] != user_id or identity["tenant_id"] != tenant_id:
         raise TenantIdentityError(_SCOPE_ERROR)
-    return _Scope(market_user_id, identity["life_id"], token)
+    return _Scope(market_user_id, identity["life_id"], f"tenant:{tenant_id}", token)
 
 
 async def enterprise_solution_plans(
     user_id: int, session_id: str, *, invitation: str | None = None
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     from app.fastapi_routes.market_account import _proxy_json
 
     scope = _scope(user_id, session_id)
@@ -130,5 +132,21 @@ async def enterprise_solution_plans(
                 public[key] = plan[key]
         if public["pricing_status"] == "verified_quote" and "pricing_summary" not in public:
             raise TenantIdentityError(_SCOPE_ERROR)
+        if plan.get("manifest") is not None:
+            from app.application.enterprise_solution_configuration import validate_manifest
+
+            if (
+                type(plan.get("landing_contact_id")) is not int or plan["landing_contact_id"] <= 0
+                or not isinstance(plan.get("approval_digest"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", plan["approval_digest"])
+            ):
+                raise TenantIdentityError(_SCOPE_ERROR)
+            public.update(
+                manifest=validate_manifest(plan["manifest"]), approval_digest=plan["approval_digest"],
+                landing_contact_id=plan["landing_contact_id"],
+                configuration_receipt=plan.get("configuration_receipt"),
+                package_access=plan.get("package_access") or {},
+                package_install_modes=plan.get("package_install_modes") or {},
+            )
         records.append(public)
     return records

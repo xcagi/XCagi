@@ -237,6 +237,35 @@ async def get_enterprise_solutions(request: Request, response: Response):
     return {"plans": plans}
 
 
+async def _configure_enterprise_solution(work_order_no: str, request: Request, response: Response, *, apply: bool):
+    from app.application.desktop_admin_gate import is_desktop_runtime
+    from app.application.enterprise_solution_configuration import configure_solution
+    from app.application.tenant_rbac_app_service import TenantIdentityError
+
+    response.headers["Cache-Control"] = "private, no-store"
+    actor = get_logged_in_user(request)
+    if not is_desktop_runtime():
+        raise HTTPException(403, "请在企业桌面的小C中操作方案。")
+    try:
+        return await configure_solution(
+            request, actor.id, session_id_from_request(request), work_order_no, apply=apply,
+        )
+    except TenantIdentityError as exc:
+        raise HTTPException(403, str(exc)) from None
+    except RECOVERABLE_ERRORS:
+        raise HTTPException(503, "暂时无法核验小C工作区，请稍后重试。") from None
+
+
+@router.post("/enterprise-solutions/{work_order_no}/apply")
+async def apply_enterprise_solution(work_order_no: str, request: Request, response: Response):
+    return await _configure_enterprise_solution(work_order_no, request, response, apply=True)
+
+
+@router.get("/enterprise-solutions/{work_order_no}/verification")
+async def verify_enterprise_solution(work_order_no: str, request: Request, response: Response):
+    return await _configure_enterprise_solution(work_order_no, request, response, apply=False)
+
+
 @router.get("/model")
 def get_enterprise_model(request: Request, response: Response):
     _, owner, editable = _enterprise_scope(request)

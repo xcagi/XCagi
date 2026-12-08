@@ -6,8 +6,7 @@ import { useImUnreadBadge } from './useImUnreadBadge'
 
 const Host = defineComponent({
   setup() {
-    useImUnreadBadge()
-    return {}
+    return useImUnreadBadge()
   },
   template: '<div />',
 })
@@ -131,4 +130,58 @@ describe('useImUnreadBadge', () => {
     expect(imUnreadTotal.value).toBe(0)
     vi.mocked(isAdminConsoleSpa).mockReturnValue(false)
   })
+  it('coalesces a burst during an in-flight read and keeps the trailing result', async () => {
+    const { useRoute } = await import('vue-router')
+    vi.mocked(useRoute).mockReturnValue({ name: 'chat' } as any)
+    const { XCMAX_SYNC_IM_MESSAGE_EVENT, XCMAX_SYNC_IM_READ_EVENT } = await import('./useXcmaxSync')
+    let first!: (n: number) => void
+    let second!: (n: number) => void
+    vi.mocked(fetchImUnreadTotal)
+      .mockImplementationOnce(() => new Promise(resolve => { first = resolve }))
+      .mockImplementationOnce(() => new Promise(resolve => { second = resolve }))
+    const wrapper = mount(Host)
+    try {
+      await flushPromises()
+      expect(fetchImUnreadTotal).toHaveBeenCalledTimes(1)
+      for (let i = 0; i < 100; i++) {
+        window.dispatchEvent(new Event(i % 2 ? XCMAX_SYNC_IM_MESSAGE_EVENT : XCMAX_SYNC_IM_READ_EVENT))
+      }
+      expect(fetchImUnreadTotal).toHaveBeenCalledTimes(1)
+      first(1)
+      await flushPromises()
+      expect(fetchImUnreadTotal).toHaveBeenCalledTimes(2)
+      second(100)
+      await flushPromises()
+      expect(wrapper.vm.imUnreadTotal).toBe(100)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('retires an old account read and ignores its delayed result', async () => {
+    const { useRoute } = await import('vue-router')
+    vi.mocked(useRoute).mockReturnValue({ name: 'chat' } as any)
+    const { productReadAccountEpoch } = await import('@/utils/productReadAccountScope')
+    const { XCMAX_SYNC_IM_MESSAGE_EVENT } = await import('./useXcmaxSync')
+    let first!: (n: number) => void
+    let signal: AbortSignal | undefined
+    vi.mocked(fetchImUnreadTotal)
+      .mockImplementationOnce(s => { signal = s; return new Promise(resolve => { first = resolve }) })
+      .mockResolvedValueOnce(7)
+    const wrapper = mount(Host)
+    try {
+      await flushPromises()
+      productReadAccountEpoch.value++
+      expect(signal?.aborted).toBe(true)
+      expect(wrapper.vm.imUnreadTotal).toBe(0)
+      window.dispatchEvent(new Event(XCMAX_SYNC_IM_MESSAGE_EVENT))
+      first(999)
+      await flushPromises()
+      expect(fetchImUnreadTotal).toHaveBeenCalledTimes(2)
+      expect(wrapper.vm.imUnreadTotal).toBe(7)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
 })

@@ -138,6 +138,15 @@ describe('public reception', () => {
       expect(applyAdvisorSummary).not.toHaveBeenCalled()
       await wrapper.get('.career-advisor-plan').trigger('submit')
       expect(applyAdvisorSummary).toHaveBeenCalledWith(fullPlan)
+
+      const source = '每天按订单号核对回款'
+      store.updateLastMessage({ content: '小X建议：选用系统包 package-v2', manifestRequirements: source })
+      await nextTick()
+      await wrapper.get('.career-advisor-solution-body button').trigger('click')
+      expect(wrapper.get<HTMLTextAreaElement>('#advisor-plan-summary').element.value).toBe(source)
+      await wrapper.get('#advisor-plan-summary').setValue(source + '，有差额通知会计')
+      await wrapper.get('.career-advisor-plan').trigger('submit')
+      expect(applyAdvisorSummary).toHaveBeenLastCalledWith(source + '，有差额通知会计', 'workflow')
     } finally {
       wrapper.unmount()
       delete window.XcContactIntake

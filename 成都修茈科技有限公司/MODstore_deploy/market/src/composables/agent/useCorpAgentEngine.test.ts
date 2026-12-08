@@ -61,6 +61,22 @@ describe('useCorpAgentEngine', () => {
     expect(request.messages).toEqual([{ role: 'user', content: '我想了解安装流程' }])
   })
 
+  it('retains customer-authored workflow scope for the specific reply and rejects substituted advisor prose', async () => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    const source = '原客户需求：每天按订单号核对回款'
+    const store = useAgentStore()
+    const { handleInput } = useCorpAgentEngine()
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce({ success: true, content: '收到需求' })
+    await handleInput(source)
+    const plan = { success: true, content: '1. 小X建议使用包 X', manifest_draft: { steps: [] }, manifest_requirements: source }
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce(plan)
+    await handleInput('列出流程和模块清单')
+    expect(store.messages[store.messages.length - 1]).toMatchObject({ content: plan.content, manifestRequirements: source })
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce({ ...plan, manifest_requirements: '顾问自行补充的范围' })
+    await handleInput('请再给我模块清单')
+    expect(store.messages[store.messages.length - 1].isError).toBe(true)
+  })
+
   it('prefers intake skill on contact page when matched', async () => {
     const intake = await import('./skills/corpIntakeSkill')
     vi.mocked(intake.matchCorpIntakeIntent).mockReturnValue({ kind: 'review' })
