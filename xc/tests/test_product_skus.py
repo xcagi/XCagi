@@ -170,12 +170,41 @@ def test_legacy_export_without_roster_reserves_only_store_employee_sources(tmp_p
     assert run("check", "--mod", "store-auditor").returncode != 0
 
 
-def test_optional_system_packages_cannot_be_copied_into_the_flat_host_export(tmp_path):
+def test_optional_market_packages_cannot_be_copied_into_the_flat_host_export(tmp_path):
     from scripts.dev.mods_ssot import compare_mod, sync_mod
 
-    for mid in ("xcagi-bi", "xcagi-crm", "xcagi-crm-after-sales", "xcagi-crm-sales-planning"):
+    for mid in ("xcagi-bi", "xcagi-crm", "xcagi-crm-after-sales", "xcagi-crm-sales-planning", "xcagi-mes"):
         assert compare_mod(mid, export_root=tmp_path) == []
         with pytest.raises(SystemExit, match="不允许导出"):
             sync_mod(mid, dry_run=True, prune=False, export_root=tmp_path)
         (tmp_path / mid).mkdir()
         assert compare_mod(mid, export_root=tmp_path)
+
+
+def test_mes_requires_a_compatible_host_and_explicit_installation(monkeypatch):
+    from app.infrastructure.mods.manifest import parse_manifest, validate_dependencies
+    from app.mod_sdk import mes_workspace
+    from app.mod_sdk.host_profile import get_protected_client_mod_ids
+    from app.mod_sdk.industry_baseline import (
+        build_industry_baseline_plan,
+        is_new_industry_choice_allowed,
+    )
+    from app.mod_sdk.industry_seed import open_industry_seed_mod_ids, seed_industry_mod
+    from scripts.dev.mods_ssot import find_source_dir
+
+    mid = "xcagi-mes"
+    assert mid in get_protected_client_mod_ids()
+    assert not is_new_industry_choice_allowed(mid, None)
+    assert mid not in build_industry_baseline_plan("制造业")["required_mod_ids"]
+    assert mid not in open_industry_seed_mod_ids()
+    assert not seed_industry_mod(mid)["success"]
+
+    source = find_source_dir(mid)
+    assert source is not None
+    metadata = parse_manifest(str(source))
+    assert metadata is not None and metadata.dependencies["host:mes-workspace"] == "==1"
+    assert validate_dependencies(metadata, [])
+    monkeypatch.setattr(mes_workspace, "MES_WORKSPACE_API_VERSION", 2)
+    assert not validate_dependencies(metadata, ["host:mes-workspace"])
+    monkeypatch.delattr(mes_workspace, "MES_WORKSPACE_API_VERSION")
+    assert not validate_dependencies(metadata, ["host:mes-workspace"])

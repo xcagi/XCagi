@@ -14,6 +14,7 @@ from modman.manifest_util import validate_manifest_dict
 from modstore_server.catalog_publication_policy import require_public_manifest
 from modstore_server.catalog_store import package_manifest_alignment_errors
 from modstore_server.customer_delivery_package import verify_delivery_package
+from modstore_server.enterprise_entitlements import assert_enterprise_assignable_mod_id
 from modstore_server.package_sandbox_audit import run_package_audit_async
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -22,7 +23,7 @@ SUPPORT = "xcagi-crm-after-sales"
 PLANNING = "xcagi-crm-sales-planning"
 
 
-@pytest.mark.parametrize("mid", ("xcagi-bi", CRM, SUPPORT, PLANNING, "xcagi-fms", "xcagi-oa"))
+@pytest.mark.parametrize("mid", ("xcagi-bi", CRM, SUPPORT, PLANNING, "xcagi-fms", "xcagi-oa", "xcagi-mes"))
 def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client):
     monkeypatch.syspath_prepend(str(ROOT / "xc"))
     from app.infrastructure.mods import trusted_keys
@@ -32,6 +33,7 @@ def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client)
 
     source = ROOT / "xc/mods" / mid
     manifest = json.loads((source / "manifest.json").read_text())
+    assert assert_enterprise_assignable_mod_id(mid) == mid
     require_public_manifest(manifest)
     assert public_source_filter(ROOT)(source.relative_to(ROOT).as_posix(), manifest)
     key = Ed25519PrivateKey.generate()
