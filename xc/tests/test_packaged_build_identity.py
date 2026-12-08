@@ -70,8 +70,9 @@ def test_electron_resources_metadata_appears_in_real_health_route(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("receipt_mode", ["matching", "missing", "mismatch"])
 async def test_normal_login_receipt_and_health_share_packaged_identity(
-    packaged_identity, tmp_path, monkeypatch
+    packaged_identity, tmp_path, monkeypatch, receipt_mode
 ):
     from app.application.desktop_delivery_receipt import report_desktop_login_delivery_receipt
 
@@ -80,10 +81,21 @@ async def test_normal_login_receipt_and_health_share_packaged_identity(
     user_data.mkdir()
     (user_data / "installation-id").write_text("isolated-installation-00001")
     monkeypatch.setenv("XCAGI_DATA_DIR", str(user_data))
-    proxy = AsyncMock(return_value={"ok": True})
+    async def respond(*args, json_body, **kwargs):
+        if receipt_mode == "missing":
+            return {"ok": True}
+        receipt = {key: value for key, value in json_body.items() if key != "idempotency_key"}
+        if receipt_mode == "mismatch":
+            receipt["installed_build_sha"] = "f" * 40
+        return {"ok": True, "duplicate": False, "receipt": receipt}
+
+    proxy = AsyncMock(side_effect=respond)
     monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", proxy)
     result = await report_desktop_login_delivery_receipt("fixture-market-token")
-    assert result["reported"] is True
+    if receipt_mode == "matching":
+        assert result == {"reported": True, "duplicate": False, "source": "desktop_login"}
+    else:
+        assert result == {"reported": False, "reason": "market_receipt_unverified"}
     identity = build_identity()
     body = proxy.call_args.kwargs["json_body"]
     assert body["installed_build_sha"] == body["target_build_sha"] == identity["git_sha"] == SHA
