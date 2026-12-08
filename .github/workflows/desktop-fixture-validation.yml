@@ -1,10 +1,8 @@
-name: Native Mac foreground verification
+name: Native Mac one-shot screen capture probe
 on:
-  pull_request:
-    branches: ['ci/desktop-evidence-base-20261208']
   push:
     branches:
-      - 'ci/desktop-foreground-evidence-*'
+      - 'ci/desktop-native-one-shot-20261208'
 permissions:
   contents: read
 jobs:
@@ -27,6 +25,7 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use
+      - run: uv pip install --python .venv/bin/python pyobjc-framework-ScreenCaptureKit==13.0
       - name: Read native permission flags without requesting access
         run: |
           uv run --no-sync python - <<'PY'

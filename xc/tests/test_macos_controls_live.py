@@ -11,7 +11,7 @@ import pytest
 from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
 from tests.fixtures.computer_use_runtime import request_desktop_effect
 from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
-from tests.fixtures.macos_capture_session import start_private_capture as start_private_capture
+from tests.fixtures.macos_native_shot_probe import start_private_capture as start_private_capture
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or os.environ.get("XCAGI_TEST_MACOS_AX_LIVE") != "1",
