@@ -1,0 +1,126 @@
+/* xc/mods/xcagi-bi/frontend/src/workspace.css */
+.xcagi-bi {
+  max-width: 96rem;
+  color: inherit;
+  padding: clamp(12px, 2.5vw, 32px);
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.xcagi-bi h1 {
+  margin: 0 0 20px;
+  font-size: 1.55rem;
+}
+.xcagi-bi h2 {
+  margin: 0;
+  font-size: 1.18rem;
+}
+.xcagi-bi h3 {
+  margin: 0 0 12px;
+  font-size: 1rem;
+}
+.xcagi-bi .bi-filters,
+.xcagi-bi .bi-heading,
+.xcagi-bi .bi-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.xcagi-bi .bi-filters {
+  align-items: flex-end;
+}
+.xcagi-bi label {
+  display: grid;
+  gap: 5px;
+  font-size: .875rem;
+}
+.xcagi-bi :is(input, button) {
+  color: inherit;
+  background: transparent;
+  border: 1px solid #929ca5;
+  border-radius: 5px;
+  padding: 7px 10px;
+  font: inherit;
+}
+.xcagi-bi input[name=currency] {
+  width: 6em;
+  text-transform: uppercase;
+}
+.xcagi-bi button {
+  cursor: pointer;
+}
+.xcagi-bi button:disabled {
+  opacity: .6;
+}
+.xcagi-bi button[type=submit] {
+  color: white;
+  background: #17566a;
+  border-color: #17566a;
+}
+.xcagi-bi .bi-heading {
+  justify-content: space-between;
+}
+.xcagi-bi .bi-heading span,
+.xcagi-bi .bi-note {
+  font-size: .875rem;
+}
+.xcagi-bi .bi-metrics,
+.xcagi-bi .bi-groups {
+  display: grid;
+  gap: 12px;
+}
+.xcagi-bi .bi-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+}
+.xcagi-bi .bi-metric {
+  padding: 14px;
+  border: 1px solid #a7b9bd;
+  border-radius: 7px;
+}
+.xcagi-bi .bi-metric dd {
+  margin: 6px 0 0;
+  font-size: 1.4rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.xcagi-bi .bi-groups {
+  margin-top: 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+}
+.xcagi-bi .bi-scroll {
+  overflow: auto;
+  max-height: 32rem;
+}
+.xcagi-bi table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+.xcagi-bi :is(th, td) {
+  text-align: end;
+  border-bottom: 1px solid #a7b9bd;
+  padding: 8px;
+}
+.xcagi-bi :is(th, td):first-child {
+  text-align: start;
+}
+.xcagi-bi table button {
+  padding: 3px 4px;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.xcagi-bi .bi-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.xcagi-bi meter {
+  width: 2.25em;
+}
+.xcagi-bi .bi-detail:not(:empty) {
+  margin-top: 24px;
+}
+.xcagi-bi .bi-detail .bi-actions {
+  margin-top: 12px;
+}

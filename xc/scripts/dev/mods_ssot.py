@@ -70,11 +70,20 @@ def _store_employee_ids() -> frozenset[str]:
 SOURCE_ONLY_MODS = frozenset(
     {
         "sunbird-attendance-custom",
+        "xcagi-oa",
+        "xcagi-hrm",
+        "xcagi-bi",
+        "xcagi-qms",
         "xcagi-crm",
+        "xcagi-pms",
         "xcagi-crm-after-sales",
         "xcagi-crm-sales-planning",
+        "xcagi-wms",
         "xcagi-fms",
+        "xcagi-tms",
         "xcagi-data-key-audit",
+        "xcagi-scm",
+        "xcagi-mes",
     }
 ) | _store_employee_ids()
 

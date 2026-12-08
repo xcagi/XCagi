@@ -89,11 +89,20 @@
     "/api/system"
   ],
   "protected_client_mod_ids": [
+    "xcagi-scm",
+    "xcagi-mes",
+    "xcagi-oa",
+    "xcagi-hrm",
+    "xcagi-bi",
+    "xcagi-qms",
     "xcagi-crm",
+    "xcagi-pms",
     "xcagi-crm-after-sales",
     "xcagi-crm-sales-planning",
+    "xcagi-wms",
     "xcagi-fms",
     "attendance-industry",
+    "xcagi-tms",
     "coating-industry",
     "taiyangniao-pro",
     "sz-qsm-pro"

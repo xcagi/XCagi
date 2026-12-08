@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from app.mod_sdk.attendance_owner_schema import LEGACY_OWNER_USERNAME
 from app.mod_sdk.private_sqlite import resolve_mod_private_sqlite_path
 
 BusinessOperation = Literal[
@@ -235,6 +236,8 @@ def _connect_existing() -> sqlite3.Connection | None:
         return None
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
+    # Check ownership metadata and read rows in the same SQLite snapshot.
+    conn.execute("BEGIN")
     return conn
 
 
@@ -309,6 +312,34 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1", (table,)
     ).fetchone()
     return row is not None
+
+
+class UnverifiedAttendanceOwner(Exception):
+    """The attendance rows cannot be attributed to the authenticated caller."""
+
+
+def _row_scope(
+    conn: sqlite3.Connection,
+    table: Literal["attendance_employees", "attendance_daily_records"],
+    actor: BusinessActorIdentity,
+) -> tuple[str, list[str]]:
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    conditions = []
+    values = []
+    if "owner_user_id" in columns:
+        if not actor.authenticated or not actor.username:
+            raise UnverifiedAttendanceOwner
+        conditions.append("owner_user_id=?")
+        values.append(actor.username)
+    else:
+        # Match the canonical migration without writing the legacy DB on a read.
+        if not actor.authenticated or actor.username != LEGACY_OWNER_USERNAME:
+            raise UnverifiedAttendanceOwner
+        if table == "attendance_employees" and "source_file" in columns:
+            conditions.append("source_file <> 'xcmax_sync'")
+    if table == "attendance_employees" and "hrm_departed_at" in columns:
+        conditions.append("hrm_departed_at IS NULL")
+    return " AND ".join(conditions) or "1=1", values
 
 
 def _new_receipt(
@@ -473,15 +504,16 @@ def _resolve_person_from_actor(
         params.append(name)
     if not clauses:
         return None
+    scope, owner_values = _row_scope(conn, "attendance_employees", actor)
     return cast(
         "sqlite3.Row | None",
         conn.execute(
             f"""
         SELECT employee_name, employee_no, department, position, user_id
         FROM attendance_employees
-        WHERE {" OR ".join(clauses)}
+        WHERE {scope} AND ({" OR ".join(clauses)})
         ORDER BY id DESC LIMIT 1
         """,
-            params,
+            [*owner_values, *params],
         ).fetchone(),
     )
