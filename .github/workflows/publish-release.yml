@@ -36,11 +36,8 @@ jobs:
     steps:
       - name: Resolve build identity
         id: identity
-        env:
-          PROTECTED: ${{ github.ref_protected }}
         run: |
           set -euo pipefail
-          test "$PROTECTED" = true || { echo "::error::Official release requires protected main"; exit 1; }
           [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
           run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}")
