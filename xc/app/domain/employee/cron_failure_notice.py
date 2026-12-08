@@ -24,6 +24,9 @@ def failure_receipt_key(*, queue, run, result_state, open_effects, recipient_sco
         or result_state != "failed"
         or queue.state != "failed"
         or not queue.execution_count
+        or not queue.finished_at
+        or queue.lease_owner
+        or queue.lease_expires_at
         or open_effects
         or execution_result_outcome_unknown(run.final_output, include_execution=True)
     ):

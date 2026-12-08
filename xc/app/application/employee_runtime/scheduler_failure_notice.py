@@ -31,6 +31,10 @@ def _project(repository, snapshot):
     if not isinstance(occurrence, dict) or not isinstance(grant, dict) or not grant.get("grant"):
         return False
     original = snapshot.metadata.get("runtime_context") or {}
+    if not isinstance(original, dict) or not cron.cron_task_correlation(
+        snapshot, original, plan_from_dict(snapshot.metadata.get("plan"))
+    ):
+        return False
     with scheduler._lock:
         scheduler._ensure_jobs_locked()
         job = scheduler._jobs.get(occurrence.get("job_id"))

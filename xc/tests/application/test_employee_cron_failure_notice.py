@@ -12,7 +12,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 from app.application.employee_runtime import scheduler
 from app.application.employee_runtime.scheduler_failure_notice import reconcile_cron_failure_notices
 from app.db.models import NeuroEventLog
-from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+from app.db.models.agent import AgentRunRecord
 from app.db.models.mobile_notification import MobileNotificationOutbox
 from app.db.models.user import Session as UserSession
 from app.domain.task_lifecycle.control import SessionBook
@@ -42,6 +42,8 @@ def trusted_actor(monkeypatch, admission_sessions):
         "revoked",
         "unknown",
         "waiting",
+        "success",
+        "dependency",
         "cancelled",
         "rollback",
         "disabled",
@@ -79,7 +81,7 @@ def test_original_failure_notice_requires_same_current_enrollment(
         opt(False)
         opt(True)
 
-    if scenario not in {"waiting"}:
+    if scenario != "waiting":
         # Original SQL scheduler admitted the occurrence. The test worker records
         # its known failure with the same original run and execution identity.
         case.queue.resolve_approval(run_id, "approve", str(actor.user_id))
@@ -99,28 +101,30 @@ def test_original_failure_notice_requires_same_current_enrollment(
             original.final_output = {}
             case.repository.save_in_session(db, original)
         with case.repository.transaction() as db:
-            execution = db.get(AgentTaskExecutionRecord, run_id)
-            terminal = "cancelled" if scenario == "cancelled" else "failed"
+            terminal = {"cancelled": "cancelled", "success": "completed", "dependency": "blocked"}.get(
+                scenario, "failed"
+            )
+            queue_state = "succeeded" if terminal == "completed" else terminal
             original = case.repository._record_to_run(db.get(AgentRunRecord, run_id))
             original.status = terminal
-            original.steps[0].status = "failed"
-            original.steps[0].output = {"execution_state": terminal}
-            original.final_output = {"execution_state": terminal}
-            original.error = "temporary private task details"
+            original.steps[0].status = "completed" if terminal == "completed" else terminal
+            original.steps[0].output = {"execution_state": terminal, "ok": terminal == "completed"}
+            original.final_output = dict(original.steps[0].output)
+            original.error = "" if terminal == "completed" else "temporary private task details"
             original.add_event("run." + terminal, original.error)
             case.repository.save_in_session(db, original)
             assert (
                 case.queue._transition(
                     run_id,
-                    terminal,
-                    error_code="business_rule",
+                    queue_state,
+                    error_code="" if terminal == "completed" else "business_rule",
                     session=db,
                     expected_run=original,
                     owner_id="isolated-worker",
                     execution_count=1,
                     require_claim=True,
                 ).state
-                == terminal
+                == queue_state
             )
             if scenario == "unknown":
                 book = SessionBook(db)
@@ -164,8 +168,15 @@ def test_original_failure_notice_requires_same_current_enrollment(
         counts = list(workers.map(lambda _: scan(), range(2)))
     if scenario not in {"queued", "rollback"}:
         assert sum(counts) == 0
+        with actor.factory() as db:
+            assert db.query(MobileNotificationOutbox).count() == 0
         return
     assert sum(counts) == 1
+    listed = next(
+        item for item in scheduler.get_employee_cron_jobs(runtime_context=actor.context)
+        if item["job_id"] == job.job_id
+    )
+    assert listed["last_status"] == "failed" and listed["result"]["run_id"] == run_id
     assert scan() == 0
     app = FastAPI()
     app.include_router(
