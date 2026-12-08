@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -81,6 +82,32 @@ def test_office_knowledge_write_moves_to_governed_documents(knowledge_api):
     saved = client.post(base + "/documents", json={"source": "handbook", "text": "policy"})
     assert saved.status_code == 200 and saved.json()["success"], saved.text
     assert client.get(base + "/status").json()["document_count"] == 1
+
+
+def test_stream_denied_read_reports_failure_and_empty_search_completes(knowledge_api, trusted_actor):
+    approved_client, _, reader = knowledge_api
+    denied = trusted_actor(tenant_id=7, role="no-knowledge-access", permissions=[])
+    endpoint = "/api/knowledge/v1/datasets/office-docking/query/stream"
+
+    def query_events(actor):
+        response = approved_client.client.post(
+            endpoint, headers=actor.headers, json={"query": "warranty"}
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("text/event-stream")
+        events = []
+        for block in response.text.strip().split("\n\n"):
+            name, data = block.splitlines()
+            events.append((name.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+        return events
+
+    failed = query_events(denied)
+    assert [name for name, _ in failed] == ["meta", "error"]
+    assert failed[0][1]["success"] is False and failed[-1][1]["message"]
+
+    empty = query_events(reader)
+    assert [name for name, _ in empty] == ["meta", "delta", "done"]
+    assert empty[0][1]["success"] is True and empty[-1][1]["no_answer"] is True
 
 
 def _sources(client):

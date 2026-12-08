@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import hashlib
 import json
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
@@ -47,6 +47,21 @@ from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 _StreamRead = tuple[dict[str, Any] | None, BaseException | None]
 _STREAM_FAILURES: tuple[type[BaseException], ...] = (Exception, asyncio.CancelledError)
+
+
+def _mobile_execution_context(
+    request: Request, raw: dict[str, Any] | None, *, trae_invoke: bool = False
+) -> dict[str, Any]:
+    from app.fastapi_routes.domains.agent.route_support import request_runtime_context
+
+    context = request_runtime_context(request, dict(raw or {}))
+    context.setdefault("source", "mobile_im")
+    context.setdefault("client_surface", "mobile")
+    if "PARA_MESHCENTRAL_URL" not in os.environ and context.get("device_scope") != "local_device":
+        context.setdefault("target_devices", ["all"])
+        if trae_invoke:
+            context.setdefault("device_scope", "all_devices")
+    return context
 
 
 def _turn_context(
@@ -109,10 +124,24 @@ def _turn_context(
         return value
 
     grant = CapabilityGrant.resolve(context)
-    identity = [tool, mode, grant.scope.value, grant.workspace_id, safe({**context, **trusted})]
-    trusted["_execution_identity"] = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    options = safe({**context, **trusted})
+
+    def fingerprint(device_options: dict[str, Any], *markers: str) -> str:
+        identity = [tool, mode, grant.scope.value, grant.workspace_id, device_options, *markers]
+        return hashlib.sha256(
+            json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+    trusted["_execution_identity"] = fingerprint(options)
+    if mode != "read" and options.get("device_scope") == "local_device":
+        if "target_devices" not in options:
+            # Old mobile versions inserted this fleet default even for a host-only turn.
+            trusted["_previous_mobile_identity"] = fingerprint(
+                {**options, "target_devices": ["all"]}
+            )
+        elif options["target_devices"] == ["all"]:
+            # Future explicit conflicts must stay distinguishable from the old implicit target.
+            trusted["_execution_identity"] = fingerprint(options, "explicit_target_devices")
     trusted["execution_tool"] = tool
     return trusted
 
@@ -394,14 +423,7 @@ class SuperEmployeeRoutes:
                     format_mobile_response(None, "message 必填", success=False, code=400),
                     status_code=400,
                 )
-            context = dict((body or {}).get("context") or {})
-            from app.fastapi_routes.domains.agent.route_support import request_runtime_context
-
-            context = request_runtime_context(request, context)
-            context.setdefault("source", "mobile_im")
-            context.setdefault("client_surface", "mobile")
-            if "PARA_MESHCENTRAL_URL" not in os.environ:
-                context.setdefault("target_devices", ["all"])
+            context = _mobile_execution_context(request, (body or {}).get("context"))
             if (
                 str((ports.mobile_session_meta(request) or {}).get("account_kind") or "")
                 .strip()
@@ -419,7 +441,11 @@ class SuperEmployeeRoutes:
                 from app.infrastructure.tenant_scope import tenant_scope
 
                 with tenant_scope(turn.get("tenant_id")):
-                    prepared = prepare_chat_turn(text, turn)
+                    prepared = prepare_chat_turn(
+                        text,
+                        turn,
+                        previous_execution_identity=turn.pop("_previous_mobile_identity", None),
+                    )
                 context.update(turn)
                 if prepared is not None:
                     if prepared.get("error_code") == "TURN_INPUT_CONFLICT":
@@ -704,16 +730,7 @@ class SuperEmployeeRoutes:
                 format_mobile_response(None, "message 不能为空", success=False, code=400),
                 status_code=400,
             )
-        context = dict(body.context or {})
-        from app.fastapi_routes.domains.agent.route_support import request_runtime_context
-
-        context = request_runtime_context(request, context)
-        context.setdefault("source", "mobile_im")
-        context.setdefault("client_surface", "mobile")
-        if "PARA_MESHCENTRAL_URL" not in os.environ:
-            context.setdefault("target_devices", ["all"])
-            if tool == "trae":
-                context.setdefault("device_scope", "all_devices")
+        context = _mobile_execution_context(request, body.context, trae_invoke=tool == "trae")
         # Cursor keeps its existing enterprise execution context. The other tools
         # receive factory scope only from the already-validated admin session.
         if (
@@ -739,7 +756,11 @@ class SuperEmployeeRoutes:
 
                 with tenant_scope(turn.get("tenant_id")) if turn is not None else nullcontext():
                     if turn is not None:
-                        prepared = prepare_chat_turn(text, turn)
+                        prepared = prepare_chat_turn(
+                            text,
+                            turn,
+                            previous_execution_identity=turn.pop("_previous_mobile_identity", None),
+                        )
                         context.update(turn)
                         if prepared is not None:
                             return _turn_receipt(prepared, turn)
