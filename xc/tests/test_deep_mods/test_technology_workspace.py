@@ -261,3 +261,87 @@ def test_advertising_commitments_share_only_their_own_plan_budget(
             assert (rows["b"]["status"], rows["b"]["revision"]) == (
                 ("approved", 2) if expected == 200 else ("planned", 1)
             )
+
+@pytest.mark.parametrize("pass_registered_first,pass_executed_first,legacy,scope", [
+    (True, False, False, "same"), (False, True, False, "same"), (False, False, True, "same"),
+    (True, False, False, "other_case"), (True, False, False, "other_change"),
+    (True, False, False, "other_project"), (True, False, False, "concurrent"),
+])
+def test_project_uses_execution_order_for_verified_retest(
+    enterprise, tmp_path, pass_registered_first, pass_executed_first, legacy, scope
+):
+    import sqlite3
+    from contextlib import closing
+
+    owner, other, _ = enterprise
+    mod = "software-information-industry"
+    base = f"/api/mod/{mod}/workspace"
+    with client_for(mod) as client:
+        client.headers.update(owner.headers)
+        entities = {e["id"]: e for e in client.get(base).json()["entities"]}
+
+        def create(kind, code, **overrides):
+            values = {**values_for(entities[kind]), **overrides}
+            response = client.post(f"{base}/{kind}", json={"code": code, "data": values})
+            assert response.status_code == 201, response.text
+
+        def advance(kind, code, revision):
+            response = client.patch(f"{base}/{kind}/{code}/advance", json={"revision": revision})
+            assert response.status_code == 200, response.text
+
+        for kind, revisions in (("projects", 1), ("requirements", 2), ("development", 2)):
+            create(kind, kind + "-1")
+            for revision in range(1, revisions + 1):
+                advance(kind, kind + "-1", revision)
+        if scope in {"other_change", "other_project"}:
+            requirement = "requirements-1"
+            if scope == "other_project":
+                create("projects", "project-b")
+                advance("projects", "project-b", 1)
+                create("requirements", "requirement-b", project_id="project-b")
+                for revision in (1, 2):
+                    advance("requirements", "requirement-b", revision)
+                requirement = "requirement-b"
+            create("development", "change-b", requirement_id=requirement)
+            for revision in (1, 2):
+                advance("development", "change-b", revision)
+        fail = "failed-case"
+        passed = "tests-1"
+        for code in ((passed, fail) if pass_registered_first else (fail, passed)):
+            changes = {}
+            if code == passed and scope == "other_case":
+                changes["case_id"] = "another-case"
+            if code == passed and scope in {"other_change", "other_project"}:
+                changes["development_id"] = "change-b"
+            create("tests", code, outcome="pass" if code == passed else "fail", **changes)
+        for code in ((passed, fail) if pass_executed_first else (fail, passed)):
+            if code == fail and scope == "concurrent":
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    statuses = list(pool.map(lambda _: client.patch(
+                        f"{base}/tests/{fail}/advance", json={"revision": 1}
+                    ).status_code, range(2)))
+                assert sorted(statuses) == [200, 409]
+            else:
+                advance("tests", code, 1)
+            if code == passed:
+                advance("tests", passed, 2)
+        create("deliveries", "deliveries-1")
+        for revision in (1, 2):
+            advance("deliveries", "deliveries-1", revision)
+
+    if legacy:
+        # Restore the original schema with both pieces of business evidence intact.
+        (database,) = (tmp_path / "workspace").rglob("business.db")
+        with closing(sqlite3.connect(database)) as conn, conn:
+            conn.execute("DROP INDEX business_test_execution_order")
+            conn.execute("ALTER TABLE business_records DROP COLUMN executed_seq")
+    with client_for(mod) as restarted:
+        url = base + "/projects/projects-1/advance"
+        assert restarted.patch(url, json={"revision": 2}, headers=other.headers).status_code == 404
+        response = restarted.patch(url, json={"revision": 2}, headers=owner.headers)
+        blocked = pass_executed_first or legacy or scope.startswith("other_")
+        assert response.status_code == (409 if blocked else 200), response.text
+        rows = restarted.get(base + "/projects", headers=owner.headers).json()["records"]
+        row = next(row for row in rows if row["code"] == "projects-1")
+        assert row["revision"] == (2 if blocked else 3)
+        assert "executed_seq" not in row
