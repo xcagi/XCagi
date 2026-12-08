@@ -374,3 +374,35 @@ it('a successful voice API cannot certify overall health while health checks fai
   expect(sidebar.runtimeHealth.value.text).toContain('状态待确认')
   sidebar.stopHealthPolling()
 })
+
+it('does not repeatedly probe unavailable health on ordinary API responses', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-10-21T01:00:00Z'))
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const fetchMock = vi.fn()
+    .mockRejectedValueOnce(new Error('initial health unavailable'))
+    .mockRejectedValueOnce(new Error('health still unavailable'))
+    .mockResolvedValue({ ok: true, json: async () => ({ status: 'healthy' }) })
+  vi.stubGlobal('fetch', fetchMock)
+  const sidebar = useSidebarAppVersion({ shouldShowAdminDeployStatus: ref(true) })
+  try {
+    sidebar.startHealthPolling()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sidebar.runtimeHealth.value.text).toBe('健康检查未响应')
+    window.dispatchEvent(new CustomEvent('xcagi:api-reachable'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sidebar.runtimeHealth.value.text).toBe('服务可连接，状态待确认')
+    for (let i = 0; i < 5; i++) {
+      window.dispatchEvent(new CustomEvent('xcagi:api-reachable'))
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sidebar.runtimeHealth.value.tone).toBe('pending')
+    await vi.advanceTimersByTimeAsync(55_000)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(sidebar.runtimeHealth.value.text).toBe('系统正常')
+  } finally {
+    sidebar.stopHealthPolling()
+  }
+})
