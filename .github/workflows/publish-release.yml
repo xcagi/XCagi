@@ -673,6 +673,7 @@ jobs:
           FHD_SKIP_PACK: '1'
           FHD_PUSH_IMAGE_TAR: '0'
           FHD_PUSH_APPLY_NOW: '1'
+          FHD_PUSH_OFFICIAL_MAIN_RELEASE: '1'
           XCMAX_PRESERVE_RELEASE_HISTORY: '1'
         run: |
           set -euo pipefail
@@ -686,6 +687,7 @@ jobs:
           # Old frozen candidates must not use a pre-fix uploader or unbound activation.
           grep -Fq "CHECK_IMMUTABLE" scripts/deploy/fhd-push-release.sh
           grep -Fq "FHD_EXPECTED_RELEASE_SHA=%q FHD_EXPECTED_ARTIFACT_SHA256=%q" scripts/deploy/fhd-push-release.sh
-          # The original stable updater still enforces its production approval and rollback.
+          grep -Fq "FHD_OFFICIAL_MAIN_RELEASE=%q" scripts/deploy/fhd-push-release.sh
+          # The authenticated, exact-bound main release uses standing authority, with freeze and rollback intact.
           bash scripts/deploy/fhd-push-release.sh
           echo "Management/server activated and exact source, archive and admin-console identity read back." >> "$GITHUB_STEP_SUMMARY"
