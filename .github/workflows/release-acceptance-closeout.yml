@@ -1,0 +1,68 @@
+name: Release acceptance closeout
+
+# Reconcile actual published version and authenticated installation receipts.
+# Do not use the source candidate as a published identity.
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional exact published version
+        required: false
+        type: string
+      channel:
+        description: Acceptance channel
+        type: choice
+        options: [stable, staging]
+        default: stable
+      dry_run:
+        description: Read verdict only; do not mutate work orders
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-acceptance-closeout
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  closeout:
+    if: github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconcile published device and independent business receipts
+        working-directory: xc
+        env:
+          PYTHONUTF8: '1'
+          GITHUB_TOKEN: ${{ github.token }}
+          MARKET_ADMIN_TOKEN: ${{ secrets.MARKET_ADMIN_TOKEN }}
+          MARKET_BASE: ${{ vars.XCAGI_MARKET_BASE_URL || 'https://xiu-ci.com' }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          : "${MARKET_ADMIN_TOKEN:?MARKET_ADMIN_TOKEN is required for authenticated installation evidence}"
+          args=(--repo "$GITHUB_REPOSITORY" --market-base "$MARKET_BASE" --channel "$RELEASE_CHANNEL")
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            [[ "$RELEASE_VERSION" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+            args+=(--version "$RELEASE_VERSION")
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$DRY_RUN" == false ]]; then
+            args+=(--apply)
+          else
+            args+=(--dry-run)
+          fi
+          python scripts/dev/release_acceptance_closeout.py "${args[@]}"

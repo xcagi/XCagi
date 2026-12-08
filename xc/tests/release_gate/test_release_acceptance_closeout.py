@@ -375,3 +375,70 @@ def test_business_verdict_persistence_stores_only_bound_receipt_digest(monkeypat
     assert payload["evidence"]["business_receipt_sha256"] == expected
     assert "business_receipts" not in payload["evidence"]
     assert "customer_id" not in payload["evidence"]
+
+
+def test_public_failure_comment_excludes_raw_customer_identifiers(monkeypatch):
+    m = load()
+    payload = receipt("rejected")
+    payload["failures"] = [{"installation_id": "private-device-uuid", "platform": "win",
+                            "error": "private sql and user information"}]
+    comments = []
+
+    def github(method, url, token, body=None):
+        if url.endswith("/comments"):
+            comments.append(body["body"])
+        return {"ok": True}
+
+    monkeypatch.setattr(m, "_http", github)
+    assert m._reopen_issue("test/repo", "inert", {"number": 42, "state": "open"}, payload)
+    assert len(comments) == 1
+    assert "private-device-uuid" not in comments[0]
+    assert "private sql" not in comments[0]
+    assert "win: installed=1" in comments[0]
+
+
+def test_authenticated_request_refuses_insecure_origin_and_redirect():
+    m = load()
+    assert m._http("GET", "http://example.invalid", "inert") == {
+        "_error": "invalid_authenticated_origin"
+    }
+    assert m._NoRedirect().redirect_request(None, None, 302, "redirect", {},
+                                            "https://example.invalid") is None
+
+
+def test_root_scheduled_reconciliation_preserves_manual_dry_run_and_inputs(tmp_path):
+    import os
+    import subprocess
+    import yaml
+
+    workflow = yaml.safe_load(
+        (FHD.parent / ".github/workflows/release-acceptance-closeout.yml").read_text()
+    )
+    events = workflow.get("on", workflow.get(True))
+    assert events["schedule"]
+    assert events["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
+    job = workflow["jobs"]["closeout"]
+    assert "refs/heads/main" in job["if"]
+    step = job["steps"][-1]
+    assert step["working-directory"] == "xc"
+    for event, dry, version, token, expected in [
+        ("schedule", "", "", "test", "--apply"),
+        ("workflow_dispatch", "true", "1.0.0.7", "test", "--dry-run"),
+        ("workflow_dispatch", "false", "1.0.0.7", "test", "--apply"),
+        ("workflow_dispatch", "false", "1.0.0.7; exit 0", "test", None),
+        ("schedule", "", "", "", None),
+    ]:
+        result = subprocess.run(
+            ["bash", "-c", 'python() { printf "%s\\n" "$@"; };\n' + step["run"]],
+            cwd=tmp_path, capture_output=True, text=True,
+            env={**os.environ, "GITHUB_EVENT_NAME": event,
+                 "GITHUB_REPOSITORY": "xcagi/XCagi", "DRY_RUN": dry,
+                 "RELEASE_VERSION": version, "RELEASE_CHANNEL": "stable",
+                 "MARKET_BASE": "https://xiu-ci.com", "MARKET_ADMIN_TOKEN": token},
+        )
+        if expected is None:
+            assert result.returncode != 0
+            assert "release_acceptance_closeout.py" not in result.stdout
+        else:
+            assert result.returncode == 0, result.stderr
+            assert expected in result.stdout.splitlines()

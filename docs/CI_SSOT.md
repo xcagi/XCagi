@@ -40,4 +40,9 @@ Mod 宿主独立回归保留全部 12 个原测试选择器，并单独保存 `h
 
 ## 管理端自动更新接线
 
-根 `publish-release.yml` 接收同仓 main 的成功 Build All Packages 完成事件，复用该次管理端原件及固定源码 SHA 生成现有 FHD 兼容包，使用原 `fhd-push-release.sh` 交给稳定通道更新器；不重建管理端、不公开服务器包、不改变正式安装包手动发布入口。按产品所有者决定，管理端更新不再依赖已退役的旧仓安全扫描工作流，不迁回该流程；保留原成功构建身份、制品摘要、production 环境、原稳定通道审批及回滚。不自动启动全量 CI，也不改变现行独立安全检查。官网 cron 安装默认保留 FHD 自动更新 cron。上线前仍需核实服务器定时器存在、审批到账及实际管理端版本。
+根 `publish-release.yml` 接收同仓 main 的成功 Build All Packages 完成事件，复用该次管理端原件及固定源码 SHA 生成现有 FHD 兼容包，使用原 `fhd-push-release.sh` 交给稳定通道更新器；不重建管理端、不公开服务器包、正式安装包按已验收、已授权目录自动晋级，保留手动补偿入口。按产品所有者决定，管理端更新不再依赖已退役的旧仓安全扫描工作流，不迁回该流程；保留原成功构建身份、制品摘要、production 环境、原稳定通道审批及回滚。不自动启动全量 CI，也不改变现行独立安全检查。官网 cron 安装默认保留 FHD 自动更新 cron。上线前仍需核实服务器定时器存在、审批到账及实际管理端版本。
+
+
+## 发布后自动回执对账
+
+根级 [Release acceptance closeout](../.github/workflows/release-acceptance-closeout.yml) 每小时第 7、37 分钟自动读取真实公开版本指针及同版本/同 SHA 的管理员安装回执。沿用 `xc/scripts/dev/release_acceptance_closeout.py` 的独立业务验收、持久化与原工单关闭/重开机制；不以候选配置、单平台成功或 CI 结果替代客户验收。手动派发默认只读，缺 `MARKET_ADMIN_TOKEN` 明确失败，公开日志和工单不写入设备 ID、原始错误或客户数据。原 `xc/.github/workflows/release-acceptance-closeout.yml` 已迁入并退役。此对账不是发布前真机安装执行器，不自动生成验收或批准记录。
