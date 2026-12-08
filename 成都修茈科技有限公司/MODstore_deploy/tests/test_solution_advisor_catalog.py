@@ -272,3 +272,23 @@ def test_missing_personal_plan_metadata_does_not_break_the_software_quote(monkey
     assert "3,000 元" in answer and "999 元起" in answer
     assert ("**个人免费体验**：¥0" in answer) is verified
     assert ("saas-personal-free" in answer) is verified
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", ["了解 AI 员工", "咨询产品价格", "售后与技术支持"])
+async def test_reception_direct_answers_route_product_interest_not_support(monkeypatch, question):
+    import modstore_server.agent_butler_api as facade
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: pytest.fail("unexpected LLM"))
+    body = CorpChatDTO(page_id="home", messages=[ButlerMessageDTO(role="user", content=question)])
+    result = await butler_corp_chat(SimpleNamespace(), body, db=None, authorization=None)
+    content = result["content"]
+    if question == "售后与技术支持":
+        assert "/market/customer-service" in content
+        assert "带着需求找小X" not in content
+    else:
+        assert "带着需求找小X" in content
+        assert "/solutions.html#online-consultation" in content
+        assert ("岗位" if "员工" in question else "3,000 元") in content
