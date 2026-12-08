@@ -258,3 +258,48 @@ async def test_incomplete_enterprise_plan_retries_without_publishing_generic_ans
         await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
     assert error.value.status_code == 503
     assert dispatch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_model_semantic_intent_routes_implicit_enterprise_request(catalogue, monkeypatch):
+    import modstore_server.agent_butler_api as facade
+    from modstore_server.solution_manifest import requests_enterprise_plan
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    monkeypatch.setattr("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", lambda *a, **kw: "")
+    question = "三个网店各用不同的单据，仓库和会计对不上数，我希望所有部门可以接起来。"
+    assert not requests_enterprise_plan(question)
+    dispatch = AsyncMock(side_effect=[
+        {"ok": True, "finish_reason": "stop", "content": '{"intent":"enterprise_plan"}'},
+        {"ok": True, "finish_reason": "stop", "content": json.dumps(_semantic_fixture([question]), ensure_ascii=False)},
+    ])
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    request = CorpChatDTO(page_id="solutions", messages=[ButlerMessageDTO(role="user", content=question)])
+    result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
+    assert result["manifest_draft"]["steps"]
+    assert question in result["manifest_requirements"]
+    assert '{"intent":"enterprise_plan"}' not in result["content"]
+    assert dispatch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_insufficient_requirement_asks_one_question_without_fake_manifest(catalogue, monkeypatch):
+    import modstore_server.agent_butler_api as facade
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    dispatch = AsyncMock(return_value={
+        "ok": True, "finish_reason": "stop",
+        "content": json.dumps({"clarifying_question": "您最希望先解决哪一项业务问题？"}, ensure_ascii=False),
+    })
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    request = CorpChatDTO(page_id="solutions", messages=[
+        ButlerMessageDTO(role="user", content="帮我制定企业解决方案")
+    ])
+    result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
+    assert result["content"] == "您最希望先解决哪一项业务问题？"
+    assert "manifest_draft" not in result
+    dispatch.assert_awaited_once()
