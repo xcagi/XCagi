@@ -74,6 +74,7 @@ def _setup_shared_1():
     mock_query.filter.return_value = mock_query
     mock_query.order_by.return_value = mock_query
     mock_query.count.return_value = 0
+    mock_query.options.return_value = mock_query
     mock_query.offset.return_value = mock_query
     mock_query.limit.return_value = mock_query
     mock_query.all.return_value = []
@@ -656,6 +657,7 @@ class TestListRequests:
         mock_query.filter.return_value = mock_query
         mock_query.order_by.return_value = mock_query
         mock_query.count.return_value = 1
+        mock_query.options.return_value = mock_query
         mock_query.offset.return_value = mock_query
         mock_query.limit.return_value = mock_query
 
@@ -684,6 +686,7 @@ class TestListRequests:
         mock_query.filter.return_value = mock_query
         mock_query.order_by.return_value = mock_query
         mock_query.count.return_value = 1
+        mock_query.options.return_value = mock_query
         mock_query.offset.return_value = mock_query
         mock_query.limit.return_value = mock_query
 

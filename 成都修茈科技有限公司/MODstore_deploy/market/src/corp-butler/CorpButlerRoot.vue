@@ -48,7 +48,7 @@
             <span class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>X</template></span>
             <div class="career-advisor-bubble">
               <strong>小X</strong>
-              <p>你好，我是小X。想了解 XCAGI、给团队减负，或制定企业方案？直接告诉我你的业务场景。</p>
+              <p>你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会帮你梳理适合的模块、AI 员工、实施步骤和费用边界。</p>
               <div v-if="!advisorMessages.length" class="career-advisor-quick" aria-label="快捷咨询">
                 <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="chooseAdvisorPrompt(prompt)">{{ prompt }} <span aria-hidden="true">↗</span></button>
               </div>
@@ -151,7 +151,7 @@ const advisorAvatarUrl = '/corp-butler/ai-butler-male-avatar-v1.jpg'
 const advisorAvatarFailed = ref(false)
 const advisorDraft = ref(isAdvisorPage ? takeCorpAdvisorDraft() : '')
 const advisorPane = ref<'chat' | 'plan'>('chat')
-const advisorPrompts = ['我们重复工作很多，想提高效率', '了解本地部署和收费', '我想招聘 AI 员工', '帮我制定企业解决方案']
+const advisorPrompts = ['我们重复工作很多，想提高效率', '了解本地部署和收费', '我想招聘 AI 员工', '帮我制定企业解决方案', '帮我按行业推荐模块和 AI 员工', '我想先体验再决定购买']
 const advisorInput = ref<HTMLTextAreaElement | null>(null)
 const advisorLog = ref<HTMLElement | null>(null)
 const advisorMessages = computed(() => agentStore.messages.filter(m => m.role === 'user' || m.role === 'assistant'))

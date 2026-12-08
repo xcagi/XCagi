@@ -41,6 +41,7 @@ from app.application.dataset_rag.answers import (
 )
 from app.application.dataset_rag.api_keys import DatasetApiKeyStore
 from app.application.dataset_rag.dataset_transfer import DatasetTransfer
+from app.application.dataset_rag.document_acl import document_visible_to
 from app.application.dataset_rag.document_lifecycle import (
     _DATASET_DOWNLOAD_ERRORS as _DATASET_DOWNLOAD_ERRORS,
 )
@@ -394,7 +395,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         )
         if denied is not None:
             return denied
-        access = access_context if isinstance(access_context, DatasetAccessContext) else None
+        access = _coerce_access_context(access_context)
         list_context = access_context
         if access is not None and DATASET_READ_PERMISSION not in access.permissions:
             # 列举待删文档需要读权限，真正的删除仍由 delete_document 校验写权限。
@@ -424,6 +425,34 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
                 return result
             deleted_documents += 1
             deleted_chunks += int(result.get("deleted_chunks") or 0)
+        # Old workbook imports can own chunks without a document manifest.
+        # An explicit tenant binding and the current chunk ACL authorize only
+        # these standalone records; a referenced live document owns its chunks.
+        orphan_tenant = tenant_id or (access.tenant_id if access else "")
+        vector_synced = True
+        with self._repository.lock:
+            state = self._repository.datasets.get(_clean_key(dataset_id, default="default"))
+            if state is not None:
+                kept = []
+                for chunk in state.chunks:
+                    metadata = chunk.metadata or {}
+                    if (
+                        orphan_tenant
+                        and metadata.get("tenant_id") == orphan_tenant
+                        and metadata.get("document_id") not in state.documents
+                        and document_visible_to(metadata, access)
+                    ):
+                        continue
+                    kept.append(chunk)
+                removed = len(state.chunks) - len(kept)
+                if removed or state.index.get("vector_backend_sync_status") == "failed":
+                    state.chunks = kept
+                    self._renumber_chunks(state)
+                    self._sync_vector_index_locked(state)
+                    self._refresh_index_metadata(state)
+                    self._persist_locked()
+                    deleted_chunks += removed
+                vector_synced = state.index.get("vector_backend_sync_status") != "failed"
         remaining = self.status(
             dataset_id,
             tenant_id=tenant_id,
@@ -439,14 +468,12 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             return {**remaining, **receipt}
         remaining_documents = remaining.get("document_count")
         remaining_chunks = remaining.get("chunk_count")
-        if remaining_documents != 0 or remaining_chunks != 0:
-            # Legacy standalone chunks have no document deletion authority. Do not
-            # bypass their ownership/ACL or report them as removed.
+        if remaining_documents != 0 or remaining_chunks != 0 or not vector_synced:
             return {
                 **receipt,
                 "success": False,
                 "error_code": "dataset_clear_incomplete",
-                "message": "dataset clear incomplete: visible documents or chunks remain",
+                "message": "dataset clear incomplete: content or index requires reconciliation",
                 "remaining_documents": remaining_documents,
                 "remaining_chunks": remaining_chunks,
             }

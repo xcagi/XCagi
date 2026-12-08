@@ -493,6 +493,11 @@ def recall_replanning_experiences(
                 "credit_assignment": projection["credit_assignment"],
                 "evidence_level": "FACT",
                 "interpretation": projection["interpretation"],
+                "planning_use": (
+                    "consider_strategy"
+                    if basis == "local_outcome" and outcomes == {True}
+                    else "historical_context_only"
+                ),
                 "conflict_outcome_scope": basis,
                 "conflict_status": "mixed_observed_outcomes"
                 if len(outcomes) > 1

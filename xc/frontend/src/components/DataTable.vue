@@ -261,8 +261,16 @@ watch(
 const getRowId = (row) => row[props.rowKey] ?? row.id ?? row
 
 watch([localSelectedIds, localData], () => {
+  const selected = new Set(localSelectedIds.value)
   localSelectAll.value = localData.value.length > 0
-    && localData.value.every((row) => localSelectedIds.value.includes(getRowId(row)))
+    && localData.value.every((row) => {
+      const id = getRowId(row)
+      // Preserve Vue's reactive array identity lookup for object-valued fallback IDs.
+      if (id !== null && (typeof id === 'object' || typeof id === 'function')) {
+        return localSelectedIds.value.includes(id)
+      }
+      return selected.has(id)
+    })
 }, { deep: true, immediate: true })
 
 const isFocusedRow = (row) => {

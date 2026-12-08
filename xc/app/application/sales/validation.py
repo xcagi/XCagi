@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation
 from typing import Any
 
 from .contracts import ClosedLoopExecutionError
@@ -65,6 +65,13 @@ def reject_tenant_id(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        return _validate_arithmetic(payload)
+    except DecimalException:
+        return invalid_payload("销售载荷数值超出可计算范围")
+
+
+def _validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
     order = payload["order"]
     items = order.get("items")
     if not isinstance(items, list) or not items:
@@ -127,7 +134,8 @@ def validate_arithmetic(payload: dict[str, Any]) -> dict[str, Any] | None:
     f_qty = finite_decimal(fulfillment.get("quantity"))
     if f_qty is None or f_qty <= 0 or abs(f_qty - sum(shipped_quantities)) > eps:
         return invalid_payload("fulfillment.quantity 与交付明细合计不一致")
-    if fulfillment.get("unit") not in units:
+    f_unit = fulfillment.get("unit")
+    if not isinstance(f_unit, str) or f_unit not in units:
         return invalid_payload("fulfillment.unit 与明细单位不一致")
     invoice = payload["invoice"]
     inv_req = invoice.get("requested")

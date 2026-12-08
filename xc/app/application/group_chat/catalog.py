@@ -35,15 +35,20 @@ class GroupCatalog:
     def list_groups(self, *, user_id: int, include_hidden: bool = False) -> list[dict[str, Any]]:
         self.groups.compact()
         groups = self.groups.for_user(user_id)
+        message_snapshot = None
         if not groups:
             groups = self.directory.seed(user_id)
         else:
             self.directory.backfill(groups)
             self.ensure_required_members(user_id)
             self.ensure_special_group_names(user_id)
-            self.merge_duplicate_super_development_groups(user_id)
+            message_snapshot = self.merge_duplicate_super_development_groups(user_id)
             groups = self.groups.for_user(user_id)
-        previews = self.messages.previews(user_id)
+        previews = (
+            self.messages.previews(user_id)
+            if message_snapshot is None
+            else ChatProjection.latest_previews(message_snapshot, user_id)
+        )
         if not include_hidden:
             groups = [g for g in groups if not g.get("is_hidden")]
 
@@ -90,7 +95,9 @@ class GroupCatalog:
         if changed:
             self.groups.rewrite(all_groups)
 
-    def merge_duplicate_super_development_groups(self, user_id: int) -> None:
+    def merge_duplicate_super_development_groups(
+        self, user_id: int
+    ) -> list[dict[str, Any]] | None:
         """Keep one visible Super Development room and preserve old IDs as aliases."""
         all_groups = self.groups.all()
         user_groups = [
@@ -102,7 +109,7 @@ class GroupCatalog:
             g for g in user_groups if ChatProjection.canonical_group_name(g) == "超级开发部"
         ]
         if len(super_groups) <= 1:
-            return
+            return None
         messages = self.messages.read()
         latest_by_group: dict[str, str] = {}
         for row in messages:
@@ -123,7 +130,7 @@ class GroupCatalog:
         keeper = max(super_groups, key=sort_key)
         keeper_id = str(keeper.get("id") or "")
         if not keeper_id:
-            return
+            return None
         merged_members = _with_required_group_members(
             [m for g in super_groups for m in g.get("members", []) if isinstance(m, dict)],
             self.assistant_name,
@@ -175,6 +182,9 @@ class GroupCatalog:
             self.groups.rewrite(all_groups)
         if changed_messages:
             self.messages.rewrite(messages)
+            # Preserve the existing read-back after a message migration.
+            return None
+        return messages
 
     def create_group(self, *, user_id: int, name: str) -> dict[str, Any]:
         title = (name or "").strip()

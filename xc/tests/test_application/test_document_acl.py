@@ -413,3 +413,117 @@ def test_failed_first_snapshot_cannot_become_an_in_memory_authority(tmp_path, mo
         service.query(dataset_id="kb", query="权限说明", access_context=_ctx("alice"))["chunks"]
         == []
     )
+
+@pytest.mark.parametrize(
+    ("acl", "actor", "error_code"),
+    [
+        ({"allow_actors": ["alice"]}, _ctx("bob"), "dataset_document_not_found"),
+        ({"deny_actors": ["bob"]}, _ctx("bob"), "dataset_document_not_found"),
+        (
+            {"allow_actors": ["bob"], "deny_actors": ["bob"]},
+            _ctx("bob"),
+            "dataset_document_not_found",
+        ),
+        (
+            {"allow_actors": ["alice"]},
+            DatasetAccessContext(
+                actor_id="alice", tenant_id="t1", permissions=frozenset({"dataset.read"})
+            ),
+            "dataset_permission_denied",
+        ),
+        (
+            {"allow_actors": ["alice"]},
+            DatasetAccessContext(
+                actor_id="alice", tenant_id="t2", permissions=frozenset({"dataset.write"})
+            ),
+            "dataset_permission_denied",
+        ),
+        ({"deny_actors": ["bob"]}, None, "dataset_permission_denied"),
+        ({"deny_actors": ["bob"]}, _ctx(" "), "dataset_permission_denied"),
+    ],
+)
+def test_acl_update_rejected_without_snapshot_changes(tmp_path, acl, actor, error_code):
+    service = _service(tmp_path)
+    ingested = service.ingest_document(
+        dataset_id="kb",
+        source="policy.md",
+        text=_TEXT,
+        tenant_id="t1",
+        metadata={"acl": acl},
+        access_context=_ctx("root", admin=True),
+    )
+    assert ingested["success"]
+    document_id = ingested["document"]["document_id"]
+    snapshot = tmp_path / "datasets.json"
+    before = snapshot.read_bytes()
+    result = service.update_document_acl("kb", document_id, acl={}, access_context=actor)
+    assert result["success"] is False
+    assert result["error_code"] == error_code
+    assert "document" not in result
+    assert snapshot.read_bytes() == before
+
+    reopened = _service(tmp_path)
+    owner = _ctx("root", admin=True)
+    result = reopened.query(dataset_id="kb", query="权限说明", access_context=owner)
+    assert result["chunks"]
+    assert all(chunk["metadata"]["acl"] == acl for chunk in result["chunks"])
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        _ctx("root", admin=True),
+        DatasetAccessContext(
+            actor_id="maintainer", tenant_id="t1", permissions=frozenset({"dataset.admin"})
+        ),
+    ],
+)
+def test_acl_update_retains_admin_exception(tmp_path, actor):
+    service = _service(tmp_path)
+    ingested = service.ingest_document(
+        dataset_id="kb",
+        source="policy.md",
+        text=_TEXT,
+        tenant_id="t1",
+        metadata={"acl": {"allow_actors": ["alice"]}},
+        access_context=_ctx("alice"),
+    )
+    result = service.update_document_acl(
+        "kb", ingested["document"]["document_id"], acl={}, access_context=actor
+    )
+    assert result["success"] and result["acl"] == {}
+    reopened = _service(tmp_path)
+    assert reopened.query(dataset_id="kb", query="权限说明", access_context=_ctx("bob"))[
+        "chunks"
+    ]
+
+
+def test_revoked_actor_cannot_restore_acl_from_older_service_snapshot(tmp_path):
+    service = _service(tmp_path)
+    ingested = service.ingest_document(
+        dataset_id="kb",
+        source="policy.md",
+        text=_TEXT,
+        tenant_id="t1",
+        access_context=_ctx("alice"),
+    )
+    document_id = ingested["document"]["document_id"]
+    stale = _service(tmp_path)
+    assert stale.query(dataset_id="kb", query="权限说明", access_context=_ctx("alice"))[
+        "chunks"
+    ]
+    assert service.update_document_acl(
+        "kb", document_id, acl={"allow_actors": ["carol"]}, access_context=_ctx("alice")
+    )["success"]
+    snapshot = tmp_path / "datasets.json"
+    before = snapshot.read_bytes()
+    denied = stale.update_document_acl("kb", document_id, acl={}, access_context=_ctx("alice"))
+    assert denied["error_code"] == "dataset_document_not_found"
+    assert snapshot.read_bytes() == before
+    assert stale.update_document_acl("kb", document_id, acl={}, access_context=_ctx("carol"))[
+        "success"
+    ]
+    assert _service(tmp_path).query(
+        dataset_id="kb", query="权限说明", access_context=_ctx("alice")
+    )["chunks"]
+

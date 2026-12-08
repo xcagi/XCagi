@@ -1,0 +1,56 @@
+{
+  "id": "electronics-appliance-industry",
+  "name": "电子与电器制造行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "industry": {
+    "id": "电子电器",
+    "name": "电子与电器制造",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          }
+        ]
+      }
+    }
+  },
+  "quantity_handover": {
+    "title": "装配批次送检",
+    "subject": "板卡或整机批次",
+    "source": "装配工单号",
+    "receiver": "测试工位",
+    "evidence": "测试点收凭证号",
+    "units": [
+      "块",
+      "台"
+    ],
+    "instructions": "按装配工单号登记应交量。根据测试点收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "description": "装配批次送检支持分批确认、差异登记与回执查询。",
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/electronics-appliance-industry/handover",
+    "menu": [
+      {
+        "id": "electronics-appliance-industry-handover",
+        "label": "装配批次送检",
+        "icon": "fa-briefcase",
+        "path": "/mod/electronics-appliance-industry/handover"
+      }
+    ]
+  }
+}

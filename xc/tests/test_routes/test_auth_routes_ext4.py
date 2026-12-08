@@ -38,7 +38,7 @@ class TestSyncLocalPasswordForEmail:
         mock_get_service.return_value = mock_service
 
         result = _sync_local_password_for_email("test@example.com", "newpass123")
-        assert result == 2
+        assert result == (2, 0)
 
     @patch("app.fastapi_routes.domains.auth.auth_routes._find_local_users_by_email")
     @patch("app.application.auth_app_service.get_auth_app_service")
@@ -54,7 +54,7 @@ class TestSyncLocalPasswordForEmail:
         mock_get_service.return_value = mock_service
 
         result = _sync_local_password_for_email("test@example.com", "newpass123")
-        assert result == 0
+        assert result == (0, 1)
 
     @patch("app.fastapi_routes.domains.auth.auth_routes._find_local_users_by_email")
     @patch("app.application.auth_app_service.get_auth_app_service")
@@ -63,7 +63,7 @@ class TestSyncLocalPasswordForEmail:
 
         mock_find_users.return_value = []
         result = _sync_local_password_for_email("test@example.com", "newpass123")
-        assert result == 0
+        assert result == (0, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -567,7 +567,7 @@ class TestAuthForgotPasswordReset:
             ),
             patch(
                 "app.fastapi_routes.domains.auth.auth_routes._sync_local_password_for_email",
-                return_value=2,
+                return_value=(2, 0),
             ),
         ):
             result = await auth_forgot_password_reset(

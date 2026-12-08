@@ -335,3 +335,64 @@ def test_rejected_same_size_refresh_restores_original_vectors(tmp_path, monkeypa
     assert replaced and result["success"] is False
     after = service.query(dataset_id="catalog", query="shipment", retrieval_mode="vector")
     assert [chunk["text"] for chunk in after["chunks"]] == ["original shipment terms"]
+
+
+def test_scoped_keyword_index_reuse_and_invalidation(tmp_path, monkeypatch):
+    from app.infrastructure.rag.hybrid_retriever import BM25
+
+    service = _service(tmp_path, lambda text: [1.0, 0.0], backend_name="none")
+    fits = []
+    original = BM25.fit
+
+    def count_fit(index, texts):
+        fits.append(tuple(texts))
+        return original(index, texts)
+
+    monkeypatch.setattr(BM25, "fit", count_fit)
+
+    def ingest(tenant, source, text):
+        result = service.ingest_document(dataset_id="kb", tenant_id=tenant, source=source,
+                                         text=text, chunk_strategy="fixed")
+        assert result["success"]
+        return result["document"]["document_id"]
+
+    def query(*, tenant="t1", actor="alice", mode="keyword", **kwargs):
+        result = service.query(dataset_id="kb", tenant_id=tenant, query="needle",
+                               access_context={"actor_id": actor, "tenant_id": tenant,
+                                               "permissions": ["dataset.read"]},
+                               retrieval_mode=mode, **kwargs)
+        assert result["success"]
+        return [row["text"] for row in result["chunks"]]
+
+    doc = ingest("t1", "one", "tenant one needle")
+    ingest("t2", "two", "tenant two needle")
+    assert query() == query() == ["tenant one needle"]
+    assert len(fits) == 1
+    assert query(mode="hybrid") == ["tenant one needle"]
+    assert len(fits) == 1
+    query(mode="vector")
+    assert len(fits) == 1
+    assert query(actor="bob") == ["tenant one needle"]
+    assert query(tenant="t2") == ["tenant two needle"]
+    assert len(fits) == 3
+    assert query() == ["tenant one needle"]
+    ingest("t1", "extra", "additional needle")
+    assert set(query()) == {"tenant one needle", "additional needle"}
+    assert service.delete_document("kb", doc)["success"]
+    assert query() == ["additional needle"]
+    assert len(fits) == 6
+
+
+def test_keyword_cache_is_bounded_and_coalesces_identical_builds(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.infrastructure.rag.hybrid_retriever import BM25IndexCache
+
+    cache = BM25IndexCache()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        indexes = list(pool.map(lambda _: cache.get(("scope",), ["a", "bc"]), range(24)))
+    assert all(index is indexes[0] for index in indexes)
+    # Framed keys distinguish document boundaries despite identical joined text.
+    assert cache.get(("scope",), ["ab", "c"]) is not indexes[0]
+    monkeypatch.setattr(cache, "MAX_CHARACTERS", 2)
+    assert cache.get(("scope",), ["abc"]) is not cache.get(("scope",), ["abc"])

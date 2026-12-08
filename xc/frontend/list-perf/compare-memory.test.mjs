@@ -8,21 +8,25 @@ import { fileURLToPath } from 'node:url'
 
 // Synthetic parser fixtures only; never use these as browser/device evidence.
 const comparator = fileURLToPath(new URL('./compare-memory.mjs', import.meta.url))
-function fixture(side) {
+function fixture(side, selection = side === 'candidate') {
   const points = []
   const add = (label, count) => points.push({
     label, at_ms: points.length, loaded_records: count,
     mounted_business_rows: count ? Math.min(count, 100) : 0,
     total_nodes: 200, chromium_heap_used_bytes: 1234,
     mount_ms: label.includes('loaded-') ? 3 : null,
+    ...(selection ? { selected_records: label.includes('selected-') ? count : 0 } : {}),
+    ...(label.includes('selected-') ? { selection_ms: 4 } : {}),
   })
   add('empty', 0)
   for (const count of [1000, 10000]) {
     add('loaded-' + count, count)
+    if (selection) add('selected-' + count, count)
     add('cleared-' + count, 0)
   }
   for (let i = 1; i <= 30; i++) {
     add('soak-loaded-' + i, 10000)
+    if (selection) add('soak-selected-' + i, 10000)
     add('soak-cleared-' + i, 0)
   }
   return { evidence_type: 'measured', completed: true,
@@ -46,12 +50,33 @@ function run(t, mutate, expected, mutateBaseline = () => {}) {
   assert.equal(fs.existsSync(output), expected === 0)
   if (expected === 0) {
     const report = JSON.parse(fs.readFileSync(output, 'utf8'))
-    assert.equal(report.labels.length, 65)
-    assert.equal(report.raw.candidate.length, 65)
+    assert.equal(report.labels.length, baseline.points.length)
+    assert.equal(report.raw.candidate.length, 97)
+    const latency = report.rows.find(row => row.metric === 'selection_ms' && row.label === 'selected-10000')
+    assert.equal(latency.candidate, 4)
+    const modernBaseline = baseline.points.some(point => point.label === 'selected-10000')
+    assert.equal(latency.baseline, modernBaseline ? 4 : null)
+    assert.equal(latency.change_pct, modernBaseline ? 0 : null)
   }
 }
 test('accept complete 30-cycle measurements', t => run(t, () => {}, 0))
+test('compare selection latency when both runs measured it', t => run(t, () => {}, 0,
+  d => Object.assign(d, fixture('baseline', true))))
+test('reject partial baseline selection measurements', t => run(t, () => {}, 1, d => {
+  Object.assign(d, fixture('baseline', true))
+  d.points = d.points.filter(p => p.label !== 'selected-1000')
+  d.point_count = d.points.length
+}))
 const negatives = {
+  'missing candidate selection measurements': d => Object.assign(d, fixture('candidate', false)),
+  'missing selection duration': d => { delete d.points.find(p => p.label === 'selected-1000').selection_ms },
+  'negative selection duration': d => { d.points.find(p => p.label === 'soak-selected-15').selection_ms = -1 },
+  'wrong selected count': d => { d.points.find(p => p.label === 'selected-10000').selected_records = 100 },
+  'selection retained after clear': d => { d.points.find(p => p.label === 'soak-cleared-30').selected_records = 1 },
+  'missing one selection cycle': d => {
+    d.points = d.points.filter(p => p.label !== 'soak-selected-15')
+    d.point_count = d.points.length
+  },
   'legacy 1k loop with six sampled pairs': d => {
     d.points = d.points.filter(p => !p.label.startsWith('soak-') || Number(p.label.split('-').at(-1)) % 5 === 0)
     for (const p of d.points) if (p.label.startsWith('soak-loaded-')) p.loaded_records = 1000
