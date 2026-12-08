@@ -395,6 +395,16 @@ if [[ "${FHD_SKIP_LANGGRAPH_BOOTSTRAP:-0}" != "1" ]]; then
 fi
 
 if [[ "${FHD_SKIP_PIP:-0}" != "1" ]]; then
+  service_python="${FHD_SERVICE_PYTHON:-/usr/bin/python3}"
+  # ExecStart runs the host interpreter, not $VENV. Install the runtime
+  # requirements there too, otherwise new modules are missing at startup.
+  if [[ -x "$service_python" && -f "$DEPLOY_ROOT/requirements.txt" ]]; then
+    deploy_emit pip started "scope=service_runtime python=$service_python"
+    PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore \
+      "$service_python" -m pip install --quiet --no-cache-dir \
+      -r "$DEPLOY_ROOT/requirements.txt"
+    deploy_emit pip ok "scope=service_runtime"
+  fi
   deploy_emit pip started
   if [[ ! -x "$VENV/bin/pip" ]]; then
     python3 -m venv "$VENV"
