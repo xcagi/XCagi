@@ -186,6 +186,8 @@ def verify_url(
     entry = (root / "index.html").read_bytes()
     if _fetch(base, ("text/html",)) != entry:
         raise ValueError("served admin index differs from release")
+    if _fetch(urllib.parse.urljoin(base, "login"), ("text/html",)) != entry:
+        raise ValueError("served admin login differs from release")
     served = json.loads(_fetch(urllib.parse.urljoin(base, IDENTITY_NAME)))
     _validate_identity(served, expected_git_sha, expected_sha256)
     parsed = _parse_index(entry.decode("utf-8"))
