@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -158,3 +160,33 @@ def test_cross_audit_tail_streams_without_read_text(tmp_path, monkeypatch):
     result = read_cross_tier_audit(tier="server", limit=50)
     assert result["error_code"] is None
     assert [row["id"] for row in result["items"]] == list(range(999, 949, -1))
+
+
+def test_admin_audit_reads_off_the_request_thread_only_after_authorization(tmp_path, monkeypatch):
+    from app.application.autonomy import admin_overview
+    from app.fastapi_routes.admin_control.autonomy import AutonomyAdmin
+
+    path = tmp_path / "audit.jsonl"
+    path.write_text('{"id":"original"}\n', encoding="utf-8")
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(path))
+    request_thread = threading.get_ident()
+    read_threads = []
+    original_read = admin_overview.read_cross_tier_audit
+
+    def observed_read(**kwargs):
+        read_threads.append(threading.get_ident())
+        return original_read(**kwargs)
+
+    monkeypatch.setattr(admin_overview, "read_cross_tier_audit", observed_read)
+    denied = object()
+    gate = Mock(side_effect=[denied, None])
+    controller = AutonomyAdmin(errors=(), gate=gate, approver=Mock(), duty_health=Mock())
+
+    async def exercise():
+        assert await controller.admin_autonomy_audit_cross_tier(Mock(), "server", 1) is denied
+        assert not read_threads
+        result = await controller.admin_autonomy_audit_cross_tier(Mock(), "server", 1)
+        assert result["ok"] and result["items"] == [{"id": "original"}]
+        assert len(read_threads) == 1 and read_threads[0] != request_thread
+
+    asyncio.run(exercise())
