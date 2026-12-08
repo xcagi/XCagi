@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 
 def ensure_presence_scope(
-    db: Session, table: Literal["desktop_devices", "mobile_relay_desktops"]
+    db: Session, table: Literal["desktop_devices", "mobile_relay_desktops", "mobile_relay_tasks"]
 ) -> None:
     connection = db.connection()
     if "presence_scope" in {c["name"] for c in inspect(connection).get_columns(table)}:
@@ -16,6 +16,7 @@ def ensure_presence_scope(
     statements = {
         "desktop_devices": "ALTER TABLE desktop_devices ADD COLUMN presence_scope TEXT NOT NULL DEFAULT ''",
         "mobile_relay_desktops": "ALTER TABLE mobile_relay_desktops ADD COLUMN presence_scope TEXT NOT NULL DEFAULT ''",
+        "mobile_relay_tasks": "ALTER TABLE mobile_relay_tasks ADD COLUMN presence_scope TEXT NOT NULL DEFAULT ''",
     }
     try:
         with db.begin_nested():

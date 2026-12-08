@@ -66,8 +66,15 @@ def _store_employee_ids() -> frozenset[str]:
     )
 
 
-# Market employees ship as signed packages with a separate entitlement check.
-SOURCE_ONLY_MODS = frozenset({"sunbird-attendance-custom"}) | _store_employee_ids()
+# These packages reach the customer through the signed Mod installer.
+SOURCE_ONLY_MODS = frozenset(
+    {
+        "sunbird-attendance-custom",
+        "xcagi-crm",
+        "xcagi-crm-after-sales",
+        "xcagi-crm-sales-planning",
+    }
+) | _store_employee_ids()
 
 # debt19 (#2631): XCAGI dual-tree shrink — SSOT remains xc/mods; these mods intentionally
 # have no xc/XCAGI/mods export (avoids blueprints.py / dual-copy growth).
@@ -233,7 +240,7 @@ def compare_mod(mod_id: str, *, export_root: Path = EXPORT_ROOT) -> list[str]:
         return issues
     if mod_id in SOURCE_ONLY_MODS:
         if dst.exists():
-            issues.append(f"{mod_id}: 私有源码不得导出到 XCAGI/mods")
+            issues.append(f"{mod_id}: 独立安装包源码不得导出到 XCAGI/mods")
         return issues
     if mod_id in NO_XCAGI_EXPORT_MODS:
         if dst.exists():
@@ -262,7 +269,7 @@ def sync_mod(
     mod_id: str, *, dry_run: bool, prune: bool, export_root: Path = EXPORT_ROOT
 ) -> None:
     if mod_id in SOURCE_ONLY_MODS:
-        raise SystemExit(f"私有 Mod 不允许导出到 XCAGI/mods: {mod_id}")
+        raise SystemExit(f"独立安装的 Mod 不允许导出到 XCAGI/mods: {mod_id}")
     if mod_id in NO_XCAGI_EXPORT_MODS:
         raise SystemExit(f"debt19: Mod 不允许导出到 XCAGI/mods: {mod_id}")
     src = find_source_dir(mod_id)

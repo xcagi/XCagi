@@ -48,7 +48,11 @@ class FederatedRoutes:
         self.auth_qr_issue = auth_qr_issue
 
         @router.get("/api/auth/qr/status", response_model=None)
-        async def auth_qr_status(qr_id: str = Query(""), poll_secret: str = Query("")) -> object:
-            return await federated().qr_status(qr_id, poll_secret)
+        async def auth_qr_status(
+            qr_id: str = Query(""),
+            poll_secret: str = Query(""),
+            request: Request = cast(Request, None),
+        ) -> object:
+            return await federated().qr_status(qr_id, poll_secret, request)
 
         self.auth_qr_status = auth_qr_status

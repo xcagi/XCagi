@@ -106,7 +106,7 @@ abstract class _ApiSessionPersistBase extends _ApiTransportBase {
         if (!current.hasAuth ||
             token.isEmpty ||
             (!enabled && current.installationSecret.isEmpty)) {
-          return null;
+          return enabled ? null : _withoutActiveAuth(current);
         }
         final random = Random.secure();
         final secret = current.installationSecret.isNotEmpty
@@ -118,18 +118,36 @@ abstract class _ApiSessionPersistBase extends _ApiTransportBase {
           pushBindingSequence: current.pushBindingSequence + 1,
         );
         reserved = next;
-        return next;
+        // Readers queued after logout must observe the cleared account even
+        // while the optional device revocation waits for the network.
+        return enabled ? next : _withoutActiveAuth(next);
       },
       authGeneration: generation,
       invalidateConnectionScope: false,
     );
     final session = reserved;
     if (session == null || generation != _authGeneration) return;
+    try {
+      final sending = _sendReservedPushBinding(session, provider, enabled, generation);
+      await (enabled ? sending : sending.timeout(const Duration(seconds: 2)));
+    } catch (_) {
+      // The durable session transition already completed. The optional
+      // transport can retry on the next authorized registration.
+    }
+  }
+
+  Future<void> _sendReservedPushBinding(
+    MobileSessionData session,
+    String provider,
+    bool enabled,
+    int generation,
+  ) async {
     final persisted = await _sessionStore.load();
     if (generation != _authGeneration ||
         persisted.installationSecret != session.installationSecret ||
-        persisted.pushBindingSequence != session.pushBindingSequence)
+        persisted.pushBindingSequence != session.pushBindingSequence) {
       return;
+    }
     final base = sessionBaseUrl(session);
     final origin = Uri.parse(base).origin;
     final mac = await Hmac.sha256().calculateMac(
@@ -137,39 +155,39 @@ abstract class _ApiSessionPersistBase extends _ApiTransportBase {
       secretKey: SecretKey(base64Url.decode(session.installationSecret)),
     );
     if (generation != _authGeneration) return;
-    final token = (pushToken ?? session.fcmToken).trim();
-    await _sendJsonRequest(
-      method: 'POST',
-      path: XcagiMobileEndpoints.devicesRegister,
+    final request = await _open(
+      'POST',
+      XcagiMobileEndpoints.devicesRegister,
       baseUrl: base,
-      allowAuthRefresh: false,
-      body: {
-        'fcm_token': token,
+      requestSession: session,
+    );
+    request.followRedirects = false;
+    if (generation != _authGeneration) {
+      unawaited(request.done.then<void>((_) {}, onError: (Object _) {}));
+      request.abort();
+      return;
+    }
+    final bytes = utf8.encode(
+      jsonEncode({
+        'fcm_token': session.fcmToken,
         'push_provider': provider,
-        'push_token': token,
+        'push_token': session.fcmToken,
         'product_sku': MobileBuildConfig.productSku,
         'device_label': 'XCAGI Flutter Mobile',
         'installation_proof': base64Url.encode(mac.bytes).replaceAll('=', ''),
         'binding_sequence': session.pushBindingSequence,
         'binding_enabled': enabled,
-      },
+      }),
     );
+    request.contentLength = bytes.length;
+    request.add(bytes);
+    await _readJsonResponse(request);
   }
 
   @override
-  Future<void> clearActiveAuth() async {
-    final generation = _beginAuthChange();
-    try {
-      await _syncPushBinding(
-        'fcm',
-        null,
-        enabled: false,
-      ).timeout(const Duration(seconds: 2));
-    } catch (_) {
-      // Already queued FCM packets carry no private data. Local logout works offline.
-    } finally {
-      if (generation == _authGeneration) await super.clearActiveAuth();
-    }
+  Future<void> clearActiveAuth() {
+    _beginAuthChange();
+    return _syncPushBinding('fcm', null, enabled: false);
   }
 
   Future<void> persistRelayBindingMeta(

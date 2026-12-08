@@ -79,7 +79,7 @@ class CredentialLogin:
             self.observe_login("password", self.clock() - login_start)
             return err
         self._issue_web_tokens(result)
-        resp = self.attach_cookie(JSONResponse(result or {}), (result or {}).get("session_id"))
+        resp = self.attach_cookie(JSONResponse(result or {}), (result or {}).get("session_id"), request)
         self.observe_login("password", self.clock() - login_start)
         return resp
 
@@ -106,7 +106,7 @@ class CredentialLogin:
             self.observe_login("offline", self.clock() - login_start)
             return err
         self._issue_web_tokens(result)
-        resp = self.attach_cookie(JSONResponse(result or {}), (result or {}).get("session_id"))
+        resp = self.attach_cookie(JSONResponse(result or {}), (result or {}).get("session_id"), request)
         self.observe_login("offline", self.clock() - login_start)
         return resp
 

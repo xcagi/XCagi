@@ -6,6 +6,7 @@ from functools import lru_cache
 from typing import Any, cast
 
 from app.infrastructure import mods
+from app.infrastructure.mods.manifest import is_host_dependency
 from app.mod_sdk.host_profile import resolve_fhd_config_dir
 from app.mod_sdk.industry_baseline_plans import (
     build_industry_baseline_plan,
@@ -167,7 +168,7 @@ def _custom_line_spec(industry_mod_id: str) -> tuple[str, list[str]]:
     deps = data.get("dependencies") if isinstance(data.get("dependencies"), dict) else {}
     for dep_id in deps or []:
         dep = str(dep_id or "").strip()
-        if dep and dep != "xcagi" and dep != mid:
+        if dep and not is_host_dependency(dep) and dep != mid:
             extra.append(dep)
     return hint, _dedupe(extra)
 

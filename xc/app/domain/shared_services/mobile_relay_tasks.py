@@ -13,7 +13,6 @@ from typing import Any, cast
 
 from sqlalchemy import text
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import IntegrityError
 
 from app.application.mobile_relay_ports import RelayDesktopOffline, RelayTaskConflict, TaskPorts
 from app.domain.shared_services.mobile_relay_utils import (
@@ -177,57 +176,59 @@ class RelayTaskQueue:
             raise ValueError("new relay payload requires end-to-end encryption and a desktop key")
         now = _utc_now()
         online_since = _lease_cutoff(now, DESKTOP_ONLINE_LEASE_SECONDS)
-        try:
-            with self.ports.database() as db:
-                self.ports.ensure_tables(db)
-                inserted = db.execute(
-                    text(
-                        """
-                        INSERT INTO mobile_relay_tasks (
-                            task_id, relay_id, kind, payload_json, status,
-                            result_json, created_by_user_id, client_request_id,
-                            created_at, updated_at
-                        ) SELECT
-                            :task_id, relay_id, :kind, :payload_json, 'queued',
-                            '{}', :created_by_user_id, :client_request_id,
-                            :created_at, :updated_at
-                        FROM mobile_relay_desktops
-                        WHERE relay_id = :relay_id AND mobile_user_id = :created_by_user_id
-                          AND status = 'paired'
-                          AND desktop_public_key = :desktop_public_key
-                          AND (:scope_required = 0 OR (:scope <> '' AND presence_scope = :scope))
-                          AND (
-                            :canonical = 1
-                            OR (last_seen_at >= :online_since AND last_seen_at <= CAST(:created_at AS VARCHAR(64)))
-                          )
-                        """
-                    ),
-                    {
-                        "task_id": task_id,
-                        "relay_id": relay_id.strip(),
-                        "kind": safe_kind,
-                        "payload_json": _json_dumps(payload or {}),
-                        "created_by_user_id": int(user_id),
-                        "client_request_id": client_request_id or "",
-                        "canonical": int(canonical),
-                        "desktop_public_key": public_key,
-                        "scope_required": int(presence_scope is not None), "scope": presence_scope or "",
-                        "online_since": online_since,
-                        "created_at": now,
-                        "updated_at": now,
-                    },
-                )
-                admitted = cast(CursorResult[Any], inserted).rowcount == 1
-        except IntegrityError:
-            original = original_task()
-            if original is None:
-                raise
-            return original
+        with self.ports.database() as db:
+            self.ports.ensure_tables(db)
+            inserted = db.execute(
+                text(
+                    """
+                    INSERT INTO mobile_relay_tasks (
+                        task_id, relay_id, kind, payload_json, status,
+                        result_json, created_by_user_id, presence_scope, client_request_id,
+                        created_at, updated_at
+                    ) SELECT
+                        :task_id, relay_id, :kind, :payload_json, 'queued',
+                        '{}', :created_by_user_id, presence_scope, :client_request_id,
+                        :created_at, :updated_at
+                    FROM mobile_relay_desktops
+                    WHERE relay_id = :relay_id AND mobile_user_id = :created_by_user_id
+                      AND status = 'paired'
+                      AND desktop_public_key = :desktop_public_key
+                      AND (:scope_required = 0 OR (:scope <> '' AND presence_scope = :scope))
+                      AND (
+                        :canonical = 1
+                        OR (last_seen_at >= :online_since AND last_seen_at <= CAST(:created_at AS VARCHAR(64)))
+                      )
+                    ON CONFLICT (task_id) DO NOTHING
+                    """
+                ),
+                {
+                    "task_id": task_id,
+                    "relay_id": relay_id.strip(),
+                    "kind": safe_kind,
+                    "payload_json": _json_dumps(payload or {}),
+                    "created_by_user_id": int(user_id),
+                    "client_request_id": client_request_id or "",
+                    "canonical": int(canonical),
+                    "desktop_public_key": public_key,
+                    "scope_required": int(presence_scope is not None), "scope": presence_scope or "",
+                    "online_since": online_since,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+            admitted = cast(CursorResult[Any], inserted).rowcount == 1
+            # A legacy receipt keeps its stable key even when no mobile scope can claim it.
+            reserved = not admitted and presence_scope is not None and db.scalar(
+                text("SELECT 1 FROM mobile_relay_tasks WHERE task_id = :task_id"),
+                {"task_id": task_id},
+            )
         if not admitted:
             original = original_task()
             if original is not None:
                 return original
-            if not self.ports.desktop_belongs_to_user(user_id=user_id, relay_id=relay_id, **scope_kwargs):
+            if reserved or not self.ports.desktop_belongs_to_user(
+                user_id=user_id, relay_id=relay_id, **scope_kwargs
+            ):
                 return None
             raise RelayDesktopOffline("desktop offline: new business requests are read-only")
         return read_task()
@@ -262,6 +263,7 @@ class RelayTaskQueue:
                         JOIN mobile_relay_desktops d ON d.relay_id = t.relay_id
                         WHERE t.task_id = :task_id
                           AND t.created_by_user_id = :user_id
+                          AND (:scope_required = 0 OR t.presence_scope = :scope)
                           AND d.mobile_user_id = :user_id
                           AND d.status = 'paired'
                           AND (:scope_required = 0 OR (:scope <> '' AND d.presence_scope = :scope))
@@ -298,6 +300,7 @@ class RelayTaskQueue:
                         completed_at = CASE WHEN status = 'queued' THEN :now ELSE NULL END,
                         updated_at = :now
                     WHERE task_id = :task_id AND created_by_user_id = :user_id
+                      AND (:scope_required = 0 OR presence_scope = :scope)
                       AND status IN ('queued', 'running')
                       AND EXISTS (
                         SELECT 1 FROM mobile_relay_desktops d
@@ -316,6 +319,7 @@ class RelayTaskQueue:
                         "SELECT t.* FROM mobile_relay_tasks t "
                         "JOIN mobile_relay_desktops d ON d.relay_id = t.relay_id "
                         "WHERE t.task_id = :task_id AND t.created_by_user_id = :user_id "
+                        "AND (:scope_required = 0 OR t.presence_scope = :scope) "
                         "AND d.mobile_user_id = :user_id AND d.status = 'paired' "
                         "AND (:scope_required = 0 OR (:scope <> '' AND d.presence_scope = :scope))"
                     ),

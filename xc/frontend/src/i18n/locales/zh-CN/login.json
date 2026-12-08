@@ -14,6 +14,7 @@
     "headingAdmin": "管理员登录",
     "headingEnterprise": "XCAGI 账号登录",
     "subheadingAdmin": "管理员账号 · 仅限运营人员",
+    "adminLoginRequired": "请先登录管理员账号",
     "dataProcessingNotice": "登录前请阅读{agreement}和{privacy}。在线 AI 可能向隐私政策中披露的模型服务发送任务所需内容并产生费用。",
     "serviceAgreement": "《服务协议》",
     "privacyPolicy": "《隐私政策》",
