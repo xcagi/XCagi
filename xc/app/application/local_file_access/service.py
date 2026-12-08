@@ -137,6 +137,17 @@ def create_grant(
         if existing is not None:
             if existing.device_id and existing.device_id != bound_device:
                 raise LocalFileAccessError("local_file_device_mismatch", "已有目录授权属于其它设备")
+            if not existing.is_active:
+                residual = db.query(LocalFileDocument.id).filter(
+                    LocalFileDocument.grant_id == existing.id,
+                    LocalFileDocument.owner_user_id == int(owner_id),
+                    LocalFileDocument.tenant_id == int(tenant),
+                ).first()
+                if residual is not None or existing.scan_status in {"purge_pending", "purge_error"}:
+                    raise LocalFileAccessError(
+                        "local_file_purge_pending", "原授权的知识库清理尚未完成，请稍后重新授权"
+                    )
+                existing.scan_status = "idle"
             existing.is_active = True
             existing.mode = normalized_mode
             # This API is an explicit grant/regrant. Historical empty bindings
@@ -182,7 +193,8 @@ def revoke_grant(*, owner_id: int, tenant: int, grant_id: int) -> dict[str, Any]
         if row is None:
             raise LocalFileAccessError("local_file_grant_not_found", "授权不存在或不属于当前账号")
         row.is_active = False
-        row.scan_status = "revoked"
+        row.scan_status = "purge_pending"
+        row.scan_error = ""
         row.updated_at = utc_now_naive()
         db.commit()
     try:
@@ -196,7 +208,7 @@ def revoke_grant(*, owner_id: int, tenant: int, grant_id: int) -> dict[str, Any]
         actor_id=owner_id,
         details={"grant_id": int(grant_id)},
     )
-    return {"id": int(grant_id), "is_active": False, "scan_status": "revoked"}
+    return {"id": int(grant_id), "is_active": False, "scan_status": "purge_pending"}
 
 
 def grant_for_read(*, owner_id: int, tenant: int, grant_id: int) -> LocalFileGrant:

@@ -107,3 +107,21 @@ it('revokes after confirmation', async () => {
   await flushPromises()
   expect(localFileAccessApi.revokeGrant).toHaveBeenCalledWith(3)
 })
+
+
+it('keeps failed revoked cleanup visible without offering file sync', async () => {
+  installDesktop()
+  vi.mocked(localFileAccessApi.status).mockResolvedValue(status({
+    grants: [{ ...grant, is_active: false, scan_status: 'purge_error', error_count: 1 }],
+  }) as never)
+  const wrapper = mount(LocalFileAccessCard)
+  await flushPromises()
+  expect(wrapper.text()).toContain('未授权')
+  expect(wrapper.text()).toContain('已撤销，知识清理失败')
+  expect(wrapper.text()).not.toContain('立即同步')
+  const retry = wrapper.findAll('button').find((item) => item.text() === '重试清理')
+  await retry!.trigger('click')
+  await flushPromises()
+  expect(localFileAccessApi.revokeGrant).toHaveBeenCalledWith(3)
+  wrapper.unmount()
+})

@@ -471,3 +471,108 @@ def test_purge_missing_projects_scoped_rows_and_preserves_receipts(tmp_path, suc
         row = indexer._existing_document(grant_id, 7, 1, missing)
         assert row.status == ("deleted" if success else "error")
         assert row.last_error == ("" if success else "知识库文档清理失败")
+
+
+@pytest.mark.parametrize("failure", ["false", "io", "masked"])
+def test_revoked_purge_preserves_failure_and_recovers(tmp_path, monkeypatch, failure):
+    from app.db.models.local_file import LocalFileDocument
+    from app.db.session import get_db
+
+    monkeypatch.setattr(indexer, "request_purge", lambda *_args: True)
+    monkeypatch.setattr(indexer, "_on_current_device", lambda _grant: True)
+
+    class Dataset:
+        fail = True
+
+        def delete_document(self, dataset_id, document_id, **_kwargs):
+            if document_id == "b" and self.fail:
+                if failure == "io":
+                    raise OSError("temporary")
+                if failure == "masked":
+                    return {"success": False, "error_code": "dataset_document_not_found"}
+                return {"success": False}
+            if document_id == "b":
+                return {
+                    "success": False, "error_code": "dataset_document_not_found",
+                    "dataset_id": dataset_id, "document_id": document_id,
+                }
+            return {"success": True}
+
+    dataset = Dataset()
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: dataset
+    )
+    with tenant_scope(1):
+        grant = service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(tmp_path))
+        with get_db() as db:
+            for key in ("a", "b"):
+                db.add(LocalFileDocument(
+                    tenant_id=1, owner_user_id=7, grant_id=grant["id"],
+                    path=str(tmp_path / key), document_id=key,
+                ))
+            db.commit()
+    receipt = service.revoke_grant(owner_id=7, tenant=1, grant_id=grant["id"])
+    assert receipt["scan_status"] == "purge_pending"
+    indexer._purge_grant(grant["id"], 7, 1)
+    status = indexer.status_snapshot(grant["id"], 7, 1)
+    assert (status["scan_status"], status["error_count"], status["total_documents"]) == (
+        "purge_error", 1, 1,
+    )
+    with pytest.raises(service.LocalFileAccessError) as exc:
+        service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(tmp_path))
+    assert exc.value.code == "local_file_purge_pending"
+    dataset.fail = False
+    indexer._purge_grant(grant["id"], 7, 1)
+    status = indexer.status_snapshot(grant["id"], 7, 1)
+    assert (status["scan_status"], status["error_count"], status["total_documents"]) == (
+        "revoked", 0, 0,
+    )
+    regranted = service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(tmp_path))
+    assert regranted["is_active"]
+    indexer._purge_grant(grant["id"], 7, 1)
+    assert service.get_grant(owner_id=7, tenant=1, grant_id=grant["id"]).is_active
+
+
+def test_periodic_purge_discovery_recovers_only_bound_inactive_grants(tmp_path, monkeypatch):
+    from app.db.models.local_file import LocalFileDocument, LocalFileGrant
+    from app.db.models.user import User
+    from app.db.session import get_db
+
+    monkeypatch.setattr("app.utils.deployment.is_desktop_mode", lambda: True)
+    monkeypatch.setattr(
+        "app.utils.device_system.device_identity.get_stable_device_id", lambda: "local-device"
+    )
+    monkeypatch.setattr(
+        "app.infrastructure.enterprise_cognition_events.install_source_observer", lambda: None
+    )
+    monkeypatch.setattr(indexer, "request_sync", lambda *_args: False)
+    queued = []
+    monkeypatch.setattr(indexer, "request_purge", lambda *args: queued.append(args) or True)
+    with tenant_scope(1), get_db() as db:
+        db.add(User(id=808, username="purge-owner", password="hash", tenant_id=1, is_active=True))
+        expected = []
+        for i, (device, status, active, residual) in enumerate((
+            ("local-device", "purge_pending", False, False),
+            ("local-device", "revoked", False, True),
+            ("other-device", "purge_error", False, True),
+            ("", "purge_pending", False, True),
+            ("local-device", "revoked", False, False),
+            ("local-device", "ready", True, True),
+        )):
+            grant = LocalFileGrant(
+                tenant_id=1, owner_user_id=808, device_id=device,
+                root_path=str(tmp_path / str(i)), is_active=active, scan_status=status,
+            )
+            db.add(grant)
+            db.flush()
+            if residual:
+                db.add(LocalFileDocument(
+                    tenant_id=1, grant_id=grant.id, owner_user_id=808,
+                    path=str(tmp_path / str(i) / "a"), document_id="a",
+                ))
+            if i < 2:
+                expected.append((grant.id, 808, 1))
+        db.commit()
+    result = indexer.schedule_local_file_observations()
+    assert queued == expected
+    assert result["purge_queued"] == 2
