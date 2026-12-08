@@ -10,7 +10,7 @@ from typing import Any
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import AgentRun
-from app.application.agent_orchestrator.task_models import tenant_id_of_run
+from app.application.agent_orchestrator.task_models import task_from_run, tenant_id_of_run
 from app.application.agent_orchestrator.tool_spec import validate_tool_call
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 from app.infrastructure.auth.agent_principal import AgentPrincipal
@@ -157,6 +157,14 @@ def _request_fingerprint(tool_id: str, action: str, params: dict[str, Any]) -> s
         default=str,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _run_request_fingerprint(run: AgentRun) -> str:
+    fingerprint = str(run.metadata.get("task_request_fingerprint") or "")
+    if not fingerprint and not run.tool_calls and run.steps:
+        first = run.steps[0]
+        return _request_fingerprint(first.tool_id, first.action, first.params)
+    return fingerprint
 
 
 def _assert_reused_run_scope(
@@ -364,10 +372,27 @@ def create_unified_task(
         task_id=normalized_task_id,
         tenant_id=tenant_id,
     )
+    if task is None:
+        # Historical runs can predate the task projection. Rebuild only the
+        # projection so a duplicate request cannot publish an old run snapshot.
+        existing = [
+            run
+            for run in orchestrator.list_task_runs(user_id=user_id, task_id=normalized_task_id)
+            if tenant_id_of_run(run) == tenant_id
+        ]
+        if existing:
+            previous = existing[-1]
+            _assert_reused_run_scope(
+                previous, user_id=user_id, tenant_id=tenant_id, runtime_context=context
+            )
+            if _run_request_fingerprint(previous) != fingerprint:
+                raise UnifiedTaskConflictError("task_id 已绑定到不同的任务内容")
+            try:
+                task = orchestrator.save_task(task_from_run(previous))
+            except ValueError as exc:
+                raise UnifiedTaskConflictError("任务账本无法确认当前执行记录") from exc
+
     if task is not None:
-        previous_fingerprint = str(task.metadata.get("task_request_fingerprint") or "")
-        if previous_fingerprint != fingerprint:
-            raise UnifiedTaskConflictError("task_id 已绑定到不同的任务内容")
         previous = orchestrator.get_run(task.active_run_id)
         if previous is None:
             task_runs = [
@@ -378,34 +403,14 @@ def create_unified_task(
             previous = task_runs[-1] if task_runs else None
         if previous is None:
             raise UnifiedTaskError("任务账本缺少执行记录")
-        _assert_reused_run_scope(
-            previous, user_id=user_id, tenant_id=tenant_id, runtime_context=context
-        )
-        return UnifiedTaskResult(run=previous, deduplicated=True)
-
-    # Backfill a pre-Task-SSOT AgentRun on first access so old durable tasks keep
-    # their idempotency contract after the schema upgrade.
-    existing = [
-        run
-        for run in orchestrator.list_task_runs(user_id=user_id, task_id=normalized_task_id)
-        if tenant_id_of_run(run) == tenant_id
-    ]
-    if existing:
-        previous = existing[-1]
-        _assert_reused_run_scope(
-            previous, user_id=user_id, tenant_id=tenant_id, runtime_context=context
-        )
-        previous_fingerprint = str(previous.metadata.get("task_request_fingerprint") or "")
-        if not previous_fingerprint and not previous.tool_calls and previous.steps:
-            first_step = previous.steps[0]
-            previous_fingerprint = _request_fingerprint(
-                first_step.tool_id,
-                first_step.action,
-                first_step.params,
-            )
+        previous_fingerprint = task.metadata.get(
+            "task_request_fingerprint"
+        ) or _run_request_fingerprint(previous)
         if previous_fingerprint != fingerprint:
             raise UnifiedTaskConflictError("task_id 已绑定到不同的任务内容")
-        orchestrator.save_run(previous)
+        _assert_reused_run_scope(
+            previous, user_id=user_id, tenant_id=tenant_id, runtime_context=context
+        )
         return UnifiedTaskResult(run=previous, deduplicated=True)
 
     normalized_title = str(title or message or f"任务 {normalized_task_id[-8:]}").strip()[:80]

@@ -383,6 +383,13 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 value["metadata"]["child_results"] = {}
                 row.payload_json = json.dumps(value)
         now = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+        if control == "startup_db_unavailable":
+            # The server's initial scan accepts a child exactly one stale window old.
+            monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
+            now = (
+                datetime.fromisoformat(child.updated_at)
+                + timedelta(seconds=startup.DEFAULT_STALE_AFTER_SECONDS)
+            ).isoformat()
         if control in {
             "host_unavailable",
             "revoke_during_outage",
