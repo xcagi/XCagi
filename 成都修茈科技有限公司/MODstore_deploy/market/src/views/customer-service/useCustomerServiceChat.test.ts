@@ -6,7 +6,7 @@ import type { CustomerServiceIssueDecision } from '../../api/workbench'
 import { useAuthStore } from '../../stores/auth'
 import { ACCESS_TOKEN_KEY } from '../../infrastructure/storage/tokenStore'
 import { ApiError } from '../../infrastructure/http/client'
-import CustomerServiceView from '../CustomerServiceView.vue'
+import CustomerServiceView from '../../corp-butler/CustomerServiceWorkspace.vue'
 import { useCustomerServiceChat, type CustomerServiceChat } from './useCustomerServiceChat'
 const { chat, transcript, screenshot, listTickets, decision } = vi.hoisted(() => ({
   chat: vi.fn(), transcript: vi.fn(), screenshot: vi.fn(), listTickets: vi.fn(), decision: vi.fn(),
