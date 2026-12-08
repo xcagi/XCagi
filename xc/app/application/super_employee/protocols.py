@@ -102,7 +102,7 @@ class DevelopmentPorts:
     prepare: Callable[[str, str, str], tuple[str, str] | None]
     verify: Callable[[str], tuple[bool, str]]
     commit: Callable[[str, str, str], tuple[bool, str]]
-    remove: Callable[[str, str], None]
+    remove: Callable[[str, str], str]
     run_once: Callable[[str, str, str], str]
     work_prompt: Callable[[str, str], str]
     fix_prompt: Callable[[str, str], str]
