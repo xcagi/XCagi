@@ -1,7 +1,7 @@
 {
   "id": "general-manufacturing-industry",
   "name": "制造业行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -40,7 +40,7 @@
   "backend": {
     "entry": "industry_business"
   },
-  "description": "完工工序交接支持分批确认、差异登记与回执查询。",
+  "description": "完工工序交接支持分批确认、差异登记、质量点收与原凭证读回。",
   "frontend": {
     "routes": "frontend/routes",
     "pro_entry_path": "/mod/general-manufacturing-industry/handover",
@@ -50,6 +50,12 @@
         "label": "完工工序交接",
         "icon": "fa-briefcase",
         "path": "/mod/general-manufacturing-industry/handover"
+      },
+      {
+        "id": "general-manufacturing-industry-quality-receipt",
+        "label": "完工工序质量点收",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/general-manufacturing-industry/quality-receipt"
       }
     ]
   }
