@@ -5,7 +5,9 @@
   "author": "XCAGI",
   "description": "涂料化工行业通用包：配方词汇、批次与出货门面；客户/产品与 AI 员工见账号定制 Mod。",
   "primary": true,
-  "legacy_mod_ids": ["sz-qsm-pro"],
+  "legacy_mod_ids": [
+    "sz-qsm-pro"
+  ],
   "dependencies": {
     "xcagi": ">=1.0.0"
   },
@@ -16,11 +18,20 @@
   "frontend": {
     "routes": "frontend/routes",
     "pro_entry_path": "/coating-industry",
-    "menu": []
+    "menu": [
+      {
+        "id": "coating-industry-handover",
+        "label": "成品批次经销交付",
+        "icon": "fa-briefcase",
+        "path": "/mod/coating-industry/handover"
+      }
+    ]
   },
   "onboarding": {
     "custom_line_hint": "客户/产品菜单、批次处理与定制 AI 员工",
-    "custom_mod_ids": ["sz-qsm-pro"]
+    "custom_mod_ids": [
+      "sz-qsm-pro"
+    ]
   },
   "hooks": {},
   "industry": {
@@ -32,55 +43,212 @@
         "label": "产品管理",
         "entity": "产品",
         "fields": [
-          { "key": "model_number", "label": "型号", "type": "text", "semantic": "model" },
-          { "key": "name", "label": "产品名称", "type": "text", "required": true, "semantic": "entity_name" },
-          { "key": "specification", "label": "规格", "type": "text", "semantic": "spec" },
-          { "key": "price", "label": "单价", "type": "number", "unit": "元", "semantic": "price" },
-          { "key": "unit", "label": "单位", "type": "text" },
-          { "key": "batch_no", "label": "批号", "type": "text", "semantic": "batch" },
-          { "key": "expire_date", "label": "保质期", "type": "date", "semantic": "expiry", "validators": [{ "type": "not_expired" }] }
+          {
+            "key": "model_number",
+            "label": "型号",
+            "type": "text",
+            "semantic": "model"
+          },
+          {
+            "key": "name",
+            "label": "产品名称",
+            "type": "text",
+            "required": true,
+            "semantic": "entity_name"
+          },
+          {
+            "key": "specification",
+            "label": "规格",
+            "type": "text",
+            "semantic": "spec"
+          },
+          {
+            "key": "price",
+            "label": "单价",
+            "type": "number",
+            "unit": "元",
+            "semantic": "price"
+          },
+          {
+            "key": "unit",
+            "label": "单位",
+            "type": "text"
+          },
+          {
+            "key": "batch_no",
+            "label": "批号",
+            "type": "text",
+            "semantic": "batch"
+          },
+          {
+            "key": "expire_date",
+            "label": "保质期",
+            "type": "date",
+            "semantic": "expiry",
+            "validators": [
+              {
+                "type": "not_expired"
+              }
+            ]
+          }
         ]
       },
       "customers": {
         "label": "客户管理",
         "entity": "客户",
         "fields": [
-          { "key": "customer_name", "label": "客户名称", "type": "text", "required": true, "semantic": "entity_name" },
-          { "key": "contact_person", "label": "联系人", "type": "text" },
-          { "key": "contact_phone", "label": "联系电话", "type": "text" },
-          { "key": "address", "label": "地址", "type": "text" }
+          {
+            "key": "customer_name",
+            "label": "客户名称",
+            "type": "text",
+            "required": true,
+            "semantic": "entity_name"
+          },
+          {
+            "key": "contact_person",
+            "label": "联系人",
+            "type": "text"
+          },
+          {
+            "key": "contact_phone",
+            "label": "联系电话",
+            "type": "text"
+          },
+          {
+            "key": "address",
+            "label": "地址",
+            "type": "text"
+          }
         ]
       },
       "orders": {
         "label": "发货单",
         "entity": "发货单",
         "fields": [
-          { "key": "purchase_unit", "label": "购买单位", "type": "text", "semantic": "foreign_ref" },
-          { "key": "product_name", "label": "产品名称", "type": "text", "semantic": "entity_name" },
-          { "key": "model_number", "label": "型号", "type": "text", "semantic": "model" },
-          { "key": "quantity_tins", "label": "数量 (桶)", "type": "number", "unit": "桶", "semantic": "primary_qty" },
-          { "key": "tin_spec", "label": "规格", "type": "text", "semantic": "spec" },
-          { "key": "quantity_kg", "label": "数量 (KG)", "type": "number", "unit": "kg", "semantic": "secondary_qty" },
-          { "key": "unit_price", "label": "单价", "type": "number", "unit": "元", "semantic": "price" },
-          { "key": "amount", "label": "金额", "type": "number", "unit": "元", "semantic": "derived" }
+          {
+            "key": "purchase_unit",
+            "label": "购买单位",
+            "type": "text",
+            "semantic": "foreign_ref"
+          },
+          {
+            "key": "product_name",
+            "label": "产品名称",
+            "type": "text",
+            "semantic": "entity_name"
+          },
+          {
+            "key": "model_number",
+            "label": "型号",
+            "type": "text",
+            "semantic": "model"
+          },
+          {
+            "key": "quantity_tins",
+            "label": "数量 (桶)",
+            "type": "number",
+            "unit": "桶",
+            "semantic": "primary_qty"
+          },
+          {
+            "key": "tin_spec",
+            "label": "规格",
+            "type": "text",
+            "semantic": "spec"
+          },
+          {
+            "key": "quantity_kg",
+            "label": "数量 (KG)",
+            "type": "number",
+            "unit": "kg",
+            "semantic": "secondary_qty"
+          },
+          {
+            "key": "unit_price",
+            "label": "单价",
+            "type": "number",
+            "unit": "元",
+            "semantic": "price"
+          },
+          {
+            "key": "amount",
+            "label": "金额",
+            "type": "number",
+            "unit": "元",
+            "semantic": "derived"
+          }
         ],
         "rules": {
-          "quantity_kg": { "op": "mul", "args": ["quantity_tins", "tin_spec"] },
-          "amount": { "op": "mul", "args": ["quantity_kg", "unit_price"] }
+          "quantity_kg": {
+            "op": "mul",
+            "args": [
+              "quantity_tins",
+              "tin_spec"
+            ]
+          },
+          "amount": {
+            "op": "mul",
+            "args": [
+              "quantity_kg",
+              "unit_price"
+            ]
+          }
         }
       },
       "shipment-records": {
         "label": "出货记录",
         "entity": "出货记录",
         "fields": [
-          { "key": "purchase_unit", "label": "购买单位", "type": "text", "semantic": "foreign_ref" },
-          { "key": "product_name", "label": "产品名称", "type": "text", "semantic": "entity_name" },
-          { "key": "model_number", "label": "型号", "type": "text", "semantic": "model" },
-          { "key": "quantity_kg", "label": "数量 (KG)", "type": "number", "unit": "kg", "semantic": "secondary_qty" },
-          { "key": "quantity_tins", "label": "数量 (桶)", "type": "number", "unit": "桶", "semantic": "primary_qty" },
-          { "key": "tin_spec", "label": "规格", "type": "text", "semantic": "spec" },
-          { "key": "unit_price", "label": "单价", "type": "number", "semantic": "price" },
-          { "key": "amount", "label": "金额", "type": "number", "semantic": "derived" }
+          {
+            "key": "purchase_unit",
+            "label": "购买单位",
+            "type": "text",
+            "semantic": "foreign_ref"
+          },
+          {
+            "key": "product_name",
+            "label": "产品名称",
+            "type": "text",
+            "semantic": "entity_name"
+          },
+          {
+            "key": "model_number",
+            "label": "型号",
+            "type": "text",
+            "semantic": "model"
+          },
+          {
+            "key": "quantity_kg",
+            "label": "数量 (KG)",
+            "type": "number",
+            "unit": "kg",
+            "semantic": "secondary_qty"
+          },
+          {
+            "key": "quantity_tins",
+            "label": "数量 (桶)",
+            "type": "number",
+            "unit": "桶",
+            "semantic": "primary_qty"
+          },
+          {
+            "key": "tin_spec",
+            "label": "规格",
+            "type": "text",
+            "semantic": "spec"
+          },
+          {
+            "key": "unit_price",
+            "label": "单价",
+            "type": "number",
+            "semantic": "price"
+          },
+          {
+            "key": "amount",
+            "label": "金额",
+            "type": "number",
+            "semantic": "derived"
+          }
         ]
       }
     }
@@ -89,5 +257,17 @@
     "exports": []
   },
   "import_templates": [],
-  "samples": []
+  "samples": [],
+  "quantity_handover": {
+    "title": "成品批次经销交付",
+    "subject": "成品编号及批次",
+    "source": "ERP 出货单号",
+    "receiver": "经销商",
+    "evidence": "签收验收单号",
+    "units": [
+      "桶",
+      "千克"
+    ],
+    "instructions": "按ERP 出货单号登记应交量。根据签收验收单号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  }
 }

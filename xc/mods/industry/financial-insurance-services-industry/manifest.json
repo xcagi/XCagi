@@ -1,0 +1,165 @@
+{
+  "id": "financial-insurance-services-industry",
+  "name": "金融与保险服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "金融保险服务受理、申请材料核对、机构回执交接。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/financial-insurance-services-industry/workspace",
+    "menu": [
+      {
+        "id": "financial-insurance-services-industry-workspace",
+        "label": "金融与保险服务工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/financial-insurance-services-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "金融",
+    "name": "金融与保险服务",
+    "description": "金融保险服务受理、申请材料核对、机构回执交接",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "service_business": {
+    "schema_version": 1,
+    "sections": [
+      {
+        "id": "cases",
+        "label": "金融保险服务受理",
+        "states": [
+          "已受理",
+          "整理中",
+          "已归档"
+        ],
+        "fields": [
+          {
+            "key": "customer_ref",
+            "label": "客户档案编号",
+            "type": "text"
+          },
+          {
+            "key": "product_ref",
+            "label": "产品目录编号",
+            "type": "text"
+          },
+          {
+            "key": "service",
+            "label": "受托服务事项",
+            "type": "text"
+          },
+          {
+            "key": "assignee",
+            "label": "负责人代号",
+            "type": "text"
+          }
+        ],
+        "complete_with": [
+          {
+            "section": "materials",
+            "field": "case"
+          },
+          {
+            "section": "receipts",
+            "field": "case"
+          }
+        ]
+      },
+      {
+        "id": "materials",
+        "label": "申请材料核对",
+        "states": [
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "case",
+            "label": "受理编号",
+            "type": "text",
+            "ref": "cases",
+            "requires_open": true
+          },
+          {
+            "key": "category",
+            "label": "材料类别",
+            "type": "text"
+          },
+          {
+            "key": "document_ref",
+            "label": "材料索引编号",
+            "type": "text"
+          },
+          {
+            "key": "assignee",
+            "label": "负责人代号",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "receipts",
+        "label": "机构回执交接",
+        "states": [
+          "待核验",
+          "已核验"
+        ],
+        "fields": [
+          {
+            "key": "case",
+            "label": "受理编号",
+            "type": "text",
+            "ref": "cases",
+            "requires_open": true
+          },
+          {
+            "key": "institution",
+            "label": "承办机构",
+            "type": "text"
+          },
+          {
+            "key": "receipt_ref",
+            "label": "机构回执编号",
+            "type": "text"
+          },
+          {
+            "key": "received",
+            "label": "回执日期",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  }
+}

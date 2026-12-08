@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
+import industryDocument from '../../../config/industry_presets.json'
 import {
   INDUSTRY_PRESET_IDS,
   INDUSTRY_PRESETS,
@@ -20,8 +21,9 @@ describe('industryPresets constants and functions', () => {
   })
 
   describe('INDUSTRY_PRESET_IDS', () => {
-    it('contains 8 active vocabulary ids and excludes retired attendance', () => {
-      expect(INDUSTRY_PRESET_IDS).toHaveLength(8)
+    it('contains active vocabulary ids and excludes retired attendance', () => {
+      expect(new Set(INDUSTRY_PRESET_IDS).size).toBe(INDUSTRY_PRESET_IDS.length)
+      expect(INDUSTRY_PRESET_IDS).toEqual(expect.arrayContaining(['餐饮', '酒店', '旅游文体', '生活服务', '美容健康', '家政']))
       expect(INDUSTRY_PRESET_IDS).not.toContain('考勤')
       expect(getIndustryPreset('考勤').id).toBe('考勤')
     })
@@ -107,6 +109,17 @@ describe('industryPresets constants and functions', () => {
       }
       expect(getIndustryPreset('custom').id).toBe('custom')
     })
+  })
+
+  it('keeps the six service-industry offline presets aligned with the server configuration', () => {
+    for (const id of ['餐饮', '酒店', '旅游文体', '生活服务', '美容健康', '家政'] as const) {
+      const preset = getIndustryPreset(id)
+      expect(preset.id).toBe(id)
+      expect(preset).toEqual(industryDocument.presets[id])
+      expect(preset.menuLabels.orders).toBe('销售订单')
+      expect(preset.quickButtons.length).toBeGreaterThan(0)
+      expect(preset.scenario).toContain('需独立模块')
+    }
   })
 
   describe('industryPresetFromManifest', () => {
