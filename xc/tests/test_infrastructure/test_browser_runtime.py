@@ -30,29 +30,14 @@ from tests.fixtures.browser_runtime import (
     playwright_runtime as playwright_runtime,
 )
 from tests.fixtures.browser_runtime import (
+    computer_observation,
     resource_worker,
+    run,
     text_check,
 )
 from tests.fixtures.browser_runtime import (
     website as website,
 )
-
-
-def run(plan, tmp_path, origin, executable, seconds=10, *, additional_origins=()):
-    result = asyncio.run(
-        execute_browser_plan(
-            plan,
-            artifact_dir=tmp_path,
-            allowed_origins=frozenset((origin, *additional_origins)),
-            executable_path=executable,
-            deadline_monotonic=time.monotonic() + seconds,
-        )
-    )
-    if not result["success"]:
-        # Synthetic fixtures only: preserve the failing action instead of pytest's
-        # abbreviated dictionary repr, without exposing production exception text.
-        print(json.dumps(result, indent=2))
-    return result
 
 
 @pytest.mark.parametrize(
@@ -366,25 +351,6 @@ def test_screenshot_masks_embedded_frame_rectangle(website, browser_executable, 
         assert all(channel >= 250 for channel in pixels.getpixel((20, 80)))
 
 
-def _computer_observation(origin, executable):
-    from app.desktop_automation.computer_browser import PlaywrightComputer
-
-    result = PlaywrightComputer((origin,), executable_path=executable).execute(
-        [{"action": "navigate", "url": origin + "/prefilled"}],
-        {
-            "kind": "visible",
-            "target": {"role": "button", "name": "Continue"},
-            "expected": True,
-        },
-        lambda: False,
-    )
-    assert result["success"] and result["verified"], json.dumps(
-        {key: result.get(key) for key in ("status", "error_code", "message", "steps_completed")},
-        ensure_ascii=False,
-    )
-    return result["observation"]
-
-
 def test_browser_executes_under_default_tool_worker_resource_limits(
     website, browser_executable, tmp_path, monkeypatch
 ):
@@ -612,7 +578,7 @@ def test_observation_redacts_prefilled_form_and_contenteditable_values(
 ):
     origin, _ = website
     if adapter == "computer":
-        observation = _computer_observation(origin, browser_executable)
+        observation = computer_observation(origin, browser_executable)
         assert observation["form_values_redacted"]
         snapshot = observation["aria_snapshot"]
     else:
