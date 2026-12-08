@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -22,14 +21,9 @@ def _resolve_mod_dir() -> Path | None:
 
 
 def _read_manifest() -> dict[str, Any]:
-    mod_dir = _resolve_mod_dir()
-    if not mod_dir:
-        return {}
-    try:
-        data = json.loads((mod_dir / "manifest.json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except RECOVERABLE_ERRORS:
-        return {}
+    from app.mod_sdk.mod_source_paths import read_bridge_manifest
+
+    return read_bridge_manifest(_resolve_mod_dir())
 
 
 def is_lan_mod_installed() -> bool:
