@@ -26,18 +26,16 @@ from tests.test_application.test_core_execution_reliability import (
 
 
 def _dialects():
-    cases = [pytest.param("sqlite", id="sqlite")]
-    if os.environ.get("XCAGI_TEST_AGENT_POSTGRES_URL", "").strip():
-        cases.append(pytest.param("postgresql", id="postgresql"))
-    else:
-        cases.append(
-            pytest.param(
-                "postgresql",
-                marks=pytest.mark.skip(reason="XCAGI_TEST_AGENT_POSTGRES_URL is absent"),
-                id="postgresql",
-            )
-        )
-    return cases
+    return [
+        "sqlite",
+        pytest.param(
+            "postgresql",
+            marks=pytest.mark.skipif(
+                not os.environ.get("XCAGI_TEST_AGENT_POSTGRES_URL", "").strip(),
+                reason="XCAGI_TEST_AGENT_POSTGRES_URL is absent",
+            ),
+        ),
+    ]
 
 
 @contextmanager

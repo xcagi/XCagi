@@ -150,7 +150,7 @@ def test_existing_bookings_are_indexed_for_each_exclusive_resource(tmp_path):
         conn.set_trace_callback(calls.append)
         adjacent = {**first, "begins": "2027-01-02", "ends": "2027-01-03"}
         construction_business.check_reservation(conn, section, adjacent)
-        probes = [sql for sql in calls if sql.startswith("SELECT 1 FROM business_records")]
+        probes = [sql for sql in calls if " ".join(sql.split()).startswith("SELECT 1 FROM business_records")]
         conn.set_trace_callback(None)
         assert len(probes) == 2
         for sql in probes:
