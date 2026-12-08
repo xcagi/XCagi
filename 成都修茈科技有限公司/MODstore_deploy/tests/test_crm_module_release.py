@@ -1,4 +1,4 @@
-"""Public system modules pass the real store checks using reproducible, signed build outputs."""
+"""Optional system Mods pass store checks using reproducible, signed build outputs."""
 
 import asyncio
 import hashlib
@@ -22,7 +22,7 @@ SUPPORT = "xcagi-crm-after-sales"
 PLANNING = "xcagi-crm-sales-planning"
 
 
-@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING, "xcagi-oa"))
+@pytest.mark.parametrize("mid", (CRM, SUPPORT, PLANNING, "xcagi-fms", "xcagi-oa"))
 def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client):
     monkeypatch.syspath_prepend(str(ROOT / "xc"))
     from app.infrastructure.mods import trusted_keys

@@ -8,7 +8,10 @@ from app.infrastructure.mods.manifest import parse_manifest, validate_dependenci
 from app.infrastructure.mods.mod_manager import _register_single_mod_http_routes
 from app.mod_sdk import oa_workspace
 from app.mod_sdk.host_profile import get_protected_client_mod_ids
-from app.mod_sdk.industry_baseline import build_industry_baseline_plan, is_new_industry_choice_allowed
+from app.mod_sdk.industry_baseline import (
+    build_industry_baseline_plan,
+    is_new_industry_choice_allowed,
+)
 from app.mod_sdk.industry_seed import open_industry_seed_mod_ids
 from tests.test_deep_mods.test_mod_uninstall_authorization import (
     _authenticated,
@@ -46,7 +49,9 @@ def test_signed_office_install_read_revoke_and_remove(
 
     def grant(entitlements):
         with mod_accounts.sessions.begin() as db:
-            db.query(LoginSession).filter_by(session_id="mod-session-1").one().entitled_mod_ids_json = json.dumps(entitlements)
+            db.query(LoginSession).filter_by(
+                session_id="mod-session-1"
+            ).one().entitled_mod_ids_json = json.dumps(entitlements)
 
     grant([MOD])
     path = f"/api/mod/{MOD}/requests"
@@ -54,7 +59,9 @@ def test_signed_office_install_read_revoke_and_remove(
     archive, _, _ = signed_runtime_mod.build_package(mod_id=MOD, source=SOURCE)
     with Path(archive).open("rb") as stream:
         uploaded = client.post(
-            "/api/mod-store/upload", params={"activate": "true"}, headers=headers,
+            "/api/mod-store/upload",
+            params={"activate": "true"},
+            headers=headers,
             files={"file": (Path(archive).name, stream, "application/zip")},
         )
     assert uploaded.status_code == 200 and uploaded.json()["success"], uploaded.text

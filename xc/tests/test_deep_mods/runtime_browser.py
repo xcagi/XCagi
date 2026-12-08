@@ -53,7 +53,8 @@ def run_signed_workspace_in_chromium(workspace, tmp_path, mod_id, runner):
 
     @workspace.get("/")
     def shell():
-        return HTMLResponse("""
+        return HTMLResponse(
+            """
 <main id="mount"></main><script type="module">
 import {loadRuntimeMod, createRuntimeModSdk} from '/host-sdk.js'
 const response = await fetch('/api/mods/runtime/' + MOD_ID)
@@ -62,7 +63,8 @@ const mod = await loadRuntimeMod(data)
 const controller = new AbortController()
 window.dispose = await mod.mount(document.querySelector('#mount'),
   createRuntimeModSdk(data, {path: data.routes[0].path, query:{}}, controller.signal, () => {}))
-</script>""".replace("MOD_ID", json.dumps(mod_id)))
+</script>""".replace("MOD_ID", json.dumps(mod_id))
+        )
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
