@@ -9,8 +9,10 @@
     "xcagi-office-employee-pack-bridge"
   ],
   "system_mod_ids": [
-    "attendance-industry"
+    "attendance-industry",
+    "xcagi-crm"
   ],
+  "bundled_system_seed_ids": ["attendance-industry"],
   "legacy_only_industry_ids": [
     "考勤"
   ],
@@ -526,6 +528,7 @@
     "xcagi-neuro-bus-bridge": "智能生态事件总线",
     "accessories-packaging-industry": "饰品包装行业包",
     "attendance-industry": "通用考勤模块",
+    "xcagi-crm": "CRM 客户工作台",
     "xcagi-erp-domain-bridge": "ERP 业务菜单与 API 门面",
     "xcagi-core-workflow-employees": "工作流员工侧栏桥接",
     "xcagi-planner-excel-tools": "Planner 表格与文档工具",
