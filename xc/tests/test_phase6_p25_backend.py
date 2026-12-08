@@ -1402,7 +1402,7 @@ class TestXcmaxSyncServiceUncoveredBranches:
                 return False
 
             def read(self, n):
-                return json.dumps({"data": []}).encode()
+                return json.dumps({"success": True, "data": []}).encode()
 
         with (
             patch("app.db.xcmax_sync.SyncDb", return_value=db),

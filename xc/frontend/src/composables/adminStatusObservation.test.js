@@ -3,16 +3,16 @@ import { ref } from 'vue'
 import { useXcmaxSync } from '../../../admin-console/src/views/xcmaxAdmin/useXcmaxSync'
 import { useXcmaxOverview } from '../../../admin-console/src/views/xcmaxAdmin/useXcmaxOverview'
 import { useXcmaxAutonomyHealth } from '../../../admin-console/src/views/xcmaxAdmin/useXcmaxAutonomyHealth'
-const mocks = vi.hoisted(() => ({ get: vi.fn(), health: vi.fn(), runtime: vi.fn(), closure: vi.fn() }))
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), alert: vi.fn(), health: vi.fn(), runtime: vi.fn(), closure: vi.fn() }))
 vi.mock('@/utils/authenticatedEventStream', () => ({
   AuthenticatedEventStream: class { constructor(url) { return new EventSource(url) } },
 }))
 vi.mock('@/constants/personnelModApi', () => ({ getPersonnelModApiBase: () => '/api/personnel' }))
-vi.mock('@/api', () => ({ api: { get: mocks.get } }))
+vi.mock('@/api', () => ({ api: { get: mocks.get, post: mocks.post } }))
 vi.mock('@/api/xcmaxAdmin', () => ({ xcmaxAdminApi: { fetchAutonomyHealth: mocks.health } }))
 vi.mock('@/api/xcmaxOps', () => ({ xcmaxOpsApi: { closureStatus: mocks.closure } }))
 vi.mock('@/api/xcmaxMarketProxy', () => ({ default: { selfMaintenanceRuntimeStatus: mocks.runtime } }))
-vi.mock('@/utils/appDialog', () => ({ appAlert: vi.fn() }))
+vi.mock('@/utils/appDialog', () => ({ appAlert: mocks.alert }))
 const snapshot = {
   healthy: false,
   local_cursor: 22917,
@@ -33,6 +33,47 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 describe('admin status observations', () => {
+  it.each([
+    { success: false, message: 'upstream unavailable' },
+    { success: true, data: { pull: { pulled: 0, error: 'internal peer detail' } } },
+    { success: true, data: {} },
+  ])('records an unconfirmed pull instead of displaying completion: %j', async (receipt) => {
+    const recentErrors = ref([])
+    const sync = useXcmaxSync({ recentErrors })
+    mocks.post.mockResolvedValue(receipt)
+    await sync.triggerPull()
+    expect(recentErrors.value).toHaveLength(1)
+    expect(mocks.alert).toHaveBeenCalledWith('拉取失败: 远端同步拉取未确认')
+    expect(mocks.get).not.toHaveBeenCalled()
+    expect(sync.syncing.value).toBe(false)
+  })
+  it.each([
+    [false, { applied: 0, errors: 1 }, '已应用 0 条，冲突数待核对'],
+    [false, { applied: 1, errors: 1, conflicts: 1 }, '已应用 1 条，冲突 1 条'],
+    [false, null, '应用数待核对，冲突数待核对'],
+    [true, { applied: 1, errors: 1, conflicts: 1 }, '已应用 1 条，冲突 1 条'],
+  ])('records the confirmed pull and incomplete local application', async (success, apply, details) => {
+    const recentErrors = ref([])
+    const sync = useXcmaxSync({ recentErrors })
+    mocks.post.mockResolvedValue({ success, data: { pull: { pulled: 2 }, apply } })
+    mocks.get.mockResolvedValue({ success: true, data: snapshot })
+    await sync.triggerPull()
+    const message = `远端已获取 2 条，本地应用未完成（${details}）`
+    expect(mocks.alert).toHaveBeenCalledWith(message)
+    expect(recentErrors.value.map(item => item.message)).toEqual([message])
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+    expect(sync.syncing.value).toBe(false)
+  })
+
+  it('reports a confirmed empty pull as completion', async () => {
+    const recentErrors = ref([])
+    const sync = useXcmaxSync({ recentErrors })
+    mocks.post.mockResolvedValue({ success: true, data: { pull: { pulled: 0 }, apply: { applied: 0, errors: 0, conflicts: 0 } } })
+    mocks.get.mockResolvedValue({ success: true, data: snapshot })
+    await sync.triggerPull()
+    expect(recentErrors.value).toHaveLength(0)
+    expect(mocks.alert).toHaveBeenCalledWith('拉取完成：获取 0 条，应用 0 条，冲突 0 条')
+  })
   it('does not fabricate initial zero counts and clears failed or unavailable snapshots', async () => {
     const { syncStatus, loadSyncStatus } = useXcmaxSync({ recentErrors: ref([]) })
     expect(syncStatus.value.state).toBe('unknown')
