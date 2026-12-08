@@ -239,11 +239,11 @@ uv run --frozen --extra server-api --extra computer-use python -m playwright ins
 XCAGI_COMPUTER_USE_VLM_LIVE=1 uv run --locked --extra dev --extra ml --with torchvision==0.28.0 python -m pytest -q -o addopts= tests/test_computer_use_vlm_live.py
 ```
 
-在安装 `computer-use` 可选依赖并授予所需权限的 Windows 或 macOS 桌面，`computer_observe {"include_controls":true}` 同时返回前台窗口的 `native_controls`。界面标签是外部应用提供的数据。由 Agent 审批一个独立步骤，例如 `{"action":"invoke_button","automation_id":"SaveOrder"}`，并在原 `computer_execute` 请求中携带观察返回的 `snapshot_id`。执行器复查原进程、前台窗口、完整扫描及唯一可用的按钮，Windows 通过 UI Automation 的 InvokePattern 执行，macOS 通过 Accessibility 的 AXPress 执行。macOS 的校验覆盖完整主屏幕，系统状态指示变化也可能使观察过期，此时回执会要求重新观察。控件不可用或观察截断时可重新观察。提交结果仍需按业务单号回读。
+在安装 `computer-use` 可选依赖并授予所需权限的 Windows 或 macOS 桌面，`computer_observe {"include_controls":true}` 同时返回前台窗口的 `native_controls`。界面标签是外部应用提供的数据。由 Agent 审批一个独立步骤，例如 `{"action":"invoke_button","automation_id":"SaveOrder"}`，并在原 `computer_execute` 请求中携带观察返回的 `snapshot_id`。执行器复查原进程、前台窗口、完整扫描及唯一可用的按钮，Windows 通过 UI Automation 的 InvokePattern 执行，macOS 通过 Accessibility 的 AXPress 执行。提供单次整屏捕获接口的 macOS 使用 ScreenCaptureKit 获取完整主显示器，观察结果中的 `capture_method` 为 `screencapturekit`。旧系统沿用原截图方式。定位和执行前均核对完整画面，画面发生变化时需要重新观察。控件不可用或观察截断时可重新观察。提交结果仍需按业务单号回读。
 
 若目标是确认销售订单，可在原请求声明 `"verification":{"sales_order_state":{"order_id":42,"from":"quote","to":"confirmed"}}`。执行器以当前用户的销售权限在所属租户读取指定订单，先核对起始状态，动作后再读目标状态。回执证明这笔订单在两次读取间发生了指定变化。涉及并发操作时，确认唯一变更来源还需要独立审计记录。
 
-Windows 和 Linux X11 的“另存为”窗口支持导出内容已知的 TXT 或 CSV。先打开可接收绝对路径的文件名输入框并观察，再审批 `"steps":[{"action":"type_output_path"},{"action":"press","keys":["enter"]}]`。同时在 `verification.output_file` 声明文件名 `name`、预期字节数 `size_bytes` 和原始字节的 `sha256`（64 位小写十六进制）。支持范围为 1 字节至 1 MiB。宿主为本次调用分配新路径，保存后重新读取文件，校验大小和摘要，通过后归档到原任务。再次读取同一请求的回执可取得产物记录。
+桌面“另存为”支持导出内容已知的 TXT 或 CSV。Windows 和 Linux X11 需先聚焦可接收绝对路径的文件名框并观察。macOS 需在独立的系统保存面板内聚焦文件名框，执行 `computer_observe {"include_controls":true}`，确认 `native_controls.native_save_panel` 为 `true`。三端使用相同审批步骤 `"steps":[{"action":"type_output_path"},{"action":"press","keys":["enter"]}]`。同时在 `verification.output_file` 声明文件名 `name`、预期字节数 `size_bytes` 和原始字节的 `sha256`（64 位小写十六进制）。支持范围为 1 字节至 1 MiB。宿主为本次调用分配新路径，保存后重新读取文件，校验大小和摘要，通过后归档到原任务。再次读取同一请求的回执可取得产物记录。macOS 会在原进程的文件夹导航面板输入宿主生成的专用目录，返回原保存面板核对目录和文件名后确认保存。应用工作文件保留在该专用目录。普通窗口、应用自定义对话框以及未能识别的面板布局会停止操作。
 
 `verification` 缺失或不成立时，动作即使已发出也不返回成功；桌面像素条件仅证明视觉状态，不能代替业务结果核验。发生中断或回执未知时保留原 `request_id`，用 `computer_result {"request_id":"..."}` 读取回执并核对实际效果，不生成新请求重放原输入。`computer_stop` 记录停止请求，在执行检查点生效，返回 `stop_requested` 不代表操作系统已经停止。额外防重放回执只保存摘要和效果元数据；完整工具输出仍遵循既有 Agent 任务审计存储规则，可能包含截图和页面内容。
 
