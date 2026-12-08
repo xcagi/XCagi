@@ -18,7 +18,11 @@ from app.application.mobile_extensions.protocols import (
     RelayMobileAuthPayloadCall,
     UserDependency,
 )
-from app.application.mobile_relay_ports import RelayDesktopOffline, RelayTaskConflict
+from app.application.mobile_relay_ports import (
+    RelayDesktopOffline,
+    RelayInvalidPort,
+    RelayTaskConflict,
+)
 from app.application.super_employee.relay import mobile_task_result, redact_result_key
 from app.fastapi_routes.mobile_extensions.models import (
     RelayDesktopCompleteBody,
@@ -85,6 +89,11 @@ class RelayRoutes:
                     public_key=getattr(body, "public_key", ""),
                 )
                 return format_mobile_response(data=data)
+            except RelayInvalidPort:
+                return JSONResponse(
+                    format_mobile_response(None, "设备端口无效", success=False, code=400),
+                    status_code=400,
+                )
             except RECOVERABLE_ERRORS:
                 logger.exception("mobile_relay_desktop_register")
                 return JSONResponse(

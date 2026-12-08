@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
+
+import pytest
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
@@ -230,3 +233,61 @@ def test_completion_push_static_helper_swallows_push_exception(monkeypatch):
             "result": {"output": "已完成"},
         }
     )
+
+
+
+def test_relay_registration_port_contract_and_legacy_projection(monkeypatch, tmp_path):
+    from app.application.mobile_relay_ports import RelayInvalidPort
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'relay-port.db'}")
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+
+    @contextmanager
+    def test_db():
+        with session_factory.begin() as db:
+            yield db
+
+    monkeypatch.setattr(relay, "get_db", test_db)
+    service = relay.MobileRelayService()
+    good = service.register_desktop(
+        label="good", device_id="good", capabilities={"host": "192.0.2.5", "port": "5000"},
+    )
+    for invalid in ("bad", {"port": 5000}, [], True, -1, 65536, 1.5):
+        with pytest.raises(RelayInvalidPort):
+            service.register_desktop(
+                label="invalid", device_id="invalid",
+                capabilities={"host": "192.0.2.5", "port": invalid},
+            )
+    with test_db() as db:
+        assert db.execute(text("SELECT count(*) FROM mobile_relay_desktops")).scalar_one() == 1
+        assert json.loads(db.execute(text(
+            "SELECT capabilities_json FROM mobile_relay_desktops"
+        )).scalar_one())["port"] == 5000
+
+    old = service.register_desktop(label="legacy", device_id="legacy")
+    with test_db() as db:
+        db.execute(text(
+            "UPDATE mobile_relay_desktops SET capabilities_json = :caps WHERE relay_id = :id"
+        ), {"caps": json.dumps({"host": "192.0.2.6", "port": "bad", "codex": True}),
+            "id": old["relay_id"]})
+    for registered in (good, old):
+        bound = service.bind_mobile_by_account(
+            user_id=7, username="owner", pairing_code=registered["pairing_code"],
+            presence_scope="admin:tenant-a",
+        )
+        assert bound is not None
+        assert bound["relay_id"] == registered["relay_id"]
+    devices = {d["relay_id"]: d for d in service.list_presence_desktops(
+        user_id=7, presence_scope="admin:tenant-a",
+    )}
+    assert devices[good["relay_id"]]["local_base_url"] == "http://192.0.2.5:5000"
+    assert devices[old["relay_id"]]["local_base_url"] == ""
+    assert devices[old["relay_id"]]["capabilities"] == {"codex": True}
+    assert devices[old["relay_id"]]["relay_base_url"]
+    assert not service.list_presence_desktops(user_id=7, presence_scope="admin:tenant-b")
+    assert not service.list_presence_desktops(user_id=8, presence_scope="admin:tenant-a")
+    with test_db() as db:
+        raw = db.execute(text(
+            "SELECT capabilities_json FROM mobile_relay_desktops WHERE relay_id = :id"
+        ), {"id": old["relay_id"]}).scalar_one()
+        assert json.loads(raw)["port"] == "bad"

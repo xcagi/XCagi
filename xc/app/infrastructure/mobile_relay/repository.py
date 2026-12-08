@@ -16,6 +16,7 @@ from app.application.mobile_relay_ports import Database, Projection, Schema
 from app.domain.shared_services.mobile_relay_utils import (
     DESKTOP_ONLINE_LEASE_SECONDS,
     _lease_cutoff,
+    _relay_port,
     _row_dict,
     _token_hash,
     _utc_now,
@@ -269,9 +270,12 @@ def public_desktop(data: dict[str, Any]) -> dict[str, Any]:
         capabilities = {}
     public_key = str(data.get("desktop_public_key") or "").strip()
     host = str(capabilities.get("host") or "").strip()
-    port = int(capabilities.get("port") or 0)
+    port = _relay_port(capabilities.get("port"))
     local_base_url = ""
-    if host and host not in {"0.0.0.0", "::"}:
+    if port is None:
+        # Do not advertise a guessed local endpoint for a legacy invalid row.
+        capabilities = {k: v for k, v in capabilities.items() if k not in {"host", "port"}}
+    elif host and host not in {"0.0.0.0", "::"}:
         local_base_url = f"http://{host}{f':{port}' if port > 0 else ''}"
     status = data.get("status") or "pending"
     seen = data.get("last_seen_at") or ""

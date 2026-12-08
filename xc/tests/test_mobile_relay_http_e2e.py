@@ -65,6 +65,14 @@ def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path
 
     private_key = e2ee.generate_private_key_b64()
     public_key = e2ee.public_key_b64(private_key)
+    invalid_port_response = client.post(
+        "/api/mobile/v1/relay/desktop/register",
+        json={
+            "label": "invalid port", "device_id": "invalid-port",
+            "capabilities": {"host": "192.0.2.5", "port": "bad"},
+        },
+    )
+    assert invalid_port_response.status_code == 400
     registered_response = client.post(
         "/api/mobile/v1/relay/desktop/register",
         json={
