@@ -9,6 +9,7 @@ from app.application.group_chat.constants import _SUPER_EMPLOYEE_IDS
 from app.application.group_chat.employee_registry import (
     _FALLBACK_DEPARTMENTS,
     _FALLBACK_ENTERPRISE_DEPARTMENTS,
+    _active_group_members,
     _member_employee_id,
     _utc_now,
     _with_required_group_members,
@@ -31,8 +32,11 @@ class GroupDirectory:
         self.groups = groups
         self.mode = mode
         self.assistant_name = assistant_name
-        self.load_employees = load_employees
+        self._load_employees = load_employees
         self.load_departments = load_departments
+
+    def load_employees(self) -> Rows:
+        return _active_group_members(self._load_employees() or [])
 
     def backfill_department_members(self, groups: list[dict[str, Any]]) -> None:
         """按最新编制补齐部门群成员。
@@ -51,9 +55,7 @@ class GroupDirectory:
         target_keys = {GroupChatRepository.group_key(group) for group in targets}
         members_by_dept: dict[str, list[dict[str, Any]]] = {}
         try:
-            for emp in self.load_employees() or []:
-                if not isinstance(emp, dict):
-                    continue
+            for emp in self.load_employees():
                 dk = str(emp.get("department_key") or "").strip()
                 if not dk:
                     continue
@@ -126,9 +128,7 @@ class GroupDirectory:
             )
         members_by_dept: dict[str, list[dict[str, Any]]] = {}
         try:
-            for emp in self.load_employees() or [] if self.mode == "admin" else []:
-                if not isinstance(emp, dict):
-                    continue
+            for emp in self.load_employees() if self.mode == "admin" else []:
                 dk = str(emp.get("department_key") or "").strip()
                 if not dk:
                     continue
@@ -186,14 +186,12 @@ class GroupDirectory:
         按 ``employee_id`` 去重。``is_super`` 供前端打"超级员工"徽标用。
         """
         try:
-            raw = self.load_employees() or []
+            raw = self.load_employees()
         except RECOVERABLE_ERRORS:
             raw = []
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
         for emp in raw:
-            if not isinstance(emp, dict):
-                continue
             eid = str(emp.get("employee_id") or "").strip()
             if not eid or eid in seen:
                 continue

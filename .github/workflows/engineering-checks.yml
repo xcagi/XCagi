@@ -131,6 +131,8 @@ jobs:
       - name: Install the locked employee frontend compiler
         run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - name: Verify worksheet selection and submission receipts
         run: npm test -- src/composables/useChatOfficeDocking.test.ts src/components/chat/ChatOfficeDockingReview.test.ts src/api/salesContract.test.ts
         working-directory: xc/frontend
@@ -915,6 +917,16 @@ jobs:
         working-directory: xc/frontend
       - run: npm run build
         working-directory: xc/admin-console
+        env:
+          VITE_XCAGI_GIT_SHA: ${{ github.sha }}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Verify the installed admin build over loopback HTTP
+        working-directory: xc
+        env:
+          XCAGI_TEST_BUILT_ADMIN_SHA: ${{ github.sha }}
+        run: |
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/release_gate/test_installed_admin_candidate.py
       - run: npm run tokens:check && npm run build:strict
         working-directory: xc/frontend
       - run: npm run build

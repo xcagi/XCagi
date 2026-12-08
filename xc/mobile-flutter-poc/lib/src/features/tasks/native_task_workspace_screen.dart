@@ -30,7 +30,8 @@ class NativeTaskWorkspaceScreen extends StatefulWidget {
 class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
     with WidgetsBindingObserver {
   late final NativeWorkspaceSession _session;
-  Timer? _timer;
+  Timer? _timer, _deadlineTimer;
+  final _deadlineElapsed = ValueNotifier<bool>(false);
   String? _unconfirmedReadVersion;
   bool _foreground = true;
   int _lifecycleEpoch = 0;
@@ -105,6 +106,8 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _deadlineTimer?.cancel();
+    _deadlineElapsed.dispose();
     _session.dispose();
     super.dispose();
   }
@@ -123,6 +126,7 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
       // A response from before suspension cannot re-enable write controls.
       if (!_isCurrent(epoch)) return null;
       _readFailures = 0;
+      _watchDeadline(_question(task));
       setState(() {
         _task = task;
         _stale = !_foreground;
@@ -220,6 +224,31 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
   Map<String, Object?> _question(Map<String, Object?> task) =>
       _map(_map(_map(task['active_run'])['final_output'])['clarification']);
 
+  DateTime? _deadline(Map<String, Object?> question) =>
+      DateTime.tryParse('${_map(question['input_deadline'])['at'] ?? ''}');
+
+  bool _inputExpired(Map<String, Object?> question) {
+    final at = _deadline(question);
+    return question['input_status'] == 'input_expired' ||
+        (at != null && !DateTime.now().isBefore(at));
+  }
+
+  void _watchDeadline(Map<String, Object?> question) {
+    _deadlineTimer?.cancel();
+    _deadlineElapsed.value = _inputExpired(question);
+    final at = _deadline(question);
+    if (at != null && !_deadlineElapsed.value) {
+      _deadlineTimer = Timer(at.difference(DateTime.now()), () {
+        if (!mounted) return;
+        _deadlineElapsed.value = true;
+        setState(() {});
+      });
+    }
+  }
+
+  String _deadlineLabel(Map<String, Object?> question) =>
+      '补答截止 ${_deadline(question)?.toLocal()}${_inputExpired(question) ? ' · 已到期，请重新核对任务' : ''}';
+
   String _clarificationContext(Map<String, Object?> task) => jsonEncode([
         task['active_run_id'],
         _question(task),
@@ -240,6 +269,7 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
       }
       final question = _question(task),
           fields = _maps(_question(task)['fields']);
+      if (_inputExpired(question)) throw StateError('补答已到期，请重新核对任务');
       final runId = '${task['active_run_id'] ?? ''}',
           stepId = '${question['step_id'] ?? ''}';
       final waiting = _maps(_map(task['active_run'])['steps']).where((step) =>
@@ -272,6 +302,9 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text('${question['question'] ?? '请补充执行所需的信息'}'),
+                            if (_deadline(question) != null)
+                              ValueListenableBuilder<bool>(valueListenable: _deadlineElapsed,
+                                builder: (_, expired, child) => Text(_deadlineLabel(question))),
                             for (final field in fields)
                               TextFormField(
                                 onChanged: (value) =>
@@ -303,9 +336,11 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                   TextButton(
                       onPressed: () => Navigator.pop(context),
                       child: const Text('返回')),
-                  FilledButton(
-                      onPressed: () {
-                        if (form.currentState?.validate() != true) return;
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _deadlineElapsed,
+                    builder: (_, expired, child) => FilledButton(
+                      onPressed: expired ? null : () {
+                        if (_inputExpired(question) || form.currentState?.validate() != true) return;
                         Navigator.pop(context, <String, Object?>{
                           for (final field in fields)
                             '${field['key']}': field['type'] == 'string'
@@ -313,12 +348,13 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                                 : field['type'] == 'integer' ? int.parse(answers['${field['key']}']!.trim()) : num.parse(answers['${field['key']}']!.trim()),
                         });
                       },
-                      child: const Text('补充信息并继续')),
+                      child: const Text('补充信息并继续'))),
                 ],
               ));
       if (parameters == null || !_isCurrent(epoch)) return;
       final current = await _load();
       if (!_isCurrent(epoch) || current == null ||
+          _inputExpired(_question(current)) ||
           _clarificationContext(current) != signature ||
           _map(current['capabilities'])['approve'] != true) {
         throw StateError('待回答问题已变化，请重新打开填写');
@@ -575,8 +611,9 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                                         : () => _action(action.key),
                                     child: Text(action.value))
                           ]),
+                          if (_deadline(_question(task)) != null) Text(_deadlineLabel(_question(task))),
                           if (_question(task).isNotEmpty && _map(task['capabilities'])['approve'] == true)
-                            OutlinedButton(onPressed: _stale || _busy || _loading || _answeredContext == _clarificationContext(task) ? null : _clarify, child: const Text('补充任务信息')),
+                            OutlinedButton(onPressed: _stale || _busy || _loading || _inputExpired(_question(task)) || _answeredContext == _clarificationContext(task) ? null : _clarify, child: const Text('补充任务信息')),
                           if (active.isNotEmpty) ..._runWidgets(active),
                           if (runs.length > 1) ...[
                             const WeSectionCaption('执行历史'),

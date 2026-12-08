@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import multiprocessing
 import re
 import sys
 import time
@@ -256,6 +257,34 @@ def verify_mounted(root: Path) -> int:
     return len(urls)
 
 
+def _verify_url_command(base_url: str, git_sha: str, sha256: str, root: Path) -> None:
+    try:
+        receipt = verify_url(base_url, git_sha, sha256, root)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise SystemExit(f"[admin-release] {exc}") from exc
+    print(json.dumps(receipt, sort_keys=True), flush=True)
+
+
+def _verify_url_with_deadline(base_url: str, git_sha: str, sha256: str, root: Path) -> int:
+    # Socket timeouts bound an individual read. Supervise the complete, read-only
+    # HTTP command so a stalled resolver, response header or body cannot delay rollback.
+    check = multiprocessing.get_context("spawn").Process(
+        target=_verify_url_command, args=(base_url, git_sha, sha256, root)
+    )
+    deadline = time.monotonic() + _URL_VERIFY_BUDGET_SECONDS
+    check.start()
+    try:
+        check.join(max(0.0, deadline - time.monotonic()))
+        if check.exitcode is None:
+            raise ValueError("admin release URL verification exceeded its time budget")
+        return int(check.exitcode != 0)
+    finally:
+        if check.is_alive():
+            check.kill()
+        check.join()
+        check.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path)
@@ -282,7 +311,9 @@ def main() -> int:
         elif args.base_url:
             if args.root is None or not args.expected_git_sha or not args.expected_sha256:
                 raise ValueError("URL verification requires candidate root, Git and asset SHA")
-            result = verify_url(args.base_url, args.expected_git_sha, args.expected_sha256, args.root)
+            return _verify_url_with_deadline(
+                args.base_url, args.expected_git_sha, args.expected_sha256, args.root
+            )
         elif args.root is not None:
             result = verify_root(
                 args.root,

@@ -196,3 +196,23 @@ def test_cron_registration_is_explicit_and_uses_trusted_scope(cron_http, monkeyp
     assert not calls
     assert register.call_args.kwargs["enabled"] is True
     assert register.call_args.kwargs["runtime_context"]["_actor_authorization"] == {"trusted": True}
+
+
+def test_cron_failure_notice_is_an_explicit_registration_option(cron_http, monkeypatch):
+    from app.application.employee_runtime import scheduler
+
+    client, calls, _, _ = cron_http
+    register = Mock(return_value={"success": True, "registration_enabled": True})
+    monkeypatch.setattr(scheduler, "set_employee_cron_registration", register)
+    headers = {"x-session": "valid-admin"}
+    assert client.post("/cron/daily", headers=headers,
+        json={"notify_on_execution_failure": True}).status_code == 400
+    assert client.post("/cron/daily", headers=headers,
+        json={"schedule_enabled": True, "notify_on_execution_failure": "yes"}).status_code == 400
+    response = client.post("/cron/daily", headers=headers,
+        json={"schedule_enabled": True, "notify_on_execution_failure": True})
+    assert response.status_code == 200, response.text
+    assert not calls
+    assert register.call_count == 1
+    assert register.call_args.kwargs["notify_on_execution_failure"] is True
+    assert register.call_args.kwargs["runtime_context"]["_actor_authorization"] == {"trusted": True}

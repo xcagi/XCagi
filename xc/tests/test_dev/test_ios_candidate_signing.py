@@ -130,6 +130,7 @@ def test_ios_candidate_reuses_runner_only_signing_and_checks_real_ipa():
     [
         ("1.0.0", "10", True),
         ("1.0.0", "0010", True),
+        ("2.13.4", "0317", True),
         ("1.0.0", "0", False),
         ("1.0.0", "000", False),
         ("1.0.0.8", "10", False),
@@ -149,7 +150,12 @@ def test_ios_store_tuple_is_explicit_and_consumed_by_build_and_readback(marketin
     checked = subprocess.run(["bash", "-c", steps["Verify iOS store version inputs"]], env=env, cwd=root / "xc")
     assert (checked.returncode == 0) == accepted
     if accepted:
-        assert output.read_text() == "IOS_BUILD_NUMBER=10\n"
+        assert sorted(output.read_text().splitlines()) == [
+            f"IOS_BUILD_NUMBER={int(build)}",
+            f"IOS_MARKETING_VERSION={marketing}",
+        ]
+    else:
+        assert not output.exists() or not output.read_text()
     unsigned = steps["Prepare Flutter release"]
     verify = steps["Verify signed IPA"]
     assert '--build-name "$IOS_MARKETING_VERSION" --build-number "$IOS_BUILD_NUMBER"' in unsigned
