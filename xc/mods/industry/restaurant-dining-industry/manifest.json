@@ -1,9 +1,9 @@
 {
   "id": "restaurant-dining-industry",
   "name": "餐饮行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "餐桌档案、订桌单与翻台交接，可按时段预约和查回履约结果。",
+  "description": "餐桌档案、订桌、点餐厨房单与翻台交接；按时段预约并查回履约结果。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -27,7 +27,7 @@
   "industry": {
     "id": "餐饮",
     "name": "餐饮",
-    "description": "餐桌档案、订桌单、翻台交接",
+    "description": "餐桌档案、订桌单、点餐厨房单、翻台交接",
     "subsystems": {
       "products": {
         "label": "商品管理（ERP）",
@@ -129,8 +129,47 @@
           {
             "section": "deliveries",
             "field": "booking"
+          },
+          {
+            "section": "kitchen_orders",
+            "field": "booking",
+            "optional": true
           }
         ]
+      },
+      {
+        "id": "kitchen_orders",
+        "label": "点餐厨房单",
+        "states": [
+          "已下单",
+          "制作中",
+          "已出餐"
+        ],
+        "fields": [
+          {
+            "key": "booking",
+            "label": "订桌单编号",
+            "type": "text",
+            "ref": "bookings",
+            "requires_open": true
+          },
+          {
+            "key": "menu_item",
+            "label": "菜品业务编号",
+            "type": "text"
+          },
+          {
+            "key": "quantity",
+            "label": "份数",
+            "type": "positive_integer"
+          },
+          {
+            "key": "preparation",
+            "label": "制作要求（无特殊要求请填无）",
+            "type": "text"
+          }
+        ],
+        "allow_cancel_booking": true
       },
       {
         "id": "deliveries",
