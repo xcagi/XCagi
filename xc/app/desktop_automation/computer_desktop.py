@@ -24,7 +24,7 @@ from typing import Any
 
 from PIL import ImageChops
 
-from app.desktop_automation import control_grounding, windows_controls
+from app.desktop_automation import control_grounding, macos_controls, windows_controls
 from app.desktop_automation.drivers import MacDriver
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
@@ -34,6 +34,7 @@ _FIELDS = {
     "click": {"action", "x", "y", "button", "clicks"},
     "invoke_button": {"action", "automation_id"},
     "click_text": {"action", "text"},
+    "click_visual": {"action", "query", "x", "y"},
     "move": {"action", "x", "y", "duration"},
     "drag": {"action", "x", "y", "to_x", "to_y", "button", "duration"},
     "type": {"action", "text"},
@@ -285,10 +286,12 @@ class PyAutoGuiComputer:
             gui = self._load()
             observation, image = self._capture(gui)
             controls = None
-            if include_controls or (query is not None and platform.system() == "Windows"):
-                controls = windows_controls.inspect_window_controls()
+            system = platform.system()
+            if include_controls or (query is not None and system in {"Windows", "Darwin"}):
+                provider = macos_controls if system == "Darwin" else windows_controls
+                controls = provider.inspect_window_controls()
                 if controls is None and include_controls:
-                    return _failed("controls_unavailable", "无法读取前台窗口的 Windows 原生控件")
+                    return _failed("controls_unavailable", "无法读取前台窗口的原生控件")
                 if controls is not None:
                     observation["native_controls"] = controls
             if query is not None:
@@ -354,6 +357,18 @@ class PyAutoGuiComputer:
             action = step["action"]
             if set(step) - _FIELDS[action]:
                 raise _DesktopError("invalid_input", "桌面动作包含未知参数")
+            if action == "click_visual":
+                binding = expected.get("visual_target") or {}
+                try:
+                    digest = control_grounding.query_digest(step.get("query"))
+                except ValueError as exc:
+                    raise _DesktopError("invalid_input", "视觉目标描述无效") from exc
+                if (
+                    len(steps) != 1 or binding.get("query_sha256") != digest
+                    or _number(step.get("x"), 0, expected["input_width"] - 1) != binding.get("x")
+                    or _number(step.get("y"), 0, expected["input_height"] - 1) != binding.get("y")
+                ):
+                    raise _DesktopError("invalid_control", "视觉点击必须绑定已观察并获批的目标和坐标")
             if action == "click_text":
                 binding = expected.get("text_target") or {}
                 try:
@@ -546,6 +561,29 @@ class PyAutoGuiComputer:
             if any(_uses_clipboard(step) for step in steps):
                 self._clipboard_text()
             text_query = None
+            if steps[0]["action"] == "click_visual":
+                step = steps[0]
+                observed = self.observe(grounding_query=step["query"], grounding_mode="visual")
+                current = control_grounding.bind_visual_target(step["query"], observed)
+                original = expected["visual_target"]
+                if current is None or any(
+                    current.get(key) != original.get(key) for key in ("window_handle", "process_id")
+                ):
+                    return _failed("control_unavailable", "未能在原窗口重新定位视觉目标")
+                if not _same_observation(observed, expected):
+                    stale = _failed(
+                        "stale_observation", "画面已变化，请重新确认目标并审批新坐标",
+                        status="stale_observation",
+                    )
+                    # A replacement proposal needs positive evidence of the original window.
+                    if current.get("window_handle") and _same_observation(observed, expected, pixels=False):
+                        stale["fresh_observation"] = observed
+                    return stale
+                if current != original:
+                    return _failed("control_unavailable", "同一画面的两次预测不一致，请重新观察")
+                if "created_at" in expected and not 0 <= time.time() - expected["created_at"] <= 120:
+                    return _failed("stale_observation", "视觉复核期间快照已过期", status="stale_observation")
+                steps = [{"action": "click", "x": step["x"], "y": step["y"]}]
             if steps[0]["action"] == "click_text":
                 text_query = steps[0]["text"]
                 observed = self.observe(grounding_query=text_query)
@@ -554,7 +592,7 @@ class PyAutoGuiComputer:
                     return _failed("control_unavailable", "无法重新确认唯一文字目标")
                 original = expected["text_target"]
                 if current["source"] != original["source"] or (
-                    current["source"] == "uia" and current != original
+                    current["source"] in {"uia", "ax"} and current != original
                 ):
                     return _failed("control_unavailable", "定位来源、窗口或原生按钮身份已变化")
                 if not _same_observation(observed, expected) or current != original:
@@ -566,7 +604,7 @@ class PyAutoGuiComputer:
                         ),
                         "fresh_observation": observed,
                     }
-                if current["source"] == "uia":
+                if current["source"] in {"uia", "ax"}:
                     steps = [{"action": "invoke_button", "automation_id": current["automation_id"]}]
                 else:
                     steps = [{"action": "click", "x": current["x"], "y": current["y"]}]
@@ -607,7 +645,8 @@ class PyAutoGuiComputer:
                         started = True
                         return True
 
-                    invoked = windows_controls.invoke_observed_button(
+                    provider = macos_controls if platform.system() == "Darwin" else windows_controls
+                    invoked = provider.invoke_observed_button(
                         expected["window_handle"],
                         expected["process_id"],
                         step["automation_id"],

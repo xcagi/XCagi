@@ -624,10 +624,13 @@ def _seed_legacy_run(*, user_id="u1", runtime_context=None, write=False, enqueue
             nodes=[node],
         ),
         auto_execute=False,
+        persist=not enqueue,
     )
     if enqueue:
-        run = orchestrator.stage_run_for_dispatch(run.run_id, requested_by=user_id)
-        get_task_execution_repository().enqueue(run, requested_by=user_id)
+        run, created = get_agent_run_repository().create_task_run(
+            run, initial_only=False, queue=get_task_execution_repository()
+        )
+        assert created
     return run
 
 

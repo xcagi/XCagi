@@ -313,7 +313,7 @@ def get_employee_cron_jobs(
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.employee_runtime.scheduler_canonical import (
-        occurrence_stats, read_occurrence, registration_enabled,
+        occurrence_stats, read_occurrence, registration_details,
     )
     from app.application.employee_runtime.scheduler_scoped_admission import scoped_status
     from app.domain.task_lifecycle.results import execution_result_pending_state
@@ -324,7 +324,8 @@ def get_employee_cron_jobs(
     result = []
     for job in jobs:
         original = read_occurrence(job, runtime_context, repository)
-        registered = registration_enabled(job, runtime_context, repository)
+        registration = registration_details(job, runtime_context, repository)
+        registered = registration.get("registration_enabled")
         if original is not None:
             stats = occurrence_stats(job, runtime_context, repository)
             job.runs_total = stats["runs_total"]
@@ -345,7 +346,7 @@ def get_employee_cron_jobs(
             if pending:
                 job.next_run_at = None
         result.append({
-            **job.to_dict(),
+            **job.to_dict(), **registration,
             "registration_required": registered is not True and original is None and job.enabled,
             "registration_enabled": registered if registered is not None else original is not None,
             **({"result": original} if original is not None else {}),
@@ -360,12 +361,13 @@ def get_employee_cron_jobs(
     return result
 
 
-def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_context: dict[str, Any]) -> dict[str, Any]:
+def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_context: dict[str, Any], window: dict | None = None) -> dict[str, Any]:
     """Explicitly enroll or revoke an owner's daily schedule without running it."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
     from app.application.employee_runtime.scheduler_canonical import set_registration
+    from app.domain.employee.registration_window import InvalidRegistrationWindow
 
     with _lock:
         _ensure_jobs_locked()
@@ -376,11 +378,13 @@ def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_contex
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return {"success": False, "error_code": "employee_cron_storage_required"}
     try:
-        set_registration(job, runtime_context, enabled=enabled, repository=repository)
+        set_registration(job, runtime_context, enabled=enabled, repository=repository, window=window)
     except UnifiedTaskConflictError:
         logger.warning("employee cron registration refused job_id=%s", job_id, exc_info=True)
         return {"success": False, "error_code": "employee_cron_scope_conflict",
                 "message": "当前授权无法变更此定时登记"}
+    except InvalidRegistrationWindow:
+        return {"success": False, "error_code": "invalid_cron_window", "message": "有效期须为含时区的起止时间，结束须晚于开始"}
     return {"success": True, "job_id": job_id, "registration_enabled": enabled}
 
 

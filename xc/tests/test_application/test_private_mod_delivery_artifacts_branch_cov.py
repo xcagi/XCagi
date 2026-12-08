@@ -38,22 +38,14 @@ BASE = "app.application.private_mod_delivery_artifacts"
 
 def _async_client(
     *,
-    get_resp=None,
     request_resp=None,
-    get_error=None,
     request_error=None,
 ) -> AsyncMock:
     client = AsyncMock()
     client.__aenter__.return_value = client
     client.__aexit__.return_value = None
-    if get_error is not None:
-        client.get = AsyncMock(side_effect=get_error)
-    else:
-        client.get = AsyncMock(return_value=get_resp)
-    if request_error is not None:
-        client.request = AsyncMock(side_effect=request_error)
-    else:
-        client.request = AsyncMock(return_value=request_resp)
+    client.get = AsyncMock(return_value=None)
+    client.request = AsyncMock(return_value=request_resp, side_effect=request_error)
     return client
 
 
@@ -179,18 +171,6 @@ class TestCustomDeliveryRemoteJson:
             with pytest.raises(mod.DeliveryRemoteError, match="格式无效"):
                 await mod.custom_delivery_remote_json("tok", "/foo")
 
-    async def test_http_error_dict_detail(self):
-        assert "not found" in str(await _remote_error(404, {"detail": "not found"}))
-
-    async def test_http_error_dict_message_fallback(self):
-        assert "boom" in str(await _remote_error(500, {"message": "boom"}))
-
-    async def test_http_error_non_dict_uses_status(self):
-        assert "403" in str(await _remote_error(403, "plain"))
-
-    async def test_http_error_dict_empty_detail_uses_status(self):
-        assert "400" in str(await _remote_error(400, {"detail": ""}))
-
     @pytest.mark.parametrize(
         ("status", "body", "message"),
         [
@@ -201,17 +181,18 @@ class TestCustomDeliveryRemoteJson:
             (400, {"detail": ""}, "400"),
         ],
     )
+    @pytest.mark.parametrize("method", ["GET", "POST"])
     async def test_http_failure_raises_delivery_domain_error(
-        self, monkeypatch, status, body, message
+        self, monkeypatch, status, body, message, method
     ):
         response = httpx.Response(
-            status, json=body, request=httpx.Request("POST", "https://synthetic-market.invalid/foo")
+            status, json=body, request=httpx.Request(method, "https://synthetic-market.invalid/foo")
         )
         client = _async_client(request_resp=response)
         monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
         monkeypatch.setenv("XCAGI_MARKET_BASE_URL", "https://synthetic-market.invalid")
         with pytest.raises(mod.DeliveryRemoteError, match=message):
-            await mod.custom_delivery_remote_json("tok", "/foo", method="POST")
+            await mod.custom_delivery_remote_json("tok", "/foo", method=method)
 
     async def test_non_dict_ok_body_raises(self):
         assert "格式无效" in str(await _remote_error(200, [1, 2]))

@@ -54,6 +54,12 @@ class BrowserStep(BrowserInput):
     tab: BrowserTab | None = Field(
         default=None, description="Previously opened tab; defaults to main"
     )
+    chooser_origin: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2048,
+        description="For upload, click the approved top-level trigger at this exact origin",
+    )
     confirm: BrowserConfirm | None = None
     open_tab: BrowserTab | None = Field(
         default=None, description="Click opens a new popup under this unique tab name"
@@ -65,6 +71,10 @@ class BrowserStep(BrowserInput):
 
     @model_validator(mode="after")
     def action_arguments(self):
+        if self.chooser_origin is not None:
+            if self.action != "upload" or self.frame or self.open_tab or self.confirm:
+                raise ValueError("file chooser requires a top-level upload trigger")
+            canonical_origin(self.chooser_origin, configured=True)
         if self.confirm and (self.action != "click" or self.frame or self.open_tab):
             raise ValueError("native confirm must belong to a click on the selected top-level page")
         if self.open_tab is not None and (self.action != "click" or self.open_tab == "main"):

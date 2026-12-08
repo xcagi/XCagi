@@ -1,4 +1,4 @@
-"""The shipped HTTP entry delivers the deterministic reviewer through the Agent ledger."""
+"""The management queue admits new reviews and replays native receipts from earlier hosts."""
 
 from pathlib import Path
 
@@ -67,19 +67,71 @@ def admin_review(monkeypatch, tmp_path, trusted_actor):
     return actor, repo
 
 
+@pytest.fixture
+def historical_review(monkeypatch, tmp_path):
+    """Create a real pre-dispatch receipt using the old roster schema, then restore today's roster."""
+    from app.mod_sdk import duty_roster
+
+    # A legacy installation has the employee pack before it joins the management roster.
+    config = tmp_path / "pre-management"
+    config.mkdir()
+    (config / "duty_roster.json").write_text('{"schema_version": 1, "areas": {}}')
+
+    def publish(api, headers, inputs):
+        with monkeypatch.context() as previous_host:
+            previous_host.setattr(duty_roster, "resolve_fhd_config_dir", lambda: config)
+            duty_roster.load_duty_roster_document.cache_clear()
+            try:
+                return api.post(EMPLOYEE + "/run", headers=headers, json=inputs)
+            finally:
+                duty_roster.load_duty_roster_document.cache_clear()
+
+    return publish
+
+
+def test_new_architecture_review_queues_and_replays_the_authorized_original(runtime_entry, monkeypatch):
+    from app.db.models.user import Session as UserSession
+
+    state = runtime_entry
+    _platform_account(state)
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    headers = {**state.actor.headers, "Idempotency-Key": "architecture-review"}
+    with client() as api:
+        first = api.post(EMPLOYEE + "/run", headers=headers, json=REVIEW)
+    assert first.status_code == 202, first.text
+    receipt = first.json()
+    assert receipt["success"] is False and receipt["execution_state"] == "queued", receipt
+    parent = state.repository.get(receipt["run_id"])
+    assert parent.intent == "xiaox.runtime" and parent.metadata["management_dispatch_sha256"]
+    assert parent.metadata["_xiaox_input_data"]["employee_call"] == {
+        "employee_id": "top-architect", "task": "top-architect", "input": REVIEW,
+    }
+    assert state.queue.get(parent.run_id).state == "queued"
+    with client() as api:
+        replay = api.post(EMPLOYEE + "/run", headers=headers, json=REVIEW).json()
+        assert replay["deduplicated"] and replay["run_id"] == parent.run_id
+        assert replay["success"] is False and replay["execution_state"] == "queued"
+        assert api.post(EMPLOYEE + "/run", headers=headers, json={}).status_code == 409
+        with state.actor.factory.begin() as db:
+            db.delete(db.get(UserSession, state.actor.session_row_id))
+        assert api.post(EMPLOYEE + "/run", headers=headers, json=REVIEW).status_code == 401
+
+
 @pytest.mark.parametrize(
     "edges,expected", [([], "approved"), ([{"source": "api", "target": "missing"}], "rejected")]
 )
-def test_real_pack_review_and_restart_returns_original_contract(admin_review, edges, expected):
+def test_historical_pack_review_and_restart_returns_original_contract(
+    admin_review, historical_review, edges, expected
+):
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
 
     actor, repo = admin_review
     inputs = {"architecture": {**REVIEW["architecture"], "dependencies": edges}}
     with client() as api:
-        response = api.post(EMPLOYEE + "/run", headers=actor.headers, json=inputs)
+        response = historical_review(api, actor.headers, inputs)
     assert response.status_code == 200, response.text
     first = response.json()
-    assert first["success"] and first["data"]["ok"]
+    assert first["success"] and first["data"]["ok"], response.text
     result = first["data"]
     native_receipt = repo.get(first["run_id"]).final_output["admin_employee_receipt"]
     assert native_receipt["result"]["outputs"][0]["read_only"] is True
@@ -107,16 +159,16 @@ def test_real_pack_review_and_restart_returns_original_contract(admin_review, ed
     assert run.status == "completed" and len(run.steps) == len(run.tool_calls) == 1
 
 
-def test_invalid_input_and_replay_preserve_native_error(admin_review):
+def test_historical_invalid_input_and_replay_preserve_native_error(admin_review, historical_review):
     from app.db.models.user import Session as UserSession
 
     actor, repo = admin_review
     headers = {**actor.headers, "Idempotency-Key": "review-input"}
     with client() as api:
-        response = api.post(EMPLOYEE + "/run", headers=headers, json={})
+        response = historical_review(api, headers, {})
         assert response.status_code == 200, response.text
         first = response.json()
-        assert first["success"] is True and first["execution_state"] == "failed"
+        assert first["success"] is True and first["execution_state"] == "failed", response.text
         assert first["data"] == {
             "ok": False,
             "status": "failed",

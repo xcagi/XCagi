@@ -79,3 +79,22 @@ def admission_env(trusted_actor, monkeypatch):
     finally:
         set_agent_run_repository_for_tests(None)
         set_task_execution_repository_for_tests(None)
+
+
+@pytest.fixture
+def unknown_postgres_insert_count(monkeypatch):
+    """Exercise admission when the PostgreSQL driver cannot report an INSERT row count."""
+    from sqlalchemy.dialects.postgresql import Insert
+    from sqlalchemy.orm import Session
+
+    original_execute = Session.execute
+
+    def execute_with_unknown_rowcount(db, statement, *args, **kwargs):
+        result = original_execute(db, statement, *args, **kwargs)
+        if isinstance(statement, Insert) and statement.table.name == "agent_tasks":
+            # Preserve real PostgreSQL rows/transactions while ensuring no
+            # caller depends on its optional INSERT rowcount. SQLite is unchanged.
+            result.rowcount = -1
+        return result
+
+    monkeypatch.setattr(Session, "execute", execute_with_unknown_rowcount)

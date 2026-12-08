@@ -14,7 +14,7 @@ interface OrderItem {
   amount: number
 }
 
-interface PurchaseOrder {
+export interface PurchaseOrder {
   id: number
   order_no: string
   supplier_id: number | string
@@ -27,7 +27,7 @@ interface PurchaseOrder {
   status: string
 }
 
-interface InboundRecord {
+export interface InboundRecord {
   id: number
   inbound_no: string
   supplier_name: string
@@ -36,7 +36,7 @@ interface InboundRecord {
   status: string
 }
 
-interface Supplier {
+export interface Supplier {
   id: number
   code: string
   name: string
@@ -49,7 +49,7 @@ interface Supplier {
   remark: string
 }
 
-interface Product {
+export interface Product {
   id: number
   name: string
   price: number

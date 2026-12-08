@@ -13,17 +13,17 @@ class UnifiedTaskPlanMixin:
     if TYPE_CHECKING:
         _repo: Any
 
-    def start_run_from_plan(
-        self,
-        *,
-        user_id: str,
-        message: str,
-        plan: PlanGraph,
-        runtime_context: dict[str, Any] | None = None,
-        auto_execute: bool = True,
-        persist: bool = True,
-    ) -> AgentRun:
-        raise NotImplementedError
+        def start_run_from_plan(
+            self,
+            *,
+            user_id: str,
+            message: str,
+            plan: PlanGraph,
+            runtime_context: dict[str, Any] | None = None,
+            auto_execute: bool = True,
+            persist: bool = True,
+            stage_approval: bool = False,
+        ) -> AgentRun: ...
 
     def get_run(self, run_id: str) -> AgentRun | None:
         return cast("AgentRun | None", self._repo.get(run_id))
@@ -128,25 +128,30 @@ class UnifiedTaskPlanMixin:
         persist: bool = True,
     ) -> AgentRun:
         """Create a durable task at a real approval checkpoint."""
-        run = self.start_run_from_plan(
+        return self.start_run_from_plan(
             user_id=user_id,
             message=message,
             plan=plan,
             runtime_context=runtime_context,
             auto_execute=False,
             persist=persist,
+            stage_approval=True,
         )
+
+    @staticmethod
+    def _stage_first_task_approval(
+        run: AgentRun, plan: PlanGraph, runtime_context: dict[str, Any] | None
+    ) -> None:
         if run.status != "queued":
-            return cast("AgentRun", run)
+            return
         step = next((item for item in run.steps if item.status == "pending"), None)
         if step is None:
-            return cast("AgentRun", run)
+            return
         from app.application.agent_orchestrator.run_repair import RunRepair
 
-        auto_mode = str((runtime_context or {}).get("chat_approval_mode") or "").strip() in {"auto", "full"}
-        if auto_mode and RunRepair.can_auto_execute(step, runtime_context):
-            # 自动审批模式：共享自治策略已授权，不留审批断点，交给调用方派发。
-            return cast("AgentRun", self._repo.save(run)) if persist else run
+        approval_mode = str((runtime_context or {}).get("chat_approval_mode") or "").strip()
+        if approval_mode in {"auto", "full"} and RunRepair.can_auto_execute(step, runtime_context):
+            return
         step.status = "waiting_user"
         run.status = "waiting_user"
         run.metadata["task_model"] = {
@@ -166,7 +171,6 @@ class UnifiedTaskPlanMixin:
                 "action": step.action,
             },
         )
-        return cast("AgentRun", self._repo.save(run)) if persist else run
 
 
 __all__ = ["UnifiedTaskPlanMixin"]

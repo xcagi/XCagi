@@ -16,11 +16,17 @@ from app.utils.logging.audit_sanitizer import sanitize_audit_record
 logger = logging.getLogger(__name__)
 
 
+def _approval_number_sql(dialect_name: str) -> str:
+    if dialect_name == "postgresql":
+        return "(payload ->> 'request_no')"
+    return "json_extract(CASE WHEN json_valid(payload) THEN payload END, '$.request_no')"
+
+
 def ensure_ai_action_audit_table(bind=None) -> None:
     """若不存在则创建 ai_action_audit 表（PostgreSQL / SQLite）。"""
     bind = bind if bind is not None else engine
-    url = str(bind.url).lower()
-    if "postgresql" in url or "postgres" in url:
+    postgres = bind.dialect.name == "postgresql"
+    if postgres:
         ddl = """
         CREATE TABLE IF NOT EXISTS ai_action_audit (
             id BIGSERIAL PRIMARY KEY,
@@ -40,9 +46,36 @@ def ensure_ai_action_audit_table(bind=None) -> None:
             payload TEXT
         );
         """
+    number = _approval_number_sql(bind.dialect.name)
+    concurrently = "CONCURRENTLY " if postgres else ""
+    index = text(
+        f"CREATE INDEX {concurrently}IF NOT EXISTS ix_ai_action_approval_submission "
+        f"ON ai_action_audit (actor, {number}) WHERE action='approval.submit'"
+    )
     with bind.begin() as conn:
         conn.execute(text(ddl))
+        if not postgres:
+            conn.execute(index)
+    if postgres:
+        # Permit audit writes throughout the first build on existing installations.
+        with bind.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(index)
     logger.info("ai_action_audit 表已就绪")
+
+
+def has_approval_submission(db, actor: int, request_no: str) -> bool:
+    """The original submit audit survives applicant-owned physical cleanup."""
+    number = _approval_number_sql(db.get_bind().dialect.name)
+    return (
+        db.scalar(
+            text(
+                "SELECT 1 FROM ai_action_audit WHERE action='approval.submit' "
+                f"AND actor=:actor AND {number}=:request_no LIMIT 1"
+            ),
+            {"actor": str(actor), "request_no": request_no},
+        )
+        is not None
+    )
 
 
 def _clean_payload(payload):

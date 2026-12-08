@@ -230,6 +230,17 @@ def execute_browser(action: str, params: dict, context: dict) -> dict:
             "message": "浏览器任务的参数、身份、审批或站点配置未通过校验，未执行。",
         }
 
+    def recheck_upload(index: int) -> None:
+        step = request.steps[index].model_dump(exclude_none=True)
+        tenant_id = str(context["tenant_id"])
+        if canonical_origin(step["chooser_origin"], configured=True) not in allowed_origins(
+            tenant_id
+        ):
+            raise PermissionError("upload destination is no longer approved")
+        _uploads({"steps": [step]}, int(actor.id), tenant_id)
+        if step["files"] != plan["steps"][index]["files"]:
+            raise PermissionError("upload artifact changed after approval")
+
     def recheck_authority() -> None:
         require_surface_authority(
             "browser", action, params, context, approval_required=action == "execute"
@@ -249,6 +260,11 @@ def execute_browser(action: str, params: dict, context: dict) -> dict:
                     deadline_monotonic=time.monotonic() + budget,
                     executable_path=os.environ.get("XCAGI_BROWSER_EXECUTABLE") or None,
                     before_action=recheck_authority,
+                    **(
+                        {"recheck_upload": recheck_upload}
+                        if any("chooser_origin" in step for step in plan.get("steps", []))
+                        else {}
+                    ),
                 )
             )
             from app.application.agent_orchestrator.verification_surface import (

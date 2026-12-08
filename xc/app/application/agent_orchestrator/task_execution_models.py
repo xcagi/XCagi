@@ -150,6 +150,33 @@ def same_execution_run(run: AgentRun | None, execution: Any) -> bool:
     )
 
 
+class ExecutionControlConflict(ValueError):
+    """A scoped command conflicts with the original execution receipt."""
+
+
+class ExecutionIdentityConflict(ExecutionControlConflict):
+    """The stored queue row cannot be controlled by this run."""
+
+
+def require_execution_identity(run: AgentRun, row: Any) -> None:
+    if row is not None and not same_execution_run(run, row):
+        raise ExecutionIdentityConflict("执行回执与原任务身份不一致，请核对原任务")
+
+
+def cancellation_preserves_unknown(row: Any) -> bool:
+    from app.domain.task_lifecycle.adapters import (
+        canonical_execution_state,
+        execution_transition_allowed,
+    )
+
+    state = canonical_execution_state(row.state)
+    if state == "unknown":
+        return True
+    if not execution_transition_allowed(state, "cancelled"):
+        raise ExecutionControlConflict("已有执行回执不允许取消，请核对原任务")
+    return False
+
+
 def _approval_timeout_run(
     run: AgentRun | None, execution: Any, *, current: str, requested_at: str
 ) -> AgentRun | None:
@@ -326,6 +353,7 @@ class TaskExecutionRepository(Protocol):
         state: str,
         *,
         error_code: str = "",
+        expected_run: AgentRun | None = None,
     ) -> AgentTaskExecution | None: ...
 
     def lifecycle(self, run_id: str) -> dict[str, object]: ...

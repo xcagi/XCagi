@@ -19,6 +19,8 @@ from app.application.agent_orchestrator.task_execution_models import (
     _deadline,
     approval_deadline_elapsed,
     approval_request_time,
+    cancellation_preserves_unknown,
+    require_execution_identity,
     same_execution_run,
 )
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
@@ -257,6 +259,7 @@ class SQLAlchemyTaskExecutionRepository:
             from app.domain.task_lifecycle.control import TaskLifecycleError
 
             raise TaskLifecycleError("原任务已存在执行队列，不能作为首次入队")
+        require_execution_identity(run, record)
         previous = str(record.state) if record is not None else "created"
         if record is None:
             record = AgentTaskExecutionRecord(
@@ -288,6 +291,9 @@ class SQLAlchemyTaskExecutionRepository:
                 db.query(AgentTaskExecutionRecord)
                 .filter_by(
                     run_id=run.run_id,
+                    user_id=record.user_id,
+                    tenant_id=record.tenant_id,
+                    task_id=record.task_id,
                     state=record.state,
                     execution_count=record.execution_count,
                     updated_at=record.updated_at,
@@ -694,8 +700,9 @@ class SQLAlchemyTaskExecutionRepository:
         state: str,
         *,
         error_code: str = "",
+        expected_run: AgentRun | None = None,
     ) -> AgentTaskExecution | None:
-        return self._transition(run_id, state, error_code=error_code)
+        return self._transition(run_id, state, error_code=error_code, expected_run=expected_run)
 
     def reconcile_xiaox_receipts(self, run_repository: Any, previous: AgentRun) -> AgentRun | None:
         from app.application.agent_orchestrator.resume_transaction import reconcile_xiaox_receipts
@@ -718,6 +725,7 @@ class SQLAlchemyTaskExecutionRepository:
         *,
         error_code: str,
         session: Session | None = None,
+        expected_run: AgentRun | None = None,
         owner_id: str = "",
         require_claim: bool = False,
         execution_count: int | None = None,
@@ -750,8 +758,13 @@ class SQLAlchemyTaskExecutionRepository:
                 settle_target,
             )
 
+            if expected_run is not None:
+                require_execution_identity(expected_run, existing)
             if existing is None:
                 return None
+            scoped_cancel = expected_run is not None and state == "cancelled"
+            if scoped_cancel and cancellation_preserves_unknown(existing):
+                return self._to_model(existing)
             if require_claim and (
                 existing.state not in LEASED_STATES
                 or existing.lease_owner != owner_id
@@ -877,7 +890,17 @@ class SQLAlchemyTaskExecutionRepository:
             # Ownership must be checked by the UPDATE itself. Reading the owner
             # then flushing an ORM object permits an expired worker to overwrite
             # a claim acquired by another process between those two operations.
+            if expected_run is not None:
+                query = query.filter_by(
+                    user_id=existing.user_id, tenant_id=existing.tenant_id, task_id=existing.task_id
+                )
             if query.update(values, synchronize_session=False) != 1:
+                if scoped_cancel:
+                    from app.application.agent_orchestrator.task_execution_models import (
+                        ExecutionControlConflict,
+                    )
+
+                    raise ExecutionControlConflict("执行回执已变化，请刷新后核对原任务")
                 return None
             from app.application.agent_runtime.verification_budget import observe_queue_time
 

@@ -10,6 +10,15 @@ from PIL import Image
 
 from app.application.computer_use import ComputerUseService
 from app.desktop_automation import computer_desktop, visual_grounding
+from tests.fixtures.computer_use_runtime import (
+    agent_setup as agent_setup,
+)
+from tests.fixtures.computer_use_runtime import (
+    request_desktop_effect,
+)
+from tests.fixtures.computer_use_runtime import (
+    trusted_actor as trusted_actor,
+)
 
 
 @pytest.fixture
@@ -57,7 +66,120 @@ def test_service_dispatches_only_explicit_visual_query_and_returns_a_candidate(
     }
     snapshot = service._read(service._path("test-owner", "observation", result["snapshot_id"]))
     assert "text_target" not in snapshot and "data_url" not in snapshot
+    assert snapshot["visual_target"] == {
+        "query_sha256": computer_desktop.control_grounding.query_digest("gear"),
+        "x": 8,
+        "y": 6,
+    }
     predictor.assert_called_once()
+    gui.click.assert_not_called()
+
+
+def test_approved_visual_point_runs_once_and_receipt_is_reusable(screen, agent_setup, monkeypatch):
+    computer, gui, _, _, predictor = screen
+    agent, _, actor = agent_setup
+    monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: computer))
+    service = ComputerUseService()
+    observed = service.invoke(
+        "computer_observe", {"grounding_query": "gear", "grounding_mode": "visual"}, actor
+    )
+    params = {
+        "request_id": "confirm-gear",
+        "target": "desktop",
+        "snapshot_id": observed["snapshot_id"],
+        "steps": [{"action": "click_visual", "query": "gear", "x": 8, "y": 6}],
+        "verification": {"pixels": [{"x": 1, "y": 1, "rgb": [255, 255, 255]}]},
+    }
+    waiting = request_desktop_effect(agent, actor, params)
+    gui.click.assert_not_called()
+    assert predictor.call_count == 1
+    checked = agent.continue_run(
+        waiting.run_id, approved_by="reviewer", approved_step_id=waiting.steps[0].step_id
+    )
+    assert checked and checked.tool_calls
+    result = service.invoke("computer_result", {"request_id": "confirm-gear"}, actor)
+    assert result["verified"] is True and result["steps_completed"] == 1
+    assert result["verification"]["business_verified"] is False and predictor.call_count == 2
+    gui.click.assert_called_once_with(8, 6, button="left", clicks=1)
+
+
+@pytest.mark.parametrize(
+    "change", ["query", "approved_point", "new_point", "changed_screen", "ocr", "expired"]
+)
+def test_visual_click_rejects_target_drift_before_input(screen, change):
+    computer, gui, frame, ocr, predictor = screen
+    observed = computer.observe(grounding_query="gear", grounding_mode="visual")
+    expected = {
+        **observed,
+        "visual_target": computer_desktop.control_grounding.bind_visual_target("gear", observed),
+    }
+    step = {"action": "click_visual", "query": "gear", "x": 8, "y": 6}
+    if change == "query":
+        step["query"] = "other"
+    elif change == "approved_point":
+        step["x"] = 7
+    elif change == "new_point":
+        predictor.return_value = ("Action: click(start_box='(28,42)')", (112, 84))
+    elif change == "changed_screen":
+        frame.putpixel((0, 0), (1, 2, 3))
+    elif change == "ocr":
+        ocr.return_value = {"source": "local_ocr", "status": "candidate"}
+    else:
+        expected["created_at"] = 1
+    result = computer.execute([step], None, expected, cancelled=lambda: False)
+    assert result["executed"] is False and result["steps_completed"] == 0
+    assert "fresh_observation" not in result
+    gui.click.assert_not_called()
+
+
+@pytest.mark.parametrize("switch_window", [False, True])
+def test_moved_visual_point_can_only_be_proposed_for_original_window(
+    screen, agent_setup, monkeypatch, switch_window
+):
+    computer, gui, frame, _, predictor = screen
+    agent, _, actor = agent_setup
+    native = {
+        "window_handle": 31,
+        "process_id": 203,
+        "input_size": [16, 12],
+        "controls": [],
+        "truncated": False,
+    }
+    monkeypatch.setattr(computer_desktop.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        computer_desktop.windows_controls, "inspect_window_controls", lambda: native
+    )
+    monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: computer))
+    service = ComputerUseService()
+    observed = service.invoke(
+        "computer_observe", {"grounding_query": "gear", "grounding_mode": "visual"}, actor
+    )
+    params = {
+        "request_id": "moved-gear",
+        "target": "desktop",
+        "snapshot_id": observed["snapshot_id"],
+        "steps": [{"action": "click_visual", "query": "gear", "x": 8, "y": 6}],
+    }
+    waiting = request_desktop_effect(agent, actor, params)
+    if switch_window:
+        native["window_handle"] = 32
+    frame.putpixel((0, 0), (1, 2, 3))
+    predictor.return_value = ("Action: click(start_box='(28,42)')", (112, 84))
+    stopped = agent.continue_run(
+        waiting.run_id, approved_by="reviewer", approved_step_id=waiting.steps[0].step_id
+    )
+    assert stopped and len(stopped.tool_calls) == 1
+    result = service.invoke("computer_result", {"request_id": "moved-gear"}, actor)
+    assert result["steps_completed"] == 0 and result["executed"] is False
+    if switch_window:
+        assert result["code"] == "control_unavailable" and "recovery" not in result
+    else:
+        from app.domain.task_lifecycle.results import execution_result_proven_not_executed
+
+        assert execution_result_proven_not_executed(stopped.steps[0].output)
+        assert result["recovery"]["status"] == "new_approval_required"
+        assert result["recovery"]["candidate"] == {"x": 4, "y": 6}
+        assert result["recovery"]["snapshot_id"] != observed["snapshot_id"]
     gui.click.assert_not_called()
 
 

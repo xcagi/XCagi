@@ -419,6 +419,42 @@ def test_upload_resolves_only_verified_owned_artifacts(harness, monkeypatch, sou
         assert result["success"] is False and not harness.calls
 
 
+@pytest.mark.parametrize("change", ["corrupt", "tenant", "origin"])
+def test_file_chooser_rechecks_artifact_and_destination_before_delivery(
+    harness, monkeypatch, change
+):
+    reference = harness.upload()
+    params = execute_params()
+    params["steps"] = [
+        {
+            "action": "upload",
+            "locator": {"label": "Evidence"},
+            "chooser_origin": "https://allowed.example",
+            "files": [reference],
+        }
+    ]
+    _, step, context = harness.task(params=params)
+
+    def change_at_click(plan, options):
+        if change == "corrupt":
+            artifact_files.artifact_path(reference["run_id"], reference["artifact_id"]).write_bytes(
+                b"changed"
+            )
+        elif change == "tenant":
+            run = harness.repository.get(reference["run_id"])
+            run.metadata["runtime_context"]["tenant_id"] = "8"
+            harness.repository.save(run)
+        else:
+            monkeypatch.setenv("XCAGI_BROWSER_ALLOWED_ORIGINS", "{}")
+        options["recheck_upload"](0)
+        raise AssertionError("changed upload authorization was accepted")
+
+    harness.behavior["build"] = change_at_click
+    result = AgentToolExecutor().execute(step, runtime_context=context)
+    assert result["success"] is False
+    assert len(harness.calls) == 1
+
+
 @pytest.mark.parametrize(
     "damage", ["escape", "symlink", "digest", "oversize", "size", "missing_size"]
 )

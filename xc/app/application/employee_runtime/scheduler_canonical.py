@@ -27,6 +27,9 @@ from app.application.agent_orchestrator.unified_task import (
     _assert_reused_run_scope,
 )
 from app.application.agent_orchestrator.worker_repository import assert_shared_task_storage
+from app.domain.employee.registration_window import (
+    registered_weekdays_match, weekdays_match, window_fields, window_state,
+)
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.results import execution_result_outcome_unknown
@@ -448,7 +451,7 @@ def _publish_occurrence(
             registration = _registration_record(db, job, context, lock=True)
             if registration is not None:
                 _assert_registration_matches(
-                    registration, context, scheduled_for, registration_generation, job=job,
+                    registration, context, scheduled_for, registration_generation, job=job, new_admission=True,
                 )
         query = db.query(AgentTaskRecord).filter_by(
             tenant_id=descriptor.tenant_id,
@@ -488,8 +491,8 @@ def _publish_occurrence(
             original = repository._record_to_run(saved) if saved is not None else None
         if original is not None:
             _assert_original(original, job, context)
-            if automatic and registration is None and not _weekdays_match(
-                original.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job,
+            if automatic and registration is None and not weekdays_match(
+                original.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job.weekdays,
             ):
                 raise UnifiedTaskConflictError("星期范围已变更，需要账号重新登记")
             if automatic and (
@@ -631,28 +634,17 @@ def _registration_generation(record: dict[str, Any]) -> str:
     ]))
 
 
-def _weekdays_match(value: Any, job: EmployeeCronJob) -> bool:
-    """Old registrations are daily; malformed persisted scopes fail closed."""
-    return (
-        isinstance(value, list)
-        and all(type(day) is int for day in value)
-        and value == list(job.weekdays)
-    )
-
-
-def _registered_weekdays_match(record: dict[str, Any], job: EmployeeCronJob) -> bool:
-    return _weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), job)
-
-
 def _assert_registration_matches(row, context: dict[str, Any], scheduled_for: datetime,
-                                 generation: str, *, job: EmployeeCronJob) -> None:
+                                 generation: str, *, job: EmployeeCronJob, new_admission: bool = False) -> None:
     from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
 
     record = _registration_payload(row)
     try:
         valid = (
             record.get("enabled") is True
-            and _registered_weekdays_match(record, job)
+            and registered_weekdays_match(record, job.weekdays)
+            and window_state(record, scheduled_for) == "active"
+            and (not new_admission or window_state(record, datetime.now(UTC)) == "active")
             and bool(generation)
             and _registration_generation(record) == generation
             and record.get("scope_hash") == authorization_scope_hash(context)
@@ -664,19 +656,25 @@ def _assert_registration_matches(row, context: dict[str, Any], scheduled_for: da
         raise UnifiedTaskConflictError("定时登记已停用、尚未到期或授权范围发生变化")
 
 
-def registration_enabled(job: EmployeeCronJob, context: dict[str, Any],
-                         repository: SQLAlchemyAgentRunRepository) -> bool | None:
+def registration_details(job, context, repository):
     _assert_context(context)
     with repository.transaction(read_only=True) as db:
         row = _registration_record(db, job, context)
         if row is None:
-            return None
+            return {}
         record = _registration_payload(row)
-        return record.get("enabled") is True and _registered_weekdays_match(record, job)
+        enabled = record.get("enabled") is True and registered_weekdays_match(record, job.weekdays)
+        return {"registration_enabled": enabled, "effective_start": record.get("effective_start"),
+                "effective_end": record.get("effective_end"),
+                "registration_status": window_state(record, datetime.now(UTC)) if enabled else "disabled"}
+
+
+def registration_enabled(job, context, repository):
+    return registration_details(job, context, repository).get("registration_enabled")
 
 
 def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
-                     enabled: bool, repository: SQLAlchemyAgentRunRepository) -> None:
+                     enabled: bool, repository: SQLAlchemyAgentRunRepository, window: dict | None = None) -> None:
     """Persist opt-in/out in the existing reserved host preference table; no task is executed."""
     from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
@@ -715,11 +713,13 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
         _lock_preference_write(db, owner, _REGISTRATION_KEY)
         row = _registration_record(db, job, context, lock=True)
         old = _registration_payload(row)
+        bounds = window_fields(old, window) if enabled else {k: old.get(k) for k in ("effective_start", "effective_end")}
         # Renewing the same enrollment must not erase an already due occurrence.
         unchanged = (
             enabled and old.get("enabled") is True
+            and all(old.get(key) == value for key, value in bounds.items())
             and old.get("scope_hash") == scope_hash
-            and _registered_weekdays_match(old, job)
+            and registered_weekdays_match(old, job.weekdays)
             and isinstance(old.get("registered_at"), str)
         )
         registered_at = old["registered_at"] if unchanged else datetime.now(UTC).isoformat()
@@ -728,7 +728,7 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
             "enabled": enabled, "job_id": job.job_id, "employee_id": job.employee_id,
             "registered_at": registered_at, "scope_hash": scope_hash, "generation": generation,
             "weekdays": list(job.weekdays),
-            "context": safe if enabled else {},
+            "context": safe if enabled else {}, **bounds,
         }, allow_nan=False)
         if row is None:
             db.add(UserPreference(user_id=owner, preference_key=_REGISTRATION_KEY,
@@ -756,7 +756,9 @@ def registered_contexts(
                 continue
             if (
                 item.get("enabled") is True and job.next_run_at is not None
-                and _registered_weekdays_match(item, job)
+                and registered_weekdays_match(item, job.weekdays)
+                and window_state(item, job.next_run_at) == "active"
+                and window_state(item, datetime.now(UTC)) == "active"
             ):
                 context = item.get("context")
                 try:
@@ -789,7 +791,7 @@ def registered_contexts(
                 context = run.metadata["runtime_context"]
                 if (
                     job.weekdays == (1, 2, 3, 4, 5, 6, 7)
-                    and _weekdays_match(run.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job)
+                    and weekdays_match(run.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job.weekdays)
                     and _REGISTRATION_PREFIX + task_id(job, context) not in registrations
                 ):
                     contexts.append(copy.deepcopy(context))

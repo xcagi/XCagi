@@ -548,13 +548,15 @@ const startVoiceCallFromHost = () => {
 const registerVoiceChatBridge = () => {
   voiceChatBridge.value = {
     messages,
-    send: (text: string) => chatSendMessage(text),
+    sendMessage: chatSendMessage,
     isLoading,
+    isStreamingReply,
+    loadingProgressText,
   }
 }
 const unregisterVoiceChatBridge = () => {
   if (voiceChatBridge.value?.messages !== messages) return
-  voiceChatBridge.value = { messages: null, send: null, isLoading: null }
+  voiceChatBridge.value = null
 }
 onMounted(registerVoiceChatBridge)
 onActivated(registerVoiceChatBridge)

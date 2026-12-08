@@ -32,6 +32,7 @@ from app.application.workflow.workflow_types import PlanGraph, WorkflowNode, pla
 from app.db.models.agent import AgentRunRecord
 from app.domain.task_lifecycle.results import execution_result_proven_not_executed
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.recovery_adoption import inject_sql_snapshot, pending_adoption
 from tests.fixtures.result_verification import _runtime
 from tests.test_application.test_tool_execution_deadline import (
     isolated_circuit_state as isolated_circuit_state,
@@ -459,7 +460,7 @@ def test_late_original_outcome_withdraws_advice_once_and_survives_restart(recove
         withdrawn.metadata["recovery_learning"]
     )
     healthy_source.events = copy.deepcopy(withdrawn.events)
-    _inject_sql_snapshot(facts, healthy_source)
+    inject_sql_snapshot(facts, healthy_source)
     assert effective_recovery_strategy(facts.reopen(), target) == {}
     observe_recovery_learning(facts.reopen(), facts.repository.get(source_id))
     assert len(_events(facts.repository, source_id, "recovery.strategy_withdrawn")) == 1
@@ -541,90 +542,18 @@ def test_native_recovery_reads_independent_recommendation_and_withdraws_on_degra
     assert len(_events(reopened, advice["source_run_id"], "recovery.strategy_withdrawn")) == 1
 
 
-def _pending_adoption(facts, source, previous, *, rename=False):
-    """Run the real host binder against original SQL facts; execute no new effect."""
-    candidate = copy.deepcopy(previous)
-    original = candidate.steps[0]
-    source_history = source.metadata["plan_revision"]["history"][-1]
-    proposal = copy.deepcopy(source_history["proposal"])
-    identities = {
-        node["node_id"]: f"renamed-node-{index}" if rename else node["node_id"]
-        for index, node in enumerate(proposal["nodes"])
-    }
-    source_slot = next(iter(proposal["replacements"]))
-    old_group = proposal["replacements"][source_slot]
-    old_output = proposal["output_sources"][source_slot]
-    for node in proposal["nodes"]:
-        node["node_id"] = identities[node["node_id"]]
-        node["depends_on"] = [identities[value] for value in node.get("depends_on") or []]
-        if node.get("next"):
-            node["next"] = identities[node["next"]]
-        if node["action"] == original.action:
-            node["params"] = copy.deepcopy(original.params)
-    proposal["replacements"] = {original.node_id: [identities[identity] for identity in old_group]}
-    proposal["output_sources"] = {original.node_id: identities[old_output]}
-    candidate.metadata["plan_revision"] = {
-        "version": 1,
-        "superseded_step_ids": [original.step_id],
-        "history": [
-            {
-                "base_version": 0,
-                "version": 1,
-                "plan": copy.deepcopy(previous.metadata["plan"]),
-                "proposal": proposal,
-                "local_failure": {
-                    "failures": [
-                        classify_local_failure(previous, previous.steps[0]).model_dump(mode="json")
-                    ],
-                    "preserved_results": [],
-                },
-            }
-        ],
-    }
-    candidate.metadata["plan"] = {
-        **copy.deepcopy(previous.metadata["plan"]),
-        "nodes": copy.deepcopy(proposal["nodes"]),
-    }
-    original.status = "skipped"
-    candidate.steps.extend(
-        AgentStep(
-            node_id=node["node_id"],
-            tool_id=node["tool_id"],
-            action=node["action"],
-            params=copy.deepcopy(node.get("params") or {}),
-            depends_on=list(node.get("depends_on") or []),
-        )
-        for node in proposal["nodes"]
-    )
-    candidate.status = "queued"
-    before = copy.deepcopy(facts.repository.get(previous.run_id).to_dict())
-    bind_recovery_strategy(facts.repository, candidate, previous)
-    assert facts.repository.get(previous.run_id).to_dict() == before
-    return candidate
-
-
-def _inject_sql_snapshot(facts, snapshot):
-    """Simulate damaged durable evidence, not an authorized plan publication."""
-    with facts.factory.begin() as db:
-        record = db.get(AgentRunRecord, snapshot.run_id)
-        assert record is not None
-        assert record.user_id == snapshot.user_id
-        record.status = snapshot.status
-        record.payload_json = json.dumps(snapshot.to_dict(), ensure_ascii=False)
-
-
 @pytest.mark.parametrize("damage", ["missing-history", "changed-method"])
 def test_damaged_adoption_history_withdraws_original_sql_advice(recovery_facts, damage):
     facts = recovery_facts
     _, previous, advice = _qualify(facts)
     source = facts.repository.get(advice["source_run_id"])
-    pending = _pending_adoption(facts, source, previous)
+    pending = pending_adoption(facts, source, previous)
     adopted = [event for event in pending.events if event.event_type == "recovery.strategy_adopted"]
     assert len(adopted) == 1 and adopted[0].data["candidate_id"] == advice["candidate_id"]
     original_call = copy.deepcopy(previous.tool_calls[0].to_dict())
     # Storage fault injection is deliberate: ordinary commit_plan_revision
     # forbids publishing an adoption without its corresponding original graph.
-    _inject_sql_snapshot(facts, pending)
+    inject_sql_snapshot(facts, pending)
     probe = facts.make(parent="later-recovery-context", outcome="baseline")
     assert (
         effective_recovery_strategy(facts.reopen(), probe)["candidate_id"] == advice["candidate_id"]
@@ -636,7 +565,7 @@ def test_damaged_adoption_history_withdraws_original_sql_advice(recovery_facts, 
         damaged.metadata["plan_revision"]["history"][-1]["proposal"]["nodes"][0]["action"] = (
             "different_inspection"
         )
-    _inject_sql_snapshot(facts, damaged)
+    inject_sql_snapshot(facts, damaged)
     for _ in range(2):
         assert effective_recovery_strategy(facts.reopen(), probe) == {}
         evaluation = facts.repository.get(source.run_id).metadata["recovery_learning"]["evaluation"]
@@ -658,7 +587,7 @@ def test_host_adoption_generalizes_business_values_and_random_node_ids(recovery_
         outcome="baseline",
     )
     source = facts.repository.get(advice["source_run_id"])
-    candidate = _pending_adoption(facts, source, previous, rename=True)
+    candidate = pending_adoption(facts, source, previous, rename=True)
     adopted = [
         event for event in candidate.events if event.event_type == "recovery.strategy_adopted"
     ]
@@ -734,11 +663,11 @@ def test_adopted_sql_receipt_waits_for_original_host_verification(
     _, probe, advice = _qualify(facts)
     previous = facts.make(parent="adopted-qc-window", outcome="baseline")
     source = facts.repository.get(advice["source_run_id"])
-    candidate = _pending_adoption(facts, source, previous)
+    candidate = pending_adoption(facts, source, previous)
     candidate.status = "running"
     # This evaluation fixture seeds the exact host-bound graph on original SQL.
     # Atomic revision admission is covered by the separate native chain.
-    _inject_sql_snapshot(facts, candidate)
+    inject_sql_snapshot(facts, candidate)
     runtime = facts.runtimes[candidate.run_id]
     runner = runtime.runner
     runner.repository = facts.repository
@@ -822,10 +751,10 @@ def test_adopted_sql_receipt_waits_for_original_host_verification(
         }
         if observation == "terminal_unverified":
             current.status = "completed"
-            _inject_sql_snapshot(facts, current)
+            inject_sql_snapshot(facts, current)
         elif observation == "invalid_binding":
             raw.metadata["verification_output_sha256"] = "damaged-durable-binding"
-            _inject_sql_snapshot(facts, current)
+            inject_sql_snapshot(facts, current)
         observe_recovery_learning(facts.reopen(), current)
         after = effective_recovery_strategy(facts.reopen(), probe)
         evaluation = facts.repository.get(source.run_id).metadata["recovery_learning"]["evaluation"]

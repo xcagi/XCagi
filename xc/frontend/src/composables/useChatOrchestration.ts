@@ -19,7 +19,7 @@ import { useShipmentTask, type ShipmentTask } from './useShipmentTask'
 import { usePrintService } from './usePrintService'
 import { useChatWorkflowPanel } from './useChatWorkflowPanel'
 import { useChatExcelContext } from './useChatExcelContext'
-import { useChatRequest } from './useChatRequest'
+import { useChatRequest, type ChatTurnOrigin } from './useChatRequest'
 import { useDesktopNavigationContext } from './useDesktopNavigationContext'
 import { useChatSessionActivity } from './useChatSessionActivity'
 import { useChatResponseAttach } from './useChatResponseAttach'
@@ -942,7 +942,11 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     if (kept.length !== messages.value.length) messages.value = kept
   }
 
-  async function sendMessage(message: string, turn?: { retryOf?: string; idempotencyKey?: string; destructiveConfirmed?: boolean }) {
+  async function sendMessage(
+    message: string,
+    turn?: { retryOf?: string; idempotencyKey?: string; destructiveConfirmed?: boolean },
+    onStarted?: (turn: ChatTurnOrigin) => void,
+  ) {
     if (isRecalling.value) return
     const taskSessionId = String(sessionId.value || '').trim() || 'default'
     if (isLoading.value) stopReply({ supersede: true })
@@ -976,6 +980,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const continuingRuntime = Boolean(pendingRuntimeRunId(requestScope.messages, taskSessionId))
     let queued = false
     try {
+      onStarted?.({ turnId, sessionId: taskSessionId, isCurrent: localScope.isCurrent })
       if (!continuingRuntime && await onboardingFirstOrderRun.tryStart(message, localScope)) {
         await refreshHistorySessions()
         return
@@ -998,7 +1003,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         return
       }
 
-      const debounceMs = getChatBatchDebounceMs()
+      // A spoken turn is already complete and its caller is waiting for this exact response.
+      const debounceMs = onStarted ? 0 : getChatBatchDebounceMs()
       if (debounceMs <= 0 || multimodalPendingCount.value > 0 || resolveExcelAnalysisContextForRequest()) {
         try {
           await executeRemoteChatRound([message], turn, requestScope)

@@ -594,6 +594,8 @@ jobs:
           tests/test_application/test_goal_verification_budget.py::test_corrupt_review_reserve_cannot_offset_model_charge
           tests/test_scripts/test_task_benchmark_assertions.py
           tests/test_windows_controls.py
+          tests/test_macos_controls.py
+          tests/test_computer_use_sales_readback.py
           tests/test_computer_use_desktop.py
           tests/test_computer_use_visual_grounding.py
           tests/test_computer_use_reapproval.py
@@ -660,6 +662,7 @@ jobs:
           tests/test_ci/test_workflow_trigger_lanes.py
           tests/test_ci/test_self_heal_freshness.py
           tests/test_ci/test_workflow_gate_contracts.py
+          tests/test_ci/test_android_candidate_workflows.py
           tests/test_ci/test_security_daily_evidence.py
           tests/test_ci/test_business_contract_evidence.py
           tests/test_dev/test_evidence_asset_materialization.py

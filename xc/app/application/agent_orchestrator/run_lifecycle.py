@@ -516,6 +516,9 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         import copy
 
         from app.application.agent_orchestrator.run_sql_repository import same_run_generation
+        from app.application.agent_orchestrator.task_execution_models import (
+            ExecutionControlConflict,
+        )
 
         for _attempt in range(8):
             previous = self._repo.get(expected.run_id)
@@ -544,7 +547,13 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
                     in {"waiting_user", "waiting_approval", "waiting_input", "waiting_auth"}
                     else "running"
                 )
-            if self._repo.save_control_if_unchanged(run, previous):
+            try:
+                saved = self._repo.save_control_if_unchanged(run, previous)
+            except ExecutionControlConflict:
+                if command.status == "requested":
+                    self._repo.mark_task_control(command_id, "rejected", applied_at=utc_now_iso())
+                raise
+            if saved:
                 stored = cast("AgentRun", self._repo.get(run.run_id))
                 self._release_browser_run_resources(stored)
                 return stored
@@ -768,7 +777,7 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
             return cast("AgentRun | None", run)
         if run.status == "cancelled":
             # A crash can leave the original run committed before its queue and command.
-            self._cancel_queued_execution(run_id)
+            self._cancel_queued_execution(run)
             if (
                 command is not None
                 and command.status == "requested"
@@ -798,10 +807,12 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         stored = self._persist_control(
             run, "cancel", requested_by=requested_by, command_id=command.command_id
         )
-        if stored is not None and stored.status == "cancelled":
-            self._cancel_queued_execution(run_id)
         latest = self._repo.latest_task_control(run_id)
-        if latest is not None and latest.command_id == command.command_id:
+        if (
+            latest is not None
+            and latest.command_id == command.command_id
+            and latest.status == "requested"
+        ):
             self._repo.mark_task_control(
                 command.command_id,
                 "applied"
@@ -931,7 +942,7 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         if run.status != "queued":
             return cast("AgentRun | None", self._repo.get(run_id))
         self._execute_with_durable_lease(run, runtime_context=context)
-        return cast("AgentRun | None", self._repo.save(run))
+        return cast("AgentRun | None", self._repo.get(run_id))
 
     def retry_run(
         self,
@@ -1033,23 +1044,16 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
                 command.command_id, "applied" if applied else "rejected", applied_at=utc_now_iso()
             )
         if applied and command.action == "cancel":
-            from app.application.agent_orchestrator.task_dispatcher import (
-                current_worker_execution_repository,
-            )
-
-            # The worker still owns its claim until its final fenced save and settlement.
-            if current_worker_execution_repository() is None:
-                self._cancel_queued_execution(run.run_id)
             self._cancel_bound_children(run.run_id, requested_by=command.requested_by)
         return True
 
-    def _cancel_queued_execution(self, run_id: str) -> None:
+    def _cancel_queued_execution(self, run: AgentRun) -> None:
         from app.application.agent_orchestrator.worker_repository import execution_queue_for_runs
 
         # The canonical queue transition preserves terminal receipts and open effects.
         queue = execution_queue_for_runs(self._repo)
         if queue is not None:
-            queue.transition(run_id, "cancelled", error_code="cancelled")
+            queue.transition(run.run_id, "cancelled", error_code="cancelled", expected_run=run)
 
     @staticmethod
     def _mark_controlled(

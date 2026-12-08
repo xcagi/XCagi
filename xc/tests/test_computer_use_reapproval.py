@@ -9,7 +9,10 @@ import pytest
 
 from app.application.agent_orchestrator.plan_revision import PlanRevision, goal_digest
 from app.application.agent_orchestrator.plan_revision_storage import prepare_plan_revision
-from app.application.agent_orchestrator.redecomposition import reserve_redecomposition_attempt
+from app.application.agent_orchestrator.redecomposition import (
+    build_redecomposition_context,
+    reserve_redecomposition_attempt,
+)
 from app.application.agent_orchestrator.verification_surface import attested_stale_desktop_result
 from app.application.computer_use import ComputerUseService
 from app.desktop_automation import computer_desktop
@@ -17,7 +20,7 @@ from app.domain.task_lifecycle.results import execution_result_proven_not_execut
 from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
 from tests.fixtures.computer_use_runtime import request_desktop_effect
 from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
-from tests.test_computer_use_desktop import FakeGui
+from tests.fixtures.desktop_display import FakeGui
 
 
 @pytest.fixture
@@ -32,16 +35,39 @@ def moved_target(agent_setup, monkeypatch, request):
     monkeypatch.setattr(computer_desktop, "_capture_allowed", lambda: None)
     monkeypatch.setattr(computer_desktop.windows_controls, "inspect_window_controls", lambda: None)
     monkeypatch.setattr(computer_desktop.MacDriver, "accessibility_trusted", lambda _: True)
-    monkeypatch.setattr(
-        computer_desktop.control_grounding,
-        "ground_text",
-        lambda image, query, size: {
-            "source": "local_ocr",
+    visual = getattr(request, "param", None) == "visual"
+
+    def ground(image, query, size):
+        return {
+            "source": "local_ui_tars" if visual else "local_ocr",
             "status": "candidate",
             "coordinate_space": "input",
             "candidate": {"x": 3 if image.getpixel((0, 0))[0] else 9, "y": 5},
-        },
-    )
+        }
+
+    if visual:
+        from app.desktop_automation import visual_grounding
+
+        monkeypatch.setattr(computer_desktop.platform, "system", lambda: "Windows")
+        monkeypatch.setattr(
+            computer_desktop.windows_controls,
+            "inspect_window_controls",
+            lambda: {
+                "truncated": False,
+                "window_handle": 33,
+                "process_id": 77,
+                "input_size": list(gui.size()),
+                "controls": [],
+            },
+        )
+        monkeypatch.setattr(
+            computer_desktop.control_grounding,
+            "ground_text",
+            lambda *_: {"source": "local_ocr", "status": "no_reliable_match"},
+        )
+        monkeypatch.setattr(visual_grounding, "ground_visual", ground)
+    else:
+        monkeypatch.setattr(computer_desktop.control_grounding, "ground_text", ground)
     if getattr(request, "param", None) == "uncertain_io":
         from app.application.tool_execution_deadline import invocation_deadline
 
@@ -54,12 +80,24 @@ def moved_target(agent_setup, monkeypatch, request):
 
         monkeypatch.setattr(desktop, "execute", uncertain_execute)
     service = ComputerUseService()
-    snapshot = service.invoke("computer_observe", {"grounding_query": "Record"}, actor)
+    snapshot = service.invoke(
+        "computer_observe",
+        {
+            "grounding_query": "Record",
+            "grounding_mode": "visual" if visual else "text",
+        },
+        actor,
+    )
+    input_step = (
+        {"action": "click_visual", "query": "Record", **snapshot["grounding"]["candidate"]}
+        if visual
+        else {"action": "click_text", "text": "Record"}
+    )
     params = {
         "target": "desktop",
         "request_id": "original",
         "snapshot_id": snapshot["snapshot_id"],
-        "steps": [{"action": "click_text", "text": "Record"}],
+        "steps": [input_step],
     }
     waiting = request_desktop_effect(agent, actor, params)
     gui.image.putpixel((0, 0), (0, 0, 0))
@@ -70,14 +108,31 @@ def moved_target(agent_setup, monkeypatch, request):
     return agent, repo, actor, service, gui, failed
 
 
+@pytest.mark.parametrize("moved_target", ["text", "visual"], indirect=True)
 def test_stale_grounded_click_revises_same_run_and_requires_distinct_approval(moved_target):
     agent, repo, actor, _, gui, failed = moved_target
     original = failed.steps[0]
     assert execution_result_proven_not_executed(original.output)
     assert original.output["retryable"] is False
     assert (failed.metadata.get("recovery") or {}).get("state") != "manual_reconciliation_required"
-    refreshed = original.output["recovery"]["snapshot_id"]
-    params = {**original.params, "snapshot_id": refreshed, "request_id": "after-layout-change"}
+    (failure,) = build_redecomposition_context(failed)["failures"]
+    hint = failure["desktop_reapproval"]
+    assert failure["strategy"] == "redecompose"
+    (input_step,) = original.params["steps"]
+    expected_hint = {
+        "status": "new_approval_required",
+        "snapshot_id": original.output["recovery"]["snapshot_id"],
+    }
+    if input_step["action"] == "click_visual":
+        expected_hint["candidate"] = {"x": 9, "y": 5}
+        input_step = {**input_step, **hint["candidate"]}
+    assert hint == expected_hint
+    params = {
+        **original.params,
+        "snapshot_id": hint["snapshot_id"],
+        "request_id": "after-layout-change",
+        "steps": [input_step],
+    }
     revision = PlanRevision.model_validate(
         {
             "base_version": 0,
@@ -163,6 +218,7 @@ def test_stale_shape_without_original_receipt_or_current_binding_never_proves_ze
     ):
         service._write(path, mismatch)
         assert attested_stale_desktop_result(step, raw, context) is None
+        assert "desktop_reapproval" not in build_redecomposition_context(failed)["failures"][0]
 
 
 @pytest.mark.parametrize("moved_target", ["uncertain_io"], indirect=True)
@@ -171,4 +227,19 @@ def test_unknown_transport_always_requires_reconciliation_even_with_stale_receip
     device_receipt = service.invoke("computer_result", {"request_id": "original"}, actor)
     assert device_receipt["status"] == "stale_observation" and not gui.calls
     assert not execution_result_proven_not_executed(failed.steps[0].output)
+    assert "desktop_reapproval" not in build_redecomposition_context(failed)["failures"][0]
     assert failed.metadata["recovery"]["state"] == "manual_reconciliation_required"
+
+
+@pytest.mark.parametrize("change", ["consumed", "expired"])
+def test_planner_omits_stale_replacement_observation(moved_target, change):
+    _, _, actor, service, _, failed = moved_target
+    replacement = failed.steps[0].output["recovery"]["snapshot_id"]
+    path = service._path(service._owner(actor), "observation", replacement)
+    record = service._read(path)
+    if change == "consumed":
+        record["used_by"] = "another-effect"
+    else:
+        record["created_at"] = time.time() - 121
+    service._write(path, record)
+    assert "desktop_reapproval" not in build_redecomposition_context(failed)["failures"][0]
