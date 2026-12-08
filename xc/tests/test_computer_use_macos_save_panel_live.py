@@ -14,6 +14,7 @@ from app.application.computer_use import ComputerUseService
 from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
 from tests.fixtures.computer_use_runtime import request_desktop_effect
 from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
+from tests.fixtures.macos_capture_session import start_private_capture as start_private_capture
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or os.environ.get("XCAGI_TEST_MACOS_AX_LIVE") != "1",
@@ -22,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_approved_nssavepanel_publishes_the_requested_scoped_file(
-    agent_setup, monkeypatch, tmp_path
+    agent_setup, monkeypatch, tmp_path, start_private_capture
 ):
     from app.utils.path_io.path_utils import get_app_data_dir
 
@@ -38,10 +39,24 @@ def test_approved_nssavepanel_publishes_the_requested_scoped_file(
         deadline = time.monotonic() + 20
         reason = "fixture_starting"
         stable_hash, stable_since = None, 0.0
+        capture_started = False
         while time.monotonic() < deadline:
             assert process.poll() is None
             if marker.is_file():
                 expected_pid = int(marker.read_text(encoding="ascii"))
+                if not capture_started:
+                    from app.desktop_automation import macos_ax
+                    try:
+                        with macos_ax.session() as api:
+                            pid, front = api.foreground()
+                            active = pid == expected_pid and api.text(front, "AXIdentifier") == "save-panel"
+                    except (ValueError, OSError):
+                        active = False
+                    if not active:
+                        time.sleep(0.1)
+                        continue
+                    start_private_capture(expected_pid)
+                    capture_started = True
                 observation = service.invoke("computer_observe", {"include_controls": True}, actor)
                 controls = observation.get("native_controls") or {}
                 reason = observation.get("code") or observation.get("status")
