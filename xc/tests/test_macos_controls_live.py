@@ -82,6 +82,7 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                 "provider": "not_attempted",
             }
             fixture_pid = process.pid
+            stable_sha, stable_since = None, 0.0
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 assert process.poll() is None, "AppKit fixture exited before observation"
@@ -112,7 +113,13 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                     )
                     native = result.get("native_controls") or {}
                     if native.get("process_id") == fixture_pid:
-                        break
+                        sha = result["sha256"]
+                        if sha != stable_sha:
+                            stable_sha, stable_since = sha, time.monotonic()
+                        elif time.monotonic() - stable_since >= 1:
+                            break
+                    else:
+                        stable_sha = None
                 time.sleep(0.1)
             else:
                 diagnostics.update(_fixture_focus_diagnostics(fixture_pid))
@@ -183,7 +190,9 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                             owner, focused = api.foreground()
                             if owner == fixture_pid:
                                 size = macos_controls._size()
-                                _, targets, complete = macos_controls._scan(api, owner, focused, size)
+                                _, targets, complete = macos_controls._scan(
+                                    api, owner, focused, size
+                                )
                                 target = targets.get("RecordTestClick")
                                 geometry["complete_private_tree"] = complete
                                 geometry["same_button"] = bool(target)
@@ -192,8 +201,11 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                                     geometry.update(
                                         enabled=api.enabled(target),
                                         inside_primary=bool(bounds),
-                                        window_match=api.equal(api.attr(target, "AXWindow"), focused),
-                                        label_match=api.text(target, "AXTitle") == "Record test click",
+                                        window_match=api.equal(
+                                            api.attr(target, "AXWindow"), focused
+                                        ),
+                                        label_match=api.text(target, "AXTitle")
+                                        == "Record test click",
                                         hit_match=bool(bounds and api.hit(target, bounds)),
                                     )
                     except macos_ax.AXReadError as exc:
