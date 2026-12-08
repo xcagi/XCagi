@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from app.application.attachment_artifacts.attachment_parser import (
     TemporaryDocument,
@@ -126,7 +127,8 @@ async def _ingest(
         target.unlink(missing_ok=True)
         return {**base, "status": "too_large", "message": "文件超过 50MB 上限"}
     try:
-        record = parse_file(target, name=name)
+        # Parsing is synchronous; use the existing bounded ASGI worker pool.
+        record = await run_in_threadpool(parse_file, target, name=name)
     except TemporaryDocument as exc:
         return {**base, "status": "skipped", "message": str(exc)}
     except UnsupportedDocument as exc:

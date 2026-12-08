@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
+import threading
 from io import BytesIO
 from types import SimpleNamespace
 
+import httpx
 import openpyxl
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -197,3 +200,64 @@ def test_csv_field_limit_isolated_in_batch(tmp_path, monkeypatch, bad_first, ove
         assert client.get(f"/api/attachments/{good_id}").status_code == 404
         _login(monkeypatch, user_id=11, tenant_id=8)
         assert client.get(f"/api/attachments/{good_id}").status_code == 404
+
+
+async def test_attachment_parse_does_not_block_unrelated_http(tmp_path, monkeypatch) -> None:
+    from app.application.attachment_artifacts.attachment_parser import parse_file
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    _login(monkeypatch, user_id=11, tenant_id=7)
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    started = asyncio.Event()
+    release = threading.Event()
+    parse_threads: list[int] = []
+
+    def held_parse(path, *, name):
+        if name == "good.csv":
+            parse_threads.append(threading.get_ident())
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5), "attachment parse blocked unrelated HTTP"
+        return parse_file(path, name=name)
+
+    monkeypatch.setattr(
+        "app.application.attachment_artifacts.router.parse_file", held_parse
+    )
+    app = FastAPI()
+    app.include_router(router)
+
+    @app.get("/health")
+    async def health():
+        return {"ok": True}
+
+    body = b"amount\n12\n"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        upload = asyncio.create_task(
+            client.post(
+                "/api/attachments/",
+                files=[
+                    ("files", ("good.csv", body, "text/csv")),
+                    ("files", ("bad.bin", b"bad", "application/octet-stream")),
+                ],
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            health_response = await asyncio.wait_for(client.get("/health"), timeout=5)
+            assert health_response.json() == {"ok": True}
+            assert len(parse_threads) == 1 and parse_threads[0] != loop_thread
+            assert not upload.done()
+        finally:
+            release.set()
+            response = await upload
+        assert response.status_code == 200
+        results = response.json()["results"]
+        assert [item["status"] for item in results] == ["ok", "unsupported"]
+        artifact_id = results[0]["artifact"]["id"]
+        assert artifact_id == hashlib.sha1(body, usedforsecurity=False).hexdigest()
+        store = ArtifactStore(tmp_path, scope=ArtifactScope(owner_user_id="11", tenant_id="7"))
+        assert store.load_rows(artifact_id) == {"good": [["12"]]}
+        _login(monkeypatch, user_id=22, tenant_id=7)
+        assert (await client.get(f"/api/attachments/{artifact_id}")).status_code == 404
