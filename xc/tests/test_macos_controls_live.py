@@ -129,6 +129,66 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                 and result["grounding"]["status"] == "candidate"
             )
             assert result["grounding"]["candidates"][0]["automation_id"] == "RecordTestClick"
+            # Read-only diagnostics for the actual worker's two observation
+            # paths. Only emit geometric deltas for this opaque private fixture.
+            import base64
+            import io
+            import threading
+            from collections import deque
+
+            from PIL import Image, ImageChops
+
+            from app.desktop_automation.computer_desktop import PyAutoGuiComputer
+
+            approved_image = Image.open(
+                io.BytesIO(base64.b64decode(result["data_url"].split(",", 1)[1]))
+            ).convert("RGB")
+            captures, observations = deque(maxlen=16), deque(maxlen=8)
+            capture = PyAutoGuiComputer._capture
+            observe = PyAutoGuiComputer.observe
+            parent_pid = os.getpid()
+
+            def trace_capture(self, gui):
+                state, image = capture(self, gui)
+                matching_size = approved_image.size == image.size
+                delta = (
+                    ImageChops.difference(approved_image, image).getbbox()
+                    if matching_size
+                    else "size_changed"
+                )
+                captures.append(
+                    {
+                        "main": threading.current_thread() is threading.main_thread(),
+                        "same_process": os.getpid() == parent_pid,
+                        "bbox": delta,
+                        "png_equal": state.get("sha256") == result["sha256"],
+                    }
+                )
+                return state, image
+
+            def trace_observe(self, **kwargs):
+                actual = observe(self, **kwargs)
+                native = actual.get("native_controls") or {}
+                grounding = actual.get("grounding") or {}
+                observations.append(
+                    {
+                        "main": threading.current_thread() is threading.main_thread(),
+                        "same_process": os.getpid() == parent_pid,
+                        "code": actual.get("code"),
+                        "status": actual.get("status"),
+                        "owner_matches": native.get("process_id") == fixture_pid,
+                        "window_matches": native.get("window_handle")
+                        == result["native_controls"]["window_handle"],
+                        "source": grounding.get("source"),
+                        "grounding_status": grounding.get("status"),
+                        "truncated": native.get("truncated"),
+                        "match_count": grounding.get("match_count"),
+                    }
+                )
+                return actual
+
+            monkeypatch.setattr(PyAutoGuiComputer, "_capture", trace_capture)
+            monkeypatch.setattr(PyAutoGuiComputer, "observe", trace_observe)
             native_guards = []
             invoke = macos_controls.invoke_observed_button
 
@@ -181,10 +241,12 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                         )
                     }
                     geometry = {}
-                    from app.desktop_automation.computer_desktop import PyAutoGuiComputer
-
                     current = PyAutoGuiComputer().observe()
-                    geometry["screen_matches_approved"] = current.get("sha256") == result["sha256"]
+                    geometry["screen_matches_approved"] = (
+                        current.get("sha256") == result["sha256"]
+                        if current.get("success")
+                        else current.get("code")
+                    )
                     try:
                         with macos_ax.session() as api:
                             owner, focused = api.foreground()
@@ -214,7 +276,7 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                         geometry["read_error"] = type(exc).__name__
                     pytest.fail(
                         f"private AX effect mismatch: {safe_receipt}, guards={native_guards}, "
-                        f"live={geometry}, effect_file={effect.exists()}"
+                        f"live={geometry}, effect_file={effect.exists()}, observations={list(observations)}, captures={list(captures)}"
                     )
             deadline = time.monotonic() + 4
             while not effect.exists() and time.monotonic() < deadline:
