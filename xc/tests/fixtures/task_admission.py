@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
@@ -46,7 +47,11 @@ def admission_sessions(request, tmp_path):
                     db.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
 
             resources.callback(drop_schema)
-            engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+            # Worker processes open independent connections using the published URL.
+            # Include the isolation schema in that same URL.
+            engine = create_engine(
+                make_url(url).update_query_dict({"options": f"-csearch_path={schema}"})
+            )
         else:
             engine = create_engine(f"sqlite:///{tmp_path / 'admission.db'}")
         resources.callback(engine.dispose)

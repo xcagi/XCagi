@@ -207,6 +207,8 @@ def verify_agent_stock_movement(
         receipt["output"]
     ) != canonical_hash(output):
         return _report("failed", "result_receipt_mismatch", source)
+    if step.action == "inventory_count":
+        return _verify_count_snapshot(params, output, context)
     quantity = _decimal(params.get("quantity"))
     total = _decimal(data.get("total_quantity" if inbound else "remaining_quantity")).quantize(
         Decimal("0.0001")
@@ -323,4 +325,96 @@ def verify_agent_stock_movement(
             attribution="not_inferred",
             receipt_sha256=canonical_hash(receipt["output"]),
             receipt_key_sha256=canonical_hash(key),
+        )
+
+
+def _verify_count_snapshot(params: dict, output: dict, context: dict) -> dict:
+    """Verify the previously claimed preview or adjustment against its exact ERP identity."""
+    from sqlalchemy import func
+
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+    from app.application.agent_orchestrator.verification_readback import _report
+    from app.application.agent_orchestrator.verification_transactions import (
+        _decimal,
+        _transaction_read_scope,
+    )
+    from app.db.models import InventoryLedger, InventoryTransaction
+    from app.domain.shared_services.inventory_counting import _count_baseline
+
+    source = "inventory_count_sql"
+    data = output["data"]
+    actual = _decimal(params["actual_quantity"])
+    book = _decimal(data["book_quantity_exact"])
+    delta = _decimal(data["diff_exact"])
+    if (
+        actual != _decimal(data["actual_quantity_exact"])
+        or book + delta != actual
+        or (params.get("ledger_id") is not None and data["ledger_id"] != params["ledger_id"])
+        or output.get("confirmed") is not params.get("confirmed", False)
+    ):
+        return _report("failed", "result_inventory_count_mismatch", source)
+    spec = get_tool_action_spec("inventory", "inventory_count")
+    if spec is None or not spec.permission:
+        return _report("inconclusive", "result_read_permission_unavailable", source)
+    with _transaction_read_scope(context, {spec.permission}, source) as (db, tenant):
+        ledger = (
+            db.query(InventoryLedger)
+            .filter_by(
+                tenant_id=tenant,
+                id=data["ledger_id"],
+                product_id=params["product_id"],
+                warehouse_id=params["warehouse_id"],
+                batch_no=params.get("batch_no"),
+            )
+            .one_or_none()
+        )
+        if ledger is None or (
+            params.get("location_id") is not None and ledger.location_id != params["location_id"]
+        ):
+            return _report("failed", "result_inventory_identity_mismatch", source)
+        movements = db.query(InventoryTransaction).filter_by(tenant_id=tenant, ledger_id=ledger.id)
+        latest = movements.with_entities(func.max(InventoryTransaction.id)).scalar() or 0
+        if not output["confirmed"]:
+            baseline = _count_baseline(ledger, latest, actual, params.get("location_id"))
+            if baseline != data.get("baseline_version") or book != ledger.quantity:
+                return _report("failed", "result_inventory_count_stale", source)
+            return _report(
+                "verified",
+                "result_inventory_count_preview_verified",
+                source,
+                ledger_id=ledger.id,
+                baseline_version=baseline,
+            )
+
+        movement = movements.filter_by(
+            id=data.get("movement_id"),
+            transaction_type="count",
+            reference_type="inventory_count",
+            product_id=ledger.product_id,
+            warehouse_id=ledger.warehouse_id,
+            batch_no=data.get("batch_no"),
+            location_id=data.get("location_id"),
+            operator=params.get("operator"),
+            remark=params.get("remark"),
+        ).one_or_none()
+        if (
+            movement is None
+            or movement.before_quantity != book
+            or movement.after_quantity != actual
+            or movement.quantity != delta
+            or data.get("baseline_version") != params.get("expected_baseline_version")
+            or (latest == movement.id and ledger.quantity != actual)
+            or ledger.available_quantity < 0
+            or ledger.reserved_quantity < 0
+            or ledger.available_quantity + ledger.reserved_quantity != ledger.quantity
+        ):
+            return _report("failed", "result_inventory_count_mismatch", source)
+        return _report(
+            "verified",
+            "result_inventory_count_verified",
+            source,
+            tenant_id=tenant,
+            ledger_id=ledger.id,
+            movement_id=movement.id,
+            actual_quantity=str(actual),
         )

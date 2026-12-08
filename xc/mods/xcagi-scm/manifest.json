@@ -1,0 +1,53 @@
+{
+  "id": "xcagi-scm",
+  "name": "SCM 供应链管理",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "按企业库存和采购订单计算净补货量，核对逾期与单位差异，经确认向 ERP 提交采购草稿。",
+  "scope": "global",
+  "public_listing": true,
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.1.0",
+    "host:scm-workspace": "==1"
+  },
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-scm/workspace",
+    "menu": [
+      {
+        "id": "mod-scm-workspace",
+        "label": "SCM 供应链管理",
+        "icon": "fa-truck",
+        "path": "/mod/xcagi-scm/workspace"
+      }
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [
+        {
+          "path": "/mod/xcagi-scm/workspace",
+          "title": "SCM 供应链管理"
+        }
+      ],
+      "compiler": "vue"
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "artifact": "mod",
+  "required_entitlement_mod_ids": [
+    "xcagi-scm"
+  ],
+  "delivery_verification": {
+    "handler": "verify_delivery",
+    "case_id": "scm-workspace-tenant-read-v1"
+  }
+}

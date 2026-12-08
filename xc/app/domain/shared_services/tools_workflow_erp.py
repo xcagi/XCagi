@@ -321,12 +321,13 @@ def _registered_router_inventory(
         return inv_svc.inventory_count(
             product_id=int(params.get("product_id") or 0),
             warehouse_id=int(params.get("warehouse_id") or 0),
-            actual_quantity=float(params.get("actual_quantity", 0)),
+            actual_quantity=params.get("actual_quantity", 0),
+            **({"ledger_id": params["ledger_id"]} if "ledger_id" in params else {}),
             batch_no=params.get("batch_no"),
             location_id=params.get("location_id"),
             operator=params.get("operator"),
             remark=params.get("remark"),
-            confirmed=bool(params.get("confirmed", False)),
+            confirmed=params.get("confirmed", False),
             expected_book_quantity=params.get("expected_book_quantity"),
             expected_baseline_version=params.get("expected_baseline_version"),
         )

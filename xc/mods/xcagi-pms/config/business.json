@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "mod_id": "xcagi-pms",
+  "name": "PMS 项目管理",
+  "entities": [
+    {
+      "id": "projects",
+      "editable_plan_fields": ["name", "manager", "start_on", "due_on"],
+      "label": "项目",
+      "fields": [
+        {"key": "name", "label": "项目名称", "type": "text"},
+        {"key": "manager", "label": "项目负责人", "type": "text"},
+        {"key": "start_on", "label": "计划开始日", "type": "date"},
+        {"key": "due_on", "label": "计划截止日", "type": "date"}
+      ],
+      "constraints": [{"lte": ["start_on", "due_on"]}],
+      "statuses": ["planned", "active", "closed"]
+    },
+    {
+      "id": "milestones",
+      "editable_plan_fields": ["title", "owner", "due_on", "acceptance_criteria"],
+      "label": "里程碑",
+      "fields": [
+        {"key": "project_id", "label": "所属项目", "type": "reference", "target": "projects"},
+        {"key": "title", "label": "里程碑名称", "type": "text"},
+        {"key": "owner", "label": "里程碑负责人", "type": "text"},
+        {"key": "due_on", "label": "计划达成日", "type": "date"},
+        {"key": "acceptance_criteria", "label": "验收标准", "type": "text"}
+      ],
+      "completion_parent": "project_id",
+      "required_for_parent_completion": true,
+      "statuses": ["planned", "active", "accepted"],
+      "guards": {"active": [{"reference": "project_id", "states": ["active"]}]}
+    },
+    {
+      "id": "tasks",
+      "editable_plan_fields": ["title", "assignee", "due_on"],
+      "label": "任务",
+      "fields": [
+        {"key": "milestone_id", "label": "所属里程碑", "type": "reference", "target": "milestones"},
+        {"key": "title", "label": "任务名称", "type": "text"},
+        {"key": "assignee", "label": "执行人", "type": "text"},
+        {"key": "due_on", "label": "任务截止日", "type": "date"}
+      ],
+      "completion_parent": "milestone_id",
+      "required_for_parent_completion": true,
+      "statuses": ["planned", "in_progress", "done"],
+      "guards": {"in_progress": [{"reference": "milestone_id", "states": ["active"]}]}
+    },
+    {
+      "id": "acceptances",
+      "label": "验收单",
+      "fields": [
+        {"key": "task_id", "label": "验收任务", "type": "reference", "target": "tasks"},
+        {"key": "title", "label": "交付说明", "type": "text"},
+        {"key": "evidence_ref", "label": "交付凭证编号或链接", "type": "text"}
+      ],
+      "completion_parent": "task_id",
+      "required_for_parent_completion": true,
+      "statuses": ["submitted", "verified"],
+      "guards": {"verified": [{"reference": "task_id", "states": ["in_progress"]}]},
+      "record_verification_at": "verified"
+    }
+  ],
+  "schedule": {"start_field": "start_on", "due_field": "due_on", "chain": ["projects", "milestones", "tasks"]}
+}

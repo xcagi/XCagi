@@ -1,0 +1,49 @@
+{
+  "id": "xcagi-qms",
+  "name": "QMS 质量管理",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "按批次登记来料、过程和成品检验，依据抽样结果判定合格或转入不合格处理，跟踪遏制、根因、纠正措施及效果验证。",
+  "scope": "global",
+  "primary": false,
+  "library_industry": "通用",
+  "tags": [
+    "QMS",
+    "质量管理",
+    "抽样检验",
+    "不合格处理"
+  ],
+  "public_listing": true,
+  "artifact": "mod",
+  "dependencies": {
+    "host:workspace-permissions": "==1"
+  },
+  "required_entitlement_mod_ids": [
+    "xcagi-qms"
+  ],
+  "backend": {
+    "entry": "blueprints"
+  },
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-qms/inspections",
+    "menu": [
+      {
+        "id": "qms-inspections",
+        "label": "QMS 质量管理",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/xcagi-qms/inspections"
+      }
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [
+        {
+          "path": "/mod/xcagi-qms/inspections",
+          "title": "QMS 质量管理"
+        }
+      ]
+    }
+  }
+}

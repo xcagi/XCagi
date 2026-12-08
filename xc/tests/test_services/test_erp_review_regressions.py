@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import text
 
-from app.db.models import InventoryLedger, StorageLocation
+from app.db.models import InventoryLedger, InventoryTransaction, StorageLocation
 from app.domain.shared_services.inventory_movements import _move_available
 from app.domain.shared_services.inventory_orders import _order_ledger_cas
 from app.domain.shared_services.inventory_service import InventoryService
@@ -167,3 +167,50 @@ def test_registered_inventory_count_preserves_preview_baseline_and_stale_rejecti
     stale = _registered_router_inventory("inventory_count", params, {}, "normal", "")
     assert not stale["success"]
     assert stale["error_code"] == "inventory_count_stale"
+
+
+def test_registered_count_pins_one_ledger_and_rejects_sqlite_rounding(env):
+    _, _, product, warehouse = _seed_order(env)
+    with env["test_db"]() as db:
+        first = db.query(InventoryLedger).one()
+        bin_row = StorageLocation(tenant_id=first.tenant_id, warehouse_id=warehouse.id, code="WMS-2")
+        db.add(bin_row)
+        db.flush()
+        identical = InventoryLedger(
+            location_id=bin_row.id,
+            tenant_id=first.tenant_id,
+            product_id=product.id,
+            warehouse_id=warehouse.id,
+            batch_no=first.batch_no,
+            quantity=20,
+            available_quantity=20,
+            reserved_quantity=0,
+        )
+        db.add(identical)
+        db.flush()
+        selected_id = identical.id
+        db.commit()
+
+    params = {
+        "product_id": product.id,
+        "warehouse_id": warehouse.id,
+        "actual_quantity": "99999999999999.1234",
+    }
+
+    def count(**changes):
+        return _registered_router_inventory(
+            "inventory_count", {**params, **changes}, {}, "normal", ""
+        )
+
+    assert count()["error_code"] == "inventory_identity_ambiguous"
+    params["ledger_id"] = selected_id
+    preview = count()["data"]
+    assert preview["book_quantity_exact"] == "20.0000"
+    assert preview["actual_quantity_exact"] == "99999999999999.1234"
+    assert preview["diff_exact"] == "99999999999979.1234"
+    assert count(confirmed="false")["success"] is False
+    rejected = count(confirmed=True, expected_baseline_version=preview["baseline_version"])
+    assert rejected["error_code"] == "inventory_count_precision_loss"
+    with env["test_db"]() as db:
+        assert db.get(InventoryLedger, selected_id).quantity == 20
+        assert db.query(InventoryTransaction).filter_by(transaction_type="count").count() == 0
