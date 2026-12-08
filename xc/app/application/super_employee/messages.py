@@ -8,6 +8,7 @@ from typing import Any
 from filelock import Timeout
 
 from app.application.message_repository import MessageRepository
+from app.infrastructure.persistence.super_employee_history_index import RecoveryRows
 
 from .common import (
     DISPATCHER_MESSAGE_KIND,
@@ -16,7 +17,6 @@ from .common import (
     _coerce_list,
     _utc_now,
 )
-from .history_index import RecoveryRows
 from .profiles import SuperEmployeeToolProfile
 from .protocols import MessageSyncPorts
 

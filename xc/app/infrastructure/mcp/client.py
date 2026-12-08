@@ -18,7 +18,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any, Coroutine, TypeVar
 
@@ -67,6 +67,7 @@ class McpToolInfo:
     description: str
     input_schema: dict[str, Any]
     read_only: bool
+    wire_digest: str = ""
 
 
 class McpToolList(list[McpToolInfo]):
@@ -163,6 +164,62 @@ async def _oauth_header(config: McpServerConfig) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+class _SessionCatalog:
+    """The SDK receive task only invalidates; the owning invocation rereads under its deadline."""
+
+    def __init__(self) -> None:
+        self.dirty = True
+        self.initial: dict[str, str] | None = None
+        self.current: dict[str, str] = {}
+
+    async def notified(self, message: Any) -> None:
+        if getattr(message, "method", None) == "notifications/tools/list_changed":
+            self.dirty = True
+
+    async def permits(
+        self, session: Any, name: str, expected: str | None,
+        confirm_config: Callable[[], bool] | None = None,
+    ) -> bool:
+        if self.dirty:
+            self.dirty = False
+            try:
+                current: dict[str, str] = {}
+                for tool in await _list_all_tools(session):
+                    info = _tool_info(tool)
+                    if not info.name or info.name in current or len(current) >= 1024:
+                        self.dirty = True
+                        return False
+                    current[info.name] = contract_digest(info)
+                if confirm_config is not None and not await asyncio.to_thread(confirm_config):
+                    self.dirty = True
+                    return False
+            except BOUNDARY_ERRORS:
+                self.dirty = True
+                return False
+            # A notification during pagination invalidates the entire candidate.
+            if self.dirty:
+                return False
+            if self.initial is None:
+                self.initial = current
+            self.current = current
+        contract = self.current.get(name)
+        return bool(
+            contract and self.initial and contract == self.initial.get(name)
+            and (expected is None or contract == expected)
+        )
+
+
+_ACTIVE_CATALOG: ContextVar[_SessionCatalog | None] = ContextVar("mcp_active_catalog", default=None)
+_CATALOG_STALE = object()
+
+
+def contract_digest(info: McpToolInfo) -> str:
+    if info.wire_digest:
+        return info.wire_digest
+    wire = [info.name, info.input_schema, info.read_only, info.description]
+    return hashlib.sha256(json.dumps(wire, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 async def _with_session(
     config: McpServerConfig,
     action: Callable[[Any], Awaitable[T]],
@@ -172,6 +229,20 @@ async def _with_session(
     except ImportError as exc:
         raise McpClientError("MCP 客户端依赖未安装", retryable=False) from exc
 
+    async def run_session(read_stream, write_stream):
+        catalog = _SessionCatalog() if config.session_mode == "persistent" else None
+        options = {"message_handler": catalog.notified} if catalog else {}
+        async with ClientSession(read_stream, write_stream, **options) as session:
+            initialized = await session.initialize()
+            features = getattr(getattr(initialized, "capabilities", None), "tools", None)
+            # The existing ClientSession.initialize() negotiates handshake protocols only.
+            enabled = catalog if getattr(features, "list_changed", False) is True else None
+            token = _ACTIVE_CATALOG.set(enabled)
+            try:
+                return await action(session)
+            finally:
+                _ACTIVE_CATALOG.reset(token)
+
     if config.transport == "http":
         from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
@@ -180,9 +251,7 @@ async def _with_session(
         async with client:
             async with streamable_http_client(config.url, http_client=client) as streams:
                 read_stream, write_stream = streams[0], streams[1]
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    return await action(session)
+                return await run_session(read_stream, write_stream)
 
     from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -192,9 +261,7 @@ async def _with_session(
         env=dict(config.env) or None,
     )
     async with stdio_client(params) as (read_stream, write_stream):
-        async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            return await action(session)
+        return await run_session(read_stream, write_stream)
 
 
 def _read_only(tool: Any) -> bool:
@@ -268,19 +335,25 @@ def list_tools(config: McpServerConfig) -> list[McpToolInfo]:
     tools = McpToolList()
     tools.resource_actions = resource_actions
     for tool in raw_tools:
-        name = str(getattr(tool, "name", "") or "").strip()
-        if not name:
-            continue
-        schema = _field(tool, "input_schema", "inputSchema")
-        tools.append(
-            McpToolInfo(
-                name=name,
-                description=str(getattr(tool, "description", "") or "")[:240],
-                input_schema=schema if isinstance(schema, dict) else {},
-                read_only=_read_only(tool),
-            )
-        )
+        info = _tool_info(tool)
+        if info.name:
+            tools.append(info)
     return tools
+
+
+def _tool_info(tool: Any) -> McpToolInfo:
+    schema = _field(tool, "input_schema", "inputSchema")
+    digest = ""
+    if hasattr(tool, "model_dump"):
+        full_contract = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+        digest = hashlib.sha256(json.dumps(full_contract, sort_keys=True).encode()).hexdigest()
+    return McpToolInfo(
+        wire_digest=digest,
+        name=str(getattr(tool, "name", "") or "").strip(),
+        description=str(getattr(tool, "description", "") or "")[:240],
+        input_schema=schema if isinstance(schema, dict) else {},
+        read_only=_read_only(tool),
+    )
 
 
 def _serialize(value: Any) -> str:
@@ -448,6 +521,8 @@ def call_tool(
     retry_safe: bool = False,
     session_scope: str | None = None,
     expected_session_id: str | None = None,
+    expected_contract: str | None = None,
+    confirm_catalog_config: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """调用外部 MCP 工具，返回统一工具结果。"""
     if config.allowed_tools is not None and tool_name not in config.allowed_tools:
@@ -466,15 +541,16 @@ def call_tool(
     session_id = ""
     try:
         if config.session_mode == "persistent":
-            operation = (
-                (
-                    lambda session: _run_synthetic(
-                        session, tool_name, copy.deepcopy(frozen_arguments)
-                    )
-                )
-                if tool_name in RESOURCE_ACTIONS
-                else (lambda session: session.call_tool(tool_name, copy.deepcopy(frozen_arguments)))
-            )
+            async def operation(session):
+                if tool_name in RESOURCE_ACTIONS:
+                    return await _run_synthetic(session, tool_name, copy.deepcopy(frozen_arguments))
+                catalog = _ACTIVE_CATALOG.get()
+                if catalog and not await catalog.permits(
+                    session, tool_name, expected_contract, confirm_catalog_config
+                ):
+                    return _CATALOG_STALE
+                return await session.call_tool(tool_name, copy.deepcopy(frozen_arguments))
+
             result, session_id = call_persistent(
                 config,
                 session_scope,
@@ -483,6 +559,13 @@ def call_tool(
                 _with_session,
                 expected_session_id=expected_session_id,
             )
+            if result is _CATALOG_STALE:
+                return {
+                    "success": False, "error_code": "mcp_session_catalog_changed",
+                    "execution_status": "not_started", "outcome": "not_started",
+                    "retryable": False, "session_id": session_id, "server": config.name,
+                    "message": "原会话未确认已授权的工具合同，请重新核对目录和审批。",
+                }
         elif expected_session_id is not None:
             raise McpSessionError("mcp_session_lost", expected_session_id)
         elif tool_name in RESOURCE_ACTIONS:

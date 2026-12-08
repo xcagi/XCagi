@@ -165,7 +165,7 @@ class _ConcurrentExecutor:
             self.contexts.append(dict(runtime_context))
             if self.active == 2:
                 self.two_started.set()
-        self.release.wait(timeout=3)
+        assert self.release.wait(timeout=30), "test did not release the concurrent executors"
         with self._lock:
             self.active -= 1
         raw = {"success": True, "data": [], "total": 0, "page": 1, "per_page": 20}
@@ -636,27 +636,29 @@ def test_dispatcher_runs_two_tasks_concurrently_with_stable_idempotency_keys(act
 
     dispatcher.start()
     try:
-        assert executor.two_started.wait(timeout=3), _startup_failure_details(run_repository, runs)
+        # Cold workflow imports can outlast a short polling window in a fresh process.
+        assert executor.two_started.wait(timeout=30), _startup_failure_details(run_repository, runs)
         assert dispatcher.snapshot()["active_count"] == 2
         executor.release.set()
         assert _wait_until(
             lambda: all(
-                (run_repository.get(run.run_id) or run).status == "completed" for run in runs
-            )
+                (receipt := queue.get(run.run_id)) is not None and receipt.state == "succeeded"
+                for run in runs
+            ),
+            timeout=30,
         )
+        assert all(run_repository.get(run.run_id).status == "completed" for run in runs)
     finally:
         executor.release.set()
         dispatcher.stop()
 
     assert executor.max_active == 2
-    assert {str(context["task_id"]) for context in executor.contexts} == {
+    assert sorted(str(context["task_id"]) for context in executor.contexts) == [
         "task-one",
         "task-two",
-    }
-    assert all(
-        str(context["idempotency_key"]).startswith("agent:run_") for context in executor.contexts
-    )
-    assert all(queue.get(run.run_id).state == "succeeded" for run in runs)  # type: ignore[union-attr]
+    ]
+    keys = {str(context["idempotency_key"]) for context in executor.contexts}
+    assert len(keys) == 2 and all(key.startswith("agent:run_") for key in keys)
 
 
 def test_expired_idempotent_step_recovers_but_non_idempotent_step_fails_closed(actor) -> None:
@@ -776,7 +778,10 @@ def test_dispatcher_restart_claims_expired_lease_and_completes_idempotent_task(a
 
     dispatcher.start()
     try:
-        assert _wait_until(lambda: (repository.get(run.run_id) or run).status == "completed")
+        assert _wait_until(
+            lambda: (receipt := queue.get(run.run_id)) is not None and receipt.state == "succeeded",
+            timeout=30,
+        )
     finally:
         dispatcher.stop()
 
@@ -784,7 +789,8 @@ def test_dispatcher_restart_claims_expired_lease_and_completes_idempotent_task(a
     recovered = repository.get(run.run_id)
     assert execution is not None and execution.recovery_count == 1
     assert execution.state == "succeeded"
-    assert recovered is not None and len(recovered.tool_calls) == 2
+    assert recovered is not None and recovered.status == "completed"
+    assert len(recovered.tool_calls) == 2 and len(executor.contexts) == 1
     assert recovered.tool_calls[0].error == "worker_lease_expired"
 
 
