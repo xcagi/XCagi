@@ -204,6 +204,51 @@ def _download_sha256(url: str, *, opener: UrlOpen) -> str:
     return _sha256(data)
 
 
+def _verify_market_listing(
+    base: str, pkg_id: str, version: str, artifact: str, *, opener: UrlOpen
+) -> dict[str, Any]:
+    def read(category: str | None = None) -> dict[str, Any]:
+        params = {"q": pkg_id, "limit": 200}
+        if category is not None:
+            params["material_category"] = category
+        query = urllib.parse.urlencode(params)
+        market = _request_json(f"{base}/api/market/catalog?{query}", opener=opener)
+        matches = [
+            item for item in market.get("items", [])
+            if isinstance(item, dict)
+            and str(item.get("pkg_id")) == pkg_id
+            and str(item.get("version")) == version
+        ]
+        if len(matches) != 1 or matches[0].get("compliance_status") != "approved":
+            raise PublishError("package is not uniquely visible and approved in the public MODstore catalog")
+        return matches[0]
+
+    item = read()
+    # The server owns normalization of historical mod-format employee products.
+    # An explicit employee pack must nevertheless appear as an employee.
+    product_type = item.get("product_type")
+    category = {"module": "mod_asset", "employee": "ai_employee"}.get(
+        product_type if isinstance(product_type, str) else ""
+    )
+    item_id = item.get("id")
+    if (
+        not category
+        or item.get("material_category") != category
+        or type(item_id) is not int
+        or item_id <= 0
+        or (artifact == "employee_pack" and product_type != "employee")
+    ):
+        raise PublishError("public catalog product identity or category is invalid")
+    filtered = read(category)
+    if (
+        filtered.get("id") != item_id
+        or filtered.get("product_type") != product_type
+        or filtered.get("material_category") != category
+    ):
+        raise PublishError("public catalog category does not attest the same product")
+    return item
+
+
 def publish_package(
     package: Path,
     *,
@@ -283,18 +328,7 @@ def publish_package(
     if detail.get("sha256") != digest:
         raise PublishError("catalog detail digest does not match the uploaded package")
 
-    query = urllib.parse.urlencode({"q": pkg_id, "limit": 200})
-    market = _request_json(f"{base}/api/market/catalog?{query}", opener=opener)
-    matches = [
-        item
-        for item in market.get("items", [])
-        if isinstance(item, dict)
-        and str(item.get("pkg_id")) == pkg_id
-        and str(item.get("version")) == version
-        and str(item.get("compliance_status") or "approved") == "approved"
-    ]
-    if len(matches) != 1:
-        raise PublishError("package is not uniquely visible in the public MODstore catalog")
+    item = _verify_market_listing(base, pkg_id, version, metadata["artifact"], opener=opener)
 
     download_url = (
         f"{base}/v1/packages/{urllib.parse.quote(pkg_id, safe='')}/"
@@ -316,7 +350,9 @@ def publish_package(
         "workflow_run_id": workflow_run_id,
         "review": review,
         "semantic_indexed": bool(result.get("semantic_indexed")),
-        "catalog_item_id": matches[0].get("id"),
+        "catalog_item_id": item["id"],
+        "material_category": item["material_category"],
+        "product_type": item["product_type"],
         "catalog_detail_url": f"{base}/v1/packages/{urllib.parse.quote(pkg_id, safe='')}/"
         f"{urllib.parse.quote(version, safe='')}",
         "download_url": download_url,
