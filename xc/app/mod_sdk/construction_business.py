@@ -127,15 +127,24 @@ def check_reservation(conn: sqlite3.Connection, section: dict, data: dict) -> No
     if resource := period.get("exclusive_resource"):
         resources = [*resources, resource]
     for resource in resources:
-        # Half-open intervals permit handover on the next reservation's start date.
+        start, end = period["start"], period["end"]
+        # SQLite matches expression indexes only when JSON paths are SQL literals.
+        # These identifiers come from installed contracts. Never interpolate record data.
+        if not all(isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key)
+                   for key in (resource, start, end)):
+            raise ValueError("invalid reservation field in industry contract")
+        resource_expr = f"json_extract(data, '$.{resource}')"
+        end_expr = f"json_extract(data, '$.{end}')"
+        # Existing owner databases acquire the same index under their original write lock.
+        index = f"reservation_{len(resource)}_{resource}_{end}"
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {index} ON business_records"
+            f"(section, {resource_expr}, {end_expr}) WHERE stage>=0"
+        )
         conflict = conn.execute(
-            """SELECT 1 FROM business_records WHERE section=? AND stage>=0
-            AND json_extract(data, ?)=?
-            AND json_extract(data, ?)<?
-            AND json_extract(data, ?)>? LIMIT 1""",
-            (section["id"], "$." + resource, data[resource],
-             "$." + period["start"], data[period["end"]],
-             "$." + period["end"], data[period["start"]]),
+            f"SELECT 1 FROM business_records WHERE section=? AND stage>=0 "
+            f"AND {resource_expr}=? AND {end_expr}>? AND json_extract(data, '$.{start}')<? LIMIT 1",
+            (section["id"], data[resource], data[start], data[end]),
         ).fetchone()
         if conflict:
             raise HTTPException(409, "该资源在所选日期已被预约")

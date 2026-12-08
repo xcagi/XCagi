@@ -146,3 +146,64 @@ def test_allocations_reject_conflicting_source_and_manual_numbers():
             approved_tuple(PRODUCT, sha, raw, manual=manual)
     with pytest.raises(ValueError):
         approved_tuple(PRODUCT, SOURCE, '{"x": {}, "x": {}}')
+
+
+@pytest.mark.parametrize(("mapping", "manual", "expected"), [
+    ("", ("", ""), ("1.0.1", "1000100")),
+    (json.dumps({"1.0.1.0": {"marketing_version": "2.3.4", "build_number": "123"}}),
+     ("", ""), ("2.3.4", "123")),
+    ("", ("2.3.4", "123"), ("2.3.4", "123")),
+    ("", ("2.3.4", ""), None),
+    ("invalid", ("", ""), None),
+])
+def test_build_ios_step_exports_complete_validated_pair(tmp_path, mapping, manual, expected):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())
+    step = next(s for s in workflow["jobs"]["mobile-ios"]["steps"]
+                if s.get("name") == "Verify iOS store version inputs")
+    env_file = tmp_path / "github-env"
+    env_file.touch()
+    env = {**os.environ, "PRODUCT_VERSION": "1.0.1.0", "SOURCE_SHA": SOURCE,
+           "APPROVED_IOS_VERSIONS": mapping, "IOS_MARKETING_VERSION": manual[0],
+           "IOS_BUILD_NUMBER": manual[1], "GITHUB_ENV": str(env_file)}
+    proc = subprocess.run(["bash", "-c", step["run"]], cwd=ROOT / "xc", env=env)
+    if expected is None:
+        assert proc.returncode != 0 and not env_file.read_text()
+    else:
+        assert proc.returncode == 0
+        assert env_file.read_text().splitlines() == [
+            f"IOS_MARKETING_VERSION={expected[0]}", f"IOS_BUILD_NUMBER={expected[1]}",
+        ]
+
+
+@pytest.mark.parametrize(("marketing", "build", "actual_marketing", "actual_build", "fail", "ok"), [
+    ("1.0.1", "1000100", "1.0.1", "1000100", "", True),
+    ("", "1000100", "", "1000100", "marketing", False),
+    ("1.0.1", "1000100", "", "1000100", "marketing", False),
+    ("1.0.1", "1000100", "1.0.1", "", "build", False),
+    ("1.0.1", "1000100", "1.0.1", "1000100", "marketing", False),
+    ("1.0.1", "1000100", "1.0.2", "1000100", "", False),
+    ("1.0.1", "1000100", "1.0.1", "1000101", "", False),
+    ("1.0.1", "", "1.0.1", "", "", False),
+    ("1.0.1", "1000100", "1.0.1", "1000100", "build", False),
+])
+def test_shared_signed_ipa_readback_fails_closed(
+    tmp_path, marketing, build, actual_marketing, actual_build, fail, ok,
+):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())
+    step = next(s for s in workflow["jobs"]["mobile-ios"]["steps"]
+                if s.get("name") == "Verify signed IPA")
+    version_checks = step["run"].split('[[ "$IOS_MARKETING_VERSION"', 1)[1].split("codesign --verify", 1)[0]
+    script = 'set -euo pipefail\n[[ "$IOS_MARKETING_VERSION"' + version_checks
+    stub = tmp_path / "PlistBuddy"
+    stub.write_text("""#!/bin/bash
+case "$2" in
+  *CFBundleShortVersionString) printf '%s' "$ACTUAL_MARKETING"; [[ "$FAIL" != marketing ]];;
+  *CFBundleVersion) printf '%s' "$ACTUAL_BUILD"; [[ "$FAIL" != build ]];;
+esac
+""")
+    stub.chmod(0o700)
+    env = {**os.environ, "app": str(tmp_path), "IOS_MARKETING_VERSION": marketing,
+           "IOS_BUILD_NUMBER": build, "ACTUAL_MARKETING": actual_marketing,
+           "ACTUAL_BUILD": actual_build, "FAIL": fail}
+    proc = subprocess.run(["bash", "-c", script.replace("/usr/libexec/PlistBuddy", str(stub))], env=env)
+    assert (proc.returncode == 0) is ok
