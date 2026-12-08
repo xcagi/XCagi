@@ -346,20 +346,25 @@ jobs:
             jq -e --argjson id "$(basename "$cached" .zip)" '.[] | select(.id == $id)' \
               "$RUNNER_TEMP/build-artifacts.json" >/dev/null || rm -f "$cached"
           done
+      - name: Install existing metadata signing dependencies
+        run: uv pip install --python "$(command -v python3)" cryptography PyYAML
       - name: Stage installers and generate manifests
         env:
           VERSION: ${{ steps.version.outputs.version }}
           BUILT_AT: ${{ steps.identity.outputs.built }}
           RELEASE_SHA: ${{ steps.identity.outputs.sha }}
+          XCAGI_UPDATE_ED25519_PRIVATE_KEY: ${{ secrets.XCAGI_UPDATE_ED25519_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           stage="stage/xcagi-v${VERSION}/enterprise"
           mkdir -p "$stage"
-          approval=()
-          if [[ "$PUBLICATION_EVENT" != workflow_dispatch ]]; then approval=(--native-release); fi
           python3 xc/scripts/package/stage_approved_downloads.py \
             --catalog xc/config/download_release.json --artifacts artifacts --stage "$stage" \
-            --version "$VERSION" --sha "$RELEASE_SHA" --run "$RUN_ID" --attempt "$RUN_ATTEMPT" ${approval[@]+"${approval[@]}"}
+            --version "$VERSION" --sha "$RELEASE_SHA" --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --native-release
+          python3 xc/scripts/package/stage_desktop_ota.py \
+            --artifacts artifacts --stage "$stage" --version "$VERSION" --sha "$RELEASE_SHA" \
+            --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --built-at "$BUILT_AT"
+          unset XCAGI_UPDATE_ED25519_PRIVATE_KEY
           # Bind work-order links to the previous actual public pointer, not
           # the source candidate catalog. On same-build retries retain original links.
           linked_issues=""
@@ -378,7 +383,8 @@ jobs:
             fi
           fi
           python3 xc/scripts/package/generate-download-manifest.py \
-            --version "$VERSION" --official-download-only --generated-at "$BUILT_AT" \
+            --version "$VERSION" --generated-at "$BUILT_AT" \
+            --auto-update-base "https://xiu-ci.com/xcagi-v${VERSION}" \
             --release-dir stage \
             --release-subdir "xcagi-v${VERSION}" \
             --git-sha "$RELEASE_SHA" \
@@ -465,9 +471,23 @@ jobs:
           scp "${SSH_OPTS[@]}" stage/SHA256SUMS "stage/xcagi-v${VERSION}/manifest.json" \
             stage/download-release.json "$remote:$incoming/"
 
+          # Both feeds and the website use the same recoverable publication.
+          ota=0
+          if [[ -f "stage/xcagi-v$VERSION/enterprise/latest.yml" || -f "stage/xcagi-v$VERSION/enterprise/latest-mac.yml" ]]; then
+            test -s "stage/xcagi-v$VERSION/enterprise/latest.yml"
+            test -s "stage/xcagi-v$VERSION/enterprise/latest-mac.yml"
+            ota=1
+            scp "${SSH_OPTS[@]}" "stage/xcagi-v$VERSION/enterprise/latest.yml" \
+              "stage/xcagi-v$VERSION/enterprise/latest-mac.yml" "$remote:$incoming/"
+            ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p '$stable/enterprise'"
+          fi
           # Include each existing website consumer in the durable transaction.
           printf '%s\n' "$official/manifest.json" "$official/download-release.json" \
             "$stable/download-release.json" > stage/targets
+          if [[ "$ota" == 1 ]]; then
+            printf '%s\n' "$stable/manifest.json" "$stable/enterprise/latest.yml" \
+              "$stable/enterprise/latest-mac.yml" >> stage/targets
+          fi
           export XCMAX_PUBLIC_SITE_LIVE_ROOTS="${SITE_ROOT:-/opt/xcmax/current/成都修茈科技有限公司}"
           python3 xc/scripts/release/public_site_pointer_targets.py > stage/site-targets
           while IFS= read -r target; do
@@ -544,6 +564,14 @@ jobs:
             | cmp - stage/download-release.json
           curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json?run=$cache_key" \
             | cmp - "stage/xcagi-v${VERSION}/manifest.json"
+          if [[ "$ota" == 1 ]]; then
+            curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/releases/stable/manifest.json?run=$cache_key" \
+              | cmp - "stage/xcagi-v$VERSION/manifest.json"
+            for feed in latest.yml latest-mac.yml; do
+              curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/releases/stable/enterprise/$feed?run=$cache_key" \
+                | cmp - "stage/xcagi-v$VERSION/enterprise/$feed"
+            done
+          fi
           current_catalog
           printf 'COMMIT\n' >&3
           exec 3>&-
