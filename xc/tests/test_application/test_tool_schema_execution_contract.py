@@ -297,8 +297,7 @@ def test_explicit_nullable_schema_survives_legacy_required_metadata(monkeypatch)
     )
     monkeypatch.setattr("app.application.tools.mcp.registry.merge_mcp_tools", lambda tools: tools)
     monkeypatch.setattr(tool_spec, "_add_aiopen_tool_specs", lambda specs: None)
-    monkeypatch.setattr(tool_spec, "_TOOL_SPECS_CACHE", None)
-    monkeypatch.setattr(tool_spec, "_TOOL_SPECS_SOURCE", None)
+    monkeypatch.setattr(tool_spec, "_SPEC_CACHE", {})
     assert tool_spec.validate_tool_call("nullable_fixture", "execute", {"value": None}).ok
     assert not tool_spec.validate_tool_call("nullable_fixture", "execute", {}).ok
 

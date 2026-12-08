@@ -347,11 +347,16 @@ def test_real_local_recovery_only_creates_a_candidate_not_a_release(monkeypatch)
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_recovery_observation_activates_without_optional_memory_flag(monkeypatch, committed):
+@pytest.mark.parametrize("hooks", [None, "0"], ids=["default-on", "explicitly-off"])
+def test_recovery_observation_is_independent_of_memory_hooks(monkeypatch, committed, hooks):
     from app.application.agent_orchestrator.run_knowledge import RunKnowledge
     from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
 
-    monkeypatch.delenv("XCAGI_AGENT_RUNTIME_HOOKS", raising=False)
+    if hooks is None:
+        monkeypatch.delenv("XCAGI_AGENT_RUNTIME_HOOKS", raising=False)
+    else:
+        monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", hooks)
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
     run = recovered_run(monkeypatch)
     repository = InMemoryAgentRunRepository()
     if committed:
@@ -369,7 +374,7 @@ def test_recovery_observation_activates_without_optional_memory_flag(monkeypatch
     )
     knowledge = RunKnowledge(repository)
     knowledge.remember_run_outcome_for(run)
-    assert memories == []
+    assert len(memories) == int(committed and hooks is None)
     assert len(published) == int(committed)
     if committed:
         assert run.metadata["recovery_learning"]["queued"] is True

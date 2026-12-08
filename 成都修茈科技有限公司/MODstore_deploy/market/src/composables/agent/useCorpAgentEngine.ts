@@ -24,7 +24,7 @@ function makeAssistantMsg(content: string, isLoading = false): AgentMessage {
   return { id: nextId(), role: 'assistant', content, timestamp: Date.now(), isLoading }
 }
 
-export function useCorpAgentEngine() {
+export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) {
   const agentStore = useAgentStore()
 
   const handleInput: AgentHandleInputFn = async (userText, opts) => {
@@ -32,7 +32,8 @@ export function useCorpAgentEngine() {
     const imageDataUrl = opts?.imageDataUrl?.trim()
     if ((!text && !imageDataUrl) || (agentStore.isLoading && !opts?.skipUserInsert)) return
     const pathname = location.pathname
-    const pageId = resolveCorpPageId(pathname)
+    const publicSupport = options?.publicSupport?.() === true
+    const pageId = publicSupport ? 'customer-service' : resolveCorpPageId(pathname)
     const generation = agentStore.conversationGeneration
     const displayText = text || '[图片]'
     if (!opts?.skipUserInsert) {
@@ -47,7 +48,7 @@ export function useCorpAgentEngine() {
     const context: AgentContext = {
       route: pathname,
       pageTitle: document.title,
-      pageSummary: getCorpPageKnowledge(pageId).title,
+      pageSummary: publicSupport ? '官网公开产品与客服咨询（未登录，无个人工单权限）' : getCorpPageKnowledge(pageId).title,
       userMessage: displayText,
       history: agentStore.messages,
     }

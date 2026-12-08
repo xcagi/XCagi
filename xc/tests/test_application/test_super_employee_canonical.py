@@ -507,7 +507,8 @@ def test_approved_envelope_round_trips_through_original_desktop_queue(
 ):
     user = core.actor.user_id
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path / "result-recovery"))
-    desktop = _paired_with_public_key(relay_e2ee, user_id=user)
+    scope = "enterprise:fixture"
+    desktop = _paired_with_public_key(relay_e2ee, user_id=user, presence_scope=scope)
     message = "local relay fixture"
     ephemeral_private = ""
     if entry == "mobile":
@@ -619,12 +620,9 @@ def test_approved_envelope_round_trips_through_original_desktop_queue(
     assert completed["result"][canonical_relay.ORIGIN_KEY] == binding
     assert "answer" not in completed["result"]
 
-    with relay_e2ee.database() as db:
-        db.execute(text("UPDATE mobile_relay_desktops SET presence_scope = :scope"),
-                   {"scope": "enterprise:fixture"})
     monkeypatch.setattr(
         "app.fastapi_routes.mobile_extensions.routes_relay.mobile_presence_scope",
-        lambda request, principal: "enterprise:fixture",
+        lambda request, principal: scope,
     )
 
     def client_for(user_id):

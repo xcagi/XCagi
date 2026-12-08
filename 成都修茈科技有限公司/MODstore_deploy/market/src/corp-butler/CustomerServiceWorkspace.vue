@@ -1,9 +1,11 @@
 <template>
-  <div class="cs-page">
+  <div class="cs-page" :class="{ 'cs-page--embedded': embedded }">
     <header class="cs-head">
       <div class="cs-head__main">
-        <h1>AI 客服</h1>
+        <h1><slot name="role-switch">AI 客服</slot></h1>
         <p>直接说问题就行；需要跟进时会帮你建工单，并在右侧显示进度</p>
+        <a v-if="loginHref && listState === 'unauthorized'" :href="loginHref">登录并继续</a>
+        <p v-if="ticketLinkNotice" role="status">{{ ticketLinkNotice }}</p>
       </div>
     </header>
 
@@ -148,15 +150,17 @@
 
 <script setup lang="ts">
 // 拆分后本文件为组装入口（façade）：逻辑在 ./customer-service/，样式在 ./customer-service/customer-service.css。
+import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { renderCsBubbleHtml } from '../utils/csBubbleText'
-import CsTicketPanel from './customer-service/CsTicketPanel.vue'
-import * as csHelpers from './customer-service/customerServiceHelpers'
-import { useCustomerServiceChat } from './customer-service/useCustomerServiceChat'
-import { useCustomerServiceDecision } from './customer-service/useCustomerServiceDecision'
-import { useCustomerServiceImage } from './customer-service/useCustomerServiceImage'
-import { useCustomerServiceTickets } from './customer-service/useCustomerServiceTickets'
+import CsTicketPanel from '../views/customer-service/CsTicketPanel.vue'
+import * as csHelpers from '../views/customer-service/customerServiceHelpers'
+import { useCustomerServiceChat } from '../views/customer-service/useCustomerServiceChat'
+import { useCustomerServiceDecision } from '../views/customer-service/useCustomerServiceDecision'
+import { useCustomerServiceImage } from '../views/customer-service/useCustomerServiceImage'
+import { useCustomerServiceTickets } from '../views/customer-service/useCustomerServiceTickets'
 
+const props = defineProps<{ embedded?: boolean; loginHref?: string }>()
 const route = useRoute()
 
 const image = useCustomerServiceImage()
@@ -165,7 +169,7 @@ const {
   openImagePicker, clearPendingImage, onImagePicked,
 } = image
 
-const ticketStore = useCustomerServiceTickets((): void => newSession())
+const ticketStore = useCustomerServiceTickets((): void => newSession(), { recheckOnTokenRotation: props.embedded })
 const { tickets, listState, expandedTicketIds, allTicketsExpanded, toggleTicket, toggleAllTickets, loadTickets } = ticketStore
 
 const chat = useCustomerServiceChat({
@@ -182,6 +186,24 @@ const {
   acceptanceNeedsRefresh, refreshAcceptance,
   nextBeforeId, loadingOlder, loadOlderMessages, screenshotUrl, screenshotLoading, loadScreenshot,
 } = chat
+
+// A compatibility deep link may select only a ticket returned by the original
+// authenticated list. Never read an arbitrary ticket just because it is in a URL.
+const ticketLinkNotice = ref('')
+let initialTicketHandled = false
+watch(listState, (state) => {
+  if (initialTicketHandled || state !== 'ready') return
+  initialTicketHandled = true
+  const query = route.query || {}
+  const id = query.ticket_id
+  const no = query.ticket_no
+  if (typeof id !== 'string' && typeof no !== 'string') return
+  const ticket = tickets.value.find(item =>
+    (typeof id !== 'string' || String(item.id) === id)
+    && (typeof no !== 'string' || String(item.ticket_no) === no))
+  if (ticket) void openTicket(ticket)
+  else ticketLinkNotice.value = '未在当前账号工单中找到指定记录，请核对后重试。'
+})
 const {
   note: decisionNote, notice: decisionNotice, pending: pendingDecision, busy: decisionBusy,
   visible: showDecision, validNote: validDecisionNote, canResolve, canReopen, checkDecision, submitDecision,
@@ -197,4 +219,13 @@ const friendlyTicketTitle = csHelpers.friendlyTicketTitle
 defineExpose({ visibleCards })
 </script>
 
-<style scoped src="./customer-service/customer-service.css"></style>
+<style scoped src="../views/customer-service/customer-service.css"></style>
+<style scoped>
+.cs-page--embedded { height: clamp(480px, 65dvh, 600px); padding: 0; background: #fff; border: 1px solid #dfe3e8; border-radius: 12px; overflow: hidden; }
+.cs-page--embedded .cs-head { box-sizing: border-box; max-width: none; padding: 14px 20px 0; }
+.cs-page--embedded .cs-layout { box-sizing: border-box; max-width: none; padding: 0 12px 12px; }
+@media (max-width: 980px) {
+  .cs-page--embedded { height: auto; min-height: 0; }
+  .cs-page--embedded .cs-layout { padding: 0 8px 8px; }
+}
+</style>

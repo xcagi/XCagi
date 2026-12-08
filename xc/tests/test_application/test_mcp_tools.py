@@ -954,7 +954,7 @@ def test_discovered_contract_reaches_agent_validation_without_losing_constraints
         "resources.config.risk_actions_loader.get_workflow_tools_from_registry", lambda: registry
     )
     monkeypatch.setattr(mcp_registry, "merge_mcp_tools", lambda source: source)
-    monkeypatch.setattr(tool_spec, "_TOOL_SPECS_CACHE", None)
+    monkeypatch.setattr(tool_spec, "_SPEC_CACHE", {})
     spec = tool_spec.get_tool_action_spec("mcp__browser", "inspect_form")
     assert spec is not None and spec.read_only and spec.idempotent
     assert spec.description == "Inspect a form"
@@ -1085,6 +1085,7 @@ def test_invalid_published_actions_disable_service(invalid):
 
 def test_published_actions_bound_discovery_execution_and_revocation(monkeypatch):
     from dataclasses import replace
+
     from app.domain.autonomy.autonomy_guard import AutonomyGuard
     from app.infrastructure.mcp.client import McpToolList
 

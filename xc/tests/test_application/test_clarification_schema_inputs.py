@@ -1,7 +1,6 @@
 """Schema-driven clarification reaches the same durable plan without widening input scope."""
 
 from copy import deepcopy
-from dataclasses import replace
 
 import pytest
 
@@ -180,8 +179,8 @@ def test_nested_answer_is_atomic_preserves_plan_and_requires_approval(monkeypatc
     from app.application.agent_orchestrator import tool_spec
     from app.application.workflow_registry_app import get_workflow_tool_registry
 
-    specs = dict(tool_spec.build_tool_specs_v2())
-    original = specs[("customers", "create")]
+    original = tool_spec.get_tool_action_spec("customers", "create")
+    assert original is not None
     schema = deepcopy(original.input_schema)
     schema["properties"]["contacts"] = {
         "type": "array",
@@ -191,8 +190,8 @@ def test_nested_answer_is_atomic_preserves_plan_and_requires_approval(monkeypatc
             "properties": {"phone": {"type": "string", "title": "联系电话"}},
         },
     }
-    specs[("customers", "create")] = replace(original, input_schema=schema)
-    monkeypatch.setattr(tool_spec, "_TOOL_SPECS_CACHE", specs)
+    monkeypatch.setitem(tool_spec._SPECIAL_INPUT_SCHEMAS, ("customers", "create"), schema)
+    monkeypatch.setattr(tool_spec, "_SPEC_CACHE", {})
     target = WorkflowNode(
         "create", "customers", "create", {"unit_name": "客户甲", "contacts": [{}]}
     )
@@ -235,13 +234,13 @@ def test_ambiguous_target_and_other_missing_input_are_resolved_separately(monkey
     from app.application.agent_orchestrator import tool_spec
     from app.application.workflow_registry_app import get_workflow_tool_registry
 
-    specs = dict(tool_spec.build_tool_specs_v2())
-    original = specs[("customers", "update")]
+    original = tool_spec.get_tool_action_spec("customers", "update")
+    assert original is not None
     schema = deepcopy(original.input_schema)
     schema["required"] = ["id", "contact_phone"]
     schema["properties"]["contact_phone"] = {"type": "string", "title": "联系电话"}
-    specs[("customers", "update")] = replace(original, input_schema=schema)
-    monkeypatch.setattr(tool_spec, "_TOOL_SPECS_CACHE", specs)
+    monkeypatch.setitem(tool_spec._SPECIAL_INPUT_SCHEMAS, ("customers", "update"), schema)
+    monkeypatch.setattr(tool_spec, "_SPEC_CACHE", {})
     target = WorkflowNode(
         "update",
         "customers",

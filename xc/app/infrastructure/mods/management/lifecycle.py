@@ -13,7 +13,7 @@ from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 from ..artifact_constants import ARTIFACT_BUNDLE, normalize_artifact
 from ..hooks import get_hook_manager, registering_mod_hooks
-from ..manifest import ModMetadata
+from ..manifest import ModMetadata, is_host_dependency
 from ..registry import ModRegistry
 from .ports import (
     ImportBackend,
@@ -32,7 +32,7 @@ def _dependency_order(mods: list[ModMetadata]) -> Iterator[ModMetadata]:
     rank = {mod.id: index for index, mod in enumerate(ordered)}
     graph = TopologicalSorter(
         {
-            mod.id: [dep for dep in mod.dependencies if dep != "xcagi" and dep in by_id]
+            mod.id: [dep for dep in mod.dependencies if not is_host_dependency(dep) and dep in by_id]
             for mod in ordered
         }
     )

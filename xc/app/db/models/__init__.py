@@ -44,6 +44,13 @@ from app.db.models.approval import (
     ApprovalRequest,
 )
 from app.db.models.crm import CustomerAddress
+from app.db.models.crm_pipeline import (
+    CrmContact,
+    CrmFollowup,
+    CrmLead,
+    CrmOpportunity,
+    CrmQuoteVersion,
+)
 from app.db.models.customer import Customer
 from app.db.models.mrp import (
     Bom,
@@ -141,6 +148,11 @@ __all__ = [
     "ShipmentEltImportFingerprint",
     "Customer",
     "CustomerAddress",
+    "CrmContact",
+    "CrmLead",
+    "CrmOpportunity",
+    "CrmQuoteVersion",
+    "CrmFollowup",
     "Bom",
     "BomLine",
     "ManufacturingOrder",

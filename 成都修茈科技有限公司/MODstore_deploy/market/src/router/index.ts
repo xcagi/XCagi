@@ -103,8 +103,9 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/customer-service',
     name: 'customer-service',
-    component: () => import('../views/CustomerServiceView.vue'),
-    meta: { auth: true },
+    // Compatibility name for historical links and login return. No separate page.
+    component: { render: () => null },
+    meta: { layout: 'public' },
   },
   {
     path: '/refunds',

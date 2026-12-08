@@ -760,6 +760,37 @@ describe('LoginView functions – canSubmit computed', () => {
   })
 })
 
+describe('LoginView functions – admin login entry notice', () => {
+  beforeEach(() => {
+    resetLoginMocks()
+    mockIsAdminConsoleSpa.mockReturnValue(true)
+  })
+
+  it('shows a neutral admin prompt before submission and a real error only after failure', async () => {
+    mockAuthApiLogin.mockResolvedValue({ success: false, message: 'Invalid credentials' })
+    const { wrapper } = await mountLoginView({ notice: 'admin-login-required', redirect: '/settings' })
+    try {
+      await flushPromises()
+      const notice = wrapper.get('[data-testid="admin-login-notice"]')
+      expect(notice.text()).toBe('请先登录管理员账号')
+      expect(notice.attributes('role')).toBe('status')
+      expect(wrapper.find('[data-testid="login-error"]').exists()).toBe(false)
+      expect(wrapper.get('#lv-username').attributes('aria-invalid')).toBeUndefined()
+      expect(wrapper.get('#lv-password').attributes('aria-invalid')).toBeUndefined()
+      expect(mockAuthApiLogin).not.toHaveBeenCalled()
+
+      await wrapper.get('#lv-username').setValue('admin')
+      await wrapper.get('#lv-password').setValue('wrong-password')
+      await wrapper.get('.login-form').trigger('submit')
+      await flushPromises()
+      expect(mockAuthApiLogin).toHaveBeenCalledOnce()
+      expect(wrapper.get('[data-testid="login-error"]').text()).toContain('Invalid credentials')
+      expect(wrapper.get('[data-testid="login-error"]').attributes('role')).toBe('alert')
+      expect(wrapper.find('[data-testid="admin-login-notice"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+})
+
 describe('LoginView functions – OIDC callback handling', () => {
   beforeEach(() => {
     resetLoginMocks()

@@ -25,16 +25,18 @@ def main() -> None:
         packages = {}
     seen: set[str] = set()
     ids: list[str] = []
+    system_ids = set(doc.get("system_mod_ids") or [])
+    bundled = system_ids.intersection(doc.get("bundled_system_seed_ids", system_ids))
     for raw_industry in doc.get("onboarding_open_industry_ids") or []:
         industry_id = str(raw_industry or "").strip()
         row = packages.get(industry_id)
         if not isinstance(row, dict):
             continue
         mod_id = str(row.get("mod_id") or "").strip()
-        if mod_id and mod_id not in seen:
+        if mod_id and mod_id not in seen and (mod_id not in system_ids or mod_id in bundled):
             seen.add(mod_id)
             ids.append(mod_id)
-    for raw_mod_id in doc.get("system_mod_ids") or []:
+    for raw_mod_id in sorted(bundled):
         mod_id = str(raw_mod_id or "").strip()
         if mod_id and mod_id not in seen:
             seen.add(mod_id)

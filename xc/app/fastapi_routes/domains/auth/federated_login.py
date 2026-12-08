@@ -108,7 +108,7 @@ class FederatedLogin:
                 url=f"{base}?oidc_error=OIDC_AUTH&oidc_message={quote(message)}", status_code=302
             )
         resp = RedirectResponse(url=f"{base}?oidc=ok", status_code=302)
-        return self.attach_cookie(resp, payload.get("session_id"))
+        return self.attach_cookie(resp, payload.get("session_id"), request)
 
     async def qr_issue(self, request: Request, body: JsonObject) -> RouteResult:
         client_hint = str(body.get("client_hint") or request.headers.get("User-Agent") or "")[:256]
@@ -118,7 +118,9 @@ class FederatedLogin:
         data = self.issue_qr(**kwargs)
         return {"success": True, "data": data}
 
-    async def qr_status(self, qr_id: str, poll_secret: str) -> RouteResult:
+    async def qr_status(
+        self, qr_id: str, poll_secret: str, request: Request | None = None
+    ) -> RouteResult:
         rec = self.poll_qr(qr_id, poll_secret)
         if not rec:
             return JSONResponse(error_envelope(QR_NOT_FOUND, "二维码无效"), status_code=404)
@@ -139,7 +141,7 @@ class FederatedLogin:
                         },
                     }
                 )
-                return self.attach_cookie(resp, str(confirmed.get("session_id")))
+                return self.attach_cookie(resp, str(confirmed.get("session_id")), request)
         if status == "expired":
             return {"success": True, "data": {"status": "expired"}}
         return {"success": True, "data": {"status": status}}

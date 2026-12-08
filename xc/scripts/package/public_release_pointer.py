@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -62,79 +63,109 @@ def _replace(path, data):
         raise OSError("public pointer readback failed")
 
 
+@contextmanager
+def publication_lock(lock, *, wait=True):
+    lock = Path(lock)
+    _regular_or_missing(lock)
+    with lock.open("a+b") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+
+
 def pointer_transaction(target, archive, lock=None, *, snapshot=False, source=None, restore=False):
+    target = Path(target).absolute()
+    if target.is_symlink():
+        raise ValueError("the pointer must be a regular file")
+    actual = target.resolve()
+    lock = lock if lock is not None else actual.with_name("." + actual.name + ".lock")
+    with publication_lock(lock):
+        if target.resolve() != actual:
+            raise ValueError("target or archived bytes changed")
+        locked_pointer_transaction(
+            target, archive, snapshot=snapshot, source=source, restore=restore
+        )
+
+
+def read_snapshot(target, archive):
+    """Validate archived identity and return the exact current, original and replacement bytes."""
+    actual = target.resolve()
+    if target.is_symlink() or archive.is_symlink():
+        raise ValueError("target or archived bytes changed")
+    record = json.loads((archive / "snapshot.json").read_bytes())
+    previous = _read(archive / "previous")
+    if (record["target"], record["resolved"], record["sha256"]) != (
+        str(target),
+        str(actual),
+        _digest(previous),
+    ):
+        raise ValueError("target or archived bytes changed")
+    return _read(actual), previous, _read(archive / "replacement")
+
+
+def locked_pointer_transaction(
+    target, archive, *, snapshot=False, source=None, restore=False, source_sha256=None
+):
+    """Operate on a single original archive while the caller holds the publication lock."""
     if sum((snapshot, source is not None, restore)) != 1:
         raise ValueError("select exactly one publication operation")
     target = Path(target).absolute()
     if target.is_symlink():
         raise ValueError("the pointer must be a regular file")
     actual = target.resolve()
-    lock = Path(lock) if lock is not None else actual.with_name("." + actual.name + ".lock")
-    _regular_or_missing(lock)
-    with lock.open("a+b") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        if target.resolve() != actual:
-            raise ValueError("target or archived bytes changed")
-        archive = Path(archive)
-        if archive.is_symlink():
-            raise ValueError("archive must be a directory, not a symbolic link")
-        manifest = archive / "snapshot.json"
-        previous_file = archive / "previous"
-        replacement_file = archive / "replacement"
-        has_snapshot = _regular_or_missing(manifest)
-        _regular_or_missing(previous_file)
-        has_replacement = _regular_or_missing(replacement_file)
+    archive = Path(archive)
+    if archive.is_symlink():
+        raise ValueError("archive must be a directory, not a symbolic link")
+    manifest = archive / "snapshot.json"
+    previous_file = archive / "previous"
+    replacement_file = archive / "replacement"
+    has_snapshot = _regular_or_missing(manifest)
+    _regular_or_missing(previous_file)
+    has_replacement = _regular_or_missing(replacement_file)
+    if snapshot and not has_snapshot:
         current = _read(actual)
-        if snapshot and not has_snapshot:
-            if has_replacement:
-                raise ValueError("archive contains a replacement without its snapshot")
-            archive.mkdir(mode=0o700, parents=True, exist_ok=True)
-            _sync_dir(archive.parent)
-            if current is not None:
-                _write_file(previous_file, current, 0o600)
-            else:
-                previous_file.unlink(missing_ok=True)
-            record = {"target": str(target), "resolved": str(actual), "sha256": _digest(current)}
-            _write_file(manifest, json.dumps(record).encode(), 0o600)
+        if has_replacement:
+            raise ValueError("archive contains a replacement without its snapshot")
+        archive.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _sync_dir(archive.parent)
+        if current is not None:
+            _write_file(previous_file, current, 0o600)
+        else:
+            previous_file.unlink(missing_ok=True)
+        record = {"target": str(target), "resolved": str(actual), "sha256": _digest(current)}
+        _write_file(manifest, json.dumps(record).encode(), 0o600)
+        return
+    current, previous, replacement = read_snapshot(target, archive)
+    if restore:
+        if current == previous:
             return
-        record = json.loads(manifest.read_bytes())
-        previous = _read(previous_file)
-        if (record["target"], record["resolved"], record["sha256"]) != (
-            str(target),
-            str(actual),
-            _digest(previous),
-        ):
-            raise ValueError("target or archived bytes changed")
-        replacement = _read(replacement_file)
-        if restore:
-            if current == previous:
-                return
-            if replacement is None or current != replacement:
-                raise ValueError("another publication owns the current pointer")
-            _replace(actual, previous)
-            return
-        if snapshot:
-            if current != previous:
-                raise ValueError("target or archived bytes changed")
-            return
-        incoming = _read(Path(source))
-        if incoming is None:
-            raise ValueError("promotion source is missing")
-        if not isinstance(json.loads(incoming), dict):
-            raise ValueError("expected a JSON object")
-        if replacement is not None and replacement != incoming:
-            raise ValueError("archive belongs to another publication")
-        if replacement == incoming and current == incoming:
-            return
+        if replacement is None or current != replacement:
+            raise ValueError("another publication owns the current pointer")
+        _replace(actual, previous)
+        return
+    if snapshot:
         if current != previous:
             raise ValueError("target or archived bytes changed")
-        _write_file(replacement_file, incoming, 0o600)
-        try:
-            _replace(actual, incoming)
-        except OSError:
-            if _read(actual) == incoming and incoming != previous:
-                _replace(actual, previous)
-            raise
+        return
+    incoming = _read(Path(source))
+    if incoming is None:
+        raise ValueError("promotion source is missing")
+    if source_sha256 is not None and _digest(incoming) != source_sha256:
+        raise ValueError("promotion source changed since preparation")
+    if not isinstance(json.loads(incoming), dict):
+        raise ValueError("expected a JSON object")
+    if replacement is not None and replacement != incoming:
+        raise ValueError("archive belongs to another publication")
+    if replacement == incoming and current == incoming:
+        return
+    if current != previous:
+        raise ValueError("target or archived bytes changed")
+    _write_file(replacement_file, incoming, 0o600)
+    try:
+        _replace(actual, incoming)
+    except OSError:
+        if _read(actual) == incoming and incoming != previous:
+            _replace(actual, previous)
+        raise
 
 
 def main():
