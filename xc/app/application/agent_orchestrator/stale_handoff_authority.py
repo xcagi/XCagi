@@ -16,14 +16,21 @@ def _load_payload(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _declares_handoff(metadata: dict) -> bool:
+    from app.application.agent_orchestrator.subtask_contracts import CONTRACT_KEY
+
+    contract = metadata.get(CONTRACT_KEY)
+    return isinstance(contract, dict) and contract.get("relation") == "handoff"
+
+
 def _registered_handoff_child(parent: AgentRun, child: AgentRun) -> bool:
     from app.application.agent_orchestrator.run_audit_scope import contracted_child_identity
 
     links = parent.metadata.get("child_results")
     receipt = links.get(child.run_id) if isinstance(links, dict) else None
     runtime = child.metadata.get("runtime_context")
-    origin = parent.metadata["runtime_context"]
-    if not isinstance(receipt, dict) or not isinstance(runtime, dict):
+    origin = parent.metadata.get("runtime_context")
+    if not isinstance(receipt, dict) or not isinstance(runtime, dict) or not isinstance(origin, dict):
         return False
     try:
         contract = contracted_child_identity(parent, child)
@@ -69,7 +76,8 @@ def _handoff_recovery_grant(db: Any, child: AgentRun) -> bool | None:
 
     context = child.metadata.get("runtime_context") or {}
     parent_id = str(context.get("parent_run_id") or "")
-    if not parent_id.startswith("handoff_parent_"):
+    bridge = parent_id.startswith("handoff_parent_")
+    if not bridge and not _declares_handoff(child.metadata):
         return True
     record = db.get(AgentRunRecord, parent_id)
     if record is None:
@@ -77,7 +85,7 @@ def _handoff_recovery_grant(db: Any, child: AgentRun) -> bool | None:
     parent = agent_run_from_dict(_load_payload(record.payload_json))
     if (
         parent.run_id != parent_id
-        or not is_handoff_bridge(parent)
+        or (bridge and not is_handoff_bridge(parent))
         or not _registered_handoff_child(parent, child)
     ):
         return False
@@ -97,11 +105,12 @@ def _handoff_recovery_grant(db: Any, child: AgentRun) -> bool | None:
     return True
 
 
-def _registered_handoff_bridge(db: Any, parent: AgentRun) -> bool:
+def _registered_handoff_anchor(db: Any, parent: AgentRun) -> bool:
     from app.application.employee_runtime.handoff_commit import is_handoff_bridge
     from app.db.models.agent import AgentRunRecord
 
-    if not is_handoff_bridge(parent):
+    bridge = is_handoff_bridge(parent)
+    if not bridge and (parent.steps or parent.tool_calls or parent.metadata.get("plan")):
         return False
     linked = parent.metadata.get("child_results")
     if not isinstance(linked, dict):
@@ -113,6 +122,10 @@ def _registered_handoff_bridge(db: Any, parent: AgentRun) -> bool:
         try:
             child = agent_run_from_dict(_load_payload(record.payload_json))
         except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        # An ordinary no-plan parent only anchors work while its registered
+        # delegated child is live. Its own executable steps remain independent.
+        if not bridge and child.status not in {"planning", "running", "retrying", "queued", "waiting_user"}:
             continue
         if child.run_id == child_id and _registered_handoff_child(parent, child):
             return True
