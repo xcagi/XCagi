@@ -542,3 +542,34 @@ def test_closed_sqlite_store_fails_instead_of_falling_back_to_memory(owned_store
         assert reopened.get(record_id) is not None
     else:
         assert reopened.dequeue(record_id) is not None
+
+
+def test_event_journal_indexes_upgrade_existing_sqlite_history(owned_stores):
+    store = owned_stores("events")
+    store._conn.execute("DROP INDEX IF EXISTS idx_events_sequence")
+    store._conn.execute("DROP INDEX IF EXISTS idx_events_active_sequence")
+    store.append(event(), stream_id="old")
+    store.append(event(), stream_id="old")
+    live = store.append(event(), stream_id="live")
+    assert store.delete_stream("old") == 2
+    store.close()
+
+    reopened = owned_stores("events")
+    indexes = {
+        row["name"]: row["partial"]
+        for row in reopened._conn.execute("PRAGMA index_list(neuro_events)")
+    }
+    assert indexes["idx_events_sequence"] == 0
+    assert indexes["idx_events_active_sequence"] == 1
+    assert reopened.get(live).sequence_number == 3
+    assert reopened._conn.execute("SELECT COUNT(*) FROM neuro_events").fetchone()[0] == 3
+    assert reopened._conn.execute(
+        "SELECT COUNT(*) FROM neuro_events WHERE is_deleted = 0"
+    ).fetchone()[0] == 1
+
+    next_id = reopened.append(event(), stream_id="live", expected_version=1)
+    assert reopened.get(next_id).sequence_number == 4
+    second = owned_stores("events")
+    last_id = second.append(event(), stream_id="live", expected_version=2)
+    assert second.get(last_id).sequence_number == 5
+    assert reopened.get(last_id).sequence_number == 5

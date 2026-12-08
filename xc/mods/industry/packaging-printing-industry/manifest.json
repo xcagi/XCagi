@@ -1,0 +1,88 @@
+{
+  "id": "packaging-printing-industry",
+  "name": "包装印刷行业包",
+  "version": "0.1.0",
+  "author": "XCAGI",
+  "description": "印张、损耗、成本报价与设备工时估算。只读证据与业务规划初版，未提供审核放行或生产过账。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/packaging-printing-industry/planning",
+    "menu": [
+      {
+        "id": "packaging-printing-industry-planning",
+        "label": "包装印刷工作台",
+        "icon": "fa-industry",
+        "path": "/mod/packaging-printing-industry/planning"
+      },
+      {
+        "id": "packaging-printing-industry-handover",
+        "label": "印件成品交付",
+        "icon": "fa-briefcase",
+        "path": "/mod/packaging-printing-industry/handover"
+      }
+    ]
+  },
+  "industry": {
+    "id": "包装印刷",
+    "name": "包装印刷",
+    "description": "印张、损耗、成本报价与设备工时估算",
+    "subsystems": {
+      "products": {
+        "label": "印刷品及包材管理",
+        "entity": "印刷品及包材",
+        "fields": [
+          {
+            "key": "model_number",
+            "label": "编码/型号",
+            "type": "text",
+            "semantic": "model"
+          },
+          {
+            "key": "name",
+            "label": "名称",
+            "type": "text",
+            "required": true,
+            "semantic": "entity_name"
+          },
+          {
+            "key": "specification",
+            "label": "规格",
+            "type": "text",
+            "semantic": "spec"
+          },
+          {
+            "key": "unit",
+            "label": "单位",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "import_templates": [],
+  "samples": [],
+  "quantity_handover": {
+    "title": "印件成品交付",
+    "subject": "印件及色样批号",
+    "source": "印刷生产单号",
+    "receiver": "客户收货点",
+    "evidence": "成品签收凭证号",
+    "units": [
+      "册",
+      "箱"
+    ],
+    "instructions": "按印刷生产单号登记应交量。根据成品签收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  }
+}

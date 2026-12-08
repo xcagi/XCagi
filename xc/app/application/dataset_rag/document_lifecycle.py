@@ -512,6 +512,12 @@ class DocumentLifecycle:
             if denied is not None:
                 denied["document_id"] = doc_key
                 return denied
+            if not document_visible_to(document.metadata, context) or any(
+                (chunk.metadata or {}).get("document_id") == doc_key
+                and not document_visible_to(chunk.metadata, context)
+                for chunk in state.chunks
+            ):
+                return {"success": False, "error_code": "dataset_document_not_found"}
             if (
                 expected_version is not None
                 and document.version != expected_version

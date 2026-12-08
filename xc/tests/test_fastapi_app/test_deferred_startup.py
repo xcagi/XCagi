@@ -136,3 +136,129 @@ async def test_deferred_failure_is_observed_as_required_runtime_failure(monkeypa
     assert state["status"] == "unhealthy"
     assert any(item["component"] == "deferred_startup" for item in state["blockers"])
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [True, False])
+async def test_deferred_performance_ping_does_not_block_health(monkeypatch, available):
+    import asyncio
+    import threading
+
+    import httpx
+
+    from app.utils.performance.performance_initializer import PerformanceOptimizer
+    from app.utils.performance.redis_cache import RedisCache
+
+    started = threading.Event()
+    release = threading.Event()
+    worker_threads = []
+    completed = []
+    loop_thread = threading.get_ident()
+
+    class Client:
+        def ping(self):
+            worker_threads.append(threading.get_ident())
+            started.set()
+            if not release.wait(5):
+                raise AssertionError("event loop did not release Redis probe")
+            return available
+
+    app = FastAPI()
+
+    @app.get("/health")
+    async def health():
+        return {"ok": True}
+
+    optimizer = PerformanceOptimizer()
+    cache = RedisCache(Client())
+
+    def prepare(_app):
+        assert threading.get_ident() == loop_thread
+        return cache
+
+    def finish(value, _start):
+        completed.append((value, threading.get_ident()))
+        optimizer._initialized = True
+
+    monkeypatch.setattr(optimizer, "_prepare_redis_cache", prepare)
+    monkeypatch.setattr(optimizer, "_initialize_components", finish)
+    task = asyncio.create_task(optimizer.initialize_deferred(app))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await asyncio.wait_for(client.get("/health"), timeout=1)
+        assert response.json() == {"ok": True}
+        assert not task.done()
+        assert not completed
+    finally:
+        release.set()
+        await task
+    assert worker_threads != [loop_thread]
+    assert len(worker_threads) == 1
+    assert completed == [(available, loop_thread)]
+    await optimizer.initialize_deferred(app)
+    assert len(worker_threads) == 1
+    assert len(completed) == 1
+
+
+@pytest.mark.asyncio
+async def test_deferred_performance_cancel_does_not_finish_initialization(monkeypatch):
+    import asyncio
+    import threading
+
+    from app.utils.performance.performance_initializer import PerformanceOptimizer
+    from app.utils.performance.redis_cache import RedisCache
+
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    class Client:
+        def ping(self):
+            started.set()
+            try:
+                return release.wait(5)
+            finally:
+                finished.set()
+
+    optimizer = PerformanceOptimizer()
+    monkeypatch.setattr(optimizer, "_prepare_redis_cache", lambda _app: RedisCache(Client()))
+
+    def unexpected_finish(*_args):
+        pytest.fail("cancelled startup must not finish initialization")
+
+    monkeypatch.setattr(optimizer, "_initialize_components", unexpected_finish)
+    task = asyncio.create_task(optimizer.initialize_deferred())
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        await asyncio.to_thread(finished.wait, 2)
+    assert finished.is_set()
+    assert not optimizer._initialized
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cache", [None, "unavailable"])
+async def test_deferred_performance_redis_failure_remains_optional(monkeypatch, cache):
+    from app.utils.performance.performance_initializer import PerformanceOptimizer
+
+    class Unavailable:
+        @property
+        def is_available(self):
+            raise OSError("Redis unavailable")
+
+    optimizer = PerformanceOptimizer()
+    results = []
+    monkeypatch.setattr(
+        optimizer, "_prepare_redis_cache", lambda _app: Unavailable() if cache else None
+    )
+    monkeypatch.setattr(
+        optimizer, "_initialize_components", lambda available, _start: results.append(available)
+    )
+    await optimizer.initialize_deferred()
+    assert results == [False]

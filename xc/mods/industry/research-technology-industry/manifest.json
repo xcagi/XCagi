@@ -1,0 +1,56 @@
+{
+  "id": "research-technology-industry",
+  "name": "科研与技术服务行业包",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "课题、实验、成果、知识资产的业务登记与状态核验。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/research-technology-industry/workspace",
+    "menu": [
+      {
+        "id": "research-technology-industry-workspace",
+        "label": "科研与技术服务工作区",
+        "icon": "fa-briefcase",
+        "path": "/mod/research-technology-industry/workspace"
+      }
+    ]
+  },
+  "industry": {
+    "id": "科研技术",
+    "name": "科研与技术服务",
+    "description": "课题、实验、成果、知识资产",
+    "subsystems": {
+      "products": {
+        "label": "商品管理（ERP）",
+        "entity": "商品",
+        "fields": [
+          {
+            "key": "name",
+            "label": "商品名称",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "model_number",
+            "label": "货号",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "business_contract": "config/business.json"
+}

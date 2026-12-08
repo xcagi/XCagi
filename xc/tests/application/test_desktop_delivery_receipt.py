@@ -26,9 +26,13 @@ def test_desktop_installation_id_prefers_electron_identity(tmp_path, monkeypatch
 async def test_login_reports_idempotent_desktop_install_receipt(tmp_path, monkeypatch):
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("XCAGI_VERSION", "1.0.0.1")
-    monkeypatch.setenv("XCAGI_BUILD_SHA", "build-sha")
+    monkeypatch.setenv("XCAGI_BUILD_SHA", "a" * 40)
     (tmp_path / "installation-id").write_text("external-device-00000001\n", encoding="utf-8")
-    proxy = AsyncMock(return_value={"ok": True, "duplicate": False})
+    async def respond(*args, json_body, **kwargs):
+        receipt = {key: value for key, value in json_body.items() if key != "idempotency_key"}
+        return {"ok": True, "duplicate": False, "receipt": receipt}
+
+    proxy = AsyncMock(side_effect=respond)
     monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", proxy)
 
     result = await report_desktop_login_delivery_receipt("market-token")
@@ -44,14 +48,74 @@ async def test_login_reports_idempotent_desktop_install_receipt(tmp_path, monkey
         "channel": "stable",
         "platform": body["platform"],
         "target_version": "1.0.0.1",
-        "target_build_sha": "build-sha",
+        "target_build_sha": "a" * 40,
         "installed_version": "1.0.0.1",
-        "installed_build_sha": "build-sha",
+        "installed_build_sha": "a" * 40,
         "status": "installed",
         "error": "",
         "source": "desktop_login",
     }
     assert len(body["idempotency_key"]) == 64
+
+
+@pytest.mark.asyncio
+async def test_login_receipt_replay_is_bound_to_version_build_and_channel(monkeypatch):
+    monkeypatch.setattr(
+        "app.application.desktop_delivery_receipt.desktop_installation_id",
+        lambda: "fixture-device-00001",
+    )
+    monkeypatch.setenv("XCAGI_VERSION", "1.0.0.8")
+    monkeypatch.setenv("XCAGI_BUILD_SHA", "a" * 40)
+    monkeypatch.delenv("XCAGI_UPDATE_CHANNEL", raising=False)
+    ledger = {}
+
+    async def respond(*args, json_body, **kwargs):
+        key = json_body["idempotency_key"]
+        duplicate = key in ledger
+        receipt = {field: value for field, value in json_body.items() if field != "idempotency_key"}
+        return {"ok": True, "duplicate": duplicate, "receipt": ledger.setdefault(key, receipt)}
+
+    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", respond)
+    assert (await report_desktop_login_delivery_receipt("token"))["reported"] is True
+    assert (await report_desktop_login_delivery_receipt("token"))["duplicate"] is True
+
+    monkeypatch.setenv("XCAGI_VERSION", "1.0.0.9")
+    monkeypatch.setenv("XCAGI_BUILD_SHA", "b" * 40)
+    assert await report_desktop_login_delivery_receipt("token") == {
+        "reported": True, "duplicate": False, "source": "desktop_login"
+    }
+    assert (await report_desktop_login_delivery_receipt("token"))["duplicate"] is True
+    monkeypatch.setenv("XCAGI_BUILD_SHA", "c" * 40)
+    assert (await report_desktop_login_delivery_receipt("token"))["duplicate"] is False
+    monkeypatch.setenv("XCAGI_UPDATE_CHANNEL", "staging")
+    assert (await report_desktop_login_delivery_receipt("token"))["duplicate"] is False
+    assert len(ledger) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field",
+    [
+        "installation_id", "channel", "platform", "target_version", "target_build_sha",
+        "installed_version", "installed_build_sha", "status", "source", "error", None, "ok",
+    ],
+)
+async def test_login_receipt_rejects_unverified_response(monkeypatch, field):
+    async def respond(*args, json_body, **kwargs):
+        receipt = {key: value for key, value in json_body.items() if key != "idempotency_key"}
+        result = {"ok": True, "duplicate": True, "receipt": receipt}
+        if field is None:
+            result.pop("receipt")
+        elif field == "ok":
+            result.pop("ok")
+        else:
+            receipt[field] = "wrong"
+        return result
+
+    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", respond)
+    assert await report_desktop_login_delivery_receipt("token") == {
+        "reported": False, "reason": "market_receipt_unverified"
+    }
 
 
 @pytest.mark.asyncio

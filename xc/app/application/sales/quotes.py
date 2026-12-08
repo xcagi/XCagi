@@ -117,7 +117,6 @@ class SalesQuotes:
             return {"success": False, "message": str(exc)}
         idempotency_key = str(data.get("idempotency_key") or "").strip() or None
         idem_marker = f"idempotency:sales_quote:{idempotency_key}" if idempotency_key else None
-        owned = db is None
         cm = self._sessions() if db is None else nullcontext(db)
         with cm as ctx:
             if idem_marker:
@@ -200,8 +199,8 @@ class SalesQuotes:
                 )
             order.total_amount = total_amount
             ctx.flush()
-            if owned:
-                ctx.commit()
+            # Freeze the receipt before the owning session commits on exit.
+            # Caller-owned sessions retain their original transaction boundary.
             ctx.refresh(order)
             return {
                 "success": True,

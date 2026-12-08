@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "mod_id": "advertising-creative-industry",
+  "industry_id": "广告创意",
+  "batch_number": 41,
+  "name": "广告与创意服务",
+  "entities": [
+    {
+      "id": "clients",
+      "label": "客户关系",
+      "fields": [
+        {
+          "key": "erp_customer_ref",
+          "label": "ERP客户编号",
+          "type": "text"
+        },
+        {
+          "key": "brand",
+          "label": "品牌",
+          "type": "text"
+        },
+        {
+          "key": "brief_ref",
+          "label": "客户委托记录",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "registered",
+        "confirmed",
+        "inactive"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "plans",
+      "label": "策划",
+      "fields": [
+        {
+          "key": "client_id",
+          "label": "客户",
+          "type": "reference",
+          "target": "clients"
+        },
+        {
+          "key": "objective",
+          "label": "营销目标",
+          "type": "text"
+        },
+        {
+          "key": "budget",
+          "label": "获批预算",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "approval_ref",
+          "label": "策划审批凭证",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "draft",
+        "reviewed",
+        "approved"
+      ],
+      "guards": {
+        "approved": [
+          {
+            "reference": "client_id",
+            "states": [
+              "confirmed"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "assets",
+      "label": "素材",
+      "fields": [
+        {
+          "key": "plan_id",
+          "label": "策划",
+          "type": "reference",
+          "target": "plans"
+        },
+        {
+          "key": "asset_ref",
+          "label": "素材摘要",
+          "type": "text"
+        },
+        {
+          "key": "rights_ref",
+          "label": "素材授权凭证",
+          "type": "text"
+        },
+        {
+          "key": "review_ref",
+          "label": "素材审核记录",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "draft",
+        "reviewed",
+        "approved"
+      ],
+      "guards": {
+        "approved": [
+          {
+            "reference": "plan_id",
+            "states": [
+              "approved"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "placements",
+      "label": "投放",
+      "fields": [
+        {
+          "key": "asset_id",
+          "label": "素材",
+          "type": "reference",
+          "target": "assets"
+        },
+        {
+          "key": "plan_id",
+          "label": "策划",
+          "type": "reference",
+          "target": "plans"
+        },
+        {
+          "key": "channel",
+          "label": "投放渠道",
+          "type": "text"
+        },
+        {
+          "key": "planned_spend",
+          "label": "计划支出",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "external_receipt",
+          "label": "平台投放回执",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "planned",
+        "approved",
+        "reported"
+      ],
+      "guards": {
+        "approved": [
+          {
+            "reference": "asset_id",
+            "states": [
+              "approved"
+            ]
+          },
+          {
+            "reference": "plan_id",
+            "states": [
+              "approved"
+            ]
+          },
+          {
+            "reference_equals": [
+              "asset_id",
+              "plan_id",
+              "plan_id"
+            ]
+          },
+          {
+            "max_reference": [
+              "planned_spend",
+              "plan_id",
+              "budget"
+            ]
+          }
+        ],
+        "reported": [
+          {
+            "reference": "asset_id",
+            "states": [
+              "approved"
+            ]
+          },
+          {
+            "reference": "plan_id",
+            "states": [
+              "approved"
+            ]
+          },
+          {
+            "max_reference": [
+              "planned_spend",
+              "plan_id",
+              "budget"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "performance",
+      "label": "效果",
+      "fields": [
+        {
+          "key": "placement_id",
+          "label": "投放",
+          "type": "reference",
+          "target": "placements"
+        },
+        {
+          "key": "impressions",
+          "label": "曝光",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "clicks",
+          "label": "点击",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "conversions",
+          "label": "转化",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "spend",
+          "label": "实测消耗",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "report_ref",
+          "label": "平台统计凭证",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "collected",
+        "reconciled",
+        "reviewed"
+      ],
+      "guards": {
+        "reconciled": [
+          {
+            "reference": "placement_id",
+            "states": [
+              "reported"
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "ctr": {
+          "op": "ratio",
+          "args": [
+            "clicks",
+            "impressions"
+          ]
+        },
+        "cpa": {
+          "op": "ratio",
+          "args": [
+            "spend",
+            "conversions"
+          ]
+        }
+      },
+      "constraints": [
+        {
+          "lte": [
+            "clicks",
+            "impressions"
+          ]
+        },
+        {
+          "lte": [
+            "conversions",
+            "clicks"
+          ]
+        }
+      ]
+    }
+  ],
+  "delivery_status": "workspace_candidate",
+  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled"
+}

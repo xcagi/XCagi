@@ -76,9 +76,11 @@ async def _deferred_heavy_startup(app: FastAPI) -> None:
         await ensure_deliverable_runtime(app)
 
     async def performance():
-        from app.utils.performance.performance_initializer import init_performance_optimization
+        from app.utils.performance.performance_initializer import (
+            init_performance_optimization_deferred,
+        )
 
-        init_performance_optimization(app)
+        await init_performance_optimization_deferred(app)
         mark_startup("performance_optimizer_ready")
 
     deliverable_ok = await stage("deferred_deliverable", deliverable)
