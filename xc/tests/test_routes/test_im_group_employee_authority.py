@@ -43,12 +43,15 @@ def group_entry(tmp_path, monkeypatch):
 
         groups = service()
         group = groups.create_group(user_id=actor.user_id, name="合同复核")
+        employee_id = "top-architect"
         groups.add_member(
             user_id=actor.user_id,
             group_id=group["id"],
-            member={"employee_id": "artifact-generator", "name": "生成员工"},
+            member={"employee_id": employee_id, "name": "顶级架构师员工"},
         )
-        return SimpleNamespace(service=service, group=group, repo=repo, queue=queue)
+        return SimpleNamespace(
+            service=service, group=group, repo=repo, queue=queue, employee_id=employee_id
+        )
 
     return create
 
@@ -71,7 +74,7 @@ async def test_im_group_submits_only_the_original_scoped_task(
         entry.group["id"],
         {
             "message": "请交付原工单",
-            "mentions": ["artifact-generator"],
+            "mentions": [entry.employee_id],
             "dispatch": True,
             "context": {"tenant_id": "909", "_actor_authorization": {"role": "admin"}},
         },
@@ -79,6 +82,7 @@ async def test_im_group_submits_only_the_original_scoped_task(
     )
     assert result["success"], result
     [report] = result["work_orders"]
+    assert report["employee_id"] == entry.employee_id
     if tenant is None:
         assert report["raw"]["error_code"] == "contract_scope_required"
         assert not entry.repo.list_recent()

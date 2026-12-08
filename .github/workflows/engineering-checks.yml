@@ -186,6 +186,11 @@ jobs:
           name: industry-business-junit
           path: ${{ runner.temp }}/industry-business.xml
           if-no-files-found: warn
+      - name: Verify data key audit runtime frontend
+        working-directory: .
+        run: |
+          node xc/scripts/dev/build-runtime-mod-frontend.mjs xc/mods/tools/xcagi-data-key-audit
+          npm --prefix xc/frontend test -- tests/dataKeyAuditPage.test.js
       - name: Verify host Mod lifecycle without external contracts
         run: >-
           uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/host-mod-ecosystem.xml"
@@ -193,6 +198,9 @@ jobs:
           tests/test_dev/test_build_mod.py
           tests/test_dev/test_mod_publish_plan.py
           tests/test_dev/test_publish_modstore.py
+          tests/test_data_key_audit_market_pair.py
+          tests/test_data_key_audit_execution_boundary.py
+          tests/test_data_key_audit_signed_installation.py
           tests/test_infrastructure/test_mod_install_receipts.py
           tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile
           tests/test_infrastructure/test_mod_runtime_lifecycle.py

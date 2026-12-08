@@ -69,25 +69,32 @@ def _catalog_url(path: str) -> str:
     return f"{catalog_base_url()}{clean}"
 
 
+def _catalog_json_client() -> httpx.AsyncClient:
+    # Catalog requests go directly to the service, independent of desktop proxies.
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(5.0, read=15.0), verify=shared_ssl_context(), trust_env=False
+    )
+
+
 async def _http_get_json(
     url: str,
     *,
     headers: dict[str, str] | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """GET 远端 catalog JSON。远端 5xx/SSL 握手超时短退避重试，4xx 直接抛。"""
     max_attempts = 3
-    # 精细化超时：连接 5s（避免 SSL 握手卡 60s）、读取 15s、写入 5s、连接池 5s
-    timeout = httpx.Timeout(5.0, read=15.0, write=5.0, connect=5.0)
     for attempt in range(1, max_attempts + 1):
         try:
-            # 目录服务是服务端到服务端的直连，不能让桌面系统代理（尤其是
-            # 失效的 PAC/HTTP_PROXY）把请求带偏成 TLS/DNS/超时假故障。
-            async with httpx.AsyncClient(
-                timeout=timeout, verify=shared_ssl_context(), trust_env=False
-            ) as client:
-                request_headers = _catalog_headers()
-                if headers:
-                    request_headers.update(headers)
+            request_headers = _catalog_headers()
+            if headers:
+                request_headers.update(headers)
+            if client is None:
+                async with _catalog_json_client() as one_request:
+                    resp = await one_request.get(url, headers=request_headers)
+            else:
+                # Only the connection pool carries across catalog pages and retries.
+                client.cookies.clear()
                 resp = await client.get(url, headers=request_headers)
         except httpx.RequestError as exc:
             # 网络层错误（含 SSL 握手超时）：最后一次直接抛，中间次退避后重试
@@ -215,30 +222,31 @@ async def _fetch_market_catalog_rows() -> list[dict[str, Any]]:
     offset = 0
     limit = 200
     total = None
-    while True:
-        sep = "&" if "?" in base else "?"
-        url = f"{base}{sep}limit={limit}&offset={offset}"
-        data = await _http_get_json(url)
-        items = data.get("items")
-        if not isinstance(items, list):
-            raise HTTPException(status_code=502, detail="市场 Catalog items 字段不是数组")
-        if total is None:
-            try:
-                total = int(data.get("total") or 0)
-            except (TypeError, ValueError):
-                total = len(items)
-        for raw in items:
-            if not isinstance(raw, dict):
-                continue
-            row = _market_item_to_package_row(raw)
-            if row:
-                out.append(row)
-        offset += len(items)
-        if not items or offset >= (total or 0):
-            break
-        if offset > 2000:
-            logger.warning("market catalog pagination stopped at offset=%s", offset)
-            break
+    async with _catalog_json_client() as client:
+        while True:
+            sep = "&" if "?" in base else "?"
+            url = f"{base}{sep}limit={limit}&offset={offset}"
+            data = await _http_get_json(url, client=client)
+            items = data.get("items")
+            if not isinstance(items, list):
+                raise HTTPException(status_code=502, detail="市场 Catalog items 字段不是数组")
+            if total is None:
+                try:
+                    total = int(data.get("total") or 0)
+                except (TypeError, ValueError):
+                    total = len(items)
+            for raw in items:
+                if not isinstance(raw, dict):
+                    continue
+                row = _market_item_to_package_row(raw)
+                if row:
+                    out.append(row)
+            offset += len(items)
+            if not items or offset >= (total or 0):
+                break
+            if offset > 2000:
+                logger.warning("market catalog pagination stopped at offset=%s", offset)
+                break
     return out
 
 
