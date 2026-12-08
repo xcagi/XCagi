@@ -1,0 +1,166 @@
+"""Owner-scoped quantity handovers with partial receipts and an immutable evidence trail."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from app.application.tenant_workspace_prefs import enterprise_intelligence_scope
+from app.infrastructure.auth.dependencies import get_logged_in_user
+from app.infrastructure.mods.mod_auth import get_mod_context
+from app.mod_sdk.owner_workspace import owner_workspace
+
+Code = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Quantity = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,9})(\.[0-9]{1,3})?$")]
+
+
+class Dispatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: Code
+    subject: Label
+    source_ref: Label
+    receiver: Label
+    expected: Quantity
+    unit: Label
+
+
+class Receipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: Code
+    evidence: Label
+    accepted: Quantity
+    rejected: Quantity
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+    revision: int = Field(strict=True, ge=1)
+
+
+def units(value: str) -> int:
+    return int(Decimal(value) * 1000)
+
+
+def display(value: int) -> str:
+    return format(Decimal(value) / 1000, "f")
+
+
+@contextmanager
+def transaction(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=10)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS dispatch(
+            code TEXT PRIMARY KEY, subject TEXT NOT NULL, source_ref TEXT NOT NULL,
+            receiver TEXT NOT NULL, expected INTEGER NOT NULL, unit TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS receipt(
+            dispatch TEXT NOT NULL REFERENCES dispatch(code), code TEXT NOT NULL,
+            evidence TEXT NOT NULL, accepted INTEGER NOT NULL, rejected INTEGER NOT NULL,
+            reason TEXT NOT NULL, recorded_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            PRIMARY KEY(dispatch,code), UNIQUE(dispatch,evidence))""")
+        yield conn
+
+
+_SUMMARY = """SELECT d.*, COALESCE(SUM(r.accepted),0) AS accepted,
+              COALESCE(SUM(r.rejected),0) AS rejected, COUNT(r.code)+1 AS revision
+              FROM dispatch AS d LEFT JOIN receipt AS r ON r.dispatch=d.code"""
+
+
+def summary(row: sqlite3.Row) -> dict:
+    result = dict(row)
+    outstanding = row["expected"] - row["accepted"] - row["rejected"]
+    result["outstanding"] = display(outstanding)
+    result["status"] = ("open" if row["revision"] == 1 else "partial") if outstanding else (
+        "closed_with_discrepancy" if row["rejected"] else "accepted"
+    )
+    for key in ("expected", "accepted", "rejected"):
+        result[key] = display(row[key])
+    return result
+
+
+def lookup(conn: sqlite3.Connection, code: str) -> dict:
+    row = conn.execute(_SUMMARY + " WHERE d.code=? GROUP BY d.code", (code,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "找不到交接单")
+    return summary(row)
+
+
+def register_handover(app, mod_id: str, manifest_path: Path):
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest["id"] != mod_id:
+        raise ValueError("industry handover identity mismatch")
+    settings = manifest["quantity_handover"]
+    router = APIRouter(prefix=f"/api/mod/{mod_id}/handovers", tags=[mod_id])
+
+    def storage(request: Request) -> Path:
+        if get_mod_context(request).mod_id != mod_id:
+            raise HTTPException(403, "扩展上下文不匹配")
+        scope = enterprise_intelligence_scope(get_logged_in_user(request))
+        if not scope or not scope[1]:
+            raise HTTPException(403, "须由企业主账号办理")
+        return owner_workspace(mod_id, owner_id=scope[0]).file_path("handovers.db")
+
+    @router.get("")
+    def listing(after: str = Query("", max_length=64), path: Path = Depends(storage)):
+        with transaction(path) as conn:
+            rows = conn.execute(_SUMMARY + " WHERE d.code>? GROUP BY d.code ORDER BY d.code LIMIT 51",
+                                (after,)).fetchall()
+        return {"workflow": settings, "records": [summary(r) for r in rows[:50]],
+                "next_after": rows[49]["code"] if len(rows) > 50 else None}
+
+    @router.post("", status_code=201)
+    def create(body: Dispatch, path: Path = Depends(storage)):
+        expected = units(body.expected)
+        if not expected or body.unit not in settings["units"]:
+            raise HTTPException(422, "请填写正数及本业务支持的单位")
+        values = (body.code, body.subject, body.source_ref, body.receiver, expected, body.unit)
+        with transaction(path) as conn:
+            prior = conn.execute("SELECT code,subject,source_ref,receiver,expected,unit FROM dispatch WHERE code=?",
+                                 (body.code,)).fetchone()
+            if prior and tuple(prior) != values:
+                raise HTTPException(409, "交接单号已用于另一笔业务")
+            if not prior:
+                conn.execute("INSERT INTO dispatch(code,subject,source_ref,receiver,expected,unit) VALUES(?,?,?,?,?,?)",
+                             values)
+            return lookup(conn, body.code)
+
+    @router.get("/{code}")
+    def detail(code: Code, path: Path = Depends(storage)):
+        with transaction(path) as conn:
+            row = lookup(conn, code)
+            receipts = [dict(r) for r in conn.execute(
+                "SELECT code,evidence,accepted,rejected,reason,recorded_at FROM receipt WHERE dispatch=? ORDER BY rowid",
+                (code,))]
+            for receipt in receipts:
+                for key in ("accepted", "rejected"):
+                    receipt[key] = display(receipt[key])
+            return {**row, "receipts": receipts}
+
+    @router.post("/{code}/receipts", status_code=201)
+    def receive(code: Code, body: Receipt, path: Path = Depends(storage)):
+        accepted, rejected = units(body.accepted), units(body.rejected)
+        if not accepted + rejected or (rejected and not body.reason):
+            raise HTTPException(422, "请填写本次确认量，有差异时须登记原因")
+        values = (body.code, body.evidence, accepted, rejected, body.reason)
+        with transaction(path) as conn:
+            current = lookup(conn, code)
+            prior = conn.execute("SELECT code,evidence,accepted,rejected,reason FROM receipt "
+                                 "WHERE dispatch=? AND (code=? OR evidence=?)", (code, body.code, body.evidence)).fetchone()
+            if prior:
+                if tuple(prior) == values:
+                    return current
+                raise HTTPException(409, "回执编号或凭证已经使用")
+            if current["revision"] != body.revision or accepted + rejected > units(current["outstanding"]):
+                raise HTTPException(409, "单据已变更或本次确认量超过未交接量")
+            conn.execute("INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES(?,?,?,?,?,?)",
+                         (code, *values))
+            return lookup(conn, code)
+
+    app.include_router(router)

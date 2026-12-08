@@ -1,0 +1,88 @@
+{
+  "id": "home-furniture-industry",
+  "name": "家居家具制造行业包",
+  "version": "0.1.0",
+  "author": "XCAGI",
+  "description": "尺寸、板材面积、封边和损耗估算。只读证据与业务规划初版，未提供审核放行或生产过账。",
+  "primary": false,
+  "dependencies": {
+    "xcagi": ">=1.0.0",
+    "xcagi-erp-domain-bridge": "*"
+  },
+  "backend": {
+    "entry": "industry_business"
+  },
+  "frontend": {
+    "routes": "frontend/routes",
+    "pro_entry_path": "/mod/home-furniture-industry/planning",
+    "menu": [
+      {
+        "id": "home-furniture-industry-planning",
+        "label": "家居家具制造工作台",
+        "icon": "fa-industry",
+        "path": "/mod/home-furniture-industry/planning"
+      },
+      {
+        "id": "home-furniture-industry-handover",
+        "label": "定制安装件到场核对",
+        "icon": "fa-briefcase",
+        "path": "/mod/home-furniture-industry/handover"
+      }
+    ]
+  },
+  "industry": {
+    "id": "家居制造",
+    "name": "家居家具制造",
+    "description": "尺寸、板材面积、封边和损耗估算",
+    "subsystems": {
+      "products": {
+        "label": "家具及板材管理",
+        "entity": "家具及板材",
+        "fields": [
+          {
+            "key": "model_number",
+            "label": "编码/型号",
+            "type": "text",
+            "semantic": "model"
+          },
+          {
+            "key": "name",
+            "label": "名称",
+            "type": "text",
+            "required": true,
+            "semantic": "entity_name"
+          },
+          {
+            "key": "specification",
+            "label": "规格",
+            "type": "text",
+            "semantic": "spec"
+          },
+          {
+            "key": "unit",
+            "label": "单位",
+            "type": "text"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "import_templates": [],
+  "samples": [],
+  "quantity_handover": {
+    "title": "定制安装件到场核对",
+    "subject": "房间或项目及安装件",
+    "source": "安装配送单号",
+    "receiver": "现场安装班组",
+    "evidence": "安装件点收凭证号",
+    "units": [
+      "件",
+      "套"
+    ],
+    "instructions": "按安装配送单号登记应交量。根据安装件点收凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
+  }
+}

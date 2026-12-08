@@ -74,10 +74,10 @@ export function shouldRouteToHostPackOnboarding(toName: string | symbol | null |
 /** Only account-scoped server readiness may defer an undelivered private package. */
 export function isOnboardingEntryReady(
   plan: Pick<IndustryBaselinePlan,
-    'baseline_ready' | 'missing_required_mod_ids' | 'missing_account_custom_mod_ids'
+    'baseline_ready' | 'missing_required_mod_ids' | 'missing_account_custom_mod_ids' | 'missing_initialization_profile_mod_ids'
   > | null | undefined,
 ): boolean {
-  return plan?.baseline_ready === true && !(plan.missing_required_mod_ids || []).length
+  return plan?.baseline_ready === true && !(plan.missing_required_mod_ids || []).length && !(plan.missing_initialization_profile_mod_ids || []).length
 }
 
 export function markHostPackSkippedThisSession(): void {

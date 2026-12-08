@@ -1,0 +1,253 @@
+{
+  "schema_version": 1,
+  "mod_id": "ai-data-industry",
+  "industry_id": "人工智能",
+  "batch_number": 37,
+  "name": "人工智能与数据服务",
+  "entities": [
+    {
+      "id": "models",
+      "label": "模型",
+      "fields": [
+        {
+          "key": "name",
+          "label": "模型名称",
+          "type": "text"
+        },
+        {
+          "key": "version",
+          "label": "模型版本",
+          "type": "text"
+        },
+        {
+          "key": "provider",
+          "label": "供应商",
+          "type": "text"
+        },
+        {
+          "key": "evaluation_ref",
+          "label": "评测证据编号",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "registered",
+        "evaluated",
+        "approved"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "compute",
+      "label": "算力",
+      "fields": [
+        {
+          "key": "resource_code",
+          "label": "资源编号",
+          "type": "text"
+        },
+        {
+          "key": "kind",
+          "label": "资源类别",
+          "type": "enum",
+          "choices": [
+            "gpu",
+            "cpu",
+            "api"
+          ]
+        },
+        {
+          "key": "capacity",
+          "label": "资源容量",
+          "type": "decimal",
+          "min": "0",
+          "exclusive_min": "0"
+        },
+        {
+          "key": "unit_rate",
+          "label": "每计量单位成本",
+          "type": "decimal",
+          "min": "0"
+        }
+      ],
+      "statuses": [
+        "registered",
+        "available",
+        "retired"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "datasets",
+      "label": "数据",
+      "fields": [
+        {
+          "key": "name",
+          "label": "数据集名称",
+          "type": "text"
+        },
+        {
+          "key": "version",
+          "label": "数据版本",
+          "type": "text"
+        },
+        {
+          "key": "authorization_ref",
+          "label": "授权编号",
+          "type": "text"
+        },
+        {
+          "key": "checksum",
+          "label": "数据摘要",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "registered",
+        "validated",
+        "approved"
+      ],
+      "guards": {},
+      "metrics": {}
+    },
+    {
+      "id": "jobs",
+      "label": "任务",
+      "fields": [
+        {
+          "key": "model_id",
+          "label": "模型",
+          "type": "reference",
+          "target": "models"
+        },
+        {
+          "key": "compute_id",
+          "label": "算力资源",
+          "type": "reference",
+          "target": "compute"
+        },
+        {
+          "key": "dataset_id",
+          "label": "数据集",
+          "type": "reference",
+          "target": "datasets"
+        },
+        {
+          "key": "objective",
+          "label": "任务目标",
+          "type": "text"
+        },
+        {
+          "key": "usage",
+          "label": "实测计量用量",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "receipt_ref",
+          "label": "执行回执",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "queued",
+        "running",
+        "completed"
+      ],
+      "guards": {
+        "running": [
+          {
+            "reference": "model_id",
+            "states": [
+              "approved"
+            ]
+          },
+          {
+            "reference": "compute_id",
+            "states": [
+              "available"
+            ]
+          },
+          {
+            "reference": "dataset_id",
+            "states": [
+              "approved"
+            ]
+          }
+        ],
+        "completed": [
+          {
+            "reference": "model_id",
+            "states": [
+              "approved"
+            ]
+          },
+          {
+            "reference": "dataset_id",
+            "states": [
+              "approved"
+            ]
+          }
+        ]
+      },
+      "metrics": {}
+    },
+    {
+      "id": "costs",
+      "label": "成本核算",
+      "fields": [
+        {
+          "key": "job_id",
+          "label": "任务",
+          "type": "reference",
+          "target": "jobs"
+        },
+        {
+          "key": "measured_units",
+          "label": "计量用量",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "unit_rate",
+          "label": "确认单价",
+          "type": "decimal",
+          "min": "0"
+        },
+        {
+          "key": "billing_receipt",
+          "label": "计费回执编号",
+          "type": "text"
+        }
+      ],
+      "statuses": [
+        "draft",
+        "reconciled",
+        "reviewed"
+      ],
+      "guards": {
+        "reconciled": [
+          {
+            "reference": "job_id",
+            "states": [
+              "completed"
+            ]
+          }
+        ]
+      },
+      "metrics": {
+        "amount": {
+          "op": "mul",
+          "args": [
+            "measured_units",
+            "unit_rate"
+          ]
+        }
+      }
+    }
+  ],
+  "delivery_status": "workspace_candidate",
+  "references_policy": "resolve from authorized tenant business services only; external references are unverified until reconciled"
+}
