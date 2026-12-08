@@ -73,7 +73,7 @@
         </div>
       </div>
       <div class="route-content" :aria-busy="pendingSidebarView ? 'true' : undefined">
-        <RouteLoadingFeedback :key="pendingSidebarView || failedSidebarView" :active="!!pendingSidebarView" :failed="!!failedSidebarView" :stage="pendingViewStage" class="route-nav-feedback" data-testid="route-nav-feedback" @retry="handleViewChange(failedSidebarView)" />
+        <RouteLoadingFeedback immediate :key="pendingSidebarView || failedSidebarView" :active="!!pendingSidebarView" :failed="!!failedSidebarView" :stage="pendingViewStage" class="route-nav-feedback" data-testid="route-nav-feedback" @retry="handleViewChange(failedSidebarView)" />
         <div v-show="!pendingSidebarView" class="route-content-slot">
           <slot></slot>
         </div>
