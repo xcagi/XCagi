@@ -58,3 +58,32 @@ it('discards a late response after an account switch', async () => {
   expect(panel.find('article').exists()).toBe(false)
   panel.unmount()
 })
+
+it('applies only on request and independently rechecks the current installation', async () => {
+  const manifest = { steps: [{ action: '核对入库单', items: [{
+    kind: 'system', status: 'ready', name: '库存', package_id: 'inventory', version: '1.0', sha256: 'a'.repeat(64),
+  }] }] }
+  const approved = { ...row, manifest, approval_digest: 'b'.repeat(64) }
+  const checked = { work_order_no: row.work_order_no, approval_digest: approved.approval_digest,
+    items: [{ step_index: 0, item_index: 0, status: 'verified', detail: '本机运行已核验' }] }
+  vi.mocked(apiFetch)
+    .mockResolvedValueOnce(new Response(JSON.stringify({ plans: [approved] })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ...checked, reported: false })))
+    .mockResolvedValueOnce(new Response(JSON.stringify(checked)))
+  const panel = mount(EnterpriseSolutionHandoff, { props: { composerBusy: false } })
+  Object.defineProperty(panel.get('details').element, 'open', { value: true })
+  await panel.get('details').trigger('toggle')
+  await flushPromises()
+  expect(panel.text()).toContain('inventory')
+  expect(apiFetch).toHaveBeenCalledTimes(1)
+  const [apply, verify] = panel.findAll('article button')
+  await apply.trigger('click')
+  await flushPromises()
+  expect(apiFetch).toHaveBeenLastCalledWith('/api/workspace/enterprise-solutions/WO-demo/apply', { method: 'POST', cache: 'no-store' })
+  expect(panel.text()).toContain('原工单回执尚未确认')
+  await verify.trigger('click')
+  await flushPromises()
+  expect(apiFetch).toHaveBeenLastCalledWith('/api/workspace/enterprise-solutions/WO-demo/verification', { method: 'GET', cache: 'no-store' })
+  expect(panel.text()).toContain('已根据本机当前安装文件和运行状态复核')
+  panel.unmount()
+})

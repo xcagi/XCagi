@@ -95,6 +95,9 @@ services:
   api:
     build:
       context: .
+      target: trusted-market-runtime
+      additional_contexts:
+        xc_host: ${XCAGI_HOST_SOURCE:-../../xc}
       args:
         APT_MIRROR: ${APT_MIRROR:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}
@@ -194,6 +197,9 @@ services:
   scheduler:
     build:
       context: .
+      target: trusted-market-runtime
+      additional_contexts:
+        xc_host: ${XCAGI_HOST_SOURCE:-../../xc}
       args:
         APT_MIRROR: ${APT_MIRROR:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}

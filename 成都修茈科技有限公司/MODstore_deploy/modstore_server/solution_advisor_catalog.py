@@ -13,7 +13,7 @@ from modstore_server.account_license_plans import (
     public_site_demo_summary,
     public_software_price_summary,
 )
-from modstore_server.catalog_publication_policy import is_private_package
+from modstore_server.catalog_publication_policy import is_private_package, require_public_manifest
 from modstore_server.catalog_store import (
     load_store,
     market_archive_path,
@@ -50,6 +50,56 @@ class CatalogLookupUnavailable(RuntimeError):
     """A failed catalog read must not be presented as a successful empty result."""
 
 
+def _matching_catalog_rows(db, terms, fields):
+    return db.query(CatalogItem).filter(
+        *_market_catalog_visibility_filters(),
+        CatalogItem.artifact.in_(("mod", "employee_pack", "bundle")),
+        (CatalogItem.delist_reason == "") | CatalogItem.delist_reason.is_(None),
+        ~func.lower(CatalogItem.pkg_id).in_(all_planned_employee_ids() | set(INFRASTRUCTURE_PKG_IDS)),
+        ~func.lower(CatalogItem.pkg_id).like("xcagi-%-bridge"),
+        or_(*(
+            func.lower(field).contains(term, autoescape=True)
+            for term in terms for field in fields
+        )),
+    )
+
+
+def _verified_market_manifest(item, package, *, require_signature=False):
+    if (
+        not package or is_private_package(package) or package.get("market_visible") is False
+        or package.get("release_channel", "stable") != "stable"
+        or package.get("sha256") != item.sha256 or str(item.version).startswith("draft-")
+        or item.price is None or not item.price.is_finite() or item.price < 0
+    ):
+        return None
+    path = market_archive_path(item.stored_filename, item.sha256)
+    manifest = read_package_manifest_from_zip(path) if path else None
+    if (
+        not manifest or is_private_package(manifest)
+        or manifest.get("id") != item.pkg_id or manifest.get("version") != item.version
+    ):
+        return None
+    if require_signature:
+        from modstore_server.customer_delivery_package import verify_delivery_package
+
+        if package.get("stored_filename") != item.stored_filename:
+            return None
+        try:
+            require_public_manifest(manifest)
+            signed = verify_delivery_package(path.read_bytes())
+        except ValueError:
+            return None
+        if signed.get("manifest") != manifest or signed.get("package_sha256") != item.sha256:
+            return None
+    return manifest
+
+
+def build_solution_manifest(db: Session, requirements: str, *, owner_id: int | None = None) -> dict:
+    from modstore_server.solution_manifest import build_manifest
+
+    return build_manifest(db, requirements, owner_id=owner_id)
+
+
 def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[dict[str, str]]:
     if not conversation:
         return []
@@ -63,17 +113,7 @@ def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[d
     if db is None:
         raise CatalogLookupUnavailable("公开市场目录暂不可用")
     try:
-        query = db.query(CatalogItem).filter(
-            *_market_catalog_visibility_filters(),
-            CatalogItem.artifact.in_(("mod", "employee_pack", "bundle")),
-            (CatalogItem.delist_reason == "") | CatalogItem.delist_reason.is_(None),
-            ~func.lower(CatalogItem.pkg_id).in_(all_planned_employee_ids() | set(INFRASTRUCTURE_PKG_IDS)),
-            ~func.lower(CatalogItem.pkg_id).like("xcagi-%-bridge"),
-            or_(*(
-                func.lower(field).contains(term, autoescape=True)
-                for term in terms for field in (CatalogItem.pkg_id, CatalogItem.name)
-            )),
-        )
+        query = _matching_catalog_rows(db, terms, (CatalogItem.pkg_id, CatalogItem.name))
         candidates = query.order_by(CatalogItem.rank_score.desc(), CatalogItem.id).limit(48).all()
 
         if not candidates:
@@ -93,19 +133,7 @@ def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[d
         result = []
         for item in sorted(candidates, key=relevance, reverse=True)[:12]:
             package = packages.get((item.pkg_id, item.version))
-            if (
-                not package or is_private_package(package) or package.get("market_visible") is False
-                or package.get("release_channel", "stable") != "stable"
-                or package.get("sha256") != item.sha256 or str(item.version).startswith("draft-")
-                or item.price is None or not item.price.is_finite() or item.price < 0
-            ):
-                continue
-            path = market_archive_path(item.stored_filename, item.sha256)
-            manifest = read_package_manifest_from_zip(path) if path else None
-            if (
-                not manifest or is_private_package(manifest)
-                or manifest.get("id") != item.pkg_id or manifest.get("version") != item.version
-            ):
+            if _verified_market_manifest(item, package) is None:
                 continue
             result.append({
                 "name": item.name[:128], "pkg_id": item.pkg_id, "version": item.version,

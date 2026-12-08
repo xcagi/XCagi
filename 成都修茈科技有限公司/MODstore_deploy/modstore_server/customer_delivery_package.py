@@ -14,11 +14,13 @@ def verify_delivery_package(raw: bytes) -> dict[str, Any]:
     except ImportError:
         # The deployed monorepo contains the same host SDK used by the signing job.
         # Resolve only relative to trusted server source, never a customer path.
-        fhd = Path(__file__).resolve().parents[3] / "FHD"
-        if not (fhd / "app/infrastructure/mods/package_signing.py").is_file():
+        root = Path(__file__).resolve().parent.parent.parent.parent
+        sdk = next((root / name for name in ("xc", "FHD")
+                    if (root / name / "app/infrastructure/mods/package_signing.py").is_file()), None)
+        if sdk is None:
             raise RuntimeError("宿主签名校验组件不可用，不能交付未经验证的产物") from None
-        if str(fhd) not in sys.path:
-            sys.path.append(str(fhd))
+        if str(sdk) not in sys.path:
+            sys.path.append(str(sdk))
         from app.infrastructure.mods.package_signing import verify_signed_package_bytes
     from app.infrastructure.mods.package import ModSignatureError
 

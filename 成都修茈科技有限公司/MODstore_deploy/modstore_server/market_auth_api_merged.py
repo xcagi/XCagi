@@ -159,6 +159,10 @@ def api_public_contact_submit(
     except ModuleNotFoundError:
         _verify_cs = None
     solution_origin = source == "solutions"
+    if body.questionnaire is not None:
+        if not solution_origin or not body.message.strip():
+            raise _facade().HTTPException(422, "请核对方案原需求和问卷。")
+        meta["questionnaire"] = body.questionnaire
     # Public company/contact fields cannot identify a customer or authorize a CRM notification.
     # Historical, explicitly signed customer links continue to use the original signed identity.
     if (body.cs_uid and body.cs_t and _verify_cs
@@ -182,7 +186,8 @@ def api_public_contact_submit(
     if body.request_id:
         from modstore_server.production_line_business import _digest
 
-        request_digest = _digest(body.model_dump(exclude={"request_id"}))
+        excluded = {"request_id"} if body.questionnaire is not None else {"request_id", "questionnaire"}
+        request_digest = _digest(body.model_dump(exclude=excluded))
         if not row.message:
             raise _facade().HTTPException(400, "请填写本次咨询的需求。")
     sf = _facade().get_session_factory()
