@@ -118,3 +118,45 @@ def test_only_exact_checked_nightly_head_can_be_pushed(
         assert not output.exists()
         assert pushed == previous
         assert git(bare, "ls-tree", "--name-only", "main", "candidate") == ""
+
+
+@pytest.mark.parametrize(("states", "merge_requested", "returncode", "outputs"), [
+    (["CLOSED"], False, 0, "skip=true"),
+    (["MERGED"], False, 0, "number=42"),
+    (["OPEN", "MERGED"], True, 0, "number=42"),
+    (["OPEN", "OPEN", "MERGED"], True, 0, "number=42"),
+    (["OPEN", "CLOSED"], True, 0, "skip=true"),
+    (["OPEN"], True, 1, ""),
+])
+def test_nightly_requires_merged_changelog(tmp_path, states, merge_requested, returncode, outputs):
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release"]["steps"]
+    step = next(s for s in steps if s.get("id") == "changelog")
+    command = (step["run"].replace("${{ inputs.force }}", "false")
+               .replace("${{ github.event.pull_request.number }}", "42"))
+    (tmp_path / "states").write_text("\n".join(states) + "\n")
+    # Model GitHub returning OPEN until a queued merge actually lands, or indefinitely.
+    shell = """
+gh() {
+  case "$2" in
+    view)
+      if [[ "$*" == *'--json mergeable'* ]]; then
+        echo MERGEABLE
+      else
+        head -n 1 states
+        if [[ $(wc -l < states) -gt 1 ]]; then tail -n +2 states > remaining; mv remaining states; fi
+      fi ;;
+    merge) touch merge-requested ;;
+    *) return 2 ;;
+  esac
+}
+sleep() { :; }
+"""
+    output = tmp_path / "output"
+    output.touch()
+    env = {**os.environ, "GH_TOKEN": "fixture", "REPO": "owner/repo",
+           "GITHUB_EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output)}
+    run = subprocess.run(["bash", "-c", shell + command], cwd=tmp_path, env=env,
+                         capture_output=True, text=True)
+    assert run.returncode == returncode, run.stdout + run.stderr
+    assert output.read_text().strip() == outputs
+    assert (tmp_path / "merge-requested").exists() == merge_requested
