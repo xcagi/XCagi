@@ -935,6 +935,20 @@ class TestSyncPullRoute:
             assert "pull" in data["data"]
             assert "apply" in data["data"]
 
+    def test_sync_pull_error_receipt(self, client: TestClient):
+        with (
+            patch(
+                "app.application.xcmax_sync_app.pull_from_remote",
+                return_value={"pulled": 0, "error": "internal peer detail"},
+            ),
+            patch("app.application.xcmax_sync_app.apply_inbox") as apply,
+        ):
+            response = client.post("/api/xcmax/sync/pull")
+        assert response.status_code == 502
+        assert response.json()["success"] is False
+        assert "internal peer detail" not in response.text
+        apply.assert_not_called()
+
     def test_sync_pull_failure(self, client: TestClient):
         """Should return 500 when pull fails."""
         with patch(
