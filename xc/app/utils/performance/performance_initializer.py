@@ -8,6 +8,7 @@
 - 健康检查
 """
 
+import asyncio
 import logging
 import os
 import time
@@ -54,14 +55,26 @@ class PerformanceOptimizer:
             logger.warning("性能优化器已初始化，跳过重复初始化")
             return self.get_status()
 
-        status = {}
         init_start = time.perf_counter()
+        cache = self._prepare_redis_cache(app)
+        return self._initialize_components(self._probe_redis_cache(cache), init_start)
 
+    async def initialize_deferred(self, app=None) -> None:
+        """Keep cache registration and component initialization on the caller thread."""
+        if self._initialized:
+            return
+        init_start = time.perf_counter()
+        cache = self._prepare_redis_cache(app)
+        # Only the read-only network probe runs in a worker. Cancellation cannot
+        # complete component registration or publish a startup-ready receipt.
+        available = await asyncio.to_thread(self._probe_redis_cache, cache)
+        if not self._initialized:
+            self._initialize_components(available, init_start)
+
+    def _prepare_redis_cache(self, app):
         logger.info("=" * 60)
         logger.info("🚀 初始化 XCAGI 性能优化系统")
         logger.info("=" * 60)
-
-        # 1. Redis 缓存
         try:
             from app.utils.performance.redis_cache import init_redis_cache_from_app
 
@@ -71,14 +84,24 @@ class PerformanceOptimizer:
                 from app.utils.performance.redis_cache import get_redis_cache
 
                 self._redis_cache = get_redis_cache()
-
-            status["redis_cache"] = self._redis_cache is not None and self._redis_cache.is_available
-            logger.info(
-                "✅ Redis 缓存: %s", "已连接" if status["redis_cache"] else "不可用 (使用本地缓存)"
-            )
         except RECOVERABLE_ERRORS as e:
-            status["redis_cache"] = False
             logger.warning("⚠️  Redis 缓存初始化失败: %s", e)
+            return None
+        return self._redis_cache
+
+    @staticmethod
+    def _probe_redis_cache(cache) -> bool:
+        try:
+            return cache is not None and cache.is_available
+        except RECOVERABLE_ERRORS as e:
+            logger.warning("⚠️  Redis 缓存初始化失败: %s", e)
+            return False
+
+    def _initialize_components(self, redis_available: bool, init_start: float) -> dict[str, bool]:
+        status = {"redis_cache": redis_available}
+        logger.info(
+            "✅ Redis 缓存: %s", "已连接" if redis_available else "不可用 (使用本地缓存)"
+        )
 
         # 2. 查询优化器
         try:
@@ -292,6 +315,12 @@ def init_performance_optimization(app=None) -> PerformanceOptimizer:
     optimizer = get_performance_optimizer()
     optimizer.initialize(app)
 
+    return optimizer
+
+
+async def init_performance_optimization_deferred(app=None) -> PerformanceOptimizer:
+    optimizer = get_performance_optimizer()
+    await optimizer.initialize_deferred(app)
     return optimizer
 
 

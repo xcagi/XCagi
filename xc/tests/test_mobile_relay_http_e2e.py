@@ -277,7 +277,9 @@ def test_paired_relay_git_writes_require_a_typed_request_and_original_branch(
     monkeypatch.setenv("XCMAX_GIT_MERGE_BASE", "main")
     monkeypatch.delenv("XCMAX_CLAUDE_VERIFY_CMD", raising=False)
 
-    desktop = _paired_with_public_key(relay_e2ee, user_id=7)
+    from app.security.mobile_jwt import issue_mobile_tokens
+
+    desktop = _paired_with_public_key(relay_e2ee, user_id=7, presence_scope="admin:test")
     worker = {"relay_id": desktop["relay_id"], "desktop_token": desktop["desktop_token"]}
     app = FastAPI()
     app.include_router(routes.extension_router, prefix="/api/mobile/v1")
@@ -285,7 +287,9 @@ def test_paired_relay_git_writes_require_a_typed_request_and_original_branch(
         id=7, username="fixture", role="admin", is_active=True, account_id="test", tenant_id="test"
     )
     app.dependency_overrides[routes.get_mobile_user] = lambda: actor
-    client = TestClient(app, client=("127.0.0.1", 50000))
+    tokens = issue_mobile_tokens(user_id=7, session_id="git-relay-test", account_kind="admin")
+    client = TestClient(app, client=("127.0.0.1", 50000),
+                        headers={"Authorization": "Bearer " + tokens["access_token"]})
     endpoint = "/api/mobile/v1/relay"
     dispatch = Mock(wraps=host.handle_git_op)
     monkeypatch.setattr(host, "handle_git_op", dispatch)

@@ -1399,6 +1399,21 @@ class SQLAlchemyAgentRunRepository:
             record = db.get(AgentRunRecord, str(run_id or ""))
             return self._record_to_run(record) if record is not None else None
 
+    def get_many(self, run_ids: list[str]) -> dict[str, AgentRun]:
+        from app.db.models.agent import AgentRunRecord
+
+        ids = list(dict.fromkeys(run_ids))
+        if not ids:
+            return {}
+        self._ensure_schema()
+        with self._session_scope(read_only=True) as db:
+            runs = {}
+            for offset in range(0, len(ids), 200):
+                rows = db.query(AgentRunRecord).filter(AgentRunRecord.run_id.in_(ids[offset : offset + 200]))
+                for row in rows:
+                    runs[row.run_id] = self._record_to_run(row)
+            return runs
+
     def list_recent(
         self,
         *,

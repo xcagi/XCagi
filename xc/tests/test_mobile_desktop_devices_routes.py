@@ -25,7 +25,7 @@ class _FakeUser:
 
 
 def _bearer(uid, kind):
-    token = issue_mobile_tokens(user_id=uid, session_id=f"presence-{kind}", account_kind=kind)
+    token = issue_mobile_tokens(user_id=uid, session_id=f"presence-{uid}-{kind}", account_kind=kind)
     return {"Authorization": "Bearer " + token["access_token"]}
 
 
@@ -142,12 +142,13 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
         db.add_all(
             [
                 Session(
-                    session_id=f"presence-{kind}",
-                    user_id=39,
+                    session_id=f"presence-{uid}-{kind}",
+                    user_id=uid,
                     account_kind=kind,
                     expires_at=utc_now_naive() + timedelta(hours=1),
                 )
-                for kind in ("admin", "enterprise")
+                for uid, kind in ((39, "admin"), (39, "enterprise"), (40, "enterprise"),
+                                  (41, "personal"), (41, "enterprise"))
             ]
         )
     app = FastAPI()
@@ -248,9 +249,9 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
     post("/devices/desktop/heartbeat", page)
     assert observed() == (0, 0, 1)
     del client.headers["Authorization"]
-    client.headers["X-Session-ID"] = "presence-enterprise"
+    client.headers["X-Session-ID"] = "presence-39-enterprise"
     assert observed() == (1, 1, 1)
-    client.headers["X-Session-ID"] = "presence-admin"
+    client.headers["X-Session-ID"] = "presence-39-admin"
     assert observed() == (0, 0, 1)
     del client.headers["X-Session-ID"]
     client.headers.update(_bearer(39, "enterprise"))

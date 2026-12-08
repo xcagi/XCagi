@@ -16,17 +16,9 @@ FACADE_PREFIX = f"/api/mod/{LAN_BRIDGE_MOD_ID}/lan"
 
 
 def _resolve_mod_dir() -> Path | None:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager
+    from app.mod_sdk.mod_source_paths import resolve_registered_or_source_mod_dir
 
-        meta = get_mod_manager().get_mod(LAN_BRIDGE_MOD_ID)
-        if meta and meta.mod_path and (Path(meta.mod_path) / "manifest.json").is_file():
-            return Path(meta.mod_path)
-    except RECOVERABLE_ERRORS:
-        pass
-    from app.mod_sdk.mod_source_paths import mod_source_dir
-
-    return mod_source_dir(LAN_BRIDGE_MOD_ID)
+    return resolve_registered_or_source_mod_dir(LAN_BRIDGE_MOD_ID)
 
 
 def _read_manifest() -> dict[str, Any]:

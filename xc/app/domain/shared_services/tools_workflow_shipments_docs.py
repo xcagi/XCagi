@@ -42,6 +42,14 @@ def _registered_router_mrp(
         if bom_id <= 0:
             return {"success": False, "message": "缺少 bom_id"}
         return svc.get_bom(bom_id)
+    if action == "preview_material_requirements":
+        bom_id = _opt_int(params.get("bom_id"))
+        warehouse_id = _opt_int(params.get("warehouse_id"))
+        if not bom_id or bom_id <= 0 or not warehouse_id or warehouse_id <= 0:
+            return {"success": False, "message": "缺少有效 BOM 或仓库编号"}
+        return svc.preview_material_requirements(
+            bom_id=bom_id, quantity=params.get("quantity"), warehouse_id=warehouse_id
+        )
     if action == "create_order":
         return svc.create_order(dict(params or {}))
     if action == "confirm_order":

@@ -94,6 +94,17 @@ def _validate_identity(
     return {"git_sha": git_sha, "sha256": sha256}
 
 
+def _asset_path(url: str) -> Path:
+    parts = urllib.parse.urlsplit(url)
+    path = urllib.parse.unquote(parts.path)
+    if parts.scheme or parts.netloc or not path.startswith("/admin/"):
+        raise ValueError(f"admin asset is outside its same-origin mount: {url}")
+    relative = Path(path.removeprefix("/admin/"))
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"invalid admin asset path: {url}")
+    return relative
+
+
 def verify_root(
     root: Path,
     expected_git_sha: str = "",
@@ -114,7 +125,7 @@ def verify_root(
     if not any(asset.endswith(".js") for asset in parsed.assets):
         raise ValueError("admin index references no JavaScript bundle")
     for asset in parsed.assets:
-        relative = asset.removeprefix("/admin/")
+        relative = _asset_path(asset)
         if not (root / relative).is_file():
             raise ValueError(f"admin index references a missing asset: {asset}")
     actual = tree_sha256(root)
@@ -146,7 +157,7 @@ def stamp_root(root: Path, git_sha: str) -> dict[str, str]:
     return verify_root(root, git_sha, sha256)
 
 
-def _fetch(url: str) -> bytes:
+def _fetch(url: str, media_types: tuple[str, ...] = ()) -> bytes:
     request = urllib.request.Request(
         url,
         headers={"User-Agent": "xcmax-release-verifier/1"},
@@ -155,6 +166,10 @@ def _fetch(url: str) -> bytes:
         with urllib.request.urlopen(request, timeout=10) as response:
             if response.status != 200:
                 raise ValueError(f"HTTP {response.status} for {url}")
+            if response.geturl() != url:
+                raise ValueError(f"unexpected redirect for {url}")
+            if media_types and response.headers.get_content_type() not in media_types:
+                raise ValueError(f"unexpected admin content type for {url}")
             return response.read()
     except (urllib.error.URLError, TimeoutError) as exc:
         raise ValueError(f"admin release URL is unavailable: {url}: {exc}") from exc
@@ -164,20 +179,27 @@ def verify_url(
     base_url: str,
     expected_git_sha: str,
     expected_sha256: str,
+    root: Path,
 ) -> dict[str, str]:
+    identity = verify_root(root, expected_git_sha, expected_sha256)
     base = base_url.rstrip("/") + "/"
-    parsed = _parse_index(_fetch(base).decode("utf-8"))
-    identity = _validate_identity(
-        json.loads(_fetch(urllib.parse.urljoin(base, IDENTITY_NAME)).decode("utf-8")),
-        expected_git_sha,
-        expected_sha256,
-    )
-    if parsed.git_sha != identity["git_sha"]:
-        raise ValueError("served admin index Git SHA does not match identity")
-    if not any(asset.endswith(".js") for asset in parsed.assets):
-        raise ValueError("served admin index references no JavaScript bundle")
-    for asset in parsed.assets:
-        _fetch(urllib.parse.urljoin(base, asset.removeprefix("/admin/")))
+    entry = (root / "index.html").read_bytes()
+    if _fetch(base, ("text/html",)) != entry:
+        raise ValueError("served admin index differs from release")
+    served = json.loads(_fetch(urllib.parse.urljoin(base, IDENTITY_NAME)))
+    _validate_identity(served, expected_git_sha, expected_sha256)
+    parsed = _parse_index(entry.decode("utf-8"))
+    for asset in sorted(set(parsed.assets) | parsed.modules | parsed.styles | parsed.entry_links):
+        relative = _asset_path(asset)
+        expected = (root / relative).read_bytes()
+        media_types = ()
+        if relative.suffix.lower() in (".js", ".mjs"):
+            media_types = ("text/javascript", "application/javascript", "application/ecmascript")
+        elif relative.suffix.lower() == ".css":
+            media_types = ("text/css",)
+        url = urllib.parse.urljoin(base, asset.removeprefix("/admin/"))
+        if not expected or _fetch(url, media_types) != expected:
+            raise ValueError(f"served admin asset differs from release: {asset}")
     return identity
 
 
@@ -201,13 +223,7 @@ def verify_mounted(root: Path) -> int:
             if response.status_code != 200 or response.content != entry:
                 raise ValueError(f"admin entry differs at {url}")
         for url in sorted(urls):
-            parts = urllib.parse.urlsplit(url)
-            path = urllib.parse.unquote(parts.path)
-            if parts.scheme or parts.netloc or not path.startswith("/admin/"):
-                raise ValueError(f"admin asset is outside its same-origin mount: {url}")
-            relative = Path(path.removeprefix("/admin/"))
-            if relative.is_absolute() or ".." in relative.parts:
-                raise ValueError(f"invalid admin asset path: {url}")
+            relative = _asset_path(url)
             content = (root / relative).read_bytes()
             response = client.get(url, follow_redirects=False)
             if not content or response.status_code != 200 or response.content != content:
@@ -238,6 +254,10 @@ def main() -> int:
             if args.root is None:
                 raise ValueError("--stamp-git-sha requires --root")
             result = stamp_root(args.root, args.stamp_git_sha)
+        elif args.base_url:
+            if args.root is None or not args.expected_git_sha or not args.expected_sha256:
+                raise ValueError("URL verification requires candidate root, Git and asset SHA")
+            result = verify_url(args.base_url, args.expected_git_sha, args.expected_sha256, args.root)
         elif args.root is not None:
             result = verify_root(
                 args.root,
@@ -246,14 +266,6 @@ def main() -> int:
             )
             if args.verify_mounted:
                 result["verified_mounted_files"] = verify_mounted(args.root)
-        elif args.base_url:
-            if not args.expected_git_sha or not args.expected_sha256:
-                raise ValueError("URL verification requires expected Git and asset SHA")
-            result = verify_url(
-                args.base_url,
-                args.expected_git_sha,
-                args.expected_sha256,
-            )
         else:
             raise ValueError("provide --root or --base-url")
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:

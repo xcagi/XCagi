@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Barrier, local
 from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.application.inventory_default_warehouse import (
@@ -19,7 +21,7 @@ from app.application.inventory_default_warehouse import (
 )
 from app.db.db_base import Base
 from app.db.models import Warehouse
-from app.infrastructure.tenant_scope import tenant_scope
+from app.infrastructure.tenant_scope import TenantScopeError, owned_tenant_scope, tenant_scope
 
 
 @pytest.fixture
@@ -101,6 +103,72 @@ def test_code_collision_with_another_tenant_gets_a_unique_code(factory):
 def test_missing_tenant_is_rejected(factory):
     with factory() as db, pytest.raises(ValueError):
         ensure_default_warehouse(db, None)
+
+
+@pytest.mark.parametrize("foreign_collision", [False, True])
+def test_owned_scope_initializes_without_cross_tenant_read(factory, foreign_collision):
+    code = default_warehouse_code(5)
+    if foreign_collision:
+        with tenant_scope(9), factory.begin() as db:
+            db.add(Warehouse(code=code, name="foreign", status="deleted"))
+    with owned_tenant_scope(5), factory.begin() as db:
+        warehouse, created = ensure_default_warehouse(db, 5)
+        assert created and warehouse.tenant_id == 5
+        warehouse_id = warehouse.id
+    with owned_tenant_scope(5), factory.begin() as db:
+        again, created = ensure_default_warehouse(db, 5)
+        assert not created and again.id == warehouse_id
+        assert warehouse_setup_status(db, 5)["active_warehouses"] == 1
+    rows = _all_warehouses(factory)
+    assert len(rows) == (2 if foreign_collision else 1)
+    if foreign_collision:
+        foreign = next(row for row in rows if row["tenant_id"] == 9)
+        assert foreign["code"] == code and foreign["status"] == "deleted"
+
+
+def test_owned_scope_rejects_other_tenant_and_preserves_rollback(factory):
+    with owned_tenant_scope(5), factory() as db:
+        with pytest.raises(TenantScopeError):
+            ensure_default_warehouse(db, 9)
+        warehouse, created = ensure_default_warehouse(db, 5)
+        assert created and warehouse.tenant_id == 5
+        db.rollback()
+    assert _all_warehouses(factory) == []
+
+
+@pytest.mark.parametrize("foreign_collision", [False, True])
+def test_concurrent_owned_initializers_share_one_warehouse(factory, foreign_collision):
+    if foreign_collision:
+        with tenant_scope(9), factory.begin() as db:
+            db.add(Warehouse(code=default_warehouse_code(5), name="foreign", status="deleted"))
+    barrier = Barrier(2)
+    thread_state = local()
+    engine = factory.kw["bind"]
+
+    def after_select(conn, cursor, statement, parameters, context, executemany):
+        if getattr(thread_state, "waiting", False) and statement.lstrip().upper().startswith("SELECT"):
+            thread_state.waiting = False
+            barrier.wait(timeout=8)
+
+    def initialize(_):
+        thread_state.waiting = True
+        with owned_tenant_scope(5), factory.begin() as db:
+            warehouse, created = ensure_default_warehouse(db, 5)
+            return warehouse.id, created
+
+    event.listen(engine, "after_cursor_execute", after_select)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(initialize, range(2)))
+    finally:
+        event.remove(engine, "after_cursor_execute", after_select)
+    assert results[0][0] == results[1][0]
+    assert sorted(created for _, created in results) == [False, True]
+    rows = _all_warehouses(factory)
+    assert len([row for row in rows if row["tenant_id"] == 5]) == 1
+    if foreign_collision:
+        foreign = next(row for row in rows if row["tenant_id"] == 9)
+        assert foreign["status"] == "deleted"
 
 
 # ── HTTP：/api/inventory/setup/warehouse ─────────────────────────────

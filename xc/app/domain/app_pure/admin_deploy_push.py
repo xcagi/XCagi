@@ -321,7 +321,7 @@ async def _execute_deploy_job(job: DeployJob) -> None:
         check_step = job.steps[0]
         check_step.status = "running"
         check_step.started_at = time.time()
-        snap = check_deploy_updates(channel)
+        snap = await asyncio.to_thread(check_deploy_updates, channel)
         check_step.detail = f"本地 {snap['admin_local']['git_sha']}"
         check_step.status = "done"
         check_step.finished_at = time.time()
@@ -344,7 +344,7 @@ async def _execute_deploy_job(job: DeployJob) -> None:
                 step.status = "running"
                 step.started_at = time.time()
                 await asyncio.sleep(1)
-                snap2 = check_deploy_updates(channel)
+                snap2 = await asyncio.to_thread(check_deploy_updates, channel)
                 hub = snap2.get("update_hub") or {}
                 local_sha = snap2["admin_local"]["git_sha"]
                 hub_sha = hub.get("git_sha") or ""
@@ -357,13 +357,16 @@ async def _execute_deploy_job(job: DeployJob) -> None:
                     raise RuntimeError("update 站 manifest 与本地 git 不一致")
 
         job.status = "done"
-    except _DEPLOY_ERRORS as exc:
+    except _DEPLOY_ERRORS + (asyncio.CancelledError,) as exc:
         job.status = "error"
         job.error = str(exc)[:800]
         for s in job.steps:
             if s.status == "running":
                 s.status = "error"
                 s.finished_at = time.time()
+        if isinstance(exc, asyncio.CancelledError):
+            job.error = "部署任务已取消"
+            raise
     finally:
         job.finished_at = time.time()
         _ACTIVE_JOB = None
@@ -379,7 +382,10 @@ async def start_deploy_push(options: dict[str, Any] | None = None) -> DeployJob:
     opts.setdefault("channel", "stable")
 
     async with _JOB_LOCK:
-        if _ACTIVE_JOB and _JOBS.get(_ACTIVE_JOB, DeployJob("", {})).status == "running":
+        if _ACTIVE_JOB and _JOBS.get(_ACTIVE_JOB, DeployJob("", {})).status in (
+            "queued",
+            "running",
+        ):
             raise RuntimeError("已有推送任务进行中，请稍候")
         job_id = uuid.uuid4().hex[:12]
         job = DeployJob(job_id=job_id, options=opts, steps=_build_steps(opts))
