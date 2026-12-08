@@ -1,5 +1,7 @@
 name: Native Mac foreground verification
 on:
+  pull_request:
+    branches: ['ci/desktop-evidence-base-20261208']
   push:
     branches:
       - 'ci/desktop-foreground-evidence-*'
