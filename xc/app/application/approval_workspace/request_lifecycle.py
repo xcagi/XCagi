@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import inspect
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,7 +23,11 @@ from app.db.models.approval import (
 from app.db.models.user import User
 from app.domain.context.current_request import current_tenant_id, tenant_scope
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-from app.neuro_bus.application_neuro_bridge import notify_committed_approval
+from app.neuro_bus.application_neuro_bridge import (
+    approval_creation_event_id,
+    approval_event_identity,
+    notify_committed_approval,
+)
 from app.utils.operational_errors import INFRA_TRANSIENT
 
 from .access import (
@@ -103,7 +108,8 @@ class RequestLifecycle:
                 )
                 if key is not None:
                     original = self._submitted_receipt(
-                        db, actor, tenant, request_no, flow_key, fields
+                        db, actor, tenant, request_no, flow_key, fields,
+                        reconcile=request.headers.get("X-Reconcile-Approval-Event") == "1",
                     )
                     if original is not None:
                         return original
@@ -187,7 +193,10 @@ class RequestLifecycle:
                 original = None
             if original is not None:
                 if committing:
-                    notify_committed_approval(req, actor_id=actor, action="created")
+                    queued = notify_committed_approval(req, actor_id=actor, action="created")
+                    original["event_delivery"] = {
+                        "status": "queued" if queued else "unconfirmed", "request_no": request_no,
+                    }
                 return original
             if not committing:
                 raise
@@ -202,8 +211,10 @@ class RequestLifecycle:
                 },
                 status_code=503,
             )
-        notify_committed_approval(req, actor_id=actor, action="created")
-        return {"success": True, "data": receipt}
+        queued = notify_committed_approval(req, actor_id=actor, action="created")
+        return {"success": True, "data": receipt, "event_delivery": {
+            "status": "queued" if queued else "unconfirmed", "request_no": request_no,
+        }}
 
     @staticmethod
     def _applicant_tenant(db: Session, actor: int) -> int | None:
@@ -226,6 +237,8 @@ class RequestLifecycle:
         request_no: str,
         flow_key: str,
         fields: JsonObject,
+        *,
+        reconcile: bool = False,
     ) -> JsonObject | None:
         # The authenticated applicant row is the authority even outside request middleware.
         with tenant_scope(tenant):
@@ -244,11 +257,38 @@ class RequestLifecycle:
                 getattr(row, name) != value for name, value in fields.items()
             ):
                 raise HTTPException(status_code=409, detail="原申请编号已绑定其他提交内容")
-            return {
+            response: JsonObject = {
                 "success": True,
                 "data": self.view(row, include_records=True),
                 "deduplicated": True,
+                "replayed": True,
             }
+            if reconcile:
+                from app.db.models.neuro_event_log import NeuroEventLog
+
+                identity = approval_event_identity(row)
+                event_id = approval_creation_event_id(identity)
+                observed = None
+                if event_id and inspect(db.get_bind()).has_table(NeuroEventLog.__tablename__):
+                    observed = (
+                        db.query(NeuroEventLog.id)
+                        .filter_by(
+                            event_id=event_id,
+                            correlation_id=identity["request_id"],
+                            event_type="application.approval.changed",
+                            domain="safety",
+                        )
+                        .first()
+                    )
+                status = "consumed" if observed else "unconfirmed"
+                if not observed and event_id and notify_committed_approval(
+                    row, actor_id=actor, action="created"
+                ):
+                    status = "queued"
+                response["event_delivery"] = {
+                    "status": status, "request_no": request_no, "event_id": event_id,
+                }
+            return response
 
     def cleanup_requests(
         self, request: Request, body: JsonObject, x_user_id: str | None

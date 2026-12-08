@@ -1130,6 +1130,9 @@ def test_full_plan_survives_restart_between_two_approvals(
             final = bridge.reject(request_no=second, reason="不同意")
             assert final["code"] == "approval_rejected"
             assert repo.get(first_result["agent_run_id"]).status == "cancelled"
+            recovered = bridge_for(ApprovalService()).reject(request_no=second, reason="不同意")
+            assert recovered["code"] == "approval_rejected"
+            assert recovered["agent_run_id"] == final["agent_run_id"]
             assert calls == ["first"]
         else:
             final = bridge.resume(request_no=second, opinion="同意", approved_by="41")

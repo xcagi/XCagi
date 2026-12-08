@@ -997,6 +997,7 @@ class TestSubmitRequest:
             # The repository commits on context exit after the response is frozen.
             mock_get_db.return_value.__exit__.assert_called_once()
             mock_db.refresh.assert_not_called()
+            mock_db.expunge.assert_called_once()
 
     def test_submit_with_empty_flow_key(self):
         request = Mock()
@@ -1804,7 +1805,8 @@ class TestRejectRequest:
             mock_get_db.return_value = _make_db_ctx(mock_db)
             result = reject_request(1, request, body={"reason": "运行态已过期，拒绝留痕"})
 
-        assert result == {"success": True, "data": {"id": 1, "status": "rejected"}}
+        assert result["success"] and result["data"]["status"] == "rejected"
+        assert result["data"]["workflow_cleanup"] == "requires_reconciliation"
         assert req.status == ApprovalStatus.REJECTED.value
         mock_drop.assert_called_once_with(
             request_no="req-ai-expired", reason="运行态已过期，拒绝留痕"
@@ -1822,13 +1824,22 @@ class TestRejectRequest:
         assert result["message"] == "审批已拒绝，但清理 AI 工作流失败"
         assert "boom-secret-db" not in str(result.get("message", ""))
 
-    def test_drop_pending_ai_workflow_cancels_bound_agent_run_before_removal(self):
+    @pytest.mark.parametrize(
+        ("returned_run", "status", "confirmed"),
+        [("run-approval-1", "cancelled", True), ("run-approval-1", "running", False),
+         ("other", "cancelled", False), ("", "", False)],
+    )
+    def test_drop_pending_ai_workflow_cancels_bound_agent_run_before_removal(
+        self, returned_run, status, confirmed
+    ):
         svc = MagicMock()
         svc.reject.return_value = True
         svc.get_pending_workflow.return_value = {"agent_run_id": "run-approval-1"}
         svc.remove_pending_workflow.return_value = {"agent_run_id": "run-approval-1"}
         orchestrator = MagicMock()
-        orchestrator.cancel_run.return_value = SimpleNamespace(run_id="run-approval-1")
+        orchestrator.cancel_run.return_value = (
+            SimpleNamespace(run_id=returned_run, status=status) if returned_run else None
+        )
 
         with (
             patch("app.application.workflow.get_approval_service", return_value=svc),
@@ -1842,13 +1853,16 @@ class TestRejectRequest:
                 reason="拒绝",
             )
 
-        assert result["code"] == "approval_rejected"
+        assert result["code"] == ("approval_rejected" if confirmed else "approval_cleanup_pending")
         assert result["agent_run_id"] == "run-approval-1"
         orchestrator.cancel_run.assert_called_once_with(
             "run-approval-1",
             requested_by="approval_rejected",
         )
-        svc.remove_pending_workflow.assert_called_once_with("req-ai-1")
+        if confirmed:
+            svc.remove_pending_workflow.assert_called_once_with("req-ai-1")
+        else:
+            svc.remove_pending_workflow.assert_not_called()
 
 
 class TestWithdrawRequest:

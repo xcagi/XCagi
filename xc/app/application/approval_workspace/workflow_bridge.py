@@ -508,7 +508,7 @@ class WorkflowApprovalBridge:
         }
 
     @staticmethod
-    def _cancel_docking_batch(workflow: JsonObject) -> None:
+    def _cancel_docking_batch(workflow: JsonObject) -> bool:
         plan = workflow.get("plan") if isinstance(workflow, dict) else None
         batch_id = ""
         for node in list(getattr(plan, "nodes", []) or []):
@@ -518,28 +518,26 @@ class WorkflowApprovalBridge:
             ):
                 continue
             batch_id = str((getattr(node, "params", None) or {}).get("batch_id") or "").strip()
+            if not batch_id:
+                return False
             break
         if not batch_id:
-            return
+            return True
         context = workflow.get("runtime_context") if isinstance(workflow, dict) else None
         raw_tenant = context.get("tenant_id") if isinstance(context, dict) else None
         try:
             tenant_id = int(raw_tenant or 0)
         except (TypeError, ValueError):
-            return
+            return False
         if tenant_id <= 0:
-            return
-        try:
-            from app.application.elt.auto_ingest_service import get_auto_ingest_service
-            from app.infrastructure.tenant_scope import tenant_scope
-            from app.utils.operational_errors import RECOVERABLE_ERRORS
+            return False
+        from app.application.elt.auto_ingest_service import get_auto_ingest_service
+        from app.infrastructure.tenant_scope import tenant_scope
 
-            with tenant_scope(tenant_id):
-                get_auto_ingest_service().cancel_unreleased_batch(
-                    batch_id=batch_id, tenant_id=tenant_id
-                )
-        except RECOVERABLE_ERRORS:
-            return
+        with tenant_scope(tenant_id):
+            return get_auto_ingest_service().cancel_unreleased_batch(
+                batch_id=batch_id, tenant_id=tenant_id
+            )
 
     def reject(self, *, request_no: str, reason: str) -> JsonObject | None:
         request_id = str(request_no or "").strip()
@@ -555,28 +553,53 @@ class WorkflowApprovalBridge:
                 )
 
                 workflow = load_rejected_workflow_snapshot(request_id)
-            workflow = workflow if isinstance(workflow, dict) else {}
+            if not isinstance(workflow, dict) or not workflow:
+                return {
+                    "workflow_executed": False,
+                    "approval_request_id": request_id,
+                    "success": False,
+                    "code": "approval_cleanup_pending",
+                    "message": "审批已拒绝，原工作流身份尚待核对",
+                }
             run_id = _cross_module_run_id(workflow)
             if run_id and _is_cross_module_workflow(workflow):
                 from app.application.agent_orchestrator.cross_module_chain import (
                     reject_cross_module_task,
                 )
 
-                rejected_run = reject_cross_module_task(run_id, reason)
-                cancelled_run_id = str(getattr(rejected_run, "run_id", "") or run_id)
+                cancelled = reject_cross_module_task(run_id, reason)
             elif run_id:
                 cancelled = self.backends.agent().cancel_run(
                     run_id, requested_by="approval_rejected"
                 )
-                cancelled_run_id = str(getattr(cancelled, "run_id", "") or "")
             else:
-                cancelled_run_id = ""
-            self._cancel_docking_batch(workflow)
+                cancelled = None
+            if run_id and (
+                getattr(cancelled, "run_id", None) != run_id
+                or getattr(cancelled, "status", None) not in {"rejected", "cancelled"}
+            ):
+                return {
+                    "workflow_executed": False,
+                    "approval_request_id": request_id,
+                    "agent_run_id": run_id,
+                    "success": False,
+                    "code": "approval_cleanup_pending",
+                    "message": "审批已拒绝，关联任务尚未确认取消",
+                }
+            if not self._cancel_docking_batch(workflow):
+                return {
+                    "workflow_executed": False,
+                    "approval_request_id": request_id,
+                    "agent_run_id": run_id,
+                    "success": False,
+                    "code": "approval_cleanup_pending",
+                    "message": "审批已拒绝，对接批次尚未确认取消",
+                }
             removed = approvals.remove_pending_workflow(request_id)
             return {
                 "workflow_executed": False,
                 "approval_request_id": request_id,
-                "agent_run_id": cancelled_run_id or run_id,
+                "agent_run_id": run_id,
                 "rejected_in_memory": rejected,
                 "discarded_pending_workflow": removed is not None,
                 "success": False,

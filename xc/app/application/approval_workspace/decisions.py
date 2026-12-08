@@ -23,6 +23,7 @@ from app.db.models.approval import (
 )
 from app.db.models.user import User
 from app.neuro_bus.application_neuro_bridge import notify_committed_approval
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .access import supported_approval_flow, unsupported_approval_policy
 from .outcomes import execution_handed_off, execution_outcome, persist_outcome
@@ -299,13 +300,15 @@ class ApprovalDecisions:
         if not reason:
             raise HTTPException(status_code=400, detail="拒绝原因不能为空")
         approver_name = str(body.get("approver_name") or "").strip() or None
-        with self.repository.session() as db:
+        identity: dict[str, int | str] = {}
+        with self.repository.receipt_session(identity) as db:
             req = self.repository.request(db, request_id)
             if not req:
                 return JSONResponse(
                     {"success": False, "message": "审批请求不存在"}, status_code=404
                 )
-            if req.status not in (
+            replay = req.status == ApprovalStatus.REJECTED.value and self.access.is_workflow(req)
+            if not replay and req.status not in (
                 ApprovalStatus.PENDING.value,
                 ApprovalStatus.IN_PROGRESS.value,
             ):
@@ -342,104 +345,125 @@ class ApprovalDecisions:
                     {"success": False, "message": "当前用户不在审批人列表中"},
                     status_code=403,
                 )
-            status_before = req.status
-            if self.access.is_workflow(req):
-                try:
-                    business = json.loads(req.business_data or "{}")
-                except (ValueError, TypeError):
-                    business = {}
-                (business.get("durable_workflow_snapshot") if isinstance(business, dict) else None)
-                conflict = isinstance(business, dict) and "agent_execution_claim" in business
-                if not conflict:
-                    # One durable claim for ordinary and AI requests; the latter
-                    # also binds its persisted execution snapshot.
-                    query = db.query(ApprovalRequest).filter(
-                        ApprovalRequest.id == req.id,
-                        ApprovalRequest.tenant_id == req.tenant_id,
-                        ApprovalRequest.status == status_before,
-                        ApprovalRequest.current_node_id == req.current_node_id,
-                        ApprovalRequest.current_node_order == req.current_node_order,
-                        ApprovalRequest.business_data == req.business_data,
+            if replay:
+                if req.rejection_reason != reason or not any(
+                    record.action == ApprovalAction.REJECT.value and record.approver_id == actor
+                    for record in req.records
+                ):
+                    return JSONResponse(
+                        {"success": False, "message": "仅原审批人可核对原驳回操作"}, status_code=403
                     )
-                    conflict = (
-                        query.update(
-                            {ApprovalRequest.status: ApprovalStatus.REJECTED.value},
-                            synchronize_session=False,
+            else:
+                status_before = req.status
+                if self.access.is_workflow(req):
+                    try:
+                        business = json.loads(req.business_data or "{}")
+                    except (ValueError, TypeError):
+                        business = {}
+                    conflict = isinstance(business, dict) and "agent_execution_claim" in business
+                    if not conflict:
+                        # One durable claim for ordinary and AI requests; the latter
+                        # also binds its persisted execution snapshot.
+                        query = db.query(ApprovalRequest).filter(
+                            ApprovalRequest.id == req.id,
+                            ApprovalRequest.tenant_id == req.tenant_id,
+                            ApprovalRequest.status == status_before,
+                            ApprovalRequest.current_node_id == req.current_node_id,
+                            ApprovalRequest.current_node_order == req.current_node_order,
+                            ApprovalRequest.business_data == req.business_data,
                         )
-                        != 1
-                    )
-                if conflict:
+                        conflict = (
+                            query.update(
+                                {ApprovalRequest.status: ApprovalStatus.REJECTED.value},
+                                synchronize_session=False,
+                            )
+                            != 1
+                        )
+                    if conflict:
+                        db.rollback()
+                        return JSONResponse(
+                            {
+                                "success": False,
+                                "message": "该审批已被领取或状态已变更，请核对原任务。",
+                            },
+                            status_code=409,
+                        )
+                if not self.access.is_workflow(req) and not _claim_open_step(
+                    db, req, ApprovalStatus.REJECTED.value
+                ):
                     db.rollback()
                     return JSONResponse(
-                        {"success": False, "message": "该审批已被领取或状态已变更，请核对原任务。"},
+                        {"success": False, "message": "审批已被其他请求处理或状态变更，请刷新"},
                         status_code=409,
                     )
-            if not self.access.is_workflow(req) and not _claim_open_step(
-                db, req, ApprovalStatus.REJECTED.value
-            ):
-                db.rollback()
-                return JSONResponse(
-                    {"success": False, "message": "审批已被其他请求处理或状态变更，请刷新"},
-                    status_code=409,
+                db.add(
+                    ApprovalRecord(
+                        request_id=req.id,
+                        node_id=node.id,
+                        node_name=node.node_name,
+                        node_order=node.node_order,
+                        approver_id=actor,
+                        approver_name=approver_name,
+                        action=ApprovalAction.REJECT.value,
+                        opinion=reason,
+                        reject_reason=reason,
+                        is_passed=False,
+                    )
                 )
-            db.add(
-                ApprovalRecord(
-                    request_id=req.id,
-                    node_id=node.id,
-                    node_name=node.node_name,
-                    node_order=node.node_order,
-                    approver_id=actor,
-                    approver_name=approver_name,
-                    action=ApprovalAction.REJECT.value,
-                    opinion=reason,
-                    reject_reason=reason,
-                    is_passed=False,
+                req.status = ApprovalStatus.REJECTED.value
+                req.rejected_at = datetime.now()
+                req.rejection_reason = reason
+                payload: JsonObject = {
+                    "request_id": req.id,
+                    "request_no": req.request_no,
+                    "status_before": status_before,
+                    "status_after": req.status,
+                    "reason": reason,
+                }
+                if workflow_without_node:
+                    req.approved_by = actor
+                    req.approved_by_name = approver_name
+                else:
+                    payload.update(flow_id=req.flow_id, node_id=node.id)
+                self.effects.audit(
+                    db,
+                    actor=actor,
+                    action=(
+                        "approval.reject_ai_workflow"
+                        if workflow_without_node
+                        else "approval.reject"
+                    ),
+                    payload=payload,
                 )
-            )
-            req.status = ApprovalStatus.REJECTED.value
-            req.rejected_at = datetime.now()
-            req.rejection_reason = reason
-            payload: JsonObject = {
-                "request_id": req.id,
-                "request_no": req.request_no,
-                "status_before": status_before,
-                "status_after": req.status,
-                "reason": reason,
-            }
-            if workflow_without_node:
-                req.approved_by = actor
-                req.approved_by_name = approver_name
-            else:
-                payload.update(flow_id=req.flow_id, node_id=node.id)
-            self.effects.audit(
-                db,
-                actor=actor,
-                action=(
-                    "approval.reject_ai_workflow" if workflow_without_node else "approval.reject"
-                ),
-                payload=payload,
-            )
-            # Reject expired workflows too. Runtime cleanup follows the durable rejection.
-            db.commit()
-            db.refresh(req)
+            db.flush()
+            data = self.view(req, include_records=True)
+            workflow = self.access.is_workflow(req)
+            db.expunge(req)
+            identity.update(request_id=req.id, request_no=req.request_no)
+
+        if not replay:
             notify_committed_approval(req, actor_id=actor)
-            workflow_execution = None
-            if self.access.is_workflow(req):
-                workflow_execution = self.workflows.reject(
-                    request_no=str(req.request_no or ""), reason=reason
-                )
-                self.project_workflow(workflow_execution, req)
-            if req.applicant_id:
+        if workflow:
+            execution = self.workflows.reject(request_no=str(req.request_no or ""), reason=reason)
+            if execution is not None:
+                data["workflow_execution"] = execution
+                try:
+                    self.project_workflow(execution, req)
+                except RECOVERABLE_ERRORS:
+                    data["workflow_projection"] = "unconfirmed"
+            if not execution or execution.get("code") != "approval_rejected":
+                data["workflow_cleanup"] = "requires_reconciliation"
+        if not replay and req.applicant_id:
+            try:
                 self.effects.notify(
                     int(req.applicant_id),
                     "审批进度更新",
                     f"《{req.title or req.request_no}》已驳回",
                     {"route": f"/app/approval/{req.id}", "request_id": str(req.id)},
                 )
-            data = self.view(req, include_records=True)
-            if workflow_execution is not None:
-                data["workflow_execution"] = workflow_execution
-            return {"success": True, "data": data}
+            except RECOVERABLE_ERRORS:
+                data["notification_delivery"] = "unconfirmed"
+        return {"success": True, "data": data}
 
     def _expire_stale_workflow(
         self,
