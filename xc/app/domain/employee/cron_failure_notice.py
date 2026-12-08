@@ -1,0 +1,40 @@
+"""Policy for owner-enrolled notices about an original confirmed execution failure."""
+
+from __future__ import annotations
+
+from uuid import uuid4
+
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+from app.domain.task_lifecycle.results import execution_result_outcome_unknown
+
+
+def registration_notice_grant(*, enabled, same_enrollment, previous, requested):
+    """A new enrollment or a revoked preference cannot notify about an older slot."""
+    if not enabled or requested is False:
+        return None
+    if same_enrollment and isinstance(previous, str) and previous:
+        return previous
+    return uuid4().hex if requested is True else None
+
+
+def failure_receipt_key(*, queue, run, result_state, open_effects, recipient_scope):
+    """Return one stable key for the confirmed failure of this attempted execution."""
+    if (
+        run.status != "failed"
+        or result_state != "failed"
+        or queue.state != "failed"
+        or not queue.execution_count
+        or open_effects
+        or execution_result_outcome_unknown(run.final_output, include_execution=True)
+    ):
+        return None
+    return canonical_digest(
+        [
+            "employee_cron.execution_failed",
+            queue.task_id,
+            run.run_id,
+            queue.execution_count,
+            recipient_scope,
+            run.user_id,
+        ]
+    )

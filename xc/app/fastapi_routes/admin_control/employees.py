@@ -80,6 +80,9 @@ class LocalEmployees:
         if window and body.get("schedule_enabled") is not True:
             return JSONResponse({"success": False, "message": "有效期仅适用于启用定时登记"}, status_code=400)
         registration = body.get("schedule_enabled")
+        notice = body.get("notify_on_execution_failure")
+        if "notify_on_execution_failure" in body and (registration is not True or type(notice) is not bool):
+            return JSONResponse({"success": False, "message": "失败提醒须在本人启用的定时登记中明确选择"}, status_code=400)
         if "schedule_enabled" in body:
             if type(registration) is not bool:
                 return JSONResponse({"success": False, "message": "schedule_enabled 必须是布尔值"}, status_code=400)
@@ -90,6 +93,7 @@ class LocalEmployees:
             with owned_tenant_scope(tenant_id) if tenant_id else tenant_scope(None):
                 result = set_employee_cron_registration(
                     job_id, enabled=registration, **({"window": window} if window else {}),
+                    **({"notify_on_execution_failure": notice} if notice is not None else {}),
                     runtime_context=_trusted_context(request, int(user.id), tenant_id),
                 )
             if result.get("error_code") == "invalid_cron_window":
