@@ -236,11 +236,30 @@ jobs:
         run: |
           set -euo pipefail
           : "${SERVER_SSH_KEY:?missing SERVER_SSH_KEY}"
+          channel=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/xcagi-publish.XXXXXXXX")
+          publisher=
+          connected=0
+          finish_channel() {
+            local rc=$?
+            trap - EXIT
+            exec 3>&-
+            if [[ -n "$publisher" ]]; then
+              if [[ "$connected" == 0 ]]; then kill "$publisher" 2>/dev/null || true; fi
+              wait "$publisher" || rc=1
+            fi
+            exec 4<&-
+            rm -rf -- "$channel"
+            exit "$rc"
+          }
+          trap finish_channel EXIT
+          trap 'exit 143' TERM
+          trap 'exit 130' INT
+          # Keep this key inside the job's private directory from its first byte.
+          (umask 077; printf '%s\n' "$SERVER_SSH_KEY" > "$channel/identity")
+          unset SERVER_SSH_KEY
           mkdir -p ~/.ssh
-          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_ci
-          chmod 600 ~/.ssh/id_ci
           ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-          SSH_OPTS=(-i "$HOME/.ssh/id_ci" -o StrictHostKeyChecking=no -o BatchMode=yes \
+          SSH_OPTS=(-i "$channel/identity" -o StrictHostKeyChecking=no -o BatchMode=yes \
             -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
           official="/var/www/xcagi-v${VERSION}"
           stable="/var/www/update/releases/stable"
@@ -261,8 +280,14 @@ jobs:
           ssh "${SSH_OPTS[@]}" "$remote" "$transaction --recover-only"
 
           (cd "stage/xcagi-v${VERSION}/enterprise" && shasum -a 256 -- * > "$GITHUB_WORKSPACE/stage/SHA256SUMS")
-          rsync -a --timeout=300 -e "ssh ${SSH_OPTS[*]}" \
-            "stage/xcagi-v${VERSION}/enterprise/" "$remote:$incoming/enterprise/"
+          (
+            # rsync parses -e as a command string. Use a relative key inside
+            # the private directory so spaces in RUNNER_TEMP remain harmless.
+            cd -- "$channel"
+            SSH_OPTS[1]=./identity
+            rsync -a --timeout=300 -e "ssh ${SSH_OPTS[*]}" \
+              "$GITHUB_WORKSPACE/stage/xcagi-v${VERSION}/enterprise/" "$remote:$incoming/enterprise/"
+          )
           scp "${SSH_OPTS[@]}" stage/SHA256SUMS "stage/xcagi-v${VERSION}/manifest.json" \
             stage/download-release.json "$remote:$incoming/"
 
@@ -290,24 +315,6 @@ jobs:
           ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p '$stable' '$official'"
           current_catalog
           # The relay's native Bash 3.2 has no coproc or dynamic descriptors.
-          channel=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/xcagi-publish.XXXXXXXX")
-          publisher=
-          connected=0
-          finish_channel() {
-            local rc=$?
-            trap - EXIT
-            exec 3>&-
-            if [[ -n "$publisher" ]]; then
-              if [[ "$connected" == 0 ]]; then kill "$publisher" 2>/dev/null || true; fi
-              wait "$publisher" || rc=1
-            fi
-            exec 4<&-
-            rm -rf -- "$channel"
-            exit "$rc"
-          }
-          trap finish_channel EXIT
-          trap 'exit 143' TERM
-          trap 'exit 130' INT
           mkfifo "$channel/commands" "$channel/events"
           ssh -T "${SSH_OPTS[@]}" "$remote" \
             "$transaction --targets-file '$incoming/targets' --installers-dir '$official/enterprise'" \
