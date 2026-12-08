@@ -215,6 +215,7 @@ case "$cmd" in
     printf '%s' "$attempts" > "$HEALTH_ATTEMPTS"
     if [ "$attempts" -lt 2 ]; then exit 1; fi
     printf '%s\\n' "$HEALTH_PAYLOAD" ;;
+  *CHECK_IMMUTABLE*) printf 'MISSING\\n' ;;
   *REMOTE_SZ*) printf 'OK_MOVED\\n' ;;
 esac
 """
@@ -687,3 +688,60 @@ if "-w" in args:
     finally:
         Path(reason.name).unlink(missing_ok=True)
         Path(token.name).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("case", ["new", "same", "different", "corrupt", "race", "symlink"])
+def test_immutable_upload_never_replaces_an_original(tmp_path, case):
+    source = tmp_path / "source.tar.gz"
+    dest = tmp_path / "public.tar.gz"
+    source.write_bytes(b"same original")
+    if case == "same":
+        dest.write_bytes(source.read_bytes())
+    elif case == "different":
+        dest.write_bytes(b"older original")
+    elif case == "symlink":
+        target = tmp_path / "target"
+        target.write_bytes(source.read_bytes())
+        dest.symlink_to(target)
+    original = dest.lstat().st_ino if dest.exists() else None
+    body = (FHD_ROOT / "scripts/deploy/fhd-push-release.sh").read_text()
+    function = body[body.index("atomic_upload() {"):body.index('\natomic_upload "$TARBALL"')]
+    transport = r'''
+set -euo pipefail
+deploy_emit() { :; }
+sleep() { :; }
+ssh() {
+  shift
+  if [[ "$1" == 'command -v rsync >/dev/null 2>&1' ]]; then return 1; fi
+  bash -c "$1"
+}
+scp() {
+  cp -- "$1" "${2#*:}"
+  case "$CASE" in
+    corrupt) printf 'bad' > "${2#*:}" ;;
+    race) printf 'concurrent winner' > "$DEST" ;;
+  esac
+}
+SSH=(ssh)
+SCP=(scp)
+REMOTE=local
+RSYNC_SHELL=ssh
+'''
+    result = _run_bash("-c", transport + function + '\natomic_upload "$SOURCE" "$DEST"',
+                       env={"SOURCE": str(source), "DEST": str(dest), "CASE": case})
+    if case in {"new", "same"}:
+        assert result.returncode == 0, result.stderr
+        assert dest.read_bytes() == source.read_bytes()
+        if original is not None:
+            assert dest.stat().st_ino == original
+    else:
+        assert result.returncode != 0
+        if case == "different":
+            assert dest.read_bytes() == b"older original"
+            assert dest.stat().st_ino == original
+        elif case == "corrupt":
+            assert not dest.exists()
+        elif case == "race":
+            assert dest.read_bytes() == b"concurrent winner"
+        else:
+            assert dest.is_symlink() and dest.lstat().st_ino == original
