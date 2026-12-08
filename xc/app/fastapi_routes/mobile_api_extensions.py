@@ -393,6 +393,7 @@ extension_router.include_router(_worklists.router)
 _devices = DeviceRoutes(
     DeviceRoutesPorts(
         database=backends.database,
+        host_database=backends.host_database,
         warning=contracts.late_callback(lambda: logger.warning),
         ensure_mobile_device_table=contracts.late_callback(lambda: _ensure_mobile_device_table),
         now=backends.now,

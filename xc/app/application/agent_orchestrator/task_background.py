@@ -136,10 +136,12 @@ class BackgroundTaskExecutionMixin:
         queue: Any = None,
         parent_snapshot: AgentRun | None = None,
         expected_run: AgentRun | None = None,
+        file_upload_id: str | None = None,
         owner_reply_evidence: dict[str, Any] | None = None,
     ) -> AgentRun | None:
         from app.application.agent_orchestrator.clarification import (
             apply_clarification_answer,
+            validate_workbook_upload_answer,
         )
 
         run = self._repo.get(run_id)
@@ -148,6 +150,13 @@ class BackgroundTaskExecutionMixin:
         if str(requested_by or "") != run.user_id:
             return None
         previous = copy.deepcopy(run)
+        if file_upload_id is not None:
+            digest = validate_workbook_upload_answer(
+                run, step_id=step_id, parameters=parameters, upload_id=file_upload_id
+            )
+            context = run.metadata["runtime_context"]
+            context.setdefault("attachment_upload_ids", [file_upload_id])
+            context.setdefault("_clarification_workbook_digests", {})[file_upload_id] = digest
         apply_clarification_answer(
             run, step_id=step_id, parameters=parameters, answered_by=requested_by
         )

@@ -43,6 +43,7 @@ def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
         "_employee_event_binding",
         "_inventory_review_duty",
         "_workbook_write_review",
+        "_clarification_workbook_digests",
         "_bulk_preview_scope",
         "_bulk_preview_scopes",
         "mutation_policy",
@@ -85,6 +86,11 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
     context = without_human_approval(run.metadata.get("runtime_context") or {})
     updates = without_human_approval(updates or {})
     validate_conversation_context(context, updates)
+    if (
+        context.get("_clarification_workbook_digests") and "attachment_upload_ids" in updates
+        and updates["attachment_upload_ids"] != context.get("attachment_upload_ids")
+    ):
+        raise RuntimeContextOwnershipError("不能更改原任务已确认的工作簿附件集合")
     for key in EMPLOYEE_AUTHORITY_FIELDS:
         if key in updates and context.get(key) != updates.pop(key):
             raise RuntimeContextOwnershipError("不能更改任务绑定的员工身份或工具授权")
@@ -97,6 +103,7 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
         "_employee_event_binding",
         "_inventory_review_duty",
         WORKBOOK_WRITE_REVIEW,
+        "_clarification_workbook_digests",
         "_bulk_preview_scope",
         "_bulk_preview_scopes",
         "mutation_policy",

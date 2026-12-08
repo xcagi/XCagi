@@ -231,15 +231,19 @@ uv run --frozen --extra server-api --extra computer-use python -m playwright ins
 
 桌面通过 PyAutoGUI 操作主显示器，保留四角 FailSafe 与任务停止；当前控制范围为已解锁的主显示器。先执行 `computer_observe`，将返回的 `snapshot_id` 传入桌面执行参数；快照 120 秒有效、只使用一次，执行前画面或尺寸变化会拒绝原坐标动作，需重新观察和审批。输入坐标使用 `input_width/input_height`，像素核验使用截图的物理尺寸。macOS 需要本机录屏和辅助功能授权；Linux 需要可用的 X11 会话与截图系统依赖。ASCII 使用键盘输入，Unicode 借助经格式检查的纯文本剪贴板；图片、文件、富文本或格式无法可靠确定时拒绝这一路径，不覆盖原内容。Linux Unicode 输入需 `xclip` 能枚举 `TARGETS`。批次前、每次复制及恢复前均重查格式；检测到剪贴板被其他程序替换时不强行恢复。
 
-桌面文字点击支持一次一个目标。例如先执行 `computer_observe {"grounding_query":"保存"}`，查看截图并用它的 `snapshot_id` 审批 `steps: [{"action":"click_text","text":"保存"}]`。执行时重新读取控件或 OCR，再检查截图。对 Windows 原生按钮使用原窗口、进程、按钮 ID 和名称；对 OCR 目标核对唯一文字、屏幕尺寸和输入坐标。若画面变化但仍找到同一文字目标，执行器记录零输入并返回 `recovery.snapshot_id`。服务即时响应含新截图，持久化回执保留快照 ID。Agent 对照本机回执确认零输入后，既有规划器可在原任务修订步骤，再用新的请求 ID 与审批执行。目标重复、来源变化或原生窗口更换时需要重新观察。出现可能已点击的回执时应从业务系统核对原结果。
+桌面文字点击支持一次一个目标。例如先执行 `computer_observe {"grounding_query":"保存"}`，查看截图并用它的 `snapshot_id` 审批 `steps: [{"action":"click_text","text":"保存"}]`。执行时重新读取控件或 OCR，再检查截图。对 Windows 和 macOS 原生按钮核对原窗口、进程、按钮 ID 和名称；对 OCR 目标核对唯一文字、屏幕尺寸和输入坐标。若画面变化但仍找到同一文字目标，执行器记录零输入并返回 `recovery.snapshot_id`。服务即时响应含新截图，持久化回执保留快照 ID。Agent 对照本机回执确认零输入后，既有规划器可在原任务修订步骤，再用新的请求 ID 与审批执行。目标重复、来源变化或原生窗口更换时需要重新观察。出现可能已点击的回执时应从业务系统核对原结果。
 
-图标定位可在 `computer_observe` 中传入 `{"grounding_query":"工具栏上的打印机图标","grounding_mode":"visual"}`。在执行桌面宿主安装项目的 `ml` 依赖，准备与 UI-TARS-1.5-7B 兼容的完整本地模型目录，并将 `XCAGI_COMPUTER_USE_VLM_PATH` 设为其绝对路径。显式选择视觉模式时，优先检查原生控件和 OCR；视觉模型的单点建议位于输入坐标空间，可以在原截图上审阅后另行审批普通坐标点击。该推理路径在本地读取 safetensors 权重并处理截图。已配置权重的环境可从 `xc/` 运行下面的专项验收。测试会交换打印与删除图标的位置，分别检查预测是否落入目标区域。
+图标定位可在 `computer_observe` 中传入 `{"grounding_query":"工具栏上的打印机图标","grounding_mode":"visual"}`。在执行桌面宿主安装项目的 `ml` 依赖，准备与 UI-TARS-1.5-7B 兼容的完整本地模型目录，并将 `XCAGI_COMPUTER_USE_VLM_PATH` 设为其绝对路径。显式选择视觉模式时，执行器依次检查原生控件、OCR 和本地模型。若返回 `source=local_ui_tars` 和唯一候选，审阅截图后，用原 `snapshot_id` 审批单步 `{"action":"click_visual","query":"工具栏上的打印机图标","x":318,"y":146}`。示例中的坐标须换成该次观察返回的输入坐标。执行前重新推理并核对原截图与候选，位置变化时需要审阅新观察并重新审批。下面的专项验收在两张交换图标位置的合成画面上运行真实权重，经过同一审批和回执链，用测试输入设备记录点击。
 
 ```bash
 XCAGI_COMPUTER_USE_VLM_LIVE=1 uv run --locked --extra dev --extra ml --with torchvision==0.28.0 python -m pytest -q -o addopts= tests/test_computer_use_vlm_live.py
 ```
 
-在安装 `computer-use` 可选依赖的 Windows 桌面，`computer_observe {"include_controls":true}` 同时返回前台窗口的 `native_controls`。界面标签是外部应用提供的数据。由 Agent 审批一个独立步骤，例如 `{"action":"invoke_button","automation_id":"SaveOrder"}`，并在原 `computer_execute` 请求中携带观察返回的 `snapshot_id`。执行器复查原进程、前台窗口、完整扫描及唯一可用的按钮，通过 Windows UI Automation 的 InvokePattern 触发。控件不可用或观察截断时可重新观察。提交结果仍需按业务单号回读。
+在安装 `computer-use` 可选依赖并授予所需权限的 Windows 或 macOS 桌面，`computer_observe {"include_controls":true}` 同时返回前台窗口的 `native_controls`。界面标签是外部应用提供的数据。由 Agent 审批一个独立步骤，例如 `{"action":"invoke_button","automation_id":"SaveOrder"}`，并在原 `computer_execute` 请求中携带观察返回的 `snapshot_id`。执行器复查原进程、前台窗口、完整扫描及唯一可用的按钮，Windows 通过 UI Automation 的 InvokePattern 执行，macOS 通过 Accessibility 的 AXPress 执行。macOS 的校验覆盖完整主屏幕，系统状态指示变化也可能使观察过期，此时回执会要求重新观察。控件不可用或观察截断时可重新观察。提交结果仍需按业务单号回读。
+
+若目标是确认销售订单，可在原请求声明 `"verification":{"sales_order_state":{"order_id":42,"from":"quote","to":"confirmed"}}`。执行器以当前用户的销售权限在所属租户读取指定订单，先核对起始状态，动作后再读目标状态。回执证明这笔订单在两次读取间发生了指定变化。涉及并发操作时，确认唯一变更来源还需要独立审计记录。
+
+Windows 和 Linux X11 的“另存为”窗口支持导出内容已知的 TXT 或 CSV。先打开可接收绝对路径的文件名输入框并观察，再审批 `"steps":[{"action":"type_output_path"},{"action":"press","keys":["enter"]}]`。同时在 `verification.output_file` 声明文件名 `name`、预期字节数 `size_bytes` 和原始字节的 `sha256`（64 位小写十六进制）。支持范围为 1 字节至 1 MiB。宿主为本次调用分配新路径，保存后重新读取文件，校验大小和摘要，通过后归档到原任务。再次读取同一请求的回执可取得产物记录。
 
 `verification` 缺失或不成立时，动作即使已发出也不返回成功；桌面像素条件仅证明视觉状态，不能代替业务结果核验。发生中断或回执未知时保留原 `request_id`，用 `computer_result {"request_id":"..."}` 读取回执并核对实际效果，不生成新请求重放原输入。`computer_stop` 记录停止请求，在执行检查点生效，返回 `stop_requested` 不代表操作系统已经停止。额外防重放回执只保存摘要和效果元数据；完整工具输出仍遵循既有 Agent 任务审计存储规则，可能包含截图和页面内容。
 

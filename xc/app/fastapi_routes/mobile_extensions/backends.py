@@ -178,6 +178,26 @@ def database() -> AbstractContextManager[Session]:
     return cast("AbstractContextManager[Session]", operation())
 
 
+def current_push_session_id(request: Request, owner: int) -> str | None:
+    from app.infrastructure.auth.dependencies import session_id_from_request
+    from app.security.mobile_jwt import verify_mobile_jwt
+
+    auth = request.headers.get("authorization", "")
+    if auth.startswith("Bearer "):
+        claims = verify_mobile_jwt(auth[7:].strip()) or {}
+        if claims.get("typ") != "access" or str(claims.get("user_id")) != str(owner):
+            return None
+        session_id = claims.get("session_id")
+        return session_id if isinstance(session_id, str) else None
+    return session_id_from_request(request)
+
+
+def host_database() -> AbstractContextManager[Session]:
+    from app.db.session import get_host_db
+
+    return cast("AbstractContextManager[Session]", get_host_db())
+
+
 def mod_manager() -> ModManager:
     from app.infrastructure.mods.mod_manager import get_mod_manager as operation
 

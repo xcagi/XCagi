@@ -25,8 +25,8 @@ concurrency:
 jobs:
   publish:
     if: github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    runs-on: [self-hosted, macOS, cn-relay]
+    timeout-minutes: 180
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}
@@ -34,6 +34,15 @@ jobs:
       HOST: ${{ vars.FHD_PUSH_HOST || '119.27.178.147' }}
       SITE_ROOT: ${{ vars.XCMAX_PUBLIC_SITE_LIVE_ROOTS }}
     steps:
+      - name: Prepare relay toolchain
+        run: |
+          set -euo pipefail
+          venv="$HOME/xcagi-release-venv"
+          if [[ ! -x "$venv/bin/python3" ]]; then
+            "$HOME/.local/bin/uv" python install 3.12
+            "$HOME/.local/bin/uv" venv --python 3.12 "$venv"
+          fi
+          echo "PATH=$venv/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" >> "$GITHUB_ENV"
       - name: Resolve build identity
         id: identity
         run: |
@@ -76,15 +85,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
+          sparse-checkout: xc
+          filter: blob:none
       - name: Require the build commit on main
         env:
           RELEASE_SHA: ${{ steps.identity.outputs.sha }}
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$RELEASE_SHA" "$GITHUB_SHA"
-          git show "$RELEASE_SHA:xc/VERSION.md" > "$RUNNER_TEMP/source-VERSION.md"
+          state=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${RELEASE_SHA}...main" --jq .status)
+          [[ "$state" == "ahead" || "$state" == "identical" ]]
+          gh api "repos/${GITHUB_REPOSITORY}/contents/xc/VERSION.md?ref=${RELEASE_SHA}" --jq .content \
+            | python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' \
+            > "$RUNNER_TEMP/source-VERSION.md"
       - name: Resolve product version
         id: version
         run: |
@@ -101,76 +115,32 @@ jobs:
           PY
           )
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.windows }}
-          merge-multiple: true
-          path: artifacts/windows
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.mac_arm64 }}
-          merge-multiple: true
-          path: artifacts/macos-arm64
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.mac_x64 }}
-          merge-multiple: true
-          path: artifacts/macos-x64
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.android }}
-          merge-multiple: true
-          path: artifacts/android
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.ios }}
-          merge-multiple: true
-          path: artifacts/ios
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.harmony }}
-          merge-multiple: true
-          path: artifacts/harmony
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.arm_receipt }}
-          merge-multiple: true
-          path: artifacts/receipts/macos-arm64
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.intel_receipt }}
-          merge-multiple: true
-          path: artifacts/receipts/macos-x64
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.ios_receipt }}
-          merge-multiple: true
-          path: artifacts/receipts/ios
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.identity.outputs.harmony_receipt }}
-          merge-multiple: true
-          path: artifacts/receipts/harmony
-          run-id: ${{ env.RUN_ID }}
-          github-token: ${{ github.token }}
+      - name: Download accepted artifacts in parallel
+        run: |
+          set -euo pipefail
+          rm -rf artifacts stage
+          mkdir -p artifacts
+          fetch() {
+            local id=$1 dir=$2
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
+              | tar -xf - -C "$dir"
+          }
+          fetch "${{ steps.identity.outputs.windows }}" artifacts/windows &
+          fetch "${{ steps.identity.outputs.mac_arm64 }}" artifacts/macos-arm64 &
+          fetch "${{ steps.identity.outputs.mac_x64 }}" artifacts/macos-x64 &
+          fetch "${{ steps.identity.outputs.android }}" artifacts/android &
+          fetch "${{ steps.identity.outputs.ios }}" artifacts/ios &
+          fetch "${{ steps.identity.outputs.harmony }}" artifacts/harmony &
+          fetch "${{ steps.identity.outputs.arm_receipt }}" artifacts/receipts/macos-arm64 &
+          fetch "${{ steps.identity.outputs.intel_receipt }}" artifacts/receipts/macos-x64 &
+          fetch "${{ steps.identity.outputs.ios_receipt }}" artifacts/receipts/ios &
+          fetch "${{ steps.identity.outputs.harmony_receipt }}" artifacts/receipts/harmony &
+          status=0
+          for pid in $(jobs -p); do wait "$pid" || status=1; done
+          exit "$status"
       - name: Stage installers and generate manifests
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -298,7 +268,8 @@ jobs:
               fi
             done
           done < stage/site-targets
-          mapfile -t targets < <(awk '!seen[$0]++' stage/targets)
+          targets=()
+          while IFS= read -r target; do targets+=("$target"); done < <(awk '!seen[$0]++' stage/targets)
           guard() {
             local index=$1; shift
             ssh "${SSH_OPTS[@]}" "$remote" \
@@ -317,3 +288,6 @@ jobs:
           trap - EXIT
           ssh "${SSH_OPTS[@]}" "$remote" "rm -f -- '$incoming'/enterprise/*" || \
             echo "::warning::Published and verified; temporary package cleanup needs attention"
+      - name: Clean relay workspace
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/stage"

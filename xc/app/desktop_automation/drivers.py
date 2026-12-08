@@ -26,7 +26,12 @@ class MacDriver:
         if not path:
             return False
         try:
-            return bool(ctypes.cdll.LoadLibrary(path).AXIsProcessTrusted())
+            probe = ctypes.cdll.LoadLibrary(path).AXIsProcessTrusted
+            # AXIsProcessTrusted returns a one-byte Boolean. The default c_int
+            # return can include unspecified upper bits on arm64.
+            probe.argtypes = []
+            probe.restype = ctypes.c_bool
+            return probe()
         except (OSError, AttributeError):
             return False
 
