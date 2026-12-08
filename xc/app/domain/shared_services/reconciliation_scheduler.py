@@ -54,6 +54,8 @@ def _cycle(*, persist: bool) -> dict[str, Any]:
             last_end or end - timedelta(days=1),
             end,
             include_activity=True,
+            # An absent ledger is not an observed empty interval.
+            require_order_source=True,
             review_older_activity=last_end is not None
             and "activity_totals" not in state["last_run"],
         )

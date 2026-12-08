@@ -397,3 +397,77 @@ def test_scan_prefetches_scoped_fingerprints_in_bounded_batches(tmp_path):
         assert len(statements) == 2
         assert len(observations) == 501 and all(unchanged for _, unchanged in observations)
         assert list(indexer._scan_candidates(tmp_path, grant["id"], 8, 1)) == [(None, False)]
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_purge_missing_projects_scoped_rows_and_preserves_receipts(tmp_path, success):
+    from sqlalchemy import event
+
+    from app.db.models.local_file import LocalFileDocument
+    from app.db.session import get_db
+
+    calls = []
+    access = object()
+
+    class FakeService:
+        def delete_document(self, dataset_id, document_id, *, access_context):
+            calls.append((dataset_id, document_id, access_context))
+            return {"success": success}
+
+    with tenant_scope(1):
+        grant = service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(tmp_path))
+        grant_id = grant["id"]
+        seen = {str(tmp_path / f"{i}.txt") for i in range(501)}
+        missing = str(tmp_path / "missing.txt")
+        with get_db() as db:
+            engine = db.get_bind()
+            db.add_all(
+                [
+                    LocalFileDocument(
+                        tenant_id=1,
+                        grant_id=grant_id,
+                        owner_user_id=7,
+                        path=path,
+                        document_id="unchanged",
+                    )
+                    for path in seen
+                ]
+            )
+            for tenant, owner, name, status in [
+                (1, 7, "missing.txt", "indexed"),
+                (2, 7, "foreign.txt", "indexed"),
+                (1, 8, "other-owner.txt", "indexed"),
+                (1, 7, "already-deleted.txt", "deleted"),
+            ]:
+                db.add(
+                    LocalFileDocument(
+                        tenant_id=tenant,
+                        grant_id=grant_id,
+                        owner_user_id=owner,
+                        path=str(tmp_path / name),
+                        document_id=name,
+                        status=status,
+                    )
+                )
+            db.commit()
+        statements = []
+
+        def trace(_conn, _cursor, statement, _parameters, _context, _many):
+            if statement.lstrip().upper().startswith("SELECT") and "local_file_documents" in statement:
+                statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", trace)
+        try:
+            indexer._purge_missing(grant_id, 7, 1, seen, FakeService(), access)
+        finally:
+            event.remove(engine, "before_cursor_execute", trace)
+        assert calls == [(indexer.DATASET_ID, "missing.txt", access)]
+        projection = statements[0].split("FROM", 1)[0]
+        assert all(
+            f"local_file_documents.{column}" in projection for column in ("id", "path", "document_id")
+        )
+        assert "local_file_documents.sha256" not in projection
+        assert "local_file_documents.last_error" not in projection
+        row = indexer._existing_document(grant_id, 7, 1, missing)
+        assert row.status == ("deleted" if success else "error")
+        assert row.last_error == ("" if success else "知识库文档清理失败")

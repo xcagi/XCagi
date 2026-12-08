@@ -145,7 +145,10 @@ class ServiceContainer:
     def list_payment_orders(self, *, require_complete: bool = False, require_source: bool = False) -> list[dict[str, Any]]:
         """Read the configured order source for this reconciliation pass."""
         from app.infrastructure.payment.order_store import list_orders
+        from app.infrastructure.payment.payment_sot import model_payment_backend
 
+        if require_source and model_payment_backend() != "json":
+            raise ValueError("local payment order source unavailable")
         return list_orders(require_complete=require_complete, require_source=require_source)
 
     def resolve_purchase_unit_name(self, supplied_name: str) -> str | None:

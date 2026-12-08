@@ -444,6 +444,13 @@ def _initialize_databases_sync(app: FastAPI):
             require_reconciled_mod_databases(database_url)
 
         engine = get_runtime_engine()
+        from app.db import get_host_engine
+
+        host_engine = get_host_engine()
+        if host_engine.dialect.name == "postgresql":
+            from app.db.bootstrap.mobile_push_schema import require_mobile_push_schema
+
+            require_mobile_push_schema(host_engine)
 
         init_distillation_tables(engine)
         init_extract_logs_tables(engine)
@@ -452,10 +459,9 @@ def _initialize_databases_sync(app: FastAPI):
         from app.db.init_db import ensure_runtime_auth_bootstrap
 
         ensure_runtime_auth_bootstrap(engine, database_url=cfg_db_url or None)
-        from app.db import get_host_engine
         from app.db.tenant_rbac_bootstrap import ensure_tenant_rbac_schema
 
-        ensure_tenant_rbac_schema(get_host_engine())
+        ensure_tenant_rbac_schema(host_engine)
         ensure_sessions_market_access_token_column(engine, database_url=cfg_db_url or None)
         ensure_sessions_market_refresh_token_column(engine, database_url=cfg_db_url or None)
         ensure_sessions_enterprise_entitlement_columns(engine, database_url=cfg_db_url or None)

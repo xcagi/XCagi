@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 
-const props = defineProps<{ active: boolean; stage?: string; failed?: boolean }>()
+const props = defineProps<{ active: boolean; stage?: string; failed?: boolean; immediate?: boolean }>()
 defineEmits<{ retry: [] }>()
 const visible = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -12,17 +12,17 @@ function clear() {
   visible.value = false
 }
 
-watch(() => [props.active, props.failed], () => {
+watch(() => [props.active, props.failed, props.immediate], () => {
   clear()
   // Only defer the feedback: route completion never waits for this timer.
-  if (props.failed) visible.value = true
+  if (props.failed || (props.active && props.immediate)) visible.value = true
   else if (props.active) timer = setTimeout(() => { visible.value = true }, 280)
 }, { immediate: true })
 onBeforeUnmount(clear)
 </script>
 
 <template>
-  <div v-if="visible" class="route-loading-feedback" :class="{ 'is-failed': failed }" :role="failed ? 'alert' : 'status'" :aria-live="failed ? 'assertive' : 'polite'" aria-atomic="true">
+  <div v-if="visible" class="route-loading-feedback" :class="{ 'is-failed': failed, 'is-immediate': immediate }" :role="failed ? 'alert' : 'status'" :aria-live="failed ? 'assertive' : 'polite'" aria-atomic="true">
     <span v-if="!failed" class="route-loading-feedback__spinner" aria-hidden="true"></span>
     <span v-else class="route-loading-feedback__error" aria-hidden="true">!</span>
     <div class="route-loading-feedback__copy">
@@ -59,6 +59,7 @@ onBeforeUnmount(clear)
 .route-loading-feedback__error { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; flex: 0 0 30px; border: 2px solid currentColor; border-radius: var(--xc-radius-full); color: var(--xc-color-danger); font-size: var(--xc-font-2xl); font-weight: var(--xc-font-weight-semibold); line-height: 1; }
 .route-loading-feedback__retry { flex-shrink: 0; padding: var(--xc-space-2) var(--xc-space-3); border: 1px solid var(--xc-color-primary); border-radius: var(--xc-radius-md); background: var(--xc-color-primary); color: var(--xc-color-surface); font: inherit; cursor: pointer; }
 .route-loading-feedback__retry:focus-visible { outline: 2px solid var(--xc-color-primary); outline-offset: 3px; }
+.route-loading-feedback.is-immediate { animation: none; }
 .route-loading-feedback.is-failed { border-color: var(--xc-color-danger); }
 
 @keyframes route-feedback-spin { to { transform: rotate(360deg); } }

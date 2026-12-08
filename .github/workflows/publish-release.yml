@@ -356,15 +356,39 @@ jobs:
           rm -- "$channel/commands" "$channel/events"
           IFS= read -r phase <&4
           [[ "$phase" == PACKAGES_READY ]]
-          # Verify the uploaded installer bytes on the server. Do not download
-          # installers again from the public site during promotion; the public
-          # manifest readbacks below still verify the published version pointers.
+          # First verify the uploaded installer bytes on the server.
           ssh "${SSH_OPTS[@]}" "$remote" \
             "cd '$official/enterprise' && (sha256sum -- * 2>/dev/null || shasum -a 256 -- *)" \
             > stage/remote-sums
           sort stage/SHA256SUMS > stage/local-sorted
           sort stage/remote-sums > stage/remote-sorted
           cmp stage/local-sorted stage/remote-sorted
+          # Verify every byte the public HTTPS endpoint serves before moving any pointer.
+          # Share one bounded budget, below the remote transaction's 5400s lease.
+          # Hash streams instead of storing another multi-GB copy on the relay.
+          deadline=$((SECONDS + 4800))
+          while read -r digest name; do
+            verified=0
+            for attempt in 1 2; do
+              remaining=$((deadline - SECONDS))
+              (( remaining > 0 )) || break
+              if actual=$(curl --disable -fsSL --proto '=https' --proto-redir '=https' \
+                --connect-timeout 20 --speed-limit 1024 --speed-time 120 \
+                --max-time "$remaining" "https://xiu-ci.com/xcagi-v${VERSION}/enterprise/$name" \
+                | shasum -a 256); then
+                if [[ "${actual%% *}" != "$digest" ]]; then
+                  echo "::error::Public installer digest mismatch: $name" >&2
+                  exit 1
+                fi
+                verified=1
+                break
+              fi
+            done
+            if (( ! verified )); then
+              echo "::error::Public installer readback failed or timed out: $name" >&2
+              exit 1
+            fi
+          done < stage/SHA256SUMS
           current_catalog
           printf 'PROMOTE\n' >&3
           IFS= read -r phase <&4

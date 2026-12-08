@@ -270,3 +270,103 @@ def test_old_checkpoint_and_failed_write_do_not_rebook_older_evidence(tmp_path, 
     )
     assert scheduler.run_reconciliation_full_cycle()["error"] == "reconciliation_source_unreadable"
     assert checkpoint.read_bytes() == saved
+
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["missing", "directory", "missing_orders", "malformed", "permission", "modstore", "postgres"],
+)
+def test_unavailable_order_source_preserves_cursor_and_replays_window(tmp_path, monkeypatch, fault):
+    import builtins
+
+    checkpoint = tmp_path / "state.json"
+    ledger = tmp_path / "orders.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: checkpoint)
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(ledger))
+    monkeypatch.setenv("MODEL_PAYMENT_BACKEND", "json")
+    start = datetime(2026, 12, 1, 10, tzinfo=UTC)
+
+    class Clock(datetime):
+        instant = start
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz)
+
+    monkeypatch.setattr(scheduler, "datetime", Clock)
+    ledger.write_text('{"orders":{}}', encoding="utf-8")
+    first = scheduler.run_reconciliation_full_cycle()
+    assert first["success"] is True
+    original_checkpoint = checkpoint.read_bytes()
+    paid = start + timedelta(minutes=30)
+    row = _order("late", "paid", paid, trade_no="T1", paid_at=paid.isoformat())
+    original_ledger = json.dumps({"orders": {"late": row}})
+    ledger.write_text(original_ledger, encoding="utf-8")
+    Clock.instant = start + timedelta(hours=1)
+    expected = {"payment_observed": {"count": 1, "amount_cents": 990}}
+    assert scheduler.run_reconciliation_preview_cycle()["activity_totals"] == expected
+
+    with monkeypatch.context() as m:
+        if fault == "missing":
+            ledger.unlink()
+        elif fault == "directory":
+            ledger.unlink()
+            ledger.mkdir()
+        elif fault == "missing_orders":
+            ledger.write_text("{}", encoding="utf-8")
+        elif fault == "malformed":
+            ledger.write_text("{", encoding="utf-8")
+        elif fault == "permission":
+            real_open = builtins.open
+
+            def deny_order_source(path, *args, **kwargs):
+                if path == ledger:
+                    raise PermissionError("isolated order source denial")
+                return real_open(path, *args, **kwargs)
+
+            m.setattr(builtins, "open", deny_order_source)
+        else:
+            m.setenv("MODEL_PAYMENT_BACKEND", fault)
+
+        for run in (
+            scheduler.run_reconciliation_preview_cycle,
+            scheduler.run_reconciliation_full_cycle,
+        ):
+            receipt = run()
+            assert receipt["success"] is False
+            assert receipt["error"] == "reconciliation_source_unreadable"
+            assert checkpoint.read_bytes() == original_checkpoint
+
+    if ledger.is_dir():
+        ledger.rmdir()
+    ledger.write_text(original_ledger, encoding="utf-8")
+    Clock.instant = start + timedelta(hours=2)
+    assert scheduler.run_reconciliation_preview_cycle()["activity_totals"] == expected
+    assert checkpoint.read_bytes() == original_checkpoint
+    recovered = scheduler.run_reconciliation_full_cycle()
+    assert recovered["success"] is True
+    assert recovered["period_start"] == first["period_end"]
+    assert recovered["activity_totals"] == expected
+    assert json.loads(checkpoint.read_text())["last_activity"]["events"][0]["source_id"] == "T1"
+    Clock.instant += timedelta(hours=1)
+    assert scheduler.run_reconciliation_full_cycle()["activity_totals"] == {}
+
+
+def test_first_cycle_requires_an_observed_ledger_even_if_empty(tmp_path, monkeypatch):
+    checkpoint = tmp_path / "state.json"
+    ledger = tmp_path / "orders.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: checkpoint)
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(ledger))
+    monkeypatch.setenv("MODEL_PAYMENT_BACKEND", "json")
+    for run in (
+        scheduler.run_reconciliation_preview_cycle,
+        scheduler.run_reconciliation_full_cycle,
+    ):
+        receipt = run()
+        assert receipt["success"] is False
+        assert receipt["error"] == "reconciliation_source_unreadable"
+        assert not checkpoint.exists()
+    ledger.write_text('{"orders":{}}', encoding="utf-8")
+    assert scheduler.run_reconciliation_full_cycle()["success"] is True
+    assert checkpoint.is_file()

@@ -42,6 +42,9 @@ export function useModsSidebarMenu(deps: ModsSidebarMenuDeps) {
   /** 侧栏 Mod 菜单来源：已选行业扩展时该包 + 同线账号定制 + AI 员工触点；不遍历全部 bridge */
   function modsContributingSidebarMenu(): ModInfo[] {
     const ui = modsForUi.value
+    // An empty UI source is authoritative (admin console or disabled Mod UI).
+    // Never re-populate it from the full registry through the customer ERP fallback.
+    if (!ui.length) return []
     const full = mods.value
     const active = String(activeModId.value || '').trim()
     const activeCanonical = active ? canonicalEntitlementId(active) : ''
@@ -65,8 +68,6 @@ export function useModsSidebarMenu(deps: ModsSidebarMenuDeps) {
     if (active && isSelectableExtensionModId(active)) {
       // modsForUi 在已选扩展时仅含 active 一项；若先 pick(ui) 会提前返回，
       // 同线账号定制（如太阳鸟「考勤表转换」）永远进不了侧栏。
-      // 原版关闭 / 管理端 SPA：ui 故意为空，不贡献。
-      if (!ui.length) return []
       const fromFull = pickForActive(full)
       if (fromFull.length) return fromFull
       if (active === CLIENT_PRIMARY_ERP_MOD_ID) {
