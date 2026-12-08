@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 import uuid
 from contextlib import aclosing
@@ -375,6 +376,33 @@ async def _stream_live(request: Request, body: XcagiCompatChatBody, *, ai_tier: 
         release_chat_stream_slot()
 
 
+async def _replay_write(operation, *args, on_cancel=None, skip_before_start=False, **kwargs):
+    """Order fenced writes and drain started I/O before cancellation releases their owner."""
+    stopped = threading.Event()
+
+    def execute():
+        if skip_before_start and stopped.is_set():
+            return None
+        return operation(*args, **kwargs)
+
+    worker = asyncio.create_task(run_in_threadpool(execute))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        stopped.set()
+        # A second cancellation must not detach an original Redis mutation.
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not worker.cancelled() and worker.exception() is None and on_cancel is not None:
+            await _replay_write(on_cancel, worker.result())
+        raise
+
+
 async def _renew_replay_lease(runner: Any, producer: asyncio.Task[Any]) -> None:
     """The producer owns this heartbeat and awaits it on every exit path."""
     try:
@@ -382,13 +410,7 @@ async def _renew_replay_lease(runner: Any, producer: asyncio.Task[Any]) -> None:
             await asyncio.sleep(max(1.0, chat_stream_replay.LEASE_TTL_SECONDS / 3))
             if producer.done():
                 break
-            renewal = asyncio.create_task(asyncio.to_thread(runner.reacquire))
-            try:
-                renewed = await asyncio.shield(renewal)
-            finally:
-                # Cancellation must not leave a Redis call running past task teardown.
-                if not renewal.done():
-                    await renewal
+            renewed = await _replay_write(runner.reacquire, skip_before_start=True)
             if not renewed:
                 raise chat_stream_replay.ReplayBackendUnavailable("生产权租约已失效")
     except RECOVERABLE_ERRORS:
@@ -423,8 +445,9 @@ async def _produce_replay(
         async with aclosing(compat_chat_stream_async(request, body, ai_tier=ai_tier)) as stream:
             async for chunk in stream:
                 for payload in _sse_payloads(chunk):
-                    chat_stream_replay.append(
-                        turn_id, payload, owner=owner, tenant=tenant, runner=runner
+                    await _replay_write(
+                        chat_stream_replay.append, turn_id, payload, owner=owner, tenant=tenant, runner=runner,
+                        skip_before_start=True
                     )
     except chat_stream_replay.ReplayBackendUnavailable:
         # 回放后端不可用：停止生产，租约过期后跟随方会收到中断事件。
@@ -437,9 +460,9 @@ async def _produce_replay(
         status = "error"
         message = str(exc).strip() or exc.__class__.__name__
         try:
-            chat_stream_replay.append(
-                turn_id,
-                {"type": "error", "message": message},
+            await _replay_write(
+                chat_stream_replay.append, turn_id, {"type": "error", "message": message},
+                skip_before_start=True,
                 owner=owner,
                 tenant=tenant,
                 runner=runner,
@@ -456,15 +479,19 @@ async def _produce_replay(
                 except asyncio.CancelledError:
                     pass
         finally:
+            def finish():
+                try:
+                    chat_stream_replay.mark_finished(
+                        turn_id, status, owner=owner, tenant=tenant, runner=runner
+                    )
+                finally:
+                    release_chat_stream_slot()
             try:
-                chat_stream_replay.mark_finished(
-                    turn_id, status, owner=owner, tenant=tenant, runner=runner
-                )
+                await _replay_write(finish)
             except chat_stream_replay.ReplayBackendUnavailable:
                 logger.warning("chat stream terminal state rejected after lease loss")
             finally:
                 observed_chat_run.reset(receipt_token)
-                release_chat_stream_slot()
 
 
 def _replay_unavailable_response() -> JSONResponse:
@@ -518,42 +545,42 @@ async def ai_unified_chat_stream(request: Request, body: XcagiCompatChatBody):
     }
     if not scope["session"] or type(scope["revision"]) is not int or scope["revision"] < 0:
         raise HTTPException(status_code=409, detail="原会话版本不可用，请核对原任务回执。")
+    def release_admitted(reservation):
+        if reservation is not None and reservation[0] == "produce":
+            try:
+                chat_stream_replay.release_runner(turn_id, owner=owner, tenant=tenant, runner=reservation[1])
+            finally:
+                release_chat_stream_slot()
+
+    def reserve():
+        claimed, runner = chat_stream_replay.claim_runner_with_token(turn_id, owner=owner, tenant=tenant)
+        if not claimed:
+            return "follow", None
+        if not acquire_chat_stream_slot():
+            chat_stream_replay.release_runner(turn_id, owner=owner, tenant=tenant, runner=runner)
+            return "busy", None
+        reservation = ("produce", runner)
+        try:
+            chat_stream_replay.append(
+                turn_id, {"type": "stream_scope", "scope": scope, "stream_id": uuid.uuid4().hex},
+                owner=owner, tenant=tenant, runner=runner,
+            )
+        except BaseException:
+            release_admitted(reservation)
+            raise
+        return reservation
+
     try:
-        claimed = chat_stream_replay.claim_runner(turn_id, owner=owner, tenant=tenant)
+        status, runner = await _replay_write(reserve, on_cancel=release_admitted, skip_before_start=True)
     except chat_stream_replay.ReplayBackendUnavailable:
         return _replay_unavailable_response()
-    # 同一 turn 仍在生产：本次连接只跟随，不重复执行（断线重连）。
-    if not claimed:
-        return _sse_response(
-            _follow_scoped_replay(request, principal, turn_id, expected_scope=scope)
-        )
-    # 抢占已原子清除旧回放；此处不得再次清除新生产周期的数据。
-    runner = chat_stream_replay.runner_for(turn_id, owner=owner, tenant=tenant)
-
-    if not acquire_chat_stream_slot():
-        chat_stream_replay.release_runner(turn_id, owner=owner, tenant=tenant, runner=runner)
+    if status == "follow":
+        return _sse_response(_follow_scoped_replay(request, principal, turn_id, expected_scope=scope))
+    if status == "busy":
         return JSONResponse(
             status_code=429,
-            content={
-                "success": False,
-                "code": "CHAT_STREAM_LIMIT",
-                "message": "流式对话并发已满，请稍后重试",
-            },
+            content={"success": False, "code": "CHAT_STREAM_LIMIT", "message": "流式对话并发已满，请稍后重试"},
         )
-    try:
-        # Persist scope before scheduling any business work. This is cache metadata,
-        # never a new task or a client-visible model event.
-        chat_stream_replay.append(
-            turn_id,
-            {"type": "stream_scope", "scope": scope, "stream_id": uuid.uuid4().hex},
-            owner=owner,
-            tenant=tenant,
-            runner=runner,
-        )
-    except chat_stream_replay.ReplayBackendUnavailable:
-        chat_stream_replay.release_runner(turn_id, owner=owner, tenant=tenant, runner=runner)
-        release_chat_stream_slot()
-        return _replay_unavailable_response()
     producer = asyncio.create_task(
         _produce_replay(
             request,
