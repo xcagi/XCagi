@@ -527,3 +527,69 @@ def test_revoked_actor_cannot_restore_acl_from_older_service_snapshot(tmp_path):
         dataset_id="kb", query="权限说明", access_context=_ctx("alice")
     )["chunks"]
 
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_ingest_existing_id_rechecks_original_document_acl(tmp_path, replay):
+    service = _service(tmp_path)
+    params = {
+        "dataset_id": "kb", "source": "restricted.md", "document_id": "restricted",
+        "text": _TEXT, "tenant_id": "t1", "metadata": {"acl": {"allow_actors": ["alice"]}},
+        "idempotency_key": "initial-receipt" if replay else "",
+    }
+    original = service.ingest_document(**params, access_context=_ctx("alice"))
+    assert original["success"]
+    snapshot = tmp_path / "datasets.json"
+    before = snapshot.read_bytes()
+    attempted = params if replay else {**params, "text": "replacement", "metadata": {}}
+    denied = service.ingest_document(**attempted, access_context=_ctx("bob"))
+    assert denied == {"success": False, "error_code": "dataset_document_not_found"}
+    assert snapshot.read_bytes() == before
+    reopened = _service(tmp_path)
+    assert not reopened.query(dataset_id="kb", query="权限说明", access_context=_ctx("bob"))["chunks"]
+    assert reopened.query(dataset_id="kb", query="权限说明", access_context=_ctx("alice"))["chunks"]
+    assert reopened.ingest_document(**attempted, access_context=_ctx("alice"))["success"]
+
+
+def test_ingest_existing_id_respects_chunk_only_acl(tmp_path):
+    service = _service(tmp_path)
+    params = {
+        "dataset_id": "kb", "source": "chunk.md", "document_id": "chunk-only",
+        "text": _TEXT, "tenant_id": "t1",
+    }
+    assert service.ingest_document(**params, access_context=_ctx("alice"))["success"]
+    # Construct a historical document with a narrower individual chunk ACL.
+    with service._repository.lock:
+        state = service._repository.datasets["kb"]
+        assert state.chunks
+        state.chunks[0].metadata["acl"] = {"allow_actors": ["alice"]}
+        service._repository._persist_locked()
+    snapshot = tmp_path / "datasets.json"
+    before = snapshot.read_bytes()
+    denied = service.ingest_document(**params, access_context=_ctx("bob"))
+    assert denied == {"success": False, "error_code": "dataset_document_not_found"}
+    assert snapshot.read_bytes() == before
+    assert _service(tmp_path).ingest_document(**params, access_context=_ctx("root", admin=True))[
+        "success"
+    ]
+
+
+def test_ingest_existing_id_uses_current_acl_after_other_writer_revokes(tmp_path):
+    service = _service(tmp_path)
+    params = {
+        "dataset_id": "kb", "source": "policy.md", "document_id": "policy",
+        "text": _TEXT, "tenant_id": "t1",
+    }
+    assert service.ingest_document(**params, access_context=_ctx("alice"))["success"]
+    stale = _service(tmp_path)
+    assert stale.query(dataset_id="kb", query="权限说明", access_context=_ctx("alice"))["chunks"]
+    assert service.update_document_acl(
+        "kb", "policy", acl={"allow_actors": ["carol"]}, access_context=_ctx("alice")
+    )["success"]
+    snapshot = tmp_path / "datasets.json"
+    before = snapshot.read_bytes()
+    denied = stale.ingest_document(**params, access_context=_ctx("alice"))
+    assert denied == {"success": False, "error_code": "dataset_document_not_found"}
+    assert snapshot.read_bytes() == before
+    assert _service(tmp_path).query(
+        dataset_id="kb", query="权限说明", access_context=_ctx("carol")
+    )["chunks"]

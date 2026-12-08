@@ -317,15 +317,24 @@ class DocumentLifecycle:
                 previous = state.documents.get(doc_id)
                 if source_write_guard is not None:
                     source_write_guard()
-                if expected_document_snapshot is not None and (
-                    previous is None or previous.to_dict() != expected_document_snapshot
-                ):
-                    return {"success": False, "error_code": "dataset_source_changed_during_refresh"}
                 if previous is not None:
                     # Explicit IDs are dataset-wide; admin permission does not
                     # authorize overwriting another tenant's document identity.
                     if previous.tenant_id != tenant_key:
                         return {"success": False, "error_code": "dataset_document_conflict"}
+                    # Match deletion's existing object boundary, on the committed
+                    # snapshot, before comparing or returning any old receipt.
+                    if not document_visible_to(previous.metadata, access_context) or any(
+                        (chunk.metadata or {}).get("document_id") == doc_id
+                        and not document_visible_to(chunk.metadata, access_context)
+                        for chunk in state.chunks
+                    ):
+                        return {"success": False, "error_code": "dataset_document_not_found"}
+                if expected_document_snapshot is not None and (
+                    previous is None or previous.to_dict() != expected_document_snapshot
+                ):
+                    return {"success": False, "error_code": "dataset_source_changed_during_refresh"}
+                if previous is not None:
                     if idempotency_key:
                         if (
                             previous.metadata.get("ingest_idempotency_key") == idempotency_key
