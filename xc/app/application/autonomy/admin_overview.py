@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,8 +38,18 @@ def autonomy_metrics_path() -> Path:
 def _read_jsonl(path: Path, *, limit: int = 100, strict: bool = False) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
+    lines: list[str] | deque[str]
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        if strict:
+            # Decode the entire source, but keep only the nonblank tail that strict
+            # newest-first parsing could inspect. Preserve splitlines separators.
+            with path.open(encoding="utf-8") as source:
+                lines = deque(
+                    (part for line in source for part in line.splitlines() if part.strip()),
+                    maxlen=max(1, limit),
+                )
+        else:
+            lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
         if strict:
             raise

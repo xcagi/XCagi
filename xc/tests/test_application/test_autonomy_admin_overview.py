@@ -110,7 +110,7 @@ def test_cross_audit_statuses(tmp_path, monkeypatch):
         path.write_text(json.dumps({"timestamp": stamp, "action": {"type": "clear_logs"}}))
         result = read_cross_tier_audit(tier="server")
         assert (result["status"], result["last_event_at"], result["count"]) == (status, stamp, 1)
-    monkeypatch.setattr(Path, "read_text", Mock(side_effect=PermissionError))
+    monkeypatch.setattr(Path, "open", Mock(side_effect=PermissionError))
     assert read_cross_tier_audit(tier="server")["status"] == "error"
 
 
@@ -131,3 +131,30 @@ def test_cross_audit_directory_and_stat_denial_are_explicit(tmp_path, monkeypatc
     result = read_cross_tier_audit(tier="server")
     assert (result["status"], result["error_code"]) == ("error", "permission_denied")
     assert "private details" not in json.dumps(result)
+
+
+def test_cross_audit_bounded_tail_preserves_legacy_format_semantics(tmp_path, monkeypatch):
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(path))
+    # Older malformed JSON outside the selected nonblank tail is not parsed.
+    path.write_text('{broken}\r\n{"id": 1}\u2028{"id": 2}\n \n', encoding="utf-8")
+    result = read_cross_tier_audit(tier="server", limit=2)
+    assert [row["id"] for row in result["items"]] == [2, 1]
+    assert read_cross_tier_audit(tier="server", limit=3)["error_code"] == "invalid_format"
+    # Even discarded history must decode successfully.
+    path.write_bytes(b'\xff\n{"id": 2}\n')
+    assert read_cross_tier_audit(tier="server", limit=1)["error_code"] == "invalid_format"
+    path.write_text('{"id": 1}\n[]\n', encoding="utf-8")
+    assert read_cross_tier_audit(tier="server", limit=1)["error_code"] == "invalid_format"
+
+
+def test_cross_audit_tail_streams_without_read_text(tmp_path, monkeypatch):
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(path))
+    with path.open("w", encoding="utf-8") as stream:
+        for index in range(1000):
+            stream.write(json.dumps({"id": index, "detail": "汉字"}) + "\n\n")
+    monkeypatch.setattr(Path, "read_text", Mock(side_effect=AssertionError("whole-file read")))
+    result = read_cross_tier_audit(tier="server", limit=50)
+    assert result["error_code"] is None
+    assert [row["id"] for row in result["items"]] == list(range(999, 949, -1))
