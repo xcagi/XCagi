@@ -107,7 +107,9 @@ def test_mfa_rejects_only_explicitly_disabled_accounts(
     response = routes.auth_mfa_setup(request())
     assert isinstance(response, dict) and response["success"] is True
     assert response["data"]["secret"] == "replacement-secret"
-    transition.assert_called_once_with({"totp_secret": "replacement-secret"}, synchronize_session=False)
+    transition.assert_called_once_with(
+        {"totp_secret": "replacement-secret"}, synchronize_session=False
+    )
     assert principal.is_active is active
     db.commit.assert_called_once()
 
