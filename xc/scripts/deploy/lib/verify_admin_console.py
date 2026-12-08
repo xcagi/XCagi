@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,6 +18,7 @@ from typing import Any
 
 IDENTITY_NAME = ".release-identity.json"
 SCHEMA = "xcmax.admin-console.release.v1"
+_URL_VERIFY_BUDGET_SECONDS = 120
 
 
 class _IndexParser(HTMLParser):
@@ -157,13 +159,23 @@ def stamp_root(root: Path, git_sha: str) -> dict[str, str]:
     return verify_root(root, git_sha, sha256)
 
 
-def _fetch(url: str, media_types: tuple[str, ...] = ()) -> bytes:
+def _release_asset_urls(root: Path, parsed: _IndexParser) -> set[str]:
+    """Include Vite chunks not directly referenced by index.html."""
+    urls = set(parsed.assets) | parsed.modules | parsed.styles | parsed.entry_links
+    for path in (root / "assets").rglob("*"):
+        if path.is_file() and path.suffix.lower() in (".js", ".mjs", ".css"):
+            relative = path.relative_to(root).as_posix()
+            urls.add("/admin/" + urllib.parse.quote(relative, safe="/"))
+    return urls
+
+
+def _fetch(url: str, media_types: tuple[str, ...] = (), *, timeout: float = 10) -> bytes:
     request = urllib.request.Request(
         url,
         headers={"User-Agent": "xcmax-release-verifier/1"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             if response.status != 200:
                 raise ValueError(f"HTTP {response.status} for {url}")
             if response.geturl() != url:
@@ -183,15 +195,26 @@ def verify_url(
 ) -> dict[str, str]:
     identity = verify_root(root, expected_git_sha, expected_sha256)
     base = base_url.rstrip("/") + "/"
+    deadline = time.monotonic() + _URL_VERIFY_BUDGET_SECONDS
+
+    def fetch(url: str, media_types: tuple[str, ...] = ()) -> bytes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("admin release URL verification exceeded its time budget")
+        content = _fetch(url, media_types, timeout=min(10, remaining))
+        if time.monotonic() >= deadline:
+            raise ValueError("admin release URL verification exceeded its time budget")
+        return content
+
     entry = (root / "index.html").read_bytes()
-    if _fetch(base, ("text/html",)) != entry:
+    if fetch(base, ("text/html",)) != entry:
         raise ValueError("served admin index differs from release")
-    if _fetch(urllib.parse.urljoin(base, "login"), ("text/html",)) != entry:
+    if fetch(urllib.parse.urljoin(base, "login"), ("text/html",)) != entry:
         raise ValueError("served admin login differs from release")
-    served = json.loads(_fetch(urllib.parse.urljoin(base, IDENTITY_NAME)))
+    served = json.loads(fetch(urllib.parse.urljoin(base, IDENTITY_NAME)))
     _validate_identity(served, expected_git_sha, expected_sha256)
     parsed = _parse_index(entry.decode("utf-8"))
-    for asset in sorted(set(parsed.assets) | parsed.modules | parsed.styles | parsed.entry_links):
+    for asset in sorted(_release_asset_urls(root, parsed)):
         relative = _asset_path(asset)
         expected = (root / relative).read_bytes()
         media_types = ()
@@ -200,7 +223,7 @@ def verify_url(
         elif relative.suffix.lower() == ".css":
             media_types = ("text/css",)
         url = urllib.parse.urljoin(base, asset.removeprefix("/admin/"))
-        if not expected or _fetch(url, media_types) != expected:
+        if not expected or fetch(url, media_types) != expected:
             raise ValueError(f"served admin asset differs from release: {asset}")
     return identity
 
@@ -216,7 +239,7 @@ def verify_mounted(root: Path) -> int:
     parsed = _parse_index(entry.decode("utf-8"))
     if not parsed.modules or not parsed.styles:
         raise ValueError("admin index lacks its Vite module or stylesheet")
-    urls = parsed.modules | parsed.styles | parsed.entry_links | {"/admin/" + IDENTITY_NAME}
+    urls = _release_asset_urls(root, parsed) | {"/admin/" + IDENTITY_NAME}
     app = FastAPI()
     mount_admin_console_static(app)
     with TestClient(app, base_url="http://admin-candidate.invalid") as client:

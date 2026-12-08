@@ -64,6 +64,11 @@ class LocalCommands:
         try:
             if "application/json" in (request.headers.get("content-type") or "").lower():
                 raw_body = await request.json()
+                if isinstance(raw_body, dict):
+                    # JSON false/0 被文本归一化丢弃，保留明确的仅安装意图。
+                    raw_activate = raw_body.get("activate")
+                    if raw_activate is False or raw_activate == 0:
+                        activate = False
                 if isinstance(raw_body, dict) and "verify_signature" in raw_body:
                     verify_signature = str(
                         raw_body.get("verify_signature")

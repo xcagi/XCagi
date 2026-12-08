@@ -2,14 +2,66 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import Body, Query, Request
 from fastapi.responses import JSONResponse
 
-from app.application.admin_control.protocols import AdminGate, ErrorPolicy, MarketProxy
+from app.application.admin_control.protocols import AdminGate, AdminResult, ErrorPolicy, MarketProxy
+
+
+def _confirmed_run(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    receipt = payload.get("result", payload)
+    if not isinstance(receipt, dict):
+        return False
+    if any(node.get(flag) is False for node in (payload, receipt) for flag in ("ok", "success")):
+        return False
+    run_id = receipt.get("run_id")
+    if not isinstance(run_id, str) or not run_id.strip():
+        return False
+    if receipt.get("status") == "completed":
+        return True
+    policy = receipt.get("policy_decision")
+    if (
+        receipt.get("status") != "completed_merged"
+        or not isinstance(policy, dict)
+        or policy.get("action") != "auto_merged_low_risk"
+    ):
+        return False
+    merge = policy.get("merge_result")
+    if not isinstance(merge, dict) or merge.get("ok") is not True or merge.get("merge_requested"):
+        return False
+    commit = merge.get("merge_commit_sha")
+    return (
+        isinstance(commit, str)
+        and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) is not None
+        and bool(commit.strip("0"))
+    )
+
+
+def _maintenance_run_response(payload: AdminResult) -> AdminResult:
+    body = payload
+    if isinstance(payload, JSONResponse):
+        if not 200 <= payload.status_code < 300:
+            return payload
+        body = json.loads(bytes(payload.body))
+    if _confirmed_run(body):
+        return payload
+    return JSONResponse(
+        {
+            "ok": False,
+            "code": "maintenance_run_unconfirmed",
+            "message": "未取得有效的维护运行回执，请核对原任务状态；不要自动重发。",
+            "result": body,
+        },
+        status_code=409,
+    )
 
 
 class SelfMaintenance:
@@ -24,7 +76,8 @@ class SelfMaintenance:
         *,
         json_body: dict[str, Any] | None = None,
     ):
-        if not path.startswith("/api/ops/self-maintenance/"):
+        prefix = "/api/ops/self-maintenance/"
+        if not path.startswith(prefix):
             return None
         denied = self._gate(request)
         if denied is not None:
@@ -36,6 +89,11 @@ class SelfMaintenance:
             "yes",
             "on",
         }
+        parsed = urlsplit(path)
+        operation = parsed.path.removeprefix(prefix)
+        if method.upper() == "POST" and operation == "run/":
+            return JSONResponse({"message": "不支持的维护操作"}, status_code=404)
+        is_run = method.upper() == "POST" and operation == "run"
         try:
             if not local:
                 payload = await self._proxy(request, method, path, json_body=json_body)
@@ -44,21 +102,22 @@ class SelfMaintenance:
                 from app.fastapi_routes.market_account import _authorization_from_request
 
                 auth = _authorization_from_request(request, json_body or {})
-                parsed = urlsplit(path)
                 body = json_body or {}
-                if parsed.path.endswith("/status") and method.upper() == "GET":
+                if operation == "status" and method.upper() == "GET":
                     limit = int(parse_qs(parsed.query).get("limit", [80])[0])
                     payload = await svc.get_runtime_status_local(limit=limit, authorization=auth)
-                elif parsed.path.endswith("/governance-review") and method.upper() == "POST":
+                elif operation == "governance-review" and method.upper() == "POST":
                     payload = await svc.governance_review_local(
                         note=str(body.get("note") or ""), authorization=auth
                     )
-                elif parsed.path.endswith("/run") and method.upper() == "POST":
+                elif is_run:
                     payload = await svc.force_run_local(
                         reason=str(body.get("reason") or "admin_force_run"), authorization=auth
                     )
                 else:
                     return JSONResponse({"message": "不支持的维护操作"}, status_code=404)
+            if is_run:
+                return _maintenance_run_response(payload)
             if isinstance(payload, dict) and method.upper() == "GET":
                 from app.application.modstore_local_client import modstore_base_url
                 from app.fastapi_routes.market_bridge.settings import _market_api_base_url
