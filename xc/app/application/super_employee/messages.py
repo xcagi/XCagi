@@ -16,6 +16,7 @@ from .common import (
     _coerce_list,
     _utc_now,
 )
+from .history_index import RecoveryRows
 from .profiles import SuperEmployeeToolProfile
 from .protocols import MessageSyncPorts
 
@@ -376,6 +377,8 @@ class MessageSynchronizer:
                 ),
                 None,
             )
+            if existing is None and isinstance(rows, RecoveryRows):
+                existing = rows.original_result(task_id, subtask_id)
             if existing:
                 patch = {
                     "body": body,
