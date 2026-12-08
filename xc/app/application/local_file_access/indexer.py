@@ -11,13 +11,15 @@ import json
 import logging
 import queue
 import threading
+from collections.abc import Iterator
 from datetime import timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any, cast
 
 from sqlalchemy import func, or_, select
 
-from app.application.local_file_access.paths import iter_candidate_files
+from app.application.local_file_access.paths import CandidateFile, iter_candidate_files
 from app.application.local_file_access.service import DATASET_ID, LocalFileAccessError
 from app.db.models.local_file import LocalFileDocument, LocalFileGrant
 from app.db.models.neuro_event_log import NeuroEventLog
@@ -240,6 +242,40 @@ def _access_context(owner_id: int, tenant: int):
     )
 
 
+def _scan_candidates(
+    root: Path, grant_id: int, owner_id: int, tenant: int
+) -> Iterator[tuple[CandidateFile | None, bool]]:
+    candidates = iter(iter_candidate_files(root))
+    while True:
+        batch = []
+        for candidate in islice(candidates, 500):
+            if not _still_active(grant_id, owner_id, tenant):
+                yield None, False
+                return
+            batch.append(candidate)
+        if not batch:
+            return
+        paths = [str(item.path) for item in batch]
+        fingerprints = {}
+        try:
+            with tenant_scope(tenant), get_db() as db:
+                rows = db.query(
+                    LocalFileDocument.path, LocalFileDocument.size_bytes, LocalFileDocument.mtime_ns
+                ).filter(
+                    LocalFileDocument.grant_id == grant_id,
+                    LocalFileDocument.owner_user_id == owner_id,
+                    LocalFileDocument.tenant_id == tenant,
+                    LocalFileDocument.status == "indexed",
+                    LocalFileDocument.path.in_(paths),
+                )
+                fingerprints = {path: (size, mtime) for path, size, mtime in rows}
+        except RECOVERABLE_ERRORS:
+            # Reuse the ordinary per-file read and its failure receipt if the prefetch failed.
+            logger.warning("local file fingerprint prefetch failed", exc_info=True)
+        for item in batch:
+            yield item, fingerprints.get(str(item.path)) == (item.size_bytes, item.mtime_ns)
+
+
 def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
     grant = _load_grant(grant_id, owner_id, tenant)
     if grant is None or not _on_current_device(grant):
@@ -262,11 +298,18 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
     seen: set[str] = set()
 
     for root in roots:
-        for candidate in iter_candidate_files(root):
-            if not _still_active(grant_id, owner_id, tenant):
+        for candidate, unchanged in _scan_candidates(root, grant_id, owner_id, tenant):
+            if candidate is None:
                 return
             path = str(candidate.path)
             seen.add(path)
+            if unchanged:
+                skipped += 1
+                continue
+            # Only unchanged files may use a prefetched fingerprint. Before any content
+            # access or mutation, recheck eligibility and read the authoritative row.
+            if not _still_active(grant_id, owner_id, tenant):
+                return
             try:
                 state = _existing_document(grant_id, owner_id, tenant, path)
                 if (
