@@ -277,7 +277,7 @@ it('passes the full reviewed plan through the published questionnaire and preser
   }
 })
 
-it('posts only the reviewed workflow as the lead requirement and keeps all additional questionnaire answers', async () => {
+it('preserves the advisor-owned workflow and posts customer notes separately', async () => {
   const siteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
   const browser = new Window({ url: 'https://official.example/solutions.html' })
   try {
@@ -293,9 +293,12 @@ it('posts only the reviewed workflow as the lead requirement and keeps all addit
     await vi.waitFor(() => expect(pageWindow.XcContactIntake).toBeDefined())
     const bridge = pageWindow.XcContactIntake!
     const original = '按订单号核对订单和回款'
-    const edit = original + '，对账差额交给会计复核'
-    expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
+    const edit = '对账差额交给会计复核'
     const form = browser.document.querySelector('form')!
+    const extraNote = form.querySelector<HappyInput>('[name="extraNote"]')!
+    extraNote.value = '已有客户补充说明'
+    expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
+    expect(extraNote.value).toBe('已有客户补充说明')
     for (const name of ['userRole', 'primaryGoal', 'desktopOs']) form.querySelector<HappyInput>(`input[name="${name}"]`)!.checked = true
     for (const [name, value] of Object.entries({
       roleSummary: '每周财务核对', manualSteps: '手工比对订单号', painGoals: '客户回款漏记', name: '会计',
@@ -311,7 +314,8 @@ it('posts only the reviewed workflow as the lead requirement and keeps all addit
     await vi.waitFor(() => expect(post.mock.calls.some(([url]) => String(url) === '/api/public/contact')).toBe(true))
     const [, request] = post.mock.calls.find(([url]) => String(url) === '/api/public/contact')!
     const payload = JSON.parse(String(request?.body))
-    expect(payload.message).toBe(edit)
+    expect(payload.message).toBe(original)
+    expect(payload.questionnaire).toContain(edit)
     expect(payload.questionnaire).toContain('客户回款漏记')
     expect(payload.questionnaire).toContain('workflow@example.test')
     expect(payload).toMatchObject({ source: 'solutions', privacy_agreed: true })
