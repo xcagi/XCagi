@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 ENTERPRISE_ASSIGNABLE_MODS: dict[str, str] = {
+    "xcagi-oa": "OA 办公自动化",
     "xcagi-qms": "QMS 质量管理",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-fms": "FMS 财务管理",

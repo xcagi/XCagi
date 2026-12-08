@@ -12,7 +12,8 @@
     "attendance-industry",
     "xcagi-qms",
     "xcagi-crm",
-    "xcagi-fms"
+    "xcagi-fms",
+    "xcagi-oa"
   ],
   "bundled_system_seed_ids": ["attendance-industry"],
   "legacy_only_industry_ids": [
@@ -533,6 +534,7 @@
     "xcagi-qms": "QMS 质量管理",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-fms": "FMS 财务管理",
+    "xcagi-oa": "OA 办公自动化",
     "xcagi-erp-domain-bridge": "ERP 业务菜单与 API 门面",
     "xcagi-core-workflow-employees": "工作流员工侧栏桥接",
     "xcagi-planner-excel-tools": "Planner 表格与文档工具",

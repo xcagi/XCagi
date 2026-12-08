@@ -213,6 +213,8 @@ def _host_api_matches(dependency_id: str, version_spec: str) -> bool:
     try:
         if dependency_id == "host:crm-workspace":
             from app.mod_sdk.crm_workspace import CRM_WORKSPACE_API_VERSION as version
+        elif dependency_id == "host:oa-workspace":
+            from app.mod_sdk.oa_workspace import OA_WORKSPACE_API_VERSION as version
         elif dependency_id == "host:fms-workspace":
             from app.mod_sdk.fms_workspace import FMS_WORKSPACE_API_VERSION as version
         else:
