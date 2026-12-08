@@ -416,6 +416,40 @@ describe('knowledgeBaseApi', () => {
     expect(onDone).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['event: done\n\n', 'invalid stream done data'],
+    ['event: done\ndata: {malformed\n\n', 'invalid stream done data'],
+    ['event: done\ndata: null\n\n', 'invalid stream done data'],
+    ['event: done\ndata: []\n\n', 'invalid stream done data'],
+    ['event: done\ndata: {}\n\n', 'invalid stream done receipt'],
+    ['event: done\ndata: {"answer":"ok","success":"false"}\n\n', 'invalid stream done receipt'],
+    ['event: done\ndata: {"success":false}\n\nevent: done\ndata: {malformed\n\n', 'stream event after done'],
+    ['event: done\ndata: {"answer":"ok"}\n\nevent: done\ndata: {"answer":"again"}\n\n', 'stream event after done'],
+    ['event: done\ndata: {"answer":"ok"}\n\nevent: delta\ndata: {"text":"late"}\n\n', 'stream event after done'],
+    ['event: done\ndata: {"answer":"ok"}\n\nevent: error\ndata: {"message":"late"}\n\n', 'stream event after done'],
+    ['event: meta\ndata: {malformed\n\n', 'invalid stream meta data'],
+    ['event: delta\ndata: []\n\n', 'invalid stream delta data'],
+  ])('rejects invalid or contradictory stream terminal events without publishing done: %s', async (body, error) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      'event: meta\ndata: {"success":true,"chunks":[{"text":"provisional"}]}\n\n',
+      body,
+    ])))
+    const onDone = vi.fn()
+    await expect(knowledgeBaseApi.queryStream({ query: '退款' }, { onDone })).rejects.toThrow(error)
+    expect(onDone).not.toHaveBeenCalled()
+  })
+
+  it('preserves an explicit failure terminal as a single receipt, not a successful answer', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      'event: meta\ndata: {"success":false,"chunks":[]}\n\n',
+      'event: done\ndata: {"success":false,"message":"denied"}\n\n',
+      ': keepalive\n\n',
+    ])))
+    const onDone = vi.fn()
+    await knowledgeBaseApi.queryStream({ query: '退款' }, { onDone })
+    expect(onDone.mock.calls).toEqual([[{ success: false, message: 'denied' }]])
+  })
+
   it('propagates a reader failure without converting it into successful completion', async () => {
     const failure = new Error('connection interrupted')
     const body = new ReadableStream<Uint8Array>({ start(controller) { controller.error(failure) } })
