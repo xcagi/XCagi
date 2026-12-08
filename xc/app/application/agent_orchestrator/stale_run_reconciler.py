@@ -28,9 +28,11 @@ from app.application.agent_orchestrator.run_models import AgentRun, agent_run_fr
 from app.application.agent_orchestrator.stale_handoff_authority import (
     _declares_handoff,
     _handoff_recovery_grant,
+    _handoff_retry_witness,
     _load_payload,
     _registered_handoff_anchor,
     _registered_handoff_child,
+    _startup_handoff_witness,
 )
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -511,23 +513,6 @@ def validate_checkpoint_recovery(
         raise ValueError("启动检查点恢复只能排队原计划，不能改写身份、审批或回执")
 
 
-def _handoff_retry_witness(record: Any, execution: Any) -> str:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
-
-    lease = (
-        None
-        if execution is None
-        else (
-            execution.state,
-            execution.execution_count,
-            execution.lease_owner,
-            execution.lease_expires_at,
-            execution.updated_at,
-        )
-    )
-    return canonical_hash((record.status, record.updated_at, record.payload_json, lease))
-
-
 def collect_startup_handoff_witnesses(
     *,
     repository: AgentRunRepository,
@@ -565,27 +550,9 @@ def collect_startup_handoff_witnesses(
         for record in records.yield_per(128):
             if stopped():
                 break
-            metadata = _load_payload(record.payload_json).get("metadata") or {}
-            context = metadata.get("runtime_context") if isinstance(metadata, dict) else None
-            if not isinstance(context, dict):
-                continue
-            parent_id = context.get("parent_run_id")
-            if not isinstance(parent_id, str) or not parent_id:
-                continue
-            if not parent_id.startswith("handoff_parent_"):
-                if not _declares_handoff(metadata):
-                    continue
-                parent = db.get(AgentRunRecord, parent_id)
-                if parent is None:
-                    continue
-                try:
-                    child_run = agent_run_from_dict(_load_payload(record.payload_json))
-                    parent_run = agent_run_from_dict(_load_payload(parent.payload_json))
-                    if not _registered_handoff_child(parent_run, child_run):
-                        continue
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    continue
-            observed[record.run_id] = _handoff_retry_witness(record, None)
+            witness = _startup_handoff_witness(db, record)
+            if witness is not None:
+                observed[record.run_id] = witness
     return observed
 
 

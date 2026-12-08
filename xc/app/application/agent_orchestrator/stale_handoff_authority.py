@@ -130,3 +130,47 @@ def _registered_handoff_anchor(db: Any, parent: AgentRun) -> bool:
         if child.run_id == child_id and _registered_handoff_child(parent, child):
             return True
     return False
+
+
+def _handoff_retry_witness(record: Any, execution: Any) -> str:
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+
+    lease = (
+        None
+        if execution is None
+        else (
+            execution.state,
+            execution.execution_count,
+            execution.lease_owner,
+            execution.lease_expires_at,
+            execution.updated_at,
+        )
+    )
+    return canonical_hash((record.status, record.updated_at, record.payload_json, lease))
+
+
+def _startup_handoff_witness(db: Any, record: Any) -> str | None:
+    """Identify an original bridge or registered explicit handoff during rediscovery."""
+    from app.db.models.agent import AgentRunRecord
+
+    metadata = _load_payload(record.payload_json).get("metadata") or {}
+    context = metadata.get("runtime_context") if isinstance(metadata, dict) else None
+    if not isinstance(context, dict):
+        return None
+    parent_id = context.get("parent_run_id")
+    if not isinstance(parent_id, str) or not parent_id:
+        return None
+    if not parent_id.startswith("handoff_parent_"):
+        if not _declares_handoff(metadata):
+            return None
+        parent = db.get(AgentRunRecord, parent_id)
+        if parent is None:
+            return None
+        try:
+            child_run = agent_run_from_dict(_load_payload(record.payload_json))
+            parent_run = agent_run_from_dict(_load_payload(parent.payload_json))
+            if not _registered_handoff_child(parent_run, child_run):
+                return None
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None
+    return _handoff_retry_witness(record, None)
