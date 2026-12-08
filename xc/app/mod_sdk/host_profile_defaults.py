@@ -61,6 +61,7 @@ LEGACY_PROTECTED: tuple[str, ...] = (
     "xcagi-oa",
     "xcagi-hrm",
     "xcagi-crm",
+    "xcagi-pms",
     "xcagi-crm-after-sales",
     "xcagi-crm-sales-planning",
     "xcagi-fms",
