@@ -15,6 +15,7 @@ class ClarificationApi extends ApprovalApi {
   String observedVersion = 'original-version';
   bool mismatchReadReceipt = false;
   bool clarification = true, failRead = false;
+  String? inputDeadline;
   int reads = 0;
   final answers = <Map<String, Object?>>[];
   @override
@@ -60,6 +61,7 @@ class ClarificationApi extends ApprovalApi {
       active['final_output'] = {
         'clarification': {
           'step_id': stepId,
+          if (inputDeadline != null) 'input_deadline': {'at': inputDeadline, 'wait_event': 'wait-1'},
           'question': '补齐数量和客户',
           'fields': [
             {'key': 'quantity', 'label': '数量', 'type': fieldType},
@@ -113,6 +115,15 @@ Future<void> fill(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('expired server question displays its cutoff and prevents reply', (tester) async {
+    final api = ClarificationApi()..inputDeadline = '2000-01-02T01:02:03Z';
+    await openTask(tester, api);
+    expect(find.textContaining('已到期，请重新核对任务'), findsOneWidget);
+    final button = find.widgetWithText(OutlinedButton, '补充任务信息');
+    expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+    expect(api.answers, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
   for (final failure in ['timeout', '503']) {
     testWidgets(
         '$failure after clarification POST cannot be replayed after refresh',
