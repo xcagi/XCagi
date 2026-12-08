@@ -12,6 +12,7 @@
     "xcagi-scm",
     "xcagi-mes",
     "attendance-industry",
+    "xcagi-tms",
     "xcagi-crm",
     "xcagi-fms",
     "xcagi-oa"
@@ -534,6 +535,7 @@
     "xcagi-neuro-bus-bridge": "智能生态事件总线",
     "accessories-packaging-industry": "饰品包装行业包",
     "attendance-industry": "通用考勤模块",
+    "xcagi-tms": "TMS 运输管理",
     "xcagi-crm": "CRM 客户工作台",
     "xcagi-fms": "FMS 财务管理",
     "xcagi-oa": "OA 办公自动化",
