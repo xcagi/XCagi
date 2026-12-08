@@ -260,8 +260,9 @@ def test_real_workflow_reconciles_approved_builds_and_only_releases_credentials_
     assert "github.event.workflow_run.conclusion == 'success'" in resolver["if"]
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in resolver["if"]
     assert "refs/heads/main" in resolver["if"]
-    assert "select_approved_build" in resolver["steps"][1]["run"]
-    assert "public_cohort_matches" in resolver["steps"][1]["run"]
+    assert "source_version" in resolver["steps"][1]["run"]
+    assert "status=success" in resolver["steps"][1]["run"]
+    assert "publication_state" in resolver["steps"][1]["run"]
     assert job["needs"] == "resolve-website"
     assert job["if"] == "needs.resolve-website.outputs.ready == 'true'"
     assert job["concurrency"]["group"] == "publish-release-website"
@@ -290,7 +291,7 @@ def test_real_workflow_reconciles_approved_builds_and_only_releases_credentials_
     assert body.count("steps.identity.outputs.") == 10 and "actions/artifacts/$id/zip" in body
     assert "build-artifacts.json" in body and "shasum -a 256" in body
     gate = next(i for i, s in enumerate(steps) if "stage_approved_downloads.py" in s.get("run", ""))
-    assert "--require-approved" in steps[gate]["run"]
+    assert "--native-release" in steps[gate]["run"]
     access = [i for i, s in enumerate(steps) if "SERVER_SSH_KEY" in s.get("env", {})]
     assert len(access) == 1 and access[0] > gate
     for step in steps:
@@ -421,3 +422,30 @@ def test_automatic_reconciliation_skips_only_the_exact_public_cohort(promotion):
     assert public_cohort_matches(catalog, identity, pointer, manifest)
     entries["win"]["sha256"] = "0" * 64
     assert not public_cohort_matches(catalog, identity, pointer, manifest)
+
+
+def test_native_release_without_device_or_manual_approval(promotion):
+    catalog, _, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"] = []
+    stage_approved(*promotion, native_release=True)
+    assert len(list(stage.iterdir())) == 6
+
+
+def test_native_release_does_not_accept_unsigned_windows(promotion):
+    catalog, artifacts, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"] = []
+    proof = artifacts / "windows/windows-signing-receipt.json"
+    record = json.loads(proof.read_text())
+    record.update(signature_status="unsigned", authenticode_status="NotSigned")
+    proof.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="signed Windows"):
+        stage_approved(*promotion, native_release=True)
+    assert not list(stage.iterdir())
+
+
+def test_native_release_rejects_conflicting_catalog_bytes(promotion):
+    catalog, _, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"][0]["artifact_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="recorded native installer"):
+        stage_approved(*promotion, native_release=True)
+    assert not list(stage.iterdir())
