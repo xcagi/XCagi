@@ -469,9 +469,13 @@ def test_factory_rotation_cannot_use_old_approval(core, monkeypatch):
 def test_platform_scope_exception_never_admits_business_mutations_without_tenant(core):
     from app.application.capability_catalog import _approval_required_actions, workflow_registry
 
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+
     registry = workflow_registry(core.context)
     approvals = _approval_required_actions(registry)
-    assert approvals == {("super_employee", "execute")}
+    assert approvals == {("super_employee", "execute"), ("employee", "execute")}
+    employee_ids = registry["employee"]["actions"]["execute"]["input_schema"]["properties"]["employee_id"]["enum"]
+    assert employee_ids and set(employee_ids) <= all_planned_duty_employee_ids()
     assert "create" not in registry.get("customers", {}).get("actions", {})
     assert "create" not in registry.get("products", {}).get("actions", {})
 
@@ -614,6 +618,14 @@ def test_approved_envelope_round_trips_through_original_desktop_queue(
     assert completed["status"] == "completed"
     assert completed["result"][canonical_relay.ORIGIN_KEY] == binding
     assert "answer" not in completed["result"]
+
+    with relay_e2ee.database() as db:
+        db.execute(text("UPDATE mobile_relay_desktops SET presence_scope = :scope"),
+                   {"scope": "enterprise:fixture"})
+    monkeypatch.setattr(
+        "app.fastapi_routes.mobile_extensions.routes_relay.mobile_presence_scope",
+        lambda request, principal: "enterprise:fixture",
+    )
 
     def client_for(user_id):
         app = FastAPI()

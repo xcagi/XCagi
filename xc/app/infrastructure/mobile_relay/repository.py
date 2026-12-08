@@ -184,7 +184,8 @@ def fresh_pairing_code(db: Session) -> str:
 
 
 def desktop_belongs_to_user(
-    *, user_id: int, relay_id: str, database: Database, ensure_schema: Schema
+    *, user_id: int, relay_id: str, database: Database, ensure_schema: Schema,
+    presence_scope: str | None = None
 ) -> bool:
     with database() as db:
         ensure_schema(db)
@@ -196,16 +197,18 @@ def desktop_belongs_to_user(
                     WHERE relay_id = :relay_id
                       AND mobile_user_id = :user_id
                       AND status = 'paired'
+                      AND (:scope_required = 0 OR (:scope <> '' AND presence_scope = :scope))
                     """
                 ),
-                {"relay_id": relay_id.strip(), "user_id": int(user_id)},
+                {"relay_id": relay_id.strip(), "user_id": int(user_id), "scope_required": int(presence_scope is not None), "scope": presence_scope or ""},
             ).first()
             is not None
         )
 
 
 def desktop_public_key_for_user(
-    *, user_id: int, relay_id: str, database: Database, ensure_schema: Schema
+    *, user_id: int, relay_id: str, database: Database, ensure_schema: Schema,
+    presence_scope: str | None = None
 ) -> str:
     with database() as db:
         ensure_schema(db)
@@ -216,9 +219,10 @@ def desktop_public_key_for_user(
                 WHERE relay_id = :relay_id
                   AND mobile_user_id = :user_id
                   AND status = 'paired'
+                  AND (:scope_required = 0 OR (:scope <> '' AND presence_scope = :scope))
                 """
             ),
-            {"relay_id": relay_id.strip(), "user_id": int(user_id)},
+            {"relay_id": relay_id.strip(), "user_id": int(user_id), "scope_required": int(presence_scope is not None), "scope": presence_scope or ""},
         ).first()
     return str(row[0] or "").strip() if row else ""
 

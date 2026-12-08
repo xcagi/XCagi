@@ -51,11 +51,11 @@ class MobileRelayService:
             TaskPorts(
                 database=lambda: self._get_db(),
                 ensure_tables=lambda db: self.ensure_tables(db),
-                desktop_belongs_to_user=lambda user_id, relay_id: self._desktop_belongs_to_user(
-                    user_id=user_id, relay_id=relay_id
+                desktop_belongs_to_user=lambda user_id, relay_id, presence_scope=None: self._desktop_belongs_to_user(
+                    user_id=user_id, relay_id=relay_id, presence_scope=presence_scope
                 ),
-                desktop_public_key=lambda user_id, relay_id: self._desktop_public_key(
-                    user_id=user_id, relay_id=relay_id
+                desktop_public_key=lambda user_id, relay_id, presence_scope=None: self._desktop_public_key(
+                    user_id=user_id, relay_id=relay_id, presence_scope=presence_scope
                 ),
                 desktop_for_token=lambda db, relay_id, desktop_token: self._desktop_for_token(
                     db, relay_id=relay_id, desktop_token=desktop_token
@@ -140,10 +140,13 @@ class MobileRelayService:
     def _fresh_pairing_code(self, db) -> str:
         return repository.fresh_pairing_code(db)
 
-    def _desktop_belongs_to_user(self, *, user_id: int, relay_id: str) -> bool:
+    def _desktop_belongs_to_user(
+        self, *, user_id: int, relay_id: str, presence_scope: str | None = None
+    ) -> bool:
         return repository.desktop_belongs_to_user(
             user_id=user_id,
             relay_id=relay_id,
+            presence_scope=presence_scope,
             database=lambda: get_db(),
             ensure_schema=lambda db: self.ensure_tables(db),
         )
@@ -151,10 +154,13 @@ class MobileRelayService:
     def _desktop_for_token(self, db, *, relay_id: str, desktop_token: str) -> dict[str, Any] | None:
         return repository.desktop_for_token(db, relay_id=relay_id, desktop_token=desktop_token)
 
-    def _desktop_public_key(self, *, user_id: int, relay_id: str) -> str:
+    def _desktop_public_key(
+        self, *, user_id: int, relay_id: str, presence_scope: str | None = None
+    ) -> str:
         return repository.desktop_public_key_for_user(
             user_id=user_id,
             relay_id=relay_id,
+            presence_scope=presence_scope,
             database=lambda: get_db(),
             ensure_schema=lambda db: self.ensure_tables(db),
         )
@@ -237,6 +243,7 @@ class MobileRelayService:
         payload: dict[str, Any] | None = None,
         client_request_id: str | None = None,
         runtime_context: dict[str, Any] | None = None,
+        presence_scope: str | None = None,
     ) -> dict[str, Any] | None:
         return cast(
             dict[str, Any] | None,
@@ -247,27 +254,34 @@ class MobileRelayService:
                 payload=payload,
                 client_request_id=client_request_id,
                 runtime_context=runtime_context,
+                presence_scope=presence_scope,
             ),
         )
 
     def get_task_by_request(
-        self, *, user_id: int, relay_id: str, client_request_id: str
+        self, *, user_id: int, relay_id: str, client_request_id: str,
+        presence_scope: str | None = None,
     ) -> dict[str, Any] | None:
         return self._tasks.get_task_by_request(
-            user_id=user_id, relay_id=relay_id, client_request_id=client_request_id
+            user_id=user_id, relay_id=relay_id, client_request_id=client_request_id,
+            presence_scope=presence_scope,
         )
 
-    def get_task(self, *, user_id: int, task_id: str) -> dict[str, Any] | None:
-        return cast(dict[str, Any] | None, self._tasks.get_task(user_id=user_id, task_id=task_id))
+    def get_task(
+        self, *, user_id: int, task_id: str, presence_scope: str | None = None
+    ) -> dict[str, Any] | None:
+        return self._tasks.get_task(user_id=user_id, task_id=task_id, presence_scope=presence_scope)
 
     def cancel_task(
-        self, *, user_id: int, task_id: str, require_online: bool = True
+        self, *, user_id: int, task_id: str, require_online: bool = True,
+        presence_scope: str | None = None,
     ) -> dict[str, Any] | None:
         """Cancel an unclaimed task; a running task awaits its original receipt."""
         return cast(
             dict[str, Any] | None,
             self._tasks.cancel_task(
-                user_id=user_id, task_id=task_id, require_online=require_online
+                user_id=user_id, task_id=task_id, require_online=require_online,
+                presence_scope=presence_scope,
             ),
         )
 

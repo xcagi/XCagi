@@ -158,6 +158,12 @@
         "approved",
         "reported"
       ],
+      "commitment_limit": {
+        "transition": "approved",
+        "reference": "plan_id",
+        "amount": "planned_spend",
+        "maximum": "budget"
+      },
       "guards": {
         "approved": [
           {

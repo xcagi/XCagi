@@ -74,6 +74,7 @@ def _setup_shared_1():
     mock_query.filter.return_value = mock_query
     mock_query.order_by.return_value = mock_query
     mock_query.count.return_value = 0
+    mock_query.options.return_value = mock_query
     mock_query.offset.return_value = mock_query
     mock_query.limit.return_value = mock_query
     mock_query.all.return_value = []
@@ -551,7 +552,7 @@ class TestNormalizeStatuses:
             ApprovalStatus.CANCELLED.value,
         }
 
-    @pytest.mark.parametrize("value", ["all", "completed", "final", ""])
+    @pytest.mark.parametrize("value", ["all", "completed", "final"])
     def test_terminal_aliases(self, value):
         assert len(_normalize_statuses(value)) == 4
 
@@ -567,21 +568,16 @@ class TestNormalizeStatuses:
         result = _normalize_statuses(["approved", "rejected"])
         assert set(result) == {"approved", "rejected"}
 
-    def test_list_with_invalid(self):
-        result = _normalize_statuses(["approved", "invalid_status"])
-        assert result == ["approved"]
-
-    def test_list_all_invalid_returns_final(self):
-        result = _normalize_statuses(["invalid1", "invalid2"])
-        assert len(result) == 4
-
-    def test_non_list_non_string(self):
-        result = _normalize_statuses(123)
-        assert len(result) == 4
-
-    def test_empty_list(self):
-        result = _normalize_statuses([])
-        assert len(result) == 4
+    @pytest.mark.parametrize(
+        "value",
+        [
+            ["approved", "invalid_status"], ["invalid1", "invalid2"], 123, [], "",
+            "approved,,rejected", ["pending"], [None],
+        ],
+    )
+    def test_invalid_filters_rejected(self, value):
+        with pytest.raises(ValueError):
+            _normalize_statuses(value)
 
 
 class TestCloseRequestIfNeeded:
@@ -662,6 +658,7 @@ class TestListRequests:
         mock_query.order_by.return_value = mock_query
         mock_query.options.return_value = mock_query
         mock_query.count.return_value = 1
+        mock_query.options.return_value = mock_query
         mock_query.offset.return_value = mock_query
         mock_query.limit.return_value = mock_query
 
@@ -691,6 +688,7 @@ class TestListRequests:
         mock_query.order_by.return_value = mock_query
         mock_query.options.return_value = mock_query
         mock_query.count.return_value = 1
+        mock_query.options.return_value = mock_query
         mock_query.offset.return_value = mock_query
         mock_query.limit.return_value = mock_query
 
@@ -787,41 +785,28 @@ class TestCleanupRequests:
             result = cleanup_requests(request, body={"before_days": 30})
             assert result["success"] is True
 
-    def test_cleanup_before_days_negative_treated_as_none(self):
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"before_days": -5}, {"before_days": "abc"}, {"before_days": 0.5},
+            {"before_days": True}, {"before_days": 10**20}, {"before_days": ""},
+            {"statuses": []}, {"statuses": ["pending"]}, {"statuses": ["approved", "typo"]},
+            {"statuses": None}, {"statuses": ""}, {"status": "typo"},
+            {"statuses": [], "status": "all"}, {"dry_run": "false"},
+            {"dry_run": None}, {"statuses": ["typo"], "dry_run": True},
+        ],
+    )
+    def test_cleanup_invalid_filters_rejected_before_database(self, body):
         request = Mock()
-        mock_db = MagicMock()
-        mock_query = MagicMock()
-        mock_db.query.return_value = mock_query
-        mock_query.filter.return_value = mock_query
-        mock_query.all.return_value = []
-
         with (
             patch("app.application.approval_workspace_app_service._resolve_actor") as mock_resolve,
             patch("app.application.approval_workspace_app_service.get_db") as mock_get_db,
         ):
             mock_resolve.return_value = 1
-            mock_get_db.return_value = _make_db_ctx(mock_db)
-            result = cleanup_requests(request, body={"before_days": -5})
-            assert result["success"] is True
-            assert result["data"]["before_days"] is None
-
-    def test_cleanup_before_days_invalid_treated_as_none(self):
-        request = Mock()
-        mock_db = MagicMock()
-        mock_query = MagicMock()
-        mock_db.query.return_value = mock_query
-        mock_query.filter.return_value = mock_query
-        mock_query.all.return_value = []
-
-        with (
-            patch("app.application.approval_workspace_app_service._resolve_actor") as mock_resolve,
-            patch("app.application.approval_workspace_app_service.get_db") as mock_get_db,
-        ):
-            mock_resolve.return_value = 1
-            mock_get_db.return_value = _make_db_ctx(mock_db)
-            result = cleanup_requests(request, body={"before_days": "abc"})
-            assert result["success"] is True
-            assert result["data"]["before_days"] is None
+            with pytest.raises(Exception) as exc_info:
+                cleanup_requests(request, body=body)
+            assert exc_info.value.status_code == 400
+            mock_get_db.assert_not_called()
 
     def test_cleanup_actually_deletes(self):
         request = Mock()

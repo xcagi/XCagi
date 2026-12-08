@@ -178,9 +178,26 @@ abstract class _RepoServicesBase extends _RepoChatBase {
         throw MobileRepositoryException(seed.message.ifEmpty('行业配置安装失败'));
       }
     }
-    for (final modId in _stringList(
+    // Consume the host's delivery plan, not the account's full entitlement list.
+    final deferred = _stringList(
+      baseline['deferred_account_custom_mod_ids'],
+    ).toSet();
+    for (final group in _objectList(baseline['groups'])) {
+      for (final item in _objectList(group['items'])) {
+        final id = _stringField(item, 'mod_id').trim();
+        final runtime = _stringField(item, 'runtime_mod_id').trim();
+        if (_boolField(item, 'delivery_deferred') ||
+            deferred.contains(id) ||
+            deferred.contains(runtime)) {
+          if (id.isNotEmpty) deferred.add(id);
+          if (runtime.isNotEmpty) deferred.add(runtime);
+        }
+      }
+    }
+    final customMissing = _stringList(
       baseline['missing_account_custom_mod_ids'],
-    )) {
+    ).toSet().where((id) => !deferred.contains(id));
+    for (final modId in customMissing) {
       final install = await _client.installMod(
         modId: modId,
         industryId: industry,
@@ -189,7 +206,11 @@ abstract class _RepoServicesBase extends _RepoChatBase {
         throw MobileRepositoryException(install.message.ifEmpty('$modId 安装失败'));
       }
     }
-    for (final modId in _stringList(baseline['account_custom_mod_ids'])) {
+    final customSeedIds = _objectList(baseline['account_delivery_seed_packages'])
+        .map((row) => _stringField(row, 'mod_id').trim())
+        .where((id) => id.isNotEmpty && !deferred.contains(id))
+        .toSet();
+    for (final modId in customSeedIds) {
       final seed = await _client.installCustomerDeliverySeed(
         modId: modId,
         industryId: industry,

@@ -1749,7 +1749,7 @@ class TestAuthForgotPasswordResetAdditional:
             ),
             patch(
                 "app.fastapi_routes.domains.auth.auth_routes._sync_local_password_for_email",
-                return_value=1,
+                return_value=(1, 0),
             ),
         ):
             result = await auth_forgot_password_reset(
@@ -1773,7 +1773,7 @@ class TestAuthForgotPasswordResetAdditional:
             ),
             patch(
                 "app.fastapi_routes.domains.auth.auth_routes._sync_local_password_for_email",
-                return_value=0,
+                return_value=(0, 0),
             ),
         ):
             result = await auth_forgot_password_reset(

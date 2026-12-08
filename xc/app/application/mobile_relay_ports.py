@@ -28,7 +28,7 @@ class DesktopAuthentication(Protocol):
 
 
 class DesktopOwnership(Protocol):
-    def __call__(self, *, user_id: int, relay_id: str) -> bool: ...
+    def __call__(self, *, user_id: int, relay_id: str, presence_scope: str | None = None) -> bool: ...
 
 
 class TaskReader(Protocol):
@@ -36,7 +36,7 @@ class TaskReader(Protocol):
 
 
 class DesktopPublicKey(Protocol):
-    def __call__(self, *, user_id: int, relay_id: str) -> str: ...
+    def __call__(self, *, user_id: int, relay_id: str, presence_scope: str | None = None) -> str: ...
 
 
 @dataclass(frozen=True)

@@ -273,17 +273,49 @@ class SuperEmployeeService:
 
     def list_messages(self, *, user_id: int, limit: int = 80) -> list[dict[str, Any]]:
         uid = int(user_id)
-        all_rows = self._read_all_message_rows()
-        if not all_rows:
-            return []
-        direct_changed = self._upsert_direct_reply_messages(user_id=uid, rows=all_rows)
-        self._sync_para_task_updates(user_id=uid, rows=all_rows)
-        if direct_changed:
-            self._write_all_message_rows(all_rows)
-        rows = [
-            self._public_message(item) for item in all_rows if int(item.get("user_id") or 0) == uid
-        ]
-        return rows[-max(1, min(int(limit), 200)) :]
+        size = max(1, min(int(limit), 200))
+        with self._messages.history_lock:
+            cached = self._messages.settled_page(uid, size)
+            if cached is not None:
+                return cached
+            all_rows = self._read_all_message_rows()
+            if not all_rows:
+                return []
+            direct_changed = self._upsert_direct_reply_messages(user_id=uid, rows=all_rows)
+            self._sync_para_task_updates(user_id=uid, rows=all_rows)
+            if direct_changed:
+                self._write_all_message_rows(all_rows)
+            owned = [row for row in all_rows if int(row.get("user_id") or 0) == uid]
+            # A dispatcher or unmatched user request may acquire an independent
+            # receipt later. Those histories must keep reaching reconciliation.
+            replies = {row.get("dispatch_request_id") for row in owned if row.get("role") == "assistant"}
+            direct = {row.get("dispatch_request_id") for row in owned if row.get("kind") == self._p.direct_kind}
+            results = [row for row in owned if row.get("kind") == self._p.result_kind]
+            result_tasks = {row.get("task_id") for row in results if row.get("task_id")}
+            result_requests = {row.get("dispatch_request_id") for row in results if row.get("dispatch_request_id")}
+
+            def needs_recovery(row: dict) -> bool:
+                request_id = row.get("dispatch_request_id")
+                if row.get("reconciliation_required"):
+                    return True
+                if row.get("role") == "user":
+                    return bool(request_id and request_id not in replies)
+                if row.get("kind") != DISPATCHER_MESSAGE_KIND:
+                    return False
+                if row.get("status") in {"dispatching", "dispatch_unknown", "dispatch_pending"}:
+                    return True
+                if not row.get("task_id") or (request_id and request_id in direct):
+                    return False
+                return not (
+                    (row.get("task_status") or row.get("status")) in PARA_TERMINAL_TASK_STATUSES
+                    and (request_id in result_requests or row.get("task_id") in result_tasks)
+                )
+
+            settled = not any(needs_recovery(row) for row in owned)
+            page = [self._public_message(row) for row in owned[-(200 if settled else size):]]
+            if settled and self._messages_path.is_file():
+                self._messages.cache_settled_page(uid, page)
+            return page[-size:]
 
     def read_dispatch_receipt(
         self, *, user_id: int, request_id: str, task_id: str
@@ -461,28 +493,29 @@ class SuperEmployeeService:
                 ),
             },
         )
-        existing_rows = self._read_all_message_rows() if previous_request else []
-        existing = next(
-            (
-                row
-                for row in existing_rows
-                if int(row.get("user_id") or 0) == int(user_id)
-                and row.get("dispatch_request_id") == request_id
-                and row.get("kind") == DISPATCHER_MESSAGE_KIND
-            ),
-            None,
-        )
-        if existing is not None:
-            existing.update(
-                {
-                    key: value
-                    for key, value in dispatcher_msg.items()
-                    if key not in {"id", "created_at"}
-                }
+        with self._messages.history_lock:
+            existing_rows = self._read_all_message_rows() if previous_request else []
+            existing = next(
+                (
+                    row
+                    for row in existing_rows
+                    if int(row.get("user_id") or 0) == int(user_id)
+                    and row.get("dispatch_request_id") == request_id
+                    and row.get("kind") == DISPATCHER_MESSAGE_KIND
+                ),
+                None,
             )
-            self._write_all_message_rows(existing_rows)
-        else:
-            self._append_messages([user_msg, dispatcher_msg])
+            if existing is not None:
+                existing.update(
+                    {
+                        key: value
+                        for key, value in dispatcher_msg.items()
+                        if key not in {"id", "created_at"}
+                    }
+                )
+                self._write_all_message_rows(existing_rows)
+            else:
+                self._append_messages([user_msg, dispatcher_msg])
         return {
             "employee": {
                 "id": self._p.employee_id,

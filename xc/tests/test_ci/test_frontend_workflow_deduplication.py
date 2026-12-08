@@ -42,6 +42,7 @@ def test_product_entry_gate_runs_the_registered_suites_once():
         "src/components/DutyRunPanel.admin-console.test.ts",
         "src/components/chat/EnterpriseIntelligencePicker.test.ts",
         "src/views/ChatTaskNavigation.mod.test.ts",
+        "src/components/settings/MobilePairingQrCard.test.ts",
     } <= set(suites)
 
 

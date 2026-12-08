@@ -18,6 +18,7 @@ from app.domain.auth.ports import (
     RouteResult,
 )
 from app.http.error_codes import (
+    INTERNAL_ERROR,
     INVALID_INPUT,
     MARKET_RESET_FAILED,
     SEND_CODE_FAILED,
@@ -32,7 +33,7 @@ class AccountRecovery:
     backend: Callable[[], PasswordBackend]
     normalize_email: Callable[[str], str]
     find_users: Callable[[str], list[User]]
-    sync_passwords: Callable[[str, str], int]
+    sync_passwords: Callable[[str, str], tuple[int, int]]
     send_local_code: Callable[[str], JsonObject | None]
     send_market_code: Callable[[str], Awaitable[JsonObject]]
     reset_market_password: Callable[[str, str, str], Awaitable[JsonObject]]
@@ -52,14 +53,21 @@ class AccountRecovery:
                 .all(),
             )
 
-    def sync_local_passwords(self, email: str, new_password: str) -> int:
+    def sync_local_passwords(self, email: str, new_password: str) -> tuple[int, int]:
+        """Return confirmed updates and unconfirmed local resets."""
         auth_app_service = self.backend()
-        updated = 0
+        updated = unconfirmed = 0
         for user in self.find_users(email):
-            result = auth_app_service.reset_password(int(user.id), new_password)
-            if result.get("success"):
+            try:
+                result = auth_app_service.reset_password(int(user.id), new_password)
+            except self.recoverable_errors():
+                unconfirmed += 1
+                continue
+            if result.get("success") is True:
                 updated += 1
-        return updated
+            else:
+                unconfirmed += 1
+        return updated, unconfirmed
 
     def find_account(self, body: JsonObject) -> RouteResult:
         """Look up local PostgreSQL users by email (same DB as login)."""
@@ -126,7 +134,33 @@ class AccountRecovery:
                 error_envelope(MARKET_RESET_FAILED, market_result.get("message", "重置失败")),
                 status_code=400,
             )
-        local_updated = self.sync_passwords(email, new_password)
+        # The market may have consumed the one-time code. Never present a local
+        # failure as a failed market reset or advise replaying that code.
+        try:
+            local_updated, local_unconfirmed = self.sync_passwords(email, new_password)
+        except self.recoverable_errors():
+            return JSONResponse(
+                error_envelope(
+                    INTERNAL_ERROR,
+                    "市场密码已重置，本机同步状态待核对；请勿重复提交原验证码，联系管理员。",
+                    details={"market_reset": True, "local_sync_status": "unknown"},
+                ),
+                status_code=409,
+            )
+        if local_unconfirmed:
+            return JSONResponse(
+                error_envelope(
+                    INTERNAL_ERROR,
+                    "市场密码已重置，本机密码或会话同步未完整确认；请勿重复提交原验证码，联系管理员。",
+                    details={
+                        "market_reset": True,
+                        "local_sync_status": "incomplete",
+                        "local_users_updated": local_updated,
+                        "local_users_unconfirmed": local_unconfirmed,
+                    },
+                ),
+                status_code=409,
+            )
         return {
             "success": True,
             "message": "密码已重置，请使用新密码登录",
