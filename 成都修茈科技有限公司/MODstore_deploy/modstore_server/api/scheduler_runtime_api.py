@@ -93,6 +93,14 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
     actionable_jobs = [
         item for item in jobs if not str(item.get("job_id") or "").startswith(_EXECUTION_PREFIX)
     ] + [item for assignment, item in observed.items() if assignment not in approval_required]
+    # Publish the same selection used for the counters. Consumers can still
+    # inspect every original receipt without rebuilding the assignment join.
+    scopes = {item["job_id"]: "current" for item in actionable_jobs}
+    scopes.update({observed[key]["job_id"]: "policy_held" for key in deferred_observed})
+    runtime["jobs"] = [
+        {**item, "diagnostic_scope": scopes.get(item["job_id"], "historical")}
+        for item in jobs
+    ]
 
     def _actionable_count(state: str) -> int:
         return sum(item.get("state") == state for item in actionable_jobs)
