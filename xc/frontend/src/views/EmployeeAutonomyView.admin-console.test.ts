@@ -65,3 +65,72 @@ it('replaces an unavailable refresh with unknown state rather than old healthy c
   wrapper.unmount()
   runtime.mockRestore(); coverage.mockRestore()
 })
+
+it('lists current scheduler failures and stalls without relisting historical or policy-held receipts', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockResolvedValue({
+    ok: false, status: 'degraded', summary: { actionable_failing: 1, actionable_stale: 1 },
+    jobs: [
+      { job_id: 'employee_cron:analyst.report', state: 'failing', diagnostic_scope: 'historical' },
+      { job_id: 'employee_cron:analyst:report', state: 'healthy', diagnostic_scope: 'current' },
+      { job_id: 'employee_cron:approver:payout', state: 'stale', diagnostic_scope: 'policy_held' },
+      { job_id: 'employee_cron:worker:delivery', state: 'stale', diagnostic_scope: 'current' },
+      { job_id: 'customer_value_reconciler', state: 'failing', diagnostic_scope: 'current' },
+    ],
+  })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.issue-row').map(row => row.findAll('span')[1].text()))
+      .toEqual(['employee_cron:worker:delivery', 'customer_value_reconciler'])
+  } finally {
+    wrapper.unmount()
+    runtime.mockRestore()
+  }
+})
+
+it('keeps unclassified legacy faults visible and respects the legacy approval list', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockResolvedValue({
+    ok: false, status: 'degraded', summary: { actionable_stale: 0 },
+    employee_duty_details: { approval_required_employee_ids: ['approver'] },
+    jobs: [
+      { job_id: 'employee_cron:approver', state: 'failing' },
+      { job_id: 'employee_cron:retired', state: 'stale' },
+      { job_id: 'customer_value_reconciler', state: 'failing' },
+    ],
+  })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.issue-row').map(row => row.findAll('span')[1].text())).toEqual(['customer_value_reconciler'])
+  } finally {
+    wrapper.unmount()
+    runtime.mockRestore()
+  }
+})
+
+it('shows degraded runtime and unknown job counts when the scheduler ledger could not be read', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockResolvedValue({
+    ok: false, status: 'degraded', jobs: [],
+    summary: { error: 'runtime_status_unavailable', actionable_failing: 0, actionable_stale: 0, actionable_never_run: 0 },
+    employee_duty: { registered_cron_count: 0, observed_cron_count: 0, approval_required_count: 0 },
+    employee_duty_details: { never_run_employee_ids: [], approval_required_employee_ids: [] },
+  })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    const cards = wrapper.findAll('.metric-card')
+    expect(cards[0].get('strong').text()).toBe('降级')
+    expect(cards[0].text()).toContain('调度账本未读取')
+    expect(cards[0].text()).toContain('失败及停摆数量待核实')
+    expect(cards[1].get('strong').text()).toBe('待核实')
+    expect(cards[1].text()).not.toContain('未运行 0')
+    expect(wrapper.text()).toContain('运行明细尚待核实')
+    expect(wrapper.text()).toContain('定时岗位回执尚待核实')
+    expect(wrapper.text()).toContain('岗位审批状态尚待核实')
+    expect(cards[2].get('strong').text()).toBe('0 / 2')
+    expect(wrapper.text()).toContain('unknown-employee')
+  } finally {
+    wrapper.unmount()
+    runtime.mockRestore()
+  }
+})
