@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
-from modstore_server.duty_roster import is_planned_duty_employee_pack
+from modstore_server.duty_roster import (
+    RETIRED_DUTY_EMPLOYEE_IDS,
+    is_planned_duty_employee_pack,
+    is_store_employee_pack,
+)
 
 
 def test_is_planned_duty_employee_pack_positive() -> None:
-    assert is_planned_duty_employee_pack("nginx-config-engineer", "employee_pack") is True
+    assert is_planned_duty_employee_pack("daily-orchestrator", "employee_pack") is True
 
 
 def test_is_planned_duty_employee_pack_wrong_artifact() -> None:
-    assert is_planned_duty_employee_pack("nginx-config-engineer", "mod") is False
+    assert is_planned_duty_employee_pack("daily-orchestrator", "mod") is False
+
+
+def test_retired_packages_belong_to_neither_active_roster_nor_public_market() -> None:
+    assert "nginx-config-engineer" in RETIRED_DUTY_EMPLOYEE_IDS
+    for pkg_id in RETIRED_DUTY_EMPLOYEE_IDS:
+        assert not is_planned_duty_employee_pack(pkg_id, "employee_pack"), pkg_id
+        assert not is_store_employee_pack(pkg_id, "employee_pack"), pkg_id
+    assert is_store_employee_pack("store-artifact-generator", "employee_pack")
 
 
 def test_is_planned_duty_employee_pack_custom_pack() -> None:
