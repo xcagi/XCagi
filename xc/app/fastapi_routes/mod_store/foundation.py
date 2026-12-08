@@ -73,9 +73,15 @@ class HostFoundation:
         self._logger = logger
 
     async def install(self, edition: str | None) -> ModStoreInstallResult:
+        from app.enterprise.mod_entitlements import (
+            PERSONAL_MOD_INSTALL_DENIED,
+            personal_mod_install_blocked,
+        )
         from app.mod_sdk.edition_policy import resolve_edition
         from app.mod_sdk.host_foundation import materialize_host_foundation_bridges
 
+        if personal_mod_install_blocked():
+            return ModStoreInstallResult(success=False, message=PERSONAL_MOD_INSTALL_DENIED, data=None)
         ok, msg = await self._ensure()
         employee_seed_warning = ""
         if not ok:
@@ -120,9 +126,15 @@ class HostFoundation:
 
     async def bootstrap(self, edition: str | None = None) -> ModStoreSimpleResponse:
         """装齐当前 edition 所需 Mod：先复制安装包内置 mods/，再对缺失项尝试 Catalog。"""
+        from app.enterprise.mod_entitlements import (
+            PERSONAL_MOD_INSTALL_DENIED,
+            personal_mod_install_blocked,
+        )
         from app.mod_sdk.edition_bootstrap import bootstrap_edition_pack
         from app.mod_sdk.edition_policy import resolve_edition
 
+        if personal_mod_install_blocked():
+            raise HTTPException(status_code=403, detail=PERSONAL_MOD_INSTALL_DENIED)
         ed = (edition or resolve_edition() or "generic").strip().lower()
         if ed not in ("minimal", "generic", "full"):
             raise HTTPException(status_code=400, detail="edition 须为 minimal、generic 或 full")

@@ -7,7 +7,7 @@ import hashlib
 import logging
 import os
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -182,6 +182,47 @@ class PackageInstaller:
             return self._install(
                 files.normalized, verify_signature=install_verify, activate=activate
             )
+
+    async def from_solution(
+        self, item: dict, authorization: str, authorize: Callable[[dict], Awaitable[str]]
+    ) -> ModStoreInstallResult:
+        """Install exactly the signed archive approved in the redeemed solution."""
+        from app.infrastructure.mods.package_signing import verify_signed_package_bytes
+        from app.infrastructure.mods.solution_employee_proof import retain_employee_archive
+
+        pkg_id, version = item["package_id"], item["version"]
+        private = item["kind"] == "custom"
+        path = (
+            f"/v1/mod-sync/export-zip/{quote(pkg_id, safe='')}" if private else
+            f"/packages/{quote(pkg_id, safe='')}/{quote(version, safe='')}/download"
+        )
+        with self._temporary_package("xcagi-solution-") as files:
+            archive = Path(files.source)
+            headers = await self._download(path, archive, headers={"Authorization": authorization})
+            if private and (
+                not isinstance(headers, dict)
+                or headers.get("x-artifact-sha256") != item["sha256"]
+                or headers.get("x-artifact-version") != version
+            ):
+                raise ValueError("定制发布版本已变化")
+            package = verify_signed_package_bytes(archive.read_bytes())
+            manifest = package["manifest"]
+            if (
+                package["package_sha256"] != item["sha256"]
+                or manifest.get("id") != pkg_id or manifest.get("version") != version
+            ):
+                raise ValueError("签名安装包与已核销清单不符")
+            artifact = self._artifact(files.source)
+            if artifact == ARTIFACT_BUNDLE or (
+                (artifact == ARTIFACT_EMPLOYEE_PACK) != (item["kind"] == "employee")
+                and item["kind"] != "foundation"
+            ):
+                raise ValueError("安装包类型与已核销清单不符")
+            owner = await authorize(manifest)
+            result = self._install(files.source, verify_signature=True, activate=True, owner_scope=owner)
+            if result.success and artifact == ARTIFACT_EMPLOYEE_PACK:
+                retain_employee_archive(archive, item)
+            return result
 
     async def upload(
         self,

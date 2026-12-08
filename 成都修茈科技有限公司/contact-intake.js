@@ -138,6 +138,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const maxAdvisorNoteCharacters = 24000
   let lastAdvisorSummary = null
+  let useReviewedWorkflow = false
   let stepIndex = 0
   const csIntake = { active: false, uid: null, token: '' }
 
@@ -189,7 +190,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     syncFieldsFromState()
   }
 
-  function applyAdvisorSummary(summary) {
+  function applyAdvisorSummary(summary, kind) {
     const text = typeof summary === 'string' ? summary.trim() : ''
     const note = form.elements.extraNote
     if (!text || csIntake.active || isSubmitted() || !note || Array.from(text).length > maxAdvisorNoteCharacters) return false
@@ -197,10 +198,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     state.extraNote = text
     note.value = text
     lastAdvisorSummary = text
+    useReviewedWorkflow = kind === 'workflow'
     revealContactPanel('#full-inquiry')
     const notice = document.getElementById('advisor-intake-notice')
     if (notice) {
-      notice.textContent = '已带入您确认的方案摘要。可在「计划」中修改，提交前可再次核对。'
+      notice.textContent = useReviewedWorkflow
+        ? '已带入您确认的原需求。「计划」里的补充说明将用于匹配模块，提交前可以修改。'
+        : '已带入您确认的方案摘要。可在「计划」中修改，提交前可再次核对。'
       notice.hidden = false
       notice.focus()
     }
@@ -381,7 +385,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       setError('integrationNote', '请简单写一下要对接什么系统')
       ok = false
     } else setError('integrationNote', '')
-    if (Array.from(state.extraNote).length > maxAdvisorNoteCharacters) {
+    if (useReviewedWorkflow && !state.extraNote.trim()) {
+      setError('extraNote', '请填写本次要匹配模块的业务需求。')
+      ok = false
+    } else if (Array.from(state.extraNote).length > maxAdvisorNoteCharacters) {
       setError('extraNote', `补充说明最多接收 ${maxAdvisorNoteCharacters} 字，请精简后继续。`)
       ok = false
     } else setError('extraNote', '')
@@ -1463,12 +1470,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       const tracking = readTrackingParams()
+      const questionnaire = buildMessage()
       const payload = {
         name: state.name,
         email: state.email,
         phone: state.phone,
         company: state.company,
-        message: buildMessage(),
+        message: useReviewedWorkflow ? state.extraNote : questionnaire,
+        ...(useReviewedWorkflow ? { questionnaire } : {}),
         source: document.getElementById('xc-career-advisor') || lastAdvisorSummary ? 'solutions' : csIntake.active ? 'cs_intake' : tracking.source || 'contact',
         desktop_os: state.desktopOs,
         need_mobile: state.needMobile,
@@ -1476,7 +1485,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         privacy_version: '2026-06-20',
         privacy_url: '/privacy.html',
       }
-      if (Array.from(payload.message).length > 32000) {
+      if (Array.from(questionnaire).length > 32000) {
         if (apiError) apiError.textContent = '问卷全文超过 32000 字，请缩短流程或补充说明后重试。'
         return
       }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Window } from 'happy-dom'
+import { Window, type HTMLInputElement as HappyInput, type HTMLSelectElement as HappySelect } from 'happy-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   applyDraftSafe,
@@ -272,6 +272,49 @@ it('passes the full reviewed plan through the published questionnaire and preser
     expect(bridge.applyAdvisorSummary?.(plan)).toBe(false)
     expect(note.value).toBe('我核对后修改的说明')
     expect(request.mock.calls.every(([url]) => String(url) === '/api/health')).toBe(true)
+  } finally {
+    await browser.happyDOM.close()
+  }
+})
+
+it('posts only the reviewed workflow as the lead requirement and keeps all additional questionnaire answers', async () => {
+  const siteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+  const browser = new Window({ url: 'https://official.example/solutions.html' })
+  try {
+    const page = new browser.DOMParser().parseFromString(readFileSync(resolve(siteRoot, 'solutions.html'), 'utf8'), 'text/html')
+    browser.document.body.append(browser.document.importNode(page.getElementById('enterprise-intake')!, true))
+    const post = vi.spyOn(browser, 'fetch').mockImplementation(async (url) => new browser.Response(
+      JSON.stringify(String(url) === '/api/public/contact' ? { ok: true, audit_code: 'XC-000017' } : {}),
+    ))
+    browser.document.cookie = 'csrf_token=workflow-intake'
+    browser.eval(readFileSync(resolve(siteRoot, 'contact-intake.js'), 'utf8'))
+    browser.document.dispatchEvent(new browser.Event('DOMContentLoaded'))
+    const pageWindow = browser as unknown as { XcContactIntake?: XcContactIntake }
+    await vi.waitFor(() => expect(pageWindow.XcContactIntake).toBeDefined())
+    const bridge = pageWindow.XcContactIntake!
+    const original = '按订单号核对订单和回款'
+    const edit = original + '，对账差额交给会计复核'
+    expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
+    const form = browser.document.querySelector('form')!
+    for (const name of ['userRole', 'primaryGoal', 'desktopOs']) form.querySelector<HappyInput>(`input[name="${name}"]`)!.checked = true
+    for (const [name, value] of Object.entries({
+      roleSummary: '每周财务核对', manualSteps: '手工比对订单号', painGoals: '客户回款漏记', name: '会计',
+      email: 'workflow@example.test', extraNote: edit,
+    })) form.querySelector<HappyInput>(`[name="${name}"]`)!.value = value
+    for (const name of ['timeline', 'needIntegration']) {
+      const field = form.querySelector<HappySelect>(`select[name="${name}"]`)!
+      field.value = name === 'needIntegration' ? 'no' : field.options[1].value
+    }
+    form.querySelector<HappyInput>('[name="privacyAgreed"]')!.checked = true
+    bridge.goToStep('review')
+    form.dispatchEvent(new browser.Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(post.mock.calls.some(([url]) => String(url) === '/api/public/contact')).toBe(true))
+    const [, request] = post.mock.calls.find(([url]) => String(url) === '/api/public/contact')!
+    const payload = JSON.parse(String(request?.body))
+    expect(payload.message).toBe(edit)
+    expect(payload.questionnaire).toContain('客户回款漏记')
+    expect(payload.questionnaire).toContain('workflow@example.test')
+    expect(payload).toMatchObject({ source: 'solutions', privacy_agreed: true })
   } finally {
     await browser.happyDOM.close()
   }

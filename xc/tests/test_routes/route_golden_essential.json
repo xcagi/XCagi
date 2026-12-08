@@ -540,6 +540,8 @@
   "/api/voice/turn-detect",
   "/api/voice/warm",
   "/api/workspace/enterprise-solutions",
+  "/api/workspace/enterprise-solutions/{work_order_no}/apply",
+  "/api/workspace/enterprise-solutions/{work_order_no}/verification",
   "/api/workspace/intelligence",
   "/api/workspace/model",
   "/api/workspace/prefs",

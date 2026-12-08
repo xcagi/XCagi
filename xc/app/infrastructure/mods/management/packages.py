@@ -71,6 +71,13 @@ class ModPackages:
         Returns:
             (成功标志，消息，元数据)
         """
+        from app.enterprise.mod_entitlements import (
+            PERSONAL_MOD_INSTALL_DENIED,
+            personal_mod_install_blocked,
+        )
+
+        if personal_mod_install_blocked():
+            return (False, PERSONAL_MOD_INSTALL_DENIED, None)
         try:
             self._ports.refresh()
             os.makedirs(self._state.mods_root, exist_ok=True)
@@ -146,6 +153,13 @@ class ModPackages:
         Returns:
             (成功标志，消息，元数据)
         """
+        from app.enterprise.mod_entitlements import (
+            PERSONAL_MOD_INSTALL_DENIED,
+            personal_mod_install_blocked,
+        )
+
+        if personal_mod_install_blocked():
+            return (False, PERSONAL_MOD_INSTALL_DENIED, None)
         try:
             registry = self._ports.registry()
             if not registry.get_mod_metadata(mod_id):
