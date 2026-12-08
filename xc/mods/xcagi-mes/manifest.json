@@ -1,0 +1,25 @@
+{
+  "id": "xcagi-mes",
+  "name": "MES 生产执行管理",
+  "version": "1.0.0",
+  "artifact": "mod",
+  "author": "成都修茈科技有限公司",
+  "description": "从启用的 BOM 创建生产工单，预估缺料，下达工单、分批领料、按工序和班次报工、完工入库，并按工单核对库存流水。",
+  "scope": "global",
+  "public_listing": true,
+  "primary": false,
+  "dependencies": {"xcagi": ">=1.0.1.0", "host:mes-workspace": "==1"},
+  "required_entitlement_mod_ids": ["xcagi-mes"],
+  "backend": {"entry": "blueprints", "init": "mod_init"},
+  "frontend": {
+    "pro_entry_path": "/mod/xcagi-mes/workspace",
+    "menu": [{"id": "mes-workspace", "label": "MES 生产执行管理", "icon": "fa-industry", "path": "/mod/xcagi-mes/workspace"}],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [{"path": "/mod/xcagi-mes/workspace", "title": "MES 生产执行管理"}]
+    }
+  },
+  "delivery_verification": {"handler": "verify_delivery", "case_id": "mes-workspace-tenant-read-v1"}
+}

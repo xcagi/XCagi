@@ -1,14 +1,15 @@
 {
   "id": "attendance-industry",
   "name": "通用考勤模块",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "public_listing": true,
   "author": "XCAGI",
   "description": "主系统共享考勤工作区：部门、人员、排班资源与考勤记录；客户模板转换按账号定制权益开放。",
   "primary": true,
   "legacy_mod_ids": ["taiyangniao-pro"],
   "dependencies": {
-    "xcagi": ">=1.0.0"
+    "xcagi": ">=1.0.0",
+    "host:hrm-workspace": "==1"
   },
   "backend": {
     "entry": "blueprints",

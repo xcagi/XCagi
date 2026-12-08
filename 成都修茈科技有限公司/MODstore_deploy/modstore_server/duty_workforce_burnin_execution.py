@@ -16,6 +16,7 @@ from modstore_server.duty_workforce_burnin_constants import (
 from modstore_server.duty_workforce_burnin_constants import (
     READ_ONLY_OBSERVATION_TOOLS as _READ_ONLY_OBSERVATION_TOOLS,
 )
+from modstore_server.duty_workforce_burnin_policy import required_management_dispatch
 from modstore_server.models import EmployeeExecutionMetric, get_session_factory
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
@@ -160,6 +161,18 @@ def _execute_one(
 ) -> Dict[str, Any]:
     employee_id = str(candidate["employee_id"])
     marker = f"[duty-burn-in:{run_id}:{employee_id}]"
+    if dispatch := required_management_dispatch(employee_id):
+        # The store has no management-host actor. A route hint is not a submission.
+        return {
+            "employee_id": employee_id,
+            "marker": marker,
+            "status": "blocked",
+            "error": dispatch["code"],
+            "management_dispatch": dispatch,
+            "receipt_accepted": False,
+            "manifest_sha256": str(candidate.get("manifest_sha256") or ""),
+            "contract_sha256": str(candidate.get("contract_sha256") or ""),
+        }
     contract = {
         "employee_id": employee_id,
         "mission": candidate.get("mission"),
@@ -259,45 +272,48 @@ def run_burn_in(
     ``dry_run=False`` still cannot execute unless
     ``MODSTORE_EMPLOYEE_BURN_IN_ENABLED=1`` is present in the effective runtime.
     """
-    plan = _plan or _facade().build_burn_in_plan(window_hours=window_hours, limit=limit)
+    def current_plan() -> Dict[str, Any]:
+        return _plan or _facade().build_burn_in_plan(window_hours=window_hours, limit=limit)
+
     if dry_run:
-        return plan
+        return current_plan()
     if not _facade().burn_in_execution_enabled():
         return {
-            **plan,
+            **current_plan(),
             "dry_run": True,
             "execution_blocked": True,
             "blocked_reason": "MODSTORE_EMPLOYEE_BURN_IN_ENABLED is not enabled",
         }
     if not _facade()._run_lock.acquire(blocking=False):
         return {
-            **plan,
+            **current_plan(),
             "dry_run": False,
             "executed": False,
             "reason": "already_running",
         }
-    lingering = _facade()._lingering_execution_count()
-    if lingering:
-        _facade()._run_lock.release()
-        return {
-            **plan,
-            "dry_run": False,
-            "executed": False,
-            "reason": "previous_timeout_still_running",
-            "lingering_execution_count": lingering,
-        }
-    limits = _facade().burn_in_limits()
-    timeout = max(30, min(int(timeout_seconds or limits["timeout_seconds"]), 300))
-    concurrency = max(1, min(int(max_concurrency or limits["max_concurrency"]), 2))
-    selected = list(plan.get("candidates") or [])[: limits["max_candidates"]]
-    run_id = uuid.uuid4().hex[:12]
-    results: list[Dict[str, Any]] = []
-    executor_fn = _executor
-    if executor_fn is None:
-        from modstore_server.employee_executor import execute_employee_task
-
-        executor_fn = execute_employee_task
     try:
+        # Select after acquiring the lock so a completed wave's audit is visible.
+        plan = current_plan()
+        lingering = _facade()._lingering_execution_count()
+        if lingering:
+            return {
+                **plan,
+                "dry_run": False,
+                "executed": False,
+                "reason": "previous_timeout_still_running",
+                "lingering_execution_count": lingering,
+            }
+        limits = _facade().burn_in_limits()
+        timeout = max(30, min(int(timeout_seconds or limits["timeout_seconds"]), 300))
+        concurrency = max(1, min(int(max_concurrency or limits["max_concurrency"]), 2))
+        selected = list(plan.get("candidates") or [])[: limits["max_candidates"]]
+        run_id = uuid.uuid4().hex[:12]
+        results: list[Dict[str, Any]] = []
+        executor_fn = _executor
+        if executor_fn is None:
+            from modstore_server.employee_executor import execute_employee_task
+
+            executor_fn = execute_employee_task
         for start in range(0, len(selected), concurrency):
             batch = selected[start : start + concurrency]
             pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="duty-burn-in")
@@ -355,15 +371,23 @@ def run_burn_in(
     finally:
         _facade()._run_lock.release()
     accepted = sum((1 for item in results if item.get("receipt_accepted") is True))
+    management_blocked = sum(
+        item.get("error") == "management_dispatch_required" for item in results
+    )
+    all_blocked = bool(results) and management_blocked == len(results)
+    completed = len(results) - management_blocked
     summary = {
         "ok": accepted == len(results),
         "dry_run": False,
-        "executed": True,
+        "executed": bool(results) and not all_blocked,
+        "execution_blocked": all_blocked,
         "run_id": run_id,
         "selected_count": len(selected),
-        "completed_count": len(results),
+        "processed_count": len(results),
+        "completed_count": completed,
         "accepted_receipt_count": accepted,
-        "rejected_or_failed_count": len(results) - accepted,
+        "management_blocked_count": management_blocked,
+        "rejected_or_failed_count": completed - accepted,
         "results": sorted(results, key=lambda item: str(item.get("employee_id") or "")),
         "limits": {
             **limits,
@@ -372,13 +396,20 @@ def run_burn_in(
         },
         "audit_path": str(_facade().burn_in_audit_path()),
     }
+    if all_blocked:
+        summary["blocked_reason"] = "management_dispatch_required"
+    elif not selected:
+        summary.update(
+            status="idle", reason="no_candidates", skip_reason_counts=plan.get("skip_reason_counts", {})
+        )
     _facade()._append_audit(
         {
             "run_id": run_id,
             "record_type": "run_summary",
             "selected_count": len(selected),
             "accepted_receipt_count": accepted,
-            "rejected_or_failed_count": len(results) - accepted,
+            "management_blocked_count": management_blocked,
+            "rejected_or_failed_count": completed - accepted,
         }
     )
     return summary

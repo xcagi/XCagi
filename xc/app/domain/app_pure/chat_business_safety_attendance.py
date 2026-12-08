@@ -14,6 +14,7 @@ from app.domain.app_pure.chat_business_safety_core import (
     _LEAVE_RE,
     BusinessActorIdentity,
     BusinessChatIntent,
+    UnverifiedAttendanceOwner,
     _compact,
     _connect_existing,
     _extract_department,
@@ -23,6 +24,7 @@ from app.domain.app_pure.chat_business_safety_core import (
     _not_executed,
     _payload,
     _resolve_person_from_actor,
+    _row_scope,
     _table_exists,
 )
 
@@ -136,7 +138,10 @@ def _attendance_rows(
             params.append(department)
             meta["department"] = department
 
-        where = " AND ".join(clauses) if clauses else "1=1"
+        owner_scope, owner_values = _row_scope(conn, "attendance_daily_records", actor)
+        clauses.append(owner_scope)
+        params.extend(owner_values)
+        where = " AND ".join(clauses)
         rows = [
             dict(row)
             for row in conn.execute(
@@ -155,6 +160,8 @@ def _attendance_rows(
             ).fetchall()
         ]
         return rows, meta, None
+    except UnverifiedAttendanceOwner:
+        return [], {}, "attendance_owner_unverified"
     except sqlite3.Error as exc:
         return [], {}, f"attendance_query_failed:{exc}"
     finally:
@@ -175,6 +182,8 @@ def _attendance_error_payload(
     source = f"{_DB_NAME}:attendance_daily_records"
     if error == "missing_date_scope":
         text = "考勤查询未执行：请明确要查询的日期或月份，例如“今天”“2026年7月14日”或“本月”。"
+    elif error == "attendance_owner_unverified":
+        text = "考勤查询未执行：无法确认当前账号的考勤数据归属。"
     elif error == "current_user_not_mapped":
         text = "已尝试查询，但当前登录账号没有绑定人员档案，无法判断“我”的考勤。请先在人员管理中绑定账号或提供姓名/工号。"
     elif error in {"attendance_database_missing", "attendance_records_missing"}:

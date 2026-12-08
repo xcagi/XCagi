@@ -1,0 +1,174 @@
+/* xc/mods/xcagi-qms/frontend/src/workspace.css */
+.qms-workspace {
+  --ink: var(--xc-color-text, CanvasText);
+  --subtle-ink: var(--xc-color-text-secondary, GrayText);
+  --panel: var(--xc-color-surface, Canvas);
+  --secondary-panel: var(--xc-color-surface-2, Canvas);
+  --page: var(--xc-color-page-bg, Canvas);
+  --line: var(--xc-color-border, ButtonBorder);
+  --accent: var(--xc-color-primary, Highlight);
+  background: var(--page);
+  color: var(--ink);
+  padding: clamp(.8rem, 2vw, 2rem);
+  font: 15px/1.5 var(--xc-font-family, system-ui, sans-serif);
+}
+.qms-workspace h1,
+.qms-workspace h2,
+.qms-workspace h3 {
+  margin: 0;
+  line-height: 1.35;
+}
+.qms-workspace h1 {
+  font-size: clamp(1.45rem, 3vw, 2rem);
+}
+.qms-workspace h2 {
+  font-size: 1.2rem;
+}
+.qms-workspace h3 {
+  font-size: 1.05rem;
+}
+.qms-workspace header,
+.qms-workspace .qms-tools,
+.qms-workspace nav {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.qms-workspace header {
+  justify-content: space-between;
+}
+.qms-workspace .qms-tools {
+  margin: 1rem 0;
+}
+.qms-workspace nav {
+  justify-content: flex-end;
+  margin-top: .8rem;
+}
+.qms-workspace input,
+.qms-workspace select,
+.qms-workspace textarea,
+.qms-workspace button {
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--xc-color-border-strong, ButtonBorder);
+  border-radius: .35rem;
+  padding: .45rem .65rem;
+  font: inherit;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.qms-workspace button {
+  cursor: pointer;
+}
+.qms-workspace button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+.qms-workspace button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.qms-workspace :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.qms-workspace .qms-primary {
+  color: var(--xc-token-colors-chat-user-text-light, HighlightText);
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.qms-workspace section:not(:empty) {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 1rem;
+  border-radius: .5rem;
+}
+.qms-workspace .qms-detail:not(:empty) {
+  margin-bottom: 1rem;
+}
+.qms-workspace .qms-detail form,
+.qms-workspace .qms-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .8rem;
+  margin: .8rem 0;
+}
+.qms-workspace .qms-detail form {
+  padding: .85rem;
+  background: var(--secondary-panel);
+}
+.qms-workspace .qms-detail form > button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+.qms-workspace .qms-detail form h3 {
+  grid-column: 1 / -1;
+}
+.qms-workspace label {
+  display: grid;
+  gap: .25rem;
+  align-content: start;
+}
+.qms-workspace textarea {
+  min-height: 4em;
+  resize: vertical;
+}
+.qms-workspace .qms-scroll {
+  overflow-x: auto;
+  margin-top: .6rem;
+}
+.qms-workspace table {
+  width: 100%;
+  font-size: .94em;
+  border-collapse: collapse;
+}
+.qms-workspace th,
+.qms-workspace td {
+  text-align: left;
+  padding: .6rem;
+  border-bottom: 1px solid var(--line);
+}
+.qms-workspace th {
+  white-space: nowrap;
+  color: var(--subtle-ink);
+  background: var(--secondary-panel);
+}
+.qms-workspace td,
+.qms-workspace dd,
+.qms-workspace li p {
+  overflow-wrap: anywhere;
+}
+.qms-workspace td button {
+  color: var(--accent);
+}
+.qms-workspace dt,
+.qms-workspace small {
+  color: var(--subtle-ink);
+}
+.qms-workspace dd,
+.qms-workspace li p {
+  margin: .1rem 0;
+  white-space: pre-line;
+}
+.qms-workspace li {
+  margin: .6rem 0;
+}
+.qms-workspace small {
+  display: block;
+}
+.qms-workspace [role=status]:empty {
+  display: none;
+}
+.qms-workspace [hidden] {
+  display: none;
+}
+body[data-theme=dark] .qms-workspace {
+  --ink: var(--xc-token-colors-neutral-dark-text-primary, CanvasText);
+  --subtle-ink: var(--xc-token-colors-neutral-dark-text-secondary, GrayText);
+  --line: var(--xc-token-colors-neutral-dark-border, ButtonBorder);
+  --panel: var(--xc-token-colors-neutral-dark-surface, Canvas);
+  --secondary-panel: var(--xc-token-colors-neutral-dark-surface-variant, Canvas);
+  --page: var(--xc-token-colors-neutral-dark-background, Canvas);
+  color-scheme: dark;
+}

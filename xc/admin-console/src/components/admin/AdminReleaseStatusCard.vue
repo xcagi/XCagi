@@ -56,7 +56,9 @@ const receipts = ref([])
 
 const enterpriseText = computed(() => {
   if (!deployStatus.value) return loading.value ? '检测中' : error.value ? '检测失败' : '未检测'
-  const reachable = deployStatus.value.enterprise?.reachable
+  const { reachable, health_status } = deployStatus.value.enterprise || {}
+  if (reachable === true && health_status === 'degraded') return '在线，服务降级'
+  if (reachable === true && health_status === 'unhealthy') return '在线，服务异常'
   return reachable === true ? '在线' : reachable === false ? '不可达' : '未知'
 })
 
