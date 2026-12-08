@@ -157,6 +157,10 @@ def discover(
         )
         if canonical != source:
             canonical_manifest = json.loads((root / canonical / "manifest.json").read_text())
+            if eligible is not None and not eligible(canonical, canonical_manifest):
+                raise ValueError(
+                    f"{pkg_id}: canonical source is not eligible for publication: {canonical}"
+                )
             if canonical_manifest.get("version") != manifest.get("version") or (
                 changed and canonical not in sources
             ):
