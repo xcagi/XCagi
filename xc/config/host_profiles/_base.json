@@ -89,6 +89,7 @@
     "/api/system"
   ],
   "protected_client_mod_ids": [
+    "xcagi-oa",
     "xcagi-crm",
     "xcagi-crm-after-sales",
     "xcagi-crm-sales-planning",
