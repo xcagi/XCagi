@@ -2,10 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from app.application.employee_runtime.scheduler import EmployeeCronJob
+from typing import Any
 
 
 class InvalidRegistrationWindow(ValueError):
@@ -48,14 +45,14 @@ def window_state(record: dict, when: datetime) -> str:
         return "invalid"
 
 
-def _weekdays_match(value: Any, job: EmployeeCronJob) -> bool:
+def weekdays_match(value: Any, expected: tuple[int, ...]) -> bool:
     """Old registrations are daily; malformed persisted scopes fail closed."""
     return (
         isinstance(value, list)
         and all(type(day) is int for day in value)
-        and value == list(job.weekdays)
+        and value == list(expected)
     )
 
 
-def _registered_weekdays_match(record: dict[str, Any], job: EmployeeCronJob) -> bool:
-    return _weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), job)
+def registered_weekdays_match(record: dict[str, Any], expected: tuple[int, ...]) -> bool:
+    return weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), expected)

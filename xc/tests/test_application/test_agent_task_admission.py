@@ -15,7 +15,12 @@ from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator import AgentRun, SQLAlchemyAgentRunRepository
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.fixtures.task_admission import admission_sessions as admission_sessions
+from tests.fixtures.task_admission import (
+    admission_sessions as admission_sessions,
+)
+from tests.fixtures.task_admission import (
+    unknown_postgres_insert_count as unknown_postgres_insert_count,
+)
 
 
 @pytest.mark.parametrize("already_enqueued", [False, True])
@@ -65,23 +70,11 @@ def _scope_run(user_id: str, task_id: str, mod_id: str) -> AgentRun:
 
 
 @pytest.mark.parametrize("abort", [False, True])
-def test_admission_uses_native_insert_results_atomically(admission_sessions, monkeypatch, abort):
-    from sqlalchemy.dialects.postgresql import Insert
-    from sqlalchemy.orm import Session
-
+def test_admission_uses_native_insert_results_atomically(
+    admission_sessions, monkeypatch, abort, unknown_postgres_insert_count
+):
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
 
-    original_execute = Session.execute
-
-    def unknown_postgres_insert_count(db, statement, *args, **kwargs):
-        result = original_execute(db, statement, *args, **kwargs)
-        if isinstance(statement, Insert) and statement.table.name == "agent_tasks":
-            # Preserve real PostgreSQL rows/transactions while ensuring no
-            # caller depends on its optional INSERT rowcount. SQLite is unchanged.
-            result.rowcount = -1
-        return result
-
-    monkeypatch.setattr(Session, "execute", unknown_postgres_insert_count)
     factory = admission_sessions
     repo = SQLAlchemyAgentRunRepository(session_factory=factory)
     original = repo.save_in_session
