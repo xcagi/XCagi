@@ -48,15 +48,12 @@ def _handle_personnel_read(
             )
         employee_no = _extract_employee_no(message)
         person_name = _extract_person_name(message)
-        params: list[Any] = []
-        where = "1=1"
-        if employee_no:
-            where = "TRIM(employee_no) = ? OR TRIM(user_id) = ?"
-            params = [employee_no, employee_no]
-        elif person_name:
-            where = "TRIM(employee_name) = ?"
-            params = [person_name]
-        elif re.search(r"我|本人", message):
+        # A number takes precedence over a name. NULL disables an unused filter;
+        # an empty string from a resolved historical record is still an exact match.
+        name_filter = None if employee_no else (person_name or None)
+        number_filter = employee_no or None
+        user_filter = number_filter
+        if not employee_no and not person_name and re.search(r"我|本人", message):
             person = _resolve_person_from_actor(conn, actor)
             if person is None:
                 return _not_executed(
@@ -66,28 +63,21 @@ def _handle_personnel_read(
                     source=source,
                     details={"actor": asdict(actor)},
                 )
-            where = "TRIM(employee_name) = ? AND (TRIM(employee_no) = ? OR TRIM(user_id) = ?)"
-            params = [
-                str(person["employee_name"] or ""),
-                str(person["employee_no"] or ""),
-                str(person["user_id"] or ""),
-            ]
+            name_filter = str(person["employee_name"] or "")
+            number_filter = str(person["employee_no"] or "")
+            user_filter = str(person["user_id"] or "")
         scope, owner_values = _row_scope(conn, "attendance_employees", actor)
-        where = f"({where}) AND {scope}"
-        params.extend(owner_values)
-        # ``where`` is selected only from the constant clauses above; all actor
-        # and message-derived values remain bound parameters.
+        matched = (
+            " FROM attendance_employees WHERE (? IS NULL OR TRIM(employee_name) = ?) "
+            "AND (? IS NULL OR TRIM(employee_no) = ? OR TRIM(user_id) = ?) AND " + scope
+        )
+        params = [name_filter, name_filter, number_filter, number_filter, user_filter, *owner_values]
         rows = conn.execute(
-            "SELECT employee_name, employee_no, department, position, user_id "
-            "FROM attendance_employees WHERE " + where + " ORDER BY employee_name, id LIMIT 50",
+            "SELECT employee_name, employee_no, department, position, user_id"
+            + matched + " ORDER BY employee_name, id LIMIT 50",
             params,
         ).fetchall()
-        total = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM attendance_employees WHERE " + where, params
-            ).fetchone()[0]
-            or 0
-        )
+        total = int(conn.execute("SELECT COUNT(*)" + matched, params).fetchone()[0] or 0)
     except UnverifiedAttendanceOwner:
         return _not_executed(
             intent,

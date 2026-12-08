@@ -89,6 +89,32 @@ def test_upgrade_preserves_data_references_objects_and_owner(migration, tmp_path
             )
 
 
+def test_upgrade_copies_custom_identifiers_and_recomputes_generated_columns(migration, tmp_path):
+    path = tmp_path / "custom.sqlite"
+    legacy_database(path)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE pragma_table_xinfo (local_note TEXT)")
+        db.execute('ALTER TABLE attendance_employees ADD COLUMN "order" TEXT')
+        db.execute('ALTER TABLE attendance_employees ADD COLUMN "returning" TEXT')
+        db.execute('ALTER TABLE attendance_employees ADD COLUMN "nothing" TEXT')
+        db.execute('ALTER TABLE attendance_employees ADD COLUMN "shift ""label""" TEXT')
+        db.execute(
+            'ALTER TABLE attendance_employees ADD COLUMN "display name" TEXT '
+            'GENERATED ALWAYS AS (employee_name || "order") VIRTUAL'
+        )
+        db.execute(
+            'UPDATE attendance_employees SET "order"=?, "returning"=?, "nothing"=?, '
+            '"shift ""label"""=? WHERE id=?', ("1", "retained", "N/A", "morning", 7),
+        )
+    migration.migrate_owner_column(path)
+    with sqlite3.connect(path) as db:
+        row = db.execute(
+            'SELECT "order", "returning", "nothing", "shift ""label""", "display name", owner_user_id '
+            'FROM attendance_employees WHERE id=7'
+        ).fetchone()
+        assert row == ("1", "retained", "N/A", "morning", "Alice1", "SUNBIRD")
+
+
 def test_database_replaced_at_same_path_is_rechecked(migration, tmp_path):
     path = tmp_path / "restored.sqlite"
     legacy_database(path)

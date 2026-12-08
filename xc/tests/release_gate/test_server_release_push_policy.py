@@ -611,13 +611,49 @@ def test_production_deploy_requires_human_environment_approval() -> None:
     assert "Health SHA not converged" in deploy
 
 
+def _merged_maintenance_receipt(sha=None, **flags):
+    return {"result": {
+        "status": "completed_merged",
+        "run_id": "original-run",
+        "policy_decision": {
+            "action": "auto_merged_low_risk",
+            "merge_result": {"ok": True, "merge_commit_sha": sha, **flags},
+        },
+    }}
+
+
 @pytest.mark.parametrize(
-    "mode,outcome,code",
-    [("lost", "unconfirmed", 3), ("complete", "completed", 0), ("wrong_sha", "identity_failed", 6)],
+    "mode,payload,outcome,code,run_id",
+    [
+        ("lost", None, "unconfirmed", 3, ""),
+        ("wrong_sha", None, "identity_failed", 6, ""),
+        ("malformed", [], "unconfirmed", 3, ""),
+        ("partial", {"status": "completed", "run_id": "saved"}, "unconfirmed", 3, "saved"),
+        ("http_error", {"status": "completed", "run_id": "saved"}, "unconfirmed", 3, "saved"),
+        ("control_chars", {"status": "completed", "run_id": "原\x00件\n"}, "completed", 0, "原\x00件\n"),
+        ("flat", {"status": "completed", "run_id": "r"}, "completed", 0, "r"),
+        ("wrapped", {"ok": True, "result": {"status": "completed", "run_id": "r"}}, "completed", 0, "r"),
+        ("requested", {"status": "completed_merge_requested", "run_id": "r"}, "unconfirmed", 3, "r"),
+        ("held", {"status": "completed_held_for_remediation", "run_id": "r"}, "unconfirmed", 3, "r"),
+        ("denied", {"ok": False, "result": {"status": "completed", "run_id": "r"}}, "unconfirmed", 3, "r"),
+        ("failed", {"status": "completed", "success": False, "run_id": "r"}, "unconfirmed", 3, "r"),
+        ("numeric_id", {"status": "completed", "run_id": 7}, "unconfirmed", 3, ""),
+        ("blank_id", {"status": "completed", "run_id": "   "}, "unconfirmed", 3, ""),
+        ("no_policy", {"status": "completed_merged", "run_id": "r"}, "unconfirmed", 3, "r"),
+        ("sha1", _merged_maintenance_receipt("a" * 40), "completed", 0, "original-run"),
+        ("sha256", _merged_maintenance_receipt("a" * 64), "completed", 0, "original-run"),
+        ("zero_sha", _merged_maintenance_receipt("0" * 40), "unconfirmed", 3, "original-run"),
+        ("invalid_sha", _merged_maintenance_receipt("unknown"), "unconfirmed", 3, "original-run"),
+        ("merge_requested", _merged_maintenance_receipt("a" * 40, merge_requested=True),
+         "unconfirmed", 3, "original-run"),
+    ],
 )
-def test_forced_self_maintenance_uses_one_verified_service(tmp_path, mode, outcome, code):
+def test_forced_self_maintenance_uses_one_verified_service(tmp_path, mode, payload, outcome, code, run_id):
     from tempfile import NamedTemporaryFile
 
+    from app.fastapi_routes.admin_control.maintenance import _confirmed_run
+
+    assert _confirmed_run(payload) is (outcome == "completed" or mode in {"partial", "http_error"})
     sha = "a" * 40
     manifest = tmp_path / "release.json"
     manifest.write_text(json.dumps({"git_sha": sha}))
@@ -642,12 +678,14 @@ if url.endswith("/run") and os.environ["MODE"] == "lost":
     print("000", end="")
     sys.exit(28)
 if url.endswith("/run"):
-    payload = {"result": {"run_id": "original-run", "status": "completed"}}
+    payload = json.loads(os.environ["RUN_RECEIPT"])
 else:
     payload = {"ok": True, "current_gate": {"runtime_provenance": {"ok": True}}}
 path.write_text(json.dumps(payload))
 if "-w" in args:
-    print("200", end="")
+    print("409" if url.endswith("/run") and os.environ["MODE"] == "http_error" else "200", end="")
+if url.endswith("/run") and os.environ["MODE"] == "partial":
+    sys.exit(18)  # Headers and valid JSON arrived, but the body transfer did not complete.
 """
     )
     curl.chmod(0o700)
@@ -670,6 +708,7 @@ if "-w" in args:
             env={
                 "PATH": f"{tmp_path}:{os.environ['PATH']}",
                 "MODE": mode,
+                "RUN_RECEIPT": json.dumps(payload),
                 "REQUESTS": str(calls),
                 "MODSTORE_RELEASE_MANIFEST": str(manifest),
             },
@@ -680,10 +719,9 @@ if "-w" in args:
         paths = [json.loads(row) for row in calls.read_text().splitlines()]
         assert sum(path.endswith("/run") for path in paths) == int(mode != "wrong_sha")
         assert len({path.split("/")[2] for path in paths}) == 1
-        if mode == "lost":
+        if outcome == "unconfirmed":
             assert "/status?" in paths[-1]
-        if mode == "complete":
-            assert result["run_id"] == "original-run"
+        assert result["run_id"] == run_id
         assert not Path(reason.name).exists() and not Path(token.name).exists()
     finally:
         Path(reason.name).unlink(missing_ok=True)

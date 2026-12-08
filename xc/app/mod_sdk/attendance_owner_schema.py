@@ -63,7 +63,9 @@ def upgrade_unique_constraints(conn: sqlite3.Connection, table: str) -> None:
     columns = ", ".join(
         quote(row[1]) for row in conn.execute(f"PRAGMA table_xinfo({quote(table)})") if row[6] == 0
     )
-    conn.execute(f"INSERT INTO {quote(staging)} ({columns}) SELECT {columns} FROM {quote(table)}")
+    # Only writable columns participate, in their schema order on both sides.
+    # The fixed destination has the same column order as its original definition.
+    conn.execute(_COPY_UPGRADE_ROWS[table].format(columns=columns))
     conn.execute(f"DROP TABLE {quote(table)}")
     conn.execute(f"ALTER TABLE {quote(staging)} RENAME TO {quote(table)}")
     for name, sql in objects:
@@ -79,11 +81,16 @@ def upgrade_unique_constraints(conn: sqlite3.Connection, table: str) -> None:
 # 历史交付 seed 的归属账号。
 LEGACY_OWNER_USERNAME = "SUNBIRD"
 
-_TABLES = (
-    "attendance_employees",
-    "attendance_departments",
-    "attendance_daily_records",
-)
+_COPY_UPGRADE_ROWS = {
+    "attendance_employees": "INSERT INTO attendance_employees_owner_upgrade SELECT {columns} FROM attendance_employees",
+    "attendance_departments": "INSERT INTO attendance_departments_owner_upgrade SELECT {columns} FROM attendance_departments",
+}
+
+_OWNER_UPDATES = {
+    "attendance_employees": "UPDATE attendance_employees SET owner_user_id=? WHERE owner_user_id=''",
+    "attendance_departments": "UPDATE attendance_departments SET owner_user_id=? WHERE owner_user_id=''",
+    "attendance_daily_records": "UPDATE attendance_daily_records SET owner_user_id=? WHERE owner_user_id=''",
+}
 
 _MIGRATE_LOCK = threading.Lock()
 
@@ -100,7 +107,7 @@ def migrate_owner_column(db_path: Path) -> None:
             conn.execute("PRAGMA foreign_keys=OFF")
             conn.execute("PRAGMA legacy_alter_table=ON")
             conn.execute("BEGIN IMMEDIATE")
-            for table in _TABLES:
+            for table, update_owner in _OWNER_UPDATES.items():
                 has_table = (
                     conn.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
@@ -114,7 +121,6 @@ def migrate_owner_column(db_path: Path) -> None:
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT ''"
                     )
-                    update_owner = f"UPDATE {table} SET owner_user_id = ? WHERE owner_user_id = ''"
                     params = [LEGACY_OWNER_USERNAME]
                     if (
                         table in {"attendance_employees", "attendance_departments"}

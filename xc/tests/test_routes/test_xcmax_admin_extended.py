@@ -1,6 +1,5 @@
 """Comprehensive tests for xcmax_admin — covering _require_market_admin_session,
-_market_admin_proxy, _digest_local_or_proxy, _collect_mod_modules,
-_collect_employee_pack_modules, _inject_digest_api_base, _probe_remote_health_sync,
+_market_admin_proxy, _digest_local_or_proxy, _inject_digest_api_base, _probe_remote_health_sync,
 route handlers, sync endpoints, and other uncovered branches.
 
 Extends the existing test file with additional coverage for uncovered lines.
@@ -24,8 +23,6 @@ from app.fastapi_routes.xcmax_admin import (
     CORE_MODULES,
     REMOTE_HOST,
     REMOTE_PORT,
-    _collect_employee_pack_modules,
-    _collect_mod_modules,
     _inject_digest_api_base,
     _probe_remote_health_sync,
     _release_train_snapshot,
@@ -162,162 +159,6 @@ class TestReleaseTrainSnapshotEdgeCases:
         with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             result = _release_train_snapshot()
             assert "epoch" in result
-
-
-# ---------------------------------------------------------------------------
-# _collect_mod_modules
-# ---------------------------------------------------------------------------
-
-
-class TestCollectModModules:
-    """Tests for _collect_mod_modules."""
-
-    def test_no_mod_manager(self):
-        """When get_mod_manager returns None, should return empty list."""
-        with patch(
-            "app.infrastructure.mods.mod_manager.get_mod_manager",
-            return_value=None,
-        ):
-            result = _collect_mod_modules()
-            assert result == []
-
-    def test_with_mods(self):
-        """When mod_manager has mods, should return formatted list."""
-        mock_meta1 = MagicMock()
-        mock_meta1.name = "TestMod"
-        mock_meta1.version = "1.0"
-
-        mock_meta2 = MagicMock()
-        mock_meta2.name = "AnotherMod"
-        mock_meta2.version = "2.0"
-
-        mock_mgr = MagicMock()
-        mock_mgr._registry = {"test_mod": mock_meta1, "another": mock_meta2}
-
-        with patch(
-            "app.infrastructure.mods.mod_manager.get_mod_manager",
-            return_value=mock_mgr,
-        ):
-            result = _collect_mod_modules()
-            assert len(result) == 2
-            assert result[0]["module_id"] == "test_mod"
-            assert result[0]["source"] == "local"
-            assert result[0]["route"] == "/mod/test_mod"
-            assert result[1]["module_id"] == "another"
-
-    def test_with_empty_registry(self):
-        """When registry is empty, should return empty list."""
-        mock_mgr = MagicMock()
-        mock_mgr._registry = {}
-
-        with patch(
-            "app.infrastructure.mods.mod_manager.get_mod_manager",
-            return_value=mock_mgr,
-        ):
-            result = _collect_mod_modules()
-            assert result == []
-
-    def test_import_error_returns_empty(self):
-        """When import fails, should return empty list."""
-        with patch(
-            "app.infrastructure.mods.mod_manager.get_mod_manager",
-            side_effect=ImportError("no module"),
-        ):
-            result = _collect_mod_modules()
-            assert result == []
-
-    def test_mod_without_name_uses_id(self):
-        """When mod has no name, should use mod_id as display_name."""
-        mock_meta = MagicMock()
-        mock_meta.name = None
-        mock_meta.version = ""
-
-        mock_mgr = MagicMock()
-        mock_mgr._registry = {"my_mod": mock_meta}
-
-        with patch(
-            "app.infrastructure.mods.mod_manager.get_mod_manager",
-            return_value=mock_mgr,
-        ):
-            result = _collect_mod_modules()
-            assert result[0]["display_name"] == "my_mod"
-
-
-# ---------------------------------------------------------------------------
-# _collect_employee_pack_modules
-# ---------------------------------------------------------------------------
-
-
-class TestCollectEmployeePackModules:
-    """Tests for _collect_employee_pack_modules."""
-
-    def test_no_mod_manager(self):
-        """When get_mod_manager returns None, should return empty list."""
-        with patch(
-            "app.infrastructure.mods.mod_manager.get_mod_manager",
-            return_value=None,
-        ):
-            result = _collect_employee_pack_modules()
-            assert result == []
-
-    def test_with_employee_packs(self):
-        """When employee packs exist, should return formatted list."""
-        mock_mgr = MagicMock()
-        mock_mgr.mods_root = "/tmp/mods"
-
-        mock_registry = MagicMock()
-        mock_registry.list_packs.return_value = [
-            {"id": "emp1", "name": "Employee 1", "version": "1.0"},
-            {"id": "emp2", "name": "Employee 2", "version": "2.0"},
-        ]
-
-        with (
-            patch(
-                "app.infrastructure.mods.mod_manager.get_mod_manager",
-                return_value=mock_mgr,
-            ),
-            patch(
-                "app.infrastructure.mods.employee_registry.EmployeeRegistry",
-                return_value=mock_registry,
-            ),
-        ):
-            result = _collect_employee_pack_modules()
-            assert len(result) == 2
-            assert result[0]["module_id"] == "emp1"
-            assert result[0]["source"] == "employee"
-            assert result[0]["display_name"] == "Employee 1"
-
-    def test_employee_pack_without_name(self):
-        """When pack has no name, should use pack_id."""
-        mock_mgr = MagicMock()
-        mock_mgr.mods_root = "/tmp/mods"
-
-        mock_registry = MagicMock()
-        mock_registry.list_packs.return_value = [
-            {"id": "emp1", "version": "1.0"},
-        ]
-
-        with (
-            patch(
-                "app.infrastructure.mods.mod_manager.get_mod_manager",
-                return_value=mock_mgr,
-            ),
-            patch(
-                "app.infrastructure.mods.employee_registry.EmployeeRegistry",
-                return_value=mock_registry,
-            ),
-        ):
-            result = _collect_employee_pack_modules()
-            assert result[0]["display_name"] == "emp1"
-
-    def test_import_error_returns_empty(self):
-        """When import fails, should return empty list."""
-        with patch(
-            "app.infrastructure.mods.mod_manager.get_mod_manager",
-            side_effect=ImportError("no module"),
-        ):
-            result = _collect_employee_pack_modules()
-            assert result == []
 
 
 # ---------------------------------------------------------------------------

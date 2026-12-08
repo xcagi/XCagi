@@ -1301,6 +1301,27 @@ describe('SettingsView – 审计日志', () => {
     wrapper.unmount()
   })
 
+  it('shows the persisted audit actor and supports historical user IDs', async () => {
+    const items = [
+      { action: 'tool.revoked', actor: 'operator' },
+      { action: 'legacy.login', user_id: 17 },
+      { action: 'modern.login', actor: 0, user_id: 17 },
+      { action: 'legacy.logout', actor: null, user_id: 'legacy-operator' },
+      { action: 'unspecified' },
+      { action: 'malformed', actor: { name: 'nested-data' } },
+      { action: 'blank', actor: '  ' },
+      { action: 'unsafe-number', actor: Number.MAX_SAFE_INTEGER + 1 },
+    ]
+    mockAdminAuditApiList.mockResolvedValue({ data: { items, total: items.length, source_status: 'ready' } })
+    const wrapper = await mountSettings()
+    await flushPromises()
+    await wrapper.get('[data-tutorial-id="settings-audit-logs"] button').trigger('click')
+    await flushPromises()
+    const actors = wrapper.findAll('.settings-audit-list__meta').map(row => row.text().split('·')[1]?.trim())
+    expect(actors).toEqual(['operator', '17', '0', 'legacy-operator', '—', '—', '—', '—'])
+    wrapper.unmount()
+  })
+
   it('only labels a recorded boolean audit outcome as success or failure', async () => {
     const outcomes = [true, false, undefined, null, 'false', 1]
     const items = outcomes.map((success, index) =>

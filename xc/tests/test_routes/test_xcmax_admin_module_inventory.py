@@ -98,17 +98,15 @@ class TestCollectModModules:
         assert result[0]["display_name"] == "Test Mod"
         assert result[0]["version"] == "1.0.0"
         assert result[0]["source"] == "local"
+        assert result[0]["route"] == "/mod/mod1"
         assert result[1]["module_id"] == "mod2"
         assert result[1]["display_name"] == "mod2"  # Falls back to mod_id
 
     def test_import_error_returns_empty(self):
         """When import fails, should return empty list."""
-        with (
-            patch(
-                "app.infrastructure.mods.mod_manager.get_mod_manager",
-                side_effect=ImportError("no module"),
-            ),
-            patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (ImportError,)),
+        with patch(
+            "app.infrastructure.mods.mod_manager.get_mod_manager",
+            side_effect=ImportError("no module"),
         ):
             result = admin_routes._collect_mod_modules()
         assert result == []
@@ -144,7 +142,8 @@ class TestCollectEmployeePackModules:
         mock_registry = MagicMock()
         mock_registry.list_packs.return_value = [
             {"id": "pack1", "name": "Pack 1", "version": "1.0"},
-            {"id": "pack2", "name": None, "version": ""},  # Falls back to id
+            {"id": "pack2", "name": None, "version": ""},
+            {"id": "pack3", "version": "2.0"},
         ]
         with (
             patch(
@@ -157,21 +156,19 @@ class TestCollectEmployeePackModules:
             ),
         ):
             result = admin_routes._collect_employee_pack_modules()
-        assert len(result) == 2
+        assert len(result) == 3
         assert result[0]["module_id"] == "pack1"
         assert result[0]["display_name"] == "Pack 1"
         assert result[0]["source"] == "employee"
         assert result[1]["module_id"] == "pack2"
-        assert result[1]["display_name"] == "pack2"  # Falls back to id
+        assert result[1]["display_name"] == "pack2"
+        assert result[2]["display_name"] == "pack3"
 
     def test_import_error_returns_empty(self):
         """When import fails, should return empty list."""
-        with (
-            patch(
-                "app.infrastructure.mods.mod_manager.get_mod_manager",
-                side_effect=ImportError("no module"),
-            ),
-            patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (ImportError,)),
+        with patch(
+            "app.infrastructure.mods.mod_manager.get_mod_manager",
+            side_effect=ImportError("no module"),
         ):
             result = admin_routes._collect_employee_pack_modules()
         assert result == []

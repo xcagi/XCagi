@@ -20,7 +20,7 @@
           <span class="settings-audit-list__action">{{ row.action || '—' }}</span>
           <span class="settings-audit-list__meta">
             {{ row.timestamp || row.ts || '' }}
-            · {{ row.user_id ?? '—' }} ·
+            · {{ auditActor(row) }} ·
             {{ $t(auditOutcomeKey(row.success)) }}
           </span>
         </li>
@@ -48,6 +48,12 @@
 import { SETTINGS_ENTRIES } from './settingsNavigation'
 import type { AuditLogEntry } from '@/api/adminAudit'
 import auditArtSrc from '@/assets/icons/settings/r2c3.png'
+
+function auditActor(row: AuditLogEntry) {
+  const actor = row.actor ?? row.user_id
+  if (typeof actor === 'string' && actor.trim()) return actor
+  return typeof actor === 'number' && Number.isSafeInteger(actor) ? actor : '—'
+}
 
 function auditOutcomeKey(success: unknown) {
   if (typeof success !== 'boolean') return 'settings.auditUnknown'
