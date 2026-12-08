@@ -254,6 +254,11 @@ class EmployeeAgent:
         trusted_context.pop("_management_skill_id", None)
         if user_id:
             trusted_context.setdefault("user_id", user_id)
+        from app.mod_sdk.data_key_audit import employee_admission_denial, is_audit_employee
+
+        if denial := employee_admission_denial(employee_id, trusted_context, payload=payload):
+            return denial
+
         from app.application.employee_runtime.management_skills import management_dispatch_input
 
         try:
@@ -666,6 +671,7 @@ class EmployeeAgent:
                     or solution_task
                     or bool(skill_id)
                     or bool(file_path_fast)
+                    or is_audit_employee(employee_id)
                     or is_deterministic_office_worker(employee_id, handler_list)
                 )
             )

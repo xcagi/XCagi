@@ -1,0 +1,102 @@
+import { expect, it, vi } from 'vitest'
+import { mount } from '../../mods/tools/xcagi-data-key-audit/frontend/src/index.js'
+
+const receipt = () => ({
+  ok: true, json: async () => ({
+    success: true,
+    data: {
+      schema: 'business_key_audit.v1', record_count: 3, verdict: 'review_required',
+      key_columns: ['id', 'site'], record_index_base: 1,
+      missing_key_records: [3], duplicate_groups: [[1, 2]], duplicate_record_count: 2,
+      source_sha256: 'a'.repeat(64), source_modified: false,
+    },
+  }),
+})
+
+function setup(request) {
+  const root = document.createElement('main')
+  const controller = new AbortController()
+  const unmount = mount(root, {request, signal: controller.signal})
+  const [csv, keys] = root.querySelectorAll('textarea')
+  const [run, clear] = root.querySelectorAll('button')
+  const status = root.querySelector('[role=status]')
+  const output = root.querySelector('pre')
+  return {root, csv, keys, run, clear, status, output, close() { controller.abort(); unmount() }}
+}
+
+it('validates input, sends only CSV and key columns, and renders a real response shape', async () => {
+  const request = vi.fn(async () => receipt())
+  const ui = setup(request)
+  ui.run.click()
+  expect(request).not.toHaveBeenCalled()
+  ui.csv.value = 'id,site\n001,A\n001,A\n,B'
+  ui.keys.value = 'id\nsite'
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.status.textContent).toBe('存在异常，待复核'))
+  const [path, init] = request.mock.calls[0]
+  expect(path).toBe('/audit')
+  expect(JSON.parse(init.body)).toEqual({csv_text: ui.csv.value, key_columns: ['id', 'site']})
+  expect(ui.output.textContent).toContain('空主键记录：3')
+  expect(ui.output.textContent).toContain('重复主键组：1、2')
+  request.mockResolvedValueOnce({ok: false, json: async () => ({detail: '无权使用'})})
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.status.textContent).toBe('无权使用'))
+  expect(ui.output.textContent).toBe('')
+  request.mockResolvedValueOnce({ok: true, json: async () => ({success: true, data: {verdict: 'pass'}})})
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.status.textContent).toContain('回执不完整'))
+  expect(ui.output.textContent).toBe('')
+  ui.close()
+})
+
+it('clearing or unmounting never shows a late response or retains input', async () => {
+  let resolve
+  const request = vi.fn(() => new Promise(r => { resolve = r }))
+  const ui = setup(request)
+  ui.csv.value = 'id\n1'
+  ui.keys.value = 'id'
+  ui.run.click()
+  ui.clear.click()
+  resolve(receipt())
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(ui.csv.value).toBe('')
+  expect(ui.output.textContent).toBe('')
+  expect(ui.status.textContent).toBe('')
+  ui.csv.value = 'id\n2'
+  ui.keys.value = 'id'
+  ui.run.click()
+  ui.close()
+  resolve(receipt())
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(ui.root.childElementCount).toBe(0)
+  expect(ui.csv.value).toBe('')
+  expect(ui.output.textContent).toBe('')
+})
+
+it.each([
+  ['false pass', {verdict: 'pass'}],
+  ['wrong columns', {key_columns: ['site', 'id']}],
+  ['out-of-range record', {missing_key_records: [4]}],
+  ['overlapping records', {missing_key_records: [2]}],
+  ['singleton duplicate', {duplicate_groups: [[1]], duplicate_record_count: 1}],
+  ['wrong duplicate count', {duplicate_record_count: 1}],
+  ['repeated ordinal', {duplicate_groups: [[1, 1]]}],
+  ['zero records', {record_count: 0}],
+  ['wrong ordinal base', {record_index_base: 0}],
+  ['invalid group shape', {duplicate_groups: ['12']}],
+  ['non-string digest', {source_sha256: ['a'.repeat(64)]}],
+])('rejects inconsistent audit receipt: %s', async (_, patch) => {
+  const original = await receipt().json()
+  const request = vi.fn(async () => ({ok: true, json: async () => ({
+    ...original, data: {...original.data, ...patch},
+  })}))
+  const ui = setup(request)
+  ui.csv.value = 'id,site\n001,A\n001,A\n,B'
+  ui.keys.value = 'id\nsite'
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.status.textContent).toContain('回执不完整'))
+  expect(ui.output.textContent).toBe('')
+  ui.close()
+})
