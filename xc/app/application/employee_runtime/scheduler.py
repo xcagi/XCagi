@@ -449,6 +449,9 @@ def _due_job_ids() -> list[str]:
 
 
 def _scheduler_loop() -> None:
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.employee_runtime.scheduler_canonical import discover_due_candidates
+
     global _last_error
     logger.info("employee scheduler loop started")
     while not _stop_event.is_set():
@@ -462,11 +465,20 @@ def _scheduler_loop() -> None:
             if _stop_event.wait(30):
                 break
             continue
+        candidates = {}
+        if len(due) > 1:
+            try:
+                candidates = discover_due_candidates(due, get_agent_run_repository())
+            except RECOVERABLE_ERRORS:
+                logger.warning("batch cron discovery unavailable; retrying individual jobs", exc_info=True)
         for job_id in due:
             if _stop_event.is_set():
                 break
             try:
-                run_employee_cron_job(job_id, source="cron")
+                if job_id in candidates:
+                    run_employee_cron_job(job_id, source="cron", _discovery_candidates=candidates[job_id])
+                else:
+                    run_employee_cron_job(job_id, source="cron")
             except RECOVERABLE_ERRORS as exc:
                 _last_error = f"employee cron admission unavailable: {type(exc).__name__}"
                 with _lock:

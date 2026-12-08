@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from app.utils.deployment import env_flag
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .mod_source_paths import resolve_registered_or_source_mod_dir
+from .mod_views_compat import _manifest_config_flag_enabled
 
 PLANNER_BRIDGE_MOD_ID = "xcagi-planner-bridge"
 MOD_PAGE_PREFIX = f"/mod/{PLANNER_BRIDGE_MOD_ID}"
@@ -26,16 +25,7 @@ def is_planner_pages_via_mod_enabled() -> bool:
         return False
     if env_flag("XCAGI_PLANNER_PAGES_VIA_MOD"):
         return True
-    mod_dir = _resolve_mod_dir()
-    if not mod_dir:
-        return False
-    try:
-        cfg = (
-            json.loads((mod_dir / "manifest.json").read_text(encoding="utf-8")).get("config") or {}
-        )
-        return isinstance(cfg, dict) and cfg.get("planner_pages_via_mod") is True
-    except RECOVERABLE_ERRORS:
-        return False
+    return _manifest_config_flag_enabled(_resolve_mod_dir(), "planner_pages_via_mod")
 
 
 def list_planner_pages_registry() -> dict[str, Any]:

@@ -137,7 +137,6 @@ def test_real_adapter_reaps_hung_tool_and_child_then_reuses_executor(tmp_path, b
         runtime_context={"tenant_id": 7},
         timeout_seconds=budget,
     )
-    print({"budget": budget, "result": result, "child_receipt": receipt.exists()})
     assert time.monotonic() - start < budget + 3
     if budget == 2 and not receipt.exists():
         code = result.get("reconciliation_evidence", result).get("error_code")

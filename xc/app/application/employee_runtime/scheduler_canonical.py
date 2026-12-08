@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -737,8 +738,96 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
             row.preference_value = value
 
 
+@dataclass
+class CronDiscoveryCandidates:
+    repository: SQLAlchemyAgentRunRepository
+    registrations: list[int] = field(default_factory=list)
+    tasks: list[int] = field(default_factory=list)
+
+
+def discover_due_candidates(job_ids, repository) -> dict[str, CronDiscoveryCandidates]:
+    """Scan the batch once. Retain SQL row IDs only; reload and authorize at admission."""
+    from app.db.models import UserPreference
+    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+
+    if len(job_ids) < 2 or not isinstance(repository, SQLAlchemyAgentRunRepository):
+        return {}
+    due = {job_id: CronDiscoveryCandidates(repository) for job_id in job_ids}
+    with repository.transaction(read_only=True) as db:
+        registrations = db.query(UserPreference).filter_by(preference_key=_REGISTRATION_KEY)
+        for row in registrations.yield_per(100):
+            key = _registration_payload(row).get("job_id")
+            if isinstance(key, str) and key in due:
+                due[key].registrations.append(row.id)
+
+        source = AgentRunRecord.payload_json
+        records = (
+            db.query(AgentTaskRecord.id)
+            .join(AgentRunRecord, AgentRunRecord.run_id == AgentTaskRecord.active_run_id)
+            .filter(AgentTaskRecord.source == SOURCE)
+        )
+        for task_pk, value in _candidate_job_keys(db, records, source):
+            if value is None:
+                # Unknown or old encodings use the same full decoder as a single job.
+                for candidates in due.values():
+                    candidates.tasks.append(task_pk)
+            elif isinstance(value, str) and value in due:
+                due[value].tasks.append(task_pk)
+    return due
+
+
+def _candidate_job_keys(db, records, source):
+    from sqlalchemy import case, cast, func, select
+    from sqlalchemy.dialects.postgresql import JSON
+    from sqlalchemy.exc import DataError
+
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        value = case((func.json_valid(source) == 1, source), else_="{}")
+        for key in ("metadata", "cron_occurrence", "job_id"):
+            entries = func.json_each(value).table_valued("key", "value", "type", "id")
+            member = entries.c.value if key == "job_id" else case(
+                (entries.c.type == "object", entries.c.value), else_="{}"
+            )
+            # json.loads uses the last duplicate member. json_extract chooses the first.
+            value = (select(member).where(entries.c.key == key).order_by(entries.c.id.desc())
+                     .limit(1).correlate(source.class_).scalar_subquery())
+        yield from records.add_columns(value).yield_per(100)
+        return
+    if dialect == "postgresql":
+        value = cast(source, JSON)[("metadata", "cron_occurrence", "job_id")].astext
+        try:
+            # Buffer only projection IDs until parsing succeeds. If a legacy row
+            # is not valid PostgreSQL JSON, roll back this statement and reread normally.
+            with db.begin_nested():
+                projected = records.add_columns(value).all()
+        except DataError:
+            pass
+        else:
+            yield from projected
+            return
+    for task_pk, payload in records.add_columns(source).yield_per(100):
+        try:
+            data = json.loads(payload)
+            metadata = data.get("metadata") if isinstance(data, dict) else None
+            occurrence = metadata.get("cron_occurrence") if isinstance(metadata, dict) else None
+            value = occurrence.get("job_id") if isinstance(occurrence, dict) else None
+        except (TypeError, ValueError, OverflowError):
+            value = None
+        yield task_pk, value
+
+
+def _candidate_rows(query, column, ids):
+    if ids is None:
+        yield from query.yield_per(100)
+        return
+    for start in range(0, len(ids), 400):
+        yield from query.filter(column.in_(ids[start:start + 400])).yield_per(100)
+
+
 def registered_contexts(
-    job: EmployeeCronJob, repository: SQLAlchemyAgentRunRepository
+    job: EmployeeCronJob, repository: SQLAlchemyAgentRunRepository,
+    candidates: CronDiscoveryCandidates | None = None,
 ) -> list[dict[str, Any]]:
     """Recover server-admitted owners, never an owner named in a pack manifest."""
     from app.db.models import UserPreference
@@ -747,7 +836,12 @@ def registered_contexts(
     with repository.transaction(read_only=True) as db:
         registrations = {}
         contexts = []
-        for row in db.query(UserPreference).filter_by(preference_key=_REGISTRATION_KEY).yield_per(100):
+        if candidates is not None and candidates.repository is not repository:
+            candidates = None
+        preferences = db.query(UserPreference).filter_by(preference_key=_REGISTRATION_KEY)
+        for row in _candidate_rows(
+            preferences, UserPreference.id, candidates.registrations if candidates else None
+        ):
             if not row.user_id.startswith(_REGISTRATION_PREFIX):
                 continue
             item = _registration_payload(row)
@@ -779,20 +873,34 @@ def registered_contexts(
             .join(AgentTaskRecord, AgentTaskRecord.active_run_id == AgentRunRecord.run_id)
             .filter(AgentTaskRecord.source == SOURCE)
         )
-        for record in records.yield_per(100):
-            run = repository._record_to_run(record)
+        legacy = []
+        for record in _candidate_rows(
+            records, AgentTaskRecord.id, candidates.tasks if candidates else None
+        ):
+            run = repository._record_to_run(record, metadata_match=(
+                "cron_occurrence", {"job_id": job.job_id, "employee_id": job.employee_id},
+            ))
             if run is None:
                 continue
             occurrence = run.metadata.get("cron_occurrence") or {}
-            if (
-                occurrence.get("job_id") == job.job_id
-                and occurrence.get("employee_id") == job.employee_id
+            if (occurrence.get("job_id"), occurrence.get("employee_id")) == (
+                job.job_id, job.employee_id,
             ):
                 context = run.metadata["runtime_context"]
                 if (
                     job.weekdays == (1, 2, 3, 4, 5, 6, 7)
                     and weekdays_match(run.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job.weekdays)
-                    and _REGISTRATION_PREFIX + task_id(job, context) not in registrations
                 ):
-                    contexts.append(copy.deepcopy(context))
+                    owner = _REGISTRATION_PREFIX + task_id(job, context)
+                    if owner not in registrations:
+                        legacy.append((owner, context))
+        if candidates and legacy:
+            # A new opt-out after discovery must suppress the old run. Check the
+            # current owner keys in batches rather than opening a query per owner.
+            keys = list({owner for owner, _ in legacy})
+            current = db.query(UserPreference.user_id).filter_by(preference_key=_REGISTRATION_KEY)
+            blocked = {owner for (owner,) in _candidate_rows(current, UserPreference.user_id, keys)}
+        else:
+            blocked = set()
+        contexts.extend(copy.deepcopy(context) for owner, context in legacy if owner not in blocked)
         return contexts

@@ -14,6 +14,7 @@ Redis Stream，连接只按游标跟随，因此跨 worker 的续传不依赖进
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -21,6 +22,8 @@ import threading
 import time
 import uuid
 import weakref
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -28,6 +31,7 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 REPLAY_TTL_SECONDS = int(os.environ.get("XCAGI_CHAT_STREAM_REPLAY_TTL_SECONDS", "1800"))
 REPLAY_MAX_EVENTS = int(os.environ.get("XCAGI_CHAT_STREAM_REPLAY_MAX_EVENTS", "5000"))
 LEASE_TTL_SECONDS = int(os.environ.get("XCAGI_CHAT_STREAM_LEASE_TTL_SECONDS", "30"))
+_LOCAL_PRUNE_INTERVAL_SECONDS = 60.0
 _PREFIX = "chat_stream:replay"
 _STREAM_ID = re.compile(r"^\d+-\d+$")
 
@@ -110,6 +114,31 @@ def _prune_locked(scoped: str | None = None) -> None:
         _events.pop(key, None)
         _status.pop(key, None)
         _touched.pop(key, None)
+
+
+def _prune_expired_local_replays() -> None:
+    with _lock:
+        _prune_locked()
+
+
+async def _local_prune_loop(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=_LOCAL_PRUNE_INTERVAL_SECONDS)
+        except TimeoutError:
+            await asyncio.to_thread(_prune_expired_local_replays)
+
+
+@asynccontextmanager
+async def local_replay_maintenance() -> AsyncIterator[None]:
+    """Reclaim idle local replay buckets for the lifetime of the host."""
+    stop = asyncio.Event()
+    task = asyncio.create_task(_local_prune_loop(stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        await task
 
 
 def append(

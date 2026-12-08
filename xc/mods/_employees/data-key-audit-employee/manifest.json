@@ -1,0 +1,118 @@
+{
+  "id": "data-key-audit-employee",
+  "name": "业务数据主键质检员",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "按授权调用业务数据主键审计模块，针对提交的 CSV 及主键列输出可复验异常记录序号、计数与摘要，不修改业务数据。需同时安装并授权模块。",
+  "artifact": "employee_pack",
+  "scope": "global",
+  "public_listing": false,
+  "dependencies": {
+    "xcagi": ">=1.0.1.0",
+    "xcagi-data-key-audit": ">=1.0.0"
+  },
+  "employee": {
+    "id": "data-key-audit-employee",
+    "label": "业务数据主键质检员",
+    "capabilities": [
+      "data.key_audit"
+    ]
+  },
+  "workflow_employees": [
+    {
+      "id": "data-key-audit-employee",
+      "label": "业务数据主键质检员",
+      "panel_title": "业务数据主键质检员",
+      "panel_summary": "输入 CSV 文本及主键列，返回重复组与空主键的记录序号。",
+      "capabilities": [
+        "data.key_audit"
+      ],
+      "api_base_path": "employees/data-key-audit-employee",
+      "entry_action": "run"
+    }
+  ],
+  "backend": {
+    "entry": "blueprints",
+    "init": "mod_init"
+  },
+  "employee_config_v2": {
+    "identity": {
+      "id": "data-key-audit-employee",
+      "version": "1.0.0",
+      "artifact": "employee_pack",
+      "name": "业务数据主键质检员",
+      "description": "只读审计业务数据主键"
+    },
+    "perception": {
+      "type": "text"
+    },
+    "memory": {
+      "type": "session"
+    },
+    "cognition": {
+      "agent": {
+        "system_prompt": "只执行真实主键审计，不虚构记录；审计完成不等于质量通过。需要提供 CSV 文本和主键列。",
+        "role": {
+          "name": "业务数据主键质检员",
+          "persona": "数据质量审核",
+          "tone": "professional",
+          "expertise": [
+            "数据主键审计"
+          ]
+        },
+        "behavior_rules": [
+          "仅分析明确提交的数据；不读取源库，不删除或合并数据。",
+          "必须使用真实模块结果，存在异常时标记待复核。"
+        ],
+        "model": {
+          "provider": "auto",
+          "model_name": "auto",
+          "temperature": 0.1,
+          "max_tokens": 1000
+        }
+      },
+      "skills": [
+        {
+          "name": "data.key_audit",
+          "brief": "检查重复业务主键及空主键并给出记录序号。"
+        }
+      ]
+    },
+    "collaboration": {
+      "workflow": {
+        "workflow_id": 0,
+        "name": "业务数据主键质检员"
+      }
+    },
+    "workspace_policy": {
+      "read_only": true
+    },
+    "tools": [],
+    "actions": {
+      "handlers": [
+        "direct_python"
+      ],
+      "direct_python": {
+        "module": "data_key_audit_employee",
+        "action": "audit",
+        "execution_mode": "deterministic",
+        "read_only": true
+      }
+    }
+  },
+  "actions": {
+    "handlers": [
+      "direct_python"
+    ],
+    "direct_python": {
+      "module": "data_key_audit_employee",
+      "action": "audit",
+      "execution_mode": "deterministic",
+      "read_only": true
+    }
+  },
+  "tags": [
+    "数据质量",
+    "CSV"
+  ]
+}
