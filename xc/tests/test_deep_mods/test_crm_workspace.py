@@ -12,7 +12,7 @@ from app.db.models.user import Session as LoginSession
 from app.fastapi_routes.mod_runtime_frontend import router as runtime_router
 from app.infrastructure.mods.install_receipts import mark_runtime_loaded
 from app.mod_sdk.mods_bus import import_mod_backend_py
-from tests.test_deep_mods.runtime_browser import run_installed_workspace
+from tests.test_deep_mods.runtime_browser import run_signed_workspace_in_chromium
 
 MOD = "xcagi-crm"
 PREFIX = f"/api/mod/{MOD}"
@@ -100,7 +100,9 @@ def test_ownership_receipt_and_rbac(workspace, mod_accounts, signed_runtime_mod)
 
 
 def test_signed_workspace_in_chromium(workspace, tmp_path):
-    run_installed_workspace(workspace, tmp_path, MOD, "crm_workspace_browser.cjs")
+    run_signed_workspace_in_chromium(
+        workspace, tmp_path, MOD, Path(__file__).with_name("crm_workspace_browser.cjs")
+    )
 
 
 def test_won_quote_retry_reports_committed_erp_cancellation(workspace, mod_accounts):

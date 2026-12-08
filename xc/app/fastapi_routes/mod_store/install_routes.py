@@ -25,7 +25,7 @@ class InstallRoutes:
         @router.post("/upload", response_model=ModStoreInstallResult)
         async def mod_store_upload(
             request: Request,
-            file: UploadFile = File(..., description="Mod 包文件 (.xcemp 或 .zip)"),
+            file: UploadFile = File(..., description="Mod 包文件 (.xcmod、.xcemp 或 .zip)"),
             activate: bool | None = Query(None, description="安装后是否立即激活"),
             form_activate: bool | None = Form(None, alias="activate"),
         ) -> ModStoreInstallResult:
@@ -33,7 +33,7 @@ class InstallRoutes:
 
             进化状态闭环（2026-07-20）：
               - 接受 multipart/form-data 文件上传（最大 100MB）
-              - 校验文件扩展名（.xcemp / .zip）
+              - 校验文件扩展名（.xcmod / .xcemp / .zip）
               - 落地到临时文件后调用 ``mod_manager.install_mod_package``
               - 返回安装结果（含 manifest 元数据）
             """

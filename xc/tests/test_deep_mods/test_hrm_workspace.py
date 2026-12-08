@@ -16,7 +16,7 @@ from app.fastapi_routes.mods_routes import get_mods_router
 from app.infrastructure.mods import mod_manager
 from app.infrastructure.mods.registry import ModRegistry
 from app.mod_sdk.mods_bus import import_mod_backend_py
-from tests.test_deep_mods.runtime_browser import run_installed_workspace
+from tests.test_deep_mods.runtime_browser import run_signed_workspace_in_chromium
 
 MOD = "xcagi-hrm"
 API = f"/api/mod/{MOD}"
@@ -208,4 +208,4 @@ def test_hrm_installation_requires_compatible_host(monkeypatch):
 
 
 def test_signed_hrm_workspace_in_chromium(hrm, tmp_path):
-    run_installed_workspace(hrm[0], tmp_path, MOD, "hrm_workspace_browser.cjs")
+    run_signed_workspace_in_chromium(hrm[0], tmp_path, MOD, Path(__file__).with_name("hrm_workspace_browser.cjs"))

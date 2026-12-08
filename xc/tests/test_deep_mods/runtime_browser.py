@@ -1,5 +1,6 @@
-"""Exercise an installed Mod through the desktop runtime SDK in Chromium."""
+"""Run a signed Mod in Chromium through the real client SDK and a listening HTTP server."""
 
+import json
 import os
 import shutil
 import socket
@@ -10,16 +11,14 @@ from pathlib import Path
 import pytest
 from fastapi.responses import HTMLResponse, Response
 
-XC = Path(__file__).resolve().parents[2]
 
-
-def run_installed_workspace(workspace, tmp_path, mod_id, script):
+def run_signed_workspace_in_chromium(workspace, tmp_path, mod_id, runner):
     """Mount the signed JS and use the actual host SDK against a listening API."""
     import uvicorn
 
     node = shutil.which("node")
     browser = os.environ.get("CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
-    frontend = XC / "frontend"
+    frontend = Path(__file__).resolve().parents[2] / "frontend"
     if not node or not browser or not (frontend / "node_modules/playwright/package.json").exists():
         pytest.skip("Requires frontend npm dependencies and Chromium")
     if subprocess.run([browser, "--version"], capture_output=True).returncode:
@@ -29,7 +28,7 @@ def run_installed_workspace(workspace, tmp_path, mod_id, script):
     # actual runtime loader, request scoping, fetch and CSRF implementation.
     account = tmp_path / "account-store.js"
     account.write_text(
-        "export const LS_MARKET_USER_JSON = 'runtime-browser-test'; "
+        "export const LS_MARKET_USER_JSON = 'runtime-mod-browser-test'; "
         "export const getRuntimeTenantStorageScopeInput = () => ({tenantId: 1});"
     )
     subprocess.run(
@@ -58,13 +57,13 @@ def run_installed_workspace(workspace, tmp_path, mod_id, script):
             """
 <main id="mount"></main><script type="module">
 import {loadRuntimeMod, createRuntimeModSdk} from '/host-sdk.js'
-const response = await fetch('/api/mods/runtime/__MOD_ID__')
+const response = await fetch('/api/mods/runtime/' + MOD_ID)
 const {data} = await response.json()
 const mod = await loadRuntimeMod(data)
 const controller = new AbortController()
 window.dispose = await mod.mount(document.querySelector('#mount'),
   createRuntimeModSdk(data, {path: data.routes[0].path, query:{}}, controller.signal, () => {}))
-</script>""".replace("__MOD_ID__", mod_id)
+</script>""".replace("MOD_ID", json.dumps(mod_id))
         )
 
     with socket.socket() as sock:
@@ -75,7 +74,6 @@ window.dispose = await mod.mount(document.querySelector('#mount'),
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:
-            runner = Path(__file__).with_name(script)
             subprocess.run([node, str(runner), url, browser], cwd=frontend, check=True, timeout=65)
         finally:
             server.should_exit = True

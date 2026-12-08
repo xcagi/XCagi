@@ -89,6 +89,8 @@
     "/api/system"
   ],
   "protected_client_mod_ids": [
+    "xcagi-mes",
+    "xcagi-oa",
     "xcagi-hrm",
     "xcagi-crm",
     "xcagi-crm-after-sales",
