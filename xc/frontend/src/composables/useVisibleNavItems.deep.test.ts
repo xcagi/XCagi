@@ -19,7 +19,9 @@ vi.mock('@/stores/mods', async () => {
   const { ref } = await import('vue')
   return {
     useModsStore: () => {
-      const mods = ref([{ id: 'mod-1', name: 'Mod1' }])
+      const mods = ref([{ id: 'mod-1', name: 'Mod1', ...(account.admin ? {
+        menu_overrides: [{ key: 'chat', hidden: true, icon: 'fa-briefcase' }],
+      } : {}) }])
       return {
         mods,
         modsForUi: mods,
@@ -109,6 +111,15 @@ describe('useVisibleNavItems deep', () => {
       { routeName: 'workflow-employee-space', name: '员工工作空间' },
       { routeName: 'workflow-employee-stitch-full', name: '员工图谱' },
     ])
+  })
+
+  it('keeps customer MOD menus and overrides out of the administrator navigation', () => {
+    account.admin = true
+    const { menuItems, visibleNavItems, coreMenuOverrides } = useVisibleNavItems()
+    expect(coreMenuOverrides.value.size).toBe(0)
+    expect(menuItems.value.some(item => item.key === 'chat')).toBe(true)
+    expect(menuItems.value.some(item => item.modId || item.key === 'mod-chat')).toBe(false)
+    expect(visibleNavItems.value.some(item => item.modId || item.key === 'mod-chat')).toBe(false)
   })
 
   it('preserves tenant-member permission filtering for employee surfaces', () => {

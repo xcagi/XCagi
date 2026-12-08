@@ -87,7 +87,7 @@
   #app .admin-screen > .page-content > .admin-pane { flex:1 1 0; align-content:start; }
   #app .admin-screen > .page-content > :not(.admin-pane) { flex-shrink:0; }
   #app .admin-tab-bar { flex-wrap:nowrap; overflow-x:auto; white-space:nowrap; }
-  #app .admin-tab-panel > :is(.autonomy-tab,.automation-policy-panel,.admin-orders-tab,.xcmax-admin-duty,.xcmax-admin-infra) { display:flex; flex-direction:column; height:100%; min-height:0; overflow:auto; }
+  #app .admin-tab-panel > :is(.autonomy-tab,.automation-policy-panel,.admin-orders-tab,.xcmax-admin-ops,.xcmax-admin-infra) { display:flex; flex-direction:column; height:100%; min-height:0; overflow:auto; }
   #app :is(.autonomy-tab,.automation-policy-panel) > .admin-pane { flex:1 1 0; }
   #app :is(.autonomy-tab,.automation-policy-panel) > :not(.admin-pane) { flex-shrink:0; }
   #app .autonomy-metrics { display:grid; gap:12px; }
@@ -140,7 +140,6 @@
   #app :is(.xcmax-admin-infra,.xcmax-admin-ops,.admin-orders-tab) { display:flex; flex-direction:column; min-height:0; }
   #app :is(.xcmax-admin-infra,.xcmax-admin-ops,.admin-orders-tab) > .admin-pane { flex:1 1 0; }
   #app :is(.xcmax-admin-infra,.xcmax-admin-ops,.admin-orders-tab) > :not(.admin-pane) { flex-shrink:0; }
-  #app .xcmax-admin-duty > .xcmax-admin-ops { flex:1 1 0; overflow:hidden; }
   #app .admin-entitlements-view :is(.admin-user-detail,.admin-create-account) { flex:1 1 0; min-height:0; overflow:auto; }
   #app .admin-entitlements-view .admin-user-detail__head { position:sticky; top:0; z-index:2; background:#fff; padding:12px 0; }
   #app .admin-entitlements-view .admin-user-grid { align-content:start; }

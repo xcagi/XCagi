@@ -191,6 +191,9 @@ describe('MainLayout.vue', () => {
       await wrapper.get('.sidebar-chat').trigger('click')
       await wrapper.get('.sidebar-chat').trigger('click')
       expect(navigation).toHaveBeenCalledTimes(1)
+      // Do not hide the current content while deferring its replacement.
+      expect(wrapper.get('.route-content [role="status"]').isVisible()).toBe(true)
+      expect(wrapper.get('.current-page').isVisible()).toBe(false)
       await vi.advanceTimersByTimeAsync(280)
       expect(wrapper.get('.route-content [role="status"]').text()).toContain('正在打开「')
       expect(wrapper.find('.top-bar [role="status"]').exists()).toBe(false)

@@ -133,8 +133,16 @@
           <p class="xc2-eyebrow">验证中心</p>
           <h1 class="xc2-h1" style="font-size: clamp(32px, 4.4vw, 50px)">产品声称，要有实机证据</h1>
           <p class="xc2-lead">
-            查看 Windows 安装与升级检查、Windows 和 macOS 安装包的历史下载校验记录。每项结果都标有版本和日期。
+            查看当前官方下载清单，以及带版本和日期的 Windows 安装、升级检查和历史整包下载校验记录。
           </p>
+          <article id="current-verification" class="xc-plat-card" style="margin-top: 24px; overflow-wrap: anywhere">
+<h2>当前安装包发布清单</h2>
+<p>实时读取官方下载清单，核对版本、构建身份、文件大小与 SHA-256。清单一致不等于已完成实机安装、升级或自动更新验收；实机验证以独立公开原件为准。</p>
+<p id="current-evidence-status" role="status" aria-live="polite">启用 JavaScript 后读取当前发布清单，也可直接查看官方原件。</p>
+<ul id="current-evidence-files"></ul>
+<p><a href="/download-release.json">查看官方发布指针</a> · <a href="/download">查看下载中心</a></p>
+<button type="button" class="xc2-btn xc2-btn--ghost" id="retry-current-evidence" hidden>重新读取最新资料</button>
+</article>
           <!-- BEGIN VERIFIED HISTORY -->
 <article id="verified-history" class="xc-plat-card">
 <h2>已公开的验证记录</h2>
@@ -188,6 +196,73 @@
 
     <script src="./main.js?v=20261208advisor2"></script>
     <script src="/release-data.js"></script>
+    <script>
+      ;(function () {
+        const status = document.getElementById('current-evidence-status')
+        const list = document.getElementById('current-evidence-files')
+        const retry = document.getElementById('retry-current-evidence')
+        const platforms = [
+          ['win', 'x64', 'Windows x64'],
+          ['mac', 'arm64', 'macOS Apple Silicon'],
+          ['mac', 'x64', 'macOS Intel'],
+          ['android', '', 'Android'],
+          ['ios', '', 'iOS'],
+          ['harmony', '', 'HarmonyOS'],
+        ]
+        async function refreshCurrentEvidence() {
+          if (retry.disabled) return
+          retry.disabled = true
+          list.replaceChildren()
+          status.textContent = '正在读取当前发布清单…'
+          try {
+            const api = window.XCReleaseData
+            if (!api) throw new Error('Release reader unavailable')
+            const snapshot = await api.readSnapshot()
+            const { pointer, manifest, windowsHotfix } = snapshot
+            const current = api.view(pointer, manifest, windowsHotfix)
+            const rows = []
+            for (const [platform, arch, label] of platforms) {
+              const artifact = current.entry(platform, arch)
+              if (!artifact) continue
+              const version = platform === 'android' ? current.androidVersion : current.version
+              rows.push({ label, artifact, version })
+            }
+            const interim = current.interim()
+            if (interim) rows.push({ label: 'Windows x64 临时手动下载（不进入自动更新）', artifact: interim.artifact, version: interim.version })
+            const elements = rows.map(({ label, artifact, version }) => {
+              const row = document.createElement('li')
+              const hash = document.createElement('code')
+              hash.textContent = artifact.sha256
+              row.append(label + ' · v' + version + ' · ' + artifact.filename + ' · ' + artifact.size + ' 字节 · SHA-256：', hash)
+              return row
+            })
+            list.replaceChildren(...elements)
+            if (!pointer) {
+              status.textContent = '最新正式发布指针暂时无法读取。' +
+                (interim ? '下方仅为单独核对的临时下载包。' : '请重试；历史验证记录仍可查看。')
+            } else if (pointer.release_ready === false) {
+              status.textContent = '当前正式发布指针尚未就绪，不将候选版本标记为已验证。'
+            } else if (!manifest || !rows.some(row => !row.label.includes('临时手动下载'))) {
+              status.textContent = '正式发布清单缺失、未就绪或身份不一致，暂不能确认当前正式安装包。'
+            } else {
+              status.textContent = '已核对当前发布清单 v' + current.version + ' 的制品身份与摘要；实机验收状态仍以对应独立记录为准。'
+            }
+          } catch {
+            list.replaceChildren()
+            status.textContent = '最新发布资料暂时无法读取，请重试；历史验证记录仍可查看。'
+          } finally {
+            retry.disabled = false
+          }
+        }
+        retry.hidden = false
+        retry.addEventListener('click', () => {
+          if (!window.XCReleaseData) window.location.reload()
+          else refreshCurrentEvidence()
+        })
+        window.addEventListener('online', refreshCurrentEvidence)
+        refreshCurrentEvidence()
+      })()
+    </script>
     <script>
       ;(function () {
         const details = document.getElementById('download-evidence')
