@@ -60,3 +60,83 @@ def test_bad_money_and_cross_record_reference(tmp_path):
     with closing(business.connect(tmp_path / "test.db")) as conn:
         with pytest.raises(HTTPException):
             business.check_links(conn, section, {"project": "absent"})
+
+
+@pytest.mark.parametrize("kind", ["money", "positive", "percent"])
+@pytest.mark.parametrize("value", [
+    "1e1000000", "-1e1000000", "1e-1000000", "NaN", "sNaN", "Infinity",
+    "1000000000000", "-1", "1.0000001",
+])
+def test_shared_decimal_invalid_values_return_field_error(kind, value):
+    section = {"fields": [{"key": "amount", "label": "金额", "type": kind}]}
+    with pytest.raises(HTTPException) as error:
+        business.validate_fields(section, {"amount": value})
+    assert error.value.status_code == 422
+    assert error.value.detail == "金额格式或范围不合法"
+
+
+@pytest.mark.parametrize("kind,value,expected", [
+    ("money", "999999999999", "999999999999"), ("money", "1.23", "1.23"),
+    ("money", "0", "0"), ("positive", "999999999999", "999999999999"),
+    ("positive", "1e-6", "0.000001"), ("percent", "100", "100"),
+    ("percent", "0", "0"), ("percent", "1e-6", "0.000001"),
+])
+def test_shared_decimal_legal_boundaries(kind, value, expected):
+    section = {"fields": [{"key": "amount", "label": "金额", "type": kind}]}
+    assert business.validate_fields(section, {"amount": value}) == {"amount": expected}
+
+
+@pytest.mark.parametrize("kind,value", [("money", "1.001"), ("positive", "0"), ("percent", "100.01")])
+def test_shared_decimal_original_type_limits(kind, value):
+    section = {"fields": [{"key": "amount", "label": "金额", "type": kind}]}
+    with pytest.raises(HTTPException) as error:
+        business.validate_fields(section, {"amount": value})
+    assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize("section_id,field,valid,data", [
+    ("costs", "amount", "12.34", {"project": "P1", "category": "材料", "erp_ref": "PO1"}),
+    ("progress", "percent", "25", {"project": "P1", "milestone": "节点", "due": "2026-12-08"}),
+])
+def test_shared_decimal_http_rejects_overflow_before_writing(
+    tmp_path, monkeypatch, section_id, field, valid, data
+):
+    from types import SimpleNamespace
+
+    mod_id = "construction-engineering-industry"
+    path = ROOT / "mods" / "industry" / mod_id / "manifest.json"
+    monkeypatch.setattr(business, "get_mod_context", lambda request: SimpleNamespace(mod_id=mod_id))
+    monkeypatch.setattr(business, "get_logged_in_user", lambda request: object())
+    tenant = ["tenant:1"]
+    monkeypatch.setattr(business, "enterprise_intelligence_scope", lambda user: (tenant[0], True))
+    monkeypatch.setattr(
+        business, "owner_workspace",
+        lambda mid, owner_id: SimpleNamespace(
+            file_path=lambda name: tmp_path / owner_id.replace(":", "-") / mid / name
+        ),
+    )
+    app = FastAPI()
+    business.register_workspace_routes(app, mod_id, path)
+    client = TestClient(app)
+    prefix = f"/api/mod/{mod_id}/workspace"
+    project = {"code": "P1", "title": "测试项目", "data": {
+        "site": "工地", "customer_ref": "C1", "start": "2026-12-08", "finish": "2026-12-09",
+    }}
+    assert client.post(prefix + "/projects", json=project).status_code == 201
+    endpoint = prefix + "/" + section_id
+    for value in ("1e1000000", "-1e1000000"):
+        response = client.post(endpoint, json={
+            "code": "A1", "title": "测试登记", "data": {**data, field: value},
+        })
+        assert response.status_code == 422
+        assert "格式或范围不合法" in response.json()["detail"]
+    assert client.get(endpoint).json()["records"] == []
+    with closing(sqlite3.connect(tmp_path / "tenant-1" / mod_id / "business.db")) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM business_records WHERE section=?", (section_id,),
+        ).fetchone()[0] == 0
+    payload = {"code": "A1", "title": "测试登记", "data": {**data, field: valid}}
+    assert client.post(endpoint, json=payload).status_code == 201
+    assert len(client.get(endpoint).json()["records"]) == 1
+    tenant[0] = "tenant:2"
+    assert client.get(endpoint).json()["records"] == []
