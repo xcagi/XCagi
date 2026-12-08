@@ -87,6 +87,8 @@ const copied = ref(false) // 复制反馈状态
 const expiresAt = ref(0)
 const nowSec = ref(Math.floor(Date.now() / 1000))
 
+let active = false
+let feedbackTimer: ReturnType<typeof setTimeout> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -117,23 +119,25 @@ const connectionStatusText = computed(() => {
 async function refreshPairingStatus() {
   try {
     const res = await apiFetch('/api/desktop/mobile-pairing-status')
-    if (!res.ok) return
+    if (!active || !res.ok) return
     const data = (await res.json()) as {
       paired?: boolean
       mobileUsername?: string
       lastRelaySyncAt?: number
     }
+    if (!active) return
     pairingStatusPaired.value = Boolean(data.paired)
     pairingStatusMobileUsername.value = String(data.mobileUsername || '')
     pairingStatusLastSyncAt.value = Number(data.lastRelaySyncAt || 0)
   } catch {
     // 状态查询失败不影响二维码展示。
   } finally {
-    pairingStatusLoaded.value = true
+    if (active) pairingStatusLoaded.value = true
   }
 }
 
 function clearTimers() {
+  if (feedbackTimer) clearTimeout(feedbackTimer)
   if (countdownTimer) {
     clearInterval(countdownTimer)
     countdownTimer = null
@@ -156,16 +160,18 @@ async function renderPayload(payload: PairingPayload) {
   if (window.xcagiDesktop && (payload.qr_json?.kind !== 'xcagi_relay_pairing' || !payload.qr_json.code || !payload.qr_json.relay_id)) {
     throw new Error(t('settings.mobilePairingUnavailable'))
   }
+  const url = await QRCode.toDataURL(buildPairingQrText(payload), {
+    width: 220,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+  })
+  if (!active) return
   pairingNonce.value = payload.nonce
   pairingShortCode.value = payload.qr_json?.kind === 'xcagi_relay_pairing'
     ? String(payload.qr_json.code || '').trim()
     : ''
   expiresAt.value = Number(payload.exp || 0)
-  qrDataUrl.value = await QRCode.toDataURL(buildPairingQrText(payload), {
-    width: 220,
-    margin: 1,
-    errorCorrectionLevel: 'M',
-  })
+  qrDataUrl.value = url
   errorMessage.value = ''
   scheduleAutoRefresh()
 }
@@ -174,6 +180,7 @@ async function copyCode() {
   try {
     await navigator.clipboard.writeText(pairingShortCode.value || pairingNonce.value)
   } catch {
+    if (!active) return
     // fallback
     const ta = document.createElement('textarea')
     ta.value = pairingShortCode.value || pairingNonce.value
@@ -182,36 +189,43 @@ async function copyCode() {
     document.execCommand('copy')
     document.body.removeChild(ta)
   }
+  if (!active) return
   copied.value = true
-  setTimeout(() => {
+  if (feedbackTimer) clearTimeout(feedbackTimer)
+  feedbackTimer = setTimeout(() => {
     copied.value = false
   }, 1500)
 }
 
 async function refreshQr() {
+  if (!active || loading.value) return
   loading.value = true
   errorMessage.value = ''
   try {
     const desktopPayload = await loadDesktopPairingPayload()
+    if (!active) return
     if (desktopPayload) {
       await renderPayload(desktopPayload)
       return
     }
 
     const hint = await fetchHostDiscoverHint()
+    if (!active) return
     const port = resolveReachablePairingPort(Number(hint.api_port || 0))
     const host = resolvePairingHost()
     const payload = applyDevProxyReachablePort(await issueMobilePairing(host, port))
-    await renderPayload(payload)
+    if (active) await renderPayload(payload)
   } catch (error: unknown) {
+    if (!active) return
     qrDataUrl.value = ''
     errorMessage.value = error instanceof Error ? error.message : t('settings.mobilePairingGenerateFailed')
   } finally {
-    loading.value = false
+    if (active) loading.value = false
   }
 }
 
 onMounted(() => {
+  active = true
   countdownTimer = setInterval(() => {
     nowSec.value = Math.floor(Date.now() / 1000)
   }, 1000)
@@ -223,6 +237,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  active = false
   clearTimers()
   if (statusPollTimer) {
     clearInterval(statusPollTimer)
