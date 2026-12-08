@@ -425,6 +425,7 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     Map<String, String> query = const {},
     String? baseUrl,
     String? authToken,
+    MobileSessionData? requestSession,
   }) async {
     final uri = _buildUri(path, query, baseUrl: baseUrl);
     final request =
@@ -434,7 +435,7 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     request.headers.set('X-XCAGI-Client', _config.clientPlatform);
     request.headers.set('X-XCAGI-SKU', MobileBuildConfig.productSku);
 
-    final session = await loadSession();
+    final session = requestSession ?? await loadSession();
     final explicitAuthorization = authToken?.trim() ?? '';
     if (explicitAuthorization.isNotEmpty) {
       request.headers.set(
