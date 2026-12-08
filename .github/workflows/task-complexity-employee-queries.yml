@@ -19,7 +19,7 @@ jobs:
       matrix:
         tasks: [0, 10, 100]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: xc

@@ -20,7 +20,6 @@ from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_application.test_employee_catalog_contract_facts import PERMISSIONS, _ledger, _run
 
-
 HISTORY_TABLES = re.compile(
     r"\b(?:from|join)\s+(?:agent_runs|agent_tasks|agent_task_executions|agent_task_workers)\b",
     re.IGNORECASE,
@@ -74,9 +73,9 @@ def test_delegation_existence_does_not_read_employee_task_history(
     for index in range(task_count):
         _run(ledger, f"catalog-benchmark-{index}", employee=EMPLOYEE)
     original = capability_catalog.available_employees
-    assert [row["employee_id"] for row in original(binding.context, include_execution_facts=False)] == [
-        EMPLOYEE
-    ]
+    assert [
+        row["employee_id"] for row in original(binding.context, include_execution_facts=False)
+    ] == [EMPLOYEE]
     counts = {"total_selects": 0, "history_selects": 0}
 
     def count_select(connection, cursor, statement, parameters, context, executemany):
@@ -139,6 +138,7 @@ def test_delegation_existence_does_not_read_employee_task_history(
 def test_delegation_remains_closed_when_admission_fails(employee_account, reason):
     from app.application.employee_runtime import loader
     from app.db.models.permission import Role
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
     from app.mod_sdk.duty_roster import retired_duty_employee_ids
     from app.mod_sdk.employee_tool_registry import invalidate_employee_tool_cache
 
@@ -149,7 +149,9 @@ def test_delegation_remains_closed_when_admission_fails(employee_account, reason
         revoked = {"missing_list": "employee.list", "missing_execute": "employee.execute"}[reason]
         with actor.factory.begin() as db:
             role = db.query(Role).filter_by(name="user").one()
-            role.permissions = [permission for permission in role.permissions if permission.code != revoked]
+            role.permissions = [
+                permission for permission in role.permissions if permission.code != revoked
+            ]
     elif reason == "wrong_tenant":
         binding = _binding(actor, context={**actor.context, "tenant_id": str(actor.tenant_id + 1)})
     elif reason == "retired":
@@ -164,7 +166,8 @@ def test_delegation_remains_closed_when_admission_fails(employee_account, reason
         receipt = ledger.installed / ".xcagi-install-receipt.json"
         receipt.write_text(json.dumps({"signature_verified": False}), encoding="utf-8")
         assert loader.verify_direct_python_pack_trust(ledger.installed) == (
-            False, "missing_verified_install_receipt"
+            False,
+            "missing_verified_install_receipt",
         )
     elif reason == "no_runtime":
         shutil.rmtree(ledger.installed / "backend")
@@ -172,7 +175,18 @@ def test_delegation_remains_closed_when_admission_fails(employee_account, reason
         assert not loader.pack_has_direct_python_runtime(ledger.installed)
 
     invalidate_employee_tool_cache()
-    assert capability_catalog.available_employees(binding.context) == []
-    assert capability_catalog.available_employees(binding.context, include_execution_facts=False) == []
+    for detailed in (True, False):
+        if reason == "wrong_tenant":
+            with pytest.raises(AgentModAuthorizationError):
+                capability_catalog.available_employees(
+                    binding.context, include_execution_facts=detailed
+                )
+        else:
+            assert (
+                capability_catalog.available_employees(
+                    binding.context, include_execution_facts=detailed
+                )
+                == []
+            )
     result = assess_task(XiaoxToolBridge, binding, {})
     assert result["success"] and result["host_facts"]["can_delegate"] is False
