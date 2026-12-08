@@ -1,5 +1,5 @@
 // 认证 / 账户域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
-import { authRequest, req, setTokensFromAuthResponse, type AuthResponse } from './shared'
+import { authRequest, req, setTokensFromAuthResponse, type AuthResponse } from '../shared'
 
 export const authEndpoints = {
   register: async (username: string, password: string, email: string, verificationCode = '') => {

@@ -1,6 +1,6 @@
 // 工作台会话 / TTS 域端点（自 legacyMonolith.ts 拆分，方法体保持不变）
 import { requestBlob, requestStreamBlob } from '../../infrastructure/http/client'
-import { req } from './shared'
+import { req } from '../shared'
 
 export const workbenchEndpoints = {
   workbenchResearchContext: (body: unknown) => req('/api/workbench/research-context', { method: 'POST', body: JSON.stringify(body) }),
