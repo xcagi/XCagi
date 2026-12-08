@@ -35,6 +35,25 @@ def _epoch_from_iso(value: str) -> int:
         return int(time.time())
 
 
+def _relay_port(value: Any) -> int | None:
+    """Return 0 for an unspecified port, None for an invalid advertised port."""
+    if value is None or value == "":
+        return 0
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        digits = value.strip()
+        if not digits.isascii() or not digits.isdecimal():
+            return None
+        digits = digits.lstrip("0") or "0"
+        if len(digits) > 5:
+            return None
+        value = int(digits)
+    if isinstance(value, int) and 0 <= value <= 65535:
+        return value
+    return None
+
+
 def _json_dumps(value: Any) -> str:
     return json.dumps(value if isinstance(value, (dict, list)) else {}, ensure_ascii=False)
 

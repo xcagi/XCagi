@@ -15,6 +15,10 @@ Schema = Callable[[Session], None]
 Projection = Callable[[Payload], Payload]
 
 
+class RelayInvalidPort(ValueError):
+    """The desktop advertised an invalid local endpoint port."""
+
+
 class RelayTaskConflict(ValueError):
     """A stable request identity is already bound to a different relay task."""
 

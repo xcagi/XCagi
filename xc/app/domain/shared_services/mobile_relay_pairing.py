@@ -10,11 +10,12 @@ from typing import Any, cast
 from sqlalchemy import text
 from sqlalchemy.engine import CursorResult
 
-from app.application.mobile_relay_ports import PairingPorts
+from app.application.mobile_relay_ports import PairingPorts, RelayInvalidPort
 from app.domain.shared_services.mobile_relay_utils import (
     _epoch_from_iso,
     _json_dumps,
     _public_base_url,
+    _relay_port,
     _row_dict,
     _token_hash,
     _utc_after,
@@ -36,6 +37,12 @@ class RelayPairing:
         public_key: str = "",
         ttl_seconds: int = 24 * 3600,
     ) -> dict[str, Any]:
+        normalized_capabilities = dict(capabilities or {})
+        if "port" in normalized_capabilities:
+            port = _relay_port(normalized_capabilities["port"])
+            if port is None:
+                raise RelayInvalidPort("invalid relay capabilities.port")
+            normalized_capabilities["port"] = port
         relay_id = uuid.uuid4().hex
         desktop_token = secrets.token_urlsafe(32)
         now = _utc_now()
@@ -78,7 +85,7 @@ class RelayPairing:
                     "desktop_label": (label or "XCAGI 桌面执行端").strip()[:200],
                     "device_id": (device_id or "").strip()[:128],
                     "relay_base_url": normalized_base,
-                    "capabilities_json": _json_dumps(capabilities or {}),
+                    "capabilities_json": _json_dumps(normalized_capabilities),
                     "desktop_public_key": (public_key or "").strip()[:256],
                     "expires_at": expires_at,
                     "created_at": now,
