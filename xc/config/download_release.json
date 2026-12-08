@@ -44,9 +44,9 @@
     ],
     "legacy_records": "History without deliveries is evolution provenance, not proof of publication; reconcile original manifests, never infer missing identities."
   },
-  "version_lock": "1.0.1.0",
-  "marketing_version": "1.0.1.0",
-  "download_version": "1.0.1.0",
+  "version_lock": "1.0.1.1",
+  "marketing_version": "1.0.1.1",
+  "download_version": "1.0.1.1",
   "android_version": "1.0.0.0",
   "android_git_sha": "a6af956c70e5c4ced49859240455fc9ba8e42e5c",
   "release_ready": false,
@@ -67,9 +67,9 @@
   },
   "artifacts": {
     "enterprise": {
-      "win": "XCAGI-Enterprise-Setup-1.0.1.0-x64.exe",
-      "mac_arm64": "XCAGI-Enterprise-1.0.1.0-mac-arm64.dmg",
-      "mac_x64": "XCAGI-Enterprise-1.0.1.0-mac-x64.dmg",
+      "win": "XCAGI-Enterprise-Setup-1.0.1.1-x64.exe",
+      "mac_arm64": "XCAGI-Enterprise-1.0.1.1-mac-arm64.dmg",
+      "mac_x64": "XCAGI-Enterprise-1.0.1.1-mac-x64.dmg",
       "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
     }
   },
@@ -116,6 +116,57 @@
     ]
   },
   "release_history": [
+    {
+      "kind": "release",
+      "publication_state": "candidate",
+      "publication_scope": "para-nightly",
+      "version": "1.0.1.1",
+      "date": "2026-12-09",
+      "title": "每日候选 1.0.1.1",
+      "channel": "候选构建",
+      "notes": [
+        "新增：覆盖63类企业行业的业务工作区与专属业务配置候选，专业模块按需安装。",
+        "新增：可选客户关系管理、售后工单和销售计划候选模块。",
+        "新增：农业采收过磅净重与拒收重量核对。",
+        "新增：仓储配送波次待交接复核。",
+        "新增：物流分站签收和重复回单核对。",
+        "新增：供应链采购订单分批到货核对。",
+        "新增：进出口装箱单与原凭证核对。",
+        "新增：连锁门店调拨待办和交接复核。",
+        "新增：电商订单按计量单位核对履约差异。",
+        "新增：批发分销出货交接精确查找。",
+        "新增：餐饮点餐与厨房单、翻台履约联动。",
+        "新增：浏览器在已脱敏页面内进行有界关键词查找。",
+        "新增：在批准的网页操作中使用文件选择器上传原附件。",
+        "新增：员工定时任务可登记有效期限。",
+        "优化：首次企业初始化以通用ERP为基础，专业模块按需扩展。",
+        "优化：企业咨询、报价确认与原方案交接流程。",
+        "优化：官网咨询与客服入口、客户可读页面和市场浏览体验。",
+        "优化：小C在原任务内补充工作簿、追问和查看进度。",
+        "优化：电脑控制核对原生控件、操作结果及受控文件交付。",
+        "优化：知识检索和历史会话分页减少重复工作。",
+        "修复：管理端登录与历史数据库兼容问题。",
+        "修复：批量附件上传中单个损坏文件导致整批中断的问题。",
+        "修复：附件原文件名、删除和异常中断后的记录一致性。",
+        "修复：移动端通知、原任务身份和断线后回执恢复。",
+        "修复：流式知识问答中断时误显示完整答案的问题。",
+        "安全：加强知识文档、审批、业务凭证和浏览器文件操作的权限及原件核验。",
+        "架构：统一模块与员工商品分类，保留原购买权益和安装状态。",
+        "交付：加强候选安装包的取回校验、临时文件清理和失败恢复。",
+        "待全端候选构建、签名回执和渠道读回。"
+      ],
+      "platforms": [
+        "Windows x64",
+        "macOS arm64/x64",
+        "Android",
+        "iOS",
+        "HarmonyOS"
+      ],
+      "provenance": {
+        "repository": "xcagi/XCagi",
+        "integrated_main": "440bf9598e10b0ffbe6659cd49cc84a630837aea"
+      }
+    },
     {
       "kind": "release",
       "publication_state": "candidate",

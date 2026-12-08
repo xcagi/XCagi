@@ -252,8 +252,24 @@ def test_native_receipts_must_cover_the_exact_installer(promotion, path, field, 
 
 def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_approval():
     workflow = yaml.safe_load((XC.parent / ".github/workflows/publish-release.yml").read_text())
-    assert set(workflow[True]) == {"workflow_dispatch"}
+    assert set(workflow[True]) == {"workflow_dispatch", "workflow_run"}
+    assert workflow[True]["workflow_run"]["workflows"] == ["Build All Packages"]
     job = workflow["jobs"]["publish"]
+    assert "github.event_name == 'workflow_dispatch'" in job["if"]
+    server = workflow["jobs"]["server-auto-update"]
+    assert "github.event.workflow_run.head_repository.full_name == github.repository" in server["if"]
+    assert "github.event.workflow_run.conclusion == 'success'" in server["if"]
+    assert server["environment"] == "production"
+    server_steps = server["steps"]
+    source_step = server_steps[2]["run"]
+    assert "fhd-security-full-scan.yml" not in str(server_steps)
+    assert "verify_security_scan_pair.py" not in str(server_steps)
+    assert '.conclusion == "success"' in source_step
+    assert "git merge-base --is-ancestor" in source_step
+    assert "sha256sum" in str(server_steps)
+    assert "fhd-pack-release.sh" in str(server_steps)
+    assert "fhd-push-release.sh" in str(server_steps)
+    assert server_steps[-1]["env"]["FHD_PUSH_APPLY_NOW"] == "0"
     assert "refs/heads/main" in job["if"] and "SERVER_SSH_KEY" not in job["env"]
     steps = job["steps"]
     downloads = [s for s in steps if s.get("name") == "Download accepted artifacts in parallel"]

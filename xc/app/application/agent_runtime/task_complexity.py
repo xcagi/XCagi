@@ -302,7 +302,8 @@ def _host_facts(bridge: Any, binding: Any) -> dict[str, Any]:
             }
             for row in original_calls
         ),
-        "can_delegate": "employee.execute" in tools and bool(available_employees(binding.context)),
+        "can_delegate": "employee.execute" in tools
+        and bool(available_employees(binding.context, include_execution_facts=False)),
         "can_plan_graph": error is None,  # Original validated PlanGraph lane.
         "can_persist_goal": persistent_goal_bound,
         "model_available": not metadata.get("model_reconciliation_required", False),
