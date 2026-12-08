@@ -2,7 +2,40 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+
+# Database-driver diagnostics are private, including statements and bound values.
+# Do not classify ordinary SQL examples as errors merely because they contain SQL.
+_DATABASE_DIAGNOSTIC = re.compile(
+    r"(?:\b(?:psycopg2?|sqlalchemy)\.(?:errors|exc)\."
+    r"|\b(?:sqlite3|asyncpg)\.(?:[A-Za-z]+Error|exceptions\.)"
+    r"|\[\s*(?:SQL|parameters)\s*:|\bsqlalche\.me/e/)",
+    re.IGNORECASE,
+)
+CHAT_DATABASE_ERROR = "CHAT_DATABASE_ERROR"
+_CHAT_DATABASE_MESSAGE = "CHAT_DATABASE_ERROR：数据库服务异常，请联系管理员核对。"
+
+
+def redact_chat_database_errors(value: Any) -> Any:
+    """Project recognizable DB error diagnostics, never change execution facts."""
+    if isinstance(value, str):
+        return _CHAT_DATABASE_MESSAGE if _DATABASE_DIAGNOSTIC.search(value) else value
+    if isinstance(value, dict):
+        return {key: redact_chat_database_errors(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_chat_database_errors(item) for item in value]
+    return value
+
+
+def chat_database_exception_message(error: Exception) -> str:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    if isinstance(error, SQLAlchemyError) or _DATABASE_DIAGNOSTIC.search(str(error)):
+        return _CHAT_DATABASE_MESSAGE
+    # Unexpected server exceptions must not be copied into a public SSE error.
+    return "CHAT_INTERNAL_ERROR：对话执行失败，请联系管理员核对。"
 
 
 def public_runtime_failure(error: Exception) -> dict[str, Any]:
@@ -80,6 +113,7 @@ def actionable_execution_failure(
     result: dict[str, Any], *, state: str, text: str
 ) -> str:
     """Improve only generic terminal failure copy, without changing the receipt."""
+    text = redact_chat_database_errors(text)
     if (
         result.get("ok") is not False
         or state not in {"failed", "blocked"}
