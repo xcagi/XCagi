@@ -303,3 +303,90 @@ def test_registered_bridge_directory_contract(tmp_path, monkeypatch, module_name
         source_lookup.assert_not_called()
     else:
         source_lookup.assert_called_once_with(mod_id)
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "app.mod_sdk.approval_compat",
+        "app.mod_sdk.model_payment_compat",
+        "app.mod_sdk.neuro_bus_compat",
+        "app.mod_sdk.erp_domain_compat",
+        "app.application.lan_app_service",
+    ],
+)
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (b'{"config":{"enabled":true}}', {"config": {"enabled": True}}),
+        (b"{}", {}),
+        (b"[]", {}),
+        (b"null", {}),
+        (b"false", {}),
+        (b'"string"', {}),
+        (b"{", {}),
+        (b"\xff", {}),
+        (None, {}),
+    ],
+)
+def test_bridge_manifest_read_contract(tmp_path, monkeypatch, module_name, payload, expected):
+    from importlib import import_module
+
+    module = import_module(module_name)
+    calls = []
+
+    def resolve():
+        calls.append(module_name)
+        return tmp_path
+
+    monkeypatch.setattr(module, "_resolve_mod_dir", resolve)
+    manifest = tmp_path / "manifest.json"
+    if payload is not None:
+        manifest.write_bytes(payload)
+    assert module._read_manifest() == expected
+    assert calls == [module_name]
+    if payload is not None:
+        assert manifest.read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "app.mod_sdk.approval_compat",
+        "app.mod_sdk.model_payment_compat",
+        "app.mod_sdk.neuro_bus_compat",
+        "app.mod_sdk.erp_domain_compat",
+        "app.application.lan_app_service",
+    ],
+)
+@pytest.mark.parametrize("error", [None, OSError, RuntimeError, TypeError])
+def test_bridge_manifest_preserves_resolver_boundary(monkeypatch, module_name, error):
+    from importlib import import_module
+
+    module = import_module(module_name)
+
+    def resolve():
+        if error is not None:
+            raise error("resolver failed")
+        return None
+
+    monkeypatch.setattr(module, "_resolve_mod_dir", resolve)
+    if error is None:
+        assert module._read_manifest() == {}
+    else:
+        with pytest.raises(error, match="resolver failed"):
+            module._read_manifest()
+
+
+def test_bridge_manifest_is_not_cached(tmp_path):
+    from app.mod_sdk.mod_source_paths import read_bridge_manifest
+
+    first = read_bridge_manifest(tmp_path)
+    first["changed"] = True
+    assert read_bridge_manifest(tmp_path) == {}
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"v":1}', encoding="utf-8")
+    first = read_bridge_manifest(tmp_path)
+    first["v"] = 99
+    manifest.write_text('{"v":2}', encoding="utf-8")
+    assert read_bridge_manifest(tmp_path) == {"v": 2}
