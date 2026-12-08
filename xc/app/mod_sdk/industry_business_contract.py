@@ -73,7 +73,8 @@ def _ref(field: dict, value: str, resolve: Resolver) -> dict:
     return result
 
 
-def validate_record(contract: dict, entity_id: str, payload: dict, resolve: Resolver) -> dict:
+def validate_record(contract: dict, entity_id: str, payload: dict, resolve: Resolver, *,
+                    check_schedule: bool = True) -> dict:
     """Reject unknown fields, invalid values and missing references; return clean data."""
     entity = _entity(contract, entity_id)
     fields = {field["key"]: field for field in entity["fields"]}
@@ -114,7 +115,7 @@ def validate_record(contract: dict, entity_id: str, payload: dict, resolve: Reso
         if not valid:
             raise ValueError("business range is inverted")
     schedule = contract.get("schedule")
-    if schedule and entity_id in schedule["chain"][1:]:
+    if check_schedule and schedule and entity_id in schedule["chain"][1:]:
         due_key, start_key = schedule["due_field"], schedule["start_field"]
         deadline = _date(out[due_key])
         level, values = entity, out

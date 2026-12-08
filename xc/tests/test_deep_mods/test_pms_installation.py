@@ -68,9 +68,12 @@ def test_signed_pms_install_uninstall_reinstall(mod_accounts, signed_runtime_mod
             assert created.status_code == 201, created.text
             removed = client.delete(f"/api/mods/{MOD_ID}")
             assert removed.status_code == 200 and removed.json()["success"], removed.text
-            assert client.get(projects).status_code in (403, 404, 409)
+            assert client.get(projects).status_code in (404, 503)
+            assert MOD_ID not in {mod.id for mod in manager.list_loaded_mods()}
             install()
-            assert client.get(projects).json()["records"] == [created.json()]
+            reopened = client.get(projects)
+            assert reopened.status_code == 200, reopened.text
+            assert reopened.json()["records"] == [created.json()]
             with mod_accounts.sessions.begin() as db:
                 db.query(Session).filter_by(user_id=1).one().entitled_mod_ids_json = "[]"
             assert client.get(entry).status_code == 403
