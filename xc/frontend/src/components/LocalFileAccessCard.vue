@@ -15,8 +15,11 @@ const error = ref('')
 let timer: number | undefined
 
 const activeGrants = computed(() => grants.value.filter((grant) => grant.is_active))
+const visibleGrants = computed(() => grants.value.filter((grant) =>
+  grant.is_active || ['purge_pending', 'purge_error'].includes(String(grant.scan_status)),
+))
 const scanning = computed(() =>
-  activeGrants.value.some((grant) => ['queued', 'scanning'].includes(String(grant.scan_status))),
+  visibleGrants.value.some((grant) => ['queued', 'scanning', 'purge_pending'].includes(String(grant.scan_status))),
 )
 
 const fullDiskLabel = computed(() => {
@@ -34,6 +37,8 @@ function statusLabel(grant: LocalFileGrant): string {
   const status = String(grant.scan_status || '')
   if (status === 'scanning' || status === 'queued') return '同步中'
   if (status === 'error') return '同步失败'
+  if (status === 'purge_pending') return '已撤销，知识清理中'
+  if (status === 'purge_error') return '已撤销，知识清理失败'
   if (status === 'revoked') return '已撤销'
   if (status === 'ready') return '已同步'
   return '待同步'
@@ -171,9 +176,9 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-if="loading" class="muted">正在处理…</p>
-      <p v-else-if="!activeGrants.length" class="muted">还没有授权任何目录。</p>
+      <p v-else-if="!visibleGrants.length" class="muted">还没有授权任何目录。</p>
       <ul v-else class="local-file-list">
-        <li v-for="grant in activeGrants" :key="grant.id" class="local-file-item">
+        <li v-for="grant in visibleGrants" :key="grant.id" class="local-file-item">
           <div class="local-file-item-main">
             <div class="local-file-item-title">
               <strong>{{ grant.display_name || grant.root_path }}</strong>
@@ -189,11 +194,11 @@ onBeforeUnmount(() => {
             <div v-if="grant.scan_error" class="local-file-alert">{{ grant.scan_error }}</div>
           </div>
           <div class="local-file-item-actions">
-            <button class="btn btn-secondary btn-sm" type="button" :disabled="busy !== null" @click="syncGrant(grant)">
+            <button v-if="grant.is_active" class="btn btn-secondary btn-sm" type="button" :disabled="busy !== null" @click="syncGrant(grant)">
               {{ busy === grant.id ? '处理中…' : '立即同步' }}
             </button>
             <button class="btn btn-secondary btn-sm is-danger" type="button" :disabled="busy !== null" @click="revokeGrant(grant)">
-              撤销
+              {{ grant.is_active ? '撤销' : '重试清理' }}
             </button>
           </div>
         </li>

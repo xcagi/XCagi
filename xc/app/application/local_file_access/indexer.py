@@ -90,8 +90,7 @@ def schedule_local_file_observations(*, limit: int = 20) -> dict[str, Any]:
     grants = LocalFileGrant.__table__.c
     users = User.__table__.c
     eligible = (
-        (grants.is_active.is_(True))
-        & (grants.tenant_id > 0)
+        (grants.tenant_id > 0)
         & (users.id == grants.owner_user_id)
         & (users.tenant_id == grants.tenant_id)
         & (users.is_active.is_(True))
@@ -102,13 +101,14 @@ def schedule_local_file_observations(*, limit: int = 20) -> dict[str, Any]:
             .select_from(
                 LocalFileGrant.__table__.join(User.__table__, users.id == grants.owner_user_id)
             )
-            .where(eligible, grants.device_id == "")
+            .where(eligible, grants.is_active.is_(True), grants.device_id == "")
         )
         rows = db.execute(
             select(grants.id, grants.owner_user_id, grants.tenant_id)
             .join(User.__table__, users.id == grants.owner_user_id)
             .where(
                 eligible,
+                grants.is_active.is_(True),
                 grants.device_id == device,
                 or_(
                     grants.last_scan_at.is_(None),
@@ -118,11 +118,35 @@ def schedule_local_file_observations(*, limit: int = 20) -> dict[str, Any]:
             .order_by(grants.last_scan_at.asc(), grants.id.asc())
             .limit(max(1, min(int(limit), 100)))
         ).all()
+        documents = LocalFileDocument.__table__.c
+        residual = select(documents.id).where(
+            documents.grant_id == grants.id,
+            documents.owner_user_id == grants.owner_user_id,
+            documents.tenant_id == grants.tenant_id,
+        ).exists()
+        purge_rows = db.execute(
+            select(grants.id, grants.owner_user_id, grants.tenant_id)
+            .join(User.__table__, users.id == grants.owner_user_id)
+            .where(
+                eligible,
+                grants.is_active.is_(False),
+                grants.device_id == device,
+                or_(grants.scan_status.in_(("purge_pending", "purge_error")), residual),
+                or_(
+                    grants.last_scan_at.is_(None),
+                    grants.last_scan_at <= utc_now_naive() - timedelta(minutes=5),
+                ),
+            )
+            .order_by(grants.last_scan_at.asc().nulls_first(), grants.id.asc())
+            .limit(max(1, min(int(limit), 100)))
+        ).all()
+    purge_queued = sum(request_purge(int(g), int(o), int(t)) for g, o, t in purge_rows)
     queued = sum(request_sync(int(grant), int(owner), int(tenant)) for grant, owner, tenant in rows)
     return {
         "status": "device_binding_required" if unbound else "active",
         "unbound_grants": int(unbound or 0),
         "queued": queued,
+        "purge_queued": purge_queued,
         "observations_recovered": recovered,
     }
 
@@ -137,7 +161,7 @@ def _loop() -> None:
                 _purge_grant(grant_id, owner_id, tenant)
         except RECOVERABLE_ERRORS:
             logger.warning("local file %s failed: grant=%s", action, grant_id, exc_info=True)
-            _mark_error(grant_id, owner_id, tenant)
+            _mark_error(grant_id, owner_id, tenant, purge=action == "purge")
         finally:
             with _LOCK:
                 _PENDING.discard((action, grant_id))
@@ -197,7 +221,8 @@ def _mark_status(
         )
         if row is None:
             return
-        if not row.is_active and status != "revoked":
+        purge_status = status in {"purge_pending", "purge_error", "revoked"}
+        if bool(row.is_active) == purge_status:
             return
         row.scan_status = status
         row.scan_error = str(error or "")[:2000]
@@ -212,9 +237,16 @@ def _mark_status(
         db.commit()
 
 
-def _mark_error(grant_id: int, owner_id: int, tenant: int) -> None:
+def _mark_error(grant_id: int, owner_id: int, tenant: int, *, purge: bool = False) -> None:
     try:
-        _mark_status(grant_id, owner_id, tenant, "error", error="扫描失败，请重试")
+        if purge:
+            _mark_status(
+                grant_id, owner_id, tenant, "purge_error",
+                error="已撤销读取授权，但知识库清理失败，等待重试",
+                failed=1, scanned_at=True,
+            )
+        else:
+            _mark_status(grant_id, owner_id, tenant, "error", error="扫描失败，请重试")
     except RECOVERABLE_ERRORS:
         pass
 
@@ -559,6 +591,10 @@ def _purge_missing(
 def _purge_grant(grant_id: int, owner_id: int, tenant: int) -> None:
     from app.application.dataset_rag_app_service import get_dataset_rag_app_service
 
+    grant = _load_grant(grant_id, owner_id, tenant)
+    if grant is None or grant.is_active or not _on_current_device(grant):
+        return
+    _mark_status(grant_id, owner_id, tenant, "purge_pending", scanned_at=True)
     service = get_dataset_rag_app_service()
     access = _access_context(owner_id, tenant)
     with tenant_scope(tenant), get_db() as db:
@@ -567,34 +603,65 @@ def _purge_grant(grant_id: int, owner_id: int, tenant: int) -> None:
             .filter(
                 LocalFileDocument.grant_id == int(grant_id),
                 LocalFileDocument.owner_user_id == int(owner_id),
+                LocalFileDocument.tenant_id == int(tenant),
             )
             .all()
         )
         targets = [(row.id, row.document_id) for row in rows]
     for pk, document_id in targets:
+        grant = _load_grant(grant_id, owner_id, tenant)
+        if grant is None or grant.is_active or not _on_current_device(grant):
+            return
         deleted = not document_id
         if document_id:
             try:
                 with tenant_scope(tenant):
-                    result = service.delete_document(DATASET_ID, document_id, access_context=access)
-                deleted = isinstance(result, dict) and result.get("success") is True
+                    result = service.delete_document(
+                        DATASET_ID,
+                        document_id,
+                        expected_metadata={"local_file": True, "grant_id": int(grant_id)},
+                        access_context=access,
+                    )
+                # The authority distinguishes durable absence (includes both IDs)
+                # from an ACL-masked not-found (no IDs). Never settle the latter.
+                deleted = isinstance(result, dict) and (
+                    result.get("success") is True
+                    or (
+                        result.get("error_code") == "dataset_document_not_found"
+                        and result.get("dataset_id") == DATASET_ID
+                        and result.get("document_id") == document_id
+                    )
+                )
             except RECOVERABLE_ERRORS:
                 logger.warning("local file purge delete failed: %s", document_id, exc_info=True)
         if not deleted:
             continue
         with tenant_scope(tenant), get_db() as db:
-            row = db.query(LocalFileDocument).filter(LocalFileDocument.id == int(pk)).first()
+            row = db.query(LocalFileDocument).filter(
+                LocalFileDocument.id == int(pk),
+                LocalFileDocument.grant_id == int(grant_id),
+                LocalFileDocument.owner_user_id == int(owner_id),
+                LocalFileDocument.tenant_id == int(tenant),
+            ).first()
             if row is not None:
                 db.delete(row)
                 db.commit()
+    with tenant_scope(tenant), get_db() as db:
+        remaining = db.query(LocalFileDocument).filter(
+            LocalFileDocument.grant_id == int(grant_id),
+            LocalFileDocument.owner_user_id == int(owner_id),
+            LocalFileDocument.tenant_id == int(tenant),
+        ).count()
     _mark_status(
         grant_id,
         owner_id,
         tenant,
-        "revoked",
-        indexed=0,
+        "purge_error" if remaining else "revoked",
+        error="已撤销读取授权，但知识库仍有待清理记录" if remaining else "",
+        indexed=remaining,
         skipped=0,
-        failed=0,
+        failed=remaining,
+        scanned_at=True,
     )
 
 
