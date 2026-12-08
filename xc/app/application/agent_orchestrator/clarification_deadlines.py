@@ -6,7 +6,7 @@ import os
 from copy import deepcopy
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_execution_models import _deadline, same_execution_run
@@ -58,20 +58,28 @@ def _binding(run, step, target, event_id, deadline):
     )
 
 
-def publish_deadline(run: AgentRun, previous: AgentRun | None) -> None:
+def publish_deadline(db, run: AgentRun, previous: AgentRun | None) -> None:
     """Called under the run row lock. Old waits never acquire a retroactive deadline."""
     question = _question(run)
     if not question:
         return
-    prior = _question(previous)
     parts = _parts(run, question.get("step_id"))
     if not parts:
         return
     step, target = parts
     question.pop("input_deadline", None)
     step.output.pop("input_deadline", None)
-    if prior.get("step_id") == step.step_id:
-        receipt = prior.get("input_deadline")
+    prior_step = (
+        next((s for s in previous.steps if s.step_id == step.step_id), None) if previous else None
+    )
+    if prior_step and any(
+        e.event_type == "step.clarification_required"
+        and (e.data.get("clarification") or {}).get("step_id") == step.step_id
+        for e in previous.events
+    ):
+        # Re-rendering the original question (including after pause) cannot
+        # renew an existing deadline or impose a new one on a historical wait.
+        receipt = prior_step.output.get("input_deadline")
     else:
         if os.environ.get("XCAGI_NATIVE_READ_CLARIFICATION_DEADLINES") != "1":
             return
@@ -104,6 +112,11 @@ def publish_deadline(run: AgentRun, previous: AgentRun | None) -> None:
         )
         if event is None:
             return
+        schema = inspect(db.connection())
+        if not all(
+            schema.has_table(table) for table in ("agent_task_executions", "task_lifecycle_records")
+        ):
+            raise ValueError("持久补答期限需要先部署原任务队列与生命周期账本")
         at = _deadline(event.created_at, clarification_ttl_seconds())
         receipt = {
             "at": at,
@@ -141,7 +154,7 @@ def _due(run, now):
         return None
 
 
-def guard_answer(previous, candidate, *, now):
+def guard_answer(db, previous, candidate, *, now):
     """Called after acquiring the original run fence, including external and sync answers."""
     from app.application.agent_orchestrator.clarification import ClarificationAnswerError
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
@@ -151,6 +164,21 @@ def guard_answer(previous, candidate, *, now):
         return False
     if _due(previous, now) is not False:
         raise ClarificationAnswerError("原补答期限已过或凭据已变化，请重新核对任务")
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.domain.task_lifecycle.control import SessionBook
+
+    queue = db.get(AgentTaskExecutionRecord, previous.run_id)
+    if (
+        queue
+        and (
+            not same_execution_run(previous, queue)
+            or queue.state != "waiting_input"
+            or queue.lease_owner
+            or queue.lease_expires_at
+        )
+        or SessionBook(db).get("agent", tenant_id_of_run(previous), previous.run_id).get("effects")
+    ):
+        raise ClarificationAnswerError("原队列或未决效果需要独立核验")
     step, original = _parts(previous, question["step_id"])
     target = next((s for s in candidate.steps if s.step_id == original.step_id), None)
     if (
@@ -191,7 +219,9 @@ def _expire(repository, run_id):
         if run is None or record.user_id != run.user_id or record.status != run.status:
             return False
         queue = db.get(AgentTaskExecutionRecord, run_id)
-        if queue and (not same_execution_run(run, queue) or queue.state != "waiting_input"):
+        if queue and (
+            not same_execution_run(run, queue) or queue.state not in {"waiting_input", "unknown"}
+        ):
             return False
         now = utc_now_iso()
         if _due(run, now) is not True:
@@ -211,7 +241,8 @@ def _expire(repository, run_id):
         field["input_status"] = step.output["input_status"] = "input_expired"
         field["expired_at"] = step.output["expired_at"] = now
         updated.final_output["error_code"] = "input_expired"
-        if history.get("effects"):
+        verification_required = bool(history.get("effects") or (queue and queue.state == "unknown"))
+        if verification_required:
             updated.final_output["requires_effect_verification"] = True
         updated.add_event(
             "step.clarification_expired",
@@ -221,12 +252,12 @@ def _expire(repository, run_id):
                 "target_node_id": step.params["target_node_id"],
                 "input_deadline": field["input_deadline"],
                 "expired_at": now,
-                "requires_effect_verification": bool(history.get("effects")),
+                "requires_effect_verification": verification_required,
             },
         )
         if not repository.save_if_unchanged_in_session(db, updated, run, require_uncontrolled=True):
             return False
-        if queue:
+        if queue and queue.state == "waiting_input":
             queue.state = "unknown" if history.get("effects") else "blocked"
             queue.last_error_code = (
                 "needs_verification" if history.get("effects") else "input_expired"

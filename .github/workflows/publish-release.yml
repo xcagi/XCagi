@@ -159,15 +159,8 @@ jobs:
             # 48 range requests at a time; a stalled connection times out and
             # is retried instead of holding the whole artifact back.
             if ! RANGE_URL="${GITHUB_API_URL}/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
-              RANGE_TOKEN="$GH_TOKEN" RANGE_PARTS="$parts_dir" \
-              xargs -P 48 -n 3 sh -c '
-                curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 \
-                  --connect-timeout 20 --max-time 900 \
-                  -H "Authorization: Bearer $RANGE_TOKEN" \
-                  -H "Accept: application/vnd.github+json" \
-                  -r "$1-$2" "$RANGE_URL" \
-                  -o "$RANGE_PARTS/part$(printf "%04d" "$3")"
-              ' _ < "$parts_dir/ranges"; then
+              RANGE_TOKEN="$GH_TOKEN" RANGE_PARTS="$parts_dir" RANGE_SIZE="$size" \
+              xargs -P 48 -n 3 python3 xc/scripts/package/download_release_range.py < "$parts_dir/ranges"; then
               echo "::error::Cannot download artifact $id"
               return 1
             fi

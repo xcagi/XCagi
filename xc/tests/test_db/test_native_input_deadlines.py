@@ -24,7 +24,8 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.mark.parametrize(
-    "case", ["race", "committed_answer", "outstanding_effect", "history", "revoked"]
+    "case",
+    ["race", "committed_answer", "outstanding_effect", "already_unknown", "history", "revoked"],
 )
 def test_original_read_question_settles_once(
     isolated_business_engine, monkeypatch, trusted_actor, case
@@ -103,7 +104,6 @@ def test_original_read_question_settles_once(
     if case == "revoked":
         with actor.factory.begin() as db:
             state = db.query(UserSession).filter_by(session_id=actor.session_id).one()
-            state.is_active = False
             db.delete(state)
         assert not answer()
         assert queue.get(run.run_id).state == "waiting_input"
@@ -111,12 +111,20 @@ def test_original_read_question_settles_once(
     elif case == "committed_answer":
         assert answer()
         assert scan() == 0
-    elif case == "outstanding_effect":
+    elif case in {"outstanding_effect", "already_unknown"}:
         with factory.begin() as db:
             book = SessionBook(db)
             history = book.get("agent", "7", run.run_id)
             history["effects"] = ["previous-unsettled-action"]
             book.put("agent", "7", run.run_id, history)
+        if case == "already_unknown":
+            from app.db.models.agent import AgentTaskExecutionRecord
+
+            with factory.begin() as db:
+                pending = db.get(AgentTaskExecutionRecord, run.run_id)
+                pending.state = "unknown"
+                pending.last_error_code = "needs_verification"
+        assert not answer()
         assert scan() == 1
         assert queue.get(run.run_id).state == "unknown"
         with factory.begin() as db:
