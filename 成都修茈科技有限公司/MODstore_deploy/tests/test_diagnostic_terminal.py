@@ -273,3 +273,32 @@ def test_cli_returns_a_safe_validation_exit_for_non_admin_actor(monkeypatch, cap
     output = capsys.readouterr().out
     assert "操作人不是管理员" in output
     assert "Traceback" not in output
+
+
+def test_legacy_scheduler_snapshot_without_actionable_fields_keeps_real_faults():
+    from modstore_server.diagnostic_terminal import execute_diagnostic_command
+
+    runtime = _runtime(failing=True)
+    runtime["summary"] = {"failing": 1, "stale": 0}
+    with _factory()() as db:
+        doctor = execute_diagnostic_command(db, "doctor", runtime_provider=lambda: runtime)
+    assert doctor["status"] == "degraded"
+    assert doctor["metrics"]["scheduler_failing"] == 1
+    assert [row["title"] for row in doctor["items"]] == ["daily_digest"]
+
+
+def test_history_cannot_displace_a_current_failure_at_the_diagnostic_limit():
+    from modstore_server.diagnostic_terminal import execute_diagnostic_command
+    from modstore_server.diagnostic_terminal_core import MAX_LIMIT
+
+    runtime = _runtime(failing=True)
+    runtime["jobs"][0].update(job_id="z-current-failure", diagnostic_scope="current")
+    runtime["jobs"].extend(
+        {"job_id": f"a-history-{index}", "state": "failing", "diagnostic_scope": "historical"}
+        for index in range(MAX_LIMIT + 1)
+    )
+    with _factory()() as db:
+        for command in ("doctor --limit 1", "scheduler --limit 1", "problems --limit 1"):
+            result = execute_diagnostic_command(db, command, runtime_provider=lambda: runtime)
+            assert result["status"] == "degraded"
+            assert [row["title"] for row in result["items"]] == ["z-current-failure"]

@@ -27,14 +27,15 @@
         <article class="metric-card" :class="runtimeKnown ? systemHealthy ? 'healthy' : 'degraded' : 'unknown'">
           <span>系统运行态</span>
           <strong>{{ runtimeKnown ? systemHealthy ? '健康' : '降级' : '待核实' }}</strong>
-          <small v-if="runtimeKnown">
+          <small v-if="ledgerKnown">
             失败 {{ numberValue(runtimeSummary.actionable_failing) }} · 停摆 {{ numberValue(runtimeSummary.actionable_stale) }}
           </small>
+          <small v-else-if="runtimeKnown">调度账本未读取，失败及停摆数量待核实</small>
         </article>
-        <article class="metric-card" :class="runtimeKnown ? numberValue(runtimeSummary.actionable_never_run) ? 'degraded' : 'healthy' : 'unknown'">
+        <article class="metric-card" :class="ledgerKnown ? numberValue(runtimeSummary.actionable_never_run) ? 'degraded' : 'healthy' : 'unknown'">
           <span>定时履职</span>
-          <strong>{{ runtimeKnown ? `${numberValue(employeeDuty.observed_cron_count)} / ${numberValue(employeeDuty.registered_cron_count)}` : '待核实' }}</strong>
-          <small v-if="runtimeKnown">未运行 {{ numberValue(runtimeSummary.actionable_never_run) }} · 审批保留 {{ numberValue(employeeDuty.approval_required_count) }}</small>
+          <strong>{{ ledgerKnown ? `${numberValue(employeeDuty.observed_cron_count)} / ${numberValue(employeeDuty.registered_cron_count)}` : '待核实' }}</strong>
+          <small v-if="ledgerKnown">未运行 {{ numberValue(runtimeSummary.actionable_never_run) }} · 审批保留 {{ numberValue(employeeDuty.approval_required_count) }}</small>
         </article>
         <article class="metric-card" :class="coverageKnown ? coverage.workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
           <span>能力证明</span>
@@ -58,7 +59,7 @@
               <code>{{ job.last_error_code || '无安全错误码' }}</code>
             </div>
           </div>
-          <div v-else class="empty compact">{{ runtimeKnown ? '没有失败或停摆任务' : '运行明细尚待核实' }}</div>
+          <div v-else class="empty compact">{{ ledgerKnown ? '没有失败或停摆任务' : '运行明细尚待核实' }}</div>
         </article>
 
         <article class="card consistency-card">
@@ -210,17 +211,24 @@ const retortStats = computed(() => ({
 }))
 const runtimeSummary = computed<Row>(() => asRecord(runtime.value.summary))
 const employeeDuty = computed<Row>(() => asRecord(runtime.value.employee_duty))
-const employeeDutyDetails = computed<Row>(() => asRecord(runtime.value.employee_duty_details))
 const runtimeKnown = computed(() => typeof runtime.value.ok === 'boolean' && Array.isArray(runtime.value.jobs))
+const ledgerKnown = computed(() => runtimeKnown.value && !runtimeSummary.value.error)
+const employeeDutyDetails = computed<Row>(() => ledgerKnown.value ? asRecord(runtime.value.employee_duty_details) : {})
 const coverageKnown = computed(() => coverage.value.planned_count !== undefined && Array.isArray(coverage.value.unproven_employee_ids))
-const systemHealthy = computed(() => runtime.value.ok === true && String(runtime.value.status || '') !== 'degraded')
+const systemHealthy = computed(() => ledgerKnown.value && runtime.value.ok === true && String(runtime.value.status || '') !== 'degraded')
 const neverRunEmployeeIds = computed<string[]>(() => stringList(employeeDutyDetails.value.never_run_employee_ids))
 const approvalRequiredEmployeeIds = computed<string[]>(() => stringList(employeeDutyDetails.value.approval_required_employee_ids))
 const issueJobs = computed<Row[]>(() => {
+  if (!ledgerKnown.value) return []
   const policyHeld = new Set(approvalRequiredEmployeeIds.value.map((id) => `employee_cron:${id}`))
-  return asList(runtime.value.jobs, ['items', 'rows']).filter(
-    (row) => ['failing', 'stale'].includes(String(row.state || '')) && !policyHeld.has(String(row.job_id || '')),
-  )
+  return asList(runtime.value.jobs, ['items', 'rows']).filter((row) => {
+    const state = String(row.state || '')
+    if (state !== 'failing' && state !== 'stale') return false
+    if (row.diagnostic_scope === 'current') return true
+    if (row.diagnostic_scope === 'historical' || row.diagnostic_scope === 'policy_held') return false
+    // Older runtimes expose aggregate counts and approval holds without per-job scopes.
+    return runtimeSummary.value[`actionable_${state}`] !== 0 && !policyHeld.has(String(row.job_id || ''))
+  })
 })
 const unprovenEmployeeIds = computed<string[]>(() => stringList(coverage.value.unproven_employee_ids))
 const platformLlmLabel = computed(() => {
