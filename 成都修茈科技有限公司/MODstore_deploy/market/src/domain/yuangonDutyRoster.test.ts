@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { management_professions, retired_employee_ids } from '../../../../../xc/config/duty_roster.json'
 import { YUANGON_AREAS, ALL_PLANNED_YUANGON_PKG_IDS } from './yuangonDutyRoster'
 
 describe('YUANGON_AREAS', () => {
@@ -20,10 +21,11 @@ describe('YUANGON_AREAS', () => {
     }
   })
 
-  it('all ids are unique strings', () => {
-    const allIds = Object.values(YUANGON_AREAS).flatMap((a) => a.ids)
-    const uniqueIds = new Set(allIds)
-    expect(uniqueIds.size).toBe(allIds.length)
+  it('assigns each employee once within each area', () => {
+    for (const area of Object.values(YUANGON_AREAS)) {
+      expect(area.ids.every(id => typeof id === 'string' && id.length > 0)).toBe(true)
+      expect(new Set(area.ids).size).toBe(area.ids.length)
+    }
   })
 })
 
@@ -44,8 +46,11 @@ describe('ALL_PLANNED_YUANGON_PKG_IDS', () => {
     expect(ALL_PLANNED_YUANGON_PKG_IDS.has('')).toBe(false)
   })
 
-  it('has expected count of ids', () => {
-    const expectedCount = Object.values(YUANGON_AREAS).reduce((sum, a) => sum + a.ids.length, 0)
-    expect(ALL_PLANNED_YUANGON_PKG_IDS.size).toBe(expectedCount)
+  it('represents exactly the formal employees across all areas', () => {
+    const formalIds = new Set(Object.values(management_professions).flat())
+    expect(ALL_PLANNED_YUANGON_PKG_IDS).toEqual(formalIds)
+    for (const retired of retired_employee_ids) {
+      expect(ALL_PLANNED_YUANGON_PKG_IDS.has(retired)).toBe(false)
+    }
   })
 })
