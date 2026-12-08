@@ -260,6 +260,7 @@ def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_
     assert len(downloads) == 1
     body = downloads[0]["run"]
     assert body.count("steps.identity.outputs.") == 10 and "actions/artifacts/$id/zip" in body
+    assert "build-artifacts.json" in body and "shasum -a 256" in body
     gate = next(i for i, s in enumerate(steps) if "stage_approved_downloads.py" in s.get("run", ""))
     access = [i for i, s in enumerate(steps) if "SERVER_SSH_KEY" in s.get("env", {})]
     assert len(access) == 1 and access[0] > gate
