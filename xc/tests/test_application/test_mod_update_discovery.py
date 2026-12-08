@@ -158,3 +158,47 @@ def test_update_requires_current_session(api, monkeypatch):
     monkeypatch.setattr("app.infrastructure.auth.dependencies.get_logged_in_user", logged_out)
     assert api.get("/api/mod-store/updates").status_code == 401
     assert api.post("/api/mod-store/update", json={"mod_id": "custom"}).status_code == 401
+
+
+@pytest.mark.parametrize("mode", ["tail", "empty", "drift", "budget", "zero"])
+def test_public_catalog_completeness_preserves_private_updates(api, monkeypatch, mode):
+    from unittest.mock import AsyncMock
+    from urllib.parse import parse_qs, urlsplit
+
+    from app.infrastructure.mods import catalog_client
+
+    total = {"tail": 2400, "empty": 401, "drift": 401, "budget": 4001, "zero": 0}[mode]
+
+    async def get_page(url, *, client):
+        offset = int(parse_qs(urlsplit(url).query)["offset"][0])
+        items = [
+            {"pkg_id": f"public-probe-{i}", "version": "2.0.0"}
+            for i in range(offset, min(total, offset + 200))
+        ]
+        if mode == "empty" and offset:
+            items = []
+        return {"items": items, "total": total + (mode == "drift" and offset > 0)}
+
+    async def private(token):
+        assert token == "caller-token"
+        return [{"id": "custom", "version": "1.1.0", "sha256": "a" * 64}]
+
+    monkeypatch.setenv("XCAGI_CATALOG_USE_MARKET", "1")
+    monkeypatch.setattr(catalog_client, "_http_get_json", get_page)
+    fallback = AsyncMock(return_value={"packages": []})
+    monkeypatch.setattr(catalog_client, "catalog_get_json", fallback)
+    monkeypatch.setattr(mod_store_routes, "iter_catalog_packages", catalog_client.iter_catalog_packages)
+    monkeypatch.setattr(
+        mod_store_routes, "_installed_by_id",
+        lambda: {"custom": {"version": "1.0.0"}, "public-probe-2399": {"version": "1.0.0"}},
+    )
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.fetch_private_mod_library", private
+    )
+    data = api.get("/api/mod-store/updates").json()["data"]
+    assert data["complete"] is (mode in {"tail", "zero"})
+    assert set(data["source_errors"]) == (set() if mode in {"tail", "zero"} else {"public_catalog"})
+    assert {row["mod_id"] for row in data["updates_available"]} == (
+        {"custom", "public-probe-2399"} if mode == "tail" else {"custom"}
+    )
+    fallback.assert_not_awaited()

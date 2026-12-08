@@ -3862,7 +3862,7 @@ class TestCCFetchMarketCatalogRows:
         ) as mock_get:
             mock_get.return_value = {
                 "items": [{"pkg_id": "p1"}, "not_dict", 42],
-                "total": 1,
+                "total": 3,
             }
             rows = await cc._fetch_market_catalog_rows()
             assert len(rows) == 1
@@ -3874,7 +3874,7 @@ class TestCCFetchMarketCatalogRows:
         ) as mock_get:
             mock_get.return_value = {
                 "items": [{"pkg_id": "p1"}, {"name": "no id"}],
-                "total": 1,
+                "total": 2,
             }
             rows = await cc._fetch_market_catalog_rows()
             assert len(rows) == 1
@@ -3890,7 +3890,7 @@ class TestCCFetchMarketCatalogRows:
             assert exc_info.value.status_code == 502
 
     @pytest.mark.asyncio
-    async def test_fetch_market_catalog_rows_invalid_total_uses_len(self) -> None:
+    async def test_fetch_market_catalog_rows_invalid_total_raises(self) -> None:
         with patch(
             "app.infrastructure.mods.catalog_client._http_get_json", new_callable=AsyncMock
         ) as mock_get:
@@ -3898,8 +3898,9 @@ class TestCCFetchMarketCatalogRows:
                 "items": [{"pkg_id": "p1"}],
                 "total": "invalid",
             }
-            rows = await cc._fetch_market_catalog_rows()
-            assert len(rows) == 1
+            with pytest.raises(HTTPException) as exc_info:
+                await cc._fetch_market_catalog_rows()
+            assert exc_info.value.status_code == 502
 
 
 class TestCCCatalogDownloadTo:
@@ -4012,34 +4013,26 @@ class TestCCIterCatalogPackages:
             assert len(rows) == 2
 
     @pytest.mark.asyncio
-    async def test_iter_catalog_packages_market_empty_falls_back(self) -> None:
+    async def test_iter_catalog_packages_market_empty_is_authoritative(self) -> None:
         with _shared_scope_iter_catalog_packages_market_0() as (mock_fetch, mock_get):
             mock_fetch.return_value = []
-            mock_get.return_value = {"packages": [{"id": "p1"}]}
-            rows = []
-            async for row in cc.iter_catalog_packages():
-                rows.append(row)
-            assert len(rows) == 1
+            rows = [row async for row in cc.iter_catalog_packages()]
+            assert rows == []
+            mock_get.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_iter_catalog_packages_market_http_error_falls_back(self) -> None:
+    @pytest.mark.parametrize(
+        "error",
+        [HTTPException(status_code=502, detail="err"), FileNotFoundError("CA unavailable")],
+    )
+    async def test_iter_catalog_packages_market_error_is_not_complete(self, error) -> None:
         with _shared_scope_iter_catalog_packages_market_0() as (mock_fetch, mock_get):
-            mock_fetch.side_effect = HTTPException(status_code=502, detail="err")
-            mock_get.return_value = {"packages": [{"id": "p1"}]}
-            rows = []
-            async for row in cc.iter_catalog_packages():
-                rows.append(row)
-            assert len(rows) == 1
-
-    @pytest.mark.asyncio
-    async def test_iter_catalog_packages_market_recoverable_error_falls_back(self) -> None:
-        with _shared_scope_iter_catalog_packages_market_0() as (mock_fetch, mock_get):
-            mock_fetch.side_effect = FileNotFoundError("market catalog CA bundle unavailable")
-            mock_get.return_value = {"packages": [{"id": "p1"}]}
-            rows = []
-            async for row in cc.iter_catalog_packages():
-                rows.append(row)
-            assert len(rows) == 1
+            mock_fetch.side_effect = error
+            with pytest.raises(HTTPException) as exc_info:
+                async for _ in cc.iter_catalog_packages():
+                    pytest.fail("market source failed")
+            assert exc_info.value.status_code == 502
+            mock_get.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_iter_catalog_packages_disabled_market_uses_index(self) -> None:

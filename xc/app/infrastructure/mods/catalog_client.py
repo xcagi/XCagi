@@ -222,19 +222,27 @@ async def _fetch_market_catalog_rows() -> list[dict[str, Any]]:
     offset = 0
     limit = 200
     total = None
+    # Bound both request count and the number of rows retained in memory.
+    max_pages = 20
     async with _catalog_json_client() as client:
-        while True:
+        for _ in range(max_pages):
             sep = "&" if "?" in base else "?"
             url = f"{base}{sep}limit={limit}&offset={offset}"
             data = await _http_get_json(url, client=client)
             items = data.get("items")
             if not isinstance(items, list):
                 raise HTTPException(status_code=502, detail="市场 Catalog items 字段不是数组")
+            page_total = data.get("total")
+            if type(page_total) is not int or page_total < 0:
+                raise HTTPException(status_code=502, detail="市场 Catalog total 字段无效")
             if total is None:
-                try:
-                    total = int(data.get("total") or 0)
-                except (TypeError, ValueError):
-                    total = len(items)
+                total = page_total
+                if total > max_pages * limit:
+                    raise HTTPException(status_code=502, detail="市场 Catalog 超出完整读取预算")
+            if page_total != total or len(items) > limit or offset + len(items) > total:
+                raise HTTPException(status_code=502, detail="市场 Catalog 分页数量不一致")
+            if not items and offset < total:
+                raise HTTPException(status_code=502, detail="市场 Catalog 提前返回空页")
             for raw in items:
                 if not isinstance(raw, dict):
                     continue
@@ -242,12 +250,9 @@ async def _fetch_market_catalog_rows() -> list[dict[str, Any]]:
                 if row:
                     out.append(row)
             offset += len(items)
-            if not items or offset >= (total or 0):
-                break
-            if offset > 2000:
-                logger.warning("market catalog pagination stopped at offset=%s", offset)
-                break
-    return out
+            if offset == total:
+                return out
+    raise HTTPException(status_code=502, detail="市场 Catalog 超出完整读取页数预算")
 
 
 async def catalog_download_to(
@@ -283,23 +288,20 @@ async def catalog_download_to(
 
 
 async def iter_catalog_packages() -> AsyncIterator[dict[str, Any]]:
-    """Yield 可安装包：默认与 SUNBIRD 市场同源（/api/market/catalog），失败时回退过滤后的 index.json。"""
+    """Yield the configured catalog without reporting an unverified fallback as complete."""
     from app.infrastructure.mods.catalog_visibility import is_public_catalog_row
 
     if _use_market_catalog():
         try:
             rows = await _fetch_market_catalog_rows()
-            if rows:
-                for row in rows:
-                    if is_public_catalog_row(row):
-                        yield row
-                return
-        except HTTPException:
-            logger.warning(
-                "market catalog unavailable, falling back to /v1/index.json", exc_info=True
-            )
         except RECOVERABLE_ERRORS as exc:
-            logger.warning("market catalog failed: %s; fallback to index.json", exc)
+            raise HTTPException(status_code=502, detail="公共市场 Catalog 暂不可用") from exc
+        # A successful empty catalog is authoritative too. Do not substitute an
+        # unverified legacy index for an incomplete or unavailable market source.
+        for row in rows:
+            if is_public_catalog_row(row):
+                yield row
+        return
 
     data = await catalog_get_json("/index.json")
     packages = data.get("packages") or []
