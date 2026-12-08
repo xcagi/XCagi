@@ -22,6 +22,8 @@ Mod 宿主独立回归保留全部 12 个原测试选择器，并单独保存 `h
 
 真实模型留出集由根工作流 `task-holdout-real-model.yml` 手动派发。工作流限定本仓受保护的 main 和首次运行，沿用所选模型验收环境、13 项任务、3 轮试验和 140 分钟上限。39 次任务全部通过才满足该套件的 1.0 工程门槛。部署方须在本仓配置原有的受审环境和授权模型配额，按对应 SHA、数据集与原始试验回执验收。
 
+桌面八小时采样由根级 [Desktop native eight-hour soak](../.github/workflows/fhd-desktop-soak.yml) 在本仓 main 手动派发，输入发布目录已登记的产品版本和完整发布 SHA。Windows x64、macOS arm64 与 macOS x64 各使用一台已登记的物理验收机及对应的已安装应用。三台设备的原始测量由 [发布闭环工作流](../.github/workflows/fhd-closure-evidence-report.yml) 按原 run、attempt、设备身份和制品摘要独立核验。公开 Actions 的保留期受仓库上限约束，超期原件须由受控归档方提供。
+
 ## 仓库公开准入与脱敏
 
 沿用原仓 Gitleaks、明文凭据检查、客户运行数据准入、已排除文件指纹和嵌套压缩包检查。根工作流 `.github/workflows/gitleaks.yml` 在 PR 和 main push 上检查新增凭据，并检查 Git 索引中的现有私有路径和文件；手动运行额外扫描当前工作树凭据。公开仓取消原私有仓对整类 Markdown、测试目录、工作流和环境变量样例的全局 Gitleaks 放行。输出不包含命中凭据值，公开 CI 不输出私有压缩包成员名单。旧客户原件不迁入，只保留文件级摘要拒绝规则。
