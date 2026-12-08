@@ -2,19 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 import time
 from typing import Any
 
-
-def evidence_hash(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-    ).hexdigest()
+from app.utils.path_io.json_records import canonical_digest as evidence_hash
 
 
 def assertion_value(kind: str, value: Any) -> Any:

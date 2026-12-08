@@ -3,8 +3,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -35,11 +34,13 @@ from app.domain.task_lifecycle.results import (
     execution_result_requires_reconciliation,
     execution_result_wait_reason,
 )
+from app.request_active_mod_ctx import without_request_active_mod
 from app.utils.operational_errors import (
     BOUNDARY_ERRORS,
     RECOVERABLE_ERRORS,
     operational_failure_category,
 )
+from app.utils.path_io.json_records import canonical_digest
 
 _SQL_TENANT_SCOPED_TOOL_IDS = frozenset(
     {
@@ -151,18 +152,6 @@ def _reviewed_query_tenant(
     return int(tenant_text), None
 
 
-@contextmanager
-def _inventory_query_mod_base() -> Iterator[None]:
-    """Clear ambient Mod selection before applying the original inventory grant."""
-    from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
-
-    token = set_request_active_mod_id("")
-    try:
-        yield
-    finally:
-        reset_request_active_mod_id(token)
-
-
 def _dispatch_reviewed_query(tool_id: str, action: str, params: dict):
     from app.application.agent_orchestrator.worker_repository import WorkerLeaseLost
     from app.application.facades.tools_facade import execute_registered_workflow_tool
@@ -196,10 +185,7 @@ def controlled_tool_context(tool_id, action):
 def _execute_catalog(
     step: AgentStep, params: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
-    from app.application.agent_orchestrator.business_action_ledger import (
-        BusinessActionLedger,
-        canonical_hash,
-    )
+    from app.application.agent_orchestrator.business_action_ledger import BusinessActionLedger
     from app.application.agent_orchestrator.business_write_guard import recheck_worker_claim
     from app.application.agent_orchestrator.catalog_product_edit import (
         existing_action,
@@ -245,7 +231,7 @@ def _execute_catalog(
                 held = {
                     **context,
                     "_catalog_claim_owner": claim.owner,
-                    "_controlled_params_sha256": canonical_hash(params),
+                    "_controlled_params_sha256": canonical_digest(params),
                 }
                 token = _catalog_context.set((step.tool_id, step.action, held))
                 try:
@@ -294,7 +280,6 @@ def _employee_runtime_gate_denial(
             # Explicit employee plans have no model parent. The persisted
             # canonical run binds the same employee gate for initial dispatch,
             # approval, and recovery; caller context alone cannot opt into it.
-            from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
             from app.application.employee_runtime.task_continuity import (
                 CANONICAL_PROTOCOL,
                 SOURCE,
@@ -327,7 +312,7 @@ def _employee_runtime_gate_denial(
                 if (
                     current is None
                     or binding.get("source") != SOURCE
-                    or current.metadata.get("plan_sha256") != canonical_hash(plan)
+                    or current.metadata.get("plan_sha256") != canonical_digest(plan)
                     or binding.get("employee_id") != context.get("employee_id")
                     or binding.get("employee_gate_contract")
                     != context.get("_employee_gate_contract")
@@ -776,7 +761,7 @@ class AgentToolExecutor:
             )
             with (
                 (
-                    _inventory_query_mod_base()
+                    without_request_active_mod()
                     if (validation.tool_id, action) == ("inventory", "query_transactions")
                     else nullcontext()
                 ),

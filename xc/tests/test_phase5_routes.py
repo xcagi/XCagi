@@ -638,25 +638,20 @@ def test_state_client_mods_off_roundtrip(state_client) -> None:
     assert r3.json()["data"]["client_mods_off"] is True
 
 
-def test_spa_fallback_helpers(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    vue = tmp_path / "vue-dist"
-    vue.mkdir()
+def test_spa_fallback_helpers(tmp_path) -> None:
+    vue = tmp_path / "templates" / "vue-dist"
+    vue.mkdir(parents=True)
     (vue / "sw.js").write_text("//sw")
-    monkeypatch.setattr(spa_fallback, "_vue_dist_dir", lambda: str(vue))
-    resp = spa_fallback._try_serve_vue_dist_root_file("sw.js")
-    assert resp is not None
-    assert spa_fallback._try_serve_vue_dist_root_file("missing.js") is None
+    response = spa_fallback.vue_root_file_response("sw.js", str(tmp_path))
+    assert response.status_code == 200
+    assert response.media_type == "application/javascript"
 
 
 def test_spa_register_fallback(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    vue = tmp_path / "vue-dist"
-    vue.mkdir()
+    vue = tmp_path / "templates" / "vue-dist"
+    vue.mkdir(parents=True)
     (vue / "index.html").write_text("<html></html>")
-    monkeypatch.setattr(spa_fallback, "_vue_dist_dir", lambda: str(vue))
-    monkeypatch.setattr(
-        "app.utils.path_io.path_utils.get_base_dir",
-        lambda: str(tmp_path),
-    )
+    monkeypatch.setattr(spa_fallback, "get_base_dir", lambda: str(tmp_path))
     app = FastAPI()
     spa_fallback.register_spa_history_fallback(app)
     client = TestClient(app)

@@ -24,8 +24,22 @@ from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
-def test_ledger_digest_reuses_runtime_authority():
-    assert canonical_hash is canonical_digest
+def test_execution_receipts_share_the_persisted_digest_contract():
+    from app.application.agent_orchestrator.approval_grant import _approval_digest
+    from app.application.agent_orchestrator.redecomposition import _digest as revision_digest
+    from app.application.super_employee.dispatch import _digest as dispatch_digest
+    from app.domain.browser_receipt import evidence_hash
+    from app.domain.task_lifecycle.plan_selection import selection_digest
+
+    for digest in (
+        canonical_hash,
+        _approval_digest,
+        revision_digest,
+        dispatch_digest,
+        evidence_hash,
+        selection_digest,
+    ):
+        assert digest is canonical_digest
 
 
 def test_host_consumers_import_runtime_digest_directly():

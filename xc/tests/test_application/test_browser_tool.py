@@ -521,3 +521,22 @@ def test_action_callback_rechecks_cancelled_run_before_next_effect(harness):
     result = AgentToolExecutor().execute(step, runtime_context=context)
     assert result["success"] is False and result["outcome"] == "unknown", result
     assert result["retryable"] is False
+
+
+def test_observation_query_uses_original_authority_and_schema(harness):
+    from pydantic import ValidationError
+
+    from app.domain.browser_contract import parse_browser_plan
+
+    params = {"url": "https://allowed.example", "query": "order-42"}
+    assert validate_tool_call("browser", "observe", params).ok
+    for query in ("x" * 257, "x " * 17, 42):
+        with pytest.raises(ValidationError):
+            parse_browser_plan("observe", {**params, "query": query})
+    with pytest.raises(ValidationError):
+        parse_browser_plan("execute", {**execute_params(), "query": "order-42"})
+    run, step, context = harness.task("observe", approved=False, params=params)
+    result = AgentToolExecutor().execute(step, runtime_context=context)
+    assert result["success"] and not result["verified"] and result["run_id"] == run.run_id
+    assert harness.calls[0][0]["query"] == "order-42"
+    assert harness.calls[0][1]["allowed_origins"] == frozenset({"https://allowed.example"})

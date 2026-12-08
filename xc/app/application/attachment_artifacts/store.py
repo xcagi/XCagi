@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -124,19 +125,32 @@ class ArtifactStore:
         ):
             yield
 
-    def save(self, record: ArtifactRecord) -> ArtifactRecord:
+    def _upload_id(self, record: ArtifactRecord) -> str:
+        # Existing content-only IDs stay bound to the exact original name and scope.
+        legacy = self._read_record(record.sha1)
+        fields = ("owner_user_id", "tenant_id", "mod_id", "conversation_id", "name", "sha1")
+        identity = [getattr(record, field) for field in fields]
+        if legacy is not None and legacy.id == record.sha1:
+            if identity == [getattr(legacy, field) for field in fields]:
+                return legacy.id
+        encoded = json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def save(self, record: ArtifactRecord, *, uploaded: bool = False) -> ArtifactRecord:
         if self.scope is None:
             raise ValueError("工件写入缺少账号归属")
-        record_path = self._record_path(record.id)
-        rows_path = self._rows_path(record.id)
-        if record_path is None or rows_path is None:
-            raise ValueError("工件 id 非法")
         # 归属只认服务端作用域，忽略调用方带进来的任何声明。
         record.owner_user_id = self.scope.owner_user_id
         record.tenant_id = self.scope.tenant_id
         record.mod_id = self.scope.mod_id
         record.conversation_id = self.scope.conversation_id
         with self._locked():
+            if uploaded:
+                record.id = self._upload_id(record)
+            record_path = self._record_path(record.id)
+            rows_path = self._rows_path(record.id)
+            if record_path is None or rows_path is None:
+                raise ValueError("工件 id 非法")
             _write_json(record_path, record.to_dict())
             if any(sheet.rows for sheet in record.sheets):
                 _write_json(rows_path, {sheet.name: sheet.rows for sheet in record.sheets})

@@ -8,6 +8,8 @@ from _thread import LockType
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import httpx
+
 from app.application.desktop_relay import e2ee
 from app.application.desktop_relay.messages import _BLOCKED_STATUSES, _FAILED_STATUSES
 from app.application.desktop_relay.protocols import (
@@ -28,6 +30,7 @@ from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 class PollingPorts:
     read_config: ReadConfig
     update_config: ConditionalConfigUpdate
+    update_receipt: Callable[[RelayBinding, str, JsonObject | None, JsonObject | None], bool]
     base_url: Callable[[], str]
     api_url: ApiUrlCall
     http_client: HttpClientFactory
@@ -67,6 +70,9 @@ class RelayTaskDelivery:
         binding = RelayBinding.from_config(config, self.ports.base_url())
         if not binding.valid:
             return
+        for task_id, receipt in (config.get("pending_result_receipts") or {}).items():
+            if "result" in receipt and self._receipt_expired(receipt):
+                self._stop_receipt(binding, task_id, receipt, "expired")
         with self.ports.inflight_lock():
             free = max(0, self.ports.max_concurrent() - len(self.ports.inflight()))
         # A busy desktop is still online; zero capacity renews the same lease
@@ -80,8 +86,12 @@ class RelayTaskDelivery:
                     "max_tasks": free,
                 },
             )
-            if response.status_code == 404:
-                return
+            if response.status_code in {401, 403, 404}:
+                for task_id, receipt in (config.get("pending_result_receipts") or {}).items():
+                    if receipt.get("state") == "pending":
+                        self._stop_receipt(binding, task_id, receipt, "binding_unavailable")
+                if response.status_code == 404:
+                    return
             response.raise_for_status()
             body = response.json()
             data = body.get("data") if isinstance(body, dict) else {}
@@ -109,16 +119,35 @@ class RelayTaskDelivery:
             mobile_username = str(desktop.get("mobile_username") or "").strip()
             if mobile_username:
                 changes["mobile_username"] = mobile_username
-        if self.ports.update_config(binding, changes) is None:
+        updated = self.ports.update_config(binding, changes)
+        if updated is None:
             return
-        if free == 0 or not isinstance(tasks, list):
+        receipts = updated.get("pending_result_receipts") or {}
+        if free and isinstance(tasks, list):
+            for task in tasks:
+                if isinstance(task, dict):
+                    task_id = str(task.get("task_id") or "")
+                    if task_id and task_id not in receipts:
+                        self._submit(task, task_id, binding)
+        if not (
+            isinstance(desktop, dict)
+            and desktop.get("status") == "paired"
+            and desktop.get("relay_id") == binding.relay_id
+        ):
             return
-        for task in tasks:
-            if not isinstance(task, dict):
-                continue
-            task_id = str(task.get("task_id") or "")
-            if task_id:
-                self._submit(task, task_id, binding)
+        with self.ports.inflight_lock():
+            pending = [
+                (key, row)
+                for key, row in receipts.items()
+                if row.get("state") == "pending" and key not in self.ports.inflight()
+            ]
+        # Limit recovery to one network timeout per heartbeat. Rotate past an
+        # unavailable receipt so unrelated tasks can still send their results.
+        if pending:
+            task_id, receipt = min(pending, key=lambda item: item[1].get("last_attempt", 0))
+            retry = {**receipt, "last_attempt": self.ports.now()}
+            if self.ports.update_receipt(binding, task_id, receipt, retry):
+                self._deliver_receipt(binding, task_id, retry)
 
     def _release(self, task_id: str, claim: object | None = None) -> None:
         with self.ports.inflight_lock():
@@ -172,6 +201,7 @@ class RelayTaskDelivery:
         shared: bytes | None,
         ref: str = "",
         binding: JsonObject | None = None,
+        owner: int | None = None,
     ) -> None:
         relay_status = str(result.pop("_relay_status", "") or "").strip()
         if not relay_status:
@@ -185,6 +215,18 @@ class RelayTaskDelivery:
             from app.application.super_employee.relay import ORIGIN_KEY
 
             body = {**body, ORIGIN_KEY: binding}
+        if shared is not None and type(owner) is int and owner > 0:
+            source = RelayBinding(relay_id, desktop_token, base_url)
+            receipt = {
+                "owner": owner,
+                "created_at": int(self.ports.now()),
+                "state": "pending",
+                "status": relay_status,
+                "result": body,
+            }
+            if self.ports.update_receipt(source, task_id, None, receipt):
+                self._deliver_receipt(source, task_id, receipt)
+            return
         self._post_raw_result(task_id, relay_id, desktop_token, base_url, relay_status, body)
 
     def complete(self, task: JsonObject, relay_id: str, desktop_token: str, base_url: str) -> None:
@@ -253,6 +295,7 @@ class RelayTaskDelivery:
                 shared=shared,
                 ref=ref,
                 binding=binding,
+                owner=task.get("created_by_user_id"),
             )
         finally:
             self._release(task_id)
@@ -270,6 +313,7 @@ class RelayTaskDelivery:
         ref: str = "",
         status: str = "",
         binding: JsonObject | None = None,
+        owner: int | None = None,
     ) -> None:
         try:
             if status:
@@ -285,9 +329,76 @@ class RelayTaskDelivery:
                 shared=shared,
                 ref=ref,
                 binding=binding,
+                owner=owner,
             )
         except RECOVERABLE_ERRORS:
             self.logger.warning("mobile relay task %s result report failed", task_id)
+
+    def _receipt_expired(self, receipt: JsonObject) -> bool:
+        try:
+            hours = max(1, int(os.environ.get("XCAGI_RELAY_RETENTION_HOURS") or "24"))
+        except (TypeError, ValueError):
+            hours = 24
+        return self.ports.now() >= receipt["created_at"] + hours * 3600
+
+    def _deliver_receipt(self, target: RelayBinding, task_id: str, receipt: JsonObject) -> None:
+        # The complete endpoint authenticates the device and returns the original
+        # SQL row, even when a previous request committed but its response was lost.
+        reason = ""
+        if self._receipt_expired(receipt):
+            reason = "expired"
+        elif RelayBinding.from_config(self.ports.read_config(), self.ports.base_url()) != target:
+            return
+        else:
+            try:
+                response = self._post_raw_result(
+                    task_id,
+                    target.relay_id,
+                    target.desktop_token,
+                    target.base_url,
+                    receipt["status"],
+                    receipt["result"],
+                )
+                body = response.json()
+                data = body.get("data") if isinstance(body, dict) else None
+                saved = data.get("task") if isinstance(data, dict) else None
+                if not isinstance(saved, dict):
+                    return
+                expected = receipt["status"].strip().lower()
+                if expected == "done":
+                    expected = "completed"
+                if expected not in {"completed", "failed", "cancelled", "unknown", "blocked"}:
+                    expected = "unknown"
+                if (
+                    saved.get("task_id") == task_id
+                    and saved.get("relay_id") == target.relay_id
+                    and saved.get("created_by_user_id") == receipt["owner"]
+                    and saved.get("status") == expected
+                    and saved.get("result") == receipt["result"]
+                ):
+                    self.ports.update_receipt(target, task_id, receipt, None)
+                    return
+                reason = "receipt_mismatch"
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in {400, 401, 403, 404, 409, 410}:
+                    return
+                reason = (
+                    "reconciliation_required"
+                    if exc.response.status_code in {400, 409}
+                    else "binding_unavailable"
+                )
+            except RECOVERABLE_ERRORS:
+                return
+        self._stop_receipt(target, task_id, receipt, reason)
+
+    def _stop_receipt(
+        self, target: RelayBinding, task_id: str, receipt: JsonObject, reason: str
+    ) -> None:
+        stopped = {**receipt, "state": reason}
+        if reason in {"expired", "binding_unavailable"}:
+            stopped.pop("result", None)
+        if self.ports.update_receipt(target, task_id, receipt, stopped):
+            self.logger.warning("mobile relay task %s result delivery stopped: %s", task_id, reason)
 
     def _post_raw_result(
         self,
@@ -297,9 +408,9 @@ class RelayTaskDelivery:
         base_url: str,
         status: str,
         result: JsonObject,
-    ) -> None:
+    ) -> httpx.Response:
         with self.ports.http_client(self.ports.timeout()) as client:
-            client.post(
+            return client.post(
                 self.ports.api_url(
                     f"/api/mobile/v1/relay/desktop/tasks/{task_id}/complete", base_url
                 ),

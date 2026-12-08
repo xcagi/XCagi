@@ -228,10 +228,12 @@ def test_postgres_notify_and_entitlements_do_not_touch_json(order_client, monkey
     monkeypatch.setenv("MODEL_PAYMENT_BACKEND", "postgres")
     notify, entitlements = Mock(), Mock()
     monkeypatch.setattr(model_payment.mp_orders, "apply_notify_paid", notify)
-    monkeypatch.setattr(model_payment.mp_orders, "list_entitlements", entitlements)
+    monkeypatch.setattr(model_payment.mp_orders, "list_owned_entitlements", entitlements)
     before = path.read_bytes()
     assert client.post(prefix + "/notify/alipay", data={"sign": "synthetic"}).status_code == 503
     assert client.get(prefix + "/entitlements").status_code == 503
+    monkeypatch.setenv("MODEL_PAYMENT_BACKEND", "modstore")
+    assert client.get(prefix + "/entitlements").status_code == 409
     assert path.read_bytes() == before
     notify.assert_not_called()
     entitlements.assert_not_called()
@@ -254,6 +256,8 @@ def test_order_actions_recheck_live_identity(order_client, state):
         else:
             db.get(User, 71).is_active = False
     before = path.read_bytes()
+    response = client.get(prefix + "/entitlements", headers={"X-Session-ID": "checkout-session-71"})
+    assert response.status_code == (403 if state == "disabled" else 401), response.text
     for action in ["query", "refund-query", "refund", "close"]:
         response = _call(client, prefix, action)
         assert response.status_code == (403 if state == "disabled" else 401), response.text
@@ -338,3 +342,53 @@ def test_refund_requires_distinct_confirmed_query_before_original_ledger_settles
     original = json.loads(path.read_text())["orders"]["owned-order"]
     assert original["status"] == "refunded"
     assert original["refunded_amount_cents"] == 990
+
+
+def test_entitlements_read_only_the_signed_in_accounts_original_purchases(order_client):
+    client, prefix, sessions, path, providers, _ = order_client
+    with sessions.begin() as db:
+        db.get(User, 72).tenant_id = 11
+    for number, account, tenant in [
+        ("first", 71, 11),
+        ("second", 71, 11),
+        ("colleague", 72, 11),
+        ("old-tenant", 71, 12),
+        ("unassigned", None, 11),
+    ]:
+        order_store.record_checkout_pending(
+            out_trade_no=number,
+            plan_id="model-pass",
+            amount_cents=500,
+            amount_yuan="5.00",
+            local_user_id=account,
+            tenant_id=tenant,
+        )
+        notify = {"out_trade_no": number, "trade_no": "trade-" + number, "total_amount": "5.00"}
+        assert order_store.apply_notify_paid(**notify)[0] == "marked_paid"
+        assert order_store.apply_notify_paid(**notify)[0] == "already_paid"
+    order_store.record_checkout_pending(
+        out_trade_no="pending",
+        plan_id="model-pass",
+        amount_cents=500,
+        amount_yuan="5.00",
+        local_user_id=71,
+        tenant_id=11,
+    )
+    before = path.read_bytes()
+    for uid, expected_count, latest in [(71, 2, "second"), (72, 1, "colleague")]:
+        response = client.get(
+            prefix + "/entitlements", headers={"X-Session-ID": f"checkout-session-{uid}"}
+        )
+        assert response.status_code == 200, response.text
+        (record,) = response.json()["data"]["entitlements"]
+        assert (record["plan_id"], record["purchase_count"]) == ("model-pass", expected_count)
+        assert (record["last_out_trade_no"], record["last_trade_no"]) == (latest, "trade-" + latest)
+    with sessions.begin() as db:
+        db.get(User, 71).tenant_id = 12
+    (record,) = client.get(
+        prefix + "/entitlements", headers={"X-Session-ID": "checkout-session-71"}
+    ).json()["data"]["entitlements"]
+    assert (record["purchase_count"], record["last_out_trade_no"]) == (1, "old-tenant")
+    assert path.read_bytes() == before
+    for provider in providers.values():
+        provider.assert_not_called()

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.domain.task_lifecycle.machine import TaskState
+
+if TYPE_CHECKING:
+    from sqlalchemy import Table
 
 ExecutionState = TaskState | Literal["claimed", "completed"]
 
@@ -385,35 +389,37 @@ def record_to_execution(record: Any) -> AgentTaskExecution:
     )
 
 
-def ensure_execution_schema(repo: Any) -> None:
+def _execution_schema_tables() -> tuple[Table, ...]:
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.db.models.task_lifecycle import TaskLifecycleIdempotency, TaskLifecycleRecord
+
+    return (
+        cast("Table", AgentTaskExecutionRecord.__table__),
+        cast("Table", TaskLifecycleRecord.__table__),
+        cast("Table", TaskLifecycleIdempotency.__table__),
+    )
+
+
+def ensure_execution_schema(
+    repo: Any, *, tables_for_repository: Callable[[], tuple[Table, ...]] = _execution_schema_tables
+) -> None:
     if not repo._auto_create:
         return
     with repo._schema_lock:
         with repo._session_scope(read_only=True) as db:
-            from sqlalchemy import Engine, Table
+            from sqlalchemy import Engine
 
             from app.db.bootstrap.orm_tables import _serialized_schema_bind
             from app.db.db_base import Base
-            from app.db.models.agent import AgentTaskExecutionRecord
-            from app.db.models.task_lifecycle import (
-                TaskLifecycleIdempotency,
-                TaskLifecycleRecord,
-            )
 
             bind = db.get_bind()
             if repo._schema_ready and repo._schema_bind is bind:
                 return
+            tables = tables_for_repository()
             with _serialized_schema_bind(bind) as schema_bind:
-                Base.metadata.create_all(
-                    bind=schema_bind,
-                    tables=[
-                        cast("Table", AgentTaskExecutionRecord.__table__),
-                        cast("Table", TaskLifecycleRecord.__table__),
-                        cast("Table", TaskLifecycleIdempotency.__table__),
-                    ],
-                    checkfirst=True,
-                )
+                Base.metadata.create_all(bind=schema_bind, tables=tables, checkfirst=True)
             repo._schema_bind = bind
+        # DDL on a caller-owned Connection can still be rolled back later.
         repo._schema_ready = isinstance(bind, Engine)
 
 

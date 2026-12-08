@@ -32,6 +32,10 @@ class IndustryBusinessEntry:
             from app.mod_sdk.industry_handover import register_handover
 
             register_handover(app, mod_id, self.manifest_path)
+            if mod_id == "ecommerce-retail-industry":
+                from app.mod_sdk.ecommerce_fulfillment import register_ecommerce_fulfillment
+
+                register_ecommerce_fulfillment(app, mod_id)
             if self.engine == "manufacturing_handover":
                 from app.mod_sdk.manufacturing_industry import register_industry_manufacturing_routes
 

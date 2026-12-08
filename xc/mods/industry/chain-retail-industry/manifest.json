@@ -1,7 +1,7 @@
 {
   "id": "chain-retail-industry",
   "name": "连锁零售行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "门店调拨交接支持分批确认、差异登记与回执查询。",
   "primary": false,
@@ -86,6 +86,12 @@
         "label": "门店调拨交接",
         "icon": "fa-briefcase",
         "path": "/mod/chain-retail-industry/handover"
+      },
+      {
+        "id": "chain-retail-industry-transfer-review",
+        "label": "门店调拨核对",
+        "icon": "fa-briefcase",
+        "path": "/mod/chain-retail-industry/transfer-review"
       }
     ],
     "routes": "frontend/routes",

@@ -14,7 +14,7 @@ from sqlalchemy import JSON, String, Table, and_, case, func, literal, or_
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.engine import CursorResult, Engine
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -858,6 +858,16 @@ def preserve_run_evidence(
             "agent", previous.status, run.status, retryable=allow_safe_retry or allow_plan_revision
         )
     _preserve_llm_receipts(run, previous)
+
+
+def _run_schema_tables() -> tuple[Table, ...]:
+    from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord, AgentTaskRecord
+
+    return (
+        cast(Table, AgentRunRecord.__table__),
+        cast(Table, AgentTaskRecord.__table__),
+        cast(Table, AgentTaskCommandRecord.__table__),
+    )
 
 
 class SQLAlchemyAgentRunRepository:
@@ -1961,38 +1971,9 @@ class SQLAlchemyAgentRunRepository:
             rollback.pop_all()
 
     def _ensure_schema(self) -> None:
-        # 就绪状态按 bind（引擎实例）键控：引擎缓存按 URL 解析，测试/多库环境下
-        # DATABASE_URL 可能被切换（如桌面 runtime 直接改写 env），裸布尔会把
-        # "A 库已建表"错误外推到 B 库（no such table: agent_runs）。
-        # 与 task_execution_sql_repository._ensure_schema 的 bind-identity 模式一致。
-        if not self._auto_create:
-            return
-        with self._schema_lock:
-            with self._session_scope(read_only=True) as db:
-                from app.db.bootstrap.orm_tables import _serialized_schema_bind
-                from app.db.db_base import Base
-                from app.db.models.agent import (
-                    AgentRunRecord,
-                    AgentTaskCommandRecord,
-                    AgentTaskRecord,
-                )
+        from app.application.agent_orchestrator.task_execution_models import ensure_execution_schema
 
-                bind = db.get_bind()
-                if self._schema_ready and self._schema_bind is bind:
-                    return
-                with _serialized_schema_bind(bind) as schema_bind:
-                    Base.metadata.create_all(
-                        bind=schema_bind,
-                        tables=[
-                            cast(Table, AgentRunRecord.__table__),
-                            cast(Table, AgentTaskRecord.__table__),
-                            cast(Table, AgentTaskCommandRecord.__table__),
-                        ],
-                        checkfirst=True,
-                    )
-                self._schema_bind = bind
-            # DDL on a caller-owned Connection can still be rolled back later.
-            self._schema_ready = isinstance(bind, Engine)
+        ensure_execution_schema(self, tables_for_repository=_run_schema_tables)
 
     @staticmethod
     def _task_record_values(task: AgentTask) -> dict:

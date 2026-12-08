@@ -116,6 +116,42 @@ def test_approved_agent_spawns_real_browser_and_reuses_durable_receipt(
             assert document == expected
 
 
+def test_native_observation_query_preserves_owned_receipt(
+    surface, sessions, website, browser_executable, monkeypatch
+):
+    from app.domain.browser_receipt import evidence_hash
+
+    origin, state = website
+    monkeypatch.setenv("XCAGI_BROWSER_ALLOWED_ORIGINS", json.dumps({"7": [origin]}))
+    monkeypatch.setenv("XCAGI_BROWSER_EXECUTABLE", browser_executable)
+    query = "cafe\u0301 order-42"
+    run, step, context = surface.task(
+        "observe", approved=False, params={"url": origin + "/long-observation", "query": query}
+    )
+    execution = _claim(sessions, run)
+    with guard.worker_claim_scope(surface.repository, execution, "surface-worker"):
+        result = AgentToolExecutor().execute_with_deadline(
+            step, runtime_context=context, deadline_monotonic=time.monotonic() + 60
+        )
+    assert result.get("success") is True, result
+    assert result["verified"] is False and result["untrusted_page_content"] is True
+    assert result["run_id"] == run.run_id
+    assert result["snapshot_match_count"] == 1 and not result["truncated"]
+    assert "ORDER-42 Café" in result["snapshot"]
+    assert result["form_values_redacted"] and not state["submissions"]
+    (receipt,) = [item for item in result["artifacts"] if item["name"] == "browser-receipt.json"]
+    assert receipt["metadata"]["owner_user_id"] == "71" and receipt["metadata"]["tenant_id"] == "7"
+    body = artifact_files.read_verified_run_file(run.run_id, receipt)
+    saved = json.loads(body)
+    assert saved["run_id"] == run.run_id and saved["outcome"] == "observed"
+    assert saved["snapshot_scope"] == "redacted_body_aria_snapshot"
+    assert saved["snapshot_match_count"] == 1
+    assert saved["snapshot_sha256"] == evidence_hash(result["snapshot"])
+    assert "query" not in saved and "snapshot" not in saved
+    assert query.encode() not in body and b"synthetic-secret" not in body
+    assert surface.calls == []
+
+
 def _execute_and_verify(surface, sessions, run, step, context):
     call = ToolCall(
         step_id=step.step_id,
