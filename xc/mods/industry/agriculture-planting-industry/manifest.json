@@ -1,9 +1,9 @@
 {
   "id": "agriculture-planting-industry",
   "name": "农业与种植行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
-  "description": "采收批次交接支持分批确认、差异登记与回执查询。",
+  "description": "采收批次交接支持分批确认、差异登记与回执查询。 支持按毛重、皮重计算净重并登记称重验收。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -85,6 +85,12 @@
         "label": "采收批次交接",
         "icon": "fa-briefcase",
         "path": "/mod/agriculture-planting-industry/handover"
+      },
+      {
+        "id": "agriculture-planting-industry-weighing",
+        "label": "采收过磅验收",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/agriculture-planting-industry/weighing"
       }
     ],
     "routes": "frontend/routes",
