@@ -48,10 +48,13 @@ def verify_original(platform, source, receipt, version, sha, run, attempt, diges
             filename=source.name,
             sha256=digest,
             size=source.stat().st_size,
-            signature_status="signed",
-            authenticode_status="Valid",
         )
-        if any(proof.get(k) != v for k, v in expected.items()) or not all(
+        if any(proof.get(k) != v for k, v in expected.items()):
+            raise ValueError("Windows Authenticode receipt mismatch")
+        status, authenticode = proof.get("signature_status"), proof.get("authenticode_status")
+        if (status, authenticode) not in {("signed", "Valid"), ("unsigned", "NotSigned")}:
+            raise ValueError("Windows Authenticode receipt mismatch")
+        if status == "signed" and not all(
             re.fullmatch(r"[0-9a-fA-F]{40}", proof.get(key) or "")
             for key in ("signer_thumbprint", "timestamp_thumbprint")
         ):

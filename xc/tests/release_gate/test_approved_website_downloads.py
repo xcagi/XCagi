@@ -108,6 +108,22 @@ def test_bootstrap_still_rejects_a_tampered_receipt(promotion):
     assert not list(stage.iterdir())
 
 
+def test_bootstrap_accepts_a_declared_unsigned_windows_candidate(promotion):
+    catalog, artifacts, stage, *_ = promotion
+    catalog["release_history"][0]["deliveries"] = []
+    proof = artifacts / "windows/windows-signing-receipt.json"
+    record = json.loads(proof.read_text())
+    record.update(
+        signature_status="unsigned",
+        authenticode_status="NotSigned",
+        signer_thumbprint="",
+        timestamp_thumbprint="",
+    )
+    proof.write_text(json.dumps(record))
+    stage_approved(*promotion)
+    assert len(list(stage.iterdir())) == 6
+
+
 def test_an_older_build_receipt_does_not_hide_the_approved_original(promotion):
     catalog, _, stage, *_ = promotion
     rows = catalog["release_history"][0]["deliveries"]
