@@ -600,8 +600,9 @@ describe('router/index enhanced', () => {
     expect(router.currentRoute.value.path).toBe('/chat')
   })
 
-  it('fails closed to login when an admin-console page has no admin session', async () => {
+  it.each([false, true])('fails closed with a neutral login notice for non-admin sessions (loaded=%s)', async (loaded) => {
     mockIsAdminConsoleSpa.mockReturnValue(true)
+    mockAccountProfileStore.loaded = loaded
     mockAccountProfileStore.isAdminAccount = false
     await router.push('/login')
 
@@ -609,7 +610,8 @@ describe('router/index enhanced', () => {
 
     expect(router.currentRoute.value.name).toBe('login')
     expect(router.currentRoute.value.query.redirect).toBe('/settings')
-    expect(router.currentRoute.value.query.error).toBe('需要管理员账号登录后访问')
+    expect(router.currentRoute.value.query.notice).toBe('admin-login-required')
+    expect(router.currentRoute.value.query.error).toBeUndefined()
   })
 
   it('sends an authenticated admin from login root to the operator home', async () => {

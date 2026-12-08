@@ -415,7 +415,7 @@ export const agentRunsApi = {
       : api.post<AgentRunResponse>(url, payload)
   },
 
-  answerClarification(runId: string, payload: { step_id: string; parameters: Record<string, unknown> }): Promise<AgentRunResponse> {
+  answerClarification(runId: string, payload: { step_id: string; parameters: Record<string, unknown>; file_upload_id?: string }): Promise<AgentRunResponse> {
     return api.post<AgentRunResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/clarification`, payload)
   },
 

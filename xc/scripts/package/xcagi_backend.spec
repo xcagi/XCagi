@@ -327,6 +327,10 @@ if BUNDLE_COMPUTER_USE:
         hiddenimports.extend(["pythoncom", "pywinauto.uia_element_info", "pywinauto.uia_defines"])
         datas.extend(copy_metadata("pywinauto"))
         datas.extend(copy_metadata("comtypes"))
+    if sys.platform == "darwin" and importlib.util.find_spec("ScreenCaptureKit") is not None:
+        # The one-shot capture adapter imports PyObjC lazily. Include its bridge and metadata.
+        hiddenimports.extend(collect_submodules("ScreenCaptureKit", on_error="raise"))
+        hiddenimports.append("Foundation")
     for module in computer_modules:
         if importlib.util.find_spec(module) is None:
             raise ModuleNotFoundError(f"Computer Use build dependency missing: {module}")

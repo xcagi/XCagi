@@ -73,24 +73,121 @@ abstract class _ApiSessionPersistBase extends _ApiTransportBase {
     return generation == _authGeneration ? generation : null;
   }
 
+  @override
+  Future<void> saveFcmToken(String token) async {
+    final generation = _authGeneration;
+    await super.saveFcmToken(token);
+    if (generation == _authGeneration && token.trim().isNotEmpty) {
+      await registerDeviceTokenIfNeeded(pushToken: token.trim());
+    }
+  }
+
   Future<void> registerDeviceTokenIfNeeded({
     String pushProvider = 'fcm',
     String? pushToken,
   }) async {
-    final session = await loadSession();
-    final token = (pushToken ?? session.fcmToken).trim();
-    if (token.isEmpty) return;
     try {
-      await registerDevice({
-        'fcm_token': token,
-        'push_provider': pushProvider,
-        'push_token': token,
+      await _syncPushBinding(pushProvider, pushToken, enabled: true);
+    } catch (_) {
+      // The authorized outbox remains available when the optional push transport is offline.
+    }
+  }
+
+  Future<void> _syncPushBinding(
+    String provider,
+    String? pushToken, {
+    required bool enabled,
+  }) async {
+    final generation = _authGeneration;
+    MobileSessionData? reserved;
+    await _updateSession(
+      (current) {
+        final token = (pushToken ?? current.fcmToken).trim();
+        if (!current.hasAuth ||
+            token.isEmpty ||
+            (!enabled && current.installationSecret.isEmpty)) {
+          return enabled ? null : _withoutActiveAuth(current);
+        }
+        final random = Random.secure();
+        final secret = current.installationSecret.isNotEmpty
+            ? current.installationSecret
+            : base64Url.encode(List<int>.generate(32, (_) => random.nextInt(256)));
+        final next = current.copyWith(
+          fcmToken: token,
+          installationSecret: secret,
+          pushBindingSequence: current.pushBindingSequence + 1,
+        );
+        reserved = next;
+        // Readers queued after logout must observe the cleared account even
+        // while the optional device revocation waits for the network.
+        return enabled ? next : _withoutActiveAuth(next);
+      },
+      authGeneration: generation,
+      invalidateConnectionScope: false,
+    );
+    final session = reserved;
+    if (session == null || generation != _authGeneration) return;
+    try {
+      final sending = _sendReservedPushBinding(session, provider, enabled, generation);
+      await (enabled ? sending : sending.timeout(const Duration(seconds: 2)));
+    } catch (_) {
+      // The durable session transition already completed. The optional
+      // transport can retry on the next authorized registration.
+    }
+  }
+
+  Future<void> _sendReservedPushBinding(
+    MobileSessionData session,
+    String provider,
+    bool enabled,
+    int generation,
+  ) async {
+    final persisted = await _sessionStore.load();
+    if (generation != _authGeneration ||
+        persisted.installationSecret != session.installationSecret ||
+        persisted.pushBindingSequence != session.pushBindingSequence) {
+      return;
+    }
+    final base = sessionBaseUrl(session);
+    final origin = Uri.parse(base).origin;
+    final mac = await Hmac.sha256().calculateMac(
+      utf8.encode('xcagi-push-binding-v1/$origin'),
+      secretKey: SecretKey(base64Url.decode(session.installationSecret)),
+    );
+    if (generation != _authGeneration) return;
+    final request = await _open(
+      'POST',
+      XcagiMobileEndpoints.devicesRegister,
+      baseUrl: base,
+      requestSession: session,
+    );
+    request.followRedirects = false;
+    if (generation != _authGeneration) {
+      unawaited(request.done.then<void>((_) {}, onError: (Object _) {}));
+      request.abort();
+      return;
+    }
+    final bytes = utf8.encode(
+      jsonEncode({
+        'fcm_token': session.fcmToken,
+        'push_provider': provider,
+        'push_token': session.fcmToken,
         'product_sku': MobileBuildConfig.productSku,
         'device_label': 'XCAGI Flutter Mobile',
-      });
-    } catch (_) {
-      // Push-token registration failure must not block the Flutter app.
-    }
+        'installation_proof': base64Url.encode(mac.bytes).replaceAll('=', ''),
+        'binding_sequence': session.pushBindingSequence,
+        'binding_enabled': enabled,
+      }),
+    );
+    request.contentLength = bytes.length;
+    request.add(bytes);
+    await _readJsonResponse(request);
+  }
+
+  @override
+  Future<void> clearActiveAuth() {
+    _beginAuthChange();
+    return _syncPushBinding('fcm', null, enabled: false);
   }
 
   Future<void> persistRelayBindingMeta(

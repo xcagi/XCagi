@@ -31,6 +31,11 @@ from app.utils.deployment import env_flag
 _INSTALLED = False
 
 
+def tenant_filter_installed() -> bool:
+    """Whether SELECT filtering and flush ownership checks are active for host sessions."""
+    return _INSTALLED
+
+
 def install_tenant_filter() -> None:
     """安装全局租户过滤事件（幂等）。
 
@@ -111,4 +116,4 @@ def install_tenant_filter() -> None:
 # 模块导入即安装（models/__init__ 在所有模型映射后导入本模块）。
 install_tenant_filter()
 
-__all__ = ["install_tenant_filter"]
+__all__ = ["install_tenant_filter", "tenant_filter_installed"]

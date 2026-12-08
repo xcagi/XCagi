@@ -467,12 +467,13 @@ def test_workbook_preview_preserves_sparse_physical_addresses_and_sheet_boundari
     assert [address + "]" for address, _ in first] == [f"[A{r}:D{r}]" for r in range(1, 6)]
     assert json.loads(first[1][1]) == ["", "Merged title", "", ""]
     assert json.loads(first[2][1]) == ["", "", "", ""]
-    assert json.loads(first[3][1]) == ["", "  spaced  ", "", ""]
+    assert json.loads(first[3][1]) == ["", "  spaced  ", "=1+1", ""]
     assert json.loads(first[4][1]) == ["", "", "", "multiline\nvalue | literal separator"]
     assert lines[6] == '[工作表] "Second"'
     assert lines[7].startswith("[A1:C1] ")
     assert json.loads(lines[7].split("] ", 1)[1]) == ["", "", "independent position"]
-    assert coverage["truncated"] is False
+    assert coverage["formula_preview_only"] is True
+    assert coverage["truncated"] is True
 
 
 def test_workbook_character_cap_never_returns_part_of_an_addressed_row():

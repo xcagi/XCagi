@@ -290,6 +290,7 @@ def test_runtime_selection_preserves_destination_and_source_projection(
 @pytest.mark.parametrize("case", [
     "unbound", "bound", "other_bound", "null_bound", "old_step", "wrong_tool",
     "non_uuid", "wrong_parameter", "wrong_type", "wrong_receipt", "authority_failure",
+    "changed_digest", "same_name", "role_revoked",
 ])
 def test_explicit_workbook_answer_preflight_keeps_original_run_and_scope(monkeypatch, case):
     from copy import deepcopy
@@ -311,6 +312,13 @@ def test_explicit_workbook_answer_preflight_keeps_original_run_and_scope(monkeyp
     run = SimpleNamespace(
         status="waiting_user", steps=[step, target], metadata={"runtime_context": context},
     )
+    if case == "role_revoked":
+        monkeypatch.setattr(
+            "app.application.agent_orchestrator.tool_permission.actor_tool_denial",
+            lambda *_: {"error_code": "tool_permission_denied"},
+        )
+    if case == "changed_digest":
+        context["_clarification_workbook_digests"] = {upload_id: "2" * 64}
     if case == "bound":
         context["attachment_upload_ids"] = [other_id, upload_id]
     elif case == "other_bound":
@@ -330,9 +338,13 @@ def test_explicit_workbook_answer_preflight_keeps_original_run_and_scope(monkeyp
         calls.append(deepcopy(selected_context))
         if case == "authority_failure":
             raise attachment_inputs.AttachmentInputError("denied")
+        if case == "same_name":
+            return [{"name": "same.xlsx", "metadata": {"upload_id": identifier, "suffix": ".xlsx", "sha256": "1" * 64}}
+                    for identifier in [upload_id, other_id]]
         return [{"metadata": {
             "upload_id": other_id if case == "wrong_receipt" else upload_id,
             "suffix": ".csv" if case == "wrong_type" else ".xlsx",
+            "sha256": "1" * 64,
         }}]
 
     monkeypatch.setattr(attachment_inputs, "resolve_attachment_inputs", resolve)
@@ -348,5 +360,5 @@ def test_explicit_workbook_answer_preflight_keeps_original_run_and_scope(monkeyp
             clarification.validate_workbook_upload_answer(
                 run, step_id="q", parameters=parameters, upload_id=upload_id,
             )
-        assert len(calls) == (1 if case in {"wrong_type", "wrong_receipt", "authority_failure"} else 0)
+        assert len(calls) == (1 if case in {"wrong_type", "wrong_receipt", "authority_failure", "same_name", "changed_digest"} else 0)
     assert run == before

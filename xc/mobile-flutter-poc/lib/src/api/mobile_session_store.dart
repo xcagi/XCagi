@@ -28,6 +28,8 @@ class MobileSessionData {
     this.relayTenantId = '',
     this.relayPairedAt = '',
     this.fcmToken = '',
+    this.installationSecret = '',
+    this.pushBindingSequence = 0,
     this.autoLanProbe = false,
     this.syncCursor = 0,
     this.lastSyncAt = '',
@@ -68,6 +70,8 @@ class MobileSessionData {
   final String relayTenantId;
   final String relayPairedAt;
   final String fcmToken;
+  final String installationSecret;
+  final int pushBindingSequence;
   final bool autoLanProbe;
   final int syncCursor;
   final String lastSyncAt;
@@ -134,6 +138,8 @@ class MobileSessionData {
       relayTenantId: _readString(json, 'relay_tenant_id'),
       relayPairedAt: _readString(json, 'relay_paired_at'),
       fcmToken: _readString(json, 'fcm_token'),
+      installationSecret: _readString(json, 'installation_secret'),
+      pushBindingSequence: _readInt(json, 'push_binding_sequence'),
       autoLanProbe: _readBool(json, 'auto_lan_probe'),
       syncCursor: _readInt(json, 'sync_cursor'),
       lastSyncAt: _readString(json, 'last_sync_at'),
@@ -177,6 +183,8 @@ class MobileSessionData {
         'relay_tenant_id': relayTenantId,
         'relay_paired_at': relayPairedAt,
         'fcm_token': fcmToken,
+        'installation_secret': installationSecret,
+        'push_binding_sequence': pushBindingSequence,
         'auto_lan_probe': autoLanProbe,
         'sync_cursor': syncCursor,
         'last_sync_at': lastSyncAt,
@@ -237,6 +245,8 @@ class MobileSessionData {
       relayTenantId: _firstNonBlank(other.relayTenantId, relayTenantId),
       relayPairedAt: _firstNonBlank(other.relayPairedAt, relayPairedAt),
       fcmToken: _firstNonBlank(other.fcmToken, fcmToken),
+      installationSecret: installationSecret,
+      pushBindingSequence: pushBindingSequence,
       autoLanProbe: other.autoLanProbe || autoLanProbe,
       syncCursor: other.syncCursor > 0 ? other.syncCursor : syncCursor,
       lastSyncAt: _firstNonBlank(other.lastSyncAt, lastSyncAt),
@@ -290,6 +300,8 @@ class MobileSessionData {
     Object? relayTenantId = _unset,
     Object? relayPairedAt = _unset,
     Object? fcmToken = _unset,
+    Object? installationSecret = _unset,
+    Object? pushBindingSequence = _unset,
     Object? autoLanProbe = _unset,
     Object? syncCursor = _unset,
     Object? lastSyncAt = _unset,
@@ -361,6 +373,8 @@ class MobileSessionData {
           : relayPairedAt as String,
       fcmToken:
           identical(fcmToken, _unset) ? this.fcmToken : fcmToken as String,
+      installationSecret: identical(installationSecret, _unset) ? this.installationSecret : installationSecret as String,
+      pushBindingSequence: identical(pushBindingSequence, _unset) ? this.pushBindingSequence : pushBindingSequence as int,
       autoLanProbe: identical(autoLanProbe, _unset)
           ? this.autoLanProbe
           : autoLanProbe as bool,

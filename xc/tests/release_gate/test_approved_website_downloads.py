@@ -256,8 +256,10 @@ def test_real_workflow_has_one_manual_entry_and_only_releases_credentials_after_
     job = workflow["jobs"]["publish"]
     assert "refs/heads/main" in job["if"] and "SERVER_SSH_KEY" not in job["env"]
     steps = job["steps"]
-    downloads = [s["with"] for s in steps if "download-artifact" in s.get("uses", "")]
-    assert len(downloads) == 10 and all("artifact-ids" in item for item in downloads)
+    downloads = [s for s in steps if s.get("name") == "Download accepted artifacts in parallel"]
+    assert len(downloads) == 1
+    body = downloads[0]["run"]
+    assert body.count("steps.identity.outputs.") == 10 and "actions/artifacts/$id/zip" in body
     gate = next(i for i, s in enumerate(steps) if "stage_approved_downloads.py" in s.get("run", ""))
     access = [i for i, s in enumerate(steps) if "SERVER_SSH_KEY" in s.get("env", {})]
     assert len(access) == 1 and access[0] > gate

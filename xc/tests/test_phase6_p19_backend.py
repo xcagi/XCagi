@@ -1871,7 +1871,7 @@ class TestNotifyUser:
         mock_db.query.return_value.filter.return_value.all.return_value = [mock_row]
 
         with (
-            patch("app.db.session.get_db") as mock_get_db,
+            patch("app.db.session.get_host_db") as mock_get_db,
             patch("app.domain.shared_services.mobile_push.sa_inspect") as mock_inspect,
         ):
             mock_inspect.return_value.has_table.return_value = True

@@ -1,0 +1,170 @@
+"""Run the protected publisher's actual Bash step against a local transport."""
+
+import os
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+WORKFLOW = ROOT / ".github/workflows/publish-release.yml"
+
+# Execute the remote commands locally. The transport never opens a network socket.
+LOCAL_TRANSPORT = """#!/usr/bin/env python3
+import os
+import shutil
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+args = sys.argv[1:]
+tool = Path(sys.argv[0]).name
+server = Path(os.environ["TEST_SERVER"])
+if tool == "ssh":
+    host = args.index("root@local-test")
+    remote_command, = args[host + 1:]
+    if remote_command.startswith("test -d") and "-n" not in args[:host]:
+        # OpenSSH may read ahead from the workflow's target enumeration pipe.
+        sys.stdin.buffer.read()
+    os.execlp("bash", "bash", "-c", remote_command)
+elif tool == "scp":
+    while args[0] in ("-o", "-i"):
+        del args[:2]
+    dest = Path(args.pop().removeprefix("root@local-test:"))
+    for source in args:
+        shutil.copy(source, dest)
+elif tool == "rsync":
+    shutil.copytree(args[-2], args[-1].removeprefix("root@local-test:"))
+elif tool == "curl":
+    url = urlsplit(args[-1])
+    assert url.hostname == "xiu-ci.com"
+    if url.path == "/download-release.json":
+        path = Path(os.environ["FIRST_SITE"]) / "download-release.json"
+    else:
+        path = server / url.path.lstrip("/")
+    if url.path.endswith("/manifest.json") and os.environ["FAIL_READBACK"] == "1":
+        (server / "manifest-seen-at-readback").write_bytes(path.read_bytes())
+        sys.stdout.buffer.write(b"wrong public manifest")
+    else:
+        sys.stdout.buffer.write(path.read_bytes())
+elif tool == "gh":
+    os.execlp("git", "git", "hash-object", "xc/config/download_release.json")
+elif tool != "ssh-keyscan":
+    sys.exit("unexpected transport")
+"""
+
+
+class TestPublishHandshake(unittest.TestCase):
+    def test_failed_public_readback_then_retry_with_multiple_websites(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            server = workspace / "www"
+            sites = [workspace / "官网 门户", workspace / "partner"]
+            official = server / "xcagi-v1.2.3.4"
+            targets = [
+                official / "manifest.json",
+                official / "download-release.json",
+                server / "update/releases/stable/download-release.json",
+            ]
+            for site in sites:
+                targets.extend(
+                    directory / "download-release.json"
+                    for directory in (site, site / "MODstore_deploy/market/public")
+                )
+            originals = {}
+            for index, target in enumerate(targets):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                originals[target] = f'{{"previous":{index}}}\n'.encode()
+                target.write_bytes(originals[target])
+
+            (workspace / "xc").symlink_to(ROOT / "xc", target_is_directory=True)
+            stage = workspace / "stage"
+            version_dir = stage / official.name
+            enterprise = version_dir / "enterprise"
+            enterprise.mkdir(parents=True)
+            (enterprise / "installer.zip").write_bytes(b"accepted bytes")
+            existing = official / "enterprise/existing.zip"
+            existing.parent.mkdir()
+            existing.write_bytes(b"already published")
+            existing_stat = existing.stat()
+            (enterprise / existing.name).write_bytes(existing.read_bytes())
+            (stage / "download-release.json").write_bytes(b'{"release":"candidate"}\n')
+            (version_dir / "manifest.json").write_bytes(b'{"manifest":"candidate"}\n')
+            tools = workspace / "bin"
+            tools.mkdir()
+            transport = tools / "local_transport"
+            transport.write_text(LOCAL_TRANSPORT)
+            transport.chmod(0o755)
+            for tool in ("ssh", "ssh-keyscan", "scp", "rsync", "gh", "curl"):
+                (tools / tool).symlink_to(transport)
+
+            step = WORKFLOW.read_text().split("      - name: Publish to the server\n", 1)[1]
+            step = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+            step = step.replace("/var/www/", f"{server}/").replace(
+                "/run/lock/xcmax-publication.lock", str(workspace / "publication.lock")
+            )
+            env = dict(
+                os.environ,
+                PATH=f"{tools}:{os.environ['PATH']}",
+                HOME=folder,
+                HOST="local-test",
+                GITHUB_RUN_ID="400",
+                GITHUB_WORKSPACE=folder,
+                RUNNER_TEMP=folder,
+                GITHUB_REPOSITORY="xcagi/XCagi",
+                VERSION="1.2.3.4",
+                SERVER_SSH_KEY="local-test",
+                TEST_SERVER=str(server),
+                FIRST_SITE=str(sites[0]),
+                SITE_ROOT=",".join(map(str, sites)),
+            )
+
+            def publish(attempt, *, fail_readback=False):
+                return subprocess.run(
+                    ["bash", "-c", step],
+                    cwd=workspace,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    env=dict(
+                        env, GITHUB_RUN_ATTEMPT=str(attempt), FAIL_READBACK=str(int(fail_readback))
+                    ),
+                )
+
+            for attempt in (1, 2):
+                result = publish(attempt, fail_readback=attempt == 1)
+                self.assertFalse(list(workspace.glob("xcagi-publish.*")))
+                self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
+                self.assertEqual(existing.read_bytes(), b"already published")
+                if attempt == 1:
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        (server / "manifest-seen-at-readback").read_bytes(),
+                        (version_dir / "manifest.json").read_bytes(),
+                    )
+                    self.assertEqual({p: p.read_bytes() for p in targets}, originals)
+                    self.assertFalse((official / "enterprise/installer.zip").exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    for target in targets:
+                        source = version_dir if target.name == "manifest.json" else stage
+                        self.assertEqual(target.read_bytes(), (source / target.name).read_bytes())
+                    self.assertEqual(
+                        (official / "enterprise/installer.zip").read_bytes(), b"accepted bytes"
+                    )
+
+            stable_bytes = {p: p.read_bytes() for p in targets}
+            (enterprise / existing.name).write_bytes(b"conflicting replacement")
+            (stage / "download-release.json").write_bytes(b'{"release":"different"}\n')
+            result = publish(3)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("existing public installer differs", result.stderr)
+            self.assertFalse(list(workspace.glob("xcagi-publish.*")))
+            self.assertTrue(os.path.samestat(existing_stat, existing.stat()))
+            self.assertEqual(existing.read_bytes(), b"already published")
+            self.assertEqual({p: p.read_bytes() for p in targets}, stable_bytes)
+
+
+if __name__ == "__main__":
+    unittest.main()

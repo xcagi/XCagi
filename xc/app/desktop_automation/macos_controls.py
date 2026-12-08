@@ -14,22 +14,6 @@ _EDIT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSecureTextField"}
 _NAMED_ROLES = {"AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXLink"}
 
 
-def _onscreen_windows():
-    from Quartz import (
-        CGWindowListCopyWindowInfo,
-        kCGNullWindowID,
-        kCGWindowListExcludeDesktopElements,
-        kCGWindowListOptionOnScreenOnly,
-    )
-
-    return (
-        CGWindowListCopyWindowInfo(
-            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID
-        )
-        or ()
-    )
-
-
 def _window_number(api, pid, window):
     """Resolve a unique live CGWindowID, stable across worker processes."""
     pos = api.pair(window, "AXPosition", 1)
@@ -37,7 +21,7 @@ def _window_number(api, pid, window):
     if not pos or not size or not all(math.isfinite(v) for v in (*pos, *size)) or min(size) <= 0:
         return None
     matches = []
-    for row in _onscreen_windows():
+    for row in macos_ax.onscreen_windows():
         if row.get("kCGWindowOwnerPID") != pid or row.get("kCGWindowLayer") != 0:
             continue
         rect = row.get("kCGWindowBounds") or {}
@@ -160,6 +144,7 @@ def inspect_window_controls():
                     "source": "ax",
                     "process_id": pid,
                     "window_handle": number,
+                    **({"native_save_panel": True} if api.text(window, "AXIdentifier") == "save-panel" else {}),
                     "input_size": list(size),
                     "controls": controls,
                     "truncated": not complete,
