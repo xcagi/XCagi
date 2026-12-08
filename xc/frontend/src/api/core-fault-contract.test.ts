@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import api from './core'
+import agentRunsApi from './agentRuns'
 import { noteTransportSuccess } from '@/utils/networkStability'
 
 vi.mock('@/utils/apiBase', () => ({ getApiBase: () => '' }))
@@ -58,6 +59,27 @@ describe('public API transport fault and correlation contract', () => {
     expect(fetcher).toHaveBeenCalledTimes(1)
     expect(requestId(fetcher)).toBeTruthy()
     expect(failure).toMatchObject({ name: 'ApiError', status: 0, requestId: requestId(fetcher), data: { stability: { kind: 'timeout', success: false } } })
+  })
+
+  it.each([
+    ['task detail', () => agentRunsApi.getTask('task-1')],
+    ['task runtime', () => agentRunsApi.getTaskRuntime()],
+  ] as const)('ends a stalled %s read so the workspace can offer recovery', async (_name, read) => {
+    vi.useFakeTimers()
+    try {
+      const fetcher = vi.fn((_url, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+      }))
+      vi.stubGlobal('fetch', fetcher)
+      const rejected = vi.fn()
+      const request = read().catch(rejected)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(rejected.mock.calls[0]?.[0]).toMatchObject({ status: 0, data: { stability: { kind: 'timeout', success: false } } })
+      await request
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps a definitive authorization error correlated without replaying it', async () => {

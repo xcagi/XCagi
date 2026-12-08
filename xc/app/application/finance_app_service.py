@@ -138,10 +138,19 @@ class FinanceAppService:
             total_cost = _to_float(purchase_q.scalar()) or 0.0
 
             # 应付款（采购订单中 total_amount - paid_amount，状态非 cancelled）
+            # A missing payment has always meant zero in the order detail. A
+            # missing order total makes the aggregate unknown; SUM alone drops it.
+            outstanding = PurchaseOrder.total_amount - func.coalesce(PurchaseOrder.paid_amount, 0)
             ap_q = db.query(
-                func.sum(PurchaseOrder.total_amount - PurchaseOrder.paid_amount)
+                case(
+                    (
+                        func.count(PurchaseOrder.id) == func.count(PurchaseOrder.total_amount),
+                        func.coalesce(func.sum(outstanding), 0),
+                    ),
+                    else_=None,
+                )
             ).filter(PurchaseOrder.status.notin_(["cancelled", "completed"]))
-            total_payable = _to_float(ap_q.scalar()) or 0.0
+            total_payable = _to_float(ap_q.scalar())
 
             manual_q = db.query(
                 FinancialTransaction.currency,
@@ -179,7 +188,7 @@ class FinanceAppService:
                     "total_cost": total_cost,
                     "gross_profit": round(gross_profit, 2),
                     "gross_margin_pct": round(gross_margin, 2),
-                    "total_payable": round(total_payable, 2),
+                    "total_payable": total_payable,
                     "manual_receipt": cny.get("receipt", 0.0),
                     "manual_payment": cny.get("payment", 0.0),
                     "manual_currency": "CNY",
@@ -215,7 +224,9 @@ class FinanceAppService:
 
             total = q.count()
             items = (
-                q.order_by(FinancialTransaction.transaction_date.desc())
+                q.order_by(
+                    FinancialTransaction.transaction_date.desc(), FinancialTransaction.id.desc()
+                )
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()
@@ -256,7 +267,7 @@ class FinanceAppService:
             total = q.count()
             orders = (
                 q.options(contains_eager(PurchaseOrder.supplier))
-                .order_by(PurchaseOrder.order_date.desc())
+                .order_by(PurchaseOrder.order_date.desc(), PurchaseOrder.id.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()
@@ -271,7 +282,11 @@ class FinanceAppService:
                         "supplier_name": o.supplier.name if o.supplier else None,
                         "total_amount": _to_float(o.total_amount),
                         "paid_amount": _to_float(o.paid_amount),
-                        "outstanding": _to_float(o.total_amount - (o.paid_amount or 0)),
+                        "outstanding": (
+                            _to_float(o.total_amount - (o.paid_amount or 0))
+                            if o.total_amount is not None
+                            else None
+                        ),
                         "status": o.status,
                         "order_date": o.order_date.isoformat() if o.order_date else None,
                         "delivery_date": o.delivery_date.isoformat() if o.delivery_date else None,
@@ -310,7 +325,9 @@ class FinanceAppService:
 
             total = q.count()
             items = (
-                q.order_by(FinancialTransaction.transaction_date.desc())
+                q.order_by(
+                    FinancialTransaction.transaction_date.desc(), FinancialTransaction.id.desc()
+                )
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()
