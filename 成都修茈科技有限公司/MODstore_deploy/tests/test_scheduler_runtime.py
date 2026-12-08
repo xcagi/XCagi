@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -149,6 +150,35 @@ def test_track_job_run_failure_reraises_and_records(db_ready):
     assert entry["consecutive_failures"] == 1
     # never succeeded → no last_success
     assert entry["last_success_at"] is None
+
+
+@pytest.mark.parametrize("stop", [asyncio.CancelledError, SystemExit, AssertionError])
+def test_interrupted_job_preserves_last_success_and_recovers_on_next_run(db_ready, stop):
+    from modstore_server.scheduler_runtime import get_runtime_status, track_job_run
+
+    job_id = _job("interrupted")
+    with track_job_run(job_id):
+        pass
+    before = _find(get_runtime_status(), job_id)
+
+    interruption = stop("private task detail")
+    with pytest.raises(stop) as caught:
+        with track_job_run(job_id):
+            raise interruption
+    assert caught.value is interruption
+    failed = _find(get_runtime_status(), job_id)
+    assert failed["last_status"] == "failed"
+    assert failed["last_success_at"] == before["last_success_at"]
+    assert failed["last_error_code"] == "scheduler_run_interrupted"
+    assert failed["consecutive_failures"] == 1
+    assert failed["runs_counted"] == 2
+
+    with track_job_run(job_id):
+        pass
+    recovered = _find(get_runtime_status(), job_id)
+    assert recovered["state"] == "healthy"
+    assert recovered["consecutive_failures"] == 0
+    assert recovered["runs_counted"] == 3
 
 
 def test_track_job_run_records_expected_policy_hold_as_deferred(db_ready):
