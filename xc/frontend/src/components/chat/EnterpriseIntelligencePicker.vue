@@ -75,10 +75,24 @@ const label = computed(() => {
   return `L${level.value} · ${levels[level.value - 1]}${suffix}`
 })
 const endpoint = '/api/workspace/intelligence'
-const platformEndpoint = '/api/xcmax/market-proxy/agent/butler/life'
-const asPlatformSnapshot = (state: PlatformState, scope: string): Snapshot => ({
-  ...state, owner_id: scope, editable: true,
-})
+const platformEndpoint = '/api/xcmax/market-proxy/agent/butler/life/intelligence'
+const asPlatformSnapshot = (state: PlatformState, scope: string): Snapshot => {
+  if (!state || typeof state.identity_id !== 'string' || !state.identity_id.trim() ||
+      typeof state.level !== 'number' || !Number.isInteger(state.level) || state.level < 1 || state.level > levels.length ||
+      !Number.isInteger(state.revision) || state.revision < 1) {
+    throw new Error('invalid_intelligence_receipt')
+  }
+  return { ...state, owner_id: scope, editable: true }
+}
+function platformReadFailure(cause: unknown): string {
+  const status = cause && typeof cause === 'object' && 'status' in cause ? Number(cause.status) : 0
+  if (cause instanceof Error && cause.message === 'invalid_intelligence_receipt') return '等级回执无效'
+  if (status === 401 || status === 403) return `管理会话未通过核验（${status}）`
+  if (status === 404) return '等级接口未部署（404）'
+  if (status === 409) return '市场会话或等级状态待核对（409）'
+  if (status >= 500 && status <= 599) return `等级服务异常（${status}）`
+  return status > 0 ? `等级读取失败（${status}）` : '等级连接异常'
+}
 async function readSnapshot(scope: string): Promise<Snapshot> {
   if (props.platform) return asPlatformSnapshot(await api.get<PlatformState>(platformEndpoint), scope)
   const response = await apiFetch(endpoint, { cache: 'no-store', timeoutMs: DEFAULT_MOD_API_TIMEOUT_MS })
@@ -107,8 +121,10 @@ async function reload() {
     const state = await readSnapshot(scope)
     if (!matchesScope(state.owner_id, scope)) throw new Error('owner_changed')
     if (epoch === productReadAccountEpoch.value && owner.value === scope) snapshot.value = state
-  } catch {
-    if (epoch === productReadAccountEpoch.value && owner.value === scope) error.value = `${title.value}读取失败`
+  } catch (cause) {
+    if (epoch === productReadAccountEpoch.value && owner.value === scope) {
+      error.value = props.platform ? platformReadFailure(cause) : `${title.value}读取失败`
+    }
   }
 }
 
@@ -253,7 +269,7 @@ watch([slider, level, editable], () => {
         </PopoverContent>
       </PopoverPortal>
     </PopoverRoot>
-    <button v-if="error && !open" type="button" class="toolbar-btn" @click="reload">重读智能等级</button>
+    <button v-if="error && !open" type="button" class="toolbar-btn" :title="error" @click="reload">重读智能等级{{ platform ? ` · ${error}` : '' }}</button>
   </template>
 </template>
 

@@ -5,9 +5,12 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { nextTick, reactive } from 'vue'
 import EnterpriseIntelligencePicker from './EnterpriseIntelligencePicker.vue'
 
-const { apiFetch, create } = vi.hoisted(() => ({
+const { apiFetch, create, platformGet, platformPut, confirm } = vi.hoisted(() => ({
   apiFetch: vi.fn<(_path: string, options?: RequestInit) => Promise<Response>>(),
   create: vi.fn(),
+  platformGet: vi.fn(),
+  platformPut: vi.fn(),
+  confirm: vi.fn(),
 }))
 
 const profile = reactive({
@@ -22,6 +25,8 @@ const profile = reactive({
   userRole: 'tenant:owner',
 })
 
+vi.mock('@/api/core', () => ({ default: { get: platformGet, put: platformPut } }))
+vi.mock('element-plus', () => ({ ElMessageBox: { confirm } }))
 vi.mock('@/stores/accountProfile', () => ({ useAccountProfileStore: () => profile }))
 vi.mock('@/utils/apiBase', () => ({ apiFetch, DEFAULT_MOD_API_TIMEOUT_MS: 15000 }))
 vi.mock('nouislider', () => ({ create, PipsMode: { Steps: 'steps' } }))
@@ -69,11 +74,47 @@ describe('EnterpriseIntelligencePicker', () => {
   beforeEach(() => {
     apiFetch.mockReset()
     create.mockReset()
+    platformGet.mockReset()
+    platformPut.mockReset()
+    confirm.mockReset()
+    profile.isAdminAccount = false
     profile.tenantId = 42
     profile.personalPlan = false
     profile.accountKind = 'enterprise'
     profile.userRole = 'tenant:owner'
     profile.tenantIsOwner = true
+  })
+
+  it('recovers the platform selector using only its authoritative intelligence receipt', async () => {
+    profile.isAdminAccount = true
+    mockSlider()
+    const endpoint = '/api/xcmax/market-proxy/agent/butler/life/intelligence'
+    platformGet.mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce({
+      identity_id: 'xcmax:management:xiaoc', revision: 7, level: 3,
+    })
+    const wrapper = mount(EnterpriseIntelligencePicker, { props: { platform: true }, attachTo: document.body })
+    onTestFinished(() => { wrapper.unmount() })
+    await flushPromises()
+    expect(wrapper.get<HTMLButtonElement>('.enterprise-level-trigger').element.disabled).toBe(true)
+    const retry = wrapper.get('button.toolbar-btn')
+    expect(retry.text()).toContain('503')
+    await retry.trigger('click')
+    await flushPromises()
+    expect(platformGet).toHaveBeenCalledTimes(2)
+    expect(platformGet).toHaveBeenLastCalledWith(endpoint)
+    expect(wrapper.get<HTMLButtonElement>('.enterprise-level-trigger').element.disabled).toBe(false)
+    expect(wrapper.get('.enterprise-level-trigger').text()).toContain('L3')
+    expect(apiFetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed platform state instead of inventing an intelligence level', async () => {
+    profile.isAdminAccount = true
+    platformGet.mockResolvedValueOnce({ identity_id: 'xcmax:management:xiaoc', revision: 7, level: 9 })
+    const wrapper = mount(EnterpriseIntelligencePicker, { props: { platform: true } })
+    onTestFinished(() => { wrapper.unmount() })
+    await flushPromises()
+    expect(wrapper.get<HTMLButtonElement>('.enterprise-level-trigger').element.disabled).toBe(true)
+    expect(wrapper.get('button.toolbar-btn').text()).toContain('等级回执无效')
   })
 
   it('previews drag updates and saves one enterprise-scoped change on release', async () => {
