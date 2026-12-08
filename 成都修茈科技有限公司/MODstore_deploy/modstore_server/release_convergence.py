@@ -92,7 +92,7 @@ def _remote_sources(
     configured = {
         "origin_main": os.environ.get(
             "XCMAX_ORIGIN_MAIN_API_URL",
-            "https://api.github.com/repos/42433422/XCMAX/commits/main",
+            "https://api.github.com/repos/xcagi/XCagi/commits/main",
         ),
         "fhd_production": os.environ.get("XCMAX_FHD_HEALTH_URL", ""),
         "desktop_stable_manifest": os.environ.get(
