@@ -206,7 +206,7 @@ class TestProbeEnterpriseRuntimeExtended:
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)
         with patch(
-            "app.domain.app_pure.admin_deploy_push.urllib.request.urlopen",
+            "app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open",
             return_value=mock_resp,
         ):
             result = _probe_enterprise_runtime()
@@ -217,7 +217,7 @@ class TestProbeEnterpriseRuntimeExtended:
 
     def test_unreachable(self) -> None:
         with patch(
-            "app.domain.app_pure.admin_deploy_push.urllib.request.urlopen",
+            "app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open",
             side_effect=OSError("timeout"),
         ):
             result = _probe_enterprise_runtime()
@@ -230,7 +230,7 @@ class TestProbeEnterpriseRuntimeExtended:
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)
         with patch(
-            "app.domain.app_pure.admin_deploy_push.urllib.request.urlopen",
+            "app.domain.app_pure.admin_deploy_push._ENTERPRISE_PROBE.open",
             return_value=mock_resp,
         ):
             result = _probe_enterprise_runtime()

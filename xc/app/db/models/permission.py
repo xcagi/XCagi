@@ -82,6 +82,8 @@ DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
     {"name": "创建采购订单", "code": "tool.purchase.create_order", "module": "purchase"},
     *[{"name": name, "code": code, "module": "mes"} for code, name in MES_PERMISSIONS.items()],
     {"name": "退款本人所属订单", "code": "model_payment.refund", "module": "payment"},
+    {"name": "查看项目工作台", "code": "project.view", "module": "project"},
+    {"name": "更新项目与验收记录", "code": "project.edit", "module": "project"},
     {"name": "查看客户", "code": "customer.view", "module": "customer"},
     {"name": "编辑客户", "code": "customer.edit", "module": "customer"},
     {"name": "查看质量检验", "code": "qms.view", "module": "qms"},
