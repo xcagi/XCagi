@@ -608,6 +608,11 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
     var el = document.getElementById('hall-ai-driver')
     if (!el) return
     var driver = data.ai_driver || {}
+    var activeDriver = PUBLIC_HALL_ROSTER.some(function (department) {
+      return department.employees.some(function (employee) {
+        return employee.employee_id === driver.employee_id
+      })
+    })
     var quota = driver.quota || {}
     var state = driver.state || 'standby'
     var provider = driver.provider || '待选择'
@@ -630,9 +635,9 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
       '<div class="ai-driver-card">' +
       '<div class="ai-driver-top"><div class="ai-driver-person">' +
       '<span class="ai-driver-avatar" aria-hidden="true">LLM</span><div><strong>' +
-      esc(driver.name || 'LLM 运维工程师') +
+      esc((activeDriver && driver.name) || '模型运行监控') +
       '</strong><span>' +
-      esc(driver.employee_id || 'llm-ops-engineer') +
+      esc(activeDriver ? driver.employee_id : '岗位待同步') +
       '</span></div></div><span class="ai-driver-state' +
       stateClass +
       '">' +

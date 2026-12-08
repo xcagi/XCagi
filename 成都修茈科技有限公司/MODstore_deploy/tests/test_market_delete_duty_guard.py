@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import types
 
+import pytest
 
-def test_admin_delete_employee_pack_forbidden_for_duty_roster_id(client):
+
+@pytest.mark.parametrize(("pkg_id", "reason"), [
+    ("daily-orchestrator", "编制"),
+    ("flask-entry-keeper", "退役"),
+])
+def test_admin_delete_employee_pack_forbidden_for_duty_roster_id(client, pkg_id, reason):
     from modstore_server import market_auth_api as ma
     from modstore_server.app import app
 
     admin = types.SimpleNamespace(id=1, username="a", is_admin=True, email="a@a")
     app.dependency_overrides[ma._require_admin] = lambda: admin
     try:
-        r = client.delete("/api/admin/employee-packs/flask-entry-keeper")
+        r = client.delete(f"/api/admin/employee-packs/{pkg_id}")
         assert r.status_code == 403, r.text
-        assert "编制" in r.text
+        assert reason in r.json()["detail"]
     finally:
         app.dependency_overrides.pop(ma._require_admin, None)
 

@@ -106,6 +106,21 @@ test('missing projections show the current business day and an unavailable feed'
   assert.doesNotMatch(page['hall-feed'].innerHTML, /今日（—）/)
 })
 
+test('the current model driver only identifies an employee from the formal roster', async () => {
+  const responses = driver => ({ '/api/public/company-hall': { ok: true, data: hall({ ai_driver: driver }) } })
+  const retired = { employee_id: 'llm-ops-engineer', name: 'LLM 运维工程师' }
+  for (const response of [{}, responses(retired), responses({ name: 'LLM 运维工程师' })]) {
+    const page = await openHall(response)
+    assert.doesNotMatch(page['hall-ai-driver'].innerHTML, /llm-ops-engineer|LLM 运维工程师/)
+    assert.match(page['hall-ai-driver'].innerHTML, /岗位待同步/)
+  }
+  const active = { employee_id: 'daily-orchestrator', name: '模型运行监控', state_label: '已巡检' }
+  const page = await openHall(responses(active))
+  assert.match(page['hall-ai-driver'].innerHTML, /daily-orchestrator/)
+  assert.match(page['hall-ai-driver'].innerHTML, /模型运行监控/)
+  assert.match(page['hall-ai-driver'].innerHTML, /已巡检/)
+})
+
 const customerScript=readFileSync(new URL('../../world-will-ticker.js',import.meta.url),'utf8')
 function customerApi(){
   const window={}
