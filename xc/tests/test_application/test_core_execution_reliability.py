@@ -801,6 +801,16 @@ def test_cancel_replay_finishes_original_interrupted_queue_settlement(tmp_path, 
     env = _client(tmp_path, monkeypatch)
     try:
         run_id = _queued_control_run(env)
+        # Older releases could commit the cancelled run before the queue and command.
+        command = env["runs"].request_task_control(run_id, "cancel", requested_by="tester")
+        run = env["runs"].get(run_id)
+        AgentOrchestrator._mark_controlled(
+            run, "cancel", requested_by="tester", command_id=command.command_id
+        )
+        env["runs"].save(run)
+        assert env["runs"].get(run_id).status == "cancelled"
+        assert env["queue"].get(run_id).state == "queued"
+
         with monkeypatch.context() as fault:
 
             def interrupt(*args, **kwargs):
@@ -809,9 +819,8 @@ def test_cancel_replay_finishes_original_interrupted_queue_settlement(tmp_path, 
             fault.setattr(type(env["queue"]), "transition", interrupt)
             with pytest.raises(RuntimeError, match="interrupted before queue settlement"):
                 AgentOrchestrator().cancel_run(run_id, requested_by="tester")
-        assert env["runs"].get(run_id).status == "cancelled"
-        command = env["runs"].latest_task_control(run_id)
-        assert command.status == "requested"
+        pending = env["runs"].latest_task_control(run_id)
+        assert (pending.command_id, pending.status) == (command.command_id, "requested")
         assert env["queue"].get(run_id).state == "queued"
         assert AgentOrchestrator().cancel_run(run_id, requested_by="tester").status == "cancelled"
         repaired = env["runs"].latest_task_control(run_id)
