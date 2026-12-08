@@ -529,3 +529,103 @@ def test_invoice_reposts_once_after_a_complete_historical_pair(db_session, invoi
     assert len(_sale_entries(db_session, order_id)) == 2
     assert db_session.get(JournalEntry, first_id).reversed_at == reversed_at
     assert db_session.get(JournalEntry, reversal["data"]["id"]).reversed_of_id == first_id
+
+
+def test_cancelled_order_rejects_first_invoice_without_posting(db_session, invoice_tenant):
+    from app.application.sales_lifecycle_service import SalesLifecycleService
+
+    svc.seed_default_chart_of_accounts()
+    order_id = _make_order(db_session).id
+    SalesLifecycleService(db_session, tenant_id=1).cancel(order_id)
+    db_session.commit()
+    result = invoicing_service.invoice(order_id, db=db_session)
+    assert result["success"] is False
+    assert result["error_code"] == "invoice_order_cancelled"
+    db_session.commit()
+    db_session.expire_all()
+    order = db_session.get(SalesOrder, order_id)
+    assert order.state == "cancel"
+    assert order.invoice_status == "not_invoiced"
+    assert _sale_entries(db_session, order_id) == []
+
+
+def test_cancelled_historical_invoice_is_not_successful_replay_or_verified(
+    db_session, invoice_tenant
+):
+    from types import SimpleNamespace
+
+    from app.application.agent_orchestrator.verification_transactions import _accounting
+
+    svc.seed_default_chart_of_accounts()
+    order_id = _make_order(db_session).id
+    original = invoicing_service.invoice(order_id, db=db_session)
+    assert original["success"]
+    db_session.commit()
+    order = db_session.get(SalesOrder, order_id)
+    step = SimpleNamespace(action="invoice")
+    assert _accounting(db_session, 1, order, step, original["data"], {}) is not None
+    order.state = "cancel"  # Pre-existing inconsistent history.
+    db_session.commit()
+    order = db_session.get(SalesOrder, order_id)
+    assert _accounting(db_session, 1, order, step, original["data"], {}) is None
+    replay = invoicing_service.invoice(order_id, db=db_session)
+    assert replay["success"] is False
+    assert replay["error_code"] == "invoice_order_cancelled"
+    db_session.commit()
+    assert db_session.get(SalesOrder, order_id).invoice_status == "invoiced"
+    assert [row.id for row in _sale_entries(db_session, order_id)] == [original["data"]["id"]]
+
+
+def test_cancel_and_invoice_share_order_lock(db_session, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.application.sales_lifecycle_service import (
+        SalesLifecycleCancelBlocked,
+        SalesLifecycleService,
+    )
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    make_session = sessionmaker(bind=db_session.get_bind(), autoflush=False)
+    with make_session() as db, tenant_scope(1):
+        @contextmanager
+        def seed_db():
+            yield db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(svc, "get_db", seed_db)
+            svc.seed_default_chart_of_accounts()
+        order_id = _make_order(db).id
+        db.commit()
+
+    start = Barrier(2, timeout=10)
+
+    def post():
+        with make_session() as db, tenant_scope(1):
+            start.wait()
+            result = invoicing_service.invoice(order_id, db=db)
+            db.commit()
+            return result["success"]
+
+    def cancel():
+        with make_session() as db, tenant_scope(1):
+            start.wait()
+            try:
+                SalesLifecycleService(db, tenant_id=1).cancel(order_id)
+            except SalesLifecycleCancelBlocked:
+                db.rollback()
+                return False
+            db.commit()
+            return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        posted = pool.submit(post)
+        cancelled = pool.submit(cancel)
+        assert sum([posted.result(timeout=20), cancelled.result(timeout=20)]) == 1
+
+    with make_session() as db, tenant_scope(1):
+        order = db.get(SalesOrder, order_id)
+        assert (order.state, order.invoice_status, len(_sale_entries(db, order_id))) in {
+            ("cancel", "not_invoiced", 0),
+            ("quote", "invoiced", 1),
+        }
