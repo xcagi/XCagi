@@ -62,7 +62,7 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
     from Quartz import CGPreflightScreenCaptureAccess
 
     from app.application.computer_use import ComputerUseService
-    from app.desktop_automation import macos_ax
+    from app.desktop_automation import macos_ax, macos_controls
     from app.desktop_automation.drivers import MacDriver
 
     assert MacDriver().accessibility_trusted(), "AX permission must be granted to this runner"
@@ -122,6 +122,23 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                 and result["grounding"]["status"] == "candidate"
             )
             assert result["grounding"]["candidates"][0]["automation_id"] == "RecordTestClick"
+            native_guards = []
+            invoke = macos_controls.invoke_observed_button
+
+            def traced_invoke(*args, before_invoke, **kwargs):
+                def recorded_guard():
+                    try:
+                        allowed = before_invoke()
+                    except Exception as exc:
+                        native_guards.append(type(exc).__name__)
+                        raise
+                    native_guards.append(allowed)
+                    return allowed
+
+                native_guards.append("native_dispatch")
+                return invoke(*args, before_invoke=recorded_guard, **kwargs)
+
+            monkeypatch.setattr(macos_controls, "invoke_observed_button", traced_invoke)
             request_id = result["snapshot_id"]
             waiting = request_desktop_effect(
                 agent,
@@ -141,7 +158,52 @@ def test_macos_approved_ax_button_writes_exactly_one_effect(agent_setup, tmp_pat
                     approved_step_id=waiting.steps[0].step_id,
                 )
                 receipt = service.invoke("computer_result", {"request_id": request_id}, actor)
-                assert receipt["steps_completed"] == 1 and receipt["status"] == "needs_verification"
+                if (
+                    receipt.get("steps_completed") != 1
+                    or receipt.get("status") != "needs_verification"
+                ):
+                    safe_receipt = {
+                        k: receipt.get(k)
+                        for k in (
+                            "status",
+                            "code",
+                            "error_code",
+                            "steps_completed",
+                            "executed",
+                            "may_have_executed",
+                        )
+                    }
+                    geometry = {}
+                    from app.desktop_automation.computer_desktop import PyAutoGuiComputer
+
+                    current = PyAutoGuiComputer().observe()
+                    geometry["screen_matches_approved"] = current.get("sha256") == result["sha256"]
+                    try:
+                        with macos_ax.session() as api:
+                            owner, focused = api.foreground()
+                            if owner == fixture_pid:
+                                size = macos_controls._size()
+                                _, targets, complete = macos_controls._scan(api, owner, focused, size)
+                                target = targets.get("RecordTestClick")
+                                geometry["complete_private_tree"] = complete
+                                geometry["same_button"] = bool(target)
+                                if target:
+                                    bounds = macos_controls._bounds(api, target, size)
+                                    geometry.update(
+                                        enabled=api.enabled(target),
+                                        inside_primary=bool(bounds),
+                                        window_match=api.equal(api.attr(target, "AXWindow"), focused),
+                                        label_match=api.text(target, "AXTitle") == "Record test click",
+                                        hit_match=bool(bounds and api.hit(target, bounds)),
+                                    )
+                    except macos_ax.AXReadError as exc:
+                        geometry["read_error"] = (exc.stage, exc.code)
+                    except (OSError, ValueError, AttributeError) as exc:
+                        geometry["read_error"] = type(exc).__name__
+                    pytest.fail(
+                        f"private AX effect mismatch: {safe_receipt}, guards={native_guards}, "
+                        f"live={geometry}, effect_file={effect.exists()}"
+                    )
             deadline = time.monotonic() + 4
             while not effect.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)

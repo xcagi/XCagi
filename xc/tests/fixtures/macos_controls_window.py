@@ -20,6 +20,13 @@ launched = False
 
 def mark_ready():
     if launched and app.isActive() and window.isKeyWindow() and not ready.exists():
+        # As in the WPF acceptance fixture, start the isolated session with
+        # the pointer inside our own window before binding an observation.
+        from Quartz import CGDisplayBounds, CGMainDisplayID, CGWarpMouseCursorPosition
+
+        frame = window.frame()
+        display = CGDisplayBounds(CGMainDisplayID())
+        CGWarpMouseCursorPosition((frame.origin.x + 20, display.size.height - frame.origin.y - 20))
         pending = ready.with_suffix(".tmp")
         pending.write_text(str(os.getpid()), encoding="ascii")
         pending.replace(ready)
