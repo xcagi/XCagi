@@ -145,7 +145,7 @@ jobs:
             mkdir -p "$dir"
             rm -rf "$parts_dir"
             mkdir -p "$parts_dir"
-            chunk=$(( 16 * 1024 * 1024 ))
+            chunk=$(( 4 * 1024 * 1024 ))
             parts=$(( (size + chunk - 1) / chunk ))
             : > "$parts_dir/ranges"
             i=0
@@ -161,8 +161,8 @@ jobs:
             if ! RANGE_URL="${GITHUB_API_URL}/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
               RANGE_TOKEN="$GH_TOKEN" RANGE_PARTS="$parts_dir" \
               xargs -P 48 -n 3 sh -c '
-                curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-                  --connect-timeout 20 --max-time 300 \
+                curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 \
+                  --connect-timeout 20 --max-time 900 \
                   -H "Authorization: Bearer $RANGE_TOKEN" \
                   -H "Accept: application/vnd.github+json" \
                   -r "$1-$2" "$RANGE_URL" \
