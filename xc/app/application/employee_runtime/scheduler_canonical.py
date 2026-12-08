@@ -536,6 +536,12 @@ def _publish_occurrence(
             apply_task_context(candidate, candidate.metadata["runtime_context"])
         elif original_id or str(locked.active_run_id or "") != candidate.run_id:
             raise UnifiedTaskConflictError("原定时执行缺失，不能用新轮次替代")
+        if automatic and registration is not None:
+            grant = _registration_payload(registration).get("failure_notice_grant")
+            if grant:
+                candidate.metadata["cron_failure_notice_grant"] = {
+                    "registration_generation": registration_generation, "grant": grant,
+                }
         repository.save_in_session(db, candidate)
         if candidate.status == "queued":
             queue.enqueue_in_session(db, candidate, requested_by=str(context["user_id"]))
@@ -669,7 +675,8 @@ def registration_details(job, context, repository):
             return {}
         record = _registration_payload(row)
         enabled = record.get("enabled") is True and registered_weekdays_match(record, job.weekdays)
-        return {"registration_enabled": enabled, "effective_start": record.get("effective_start"),
+        return {"registration_enabled": enabled, "notify_on_execution_failure": enabled and bool(record.get("failure_notice_grant")),
+                "effective_start": record.get("effective_start"),
                 "effective_end": record.get("effective_end"),
                 "registration_status": window_state(record, datetime.now(UTC)) if enabled else "disabled"}
 
@@ -679,11 +686,13 @@ def registration_enabled(job, context, repository):
 
 
 def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
-                     enabled: bool, repository: SQLAlchemyAgentRunRepository, window: dict | None = None) -> None:
+                     enabled: bool, repository: SQLAlchemyAgentRunRepository, window: dict | None = None,
+                     notify_on_execution_failure: bool | None = None) -> None:
     """Persist opt-in/out in the existing reserved host preference table; no task is executed."""
     from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.db.models import UserPreference
+    from app.domain.employee.cron_failure_notice import registration_notice_grant
     from app.domain.shared_services.user_preference_service import _lock_preference_write
 
     _assert_context(context)
@@ -729,11 +738,16 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
         )
         registered_at = old["registered_at"] if unchanged else datetime.now(UTC).isoformat()
         generation = _registration_generation(old) if unchanged else uuid.uuid4().hex
+        if notify_on_execution_failure is not None and type(notify_on_execution_failure) is not bool:
+            raise UnifiedTaskConflictError("失败提醒需要登记负责人明确选择")
+        notice_grant = registration_notice_grant(enabled=enabled, same_enrollment=unchanged,
+            previous=old.get("failure_notice_grant"), requested=notify_on_execution_failure)
         value = json.dumps({
             "enabled": enabled, "job_id": job.job_id, "employee_id": job.employee_id,
             "registered_at": registered_at, "scope_hash": scope_hash, "generation": generation,
             "weekdays": list(job.weekdays),
             "context": safe if enabled else {}, **bounds,
+            **({"failure_notice_grant": notice_grant} if notice_grant else {}),
         }, allow_nan=False)
         if row is None:
             db.add(UserPreference(user_id=owner, preference_key=_REGISTRATION_KEY,

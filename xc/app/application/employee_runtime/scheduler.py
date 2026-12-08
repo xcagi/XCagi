@@ -361,7 +361,7 @@ def get_employee_cron_jobs(
     return result
 
 
-def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_context: dict[str, Any], window: dict | None = None) -> dict[str, Any]:
+def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_context: dict[str, Any], window: dict | None = None, notify_on_execution_failure: bool | None = None) -> dict[str, Any]:
     """Explicitly enroll or revoke an owner's daily schedule without running it."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -378,7 +378,8 @@ def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_contex
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return {"success": False, "error_code": "employee_cron_storage_required"}
     try:
-        set_registration(job, runtime_context, enabled=enabled, repository=repository, window=window)
+        set_registration(job, runtime_context, enabled=enabled, repository=repository, window=window,
+                         notify_on_execution_failure=notify_on_execution_failure)
     except UnifiedTaskConflictError:
         logger.warning("employee cron registration refused job_id=%s", job_id, exc_info=True)
         return {"success": False, "error_code": "employee_cron_scope_conflict",
