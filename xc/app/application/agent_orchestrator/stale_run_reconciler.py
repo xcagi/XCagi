@@ -26,9 +26,10 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict, utc_now_iso
 from app.application.agent_orchestrator.stale_handoff_authority import (
+    _declares_handoff,
     _handoff_recovery_grant,
     _load_payload,
-    _registered_handoff_bridge,
+    _registered_handoff_anchor,
     _registered_handoff_child,
 )
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
@@ -201,6 +202,7 @@ def _owns_current_task(
     db: Any, repository: Any, run: AgentRun, *, allow_parked: bool = False
 ) -> bool:
     """Fence the active attempt or an originally registered same-task handoff."""
+    from app.application.agent_orchestrator.resume_transaction import unresolved_effects
     from app.application.agent_orchestrator.run_audit_scope import _result_scope
     from app.application.agent_orchestrator.task_context import task_context_of
     from app.application.agent_orchestrator.task_models import task_from_run
@@ -229,9 +231,21 @@ def _owns_current_task(
             )
             .first()
         )
+        # A verified completed handoff can be the historical middle employee of
+        # a later signed handoff. It supplies ancestry only, never admission of
+        # its own execution or of a terminal active Task.
+        completed_ancestor = (
+            child.run_id != run.run_id
+            and child.run_id != target
+            and child.status == "completed"
+            and _declares_handoff(child.metadata)
+            and bool(child.steps)
+            and all(step.status in {"completed", "skipped"} for step in child.steps)
+            and not unresolved_effects(db, child)
+        )
         if (
             child.run_id in seen
-            or child.status not in live_states
+            or (child.status not in live_states and not completed_ancestor)
             or child.metadata.get("non_retryable")
             or (child.metadata.get("control") or {}).get("state") in {"paused", "cancelled"}
             or (child.metadata.get("xiaox_runtime") or {}).get("close_reason")
@@ -318,7 +332,9 @@ def _owns_current_task(
             )
         ):
             return False
-        if is_handoff_bridge(parent) and not _registered_handoff_child(parent, child):
+        if (is_handoff_bridge(parent) or _declares_handoff(child.metadata)) and not (
+            _registered_handoff_child(parent, child)
+        ):
             return False
         child = parent
     return False
@@ -531,9 +547,8 @@ def collect_startup_handoff_witnesses(
 
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return {}
-    # Desktop recovery owns only records predating startup. On the server the
-    # frozen boundary is already one full stale window before startup.
-    stale = (
+    # Only the desktop scan owns rows strictly predating process startup.
+    eligible_age = (
         AgentRunRecord.updated_at < cutoff
         if _desktop_single_process()
         else AgentRunRecord.updated_at <= _stale_cutoff(cutoff, DEFAULT_STALE_AFTER_SECONDS)
@@ -542,7 +557,7 @@ def collect_startup_handoff_witnesses(
     with repository.transaction(read_only=True) as db:
         records = db.query(AgentRunRecord).filter(
             AgentRunRecord.status.in_(IN_FLIGHT_RUN_STATUSES),
-            stale,
+            eligible_age,
             ~db.query(AgentTaskExecutionRecord).filter(
                 AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id
             ).exists(),
@@ -552,10 +567,24 @@ def collect_startup_handoff_witnesses(
                 break
             metadata = _load_payload(record.payload_json).get("metadata") or {}
             context = metadata.get("runtime_context") if isinstance(metadata, dict) else None
-            if not isinstance(context, dict) or not str(
-                context.get("parent_run_id") or ""
-            ).startswith("handoff_parent_"):
+            if not isinstance(context, dict):
                 continue
+            parent_id = context.get("parent_run_id")
+            if not isinstance(parent_id, str) or not parent_id:
+                continue
+            if not parent_id.startswith("handoff_parent_"):
+                if not _declares_handoff(metadata):
+                    continue
+                parent = db.get(AgentRunRecord, parent_id)
+                if parent is None:
+                    continue
+                try:
+                    child_run = agent_run_from_dict(_load_payload(record.payload_json))
+                    parent_run = agent_run_from_dict(_load_payload(parent.payload_json))
+                    if not _registered_handoff_child(parent_run, child_run):
+                        continue
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
             observed[record.run_id] = _handoff_retry_witness(record, None)
     return observed
 
@@ -744,7 +773,7 @@ def reconcile_stale_running_runs(
                 execution is None
                 and owns_current_task
                 and not unknown_effects
-                and _registered_handoff_bridge(db, interrupted)
+                and _registered_handoff_anchor(db, interrupted)
             ):
                 # This active Task is the child's anchor. Only its bound child has a plan to recover.
                 continue

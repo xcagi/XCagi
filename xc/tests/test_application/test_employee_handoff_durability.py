@@ -14,6 +14,7 @@ from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.agent_orchestrator.tool_permission import drop_process_idempotency_memory
 from app.application.employee_runtime.handoff_commit import commit_registered_handoff
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 from .test_employee_handoff_e25 import _card, _start
 from .test_employee_handoff_e25 import customers_db as customers_db
@@ -294,11 +295,36 @@ def test_reconnect_reads_original_handoff_after_target_goes_offline(handoff_env,
         (True, "cancel_during_outage"),
         (True, "advance_during_outage"),
         (False, "startup_db_unavailable"),
+        (False, "startup_db_explicit"),
+        (True, "startup_db_explicit_boundary"),
+        (False, "normal_explicit"),
+        (True, "normal_explicit"),
+        (True, "startup_db_explicit_revoked"),
+        (False, "startup_db_second_hop"),
+        (True, "startup_db_second_hop_cancel"),
+        (True, "startup_db_second_hop_revoked"),
         (True, "startup_db_advance"),
     ],
 )
 def test_startup_recovers_original_read_under_registered_bridge(
     handoff_env, customers_db, tmp_path, monkeypatch, reverse, control
+):
+    _exercise_startup_handoff(handoff_env, customers_db, tmp_path, monkeypatch, reverse, control)
+
+
+def test_locked_original_task_ledger_recovers_without_restart(
+    handoff_env, customers_db, tmp_path, monkeypatch, admission_sessions
+):
+    with admission_sessions() as db:
+        engine = db.get_bind()
+    _exercise_startup_handoff(
+        handoff_env, customers_db, tmp_path, monkeypatch, False, "startup_db_explicit",
+        restored_engine=engine,
+    )
+
+
+def _exercise_startup_handoff(
+    handoff_env, customers_db, tmp_path, monkeypatch, reverse, control, *, restored_engine=None
 ):
     import sqlite3
     from contextlib import closing
@@ -325,14 +351,78 @@ def test_startup_recovers_original_read_under_registered_bridge(
         return execute(self, step, runtime_context=runtime_context)
 
     monkeypatch.setattr(AgentToolExecutor, "execute", capture)
-    first = _commit(handoff_env)
+    ancestor_id = None
+    if control.startswith("startup_db_second_hop"):
+        from app.application.employee_runtime.task_continuity import (
+            ledger_path,
+            load_employee_task_ledger,
+        )
+
+        ledger = load_employee_task_ledger(handoff_env.workspace)
+        task = ledger["tasks"][handoff_env.context["task_id"]]
+        task["authorized_employees"].append("employee-b")
+        task["grants"]["employee-b"] = ["business_db.read"]
+        ledger_path(handoff_env.workspace).write_text(json.dumps(ledger))
+        previous = _commit(handoff_env)
+        assert previous["success"], previous
+        ancestor_id = previous["parent_run_id"]
+        first = _commit(
+            handoff_env,
+            body={**handoff_env.body, "target": "employee-c", "idempotency_key": "second-hop"},
+            context={**handoff_env.context, "employee_id": "employee-b", "run_id": previous["child_run_id"]},
+        )
+    elif control.startswith("startup_db_explicit") or control == "normal_explicit":
+        from app.application.agent_orchestrator.run_models import AgentRun
+        from app.application.agent_orchestrator.task_context import apply_task_context
+
+        parent = AgentRun(user_id="11", message="original execution", status="running")
+        parent.metadata["runtime_context"] = {
+            **handoff_env.context,
+            "workspace_path": str(handoff_env.workspace),
+        }
+        apply_task_context(parent, parent.metadata["runtime_context"])
+        handoff_env.repository().save(parent)
+        first = _commit(handoff_env, context={**handoff_env.context, "run_id": parent.run_id})
+    else:
+        first = _commit(handoff_env)
     assert first["success"], first
     parent_id, child_id = first["parent_run_id"], first["child_run_id"]
-    engine = create_engine(f"sqlite:///{snapshot}")
+    source = create_engine(f"sqlite:///{snapshot}")
+    engine = restored_engine if restored_engine is not None else source
+    if restored_engine is not None:
+        from sqlalchemy import select
 
-    @event.listens_for(engine, "connect")
-    def set_scan_order(connection, record):
-        connection.execute(f"PRAGMA reverse_unordered_selects={int(reverse)}")
+        from app.db.models.agent import AgentTaskCommandRecord, AgentTaskRecord
+        from app.db.models.task_lifecycle import TaskLifecycleIdempotency, TaskLifecycleRecord
+
+        # Capture the original task/run/control state, including stable keys and
+        # step identities. Each backend uses its native schema and locking.
+        with source.connect() as original, engine.begin() as restored:
+            for model in (
+                AgentRunRecord, AgentTaskRecord, AgentTaskCommandRecord,
+                AgentTaskExecutionRecord, TaskLifecycleRecord, TaskLifecycleIdempotency,
+            ):
+                table = model.__table__
+                table.create(restored, checkfirst=True)
+                rows = [dict(row) for row in original.execute(select(table)).mappings()]
+                if rows:
+                    for row in rows:
+                        if table.autoincrement_column is not None:
+                            row.pop(table.autoincrement_column.name, None)
+                    restored.execute(table.insert(), rows)
+        source.dispose()
+
+    if engine.dialect.name == "sqlite":
+        @event.listens_for(engine, "checkout")
+        def set_scan_order(connection, *_):
+            connection.execute(f"PRAGMA reverse_unordered_selects={int(reverse)}")
+            connection.execute("PRAGMA busy_timeout=50")
+    elif restored_engine is not None:
+        @event.listens_for(engine, "checkout")
+        def set_lock_timeout(connection, *_):
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '100ms'")
+            connection.commit()
 
     repo = SQLAlchemyAgentRunRepository(
         session_factory=sessionmaker(bind=engine), auto_create=False
@@ -361,7 +451,8 @@ def test_startup_recovers_original_read_under_registered_bridge(
     monkeypatch.setattr(startup, "_owns_current_task", trace)
     try:
         parent, child = repo.get(parent_id), repo.get(child_id)
-        assert parent.status == child.status == child.steps[0].status == "running"
+        assert parent.status == ("completed" if ancestor_id else "running")
+        assert child.status == child.steps[0].status == "running"
         assert child.tool_calls[0].status == "running" and not child.steps[0].output
         if control == "cancel":
             repo.request_task_control(parent_id, "cancel", requested_by=parent.user_id)
@@ -382,14 +473,14 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 value = json.loads(row.payload_json)
                 value["metadata"]["child_results"] = {}
                 row.payload_json = json.dumps(value)
-        now = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
-        if control == "startup_db_unavailable":
-            # The server's initial scan accepts a child exactly one stale window old.
+        if control in {"startup_db_explicit_boundary", "startup_db_unavailable"}:
             monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
             now = (
                 datetime.fromisoformat(child.updated_at)
                 + timedelta(seconds=startup.DEFAULT_STALE_AFTER_SECONDS)
             ).isoformat()
+        else:
+            now = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
         if control in {
             "host_unavailable",
             "revoke_during_outage",
@@ -397,6 +488,12 @@ def test_startup_recovers_original_read_under_registered_bridge(
             "advance_during_outage",
             "startup_db_unavailable",
             "startup_db_advance",
+            "startup_db_explicit",
+            "startup_db_explicit_boundary",
+            "startup_db_explicit_revoked",
+            "startup_db_second_hop",
+            "startup_db_second_hop_cancel",
+            "startup_db_second_hop_revoked",
         }:
             import threading
             import time
@@ -425,6 +522,18 @@ def test_startup_recovers_original_read_under_registered_bridge(
                     nonlocal first_scan
                     if first_scan:
                         first_scan = False
+                        if restored_engine is not None:
+                            from sqlalchemy.exc import OperationalError
+
+                            with engine.connect() as blocker:
+                                if engine.dialect.name == "sqlite":
+                                    blocker.exec_driver_sql("BEGIN EXCLUSIVE")
+                                else:
+                                    blocker.exec_driver_sql("LOCK TABLE agent_runs IN ACCESS EXCLUSIVE MODE")
+                                with pytest.raises(OperationalError) as failed:
+                                    original_scan(**kwargs)
+                                blocker.rollback()
+                            raise failed.value
                         raise PoolTimeout("initial task ledger scan unavailable")
                     return original_scan(**kwargs)
 
@@ -470,9 +579,11 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 with repo.transaction(read_only=True) as db:
                     assert db.get(AgentRunRecord, other.run_id).updated_at == now
                 assert repo.get(other.run_id).updated_at == now
-                if control == "revoke_during_outage":
+                if control in {"revoke_during_outage", "startup_db_explicit_revoked", "startup_db_second_hop_revoked"}:
                     with HostSessionLocal() as db, db.begin():
                         db.get(User, 11).is_active = False
+                if control == "startup_db_second_hop_cancel":
+                    repo.request_task_control(ancestor_id, "cancel", requested_by=parent.user_id)
                 if control == "cancel_during_outage":
                     repo.request_task_control(parent_id, "cancel", requested_by=parent.user_id)
                 if control in {"advance_during_outage", "startup_db_advance"}:
@@ -505,13 +616,13 @@ def test_startup_recovers_original_read_under_registered_bridge(
         assert {
             r.run_id
             for r in repo.list_task_runs(user_id="11", task_id=handoff_env.context["task_id"])
-        } == {parent_id, child_id}
+        } == ({parent_id, child_id, ancestor_id} if ancestor_id else {parent_id, child_id})
         with repo.transaction(read_only=True) as db:
             queued = [
                 (r.run_id, r.state, r.lease_owner) for r in db.query(AgentTaskExecutionRecord).all()
             ]
         recovered = repo.get(child_id)
-        if control and control not in {"host_unavailable", "startup_db_unavailable"}:
+        if control and control not in {"host_unavailable", "startup_db_unavailable", "startup_db_explicit", "normal_explicit", "startup_db_second_hop", "startup_db_explicit_boundary"}:
             assert not queued and recovered.status != "completed"
             if control == "unsettled_effect":
                 assert recovered.status == "unknown"
@@ -535,7 +646,7 @@ def test_stale_scan_keeps_original_completed_child_among_unusable_links(handoff_
 
     from app.application.agent_orchestrator import run_repository
     from app.application.agent_orchestrator.stale_run_reconciler import (
-        _registered_handoff_bridge,
+        _registered_handoff_anchor,
         reconcile_stale_running_runs,
     )
     from app.db.models.agent import AgentRunRecord
@@ -574,9 +685,9 @@ def test_stale_scan_keeps_original_completed_child_among_unusable_links(handoff_
     assert parent.status == "running"
     assert repo.get(child_id).final_output == receipt["result"]["final_output"]
     with repo.transaction(read_only=True) as db:
-        assert _registered_handoff_bridge(db, parent)
+        assert _registered_handoff_anchor(db, parent)
         del parent.metadata["child_results"][child_id]
-        assert not _registered_handoff_bridge(db, parent)
+        assert not _registered_handoff_anchor(db, parent)
     # Row aliases do not introduce another authoritative child.
     drop_process_idempotency_memory()
     assert _commit(handoff_env) == receipt
