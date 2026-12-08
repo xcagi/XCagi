@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -264,7 +265,7 @@ def test_versioned_corrections_preserve_links_and_reject_stale_edits(database):
 
 
 def test_create_receipt_binds_payload_tenant_and_transaction(database):
-    key = "f454fab3-f178-4994-81e5-bab9ed15d1ea"
+    key = str(uuid4())
     payload = {"name": "重试线索", "request_id": key}
     with pytest.raises(RuntimeError), workspace(database) as crm:
         crm.create("leads", payload)
