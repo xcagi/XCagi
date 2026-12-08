@@ -35,10 +35,12 @@ on:
       - "xc/app/mod_sdk/employee_tools/quality.py"
       - "xc/app/mod_sdk/employee_tools/host_interpreter.py"
       - "xc/tests/test_mod_sdk/test_host_interpreter.py"
+      - "xc/tests/fixtures/macos_save_panel_window.py"
+      - "xc/tests/test_macos_save_panel.py"
+      - "xc/tests/test_computer_use_macos_save_panel_live.py"
       - "xc/tests/fixtures/macos_controls*"
-      - "xc/tests/fixtures/macos_capture_session.py"
-      - "xc/tests/fixtures/macos_private_capture.m"
       - "xc/tests/test_macos_controls_live.py"
+      - "xc/tests/test_macos_capture.py"
       - "xc/tests/test_computer_use_macos_live.py"
       - "xc/tests/test_computer_use_x11_live.py"
       - "xc/tests/test_windows_controls_live.py"
@@ -124,7 +126,9 @@ jobs:
           capture = bool(CGPreflightScreenCaptureAccess())
           tests = ["tests/test_computer_use_macos_live.py"]
           if ax and capture:
-              tests.append("tests/test_macos_controls_live.py")
+              tests.extend(["tests/test_macos_controls_live.py", "tests/test_computer_use_macos_save_panel_live.py"])
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("MAC_DESKTOP_EXPECTED=" + ("4" if ax and capture else "1"), file=env)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               print(f"Hosted Mac permissions: Accessibility={ax}, Screen Recording={capture}.", file=summary)
               print("Selected desktop tests: " + ", ".join(tests), file=summary)
@@ -146,7 +150,7 @@ jobs:
           assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == os.environ["GITHUB_SHA"]
           suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"], "desktop.xml")).findall("./testsuite")
           assert suite.attrib["name"] == os.environ["GITHUB_SHA"]
-          assert int(suite.attrib["tests"]) >= int(os.environ["EXPECTED_TESTS"])
+          assert int(suite.attrib["tests"]) >= int(os.environ.get("MAC_DESKTOP_EXPECTED", os.environ["EXPECTED_TESTS"]))
           assert all(suite.attrib[field] == "0" for field in ("errors", "failures", "skipped"))
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -185,13 +189,13 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
-            --junitxml="$RUNNER_TEMP/macos-ax.xml" tests/test_macos_controls_live.py
+            --junitxml="$RUNNER_TEMP/macos-ax.xml" tests/test_macos_controls_live.py tests/test_computer_use_macos_save_panel_live.py
           python - <<'PYTHON'
           import os
           from pathlib import Path
           from xml.etree import ElementTree
           suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"], "macos-ax.xml")).findall("./testsuite")
-          assert suite.get("name") == os.environ["GITHUB_SHA"] and int(suite.attrib["tests"]) >= 1
+          assert suite.get("name") == os.environ["GITHUB_SHA"] and int(suite.attrib["tests"]) >= 3
           assert all(suite.get(key) == "0" for key in ("errors", "failures", "skipped"))
           PYTHON
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

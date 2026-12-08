@@ -6,6 +6,7 @@ import hashlib
 import os
 import platform
 import re
+import secrets
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -27,7 +28,7 @@ _SAVE_STEPS = [{"action": "type_output_path"}, {"action": "press", "keys": ["ent
 
 def supports_native_save_as() -> bool:
     # The full-path filename field exists in the Windows common dialog and X11 Tk dialog.
-    # The configured macOS profiles do not identify an absolute-path edit field.
+    # macOS uses a separate AX-identified NSSavePanel and a scoped folder sheet.
     return platform.system() in {"Windows", "Linux"}
 
 
@@ -54,10 +55,21 @@ def output_file_condition(steps: list, verification: dict | None) -> dict | None
     return condition
 
 
-def allocate_output_path(condition: dict, binding: dict, owner: str) -> Path:
+def allocate_output_path(
+    condition: dict, binding: dict, owner: str, *, native_panel: bool = False
+) -> Path:
     root = Path(path_utils.get_app_data_dir()).resolve()
     folder = root / "computer-use" / owner / "save-as"
-    os.close(_open_directory_under_root(root, folder, create=True))
+    folder_fd = _open_directory_under_root(root, folder, create=True)
+    try:
+        if native_panel:
+            # NSSavePanel exposes the selected folder's basename. Give this approved
+            # action a fresh, exclusive directory, recognizable after native navigation.
+            token = "xcagi-" + secrets.token_hex(16)
+            os.mkdir(token, mode=0o700, dir_fd=folder_fd)
+            folder = folder / token
+    finally:
+        os.close(folder_fd)
     # Each approved call owns exactly one previously absent file. User strings are never paths.
     filename = evidence_hash(
         [binding["scope"]["run_id"], binding["call_id"], binding["input_sha256"]]
