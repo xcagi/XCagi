@@ -209,6 +209,8 @@ def _host_api_matches(dependency_id: str, version_spec: str) -> bool:
             from app.mod_sdk.crm_workspace import CRM_WORKSPACE_API_VERSION as version
         elif dependency_id == "host:fms-workspace":
             from app.mod_sdk.fms_workspace import FMS_WORKSPACE_API_VERSION as version
+        elif dependency_id == "host:wms-workspace":
+            from app.mod_sdk.wms_workspace import WMS_WORKSPACE_API_VERSION as version
         else:
             return False
     except ImportError:
