@@ -15,6 +15,8 @@ on:
       - "xc/app/application/agent_orchestrator/verification_surface.py"
       - "xc/app/desktop_automation/computer_browser.py"
       - "xc/app/domain/browser_receipt.py"
+      - "xc/app/domain/browser_contract.py"
+      - "xc/app/infrastructure/browser/runtime.py"
       - "xc/tests/fixtures/browser_runtime.py"
       - "xc/tests/fixtures/computer_use_runtime.py"
       - "xc/tests/test_application/test_browser_agent_e2e.py"
@@ -64,7 +66,9 @@ jobs:
             -o junit_suite_name="$GITHUB_SHA" \
             --junitxml="$RUNNER_TEMP/browser-mcp-live/results.xml" \
             tests/test_application/test_browser_mcp_live.py \
-            tests/test_application/test_browser_agent_e2e.py::test_approved_computer_browser_checks_real_control
+            tests/test_application/test_browser_agent_e2e.py::test_approved_computer_browser_checks_real_control \
+            tests/test_application/test_browser_agent_e2e.py::test_approved_computer_edits_work_order \
+            tests/test_application/test_browser_agent_e2e.py::test_approved_browser_edits_work_order
           python - <<'PY'
           import os
           from pathlib import Path
@@ -74,13 +78,15 @@ jobs:
           assert suite.get("name") == os.environ["GITHUB_SHA"]
           cases = suite.findall("testcase")
           assert sum(case.get("classname", "").endswith("test_browser_mcp_live") for case in cases) >= 4
-          checkbox_cases = {
+          agent_cases = {
               case.get("name") for case in cases
               if case.get("classname", "").endswith("test_browser_agent_e2e")
           }
-          assert checkbox_cases == {
+          assert agent_cases == {
               "test_approved_computer_browser_checks_real_control[True]",
               "test_approved_computer_browser_checks_real_control[False]",
+              "test_approved_computer_edits_work_order",
+              "test_approved_browser_edits_work_order",
           }
           assert all(suite.attrib[key] == "0" for key in ("skipped", "failures", "errors"))
           PY

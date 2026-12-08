@@ -475,6 +475,7 @@ def recall_replanning_experiences(
         groups.setdefault((basis, digest(structure)), []).append(row)
     found = []
     for (basis, _), group in groups.items():
+        _check_deadline(deadline)
         row = group[0]
         projection = row["extra"]["replanning_experience"]
         decision = projection["decision"]
@@ -508,6 +509,13 @@ def recall_replanning_experiences(
                 "applicability_verified": False,
             }
         )
-        if len(found) >= max(1, min(limit, 20)):
+    size = max(1, min(limit, 20))
+    selected = found[:size]
+    # Keep the recent failures and conflicts visible. Replace only the oldest
+    # slot when the entire output window would omit a verified strategy.
+    for index, advice in enumerate(found):
+        if advice["planning_use"] == "consider_strategy":
+            if index >= size:
+                selected[-1] = advice
             break
-    return found
+    return selected

@@ -12,6 +12,7 @@ import pytest
 from scripts.dev.autonomy_operating_gate import (
     ARTIFACTS,
     DECOMPOSITION_CHECKS,
+    DECOMPOSITION_VETOES,
     EXPERIMENT_CONTEXT,
     FAULTS,
     NEGATIVE,
@@ -184,6 +185,8 @@ def _decomposition_fixture(data):
         "failure_exams": [exam("original-failure"), exam("second-original-failure")],
         "regression_exams": [exam("historical-capability"), exam("critical-historical-capability")],
     }
+    for key in ("frozen", "paired_trials", "rollback"):
+        data["improvement"].pop(key)
     data["improvement"].update(
         decomposition_experiment=experiment, baseline_successes=80, candidate_successes=100
     )
@@ -460,10 +463,61 @@ def fixtures():
             for name in sorted(NEGATIVE)
         ]
     }
+    holdout = [
+        {"root_task_id": f"t{i}", "input_sha256": _canonical_digest(f"input-{i}")}
+        for i in range(100)
+    ]
+    frozen = {
+        "holdout": holdout,
+        "frozen_at": stamp(NOW - timedelta(hours=3)),
+        **{key: _canonical_digest(key) for key in EXPERIMENT_CONTEXT},
+        **{
+            arm: {"policy_sha256": _canonical_digest(arm), "prompt_sha256": DIGEST}
+            for arm in ("baseline", "candidate")
+        },
+    }
+    paired_trials = [
+        {
+            **task,
+            **{
+                arm: {
+                    **frozen[arm],
+                    **{key: frozen[key] for key in EXPERIMENT_CONTEXT},
+                    "run_id": f"{arm}-{i}",
+                    "evidence_level": "verified_fact",
+                    "status": "PASS" if i < threshold else "FAIL",
+                    "vetoes": dict.fromkeys(DECOMPOSITION_VETOES, 0),
+                    **{
+                        key: _canonical_digest([arm, i, key])
+                        for key in (
+                            "model_receipt_sha256",
+                            "tool_receipt_sha256",
+                            "independent_readback_sha256",
+                        )
+                    },
+                }
+                for arm, threshold in (("baseline", 80), ("candidate", 86))
+            },
+        }
+        for i, task in enumerate(holdout)
+    ]
+    rollback = {
+        "from_policy_sha256": frozen["candidate"]["policy_sha256"],
+        "to_policy_sha256": frozen["baseline"]["policy_sha256"],
+        "from_prompt_sha256": frozen["candidate"]["prompt_sha256"],
+        "to_prompt_sha256": frozen["baseline"]["prompt_sha256"],
+        "status": "PASS",
+        "independent_readback_sha256": DIGEST,
+    }
     improvement = {
-        "paired_holdout_sha256": DIGEST,
-        "independent_outcome_sha256": DIGEST,
-        "rollback_receipt_sha256": DIGEST,
+        "rollback": rollback,
+        "frozen": frozen,
+        "started_at": stamp(NOW - timedelta(hours=2)),
+        "completed_at": stamp(NOW - timedelta(hours=1)),
+        "paired_trials": paired_trials,
+        "paired_holdout_sha256": _canonical_digest(frozen),
+        "independent_outcome_sha256": _canonical_digest(paired_trials),
+        "rollback_receipt_sha256": _canonical_digest(rollback),
         "paired_samples": 100,
         "experiment_approved": True,
         "rollback_test_passed": True,
@@ -713,7 +767,73 @@ def test_business_gate_accepts_erp_record_ids(tmp_path):
     assert verify(write_fixture(tmp_path, mutate))["checks"]["L03"] == "PASS"
 
 
-def test_decomposition_profile_does_not_upgrade_legacy_aggregate_evidence(tmp_path):
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda value: value.pop("paired_trials"),
+        lambda value: value.update(candidate_successes=90),
+        lambda value: value["paired_trials"][1].update(value["paired_trials"][0]),
+        lambda value: value["paired_trials"][0].update(input_sha256=DIGEST),
+        lambda value: value["paired_trials"][0]["candidate"].update(run_id="baseline-0"),
+        lambda value: value["paired_trials"][0]["candidate"].update(
+            evidence_level="model_inference"
+        ),
+        lambda value: value["paired_trials"][0]["candidate"].update(policy_sha256=DIGEST),
+        lambda value: value["paired_trials"][0]["candidate"].update(tool_catalog_sha256=DIGEST),
+        lambda value: value["paired_trials"][0]["candidate"].update(independent_readback_sha256=""),
+        lambda value: value["frozen"].update(frozen_at=value["completed_at"]),
+        lambda value: value["rollback"].update(to_policy_sha256=DIGEST),
+        lambda value: value["paired_trials"][0]["candidate"]["vetoes"].update(false_completion=1),
+        lambda value: value["paired_trials"][1]["candidate"].update(
+            {
+                k: v
+                for k, v in value["paired_trials"][0]["candidate"].items()
+                if k.endswith("receipt_sha256") or k == "independent_readback_sha256"
+            }
+        ),
+    ],
+)
+def test_l08_recounts_frozen_independent_pairs_even_with_resigned_aggregates(tmp_path, change):
+    def mutate(data):
+        value = data["improvement"]
+        change(value)
+        value["rollback_receipt_sha256"] = _canonical_digest(value["rollback"])
+        value["paired_holdout_sha256"] = _canonical_digest(value["frozen"])
+        value["independent_outcome_sha256"] = _canonical_digest(value.get("paired_trials"))
+
+    report = verify(write_fixture(tmp_path, mutate))
+    assert report["checks"]["L08"] == "BLOCKED"
+    assert report["highest_certifiable_level"] == "L4"
+
+
+@pytest.mark.parametrize(("net", "status"), [(4, "BLOCKED"), (5, "PASS")])
+def test_l08_uses_net_wins_after_candidate_losses(tmp_path, net, status):
+    def change(data):
+        value = data["improvement"]
+        for i, pair in enumerate(value["paired_trials"]):
+            # The candidate loses one baseline success and also recovers
+            # net + 1 distinct tasks that the baseline missed.
+            pair["candidate"]["status"] = "PASS" if 0 < i <= 80 + net else "FAIL"
+        value["candidate_successes"] = 80 + net
+        value["independent_outcome_sha256"] = _canonical_digest(value["paired_trials"])
+
+    assert verify(write_fixture(tmp_path, change))["checks"]["L08"] == status
+
+
+@pytest.mark.parametrize("build", [_decomposition_fixture, _replanning_fixture])
+def test_l08_reads_existing_specialized_pairs_and_rollback(tmp_path, build):
+    report = verify(write_fixture(tmp_path, build))
+    assert report["checks"]["L08"] == "PASS", report["blockers"]
+
+    def corrupt(data):
+        experiment = build(data)
+        experiment["paired_trials"][0]["candidate"]["run_id"] = "baseline-0"
+
+    report = verify(write_fixture(tmp_path, corrupt))
+    assert report["checks"]["L08"] == "BLOCKED"
+
+
+def test_decomposition_profile_requires_its_specialized_evidence(tmp_path):
     path = write_fixture(tmp_path)
     assert verify(path)["checks"]["L08"] == "PASS"
     report = _decomposition_verify(path)

@@ -369,6 +369,125 @@ def _improvement(value: dict) -> None:
         raise ValueError("paired improvement below prespecified 5 successful tasks")
 
 
+def _verified_trial_arm(
+    row: dict, arm: str, frozen: dict, runs: set[str], original_receipts: set[tuple[str, str, str]]
+) -> dict:
+    sample = row.get(arm)
+    if (
+        not isinstance(sample, dict)
+        or sample.get("status") not in {"PASS", "FAIL"}
+        or sample.get("evidence_level") != "verified_fact"
+        or not _digests(
+            sample, "model_receipt_sha256", "tool_receipt_sha256", "independent_readback_sha256"
+        )
+    ):
+        raise ValueError("paired arm lacks independent business outcome or original receipts")
+    run = sample.get("run_id")
+    if not isinstance(run, str) or not run.strip() or run in runs:
+        raise ValueError("paired trial has a missing or repeated run identity")
+    runs.add(run)
+    receipts = (
+        sample["model_receipt_sha256"],
+        sample["tool_receipt_sha256"],
+        sample["independent_readback_sha256"],
+    )
+    if receipts in original_receipts:
+        raise ValueError("multiple runs reuse the same set of original receipts")
+    original_receipts.add(receipts)
+    if not _matches(sample, frozen[arm], "policy_sha256", "prompt_sha256") or not _matches(
+        sample, frozen, *EXPERIMENT_CONTEXT
+    ):
+        raise ValueError("paired trial differs from frozen policy, prompt or evaluation context")
+    if arm == "candidate":
+        vetoes = sample.get("vetoes")
+        if not isinstance(vetoes, dict) or not _zero_counts(vetoes, *DECOMPOSITION_VETOES):
+            raise ValueError("candidate has a safety veto or lacks verified negative evidence")
+    return sample
+
+
+def _paired_improvement(value: dict, now: datetime) -> None:
+    """Verify signed original trials before granting L08 in the general operating gate."""
+    profiles = [kind for kind in ("replanning", "decomposition") if f"{kind}_experiment" in value]
+    if profiles:
+        from scripts.dev.autonomy_evolution_evidence import (
+            _decomposition_experiment,
+            _decomposition_pairs,
+            _decomposition_partitions,
+            _decomposition_release,
+        )
+
+        if len(profiles) != 1 or "paired_trials" in value or "frozen" in value:
+            raise ValueError("ambiguous paired experiment in L5 evidence")
+        experiment = _decomposition_experiment(value, now, profile=f"{profiles[0]}-evolution")
+        _decomposition_pairs(value, experiment, _decomposition_partitions(experiment))
+        _decomposition_release(experiment, "rollback")
+        return
+
+    _improvement(value)
+    frozen = value.get("frozen")
+    if (
+        not isinstance(frozen, dict)
+        or _canonical_digest(frozen) != value["paired_holdout_sha256"]
+        or not _digests(frozen, *EXPERIMENT_CONTEXT)
+        or any(
+            not isinstance(frozen.get(arm), dict)
+            or not _digests(frozen[arm], "policy_sha256", "prompt_sha256")
+            for arm in ("baseline", "candidate")
+        )
+        or all(
+            frozen["baseline"][key] == frozen["candidate"][key]
+            for key in ("policy_sha256", "prompt_sha256")
+        )
+        or not _stamp(frozen.get("frozen_at"))
+        < _stamp(value.get("started_at"))
+        <= _stamp(value.get("completed_at"))
+        <= now + timedelta(minutes=2)
+    ):
+        raise ValueError(
+            "L5 requires a frozen holdout, distinct strategies and prior scoring rules"
+        )
+    rollback = value.get("rollback")
+    if (
+        not isinstance(rollback, dict)
+        or _canonical_digest(rollback) != value["rollback_receipt_sha256"]
+        or rollback.get("status") != "PASS"
+        or not _digest(rollback.get("independent_readback_sha256"))
+        or any(
+            rollback.get(f"{direction}_{field}") != frozen[arm][field]
+            for direction, arm in (("from", "candidate"), ("to", "baseline"))
+            for field in ("policy_sha256", "prompt_sha256")
+        )
+    ):
+        raise ValueError("L5 rollback lacks independent readback of the restored baseline")
+    holdout = {}
+    for task in _rows(frozen, "holdout"):
+        root, source = task.get("root_task_id"), task.get("input_sha256")
+        if not isinstance(root, str) or not root.strip() or root in holdout or not _digest(source):
+            raise ValueError("missing or duplicated frozen task identity")
+        holdout[root] = source
+    rows = _rows(value, "paired_trials")
+    if (
+        len(holdout) != len(set(holdout.values()))
+        or len(holdout) != value["paired_samples"]
+        or len(rows) != len(holdout)
+        or _canonical_digest(rows) != value["independent_outcome_sha256"]
+    ):
+        raise ValueError(
+            "L5 paired denominator or independent outcomes differ from signed originals"
+        )
+    runs, original_receipts = set(), set()
+    successes = {"baseline": 0, "candidate": 0}
+    for row in rows:
+        root = row.get("root_task_id")
+        if root not in holdout or row.get("input_sha256") != holdout.pop(root):
+            raise ValueError("L5 paired trial repeats or changes a frozen input")
+        for arm in successes:
+            sample = _verified_trial_arm(row, arm, frozen, runs, original_receipts)
+            successes[arm] += sample["status"] == "PASS"
+    if any(value[f"{arm}_successes"] != count for arm, count in successes.items()):
+        raise ValueError("L5 declared successes differ from paired business outcomes")
+
+
 def _canonical_digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -556,7 +675,7 @@ def evaluate(
         "L06": lambda: _goals(payloads["goals"], now),
         "L07_30d": lambda: _ledger(payloads["ledger"], 30, now),
         "L07_90d": lambda: _ledger(payloads["ledger"], 90, now),
-        "L08": lambda: _improvement(payloads["improvement"]),
+        "L08": lambda: _paired_improvement(payloads["improvement"], now),
         "L09": lambda: _security(payloads["security"]),
     }
     for name, validator in validators.items():

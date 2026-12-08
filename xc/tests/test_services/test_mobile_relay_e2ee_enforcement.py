@@ -35,14 +35,15 @@ def relay_e2ee(monkeypatch, tmp_path):
         engine.dispose()
 
 
-def _paired_with_public_key(context, user_id: int = 7501) -> dict:
+def _paired_with_public_key(context, user_id: int = 7501, *, presence_scope: str = "") -> dict:
     desktop_private = e2ee.generate_private_key_b64()
     desktop_public = e2ee.public_key_b64(desktop_private)
     desktop = context.service.register_desktop(
         label="加密执行端", device_id="e2ee-desktop", public_key=desktop_public
     )
     paired = context.service.bind_mobile_by_account(
-        user_id=user_id, username="e2ee-user", pairing_code=desktop["pairing_code"]
+        user_id=user_id, username="e2ee-user", pairing_code=desktop["pairing_code"],
+        presence_scope=presence_scope,
     )
     assert paired is not None
     assert paired["public_key"] == desktop_public

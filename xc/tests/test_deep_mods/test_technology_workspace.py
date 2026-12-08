@@ -1,5 +1,6 @@
 """Installed package routes, tenant isolation, persisted transitions and business metrics."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -82,6 +83,13 @@ def test_installed_workspace_persists_each_entity_and_isolates_tenants(enterpris
             assert client.post(url, headers=owner.headers, json=body).json() == created.json()
             assert client.get(url, headers=other.headers).json()["records"] == []
             assert client.get(url, headers=member.headers).status_code == 403
+            if reference:
+                key = reference["key"]
+                params = {"ref_field": key, "ref_code": body["data"][key]}
+                assert client.get(url, headers=owner.headers, params=params).json()["records"] == [created.json()]
+                assert client.get(url, headers=other.headers, params=params).json()["records"] == []
+                assert client.get(url, headers=owner.headers,
+                                  params={**params, "ref_code": "missing"}).json()["records"] == []
     with client_for(mod) as restarted:
         for entity in entities:
             url = base + "/" + entity["id"]
@@ -141,3 +149,115 @@ def test_software_delivery_requires_verified_passing_test(enterprise):
     with client_for(mod) as restarted:
         row, = restarted.get(base + "/deliveries", headers=owner.headers).json()["records"]
         assert row["revision"] == 3 and row["status"] == "accepted"
+
+def test_project_acceptance_is_scoped_to_completed_work_and_preserves_replays(enterprise):
+    owner, _, _ = enterprise
+    mod = "software-information-industry"
+    with client_for(mod) as client:
+        client.headers.update(owner.headers)
+        base = f"/api/mod/{mod}/workspace"
+        entities = client.get(base).json()["entities"]
+
+        def create(entity, code, **values):
+            return client.post(f"{base}/{entity['id']}", json={"code": code, "data": {**values_for(entity), **values}})
+
+        def advance(entity, code, revision):
+            return client.patch(f"{base}/{entity}/{code}/advance", json={"revision": revision})
+
+        project, requirement, development, test, delivery = entities
+        for code in ("projects-1", "empty"):
+            assert create(project, code).status_code == 201
+            assert advance("projects", code, 1).status_code == 200
+            assert advance("projects", code, 2).status_code == 409
+        for entity in (requirement, development, test, delivery):
+            assert create(entity, entity["id"] + "-1").status_code == 201
+            assert advance("projects", "projects-1", 2).status_code == 409
+        for entity in (requirement, development, test, delivery):
+            for revision in (1, 2):
+                assert advance(entity["id"], entity["id"] + "-1", revision).status_code == 200
+        assert advance("projects", "empty", 2).status_code == 409
+        assert advance("projects", "projects-1", 2).json()["status"] == "accepted"
+        assert create(requirement, "late").status_code == 409
+        assert create(development, "late-change").status_code == 409
+        assert create(requirement, "requirements-1").status_code == 201
+        assert len(client.get(base + "/requirements").json()["records"]) == 1
+
+
+@pytest.mark.parametrize("first,second,budget,expected", [
+    ("60", "60", "100", 422),
+    ("60", "40", "100", 200),
+    ("0.1", "0.2", "0.3", 200),
+    ("100", "1e-35", "100", 422),
+    ("60", "60", "100", None),  # concurrent approvals
+])
+def test_advertising_commitments_share_only_their_own_plan_budget(
+    enterprise, first, second, budget, expected
+):
+    owner, other, _ = enterprise
+    mod = "advertising-creative-industry"
+    base = f"/api/mod/{mod}/workspace"
+    with client_for(mod) as client:
+        entities = {e["id"]: e for e in client.get(base, headers=owner.headers).json()["entities"]}
+
+        def create(headers, entity, code, **changes):
+            data = {**values_for(entities[entity]), **changes}
+            response = client.post(
+                f"{base}/{entity}", headers=headers, json={"code": code, "data": data}
+            )
+            assert response.status_code == 201, response.text
+
+        def advance(headers, entity, code, revision=1):
+            return client.patch(
+                f"{base}/{entity}/{code}/advance", headers=headers, json={"revision": revision}
+            )
+
+        def seed(headers, plan):
+            customer, asset = plan + "-client", plan + "-asset"
+            create(headers, "clients", customer)
+            assert advance(headers, "clients", customer).status_code == 200
+            create(headers, "plans", plan, client_id=customer, budget=budget)
+            for revision in (1, 2):
+                assert advance(headers, "plans", plan, revision).status_code == 200
+            create(headers, "assets", asset, plan_id=plan)
+            for revision in (1, 2):
+                assert advance(headers, "assets", asset, revision).status_code == 200
+
+        def placement(headers, plan, code, amount):
+            create(headers, "placements", code, plan_id=plan,
+                   asset_id=plan + "-asset", planned_spend=amount)
+
+        seed(owner.headers, "p1")
+        placement(owner.headers, "p1", "a", first)
+        placement(owner.headers, "p1", "b", second)
+        if expected is None:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(
+                    lambda code: advance(owner.headers, "placements", code).status_code, ("a", "b")
+                ))
+            assert sorted(results) == [200, 422]
+        else:
+            assert advance(owner.headers, "placements", "a").status_code == 200
+            assert advance(owner.headers, "placements", "a", 2).status_code == 200
+            assert advance(owner.headers, "placements", "b").status_code == expected
+
+        # Same record identifiers in another tenant and a separate plan are independent.
+        seed(owner.headers, "p2")
+        placement(owner.headers, "p2", "c", budget)
+        assert advance(owner.headers, "placements", "c").status_code == 200
+        seed(other.headers, "p1")
+        placement(other.headers, "p1", "a", budget)
+        assert advance(other.headers, "placements", "a").status_code == 200
+
+    with client_for(mod) as restarted:
+        rows = {row["code"]: row for row in restarted.get(
+            f"{base}/placements", headers=owner.headers
+        ).json()["records"]}
+        if expected is None:
+            assert sorted((rows[code]["status"], rows[code]["revision"]) for code in ("a", "b")) == [
+                ("approved", 2), ("planned", 1)
+            ]
+        else:
+            assert (rows["a"]["status"], rows["a"]["revision"]) == ("reported", 3)
+            assert (rows["b"]["status"], rows["b"]["revision"]) == (
+                ("approved", 2) if expected == 200 else ("planned", 1)
+            )

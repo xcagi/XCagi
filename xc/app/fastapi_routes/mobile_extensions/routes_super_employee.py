@@ -15,6 +15,7 @@ from typing import Any
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.application.mobile_extensions.protocols import (
     ClaudeSuperEmployeeServiceFactory,
@@ -221,7 +222,7 @@ class SuperEmployeeRoutes:
             turn_id: str = "",
         ) -> object:
             """移动端管理员信息页的 Codex 超级员工对话记录（仅管理端）。"""
-            return self._messages(request, "codex", limit, user, conversation_id, turn_id)
+            return await run_in_threadpool(self._messages, request, "codex", limit, user, conversation_id, turn_id)
 
         self.mobile_admin_codex_super_employee_messages = mobile_admin_codex_super_employee_messages
 
@@ -245,7 +246,7 @@ class SuperEmployeeRoutes:
             turn_id: str = "",
         ) -> object:
             """移动端管理员信息页的 Claude 超级员工对话记录（仅管理端）。"""
-            return self._messages(request, "claude", limit, user, conversation_id, turn_id)
+            return await run_in_threadpool(self._messages, request, "claude", limit, user, conversation_id, turn_id)
 
         self.mobile_admin_claude_super_employee_messages = (
             mobile_admin_claude_super_employee_messages
@@ -271,7 +272,7 @@ class SuperEmployeeRoutes:
             turn_id: str = "",
         ) -> object:
             """移动端管理员信息页的 Cursor 超级员工对话记录（仅管理端）。"""
-            return self._messages(request, "cursor", limit, user, conversation_id, turn_id)
+            return await run_in_threadpool(self._messages, request, "cursor", limit, user, conversation_id, turn_id)
 
         self.mobile_admin_cursor_super_employee_messages = (
             mobile_admin_cursor_super_employee_messages
@@ -297,7 +298,7 @@ class SuperEmployeeRoutes:
             turn_id: str = "",
         ) -> object:
             """移动端管理员信息页的 Trae 超级员工对话记录（仅管理端）。"""
-            return self._messages(request, "trae", limit, user, conversation_id, turn_id)
+            return await run_in_threadpool(self._messages, request, "trae", limit, user, conversation_id, turn_id)
 
         self.mobile_admin_trae_super_employee_messages = mobile_admin_trae_super_employee_messages
 

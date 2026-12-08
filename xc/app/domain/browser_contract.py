@@ -8,6 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.domain.browser_policy import canonical_origin, locator_strategy
 
+BrowserPointerAction = Literal["click", "dblclick", "hover"]
+BrowserAction = Literal[
+    BrowserPointerAction, "fill", "select", "check", "press", "upload", "download"
+]
 BrowserTab = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")]
 
 
@@ -45,7 +49,7 @@ class BrowserConfirm(BrowserInput):
 
 
 class BrowserStep(BrowserInput):
-    action: Literal["click", "fill", "select", "check", "press", "upload", "download"]
+    action: BrowserAction
     locator: BrowserLocator
     tab: BrowserTab | None = Field(
         default=None, description="Previously opened tab; defaults to main"
@@ -73,7 +77,10 @@ class BrowserStep(BrowserInput):
             raise ValueError("check requires a boolean value")
         if (self.action == "upload") != bool(self.files):
             raise ValueError("only upload accepts nonempty files")
-        if self.action in {"click", "upload", "download"} and self.value is not None:
+        if (
+            self.action in {"click", "dblclick", "hover", "upload", "download"}
+            and self.value is not None
+        ):
             raise ValueError("this action does not accept value")
         if isinstance(self.value, str) and len(self.value) > 10000:
             raise ValueError("input value is too large")

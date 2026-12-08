@@ -66,6 +66,8 @@ def browser_api(monkeypatch):
     "tail,verification",
     [
         ({"action": "evaluate", "javascript": "document.cookie"}, None),
+        ({"action": "hover", "target": {"label": "姓名"}, "force": True}, None),
+        ({"action": "dblclick", "target": {"label": "姓名"}, "clicks": 3}, None),
         ({"action": "click", "target": {"role": "button", "label": "保存"}}, None),
         ({"action": "fill", "target": {"selector": "#name"}, "text": 42}, None),
         ({"action": "press", "target": {"label": "姓名"}, "key": "Control+L"}, None),
@@ -317,3 +319,21 @@ def test_error_page_never_verifies_or_runs_following_click(browser_api, status):
     browser_api.locator.click.assert_not_called()
     browser_api.assertion.to_have_url.assert_not_called()
     browser_api.context.close.assert_called_once()
+
+
+@pytest.mark.parametrize("gesture", ["hover", "dblclick"])
+def test_interrupted_gesture_never_replays_or_runs_following_write(browser_api, gesture):
+    pointer = getattr(browser_api.locator, gesture)
+    pointer.side_effect = browser_api.Error("outcome unknown")
+    result = PlaywrightComputer((ORIGIN,)).execute(
+        [
+            NAVIGATE,
+            {"action": gesture, "target": {"selector": "#record"}},
+            {"action": "click", "target": {"selector": "#save"}},
+        ],
+        VERIFY,
+        lambda: False,
+    )
+    assert result["reconciliation_required"] is True and result["retryable"] is False
+    pointer.assert_called_once_with(timeout=5000.0)
+    browser_api.locator.click.assert_not_called()

@@ -22,7 +22,9 @@ from app.application.agent_orchestrator.run_repository import (
     get_agent_run_repository,
 )
 from app.application.agent_orchestrator.task_execution_models import (
+    cross_module_queue_outcome,
     dispatched_run_state,
+    same_execution_run,
     xiaox_queue_outcome,
 )
 from app.application.agent_orchestrator.task_execution_repository import (
@@ -909,6 +911,9 @@ class AgentTaskDispatcher:
             from app.node_role import company_platform_host
 
             preview = self._run_repo.get(execution.run_id)
+            if not same_execution_run(preview, execution):
+                state, error_code = "unknown", "needs_verification"
+                return
             if company_platform_host():
                 from app.infrastructure.auth.agent_mod_scope import (
                     AgentModAuthorizationError,
@@ -952,8 +957,7 @@ class AgentTaskDispatcher:
                     request_id=str(preview.metadata.get("approval_request_id") or ""),
                     finish=False,
                 )
-                state = "succeeded" if receipt.get("success") else "failed"
-                error_code = "cross_module_failed" if state == "failed" else ""
+                state, error_code = cross_module_queue_outcome(preview, receipt)
                 return
             scope = (
                 worker_claim_scope(self._run_repo, execution, owner_id)
@@ -1027,7 +1031,7 @@ class AgentTaskDispatcher:
 
                     try:
                         committed = self._run_repo.get(execution.run_id)
-                        if committed is not None:
+                        if same_execution_run(committed, finished):
                             observe_recovery_learning(self._run_repo, committed)
                     except RECOVERABLE_ERRORS:
                         logger.warning("settled recovery advice remains pending", exc_info=True)
@@ -1110,7 +1114,12 @@ def stop_agent_task_dispatcher(*, timeout: float = 5.0) -> None:
 
 
 def notify_agent_task_dispatcher() -> None:
-    get_agent_task_dispatcher().notify()
+    # Admission has already committed. Polling the durable queue remains
+    # authoritative if the in-process wakeup is temporarily unavailable.
+    try:
+        get_agent_task_dispatcher().notify()
+    except _DISPATCH_CYCLE_ERRORS:
+        logger.warning("dispatcher wakeup unavailable after queue admission", exc_info=True)
 
 
 def agent_feedback_status() -> dict[str, object]:

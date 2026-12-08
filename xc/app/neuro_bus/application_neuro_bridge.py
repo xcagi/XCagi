@@ -556,7 +556,7 @@ def notify_committed_approval(row: Any, *, actor_id: int, action: str | None = N
     try:
         from app.mod_sdk.neuro_bus_runtime import _approval_creation
 
-        keyed_creation = action == "created" and str(row.request_no).startswith("APRI-")
+        keyed_creation = action == "created" and str(row.request_no).startswith("APR-")
         identity = approval_event_identity(row, include_run=not keyed_creation)
         if type(actor_id) is int and actor_id > 0:
             identity["actor_id"] = str(actor_id)

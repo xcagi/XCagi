@@ -1,3 +1,4 @@
+import json
 from contextlib import contextmanager
 from unittest.mock import Mock
 
@@ -170,11 +171,10 @@ def test_failed_precommit_submit_leaves_no_approval_or_notification(database, mo
 
     event.listen(Session, "before_commit", fail)
     try:
-        with pytest.raises(HTTPException) as stopped:
-            approval.submit_request(request("op"), {"flow_key": "flow", "title": "receipt"})
+        stopped = approval.submit_request(request("op"), {"flow_key": "flow", "title": "receipt"})
     finally:
         event.remove(Session, "before_commit", fail)
-    assert stopped.value.status_code == 503 and stopped.value.detail["requires_reconciliation"]
+    assert stopped.status_code == 503 and json.loads(stopped.body)["reconciliation_required"]
     with Session(database) as reader:
         assert reader.query(ApprovalRequest).count() == 0
     notify.assert_not_called()
@@ -187,14 +187,13 @@ def test_lost_commit_reply_reuses_the_original_key(database):
     event.listen(Session, "after_commit", fail)
     body = {"flow_key": "flow", "title": "receipt"}
     try:
-        with pytest.raises(HTTPException) as stopped:
-            approval.submit_request(request("original"), body)
+        stopped = approval.submit_request(request("original"), body)
     finally:
         event.remove(Session, "after_commit", fail)
-    assert stopped.value.status_code == 503 and stopped.value.detail["retryable"] is False
+    assert stopped.status_code == 503 and json.loads(stopped.body)["retryable"] is False
     result = approval.submit_request(request("original"), body)
     assert result["success"] and result["replayed"]
-    assert result["data"]["id"] == stopped.value.detail["request_id"]
+    assert result["data"]["request_no"] == json.loads(stopped.body)["request_no"]
     with Session(database) as reader:
         assert reader.query(ApprovalRequest).count() == 1
 

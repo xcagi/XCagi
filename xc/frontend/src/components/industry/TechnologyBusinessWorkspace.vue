@@ -20,6 +20,8 @@
         <button :disabled="busy">登记{{ entity.label }}</button>
       </form>
       <div class="records">
+        <IndustryReferenceFilter :key="selected" :fields="entity.fields" :busy="busy"
+          :active="filter" @filter="filterRecords" />
         <table>
           <thead><tr><th>编号</th><th v-for="field in entity.fields" :key="field.key">{{ field.label }}</th><th v-for="(_, metric) in entity.metrics" :key="metric">{{ label(metric) }}</th><th>状态</th><th>操作</th></tr></thead>
           <tbody><tr v-for="row in rows" :key="row.code">
@@ -39,6 +41,7 @@
 import { computed, ref, watch } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import IndustryReferenceFilter from './IndustryReferenceFilter.vue'
 
 type Field = { key: string; label: string; type: string; choices?: string[]; target?: string }
 type Entity = { id: string; label: string; statuses: string[]; fields: Field[]; metrics: Record<string, unknown> }
@@ -61,6 +64,7 @@ const entity = computed(() => config.value?.entities.find(item => item.id === se
 const entityLabel = (id: string) => config.value?.entities.find(item => item.id === id)?.label ?? id
 const rows = ref<Row[]>([])
 const next = ref<string | null>(null)
+const filter = ref<Record<string, string>>({})
 const code = ref('')
 const values = ref<Record<string, string>>({})
 const busy = ref(false)
@@ -86,7 +90,9 @@ async function perform(action: (current: number) => Promise<void>) {
   finally { if (current === generation) busy.value = false }
 }
 async function load(current: number, more = false) {
-  const data = await request('/' + selected.value + (more && next.value ? '?after=' + encodeURIComponent(next.value) : ''))
+  const params = new URLSearchParams(filter.value)
+  if (more && next.value) params.set('after', next.value)
+  const data = await request('/' + selected.value + (params.size ? '?' + params.toString() : ''))
   if (current !== generation) return
   rows.value = more ? [...rows.value, ...data.records] : data.records
   next.value = data.next_after
@@ -95,7 +101,14 @@ function resetForm() {
   code.value = ''
   values.value = Object.fromEntries((entity.value?.fields ?? []).map(field => [field.key, '']))
 }
+function filterRecords(params: Record<string, string>) {
+  filter.value = params
+  rows.value = []
+  next.value = null
+  void perform(current => load(current))
+}
 function select(id: string) {
+  filter.value = {}
   selected.value = id
   rows.value = []
   next.value = null
@@ -123,6 +136,7 @@ watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
   const active = controller
   cleanup(() => active.abort())
   config.value = undefined
+  filter.value = {}
   selected.value = ''
   rows.value = []
   next.value = null

@@ -54,8 +54,8 @@ function displayStatus(raw: string): TaskStatus {
   if (['planning', 'running', 'retrying'].includes(raw)) return 'running'
   if (raw === 'paused') return 'paused'
   if (['waiting_user', 'waiting_approval', 'blocked'].includes(raw)) return 'blocked'
-  if (raw === 'completed') return 'success'
-  if (raw === 'failed') return 'failed'
+  if (raw === 'completed' || raw === 'succeeded') return 'success'
+  if (raw === 'failed' || raw === 'timed_out') return 'failed'
   if (raw === 'cancelled') return 'cancelled'
   return raw === 'queued' || raw === 'accepted' ? 'queued' : 'blocked'
 }
@@ -75,6 +75,9 @@ function stageOf(raw: string): string {
     blocked: '等待依赖解除',
     paused: '已暂停，可继续',
     completed: '任务完成',
+    succeeded: '任务完成',
+    timed_out: '执行超时',
+    rejected: '已拒绝',
     failed: '执行失败',
     cancelled: '已中断',
   }

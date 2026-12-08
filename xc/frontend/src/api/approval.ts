@@ -5,6 +5,7 @@
 
 import { api } from './core'
 import { resolveApprovalApiPath } from '@/utils/approvalPaths'
+import { createTraceId } from '@/utils/networkStability'
 
 const ap = (path: string) => resolveApprovalApiPath(path)
 
@@ -288,6 +289,7 @@ export const approvalApi = {
    * 提交审批请求
    */
   async submitRequest(data: {
+    idempotency_key?: string
     flow_key: string
     business_type: string
     business_id?: number
@@ -295,15 +297,22 @@ export const approvalApi = {
     title: string
     description?: string
   }) {
+    const idempotencyKey = data.idempotency_key ?? createTraceId()
     try {
       const userId = localStorage.getItem('user_id') || '4'
-      const result = await api.post(ap('/api/approval/requests'), data, {
+      const result = await api.post(ap('/api/approval/requests'), { ...data, idempotency_key: idempotencyKey }, {
         headers: { 'X-User-ID': userId },
       })
       return result
     } catch (error) {
       console.error('提交审批请求失败:', error)
-      return { success: false, message: '提交审批请求失败' }
+      const failure = approvalFailure('提交审批请求失败', error)
+      const details = (error as { data?: { request_no?: string; code?: string } })?.data
+      if (!failure.status || failure.status >= 500) {
+        return { ...failure, message: '提交结果待核对，请查询原申请。', idempotency_key: idempotencyKey,
+          request_no: details?.request_no, code: details?.code, reconciliation_required: true, retryable: false }
+      }
+      return failure
     }
   },
 

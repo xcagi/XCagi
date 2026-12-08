@@ -24,7 +24,10 @@ from sqlalchemy.orm import Session
 from app.application.agent_orchestrator.business_harness import BUSINESS_HARNESS_PROTOCOL
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import AgentRun
-from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
+from app.application.agent_orchestrator.task_execution_models import (
+    AgentTaskExecution,
+    cross_module_queue_outcome,
+)
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.application.elt.errors import EltError
 from app.application.elt.targets.helpers import assert_created_row_unchanged
@@ -416,15 +419,17 @@ def _execute_claimed_cross_module(
     context = run.metadata.get("runtime_context") or {}
     checkpoint = context.get("cross_module_checkpoint")
     if not isinstance(checkpoint, dict) or run.status == "rejected":
+        receipt = chain._workflow_receipt(request_id, success=False, loaded_from_storage=True)
         if finish:
+            state, error_code = cross_module_queue_outcome(run, receipt)
             queue.finish(
                 run.run_id,
                 owner,
-                "failed",
+                state,
                 execution_count=execution_count,
-                error_code="approval_rejected",
+                error_code=error_code,
             )
-        return chain._workflow_receipt(request_id, success=False, loaded_from_storage=True)
+        return receipt
     previous = copy.deepcopy(run)
     if run.status == "queued":
         run.status = "running"
@@ -555,11 +560,13 @@ def _execute_claimed_cross_module(
             )
             db.commit()
         if finish:
+            state, error_code = cross_module_queue_outcome(run, receipt)
             queue.finish(
                 run.run_id,
                 owner,
-                "completed" if accepted else "failed",
+                state,
                 execution_count=execution_count,
+                error_code=error_code,
             )
         for event, details in (
             (
@@ -798,9 +805,9 @@ def _resume_cross_module_http(
     queue = get_task_execution_repository()
     current = queue.get(run.run_id)
     from app.application.agent_orchestrator.approval_transaction import publish_workspace_approval
-    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+    from app.application.agent_orchestrator.task_execution_models import same_execution_run
 
-    if current is None or not _same_execution_run(run, current):
+    if current is None or not same_execution_run(run, current):
         return chain._workflow_receipt(request_id, success=False, loaded_from_storage=True)
     if current.state in AGENT_TERMINAL_STATES:
         return _stored_receipt(run, request_id) or chain._workflow_receipt(

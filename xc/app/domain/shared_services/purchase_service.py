@@ -895,7 +895,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                     joinedload(PurchaseInbound.warehouse),
                     selectinload(PurchaseInbound.items),
                 )
-                .order_by(PurchaseInbound.created_at.desc())
+                .order_by(PurchaseInbound.created_at.desc(), PurchaseInbound.id.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()

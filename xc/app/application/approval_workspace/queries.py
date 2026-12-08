@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from fastapi.responses import JSONResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.db.models.approval import ApprovalFlow, ApprovalRequest, ApprovalStatus
 from app.db.models.user import User
@@ -76,7 +76,16 @@ class ApprovalQueries:
                 query = query.filter(ApprovalRequest.business_type == business_type)
             query = query.order_by(ApprovalRequest.created_at.desc())
             total = query.count()
-            items = query.offset((page - 1) * page_size).limit(page_size).all()
+            # Load only the two relationships used by the list projection, after count.
+            items = (
+                query.options(
+                    selectinload(ApprovalRequest.flow),
+                    selectinload(ApprovalRequest.current_node),
+                )
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+                .all()
+            )
             result: list[dict[str, Any]] = []
             for req in items:
                 data = self.view(req, include_records=False)

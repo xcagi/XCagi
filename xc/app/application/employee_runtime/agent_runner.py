@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import time
 from collections.abc import Callable
-from contextvars import copy_context
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -21,17 +19,6 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from app.infrastructure.xiaox.policy import RuntimeSettings
-
-
-def _run_async(coro):
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    import concurrent.futures
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(copy_context().run, asyncio.run, coro).result()
 
 
 async def _chat_completion(

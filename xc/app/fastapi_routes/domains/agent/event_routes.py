@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.application.agent_orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_events import EventCursorExpired
+from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.fastapi_routes.domains.agent.route_support import (
     internal_error_response as _internal_error_response,
 )
@@ -65,7 +66,6 @@ async def stream_agent_run_events(
     async def event_stream():
         cursor = after_event_id
         deadline = time.monotonic() + 60.0
-        terminal = {"completed", "failed", "cancelled"}
         while time.monotonic() < deadline:
             if not await authorize():
                 break
@@ -86,7 +86,7 @@ async def stream_agent_run_events(
                 cursor = event.event_id
                 yield f"id: {event.event_id}\nevent: {event.event_type}\ndata: {json.dumps(json_safe(_public_event_dict(event)), ensure_ascii=False)}\n\n"
             current = current_orchestrator.get_run(run_id)
-            if current is None or (current.status in terminal and not events):
+            if current is None or (current.status in AGENT_TERMINAL_STATES and not events):
                 break
             await asyncio.sleep(0.25)
         yield "event: stream.closed\ndata: {}\n\n"

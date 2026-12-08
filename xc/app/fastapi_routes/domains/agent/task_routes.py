@@ -54,8 +54,11 @@ from app.application.enterprise_cognition.service import (
 )
 from app.domain.enterprise_cognition.contracts import CognitionRequest
 from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
+from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
+    execution_for_run,
+    execution_stop_state,
     internal_error_response,
     project_execution_failure,
     public_run_dict,
@@ -262,10 +265,7 @@ def project_task_dimensions(
 def _task_timeout_observation(run: Any, execution: Any) -> dict[str, Any] | None:
     """Read existing timeout evidence; never grant replay or settle the task."""
     from app.application.agent_orchestrator.run_diagnostics import diagnose_run
-    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
 
-    if execution is not None and not _same_execution_run(run, execution):
-        return None
     if execution is not None and execution.state == "timed_out":
         return {"code": "timeout", "confirmed": True, "source": "queue"}
     if run.status == "timed_out":
@@ -317,7 +317,7 @@ def _task_envelope(
     execution = None
     timeout_observation = None
     if active is not None:
-        execution = executions.get(active.run_id)
+        execution = execution_for_run(active, executions.get(active.run_id))
         timeout_observation = _task_timeout_observation(active, execution)
         progress = task_progress_snapshot(active, viewer=viewer)
         task = replace(
@@ -325,12 +325,12 @@ def _task_envelope(
             metadata={**task.metadata, "progress": progress},
         )
         active = project_execution_failure(active, execution)
-    payload = project_execution_failure(task, execution).to_dict()
+    payload = project_execution_failure(task, execution, current_run=active).to_dict()
     if active is not None:
         payload["progress"] = payload.get("progress") or task.metadata.get("progress")
     payload["runs"] = [
         public_run_dict(
-            project_execution_failure(run, executions.get(run.run_id)),
+            project_execution_failure(run, execution_for_run(run, executions.get(run.run_id))),
             read_run=orchestrator.get_run,
             principal=viewer,
         )
@@ -430,34 +430,51 @@ def _read_task_envelope(
         )
 
 
-def _task_stream_envelope(
-    task: Any,
-    executions: dict[str, Any],
-    *,
-    read_run: Callable[[str], Any] | None = None,
-    viewer: AgentPrincipal | None = None,
-) -> dict[str, Any]:
-    if read_run is not None:
-        task = project_task_dimensions(task, read_run, viewer)
-    execution = executions.get(str(task.active_run_id or ""))
-    payload = project_execution_failure(task, execution).to_dict()
-    payload.update(
-        {
-            "runs": [],
-            "active_run": None,
-            "capabilities": {},
-            "control_command": None,
-            "execution": execution.to_dict() if execution is not None else None,
-        }
-    )
-    return cast("dict[str, Any]", payload)
+def _task_stream_snapshots(
+    tasks: list[Any], runs: AgentRunRepository, queue: TaskExecutionRepository, viewer: AgentPrincipal
+) -> list[dict[str, Any]]:
+    executions = _execution_map(tasks, queue=queue)
+    active_runs = runs.get_many([task.active_run_id for task in tasks if task.active_run_id])
+    snapshots = []
+    for task in tasks:
+        active = active_runs.get(task.active_run_id)
+        if not matches_current_task_run(task, active, viewer):
+            active = None
+        task = project_task_dimensions(task, active_runs.get, viewer)
+        execution = execution_for_run(active, executions.get(task.active_run_id))
+        if active is not None:
+            active = project_execution_failure(active, execution)
+        payload = project_execution_failure(task, execution, current_run=active).to_dict()
+        payload.update(
+            runs=[],
+            active_run=None,
+            capabilities={},
+            control_command=None,
+            execution=execution.to_dict() if execution is not None else None,
+        )
+        snapshots.append(payload)
+    return snapshots
 
 
 def _task_progress_overview(
-    tasks: list[Any], *, queue: TaskExecutionRepository | None = None
+    tasks: list[Any], runs: AgentRunRepository, queue: TaskExecutionRepository, viewer: AgentPrincipal
 ) -> dict[str, int]:
     executions = _execution_map(tasks, queue=queue)
-    snapshots = [_task_stream_envelope(task, executions) for task in tasks]
+    # Ordinary task rows already contain the fields used by the aggregate.
+    # Only a stopped queue could change its counters; validate that exact run.
+    candidates = [
+        task.active_run_id
+        for task in tasks
+        if task.active_run_id and execution_stop_state(task, executions.get(task.active_run_id))
+    ]
+    stopped = runs.get_many(candidates) if candidates else {}
+    snapshots = []
+    for task in tasks:
+        active = stopped.get(task.active_run_id)
+        if active is not None and matches_current_task_run(task, active, viewer):
+            execution = execution_for_run(active, executions.get(active.run_id))
+            task = project_execution_failure(task, execution)
+        snapshots.append(task.to_dict())
     percents: list[int] = []
     for item in snapshots:
         try:
@@ -563,7 +580,7 @@ def get_agent_task_runtime(
                 limit=200,
                 include_archived=False,
             )
-            progress = _task_progress_overview(tasks, queue=queue)
+            progress = _task_progress_overview(tasks, runs, queue, principal)
         executor = {}
         if principal.is_admin:
             import socket
@@ -770,13 +787,7 @@ async def stream_agent_tasks(
                 limit=200,
                 include_archived=False,
             )
-            executions = _execution_map(tasks, queue=queue)
-            snapshot = [
-                _task_stream_envelope(
-                    task, executions, read_run=orchestrator.get_run, viewer=principal
-                )
-                for task in tasks
-            ]
+            snapshot = _task_stream_snapshots(tasks, runs, queue, principal)
             return json.dumps(json_safe(snapshot), ensure_ascii=False, sort_keys=True)
 
     def cached_snapshot() -> str:
@@ -974,7 +985,7 @@ def archive_agent_task(
         )
         if owned is None or not task_scope_matches(orchestrator, owned, principal):
             return JSONResponse({"success": False, "message": "任务不存在"}, status_code=404)
-        if owned.status not in {"completed", "failed", "cancelled"}:
+        if owned.status not in AGENT_TERMINAL_STATES:
             return JSONResponse(
                 {"success": False, "message": "只有终态任务可以归档"},
                 status_code=409,

@@ -236,3 +236,70 @@ def test_lan_manifest_fallback_uses_existing_source_locator(tmp_path, monkeypatc
         manifest.unlink()
     assert lan_compat._resolve_mod_dir() is None
     assert lan_compat.is_lan_via_mod_enabled() is False
+
+
+@pytest.mark.parametrize(
+    ("module_name", "mod_id"),
+    [
+        ("app.mod_sdk.approval_compat", "xcagi-approval-bridge"),
+        ("app.mod_sdk.model_payment_compat", "xcagi-model-payment-bridge"),
+        ("app.mod_sdk.planner_pages_compat", "xcagi-planner-bridge"),
+        ("app.application.lan_app_service", "xcagi-lan-license-bridge"),
+    ],
+)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "registered",
+        "missing_manifest",
+        "empty_path",
+        "missing_meta",
+        "io_error",
+        "type_error",
+        "source_missing",
+        "source_error",
+    ],
+)
+def test_registered_bridge_directory_contract(tmp_path, monkeypatch, module_name, mod_id, case):
+    from importlib import import_module
+    from types import SimpleNamespace
+
+    from app.mod_sdk import mod_source_paths
+
+    module = import_module(module_name)
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "manifest.json").write_text("{}", encoding="utf-8")
+    if case == "registered":
+        (installed / "manifest.json").write_text("{}", encoding="utf-8")
+    manager = MagicMock()
+    manager.get_mod.return_value = (
+        None
+        if case == "missing_meta"
+        else SimpleNamespace(mod_path="" if case == "empty_path" else str(installed))
+    )
+    if case == "io_error":
+        manager.get_mod.side_effect = OSError("lookup unavailable")
+    if case == "type_error":
+        manager.get_mod.side_effect = TypeError("programming error")
+    source_lookup = MagicMock(return_value=None if case == "source_missing" else source)
+    if case == "source_error":
+        source_lookup.side_effect = OSError("source unavailable")
+    monkeypatch.setattr(mod_source_paths, "mod_source_dir", source_lookup)
+    with patch("app.infrastructure.mods.mod_manager.get_mod_manager", return_value=manager):
+        if case in ("type_error", "source_error"):
+            with pytest.raises(TypeError if case == "type_error" else OSError):
+                module._resolve_mod_dir()
+        else:
+            expected = (
+                installed if case == "registered" else None if case == "source_missing" else source
+            )
+            assert module._resolve_mod_dir() == expected
+    manager.get_mod.assert_called_once_with(mod_id)
+    manager.resolve_mod_directory.assert_not_called()
+    if case in ("registered", "type_error"):
+        source_lookup.assert_not_called()
+    else:
+        source_lookup.assert_called_once_with(mod_id)

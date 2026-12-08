@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 from decimal import Decimal
 
@@ -127,7 +128,13 @@ def test_invalid_original_rejected_without_booked_row(db_factory, payload, reaso
             assert db.scalars(select(FinancialTransaction)).all() == []
 
 
-def test_rebuild_rejects_truncated_source_before_any_write(monkeypatch):
+@pytest.fixture
+def rebuild_scope(monkeypatch):
+    monkeypatch.setattr(archive, "_ledger_tenant_id", lambda: 7)
+    monkeypatch.setattr(archive, "_ledger_market_accounts", lambda _tenant, _account: {17})
+
+
+def test_rebuild_rejects_truncated_source_before_any_write(monkeypatch, rebuild_scope):
     import app.domain.shared_services.user_cs_crm_store as store
 
     monkeypatch.setattr(
@@ -149,7 +156,7 @@ def test_rebuild_rejects_truncated_source_before_any_write(monkeypatch):
     assert called == []
 
 
-def test_rebuild_fetches_every_page_before_archiving(monkeypatch):
+def test_rebuild_fetches_every_page_before_archiving(monkeypatch, rebuild_scope):
     import app.domain.shared_services.user_cs_crm_store as store
 
     originals = [invoice(id=i) for i in range(1, 502)]
@@ -189,7 +196,7 @@ def test_rebuild_fetches_every_page_before_archiving(monkeypatch):
         ("wrong_offset", "invoice_source_wrong_page"),
     ],
 )
-def test_rebuild_rejects_broken_second_page_without_writes(monkeypatch, broken, reason):
+def test_rebuild_rejects_broken_second_page_without_writes(monkeypatch, rebuild_scope, broken, reason):
     import app.domain.shared_services.user_cs_crm_store as store
 
     first_page = [invoice(id=i) for i in range(1, 501)]
@@ -220,7 +227,7 @@ def test_rebuild_rejects_broken_second_page_without_writes(monkeypatch, broken, 
     assert called == []
 
 
-def test_rebuild_exposes_per_invoice_archival_failures(monkeypatch):
+def test_rebuild_exposes_per_invoice_archival_failures(monkeypatch, rebuild_scope):
     import app.domain.shared_services.user_cs_crm_store as store
 
     monkeypatch.setattr(
@@ -273,7 +280,7 @@ def test_original_source_missing_or_changed_does_not_archive(db_factory, monkeyp
             assert db.scalars(select(FinancialTransaction)).all() == []
 
 
-def test_invoice_rebuild_refuses_source_mutation_between_scans(monkeypatch):
+def test_invoice_rebuild_refuses_source_mutation_between_scans(monkeypatch, rebuild_scope):
     import app.domain.shared_services.user_cs_crm_store as store
 
     called = 0
@@ -368,3 +375,88 @@ def test_ledger_track_is_read_from_original_transaction_not_requested_category(d
         token = archive.list_ledger(track="token", limit=10)
     assert len(contract) == 1 and contract[0]["track"] == "contract"
     assert token == []
+
+@pytest.mark.parametrize(
+    ("accounts", "requested", "expected_count", "complete"),
+    [
+        ({17}, None, 502, True),
+        ({17}, 17, 502, True),
+        ({17}, 18, None, False),
+        (set(), None, 0, True),
+    ],
+)
+def test_rebuild_source_is_scoped_before_pagination(
+    tmp_path, monkeypatch, accounts, requested, expected_count, complete
+):
+    from app.domain.shared_services import user_cs_crm_store as store
+
+    path = tmp_path / "crm-rebuild.sqlite"
+
+    def connect():
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    with connect() as conn:
+        conn.execute(
+            "CREATE TABLE cs_crm_invoices "
+            "(id INTEGER PRIMARY KEY, market_user_id INTEGER, status TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO cs_crm_invoices VALUES (?, ?, ?)",
+            [(i, 17 if i % 2 else 18, "issued") for i in range(1, 1004)],
+        )
+    monkeypatch.setattr(store, "_connect", connect)
+    monkeypatch.setattr(store, "ensure_crm_schema", lambda: None)
+    monkeypatch.setattr(archive, "_ledger_tenant_id", lambda: 7)
+    monkeypatch.setattr(
+        archive,
+        "_ledger_market_accounts",
+        lambda _tenant, account: accounts if account is None else accounts & {account},
+    )
+    written = []
+
+    def write_invoice(item, **_kwargs):
+        written.append(item)
+        return {"archived": item["market_user_id"] in accounts}
+
+    monkeypatch.setattr(archive, "archive_from_crm_invoice", write_invoice)
+    result = archive.rebuild_ledger_archive(market_user_id=requested)
+    assert result["complete"] is complete
+    assert result["source_total"] == expected_count
+    assert result["rebuilt"] == len(written) == (expected_count or 0)
+    assert all(row["market_user_id"] == 17 for row in written)
+    assert store.list_crm_invoices(market_user_ids=set())["total"] == 0
+    assert store.list_crm_invoices()["total"] == 1003
+
+
+def test_rebuild_rejects_scope_change_before_write(monkeypatch, rebuild_scope):
+    from app.domain.shared_services import user_cs_crm_store as store
+
+    accounts = iter([{17}, set()])
+    monkeypatch.setattr(archive, "_ledger_market_accounts", lambda *_args: next(accounts))
+    monkeypatch.setattr(
+        store, "list_crm_invoices", lambda **_kwargs: {"items": [invoice()], "total": 1}
+    )
+    writes = []
+    monkeypatch.setattr(archive, "archive_from_crm_invoice", lambda row, **_kw: writes.append(row))
+    result = archive.rebuild_ledger_archive()
+    assert result["reason_code"] == "invoice_source_scope_changed"
+    assert result["complete"] is False
+    assert writes == []
+
+
+def test_rebuild_rejects_foreign_row_even_if_source_ignores_scope(monkeypatch, rebuild_scope):
+    from app.domain.shared_services import user_cs_crm_store as store
+
+    monkeypatch.setattr(
+        store,
+        "list_crm_invoices",
+        lambda **_kwargs: {"items": [invoice(market_user_id=18)], "total": 1},
+    )
+    writes = []
+    monkeypatch.setattr(archive, "archive_from_crm_invoice", lambda row, **_kw: writes.append(row))
+    result = archive.rebuild_ledger_archive()
+    assert result["reason_code"] == "invoice_source_scope_conflict"
+    assert result["complete"] is False
+    assert writes == []

@@ -642,6 +642,14 @@ class DocumentLifecycle:
         dataset_key = _clean_key(dataset_id, default="default")
         doc_key = document_id.strip()
         context = _coerce_access_context(access_context)
+        if context is None or not context.actor_id.strip():
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "document_id": doc_key,
+                "error_code": "dataset_permission_denied",
+                "message": "update_document_acl requires an actor context",
+            }
         denied = _ensure_dataset_permission(
             context, DATASET_WRITE_PERMISSION, dataset_id=dataset_key
         )
@@ -677,6 +685,14 @@ class DocumentLifecycle:
             if denied is not None:
                 denied["document_id"] = doc_key
                 return denied
+            if not document_visible_to(document.metadata, context):
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "document_id": doc_key,
+                    "message": "document not found",
+                    "error_code": "dataset_document_not_found",
+                }
             metadata = dict(document.metadata or {})
             if normalized:
                 metadata[ACL_METADATA_KEY] = normalized

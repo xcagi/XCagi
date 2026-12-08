@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,11 +95,16 @@ def test_resource_booking_and_confirmed_delivery(mount_service, industry, mod_id
     assert closed["stage"] == 2 and closed["revision"] == 3
     assert client.get(bookings).json()["records"] == [closed]
     assert client.get(deliveries).json()["records"][0]["data"] == proof["data"]
+    params = {"ref_field": "booking", "ref_code": "B1"}
+    assert [r["code"] for r in client.get(deliveries, params=params).json()["records"]] == ["P1"]
+    assert client.get(deliveries, params={**params, "ref_code": "B10"}).json()["records"] == []
+    assert client.get(deliveries, params={**params, "ref_field": "outcome"}).status_code == 422
     assert client.post(bookings, json=booking("B1")).json() == closed
     assert client.patch(resources + "/R1/advance", json={"revision": 1}).json()["stage"] == 1
     assert client.post(bookings, json=booking("B3")).status_code == 409
 
     scope.owner = "tenant:2"
+    assert client.get(deliveries, params=params).json()["records"] == []
     assert client.get(bookings).json()["records"] == []
     assert client.post(deliveries, json=proof).status_code == 422
     scope.authorized = False
@@ -130,3 +136,58 @@ def test_overlapping_hotel_requests_and_rebooking_after_cancel(mount_service):
     invalid = booking("E", "2030-05-06T06:00:00Z", "2030-05-06T05:00:00Z")
     assert client.post(bookings, json=invalid).status_code == 422
     assert {r["code"] for r in client.get(bookings).json()["records"]} == {winner, "C", "D"}
+
+
+
+def test_existing_bookings_are_indexed_for_each_exclusive_resource(tmp_path):
+    section = {
+        "id": "appointments",
+        "period": {"exclusive_resources": ["staff", "room"], "start": "begins", "end": "ends"},
+    }
+    first = {"staff": "S", "room": "R", "begins": "2027-01-01", "ends": "2027-01-02"}
+    from contextlib import closing
+    from fastapi import HTTPException
+
+    with closing(construction_business.connect(tmp_path / "legacy.db")) as conn, conn:
+        conn.execute(
+            "INSERT INTO business_records(section,code,title,data) VALUES(?,?,?,?)",
+            ("appointments", "original", "Existing booking", json.dumps(first)),
+        )
+        calls = []
+        conn.set_trace_callback(calls.append)
+        adjacent = {**first, "begins": "2027-01-02", "ends": "2027-01-03"}
+        construction_business.check_reservation(conn, section, adjacent)
+        probes = [sql for sql in calls if sql.startswith("SELECT 1 FROM business_records")]
+        conn.set_trace_callback(None)
+        assert len(probes) == 2
+        for sql in probes:
+            plan = conn.execute("EXPLAIN QUERY PLAN " + sql).fetchone()[3]
+            assert "USING INDEX reservation_" in plan and "<expr>>?" in plan
+        for changes in [{"staff": "other"}, {"room": "other"}]:
+            with pytest.raises(HTTPException) as exc:
+                construction_business.check_reservation(conn, section, {**first, **changes})
+            assert exc.value.status_code == 409
+        conn.execute("UPDATE business_records SET stage=-1")
+        construction_business.check_reservation(conn, section, first)
+
+def test_hotel_booking_receipts_filter_before_pagination(mount_service):
+    client, api, scope = mount_service("hotel-accommodation-industry")
+    for resource in ("R1", "R10"):
+        assert client.post(api + "/resources",
+                           json=record(resource, location="A", specialty="标准间")).status_code == 201
+    # Use non-overlapping dated bookings on the same room, interleaved with a similar room code.
+    for day in range(101):
+        start = date(2030, 1, 1) + timedelta(days=day)
+        for resource in ("R1", "R10"):
+            body = booking(f"B{day:03d}-{resource}", f"{start}T08:00:00Z", f"{start}T09:00:00Z")
+            body["data"]["resource"] = resource
+            assert client.post(api + "/bookings", json=body).status_code == 201
+    params = {"ref_field": "resource", "ref_code": "R1"}
+    first = client.get(api + "/bookings", params=params).json()
+    assert [r["code"] for r in first["records"]] == [f"B{n:03d}-R1" for n in range(100)]
+    assert first["next_after"] == "B099-R1"
+    second = client.get(api + "/bookings", params={**params, "after": first["next_after"]}).json()
+    assert [r["code"] for r in second["records"]] == ["B100-R1"]
+    assert second["next_after"] is None
+    scope.owner = "tenant:2"
+    assert client.get(api + "/bookings", params=params).json() == {"records": [], "next_after": None}

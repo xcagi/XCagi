@@ -17,7 +17,7 @@
     安装证据，属发布证据驱动，事件明确标记为起点校正，不当作
     开发/合并动作真实发生。
 
-依赖走函数内延迟导入：work_order_ssot 在模块尾部 re-export 本函数，
+共享模式只接受市场端回执；本地模式按原事件流裁定。work_order_ssot 重导出本函数，
 保持 ``wo.record_acceptance_verdict`` 既有调用面不变。
 """
 
@@ -38,7 +38,42 @@ def record_acceptance_verdict(
     由 release-acceptance-closeout 在回写 GitHub issue 后调用；
     issue 未绑定工单时返回 ok=False（不阻塞 issue 回写本身）。
     """
-    from app.domain.shared_services.ssot import find_by_issue, record_transition
+    from app.domain.shared_services.ssot import (
+        _post_authority,
+        _unconfirmed_write,
+        find_by_issue,
+        record_transition,
+    )
+    from app.domain.shared_services.state import _WO_ID_RE
+
+    remote = _post_authority(
+        "acceptance",
+        {
+            "issue_number": int(issue_number),
+            "release_version": str(release_version or ""),
+            "verdict": str(verdict or ""),
+            "evidence": evidence or {},
+        },
+    )
+    if remote is not None:
+        if remote.get("ok") is False:
+            return remote
+        expected = {"accepted": "closed", "rejected": "reopened"}.get(verdict)
+        transition = (remote.get("from"), remote.get("to"))
+        if (
+            expected
+            and remote.get("ok") is True
+            and _WO_ID_RE.fullmatch(str(remote.get("wo_id")))
+            and (
+                transition in (("released", "verifying"), ("verifying", expected))
+                or (
+                    remote.get("reason") == "already_terminal"
+                    and remote.get("status") in ("closed", "reopened")
+                )
+            )
+        ):
+            return {"from": "", "to": "", "status": "", "reason": "", **remote}
+        return {**_unconfirmed_write("remote_invalid_receipt"), "issue_number": int(issue_number)}
 
     view = find_by_issue(issue_number)
     if view is None:

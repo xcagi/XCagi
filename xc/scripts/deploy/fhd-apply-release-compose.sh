@@ -239,10 +239,19 @@ for _ in $(seq 1 "$HEALTH_RETRIES"); do
   sleep "$HEALTH_INTERVAL"
 done
 
-if [[ "$API_CODE" == "200" ]] && ! python3 "$SCRIPT_DIR/lib/verify_admin_console.py" \
+verify_served_admin() (
+  local candidate
+  candidate="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "$candidate"' EXIT
+  docker compose "${COMPOSE_OPTS[@]}" cp fhd-api:/app/templates/admin-vue-dist/. "$candidate/" || return 1
+  python3 "$SCRIPT_DIR/lib/verify_admin_console.py" \
+    --root "$candidate" \
     --base-url "http://127.0.0.1:${HEALTH_PORT}/admin/" \
     --expected-git-sha "$EXPECTED_GIT_SHA" \
-    --expected-sha256 "$EXPECTED_ADMIN_CONSOLE_SHA256"; then
+    --expected-sha256 "$EXPECTED_ADMIN_CONSOLE_SHA256"
+)
+
+if [[ "$API_CODE" == "200" ]] && ! verify_served_admin; then
   API_CODE=admin_identity_mismatch
 fi
 

@@ -41,6 +41,51 @@ def storage_pair(tmp_path):
             engine.dispose()
 
 
+@pytest.mark.parametrize("field", ["task_id", "tenant_id", "user_id"])
+def test_worker_quarantines_mismatched_queue_without_running_or_learning(storage_pair, field, monkeypatch):
+    from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
+
+    runs, queue, run = storage_pair.runs[0], storage_pair.queues[0], storage_pair.run
+    with storage_pair.factories[0].begin() as db:
+        setattr(db.get(AgentTaskExecutionRecord, run.run_id), field, "another-identity")
+
+    def unexpected(*args):
+        pytest.fail("mismatched queue row reached execution or learning")
+
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.recovery_learning.observe_recovery_learning", unexpected
+    )
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs, execution_repository=queue, orchestrator_factory=unexpected
+    )
+    original = runs.get(run.run_id).to_dict()
+    claim = queue.claim("worker", lease_seconds=60)
+    dispatcher._execute_claim(claim, "worker")
+    settled = queue.get(run.run_id)
+    assert (settled.state, settled.last_error_code) == ("unknown", "needs_verification")
+    assert queue.claim("next-worker", lease_seconds=60) is None
+    assert runs.get(run.run_id).to_dict() == original
+
+
+@pytest.mark.parametrize("change", ["stored_queue", "incoming_run"])
+def test_worker_receipt_cannot_move_between_tasks(storage_pair, change):
+    runs, queue, run = storage_pair.runs[0], storage_pair.queues[0], storage_pair.run
+    claim = queue.claim("worker", lease_seconds=60)
+    bound = ClaimedRunRepository(runs, claim, "worker")
+    previous = runs.get(run.run_id)
+    if change == "stored_queue":
+        with storage_pair.factories[0].begin() as db:
+            db.get(AgentTaskExecutionRecord, run.run_id).task_id = "other-task"
+    else:
+        run.metadata["task_context"] = {"task_id": "other-task"}
+    run.status = "paused"
+    with pytest.raises(WorkerLeaseLost):
+        bound.save(run)
+    with pytest.raises(WorkerLeaseLost):
+        bound.save_if_unchanged(run, previous)
+    assert runs.get(run.run_id).to_dict() == previous.to_dict()
+
+
 def test_dispatcher_rejects_cross_database_even_when_run_identity_matches(storage_pair):
     from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
 

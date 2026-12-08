@@ -1,6 +1,8 @@
 import type { AgentRun, AgentTaskSummary } from '@/api/agentRuns'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
 
+export const AGENT_TERMINAL_STATES: ReadonlySet<string> = new Set(['completed', 'succeeded', 'failed', 'timed_out', 'cancelled', 'rejected'])
+
 const EXECUTION_EVENT_TYPES = new Set(['tool.started', 'tool.completed', 'tool.failed', 'step.waiting_user', 'step.blocked'])
 
 /** A chat lifecycle is not an agent execution. Show task state only with execution evidence. */
@@ -22,7 +24,7 @@ export function runHasUncertainReceipt(run: AgentRun): boolean {
   const recovery = run.metadata?.recovery as { state?: string } | undefined
   const nodeOutputs = asRecord(run.final_output?.node_outputs)
   const outputs = [run.final_output, ...Object.values(nodeOutputs).map(asRecord), ...(run.steps || []).map((step) => step.output)]
-  const completed = ['completed', 'success'].includes(run.status)
+  const completed = ['completed', 'succeeded', 'success'].includes(run.status)
   return (
     run.status === 'unknown' ||
     recovery?.state === 'manual_reconciliation_required' ||

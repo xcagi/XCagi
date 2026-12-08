@@ -127,15 +127,24 @@ def check_reservation(conn: sqlite3.Connection, section: dict, data: dict) -> No
     if resource := period.get("exclusive_resource"):
         resources = [*resources, resource]
     for resource in resources:
-        # Half-open intervals permit handover on the next reservation's start date.
+        start, end = period["start"], period["end"]
+        # SQLite matches expression indexes only when JSON paths are SQL literals.
+        # These identifiers come from installed contracts. Never interpolate record data.
+        if not all(isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key)
+                   for key in (resource, start, end)):
+            raise ValueError("invalid reservation field in industry contract")
+        resource_expr = f"json_extract(data, '$.{resource}')"
+        end_expr = f"json_extract(data, '$.{end}')"
+        # Existing owner databases acquire the same index under their original write lock.
+        index = f"reservation_{len(resource)}_{resource}_{end}"
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {index} ON business_records"
+            f"(section, {resource_expr}, {end_expr}) WHERE stage>=0"
+        )
         conflict = conn.execute(
-            """SELECT 1 FROM business_records WHERE section=? AND stage>=0
-            AND json_extract(data, ?)=?
-            AND json_extract(data, ?)<?
-            AND json_extract(data, ?)>? LIMIT 1""",
-            (section["id"], "$." + resource, data[resource],
-             "$." + period["start"], data[period["end"]],
-             "$." + period["end"], data[period["start"]]),
+            f"SELECT 1 FROM business_records WHERE section=? AND stage>=0 "
+            f"AND {resource_expr}=? AND {end_expr}>? AND json_extract(data, '$.{start}')<? LIMIT 1",
+            (section["id"], data[resource], data[start], data[end]),
         ).fetchone()
         if conflict:
             raise HTTPException(409, "该资源在所选日期已被预约")
@@ -195,6 +204,21 @@ def record(row: sqlite3.Row) -> dict:
     return result
 
 
+def record_page(conn: sqlite3.Connection, section: dict, after: str,
+                ref_field: str, ref_code: str) -> list[sqlite3.Row]:
+    if len(after) > 64:
+        raise HTTPException(422, "分页参数不合法")
+    query = "SELECT * FROM business_records WHERE section=? AND code>?"
+    params = [section["id"], after]
+    if ref_field or ref_code:
+        references = {field["key"] for field in section["fields"] if field.get("ref") or field.get("target")}
+        if ref_field not in references or not _CODE.fullmatch(ref_code):
+            raise HTTPException(422, "请选择本类单据的关联字段，并填写完整的关联业务编号")
+        query += " AND json_extract(data, ?) = ?"
+        params.extend(("$." + ref_field, ref_code))
+    return conn.execute(query + " ORDER BY code LIMIT 101", params).fetchall()
+
+
 def register_workspace_routes(app, mod_id: str, manifest_path: Path, *, config_key: str = "construction_business") -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["id"] != mod_id:
@@ -225,15 +249,11 @@ def register_workspace_routes(app, mod_id: str, manifest_path: Path, *, config_k
         return {"name": manifest["name"], "sections": config["sections"]}
 
     @router.get("/workspace/{section_id}")
-    def list_records(section_id: str, after: str = "", path: Path = Depends(storage)) -> dict:
-        section_for(section_id)
-        if len(after) > 64:
-            raise HTTPException(422, "分页参数不合法")
+    def list_records(section_id: str, after: str = "", ref_field: str = "", ref_code: str = "",
+                     path: Path = Depends(storage)) -> dict:
+        section = section_for(section_id)
         with closing(connect(path)) as conn:
-            rows = conn.execute(
-                "SELECT * FROM business_records WHERE section=? AND code>? ORDER BY code LIMIT 101",
-                (section_id, after),
-            ).fetchall()
+            rows = record_page(conn, section, after, ref_field, ref_code)
         return {"records": [record(row) for row in rows[:100]],
                 "next_after": rows[99]["code"] if len(rows) > 100 else None}
 

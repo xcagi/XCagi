@@ -7,7 +7,10 @@ from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
-@pytest.mark.parametrize("state", ["ROUTED", "OWNER_ROUTE_UNAVAILABLE", "NEEDS_MORE_EVIDENCE"])
+@pytest.mark.parametrize(
+    "state",
+    ["RECEIVED", "ROUTED", "OWNER_ROUTE_UNAVAILABLE", "NEEDS_MORE_EVIDENCE", "not_confirmed"],
+)
 def test_registered_issue_uses_signed_actor_and_original_message(trusted_actor, monkeypatch, state):
     from app.infrastructure.auth.dependencies import session_id_from_request
 
@@ -20,7 +23,7 @@ def test_registered_issue_uses_signed_actor_and_original_message(trusted_actor, 
         return {"state": state, "work_order_id": "WO-test", "owner_ticket_no": "CI-test"}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.xcagi_compat_chat_stream._classify_and_submit_client_issue_async",
+        "app.application.registered_client_issue.classify_and_submit_client_issue",
         fake_submit,
     )
     step = AgentStep(node_id="report", tool_id="client_product_issue", action="submit", params={})
@@ -33,12 +36,38 @@ def test_registered_issue_uses_signed_actor_and_original_message(trusted_actor, 
         },
     )
     assert calls == [(actor.session_id, str(actor.tenant_id), message)]
-    assert result["success"] is (state != "OWNER_ROUTE_UNAVAILABLE")
+    assert result["success"] is (state in {"RECEIVED", "ROUTED"})
     if state == "OWNER_ROUTE_UNAVAILABLE":
         assert result["outcome"] == "unknown" and result["retryable"] is False
         assert "WO-test" not in result["message"]
+    elif state in {"NEEDS_MORE_EVIDENCE", "not_confirmed"}:
+        assert result["execution_state"] == "waiting_input" and result["needs_user_input"] is True
     elif state == "ROUTED":
         assert "WO-test" in result["message"]
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {"state": "RECEIVED"},
+        {"state": "ROUTED", "owner_ticket_no": "CI-test"},
+        {"state": "PENDING_REVIEW", "owner_ticket_no": " "},
+        {"state": "unrecognized"},
+    ],
+)
+def test_incomplete_owner_receipt_requires_reconciliation(trusted_actor, monkeypatch, receipt):
+    from app.application import registered_client_issue as submission
+
+    async def original_result(*args):
+        return receipt
+
+    actor = trusted_actor(role="user")
+    monkeypatch.setattr(submission, "classify_and_submit_client_issue", original_result)
+    result = submission.submit_client_product_issue(
+        "我要提交产品问题工单，保存时报错。", actor.context
+    )
+    assert result["success"] is False and result["reconciliation_required"] is True
+    assert result["retryable"] is False
 
 
 def test_registered_issue_rejects_unbound_or_non_issue_context(trusted_actor, monkeypatch):
@@ -50,7 +79,7 @@ def test_registered_issue_rejects_unbound_or_non_issue_context(trusted_actor, mo
         return {"state": "ROUTED", "work_order_id": "WO-test"}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.xcagi_compat_chat_stream._classify_and_submit_client_issue_async",
+        "app.application.registered_client_issue.classify_and_submit_client_issue",
         fake_submit,
     )
     step = AgentStep(node_id="report", tool_id="client_product_issue", action="submit", params={})
@@ -92,7 +121,7 @@ def test_issue_plan_executes_original_report_once_under_signed_account(
         return {"state": "ROUTED", "work_order_id": "WO-test", "owner_ticket_no": "CI-test"}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.xcagi_compat_chat_stream._classify_and_submit_client_issue_async",
+        "app.application.registered_client_issue.classify_and_submit_client_issue",
         fake_submit,
     )
     plan = PlanGraph(

@@ -127,7 +127,7 @@ describe('buildAgentRunTraceFromEvents', () => {
   it.each([
     ['completed', 'success', true], ['failed', 'failed', true], ['blocked', 'blocked', false],
     ['waiting_user', 'waiting', false], ['paused', 'paused', false], ['cancelled', 'cancelled', true],
-    ['rejected', 'blocked', true], ['', 'running', false],
+    ['rejected', 'blocked', true], ['succeeded', 'success', true], ['timed_out', 'failed', true], ['', 'running', false],
   ])('observed status %s records active time without assuming completion', (status, expected, terminal) => {
     const trace = buildAgentRunTraceFromEvents([
       ev('planner.started'),

@@ -1399,6 +1399,21 @@ class SQLAlchemyAgentRunRepository:
             record = db.get(AgentRunRecord, str(run_id or ""))
             return self._record_to_run(record) if record is not None else None
 
+    def get_many(self, run_ids: list[str]) -> dict[str, AgentRun]:
+        from app.db.models.agent import AgentRunRecord
+
+        ids = list(dict.fromkeys(run_ids))
+        if not ids:
+            return {}
+        self._ensure_schema()
+        with self._session_scope(read_only=True) as db:
+            runs = {}
+            for offset in range(0, len(ids), 200):
+                rows = db.query(AgentRunRecord).filter(AgentRunRecord.run_id.in_(ids[offset : offset + 200]))
+                for row in rows:
+                    runs[row.run_id] = self._record_to_run(row)
+            return runs
+
     def list_recent(
         self,
         *,
@@ -1758,6 +1773,8 @@ class SQLAlchemyAgentRunRepository:
                 tenant_id = scopes[0][0]
             scoped = query.filter(AgentTaskRecord.tenant_id == tenant_id)
             target = scoped
+            if archived_at:
+                target = target.filter(AgentTaskRecord.status.in_(AGENT_TERMINAL_STATES))
             if expected_task is not None:
                 target = target.filter(
                     func.coalesce(AgentTaskRecord.active_run_id, "") == expected_task.active_run_id,

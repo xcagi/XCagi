@@ -109,7 +109,7 @@ def _shortest_path(start: str, target: str) -> list[str]:
 
 
 def _advance(wo_id: str, target: str) -> None:
-    current = str((get_work_order(wo_id) or {}).get("status") or "")
+    current = str((get_work_order(wo_id, require_authority=True) or {}).get("status") or "")
     for nxt in _shortest_path(current, target):
         result = record_transition(
             wo_id,
