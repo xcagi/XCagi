@@ -1,13 +1,14 @@
 """Deliver the actual installed module's audit result to the employee ledger."""
 
-from app.mod_sdk.data_key_audit import run_installed
-
 
 def run(payload, ctx):
     if payload.get("action", "audit") not in ("audit", "run"):
         return {"ok": False, "error": "仅支持主键审计", "items": []}
+    audit = ctx.get("run_data_key_audit")
+    if not callable(audit):
+        return {"ok": False, "error": "缺少宿主主键审计执行授权", "items": []}
     try:
-        result = run_installed(payload)
+        result = audit(payload)
     except (PermissionError, ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc), "items": []}
     return {
