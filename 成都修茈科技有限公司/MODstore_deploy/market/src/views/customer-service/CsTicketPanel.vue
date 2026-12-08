@@ -2,7 +2,7 @@
 /**
  * AI 客服 · 侧栏「我的工单」面板。
  *
- * 由 CustomerServiceView.vue 模板块机械切分而来（行为与视觉保持不变）：
+ * 由原市场客服页面迁移，供官网统一客服工作台复用（行为与视觉保持不变）：
  * 纯展示辅助函数直接复用 utils / customerServiceHelpers，交互经 emit 回到入口。
  */
 import {

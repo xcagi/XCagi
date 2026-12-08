@@ -2,6 +2,7 @@ import type { Router } from 'vue-router'
 import { accountLicensePlanId, isAuthFormRoute, pickRedirectFromRoute, pickRegistrationNextFromRoute, safeRedirectPath, xcagiRegistrationSource } from '../authPaths'
 import { consumeBrowserHandoff, takeBrowserHandoff } from '../infrastructure/storage/fhdMarketHandoff'
 import { useAuthStore } from '../stores/auth'
+import { officialSupportHref } from '../corp-butler/consultationRole'
 
 export function installAuthGuards(router: Router): void {
   router.beforeEach(async (to) => {
@@ -25,6 +26,11 @@ export function installAuthGuards(router: Router): void {
       } catch {
         return { name: 'login', query: { redirect: cleanTarget, handoff: 'expired' }, replace: true }
       }
+    }
+
+    if (to.name === 'customer-service') {
+      window.location.replace(officialSupportHref(to.query))
+      return false
     }
 
     // Consume the code against its original /plans target before moving a

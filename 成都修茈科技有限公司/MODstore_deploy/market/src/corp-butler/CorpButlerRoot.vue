@@ -26,17 +26,19 @@
     </div>
   </Teleport>
   <Teleport v-if="isAdvisorPage" to="#xc-career-advisor">
-    <section class="career-advisor-chat" :data-pane="advisorPane" aria-label="企业咨询工作台">
+    <section v-show="activeRole === 'x' || !hasMarketToken" class="career-advisor-chat" :data-pane="advisorPane" aria-label="咨询与客服工作台">
       <div class="career-advisor-pane-switch" role="group" aria-label="咨询工作台视图">
-        <button type="button" :aria-pressed="advisorPane === 'chat'" @click="advisorPane = 'chat'">在线咨询</button>
-        <button type="button" :aria-pressed="advisorPane === 'plan'" @click="advisorPane = 'plan'">企业解决方案</button>
+        <button type="button" :aria-pressed="advisorPane === 'chat'" @click="advisorPane = 'chat'">{{ publicRole === 'x' ? '在线咨询' : '客服咨询' }}</button>
+        <button type="button" :aria-pressed="advisorPane === 'plan'" @click="advisorPane = 'plan'">{{ publicRole === 'x' ? '企业解决方案' : '我的工单' }}</button>
       </div>
       <div class="career-advisor-conversation">
         <header class="career-advisor-header">
-          <span class="career-advisor-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>X</template></span>
+          <span class="career-advisor-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
           <div class="career-advisor-identity">
-            <strong>小X</strong>
-            <span>AI 职业顾问 · 企业方案咨询</span>
+            <button type="button" class="career-role-switch" data-consultation-role-switch
+              :disabled="agentStore.isLoading" :aria-label="publicRole === 'x' ? '小X，切换小C客服' : '小C，切换小X咨询'"
+              @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
+            <span>{{ publicRole === 'x' ? 'AI 职业顾问 · 企业方案咨询' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
           <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">清空咨询</button>
           <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
@@ -45,10 +47,11 @@
         <div ref="advisorLog" class="career-advisor-messages" role="log" aria-label="咨询记录" aria-live="polite" aria-relevant="additions text">
           <p class="career-advisor-divider">咨询开始</p>
           <article class="career-advisor-message career-advisor-message--assistant">
-            <span class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>X</template></span>
+            <span class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
-              <strong>小X</strong>
-              <p>你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会帮你梳理适合的模块、AI 员工、实施步骤和费用边界。</p>
+              <strong>{{ publicRole === 'x' ? '小X' : '小C' }}</strong>
+              <p v-if="publicRole === 'x'">你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会帮你梳理适合的模块、AI 员工、实施步骤和费用边界。</p>
+              <p v-else>你好，我是小C。可以直接问产品、使用方法和售后政策。登录后可以查看自己的工单、订单并提交需要跟进的问题。</p>
               <div v-if="!advisorMessages.length" class="career-advisor-quick" aria-label="快捷咨询">
                 <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="chooseAdvisorPrompt(prompt)">{{ prompt }} <span aria-hidden="true">↗</span></button>
               </div>
@@ -56,14 +59,14 @@
           </article>
           <article v-for="msg in advisorMessages" :key="msg.id"
             :class="['career-advisor-message', 'career-advisor-message--' + msg.role, { 'career-advisor-message--error': msg.isError }]">
-            <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>X</template></span>
+            <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
-              <strong>{{ msg.role === 'user' ? '你' : '小X' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
+              <strong>{{ msg.role === 'user' ? '你' : publicRole === 'x' ? '小X' : '小C' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
               <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderMarkdown(msg.content)" />
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
-              <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
+              <button v-if="publicRole === 'x' && msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
                 type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg.content)">整理为需求草稿</button>
               <div v-if="msg.isError && msg.id === failedAdvisorTurn?.reply.id" class="career-advisor-recovery">
                 <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorTurn">重新发送</button>
@@ -87,7 +90,7 @@
         </div>
       </div>
 
-      <aside class="career-advisor-solution" aria-labelledby="advisor-solution-title">
+      <aside v-if="publicRole === 'x'" class="career-advisor-solution" aria-labelledby="advisor-solution-title">
         <header class="career-advisor-solution-heading">
           <h2 id="advisor-solution-title">企业解决方案</h2>
           <span role="status">{{ reviewingPlan ? '草稿待确认' : latestAdvisorReply ? '待整理需求' : '等待咨询' }}</span>
@@ -114,7 +117,23 @@
           <a href="#full-inquiry">直接填写企业需求</a>
         </footer>
       </aside>
+      <aside v-else class="career-advisor-solution" aria-labelledby="support-ticket-title">
+        <header class="career-advisor-solution-heading">
+          <h2 id="support-ticket-title">我的工单</h2>
+          <span>登录后查看</span>
+        </header>
+        <div class="career-advisor-solution-body">
+          <p>工单、订单和售后记录仅对所属账号开放。请登录原市场账号后继续，不需要重新注册。</p>
+          <a :href="loginHref" class="career-advisor-send">登录并继续客服咨询</a>
+        </div>
+      </aside>
     </section>
+    <CustomerServiceWorkspace v-if="supportOpened && hasMarketToken" v-show="activeRole === 'c'" embedded :login-href="loginHref">
+      <template #role-switch>
+        <button type="button" class="career-role-switch" data-consultation-role-switch
+          :disabled="agentStore.isLoading" aria-label="小C，切换小X咨询" @click="selectRole('x')">小C <span aria-hidden="true">⌄</span></button>
+      </template>
+    </CustomerServiceWorkspace>
   </Teleport>
 </template>
 
@@ -125,7 +144,12 @@ import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
 import { getBridge } from './contactIntakeBridge'
-import { claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
+import { bindCorpReceptionSession, claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
+import { initialConsultationRole, supportLoginHref, type ConsultationRole } from './consultationRole'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
+import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
+import type { AgentMessage } from '../types/agent'
+import CustomerServiceWorkspace from './CustomerServiceWorkspace.vue'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
 import { CORP_RECEPTION_GREETING } from '../content/siteKnowledge'
@@ -143,15 +167,82 @@ import TtsSubtitleOverlay from '../components/TtsSubtitleOverlay.vue'
 const props = defineProps<{ reception?: boolean }>()
 const agentStore = useAgentStore()
 const { isOpen, position } = storeToRefs(agentStore)
-const { handleInput: engineHandleInput, runIntakeTask: engineRunIntakeTask } = useCorpAgentEngine()
 const introSpeaking = ref(false)
 const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
-// Reuse the management-side portrait copied from desktop public assets by materializeSiteBrand.
-const advisorAvatarUrl = '/corp-butler/ai-butler-male-avatar-v1.jpg'
+function marketTokenPresent() {
+  try { return Boolean(getAccessToken()) } catch { return false }
+}
+// Presence only chooses the existing authenticated API path; it grants no rights.
+// Every original ticket/API operation still enforces the server's account scope.
+const hasMarketToken = ref(isAdvisorPage && marketTokenPresent())
+const activeRole = ref<ConsultationRole>(isAdvisorPage ? initialConsultationRole(location.search) : 'x')
+const supportOpened = ref(activeRole.value === 'c' && hasMarketToken.value)
+const publicRole = ref<ConsultationRole>(activeRole.value === 'c' && !hasMarketToken.value ? 'c' : 'x')
+const loginHref = supportLoginHref(location.search)
+const publicHistories: Record<ConsultationRole, AgentMessage[] | null> = { x: null, c: null }
+let stopPublicBinding = isAdvisorPage
+  ? bindCorpReceptionSession(agentStore, publicRole.value === 'x' ? 'advisor' : 'reception')
+  : undefined
+const { handleInput: engineHandleInput, runIntakeTask: engineRunIntakeTask } = useCorpAgentEngine({
+  publicSupport: () => isAdvisorPage && publicRole.value === 'c',
+})
+const advisorAvatarUrl = computed(() => publicRole.value === 'x'
+  ? '/corp-butler/ai-butler-male-avatar-v1.jpg'
+  : '/corp-butler/ai-butler-female-avatar-v1.png')
 const advisorAvatarFailed = ref(false)
-const advisorDraft = ref(isAdvisorPage ? takeCorpAdvisorDraft() : '')
-const advisorPane = ref<'chat' | 'plan'>('chat')
-const advisorPrompts = ['我们重复工作很多，想提高效率', '了解本地部署和收费', '我想招聘 AI 员工', '帮我制定企业解决方案', '帮我按行业推荐模块和 AI 员工', '我想先体验再决定购买']
+const xDraft = ref(isAdvisorPage ? takeCorpAdvisorDraft() : '')
+const cDraft = ref('')
+const advisorDraft = computed({
+  get: () => publicRole.value === 'x' ? xDraft.value : cDraft.value,
+  set: (value: string) => { if (publicRole.value === 'x') xDraft.value = value; else cDraft.value = value },
+})
+const xPane = ref<'chat' | 'plan'>('chat')
+const cPane = ref<'chat' | 'plan'>('chat')
+const advisorPane = computed({
+  get: () => publicRole.value === 'x' ? xPane.value : cPane.value,
+  set: (value: 'chat' | 'plan') => { if (publicRole.value === 'x') xPane.value = value; else cPane.value = value },
+})
+const advisorPrompts = computed(() => publicRole.value === 'x'
+  ? ['我们重复工作很多，想提高效率', '了解本地部署和收费', '我想招聘 AI 员工', '帮我制定企业解决方案', '帮我按行业推荐模块和 AI 员工', '我想先体验再决定购买']
+  : ['怎么下载和安装？', '怎么配置 AI 员工？', '模块如何使用？', '退款和售后流程是什么？'])
+
+function selectRole(next: ConsultationRole) {
+  if (!isAdvisorPage || next === activeRole.value || agentStore.isLoading) return
+  const nextPublicRole = next === 'c' && !hasMarketToken.value ? 'c' : 'x'
+  if (nextPublicRole !== publicRole.value) {
+    publicHistories[publicRole.value] = agentStore.messages.slice()
+    stopPublicBinding?.()
+    agentStore.messages = []
+    publicRole.value = nextPublicRole
+    stopPublicBinding = bindCorpReceptionSession(agentStore, nextPublicRole === 'x' ? 'advisor' : 'reception')
+    const cached = publicHistories[nextPublicRole]
+    if (cached) agentStore.messages = cached
+    advisorAvatarFailed.value = false
+    editingFailureId.value = ''
+  }
+  if (next === 'c' && hasMarketToken.value) supportOpened.value = true
+  activeRole.value = next
+  const url = new URL(location.href)
+  if (next === 'c') url.searchParams.set('role', 'c')
+  else url.searchParams.delete('role')
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash)
+}
+
+function invalidateSupportOwner() {
+  if (!isAdvisorPage) return
+  // Never keep authenticated work orders mounted across identity replacement.
+  supportOpened.value = false
+  hasMarketToken.value = false
+  publicHistories.x = null
+  publicHistories.c = null
+  xDraft.value = ''
+  cDraft.value = ''
+  planSummary.value = ''
+  reviewingPlan.value = false
+}
+function supportOwnerStorageChanged(event: StorageEvent) {
+  if (event.key === RECEPTION_OWNER_KEY || event.key === null) invalidateSupportOwner()
+}
 const advisorInput = ref<HTMLTextAreaElement | null>(null)
 const advisorLog = ref<HTMLElement | null>(null)
 const advisorMessages = computed(() => agentStore.messages.filter(m => m.role === 'user' || m.role === 'assistant'))
@@ -233,9 +324,11 @@ function clearAdvisor() {
   agentStore.clearMessages()
   editingFailureId.value = ''
   advisorDraft.value = ''
-  reviewingPlan.value = false
-  planSummary.value = ''
-  handoffError.value = ''
+  if (publicRole.value === 'x') {
+    reviewingPlan.value = false
+    planSummary.value = ''
+    handoffError.value = ''
+  }
 }
 
 async function reviewAdvisorPlan(content: string) {
@@ -403,7 +496,11 @@ function onIntakeAssist(ev: Event) {
 }
 
 onMounted(() => {
-  if (isAdvisorPage) document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
+  if (isAdvisorPage) {
+    document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
+    window.addEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
+    window.addEventListener('storage', supportOwnerStorageChanged)
+  }
   window.addEventListener('resize', onViewportResize)
   window.addEventListener('xc-corp-intake-assist', onIntakeAssist)
   const mq = window.matchMedia('(max-width: 960px)')
@@ -411,6 +508,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopPublicBinding?.()
+  window.removeEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
+  window.removeEventListener('storage', supportOwnerStorageChanged)
   document.getElementById('consultation-tab-human')?.removeEventListener('click', prepareCallback)
   window.removeEventListener('resize', onViewportResize)
   window.removeEventListener('xc-corp-intake-assist', onIntakeAssist)
@@ -440,6 +540,10 @@ onBeforeUnmount(() => {
 .career-advisor-avatar { width: 40px; height: 40px; font-size: 21px; }
 .career-advisor-identity { display: grid; gap: 3px; min-width: 0; }
 .career-advisor-identity strong { font-size: 17px; }
+.career-role-switch { border: 0; background: transparent; padding: 0; cursor: pointer; color: inherit; font: inherit; font-weight: 700; font-size: 17px; text-align: left; }
+.career-role-switch:disabled { cursor: wait; opacity: .65; }
+.career-role-switch:focus-visible { outline: 2px solid #4d7194; outline-offset: 3px; }
+.career-advisor-solution-body > a.career-advisor-send { display: inline-block; text-decoration: none; }
 .career-advisor-identity span { color: #667181; font-size: 12px; }
 .career-advisor-status { margin-left: auto; flex-shrink: 0; font-size: 12px; color: #526176; }
 .career-advisor-messages { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 26px; display: flex; flex-direction: column; gap: 20px; background: #f6f8fa; }
