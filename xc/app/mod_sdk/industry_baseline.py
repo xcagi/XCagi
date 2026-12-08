@@ -7,6 +7,7 @@ from typing import Any, cast
 
 from app.infrastructure import mods
 from app.infrastructure.mods.manifest import is_host_dependency
+from app.mod_sdk.host_profile import read_config_object as _load_json
 from app.mod_sdk.host_profile import resolve_fhd_config_dir
 from app.mod_sdk.industry_baseline_plans import (
     build_industry_baseline_plan,
@@ -19,22 +20,13 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 _installed_mod_ids = mods.installed_mod_ids
 
 
-def _load_json(path):
-    import json
-
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except RECOVERABLE_ERRORS:
-        return None
-
-
 @lru_cache(maxsize=1)
 def load_industry_baseline_document() -> dict[str, Any]:
     cfg = resolve_fhd_config_dir()
     if cfg:
         doc = _load_json(cfg / "industry_baseline.json")
         if doc and isinstance(doc.get("industries"), dict):
-            return cast("dict[str, Any]", doc)
+            return doc
     return {
         "schema_version": 1,
         "core_mod_ids": ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"],

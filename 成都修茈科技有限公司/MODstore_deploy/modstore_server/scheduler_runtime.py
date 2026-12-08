@@ -152,17 +152,21 @@ def track_job_run(job_id: str, *, node_id: str = "") -> Iterator[None]:
     ``deferred`` and suppressed because the policy hold is expected.
     """
     started = _utcnow()
-    status = "success"
-    error = ""
+    # Cancellation and unexpected exceptions still unwind through finally.
+    # Only a normal return from the job can advance its last success.
+    status = "failed"
+    error = "scheduler_run_interrupted"
     try:
         yield
     except DeferredJobRun as exc:
         status = _DEFERRED_STATUS
         error = str(exc)
     except RECOVERABLE_ERRORS as exc:
-        status = "failed"
         error = repr(exc)
         raise
+    else:
+        status = "success"
+        error = ""
     finally:
         finished = _utcnow()
         record_job_run(
@@ -249,6 +253,7 @@ def _job_summary(
         "job_id": job_id,
         "state": state,
         "last_status": last.status,
+        "last_run_id": last.id,
         "last_run_at": last_run_at.isoformat() if last_run_at else None,
         "last_success_at": last_success_at.isoformat() if last_success_at else None,
         "seconds_since_success": round(age) if age is not None else None,
@@ -522,6 +527,7 @@ def _summary_from_health(
         "job_id": row.job_id,
         "state": state,
         "last_status": last_status,
+        "last_run_id": row.last_run_id,
         "last_run_at": last_run_at.isoformat() if last_run_at else None,
         "last_success_at": last_success_at.isoformat() if last_success_at else None,
         "seconds_since_success": round(age) if age is not None else None,
