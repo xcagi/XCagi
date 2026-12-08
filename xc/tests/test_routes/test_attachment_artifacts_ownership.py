@@ -5,16 +5,21 @@
 
 from __future__ import annotations
 
+import hashlib
+from io import BytesIO
 from types import SimpleNamespace
 
+import openpyxl
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from app.application.attachment_artifacts.models import ArtifactRecord, ArtifactScope
 from app.application.attachment_artifacts.router import (
     delete_attachment,
     get_attachment,
     list_attachments_api,
+    router,
 )
 from app.application.attachment_artifacts.store import ArtifactStore
 
@@ -91,3 +96,60 @@ async def test_attachment_handlers_reject_anonymous(tmp_path, monkeypatch) -> No
         await delete_attachment(ARTIFACT_ID, request)
     assert {list_denied.value.status_code, get_denied.value.status_code} == {401}
     assert delete_denied.value.status_code == 401
+
+
+@pytest.mark.parametrize("suffix", ["xlsx", "xlsm"])
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_corrupt_excel_does_not_abort_batch(tmp_path, monkeypatch, suffix, bad_first) -> None:
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    _login(monkeypatch, user_id=11, tenant_id=7)
+    elt_names: list[str] = []
+
+    def register_elt(_target, name, _content_type, identity):
+        assert identity == (7, 11)
+        elt_names.append(name)
+        return "elt-good"
+
+    monkeypatch.setattr(
+        "app.application.attachment_artifacts.router._register_elt_upload", register_elt
+    )
+    workbook = openpyxl.Workbook()
+    workbook.active.append(["amount"])
+    workbook.active.append([12])
+    payload = BytesIO()
+    workbook.save(payload)
+    workbook.close()
+    good_body = payload.getvalue()
+    bad_body = b"not a zip"
+    good = ("good.xlsx", good_body, "application/octet-stream")
+    bad = (f"bad.{suffix}", bad_body, "application/octet-stream")
+    uploads = [bad, good] if bad_first else [good, bad]
+    app = FastAPI()
+    app.include_router(router)
+
+    with TestClient(app) as client:
+        response = client.post("/api/attachments/", files=[("files", f) for f in uploads])
+        assert response.status_code == 200
+        assert response.json()["ok"] is True
+        results = response.json()["results"]
+        assert [item["name"] for item in results] == [f[0] for f in uploads]
+        assert [item["status"] for item in results] == (
+            ["failed", "ok"] if bad_first else ["ok", "failed"]
+        )
+        failure = next(item for item in results if item["status"] == "failed")
+        success = next(item for item in results if item["status"] == "ok")
+        assert "Excel" in failure["message"]
+        assert "artifact" not in failure
+        assert success["artifact"]["elt_upload_id"] == "elt-good"
+        good_id = hashlib.sha1(good_body, usedforsecurity=False).hexdigest()
+        bad_id = hashlib.sha1(bad_body, usedforsecurity=False).hexdigest()
+        assert success["artifact"]["id"] == good_id
+        store = ArtifactStore(tmp_path, scope=ArtifactScope(owner_user_id="11", tenant_id="7"))
+        assert store.get(bad_id) is None
+        assert store.load_rows(good_id) == {"Sheet": [["12"]]}
+        assert [item["id"] for item in store.list_all()] == [good_id]
+        assert elt_names == ["good.xlsx"]
+        _login(monkeypatch, user_id=22, tenant_id=7)
+        assert client.get(f"/api/attachments/{good_id}").status_code == 404
+        _login(monkeypatch, user_id=11, tenant_id=8)
+        assert client.get(f"/api/attachments/{good_id}").status_code == 404
