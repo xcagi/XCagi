@@ -46,12 +46,17 @@ def ensure_ai_action_audit_table(bind=None) -> None:
             payload TEXT
         );
         """
-    number = _approval_number_sql(bind.dialect.name)
-    concurrently = "CONCURRENTLY " if postgres else ""
-    index = text(
-        f"CREATE INDEX {concurrently}IF NOT EXISTS ix_ai_action_approval_submission "
-        f"ON ai_action_audit (actor, {number}) WHERE action='approval.submit'"
-    )
+    if postgres:
+        index = text(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_ai_action_approval_submission "
+            "ON ai_action_audit (actor, (payload ->> 'request_no')) WHERE action='approval.submit'"
+        )
+    else:
+        index = text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_action_approval_submission "
+            "ON ai_action_audit (actor, json_extract(CASE WHEN json_valid(payload) THEN payload END, "
+            "'$.request_no')) WHERE action='approval.submit'"
+        )
     with bind.begin() as conn:
         conn.execute(text(ddl))
         if not postgres:
