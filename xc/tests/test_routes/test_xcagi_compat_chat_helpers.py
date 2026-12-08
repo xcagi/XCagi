@@ -263,10 +263,6 @@ def test_stream_controls_and_business_writes_always_use_stateful_mainline(messag
         patch.object(ch, "_ensure_chat_db_read_authorized", return_value=(True, None)),
         patch.object(ch, "_message_requires_db_read_token", return_value=False),
         patch.object(ch, "planner_workflow_interrupt_reply", return_value=None),
-        patch(
-            "app.fastapi_routes.xcagi_compat_chat_stream._classify_and_submit_client_issue",
-            return_value=None,
-        ),
     ):
         events = _sse_payloads(
             list(ch._xcagi_planner_stream_bytes(request, body, ai_tier="standard"))

@@ -382,6 +382,40 @@ def test_failed_or_conflicting_local_history_is_context_only(monkeypatch, local_
     assert advice["planning_use"] == "historical_context_only"
     assert not advice["training_eligible"] and not advice["permission_granted"]
 
+    # A newer failed or conflicted obligation must not consume a one-slot
+    # planning window when another obligation has a verified usable strategy.
+    source = rows[0]["extra"]["replanning_experience"]
+    older = {
+        **source,
+        "local_outcome": {"success": True, "independent": True},
+        "decision": {
+            **source["decision"],
+            "decision_id": "earlier",
+            "local_contract": {"obligation_sha256": {"item": "other-obligation"}},
+        },
+    }
+    rows.insert(
+        0, {"event_id": "earlier", "action": "serial", "extra": {"replanning_experience": older}}
+    )
+    kwargs = {"user_id": "owner", "tenant_id": "tenant", "mod_id": "inventory", "limit": 1}
+    (best,) = service.recall_replanning_experiences(**kwargs, allowed_actions={"products.query"})
+    assert (best["source_event_id"], best["planning_use"]) == ("earlier", "consider_strategy")
+    assert service.recall_replanning_experiences(**kwargs, allowed_actions=set()) == []
+
+    # Once the window already contains reusable evidence, keep the newer
+    # failure/conflict visible even when another older success is available.
+    rows.append(
+        {"event_id": "newest", "action": "direct", "extra": {"replanning_experience": older}}
+    )
+    recent = service.recall_replanning_experiences(
+        **{**kwargs, "limit": 2}, allowed_actions={"products.query"}
+    )
+    assert [row["source_event_id"] for row in recent] == [
+        "newest",
+        f"observed-{len(local_results) - 1}",
+    ]
+    assert recent[1]["planning_use"] == "historical_context_only"
+
 
 def test_self_profile_account_history_revalidates_scoped_learning_evidence(
     local_replanning_sources,

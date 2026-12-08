@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.domain.autonomy.computer_use_policy import normalize_computer_effect
+from app.domain.browser_contract import BrowserPointerAction
 from app.domain.browser_policy import canonical_origin as _origin
 from app.domain.browser_policy import css_selector, locator_strategy, receipt_url
 from app.infrastructure.browser.locators import resolve_locator
@@ -77,8 +78,8 @@ class _Navigate(_Model):
     url: Name
 
 
-class _Click(_Model):
-    action: Literal["click"]
+class _Pointer(_Model):
+    action: BrowserPointerAction
     target: BrowserTarget
 
 
@@ -125,7 +126,7 @@ class BrowserVerification(_Model):
 class BrowserPlan(_Model):
     steps: list[
         Annotated[
-            _Navigate | _Click | _Fill | _Press | _Select | _Check, Field(discriminator="action")
+            _Navigate | _Pointer | _Fill | _Press | _Select | _Check, Field(discriminator="action")
         ]
     ] = Field(min_length=1, max_length=20)
     verification: BrowserVerification | None = None
@@ -359,8 +360,8 @@ class PlaywrightComputer:
                                 navigation = None
                         else:
                             locator = _locator(page, step.target)
-                            if isinstance(step, _Click):
-                                locator.click(timeout=timeout)
+                            if isinstance(step, _Pointer):
+                                getattr(locator, step.action)(timeout=timeout)
                             elif isinstance(step, _Fill):
                                 locator.fill(step.text, timeout=timeout)
                             elif isinstance(step, _Press):

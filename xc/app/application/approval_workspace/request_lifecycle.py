@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models.approval import (
@@ -19,7 +20,10 @@ from app.db.models.approval import (
     ApprovalStatus,
 )
 from app.db.models.user import User
+from app.domain.context.current_request import current_tenant_id, tenant_scope
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.neuro_bus.application_neuro_bridge import notify_committed_approval
+from app.utils.operational_errors import INFRA_TRANSIENT
 
 from .access import (
     FINAL_STATUSES,
@@ -60,81 +64,191 @@ class RequestLifecycle:
         actor = self.access.actor(request, x_user_id)
         if actor is None:
             raise HTTPException(status_code=401, detail="请先登录")
+        key = body.get("idempotency_key")
+        header_key = request.headers.get("Idempotency-Key")
+        if key is not None and (not isinstance(key, str) or not key.strip() or len(key) > 160):
+            raise HTTPException(status_code=400, detail="idempotency_key 须为 1 至 160 个字符")
+        if isinstance(header_key, str):
+            if not header_key.strip() or len(header_key) > 160:
+                raise HTTPException(status_code=400, detail="Idempotency-Key 须为 1 至 160 个字符")
+            if key is not None and key.strip() != header_key.strip():
+                raise HTTPException(status_code=400, detail="审批提交的幂等键不一致")
+            key = header_key
+        if key is not None:
+            key = key.strip()
         business_id = body.get("business_id")
-        business_data = body.get("business_data")
-        description = str(body.get("description") or "").strip() or None
-        applicant_name = str(body.get("applicant_name") or "").strip() or None
-        applicant_department = str(body.get("applicant_department") or "").strip() or None
-        priority = str(body.get("priority") or "normal").strip() or "normal"
-        with self.repository.session() as db:
-            flow = (
-                db.query(ApprovalFlow)
-                .filter(ApprovalFlow.flow_key == flow_key, ApprovalFlow.is_active == True)
+        fields = {
+            "business_type": business_type,
+            "business_id": int(business_id)
+            if isinstance(business_id, (int, str)) and str(business_id).isdigit()
+            else None,
+            "business_data": json.dumps(body["business_data"], ensure_ascii=False, sort_keys=True)
+            if body.get("business_data")
+            else None,
+            "applicant_name": str(body.get("applicant_name") or "").strip() or None,
+            "applicant_department": str(body.get("applicant_department") or "").strip() or None,
+            "title": title,
+            "description": str(body.get("description") or "").strip() or None,
+            "priority": str(body.get("priority") or "normal").strip() or "normal",
+        }
+        request_no = ""
+        committing = False
+        try:
+            with self.repository.session() as db:
+                tenant = self._applicant_tenant(db, actor)
+                request_no = (
+                    "APR-" + canonical_digest([tenant, actor, key])[:60]
+                    if key is not None
+                    else self.request_number()
+                )
+                if key is not None:
+                    original = self._submitted_receipt(
+                        db, actor, tenant, request_no, flow_key, fields
+                    )
+                    if original is not None:
+                        return original
+                flow = (
+                    db.query(ApprovalFlow)
+                    .filter(
+                        ApprovalFlow.flow_key == flow_key,
+                        ApprovalFlow.is_active == True,
+                        ApprovalFlow.is_deleted == False,
+                    )
+                    .first()
+                )
+                if not flow:
+                    return JSONResponse(
+                        {
+                            "success": False,
+                            "message": f"未找到启用的审批流程：{flow_key}",
+                            "data": None,
+                        },
+                        status_code=404,
+                    )
+                nodes = self.ordered_nodes(db, flow.id)
+                if not nodes:
+                    return JSONResponse(
+                        {"success": False, "message": "审批流程未配置任何启用节点", "data": None},
+                        status_code=400,
+                    )
+                if (
+                    len(nodes) != 1
+                    or flow.allow_transfer
+                    or flow.allow_delegate
+                    or not supported_approval_flow(flow, nodes)
+                ):
+                    return single_step_policy_required()
+                first_node = nodes[0]
+                req = ApprovalRequest(
+                    request_no=request_no,
+                    tenant_id=tenant,
+                    applicant_id=actor,
+                    flow_id=flow.id,
+                    current_node_id=first_node.id,
+                    current_node_order=first_node.node_order,
+                    status=ApprovalStatus.PENDING.value,
+                    **fields,
+                )
+                db.add(req)
+                db.flush()
+                self.audit(
+                    db,
+                    actor=actor,
+                    action="approval.submit",
+                    payload={
+                        "request_id": req.id,
+                        "request_no": req.request_no,
+                        "flow_id": flow.id,
+                        "flow_key": flow.flow_key,
+                        "business_type": business_type,
+                        "business_id": req.business_id,
+                        "first_node_id": first_node.id,
+                    },
+                )
+                receipt = self.view(req, include_records=True)
+                # Freeze the observer's row too. SQLAlchemy normally expires it on commit.
+                db.expunge(req)
+                committing = True
+        except (DBAPIError, *INFRA_TRANSIENT) as exc:
+            # A unique-key race or a lost commit acknowledgement can refer to a
+            # durable original. Only a fresh, still-authorized read may confirm it.
+            if not committing and not (key is not None and isinstance(exc, IntegrityError)):
+                raise
+            if self.access.actor(request, x_user_id) != actor:
+                raise HTTPException(status_code=401, detail="原会话不可用") from exc
+            try:
+                with self.repository.session() as db:
+                    if self._applicant_tenant(db, actor) != tenant:
+                        raise HTTPException(status_code=403, detail="申请人企业已变更")
+                    original = self._submitted_receipt(
+                        db, actor, tenant, request_no, flow_key, fields
+                    )
+            except (DBAPIError, *INFRA_TRANSIENT):
+                original = None
+            if original is not None:
+                if committing:
+                    notify_committed_approval(req, actor_id=actor, action="created")
+                return original
+            if not committing:
+                raise
+            return JSONResponse(
+                {
+                    "success": False,
+                    "code": "approval_commit_unconfirmed",
+                    "request_no": request_no,
+                    "reconciliation_required": True,
+                    "retryable": False,
+                    "message": "提交结果待核对，请按原申请编号查询。",
+                },
+                status_code=503,
+            )
+        notify_committed_approval(req, actor_id=actor, action="created")
+        return {"success": True, "data": receipt}
+
+    @staticmethod
+    def _applicant_tenant(db: Session, actor: int) -> int | None:
+        applicant = (
+            db.query(User)
+            .filter(User.id == actor, User.is_active.is_(True))
+            .with_for_update(read=True)
+            .first()
+        )
+        tenant = current_tenant_id()
+        if applicant is None or (tenant is not None and applicant.tenant_id != tenant):
+            raise HTTPException(status_code=403, detail="申请人当前无权提交此审批")
+        return applicant.tenant_id
+
+    def _submitted_receipt(
+        self,
+        db: Session,
+        actor: int,
+        tenant: int | None,
+        request_no: str,
+        flow_key: str,
+        fields: JsonObject,
+    ) -> JsonObject | None:
+        # The authenticated applicant row is the authority even outside request middleware.
+        with tenant_scope(tenant):
+            row = (
+                db.query(ApprovalRequest)
+                .filter_by(
+                    request_no=request_no,
+                    applicant_id=actor,
+                    tenant_id=tenant,
+                )
                 .first()
             )
-            if not flow:
-                return JSONResponse(
-                    {
-                        "success": False,
-                        "message": f"未找到启用的审批流程：{flow_key}",
-                        "data": None,
-                    },
-                    status_code=404,
-                )
-            nodes = self.ordered_nodes(db, flow.id)
-            if not nodes:
-                return JSONResponse(
-                    {"success": False, "message": "审批流程未配置任何启用节点", "data": None},
-                    status_code=400,
-                )
-            if (
-                len(nodes) != 1
-                or flow.allow_transfer
-                or flow.allow_delegate
-                or not supported_approval_flow(flow, nodes)
+            if row is None:
+                return None
+            if row.flow.flow_key != flow_key or any(
+                getattr(row, name) != value for name, value in fields.items()
             ):
-                return single_step_policy_required()
-            first_node = nodes[0]
-            req = ApprovalRequest(
-                request_no=self.request_number(),
-                flow_id=flow.id,
-                business_type=business_type,
-                business_id=int(business_id)
-                if isinstance(business_id, (int, str)) and str(business_id).isdigit()
-                else None,
-                business_data=json.dumps(business_data, ensure_ascii=False)
-                if business_data
-                else None,
-                applicant_id=actor,
-                applicant_name=applicant_name,
-                applicant_department=applicant_department,
-                title=title,
-                description=description,
-                current_node_id=first_node.id,
-                current_node_order=first_node.node_order,
-                status=ApprovalStatus.PENDING.value,
-                priority=priority,
-            )
-            db.add(req)
-            db.flush()
-            self.audit(
-                db,
-                actor=actor,
-                action="approval.submit",
-                payload={
-                    "request_id": req.id,
-                    "request_no": req.request_no,
-                    "flow_id": flow.id,
-                    "flow_key": flow.flow_key,
-                    "business_type": business_type,
-                    "business_id": req.business_id,
-                    "first_node_id": first_node.id,
-                },
-            )
-            db.commit()
-            db.refresh(req)
-            notify_committed_approval(req, actor_id=actor, action="created")
-            return {"success": True, "data": self.view(req, include_records=True)}
+                raise HTTPException(status_code=409, detail="原申请编号已绑定其他提交内容")
+            return {
+                "success": True,
+                "data": self.view(row, include_records=True),
+                "deduplicated": True,
+            }
 
     def cleanup_requests(
         self, request: Request, body: JsonObject, x_user_id: str | None

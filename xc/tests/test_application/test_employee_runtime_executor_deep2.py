@@ -556,7 +556,7 @@ class TestCognitionFhdDeep:
 
     def test_with_agent_system_prompt(self) -> None:
         with patch(
-            "app.application.employee_runtime.agent_runner._run_async",
+            "app.application.employee_runtime.executor.run_coroutine_sync",
             return_value={"choices": [{"message": {"content": "response"}}]},
         ):
             out = exec_mod._cognition_fhd(
@@ -570,7 +570,7 @@ class TestCognitionFhdDeep:
 
     def test_with_cognition_system_prompt(self) -> None:
         with patch(
-            "app.application.employee_runtime.agent_runner._run_async",
+            "app.application.employee_runtime.executor.run_coroutine_sync",
             return_value={"choices": [{"message": {"content": "resp"}}]},
         ):
             out = exec_mod._cognition_fhd(
@@ -583,7 +583,7 @@ class TestCognitionFhdDeep:
 
     def test_default_system_prompt(self) -> None:
         with patch(
-            "app.application.employee_runtime.agent_runner._run_async",
+            "app.application.employee_runtime.executor.run_coroutine_sync",
             return_value={"choices": [{"message": {"content": "resp"}}]},
         ):
             out = exec_mod._cognition_fhd({}, {"normalized_input": {}}, {}, "task")
@@ -591,7 +591,7 @@ class TestCognitionFhdDeep:
 
     def test_with_model_max_tokens(self) -> None:
         with patch(
-            "app.application.employee_runtime.agent_runner._run_async",
+            "app.application.employee_runtime.executor.run_coroutine_sync",
             return_value={"choices": [{"message": {"content": "resp"}}]},
         ) as mock_run:
             exec_mod._cognition_fhd(
@@ -607,7 +607,7 @@ class TestCognitionFhdDeep:
 
     def test_normalized_input_not_dict(self) -> None:
         with patch(
-            "app.application.employee_runtime.agent_runner._run_async",
+            "app.application.employee_runtime.executor.run_coroutine_sync",
             return_value={"choices": [{"message": {"content": "resp"}}]},
         ):
             out = exec_mod._cognition_fhd({}, {"normalized_input": "not a dict"}, {}, "task")
@@ -616,7 +616,7 @@ class TestCognitionFhdDeep:
 
     def test_choices_first_not_dict(self) -> None:
         with patch(
-            "app.application.employee_runtime.agent_runner._run_async",
+            "app.application.employee_runtime.executor.run_coroutine_sync",
             return_value={"choices": ["not a dict"]},
         ):
             out = exec_mod._cognition_fhd({}, {"normalized_input": {}}, {}, "task")
@@ -624,7 +624,7 @@ class TestCognitionFhdDeep:
 
     def test_message_none(self) -> None:
         with patch(
-            "app.application.employee_runtime.agent_runner._run_async",
+            "app.application.employee_runtime.executor.run_coroutine_sync",
             return_value={"choices": [{"message": None}]},
         ):
             out = exec_mod._cognition_fhd({}, {"normalized_input": {}}, {}, "task")
@@ -632,7 +632,7 @@ class TestCognitionFhdDeep:
 
     def test_content_none(self) -> None:
         with patch(
-            "app.application.employee_runtime.agent_runner._run_async",
+            "app.application.employee_runtime.executor.run_coroutine_sync",
             return_value={"choices": [{"message": {"content": None}}]},
         ):
             out = exec_mod._cognition_fhd({}, {"normalized_input": {}}, {}, "task")

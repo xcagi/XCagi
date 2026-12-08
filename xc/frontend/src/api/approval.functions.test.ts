@@ -212,7 +212,7 @@ describe('approval API functions', () => {
       localStorage.setItem('user_id', '99')
       const data = { flow_key: 'test', business_type: 'order', title: 'Test' }
       const result = await approvalApi.submitRequest(data)
-      expect(mockApi.post).toHaveBeenCalledWith('/api/approval/requests', data, {
+      expect(mockApi.post).toHaveBeenCalledWith('/api/approval/requests', { ...data, idempotency_key: expect.any(String) }, {
         headers: { 'X-User-ID': '99' },
       })
       expect(result.success).toBe(true)

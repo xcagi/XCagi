@@ -1,4 +1,4 @@
-"""Shared/local Work Order persistence tests; all network calls are mocked."""
+"""Work-order writes have one authority, including when a committed HTTP response is lost."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def remote_on(monkeypatch: pytest.MonkeyPatch):
 
 _FIXTURE_RESPONSE: dict[str, dict[str, Any]] = {
     "/api/work-orders/candidate": {
-        "wo_id": "WO-abcdef123456",
+        "wo_id": wo.derive_wo_id("k-r1"),
         "created": True,
         "status": "candidate",
     },
@@ -59,8 +59,12 @@ _FIXTURE_RESPONSE: dict[str, dict[str, Any]] = {
     },
     "/api/work-orders/gate": {
         "ok": True,
+        "wo_id": "WO-abcdef123456",
+        "gate": "owner_instance",
+        "gate_status": "OWNER_INSTANCE_VERIFIED",
     },
     "/api/work-orders/WO-abcdef123456": {
+        "wo_id": "WO-abcdef123456",
         "history": [
             {
                 "event": "gate",
@@ -79,7 +83,7 @@ class TestRemoteDelegation:
     def test_upsert_candidate_delegates(self, isolated_store: Path, remote_on: list) -> None:
         result = wo.upsert_candidate(source="s", dedup_key="k-r1", reason="intent_unknown")
         assert result["remote"] is True
-        assert result["wo_id"] == "WO-abcdef123456"
+        assert result["wo_id"] == wo.derive_wo_id("k-r1")
         assert result["created"] is True
         assert ("POST", "/api/work-orders/candidate") in remote_on
         assert wo.list_work_orders("routed", 999) == [
@@ -151,23 +155,62 @@ class TestRemoteDelegation:
         assert result["reason"] == "remote_unavailable" and wo.list_work_orders() == []
 
 
-class TestRemoteFallback:
-    def test_unavailable_falls_back_to_local(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("WORK_ORDER_SSOT_DIR", str(tmp_path))
-        monkeypatch.setattr(wo, "_STORE_DIR", tmp_path)
-        monkeypatch.setattr(wo, "_EVENTS_FILE", tmp_path / "work_orders.jsonl")
-        monkeypatch.setattr(wo, "_remote_enabled", lambda: True)
+def test_shared_failures_never_fork_local_history(isolated_store, monkeypatch):
+    wo_id = wo.upsert_candidate(source="s", dedup_key="offline", reason="test")["wo_id"]
+    original = isolated_store.read_bytes()
+    monkeypatch.setenv("WORK_ORDER_MARKET_BASE", "https://market.test")
+    monkeypatch.delenv("WORK_ORDER_MARKET_TOKEN", raising=False)
+    monkeypatch.delenv("MARKET_ADMIN_TOKEN", raising=False)
+    calls = []
 
-        def boom(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-            raise wo._RemoteUnavailable()
+    def lost_response(method, path, body=None):
+        calls.append((method, path))
+        raise wo._RemoteUnavailable()
 
-        monkeypatch.setattr(wo, "_remote_request", boom)
-        result = wo.upsert_candidate(source="s", dedup_key="k-fb", reason="r")
-        assert result["created"] is True
-        assert "remote" not in result
-        assert wo.list_work_orders() != []
+    monkeypatch.setattr(wo, "_remote_request", lost_response)
+    for token in (None, "test"):
+        if token:
+            monkeypatch.setenv("WORK_ORDER_MARKET_TOKEN", token)
+        for result in (
+            wo.upsert_candidate(source="s", dedup_key="next", reason="test"),
+            wo.record_transition(wo_id, "routed"),
+            wo.record_acceptance_verdict(issue_number=88, release_version="1", verdict="accepted"),
+            work_order_gate.record_gate(wo_id, "repro", "RED"),
+        ):
+            assert result["ok"] is False and result["remote"] is True
+            assert result["reason"] == ("remote_unavailable" if token else "remote_not_configured")
+            assert bool(result.get("reconciliation_required")) is bool(token)
+        assert not work_order_gate.attach_issue(wo_id, issue_number=88)["ok"]
+        assert isolated_store.read_bytes() == original
+        with pytest.raises(wo.WorkOrderSourceUnavailable):
+            work_order_gate.gate_receipts(wo_id)
+    assert sum(method == "POST" for method, _ in calls) == 4
+    assert wo.list_work_orders()[0]["status"] == "candidate"  # Explicit display fallback.
+
+
+def test_shared_rejection_and_invalid_receipts_never_become_local_success(
+    isolated_store, monkeypatch
+):
+    wo_id = wo.upsert_candidate(source="s", dedup_key="receipt", reason="test")["wo_id"]
+    original = isolated_store.read_bytes()
+    monkeypatch.setattr(wo, "_remote_enabled", lambda: True)
+    wrong = {"ok": "false", "wo_id": "WO-aaaaaaaaaaaa", "created": True, "status": "candidate"}
+    monkeypatch.setattr(wo, "_remote_request", lambda *args: wrong)
+    for result in (
+        wo.upsert_candidate(source="s", dedup_key="new", reason="test"),
+        wo.record_transition(wo_id, "routed"),
+        wo.record_acceptance_verdict(issue_number=88, release_version="1", verdict="accepted"),
+        work_order_gate.record_gate(wo_id, "fix", "FIX_VALIDATED_IN_DEV"),
+    ):
+        assert result["reason"] == "remote_invalid_receipt" and result["retryable"] is False
+    monkeypatch.setattr(
+        wo,
+        "_remote_request",
+        lambda *args: {"ok": False, "reason": "issue_not_linked", "issue_number": 88},
+    )
+    result = wo.record_acceptance_verdict(issue_number=88, release_version="1", verdict="accepted")
+    assert result == {"ok": False, "reason": "issue_not_linked", "issue_number": 88, "remote": True}
+    assert isolated_store.read_bytes() == original
 
 
 class TestRemoteHttpRealPath:
@@ -234,3 +277,79 @@ class TestRemoteHttpRealPath:
         monkeypatch.setattr(wo.urllib.request, "urlopen", fake_urlopen)
         with pytest.raises(wo._RemoteUnavailable):
             wo._remote_request("GET", "/api/work-orders/WO-x")
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_committed_remote_candidate_with_lost_reply_is_recoverable_by_id(
+    isolated_store, monkeypatch, partial
+):
+    import json
+    import sqlite3
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    database = isolated_store.with_suffix(".sqlite")
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE candidates (id TEXT PRIMARY KEY)")
+    posts = []
+
+    class Market(BaseHTTPRequestHandler):
+        def do_POST(self):
+            assert self.path == "/api/work-orders/candidate"
+            assert self.headers["Authorization"] == "Bearer fixture"
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            wo_id = wo.derive_wo_id(body["dedup_key"])
+            with sqlite3.connect(database) as db:
+                db.execute("INSERT INTO candidates VALUES (?)", (wo_id,))
+            posts.append(wo_id)
+            if partial:
+                self.send_response(200)
+                self.send_header("Content-Length", "120")
+                self.end_headers()
+                self.wfile.write(b'{"wo_id":')
+            self.close_connection = True  # No complete reply after SQLite committed.
+
+        def do_GET(self):
+            wo_id = self.path.rsplit("/", 1)[-1]
+            with sqlite3.connect(database) as db:
+                assert db.execute("SELECT id FROM candidates WHERE id=?", (wo_id,)).fetchone()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"wo_id": wo_id, "status": "candidate"}).encode())
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Market) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            monkeypatch.setenv("WORK_ORDER_MARKET_BASE", f"http://127.0.0.1:{server.server_port}")
+            monkeypatch.setenv("WORK_ORDER_MARKET_TOKEN", "fixture")
+            receipt = wo.upsert_candidate(source="diagnostics", dedup_key="scope/42", reason="test")
+            assert receipt["created"] is False and receipt["reconciliation_required"] is True
+            original = wo.get_work_order(receipt["wo_id"], require_authority=True)
+            assert original == {"wo_id": wo.derive_wo_id("scope/42"), "status": "candidate"}
+            assert posts == [original["wo_id"]] and not isolated_store.exists()
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {"from": "released", "to": "verifying"},
+        {"from": "verifying", "to": "closed"},
+        {"status": "closed", "reason": "already_terminal"},
+    ],
+)
+def test_shared_acceptance_preserves_window_correction_and_original_terminal_state(
+    monkeypatch, receipt
+):
+    reply = {"wo_id": "WO-abcdef123456", "ok": True, **receipt}
+    monkeypatch.setattr(wo, "_remote_enabled", lambda: True)
+    monkeypatch.setattr(wo, "_remote_request", lambda *args: reply)
+    result = wo.record_acceptance_verdict(issue_number=42, release_version="1", verdict="accepted")
+    assert result["ok"] is True and result["remote"] is True
+    assert all(result[key] == value for key, value in reply.items())

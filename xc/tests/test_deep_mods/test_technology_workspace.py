@@ -83,6 +83,13 @@ def test_installed_workspace_persists_each_entity_and_isolates_tenants(enterpris
             assert client.post(url, headers=owner.headers, json=body).json() == created.json()
             assert client.get(url, headers=other.headers).json()["records"] == []
             assert client.get(url, headers=member.headers).status_code == 403
+            if reference:
+                key = reference["key"]
+                params = {"ref_field": key, "ref_code": body["data"][key]}
+                assert client.get(url, headers=owner.headers, params=params).json()["records"] == [created.json()]
+                assert client.get(url, headers=other.headers, params=params).json()["records"] == []
+                assert client.get(url, headers=owner.headers,
+                                  params={**params, "ref_code": "missing"}).json()["records"] == []
     with client_for(mod) as restarted:
         for entity in entities:
             url = base + "/" + entity["id"]

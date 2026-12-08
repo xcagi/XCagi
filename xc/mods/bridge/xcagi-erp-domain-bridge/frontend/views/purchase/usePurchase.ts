@@ -1,6 +1,7 @@
-import { ref, onMounted, onActivated, type Ref } from 'vue'
+import { computed, ref, onMounted, onActivated, watch, type Ref } from 'vue'
 import { get, post, productsApi } from '@/api'
 import { appAlert, appConfirm, appPrompt } from '@/utils/appDialog'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 interface OrderItem {
   id?: number
@@ -74,6 +75,12 @@ export function usePurchase() {
     const activeTab = ref('orders')
     const orders = ref<PurchaseOrder[]>([])
     const inbounds = ref<InboundRecord[]>([])
+    const inboundOrder = ref<Pick<PurchaseOrder, 'id' | 'order_no'> | null>(null)
+    const inboundPage = ref(1)
+    const inboundPages = ref(1)
+    const inboundLoading = ref(false)
+    const inboundError = ref('')
+    let inboundReadSequence = 0
     const suppliers = ref<Supplier[]>([])
     const products = ref<Product[]>([])
     const filterStatus = ref('')
@@ -82,7 +89,8 @@ export function usePurchase() {
     const showSupplierModalFlag = ref(false)
     const isEditOrder = ref(false)
     const isEditSupplier = ref(false)
-    const receiving = ref(false)
+    const receivingOrder = ref<Pick<PurchaseOrder, 'id' | 'order_no'> | null>(null)
+    const receiving = computed(() => !!receivingOrder.value)
     const orderSaving = ref(false)
     const supplierSaving = ref(false)
     const approvingOrderId = ref<number | null>(null)
@@ -140,7 +148,44 @@ export function usePurchase() {
         if (sequence === orderReadSequence) orderLoading.value = false
       }
     }
-    const loadInbounds = () => loadList('/api/purchase/inbounds', inbounds)
+    const loadInbounds = async (page = 1) => {
+      const seq = ++inboundReadSequence
+      const params = { ...(inboundOrder.value ? {order_id: inboundOrder.value.id} : {}),
+        ...(page > 1 ? {page} : {}) }
+      inboundPage.value = page
+      inboundLoading.value = true
+      inboundError.value = ''
+      inbounds.value = []
+      try {
+        const result = await get<ApiListResponse<InboundRecord> & {total?: number; per_page?: number}>('/api/purchase/inbounds', params)
+        if (seq !== inboundReadSequence) return
+        if (!result.success || !Array.isArray(result.data)) throw new Error(result.message || '采购入库回执读取失败')
+        inbounds.value = result.data
+        inboundPages.value = Math.max(1, Math.ceil((result.total ?? result.data.length) / (result.per_page || 20)))
+      } catch (err) {
+        if (seq === inboundReadSequence) inboundError.value = err instanceof Error ? err.message : '采购入库回执读取失败'
+      } finally {
+        if (seq === inboundReadSequence) inboundLoading.value = false
+      }
+    }
+    const showInbounds = (order?: Pick<PurchaseOrder, 'id' | 'order_no'>) => {
+      inboundOrder.value = order ? {id: order.id, order_no: order.order_no} : null
+      activeTab.value = 'inbounds'
+      return loadInbounds()
+    }
+    watch(productReadAccountEpoch, () => {
+      inboundReadSequence++
+      inboundOrder.value = null
+      inboundPage.value = inboundPages.value = 1
+      inbounds.value = []
+      inboundError.value = ''
+      inboundLoading.value = false
+      receivingOrder.value = null
+      showOrderModalFlag.value = false
+      orders.value = []
+      if (activeTab.value === 'inbounds') void loadInbounds()
+      void loadOrders()
+    }, {flush: 'sync'})
     const loadSuppliers = () => loadList('/api/purchase/suppliers', suppliers)
 
     const loadProducts = () => loadList('产品', products, {}, () => productsApi.getProducts({ page: 1, per_page: 1000 }))
@@ -157,7 +202,7 @@ export function usePurchase() {
     }
 
     const showOrderModal = () => {
-      receiving.value = false
+      receivingOrder.value = null
       isEditOrder.value = false
       orderForm.value = {
         id: null,
@@ -172,7 +217,7 @@ export function usePurchase() {
     }
 
     const editOrder = (order: PurchaseOrder) => {
-      receiving.value = false
+      receivingOrder.value = null
       isEditOrder.value = true
       orderForm.value = {
         id: order.id,
@@ -188,12 +233,14 @@ export function usePurchase() {
 
     const receiveOrder = async (order: PurchaseOrder) => {
       if (!['approved', 'partial'].includes(order.status)) return
+      const accountEpoch = productReadAccountEpoch.value
       const res = await get<ApiListResponse<{ id: number; name: string }>>('/api/inventory/warehouses')
+      if (accountEpoch !== productReadAccountEpoch.value) return
       if (!res.success) { await appAlert(res.message || '加载仓库失败'); return }
       warehouses.value = res.data || []
       receiveWarehouse.value = ''
       editOrder(order)
-      receiving.value = true
+      receivingOrder.value = {id: order.id, order_no: order.order_no}
       orderForm.value.items = order.items.map(item => ({ ...item, order_item_id: item.id, remaining_quantity: item.quantity - (item.received_quantity || 0), quantity: item.quantity - (item.received_quantity || 0) })).filter(item => item.quantity > 0)
       orderForm.value.items.forEach((_, idx) => calcItemAmount(idx))
     }
@@ -263,22 +310,33 @@ export function usePurchase() {
       )
       if (invalidQuantity >= 0) { await appAlert(`第 ${invalidQuantity + 1} 行数量或单价无效`); return }
       orderSaving.value = true
+      const accountEpoch = productReadAccountEpoch.value
+      const sourceOrder = receivingOrder.value
       try {
         const res = receiving.value
           ? await post<ApiWriteResponse>('/api/purchase/inbounds', { order_id: orderForm.value.id, supplier_id: orderForm.value.supplier_id, warehouse_id: receiveWarehouse.value, items: orderForm.value.items, remark: orderForm.value.remark })
           : isEditOrder.value
           ? await post<ApiWriteResponse>(`/api/purchase/orders/${orderForm.value.id}`, orderForm.value)
           : await post<ApiWriteResponse>('/api/purchase/orders', orderForm.value)
+        if (accountEpoch !== productReadAccountEpoch.value) return
         if (res.success) {
           await loadOrders()
-          if (receiving.value) { await loadInbounds(); activeTab.value = 'inbounds' }
+          if (accountEpoch !== productReadAccountEpoch.value) return
+          if (sourceOrder) await showInbounds(sourceOrder)
+          if (accountEpoch !== productReadAccountEpoch.value) return
           showOrderModalFlag.value = false
-          await appAlert(orderListError.value ? '已保存，但采购订单重新读取失败，请刷新确认。' : '保存成功')
+          if (sourceOrder && inboundError.value) {
+            await appAlert('入库已提交，原订单回执列表读取失败，请重试查询。')
+          } else {
+            await appAlert(orderListError.value ? '已保存，但采购订单重新读取失败，请刷新确认。' : '保存成功')
+          }
         } else {
           await appAlert('保存失败: ' + (res.message || '服务端未确认'))
         }
       } catch (e) {
-        await appAlert(`保存结果需要核对：${e instanceof Error ? e.message : '请求失败'}`)
+        if (accountEpoch === productReadAccountEpoch.value) {
+          await appAlert(`保存结果需要核对：${e instanceof Error ? e.message : '请求失败'}`)
+        }
       } finally {
         orderSaving.value = false
       }
@@ -373,6 +431,7 @@ export function usePurchase() {
       supplierSaving,
       approvingOrderId,
       inbounds,
+      inboundOrder, inboundLoading, inboundError, inboundPage, inboundPages, showInbounds, loadInbounds,
       suppliers,
       products,
       filterStatus,

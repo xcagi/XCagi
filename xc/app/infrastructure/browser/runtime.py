@@ -14,10 +14,10 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 from uuid import uuid4
 
-from app.domain.browser_contract import BrowserConfirm
+from app.domain.browser_contract import BrowserAction, BrowserConfirm
 from app.domain.browser_policy import canonical_origin, css_selector, locator_strategy
 from app.domain.browser_policy import receipt_url as _receipt_url
 from app.domain.browser_receipt import download_display_name
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
 MAX_SNAPSHOT_CHARS = 30_000
-ACTIONS = frozenset({"click", "fill", "select", "check", "press", "upload", "download"})
+ACTIONS = frozenset(get_args(BrowserAction))
 
 
 class BrowserPolicyError(ValueError):
@@ -584,6 +584,8 @@ async def execute_browser_plan(
                                 if spec and not receipt.get("dialog", {}).get("matched"):
                                     dialog_blocked = True
                                     raise BrowserPolicyError("browser_confirm_not_observed")
+                            elif action in {"hover", "dblclick"}:
+                                await getattr(locator, action)(timeout=timeout)
                             elif action == "select":
                                 await locator.select_option(step["value"], timeout=timeout)
                             elif action == "check":

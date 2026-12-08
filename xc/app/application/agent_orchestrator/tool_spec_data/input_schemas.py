@@ -9,8 +9,8 @@ from app.application.excel_export_limits import (
 )
 from app.domain.browser_contract import BROWSER_INPUT_SCHEMAS
 from app.domain.enterprise_cognition.contracts import ENTERPRISE_INPUT_SCHEMAS
-from app.domain.office_draft import DRAFT, DRAFT_SCHEMA
 from app.domain.excel import EXCEL_HEADER_ROW
+from app.domain.office_draft import DRAFT, DRAFT_SCHEMA
 from app.domain.shared_services.kellai_tool_contract import KELLAI_INPUT_SCHEMAS
 from app.domain.task_lifecycle.subtask_contract import EmployeeAssignment
 
@@ -1161,7 +1161,7 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_execute")] = {
                     "required": ["action"],
                     "properties": {"action": {"type": "string"}},
                 },
-                "description": 'browser: navigate(url), click(target), fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；唯一文字目标可单步 click_text(text)，使用同一文字查询的快照；目标移动时检查 recovery.snapshot_id 并发起新的审批。Windows 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。坐标使用截图返回的 input_width/input_height。',
+                "description": 'browser: navigate(url), click(target), hover(target) 展开悬停菜单，dblclick(target) 双击表格单元格等控件，fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；唯一文字目标可单步 click_text(text)，使用同一文字查询的快照；目标移动时检查 recovery.snapshot_id 并发起新的审批。Windows 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。坐标使用截图返回的 input_width/input_height。',
             },
             "verification": {
                 "type": "object",
