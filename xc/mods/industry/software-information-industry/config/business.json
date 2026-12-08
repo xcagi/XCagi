@@ -169,6 +169,7 @@
     },
     {
       "id": "deliveries",
+      "supersede_failed_drafts": true,
       "label": "交付",
       "fields": [
         {

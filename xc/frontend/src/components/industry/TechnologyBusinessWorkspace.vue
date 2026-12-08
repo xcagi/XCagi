@@ -27,7 +27,18 @@
           <tbody><tr v-for="row in rows" :key="row.code">
             <td>{{ row.code }}</td><td v-for="field in entity.fields" :key="field.key">{{ field.type === 'enum' ? label(row.data[field.key]) : row.data[field.key] }}</td>
             <td v-for="(_, metric) in entity.metrics" :key="metric">{{ row.metrics[metric] ?? '无可计算数据' }}</td>
-            <td>{{ label(row.status) }}</td><td><button v-if="entity.statuses[row.stage + 1]" :disabled="busy" @click="advance(row)">转为{{ label(entity.statuses[row.stage + 1]) }}</button></td>
+            <td>{{ label(row.status) }}</td>
+            <td>
+              <template v-if="row.supersession">
+                <p>替代交付 {{ row.supersession.replacement_code }}</p>
+                <p>{{ row.supersession.reason }} · 经办人 {{ row.supersession.actor_id }} · {{ row.supersession.recorded_at }}</p>
+              </template>
+              <template v-else>
+                <button v-if="entity.statuses[row.stage + 1]" :disabled="busy" @click="advance(row)">转为{{ label(entity.statuses[row.stage + 1]) }}</button>
+                <DeliverySupersessionForm v-if="entity.supersede_failed_drafts && row.status === 'prepared'"
+                  :key="row.code + ':' + row.revision" :busy="busy" @submit="(replacement, reason) => supersede(row, replacement, reason)" />
+              </template>
+            </td>
           </tr></tbody>
         </table>
         <p v-if="!rows.length && !busy">暂无记录。</p>
@@ -42,10 +53,12 @@ import { computed, ref, watch } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import IndustryReferenceFilter from './IndustryReferenceFilter.vue'
+import DeliverySupersessionForm from './DeliverySupersessionForm.vue'
 
 type Field = { key: string; label: string; type: string; choices?: string[]; target?: string }
-type Entity = { id: string; label: string; statuses: string[]; fields: Field[]; metrics: Record<string, unknown> }
-type Row = { code: string; stage: number; status: string; revision: number; data: Record<string, string>; metrics: Record<string, string | null> }
+type Entity = { supersede_failed_drafts?: boolean; id: string; label: string; statuses: string[]; fields: Field[]; metrics: Record<string, unknown> }
+type Supersession = { replacement_code: string; reason: string; actor_id: number; recorded_at: string }
+type Row = { supersession?: Supersession; code: string; stage: number; status: string; revision: number; data: Record<string, string>; metrics: Record<string, string | null> }
 const labels: Record<string, string> = {
   planned: '已计划', active: '进行中', accepted: '已验收', draft: '草稿', approved: '已批准', implemented: '已实施', in_progress: '研发中',
   reviewed: '已审核', executed: '已执行', verified: '已核验', prepared: '待提交', submitted: '已提交', registered: '已登记',
@@ -126,6 +139,16 @@ function create() {
 function advance(row: Row) {
   return perform(async current => {
     await request('/' + selected.value + '/' + encodeURIComponent(row.code) + '/advance', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: row.revision }) })
+    if (current === generation) await load(current)
+  })
+}
+function supersede(row: Row, replacement: string, reason: string) {
+  if (busy.value || !entity.value?.supersede_failed_drafts) return
+  void perform(async current => {
+    await request('/deliveries/' + encodeURIComponent(row.code) + '/supersede', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: row.revision, replacement_code: replacement, reason }),
+    })
     if (current === generation) await load(current)
   })
 }
