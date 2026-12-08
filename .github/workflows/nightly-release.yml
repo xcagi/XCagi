@@ -99,11 +99,17 @@ jobs:
               [ "$m" = "CONFLICTING" ] && { echo "::error::日志 PR #$number 存在冲突"; exit 1; }
               sleep 5
             done
-            gh pr merge "$number" --repo "$REPO" --merge
+            merge_exit=0
+            gh pr merge "$number" --repo "$REPO" --merge || merge_exit=$?
             # A successful merge request may only have added the PR to a merge queue.
+            # A lost response can also follow a completed merge. Read before deciding.
             for attempt in $(seq 1 60); do
               state=$(gh pr view "$number" --repo "$REPO" --json state --jq .state)
               [ "$state" = "OPEN" ] || break
+              if [ "$merge_exit" -ne 0 ]; then
+                echo "::error::日志 PR #$number 合并命令失败且仍为 OPEN。"
+                exit "$merge_exit"
+              fi
               [ "$attempt" = 60 ] || sleep 10
             done
           fi
