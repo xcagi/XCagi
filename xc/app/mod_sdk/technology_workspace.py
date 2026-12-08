@@ -38,6 +38,7 @@ def contract_errors():
     except (ValueError, DecimalException) as exc:
         messages = {
             "business prerequisite is not satisfied": "业务前置条件尚未满足",
+            "business budget exceeded": "累计承诺金额超过获批预算",
             "missing or unauthorized related record": "关联记录不存在或无权读取",
             "related record status is not eligible": "关联记录状态不满足要求",
             "record fields must exactly match the industry contract": "字段与业务表单不匹配",
@@ -45,6 +46,30 @@ def contract_errors():
             "invalid enumerated value": "枚举值不在有效选项中",
         }
         raise HTTPException(422, messages.get(str(exc), "业务字段的类型、范围或精度不合法")) from None
+
+
+def check_commitment_limit(
+    conn: sqlite3.Connection, entity: dict, code: str, values: dict,
+    target: str, resolve: domain.Resolver,
+) -> None:
+    """Check the declared limit inside the caller's owner-scoped write transaction."""
+    limit = entity.get("commitment_limit")
+    if not limit or target != limit["transition"]:
+        return
+    ref_key, amount = limit["reference"], limit["amount"]
+    field = next(field for field in entity["fields"] if field["key"] == ref_key)
+    parent = resolve(field["target"], values[ref_key])
+    if parent is None:
+        raise ValueError("missing or unauthorized related record")
+    committed = conn.execute(
+        "SELECT json_extract(data, ?) FROM business_records "
+        "WHERE section=? AND code<>? AND stage>=? AND json_extract(data, ?)=?",
+        ("$." + amount, entity["id"], code, entity["statuses"].index(target),
+         "$." + ref_key, values[ref_key]),
+    )
+    domain.validate_commitment_budget(
+        values[amount], parent.get(limit["maximum"]), (row[0] for row in committed)
+    )
 
 
 def register_workspace_routes(app, mod_id: str, path: Path) -> None:
@@ -202,9 +227,13 @@ def register_workspace_routes(app, mod_id: str, path: Path) -> None:
                 raise HTTPException(409, "已到最终状态")
             if chain and entity_id == chain[0] and stage + 1 == len(states) - 1:
                 require_project_delivery(conn, code)
-            domain.advance(
+            resolve = resolve_with(conn)
+            proposed = domain.advance(
                 contract, entity_id, json.loads(row["data"]),
-                states[stage], states[stage + 1], resolve_with(conn),
+                states[stage], states[stage + 1], resolve,
+            )
+            check_commitment_limit(
+                conn, entity, code, proposed["fields"], proposed["status"], resolve
             )
             conn.execute(
                 "UPDATE business_records SET stage=stage+1,revision=revision+1 WHERE section=? AND code=?",
