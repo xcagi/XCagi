@@ -63,6 +63,7 @@ def test_admin_release_identity_rejects_missing_bundle(tmp_path: Path) -> None:
     "none", "stale index", "old JS", "HTML fallback", "empty JS", "wrong CSS",
     "missing JS", "wrong identity", "wrong MIME",
     "stale login", "missing login", "empty login", "wrong login MIME", "redirect login",
+    "missing chunk", "old chunk", "empty chunk", "chunk MIME", "old lazy CSS",
 ])
 def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
     import shutil
@@ -76,11 +77,15 @@ def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
         "</head>", '<link rel="stylesheet" href="/admin/main.css"></head>',
     ))
     (candidate / "main.css").write_text("body {}")
+    (candidate / "assets/js/app.js").write_text("import('./ApprovalHubView-abc.js')")
+    (candidate / "assets/js/ApprovalHubView-abc.js").write_text("export default 1")
+    (candidate / "assets/approval-abc.css").write_text(".approval {}")
     identity = verifier.stamp_root(candidate, git_sha)
     web = tmp_path / "web"
     dist = web / "admin"
     shutil.copytree(candidate, dist)
     bundle = dist / "assets/js/app.js"
+    chunk = dist / "assets/js/ApprovalHubView-abc.js"
     if fault == "stale index":
         (dist / "index.html").write_text(index.read_text() + "<!-- old -->")
     elif fault in {"old JS", "HTML fallback", "empty JS"}:
@@ -89,6 +94,14 @@ def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
         (dist / "main.css").write_text("h2 {}")
     elif fault == "missing JS":
         bundle.unlink()
+    elif fault == "missing chunk":
+        chunk.unlink()
+    elif fault == "old chunk":
+        chunk.write_text("export default 0")
+    elif fault == "empty chunk":
+        chunk.write_bytes(b"")
+    elif fault == "old lazy CSS":
+        (dist / "assets/approval-abc.css").write_text(".old {}")
     elif fault == "wrong identity":
         (dist / verifier.IDENTITY_NAME).write_text("{}")
 
@@ -120,6 +133,8 @@ def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
         def guess_type(self, path):
             if fault == "wrong MIME" and path.endswith(".js"):
                 return "text/html"
+            if fault == "chunk MIME" and path.endswith("ApprovalHubView-abc.js"):
+                return "text/html"
             return super().guess_type(path)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=web)) as server:
@@ -135,6 +150,17 @@ def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_url_verification_exhausted_budget_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    verifier = _verifier()
+    git_sha = "b" * 40
+    _fake_dist(tmp_path, git_sha)
+    identity = verifier.stamp_root(tmp_path, git_sha)
+    clock = iter((0, 121))
+    monkeypatch.setattr(verifier.time, "monotonic", lambda: next(clock))
+    with pytest.raises(ValueError, match="exceeded its time budget"):
+        verifier.verify_url("http://127.0.0.1:1/admin/", git_sha, identity["sha256"], tmp_path)
 
 
 def test_fhd_release_chain_carries_and_verifies_admin_identity() -> None:
