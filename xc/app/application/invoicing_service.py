@@ -88,6 +88,14 @@ def invoice(
         if order is None:
             return {"success": False, "message": f"销售订单不存在: id={order_id}"}
 
+        # Reject cancelled orders without repairing contradictory historical postings.
+        if order.state == "cancel":
+            return {
+                "success": False,
+                "error_code": "invoice_order_cancelled",
+                "message": "订单已取消，禁止开票；如已有凭证，请先核对",
+            }
+
         existing = find_sale_invoice_entry(ctx, order_id)
         if existing is not None:
             # A previous posting is a successful replay only if the original
