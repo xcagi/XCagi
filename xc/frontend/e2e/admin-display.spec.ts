@@ -630,3 +630,56 @@ test.describe('admin mobile shell and chat', () => {
   })
 
 })
+
+for (const viewport of VIEWPORTS) {
+  test(`${viewport.name}: overview sub-tabs show only the selected cards without old snapshots`, async ({ page }) => {
+    await installAdminDisplayMocks(page)
+    await page.route('**/api/xcmax/sync/status*', route => route.fulfill({
+      json: { success: true, data: { healthy: false, conflict_count: 1, outbox_count: 2 } },
+    }))
+    await page.route('**/api/xcmax/sync/conflicts*', route => route.fulfill({
+      json: { success: true, data: [{ id: 1, entity_type: 'fixture', entity_id: '1', operation: 'update' }] },
+    }))
+    await page.setViewportSize(viewport)
+    await page.goto('/admin/xcmax-admin', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible({ timeout: 20_000 })
+
+    const pane = page.getByLabel('总览内容区', { exact: true })
+    const nav = page.getByRole('navigation', { name: '总览内容', exact: true })
+    const releaseCard = pane.locator('.admin-card--release')
+    const headings = pane.locator(':scope > .admin-card:visible h3')
+    const sections = [
+      ['服务健康', ['本地服务健康', '远端服务器', '自治健康']],
+      ['版本发布', ['软件版本与更新包']],
+      ['同步与冲突', ['双向同步', '同步冲突']],
+      ['扩展注册', ['宿主与扩展注册清单']],
+    ] as const
+
+    await expect(pane.locator('.admin-card').filter({ hasText: '同步冲突' })).toHaveCount(1)
+    await expect(pane).toHaveCSS('view-transition-name', 'none')
+    // The release card must remain mounted: the parent refreshAll calls its exposed refresh.
+    await releaseCard.evaluate(el => el.setAttribute('data-layout-test-instance', 'retained'))
+    for (const index of [0, 1, 2, 3, 0, 3, 1, 2, 0]) {
+      const [label, expected] = sections[index]
+      await nav.getByRole('button', { name: label, exact: true }).click()
+      await expect(nav.locator('button[aria-pressed="true"]')).toHaveText(label)
+      await expect(headings).toHaveText([...expected])
+      const hiddenCards = pane.locator(':scope > .admin-card[hidden]')
+      await expect(hiddenCards).toHaveCount(7 - expected.length)
+      for (const card of await hiddenCards.all()) {
+        await expect(card).toHaveCSS('display', 'none')
+      }
+    }
+
+    // Multiple clicks before the next paint: the last selected section must win.
+    await nav.evaluate(async el => {
+      const buttons = Array.from(el.querySelectorAll('button'))
+      for (const index of [1, 2, 0, 3]) buttons[index].click()
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    })
+    await expect(nav.locator('button[aria-pressed="true"]')).toHaveText('扩展注册')
+    await expect(headings).toHaveText(['宿主与扩展注册清单'])
+    await expect(releaseCard).toHaveAttribute('data-layout-test-instance', 'retained')
+    await expect(releaseCard).toBeHidden()
+  })
+}
