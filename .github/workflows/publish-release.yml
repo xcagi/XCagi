@@ -2,7 +2,12 @@ name: Publish Release
 
 # Build All Packages already retains immutable per-platform candidate artifacts.
 # Only an explicitly requested, accepted catalog delivery may update the website.
+# Completed main builds also feed the existing management/server updater.
 on:
+  workflow_run:
+    workflows: [Build All Packages]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       run_id:
@@ -19,12 +24,12 @@ permissions:
   actions: read
 
 concurrency:
-  group: publish-release
+  group: publish-release-${{ github.event_name == 'workflow_run' && 'server' || 'website' }}
   cancel-in-progress: false
 
 jobs:
   publish:
-    if: github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, cn-relay]
     timeout-minutes: 180
     env:
@@ -383,3 +388,112 @@ jobs:
           cd -P -- "${GITHUB_WORKSPACE:?}"
           [[ "$PWD" != / ]]
           rm -rf -- artifacts stage
+
+  server-auto-update:
+    name: Hand off management console to existing server updater
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.repository == 'xcagi/XCagi' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN_ID: ${{ github.event.workflow_run.id }}
+      BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Bind original build and existing security clearance
+        id: source
+        env:
+          XCAGI_RELEASE_APPROVAL_VERIFIER: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER }}
+          XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && "$BUILD_RUN_ID" =~ ^[1-9][0-9]*$ && "$BUILD_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/attempts/$BUILD_ATTEMPT")
+          jq -e --arg sha "$RELEASE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg id "$BUILD_RUN_ID" --arg attempt "$BUILD_ATTEMPT" '
+            .path == ".github/workflows/build-all-packages.yml" and .head_repository.full_name == $repo and
+            .head_branch == "main" and .event == "workflow_dispatch" and .head_sha == $sha and
+            .status == "completed" and .conclusion == "success" and (.id|tostring) == $id and (.run_attempt|tostring) == $attempt
+          ' <<< "$run" >/dev/null
+          # Reuse the existing exact-source security contract; no extra scan is started.
+          scan=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fhd-security-full-scan.yml/runs?head_sha=$RELEASE_SHA&branch=main&status=success&per_page=100" \
+            | jq -s -er --arg sha "$RELEASE_SHA" '[.[].workflow_runs[] | select(.head_sha == $sha and .event == "workflow_dispatch" and .conclusion == "success")] | max_by(.id).id') || {
+              echo "::error::Management update blocked: no existing exact-SHA security clearance"
+              exit 1
+            }
+          gh run download "$scan" --repo "$GITHUB_REPOSITORY" --name xcagi-security-release-reports --dir "$RUNNER_TEMP/fhd-security"
+          python3 scripts/security/verify_security_scan_pair.py \
+            --current-dir "$RUNNER_TEMP/fhd-security" --release-sha "$RELEASE_SHA" \
+            --repository "$GITHUB_REPOSITORY" --current-run-id "$scan"
+          artifact=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/artifacts?per_page=100" \
+            | jq -s -er --argjson run "$run" '[.[].artifacts[] | select(.name == "xcagi-admin-console" and .expired == false and .workflow_run.head_sha == $run.head_sha and .created_at >= $run.run_started_at and .created_at <= $run.updated_at)] | select(length == 1) | .[0]')
+          id=$(jq -er '.id' <<< "$artifact")
+          digest=$(jq -er '.digest' <<< "$artifact")
+          [[ "$id" =~ ^[1-9][0-9]*$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reuse exact management build in the established FHD release package
+        env:
+          ADMIN_ID: ${{ steps.source.outputs.id }}
+          ADMIN_DIGEST: ${{ steps.source.outputs.digest }}
+          FHD_RELEASE_OUT_DIR: ${{ runner.temp }}/fhd-server-release
+          FHD_RELEASE_CHANNEL: stable
+          FHD_RELEASE_GIT_SHA: ${{ github.event.workflow_run.head_sha }}
+          FHD_SKIP_ADMIN_BUILD: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ADMIN_ID/zip" > "$RUNNER_TEMP/fhd-admin.zip"
+          actual=$(sha256sum "$RUNNER_TEMP/fhd-admin.zip" | cut -d ' ' -f1)
+          test "$actual" = "${ADMIN_DIGEST#sha256:}"
+          root=templates/admin-vue-dist
+          rm -rf -- "$root"
+          mkdir -p "$root"
+          unzip -q "$RUNNER_TEMP/fhd-admin.zip" -d "$root"
+          python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --expected-git-sha "$RELEASE_SHA"
+          bash scripts/deploy/fhd-pack-release.sh
+      - name: Hand off to existing stable updater
+        env:
+          FHD_PUSH_HOST: ${{ vars.FHD_PUSH_HOST || '119.27.178.147' }}
+          FHD_PUSH_USER: ${{ secrets.FHD_PUSH_USER || 'root' }}
+          FHD_PUSH_SSH_KEY_RAW: ${{ secrets.FHD_PUSH_SSH_KEY || secrets.SERVER_SSH_KEY }}
+          FHD_RELEASE_OUT_DIR: ${{ runner.temp }}/fhd-server-release
+          FHD_RELEASE_CHANNEL: stable
+          FHD_SKIP_PACK: '1'
+          FHD_PUSH_IMAGE_TAR: '0'
+          FHD_PUSH_APPLY_NOW: '0'
+        run: |
+          set -euo pipefail
+          : "${FHD_PUSH_SSH_KEY_RAW:?missing existing server deployment credential}"
+          key=$(mktemp "$RUNNER_TEMP/fhd-handoff.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$FHD_PUSH_SSH_KEY_RAW" > "$key"
+          unset FHD_PUSH_SSH_KEY_RAW
+          export FHD_PUSH_SSH_KEY="$key"
+          # Activation still belongs to the existing stable updater and its original approval.
+          bash scripts/deploy/fhd-push-release.sh
+          echo "Management/server package handed off to the existing stable updater. Production activation still requires the original release approval." >> "$GITHUB_STEP_SUMMARY"
