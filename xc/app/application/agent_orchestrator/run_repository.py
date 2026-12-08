@@ -65,6 +65,8 @@ class AgentRunRepository(Protocol):
 
     def get(self, run_id: str) -> AgentRun | None: ...
 
+    def get_many(self, run_ids: list[str]) -> dict[str, AgentRun]: ...
+
     def list_recent(
         self,
         *,
@@ -433,6 +435,10 @@ class InMemoryAgentRunRepository:
         with self._lock:
             run = self._runs.get(str(run_id or ""))
             return copy.deepcopy(run) if run is not None else None
+
+    def get_many(self, run_ids: list[str]) -> dict[str, AgentRun]:
+        with self._lock:
+            return {key: copy.deepcopy(self._runs[key]) for key in set(run_ids) if key in self._runs}
 
     def list_recent(
         self,
