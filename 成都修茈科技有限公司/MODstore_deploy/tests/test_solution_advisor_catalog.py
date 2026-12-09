@@ -384,3 +384,71 @@ async def test_reception_direct_answers_route_product_interest_not_support(monke
         assert "带着需求找小X" in content
         assert "/solutions.html#online-consultation" in content
         assert ("岗位" if "员工" in question else "3,000 元") in content
+
+@pytest.mark.parametrize("endpoint", ["corp-chat", "corp-chat/stream"], ids=["json", "sse"])
+@pytest.mark.parametrize("question", [
+    "可以直接购买，不需要先提交企业需求表吗？",
+    "给我两个官方购买入口，需要先提交企业需求表吗？",
+    "那能不能直接付款？",
+], ids=["direct-without-form", "both-links-with-form-question", "contextual-payment"])
+def test_contextual_checkout_preserves_both_complete_sections(monkeypatch, public_client, endpoint, question):
+    from fastapi import HTTPException
+    import modstore_server.agent_butler_api as facade
+    import modstore_server.solution_advisor_catalog as catalog
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
+    credentials = Mock(side_effect=HTTPException(503, "model unavailable"))
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", credentials)
+    lookup = Mock(return_value=[])
+    monkeypatch.setattr(catalog, "advisor_catalog_items", lookup)
+    response = public_client.post(f"/api/agent/butler/{endpoint}", json={
+        "page_id": "solutions",
+        "messages": [
+            {"role": "user", "content": "这两个标准软件方案分别多少钱？"},
+            {"role": "assistant", "content": "30 天全功能体验 ¥99；标准软件买断 ¥3,000。"},
+            {"role": "user", "content": question},
+        ],
+    })
+    assert response.status_code == 200
+    if endpoint.endswith("/stream"):
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        assert not any(event["type"] == "error" for event in events)
+        results = [event["result"] for event in events if event["type"] == "result"]
+        assert len(results) == 1
+        result = results[0]
+        visible = ""
+        for event in events:
+            if event["type"] == "reset":
+                visible = ""
+            elif event["type"] == "delta":
+                visible += event["text"]
+        assert visible == result["content"]
+    else:
+        result = response.json()
+    content = result["content"]
+    trial_heading = content.index("## 30 天全功能体验")
+    buyout_heading = content.index("## 标准软件买断")
+    trial = content[trial_heading:buyout_heading]
+    buyout = content[buyout_heading:]
+    assert "[购买 ¥99 企业体验](/market/account-plans?plan=saas-trial-30&source=official-site)" in trial
+    assert "[购买 ¥3,000 软件买断](/market/account-plans?plan=saas-permanent-standard&source=official-site)" in buyout
+    assert content.index("无软件续租费") > buyout_heading
+    assert "saas-personal-free" not in content
+    assert result["message"] == content
+    credentials.assert_not_called()
+    lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("question,previous_answer", [
+    ("可以直接购买吗？", "库存模块售价 ¥99，员工包售价 ¥3,000。"),
+    ("可以直接购买吗？", ""),
+    ("我购买的体验版付款失败了", "体验 ¥99；软件买断 ¥3,000。"),
+    ("我不想购买", "体验 ¥99；软件买断 ¥3,000。"),
+    ("我要购买库存模块，在哪里付款？", "体验 ¥99；软件买断 ¥3,000。"),
+])
+def test_contextual_checkout_does_not_override_product_selection_or_support(question, previous_answer):
+    from modstore_server.solution_advisor_catalog import direct_software_answer
+
+    assert not direct_software_answer(question, previous_answer=previous_answer)
+
