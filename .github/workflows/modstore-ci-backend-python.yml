@@ -213,7 +213,8 @@ jobs:
           MODSTORE_PY_COVERAGE_FLOOR: '40'
           MODSTORE_EMAIL_DEBUG: '1'
         run: |
-          python -m pytest tests/ -v --cov=modman --cov=modstore_server --cov-branch \
+          python -m pytest -p tests.ci_sqlite_lock_observer tests/ -v \
+            --cov=modman --cov=modstore_server --cov-branch \
             --cov-report=term-missing --cov-report=xml \
             --cov-fail-under=${MODSTORE_PY_COVERAGE_FLOOR}
 

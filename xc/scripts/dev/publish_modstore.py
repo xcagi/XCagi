@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import re
 import sys
@@ -169,8 +170,13 @@ def _request_json(
             raw = response.read()
             status = int(getattr(response, "status", 200))
     except urllib.error.HTTPError as exc:
-        detail = exc.read(2000).decode("utf-8", errors="replace")
+        try:
+            detail = exc.read(2000).decode("utf-8", errors="replace")
+        except (OSError, http.client.HTTPException):
+            detail = "error response body unavailable"
         raise PublishError(f"HTTP {exc.code} from {url}: {detail}") from exc
+    except http.client.HTTPException as exc:
+        raise PublishError(f"request failed for {url}: {type(exc).__name__}") from exc
     except (OSError, urllib.error.URLError) as exc:
         raise PublishError(f"request failed for {url}: {exc}") from exc
     if status >= 400:
@@ -207,6 +213,8 @@ def _download_sha256(url: str, *, opener: UrlOpen) -> str:
     try:
         with opener(req, timeout=120.0) as response:
             data = response.read()
+    except http.client.HTTPException as exc:
+        raise PublishError(f"download verification failed for {url}: {type(exc).__name__}") from exc
     except (OSError, urllib.error.URLError) as exc:
         raise PublishError(f"download verification failed for {url}: {exc}") from exc
     return _sha256(data)

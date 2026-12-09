@@ -213,7 +213,7 @@ def test_postgresql_sequence_prepares_existing_profile_columns_before_admin_seed
     postgres = _PostgresSequenceOnSQLite(underlying)
     # This sequence fixture translates PG DDL onto SQLite. The native PG tests
     # cover actual advisory locks and independent startup processes.
-    monkeypatch.setattr(init_db.seeding, "_serialized_schema_bind", lambda engine: engine.begin())
+    monkeypatch.setattr(init_db.seeding, "_serialized_schema_bind", _portable_rbac_schema_bind)
     monkeypatch.setattr(init_db, "_resolve_auth_bootstrap_engine", lambda *args, **kwargs: postgres)
     monkeypatch.setattr(
         sqlalchemy,
@@ -246,6 +246,13 @@ def test_postgresql_sequence_prepares_existing_profile_columns_before_admin_seed
     underlying.dispose()
 
 
+@contextmanager
+def _portable_rbac_schema_bind(engine):
+    """Keep portable seed assertions separate from the native PostgreSQL lock tests."""
+    with engine.begin() as connection:
+        yield connection
+
+
 def test_postgresql_auth_bootstrap_seeds_rbac_and_preserves_custom_roles(monkeypatch, tmp_path):
     from app.db.db_base import Base
     from app.db.models import Permission, Role, User, UserSession, role_permissions
@@ -271,10 +278,10 @@ def test_postgresql_auth_bootstrap_seeds_rbac_and_preserves_custom_roles(monkeyp
         init_db, "_resolve_auth_bootstrap_engine", lambda *args, **kwargs: underlying
     )
     monkeypatch.setattr(init_db, "_seed_default_admin_user", lambda engine: None)
+    monkeypatch.setattr(init_db, "_serialized_schema_bind", _portable_rbac_schema_bind)
     monkeypatch.setattr(underlying.dialect, "name", "postgresql")
     # This is the SQLite-backed seed contract; native PG tests cover advisory SQL.
-    monkeypatch.setattr(init_db, "_serialized_schema_bind", lambda engine: engine.begin())
-    monkeypatch.setattr(init_db.seeding, "_serialized_schema_bind", lambda engine: engine.begin())
+    monkeypatch.setattr(init_db.seeding, "_serialized_schema_bind", _portable_rbac_schema_bind)
 
     for _ in range(2):
         init_db.ensure_postgresql_auth_bootstrap(underlying)
@@ -499,11 +506,9 @@ def test_postgresql_auth_bootstrap_seeds_rbac_idempotently_and_preserves_custom_
         monkeypatch.setattr(engine.dialect, "name", "postgresql")
         # Keep this composition fixture on real SQLite transactions; native PG
         # schema and seed locking are covered in test_postgresql_rbac_concurrent.py.
-        monkeypatch.setattr(init_db, "_serialized_schema_bind", lambda engine: engine.begin())
-        monkeypatch.setattr(
-            init_db.seeding, "_serialized_schema_bind", lambda engine: engine.begin()
-        )
+        monkeypatch.setattr(init_db.seeding, "_serialized_schema_bind", _portable_rbac_schema_bind)
         monkeypatch.setattr(init_db, "_resolve_auth_bootstrap_engine", lambda *a, **kw: engine)
+        monkeypatch.setattr(init_db, "_serialized_schema_bind", _portable_rbac_schema_bind)
         # Pre-create users/sessions so PostgresAuthBootstrap does not run PG-specific BIGSERIAL DDL on SQLite.
         with engine.begin() as conn:
             conn.execute(
@@ -543,3 +548,192 @@ def test_postgresql_auth_bootstrap_seeds_rbac_idempotently_and_preserves_custom_
             assert session.query(Role).count() == len(DEFAULT_ROLES) + 1
     finally:
         engine.dispose()
+
+
+def _rbac_snapshot(engine):
+    with engine.connect() as connection:
+        return tuple(
+            tuple(connection.exec_driver_sql(statement).all())
+            for statement in (
+                "SELECT * FROM permissions ORDER BY id",
+                "SELECT * FROM roles ORDER BY id",
+                "SELECT * FROM role_permissions ORDER BY role_id, permission_id",
+            )
+        )
+
+
+@pytest.mark.parametrize("isolated_business_engine", ["postgresql"], indirect=True)
+def test_postgresql_rbac_fresh_bootstrap_is_atomic_and_repeatable(
+    isolated_business_engine, monkeypatch
+):
+    """Run native PG DDL, the existing advisory lock and its seed in one transaction."""
+    from app.db.models.permission import DEFAULT_PERMISSIONS, DEFAULT_ROLES
+
+    engine = isolated_business_engine
+    assert engine.dialect.name == "postgresql"
+    assert inspect(engine).get_table_names() == []
+    monkeypatch.setenv("ADMIN_USERNAME", "rbac-bootstrap-admin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-seed-password")
+    original_seed = init_db.seeding.seed_rbac
+
+    def fail_after_seed(bind, *, logger):
+        original_seed(bind, logger=logger)
+        raise OSError("injected RBAC seed failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(init_db.seeding, "seed_rbac", fail_after_seed)
+        init_db.ensure_postgresql_auth_bootstrap(engine)
+
+    # A seed failure must roll back only the RBAC group, including its fresh DDL.
+    assert set(inspect(engine).get_table_names()) == {"users", "sessions"}
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT username FROM users").scalars().all() == [
+            "rbac-bootstrap-admin"
+        ]
+
+    init_db.ensure_postgresql_auth_bootstrap(engine)
+    assert set(inspect(engine).get_table_names()) == {
+        "users",
+        "sessions",
+        "permissions",
+        "roles",
+        "role_permissions",
+    }
+    with engine.connect() as connection:
+        codes = connection.exec_driver_sql("SELECT code FROM permissions").scalars().all()
+        names = connection.exec_driver_sql("SELECT name FROM roles").scalars().all()
+        grants = connection.exec_driver_sql(
+            "SELECT r.name, p.code FROM role_permissions rp "
+            "JOIN roles r ON r.id = rp.role_id JOIN permissions p ON p.id = rp.permission_id"
+        ).all()
+    expected = {(role["name"], code) for role in DEFAULT_ROLES for code in role["permissions"]}
+    assert set(codes) == {row["code"] for row in DEFAULT_PERMISSIONS}
+    assert len(codes) == len(DEFAULT_PERMISSIONS)
+    assert set(names) == {row["name"] for row in DEFAULT_ROLES}
+    assert len(names) == len(DEFAULT_ROLES)
+    assert set(grants) == expected and len(grants) == len(expected)
+    assert all(code != "model_payment.refund" for _, code in grants)
+    seeded = _rbac_snapshot(engine)
+    init_db.ensure_postgresql_auth_bootstrap(engine)
+    assert _rbac_snapshot(engine) == seeded
+
+
+@pytest.mark.parametrize("isolated_business_engine", ["postgresql"], indirect=True)
+def test_postgresql_rbac_existing_roles_keep_tenant_permission_boundaries(
+    isolated_business_engine, monkeypatch
+):
+    """Preserve stored custom grants while retaining the live tenant projection limits."""
+    from sqlalchemy.orm import Session
+
+    from app.application import auth_app_service
+    from app.application.tenant_rbac_policy import TENANT_PERMISSION_CODES
+    from app.db.models import User
+    from app.db.models.permission import (
+        DEFAULT_PERMISSIONS,
+        DEFAULT_ROLES,
+        Permission,
+        Role,
+        role_permissions,
+    )
+
+    engine = isolated_business_engine
+    assert engine.dialect.name == "postgresql"
+    monkeypatch.setenv("ADMIN_USERNAME", "rbac-bootstrap-admin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-seed-password")
+    monkeypatch.delenv("XCAGI_OWNED_SOURCE_PROFILE", raising=False)
+    init_db.Base.metadata.create_all(
+        engine, tables=[Permission.__table__, Role.__table__, role_permissions]
+    )
+    assert _rbac_snapshot(engine) == ((), (), ())
+    init_db.ensure_postgresql_auth_bootstrap(engine)
+    with Session(engine) as session, session.begin():
+        assert {row.code for row in session.query(Permission).all()} == {
+            row["code"] for row in DEFAULT_PERMISSIONS
+        }
+        assert {row.name for row in session.query(Role).all()} == {
+            row["name"] for row in DEFAULT_ROLES
+        }
+        permitted = session.query(Permission).filter_by(code="customer.view").one()
+        restricted = session.query(Permission).filter_by(code="admin.manage_users").one()
+        permitted.name = "Retained read name"
+        restricted.name = "Retained admin name"
+        viewer = session.query(Role).filter_by(name="viewer").one()
+        viewer.description = "Retained non-system default-name role"
+        viewer.is_system = False
+        viewer.permissions = [permitted]
+        session.add(
+            Role(
+                name="tenant:11:auditor",
+                description="Retained tenant role",
+                is_system=False,
+                permissions=[permitted, restricted],
+            )
+        )
+    retained = _rbac_snapshot(engine)
+
+    for _ in range(2):
+        init_db.ensure_postgresql_auth_bootstrap(engine)
+    seeded = _rbac_snapshot(engine)
+    for before, after in zip(retained, seeded, strict=True):
+        assert set(before).issubset(after)
+    with Session(engine) as session:
+        assert session.query(Permission).count() == len(DEFAULT_PERMISSIONS)
+        assert session.query(Role).count() == len(DEFAULT_ROLES) + 1
+        custom = session.query(Role).filter_by(name="tenant:11:auditor").one()
+        assert custom.is_system is False
+        assert {permission.code for permission in custom.permissions} == {
+            "customer.view",
+            "admin.manage_users",
+        }
+        viewer = session.query(Role).filter_by(name="viewer").one()
+        assert viewer.is_system is False
+        assert {permission.code for permission in viewer.permissions} == {"customer.view"}
+        expected = {
+            (role["name"], code)
+            for role in DEFAULT_ROLES
+            if role["name"] != "viewer"
+            for code in role["permissions"]
+        } | {
+            ("tenant:11:auditor", "customer.view"),
+            ("tenant:11:auditor", "admin.manage_users"),
+            ("viewer", "customer.view"),
+        }
+        grants = [
+            (role.name, permission.code)
+            for role in session.query(Role).all()
+            for permission in role.permissions
+        ]
+        assert set(grants) == expected and len(grants) == len(expected)
+
+    @contextmanager
+    def native_session():
+        with Session(engine) as session:
+            yield session
+
+    monkeypatch.setattr(auth_app_service, "get_db", native_session)
+    monkeypatch.setattr(
+        init_db,
+        "ensure_runtime_auth_bootstrap",
+        lambda **kwargs: init_db.ensure_postgresql_auth_bootstrap(engine),
+    )
+    service = auth_app_service.AuthApplicationService.__new__(
+        auth_app_service.AuthApplicationService
+    )
+    user = User(
+        id=101,
+        username="tenant-auditor",
+        role="tenant:11:auditor",
+        tier="enterprise",
+        account_tier="enterprise",
+        tenant_id=11,
+    )
+    assert "customer.view" in TENANT_PERMISSION_CODES
+    assert "admin.manage_users" not in TENANT_PERMISSION_CODES
+    assert service.get_user_permissions(user) == ["customer.view"]
+    user.tenant_id = 22
+    assert service.get_user_permissions(user) == []
+    user.role = "admin"
+    user.tenant_id = None
+    user.tier = "admin"
+    assert set(service.get_user_permissions(user)) == {row["code"] for row in DEFAULT_PERMISSIONS}
+    assert _rbac_snapshot(engine) == seeded

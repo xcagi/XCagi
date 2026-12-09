@@ -416,6 +416,164 @@ def test_host_foundation_is_the_only_workflow_heart_exempt_bundle() -> None:
     assert not is_host_foundation_pack("xcagi-workflow-employee-label-print")
 
 
+@pytest.fixture
+def foundation_manifest_bytes():
+    source = (
+        Path(__file__).resolve().parents[3]
+        / "xc/mods/_employees/xcagi-host-foundation-employee/manifest.json"
+    )
+    return source.read_bytes()
+
+
+def test_real_host_foundation_keeps_sandbox_validation_and_signed_bytes(
+    client, monkeypatch, tmp_path, signing_key, foundation_manifest_bytes
+):
+    from app.infrastructure.mods.package_signing import sign_members
+
+    from modstore_server.api import catalog_public_routes
+
+    manifest = json.loads(foundation_manifest_bytes)
+    assert manifest["id"] == "xcagi-host-foundation-employee"
+    assert manifest["employee"]["id"] == "host_foundation"
+    members = [("manifest.json", foundation_manifest_bytes)]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(*members[0])
+        archive.writestr("META-INF/signature.json", sign_members(members, manifest, signing_key))
+    raw = buf.getvalue()
+    digest = hashlib.sha256(raw).hexdigest()
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "auto-token-dedicated")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(catalog_public_routes, "insert_embedding", lambda **_: "")
+    calls = []
+
+    def validate(config, **kwargs):
+        assert kwargs["require_workflow_sandbox"] is True
+        errors = validate_v2_config(config, **kwargs)
+        assert errors == []
+        calls.append((kwargs["require_workflow_heart"], kwargs["require_workflow_sandbox"]))
+        return errors
+
+    monkeypatch.setattr(catalog_public_routes, "validate_v2_config", validate)
+    metadata = {
+        **manifest,
+        "automation_provenance": {
+            "source_repository": "owner/repo",
+            "source_sha": "a" * 40,
+            "workflow_run_id": "123",
+            "package_sha256": digest,
+        },
+    }
+    for retry in (False, True):
+        response = client.post(
+            "/v1/packages",
+            headers={"Authorization": "Bearer auto-token-dedicated"},
+            data={"metadata": json.dumps(metadata)},
+            files={"file": ("foundation.xcemp", raw, "application/zip")},
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["idempotent"] is retry
+        assert result["review"]["summary"]["pass"] is True
+        assert result["package"]["version"] == manifest["version"]
+        assert result["package"]["sha256"] == digest
+        archive = tmp_path / "catalog/files" / result["package"]["stored_filename"]
+        assert archive.read_bytes() == raw
+        with zipfile.ZipFile(archive) as stored:
+            assert stored.read("manifest.json") == foundation_manifest_bytes
+    assert calls == [(False, True), (False, True)]
+
+
+@pytest.mark.parametrize("pkg_id", ["xcagi-host-foundation-employee", "word-full-read-employee"])
+def test_employee_upload_keeps_current_workflow_sandbox_gate(client, monkeypatch, tmp_path, pkg_id):
+    from modstore_server.models import User, Workflow, get_session_factory
+
+    with get_session_factory()() as db:
+        owner = User(
+            username=uuid.uuid4().hex,
+            email=f"{uuid.uuid4().hex}@test.local",
+            password_hash="fixture",
+        )
+        db.add(owner)
+        db.flush()
+        workflow = Workflow(user_id=owner.id, name="review-pending-workflow")
+        db.add(workflow)
+        db.flush()
+        workflow_id = workflow.id
+        db.commit()
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_CATALOG_UPLOAD_TOKEN", "catalog-token-ordinary")
+    metadata = {
+        "id": pkg_id,
+        "version": "1.0.0",
+        "artifact": "employee_pack",
+        "employee_config_v2": {
+            "identity": {"id": pkg_id, "name": "Pending workflow", "version": "1.0.0"},
+            "collaboration": {"workflow": {"workflow_id": workflow_id}},
+        },
+    }
+    response = client.post(
+        "/v1/packages",
+        headers={"Authorization": "Bearer catalog-token-ordinary"},
+        data={"metadata": json.dumps(metadata)},
+        files={"file": ("pending.xcemp", b"", "application/zip")},
+    )
+    assert response.status_code == 400, response.text
+    assert "尚未通过沙箱测试" in response.text
+    assert not (tmp_path / "catalog/packages.json").exists()
+
+
+@pytest.mark.parametrize(
+    "case,error",
+    [
+        ("canonical", None),
+        ("record_id", "metadata.id="),
+        ("manifest_id", "metadata.id="),
+        ("employee_id", "employee.id="),
+        ("version", "metadata.version="),
+        ("marker", "employee.id="),
+        ("artifact", "employee.id="),
+        ("workflow_id", "workflow_employees[0].id="),
+        ("ordinary_alias", "employee.id="),
+        ("ordinary_equal", None),
+    ],
+)
+def test_foundation_alias_preserves_other_manifest_identity_checks(
+    tmp_path, foundation_manifest_bytes, case, error
+):
+    manifest = json.loads(foundation_manifest_bytes)
+    record = {key: manifest[key] for key in ("id", "version", "artifact")}
+    if case == "record_id":
+        record["id"] = "ordinary-employee"
+    elif case == "manifest_id":
+        manifest["id"] = "ordinary-employee"
+    elif case == "employee_id":
+        manifest["employee"]["id"] = "other-employee"
+    elif case == "version":
+        record["version"] = "different-version"
+    elif case == "marker":
+        manifest["config"]["host_foundation_pack"] = False
+    elif case == "artifact":
+        manifest["artifact"] = "mod"
+    elif case == "workflow_id":
+        manifest["workflow_employees"] = [{"id": "other-employee"}]
+    elif case.startswith("ordinary_"):
+        record["id"] = manifest["id"] = "ordinary-employee"
+        if case == "ordinary_equal":
+            manifest["employee"]["id"] = record["id"]
+    package = tmp_path / "identity.xcemp"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+    before = package.read_bytes()
+    errors = package_manifest_alignment_errors(record, package)
+    assert package.read_bytes() == before
+    if error is None:
+        assert errors == []
+    else:
+        assert any(error in message for message in errors)
+
+
 def test_root_manifest_is_valid_for_employee_alignment(tmp_path) -> None:
     package = tmp_path / "employee.xcemp"
     with zipfile.ZipFile(package, "w") as archive:
@@ -633,3 +791,115 @@ def test_auto_publish_repository_defaults_to_current_monorepo(monkeypatch):
     monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
     custom = {**payload, "source_repository": "owner/repo"}
     assert validated_automation_provenance(custom, package_sha256="b" * 64) == custom
+
+
+@pytest.mark.parametrize("record_state", ["new_invalid", "legacy_invalid", "legacy_object"])
+def test_public_industry_validation_preserves_immutable_source(
+    client, monkeypatch, tmp_path, signing_key, record_state
+):
+    from modstore_server import catalog_store
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"industry-api-{uuid.uuid4().hex[:12]}"
+    raw = _package(pkg_id, signing_key=signing_key)
+    digest = hashlib.sha256(raw).hexdigest()
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "auto-test")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(
+        "modstore_server.package_sandbox_audit.run_package_audit_async", _review_pass
+    )
+    monkeypatch.setattr(
+        "modstore_server.api.catalog_public_routes.insert_embedding", lambda **_kwargs: ""
+    )
+    metadata = {
+        "id": pkg_id,
+        "version": "1.0.0",
+        "artifact": "mod",
+        "industry": "行" * 65 if record_state == "new_invalid" else "考勤",
+        "public_listing": True,
+        "automation_provenance": {
+            "source_repository": "owner/repo",
+            "source_sha": "a" * 40,
+            "workflow_run_id": "123",
+            "package_sha256": digest,
+        },
+    }
+    saved = None
+    if record_state.startswith("legacy_"):
+        source = tmp_path / "original.xcmod"
+        source.write_bytes(raw)
+        saved = catalog_store.append_package(
+            {
+                **metadata,
+                "industry": (
+                    {"id": "考勤", "description": "x" * 3205}
+                    if record_state == "legacy_object"
+                    else "行" * 65
+                ),
+                "review": {"summary": {"pass": True, "average": 100}},
+            },
+            source,
+        )
+    index = catalog_store.packages_path()
+    before = index.read_bytes() if index.exists() else None
+    files_before = {path.name: path.read_bytes() for path in catalog_store.files_dir().iterdir()}
+
+    response = client.post(
+        "/v1/packages",
+        headers={"Authorization": "Bearer auto-test"},
+        data={"metadata": json.dumps(metadata)},
+        files={"file": ("package.xcmod", raw, "application/zip")},
+    )
+    assert response.status_code == (200 if record_state == "legacy_object" else 400), response.text
+    assert (index.read_bytes() if index.exists() else None) == before
+    assert {
+        path.name: path.read_bytes() for path in catalog_store.files_dir().iterdir()
+    } == files_before
+    with get_session_factory()() as session:
+        row = session.query(CatalogItem).filter_by(pkg_id=pkg_id).first()
+        if record_state == "legacy_object":
+            assert response.json()["idempotent"] is True
+            assert response.json()["package"] == saved
+            assert row is not None
+            assert (
+                row.version,
+                row.sha256,
+                row.industry,
+                row.is_public,
+                row.compliance_status,
+            ) == ("1.0.0", digest, "考勤", True, "approved")
+            assert catalog_store.get_package(pkg_id, "1.0.0") == saved
+        else:
+            assert "at most 64" in response.json()["detail"]
+            assert row is None
+
+
+def test_employee_promotion_rejects_industry_before_creating_release(client, monkeypatch, tmp_path):
+    from modstore_server import catalog_store
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"industry-promotion-{uuid.uuid4().hex[:12]}"
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_CATALOG_UPLOAD_TOKEN", "promotion-test")
+    original = catalog_store.append_package(
+        {
+            "id": pkg_id,
+            "version": "draft-1.0.0",
+            "artifact": "employee_pack",
+            "industry": {"name": "行" * 65},
+        },
+        None,
+    )
+    before = catalog_store.packages_path().read_bytes()
+    response = client.post(
+        f"/v1/packages/{pkg_id}/promote",
+        headers={"Authorization": "Bearer promotion-test"},
+        json={"from_version": "draft-1.0.0"},
+    )
+    assert response.status_code == 400, response.text
+    assert "at most 64" in response.json()["detail"]
+    assert catalog_store.packages_path().read_bytes() == before
+    assert catalog_store.list_versions(pkg_id) == [original]
+    with get_session_factory()() as session:
+        assert session.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None
