@@ -96,7 +96,7 @@ def business(tmp_path, monkeypatch):
 def test_parallel_intake_receipt_stays_separate_from_formal_handoff(business):
     from modstore_server.solution_reception import _original, solution_followup_fields
 
-    client, sid, _, sf, _ = business
+    client, sid, auth, sf, _ = business
     url = f"/api/internal/solution-receptions/{sid}/progress"
     with sf() as db:
         _, source, _ = _original(db, sid)
@@ -132,6 +132,8 @@ def test_parallel_intake_receipt_stays_separate_from_formal_handoff(business):
         lead.meta_json = json.dumps({"privacy_agreed": True, "questionnaire": form.replace("金蝶", "变更值")})
     updated = client.post(url, headers=headers, json={"actor": "a" * 64, "include_intake": True}).json()
     assert updated["confirmed_questionnaire"] == state["confirmed_questionnaire"]
+    admin_view = client.get(f"{ROOT}/admin/{sid}", headers=auth["admin"][1]).json()
+    assert admin_view["reception"]["confirmed_questionnaire"] == state["confirmed_questionnaire"]
     service = {**intake, "employee_id": CUSTOMER, "missing_fields": None,
                "parent_run_id": "service-parent", "child_run_id": "service-child"}
     assert client.post(url, headers=headers, json=service).json()["status"] == "awaiting_review"

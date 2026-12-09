@@ -148,6 +148,14 @@ def _intake_inputs(lead, questionnaire):
             "confirmed_questionnaire": questionnaire}
 
 
+def review_questionnaire(db, lead) -> dict[str, str]:
+    frozen = db.scalar(select(WorkOrderEvent.ref).where(
+        WorkOrderEvent.wo_id == derive_wo_id(f"landing-contact:{lead.id}"),
+        WorkOrderEvent.event == "intake_snapshot", WorkOrderEvent.source == _SOURCE,
+    ))
+    return json.loads(frozen) if frozen is not None else solution_intake_business(lead)
+
+
 def verified_solution_reception(db, landing_contact_id: int) -> dict:
     _, source, events = _original(db, landing_contact_id)
     first = events.get("service_read", {})
@@ -159,7 +167,11 @@ def verified_solution_reception(db, landing_contact_id: int) -> dict:
         raise HTTPException(409, "等待用户客服与生态伙伴的原任务回执。")
     return {**source, "customer_service_run_id": first["child_run_id"],
             "partner_run_id": second["child_run_id"], "assessment": second["assessment"],
-            "review": events["partner_brief"]}
+            "review": events["partner_brief"],
+            **({"confirmed_questionnaire": events["intake_snapshot"],
+                "partner_intake_run_id": events["partner_intake"]["child_run_id"]}
+               if events.get("brief_intake") and "partner_intake" in events else {}),
+            **({"customer_answers": events["brief_answers"]} if events.get("brief_answers") else {})}
 
 
 @router.post("/internal/solution-receptions/{sid}/progress")

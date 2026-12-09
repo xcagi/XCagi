@@ -44,7 +44,8 @@ import SolutionReceptionQueue from './SolutionReceptionQueue.vue'
 interface Reception { status: string; work_order_id?: string; requirements?: string; assessment?: string; parent_run_id?: string; error_code?: string; approval_run_id?: string; approval_step_id?: string; task_summary?: string; intake_review?: Reception | null; customer_answers?: Record<string, string>; confirmed_questionnaire?: Record<string, string> }
 const number = ref(''), state = ref<Reception | null>(null), busy = ref(false), message = ref('')
 const review = ref({ scope: '', acceptance: '', dependencies: '' })
-const readyToReview = computed(() => state.value?.status === 'awaiting_review' && state.value.intake_review?.status === 'employee_read')
+const readyToReview = computed(() => state.value?.status === 'awaiting_review'
+  && (state.value.intake_review === undefined || state.value.intake_review?.status === 'employee_read'))
 const approvals = computed(() => [state.value, state.value?.intake_review].filter(
   (item): item is Reception => !!item && item.status === 'awaiting_employee_approval' && !!item.approval_run_id,
 ))

@@ -423,4 +423,4 @@ def test_one_original_order_from_contact_to_desktop(
         assert call.metadata["child_verification"]["report_sha256"] == proof["report_sha256"]
         assert str(proof["scope"]["tenant_id"]) == str(tenant)
         assert [(item["model_number"], item["quantity"]) for item in child_call.output["data"]] == [("LEAD-X17", 17)]
-        assert completed.status == "completed", json.dumps(completed.final_output, ensure_ascii=False, default=str)
+        assert completed.status == "completed", completed.metadata.get("runtime_failure_kind")

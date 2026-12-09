@@ -32,7 +32,7 @@ from modstore_server.public_contact_payloads import format_contact_audit_code
 from modstore_server.work_order_api import _append_event
 from modstore_server.work_order_core import derive_wo_id
 from modstore_server.solution_customer_followup import router as customer_followup_router
-from modstore_server.solution_reception import solution_intake_business, verified_solution_reception
+from modstore_server.solution_reception import review_questionnaire, verified_solution_reception
 
 
 def _private_response(response: Response) -> None:
@@ -277,7 +277,7 @@ def admin_solution(sid: int, db: MarketDB, admin: Admin):
             raise
         reception = {"status": "waiting", "message": exc.detail}
     reception["requirements"] = lead.message
-    reception["confirmed_questionnaire"] = solution_intake_business(lead)
+    reception["confirmed_questionnaire"] = review_questionnaire(db, lead)
     candidates = db.scalars(
         select(User).where(
             User.verified_email_sha256 == verified_email_digest(lead.email)

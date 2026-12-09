@@ -4,7 +4,7 @@
     <input id="solution-receipt-code" v-model.trim="lookup" placeholder="XC-000123" maxlength="19" required pattern="[Xx][Cc]-[0-9]{6,16}" />
     <button type="submit">查看原咨询</button>
   </form>
-  <section v-if="sid && owner" aria-labelledby="intake-followup-title" class="intake-followup">
+  <section v-if="sid && hasSession" aria-labelledby="intake-followup-title" class="intake-followup">
     <h2 id="intake-followup-title">原咨询的补充资料</h2>
     <p>审核码 {{ auditCode }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
@@ -33,6 +33,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get, post } from '../api/http'
 import { ApiError } from '../infrastructure/http/client'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { useAuthStore } from '../stores/auth'
 
 const questions = {
@@ -44,7 +45,7 @@ type FieldKey = keyof typeof questions
 type Followup = { status: 'waiting' | 'questions' | 'answered' | 'closed'; fields: FieldKey[]; answers?: Partial<Record<FieldKey, string>> }
 const props = defineProps<{ receiptId?: number }>()
 const auth = useAuthStore()
-const owner = computed(() => props.receiptId || auth.user?.id)
+const hasSession = computed(() => Boolean(auth.user?.id || (props.receiptId && getAccessToken())))
 const route = useRoute()
 const router = useRouter()
 const lookup = ref('')
@@ -78,7 +79,7 @@ async function load() {
   const version = ++generation
   error.value = ''
   busy.value = false
-  if (!sid.value || !owner.value) return
+  if (!sid.value || !hasSession.value) return
   busy.value = true
   try {
     const data = await get<Followup>(path())
@@ -89,7 +90,7 @@ async function load() {
     if (version === generation) busy.value = false
   }
 }
-watch([sid, owner], () => {
+watch([sid, () => auth.user?.id, hasSession], () => {
   state.value = undefined
   answers.value = {}
   void load()
