@@ -806,6 +806,10 @@ async def run_runtime_task_async(
                 resume_required=bool(run_id),
                 execution_state="blocked",
             )
+            if exc.receipt_problem:
+                result["receipt_problem"] = exc.receipt_problem
+            if failure_stage == "runtime_setup" and not run_id and parent is None and not admitted:
+                result["execution_started"] = False
     except _GATEWAY_OPERATIONAL_ERRORS as exc:
         kind = _log_gateway_failure(
             failure_stage,
