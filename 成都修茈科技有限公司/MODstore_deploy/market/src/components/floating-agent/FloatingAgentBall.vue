@@ -63,11 +63,13 @@ const props = defineProps<{
   forceLight?: boolean
   corpMode?: boolean
   reception?: boolean
+  /** 仅统一公开市场的展示名称，不切换运行模式。 */
+  publicReceptionLabel?: boolean
   /** 管理员账号使用男版；普通用户与官网统一女版小 C。 */
   maleAvatar?: boolean
 }>()
 
-const label = computed(() => props.reception ? CORP_RECEPTION_NAME : '小C助理')
+const label = computed(() => (props.reception || props.corpMode || props.publicReceptionLabel) ? CORP_RECEPTION_NAME : '小C助理')
 const avatarFileName = computed(() => (props.maleAvatar ? 'ai-butler-male-avatar-v1.jpg' : 'ai-butler-female-avatar-v1.png'))
 
 /** 官网固定女版；市场内按 maleAvatar 切换管理员男版 / 普通女版。 */

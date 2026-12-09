@@ -357,10 +357,27 @@ async function chooseAdvisorPrompt(prompt: string) {
   advisorInput.value?.focus()
 }
 
+function callbackMessageField() {
+  return document.querySelector<HTMLTextAreaElement>('#quick-contact-form textarea[name="message"]')
+}
+
+function markCallbackEdited() {
+  const field = callbackMessageField()
+  if (field) field.dataset.callbackDraftHandled = 'true'
+}
+
 function prepareCallback() {
-  const field = document.querySelector<HTMLTextAreaElement>('#quick-contact-form textarea[name="message"]')
+  const field = callbackMessageField()
+  if (!field || field.dataset.callbackDraftHandled === 'true') return
+  if (field.value) {
+    markCallbackEdited()
+    return
+  }
   const lastQuestion = [...advisorMessages.value].reverse().find(message => message.role === 'user')
-  if (field && !field.value && lastQuestion?.content) field.value = lastQuestion.content
+  if (!lastQuestion?.content) return
+  field.value = lastQuestion.content
+  // Respect deliberate clearing and manual edits when the visitor switches tabs.
+  markCallbackEdited()
 }
 
 const failedAdvisorTurn = computed(() => {
@@ -633,6 +650,7 @@ function onIntakeAssist(ev: Event) {
 onMounted(() => {
   if (isAdvisorPage) {
     document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
+    callbackMessageField()?.addEventListener('input', markCallbackEdited)
     window.addEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
     window.addEventListener('storage', supportOwnerStorageChanged)
   }
@@ -647,6 +665,7 @@ onBeforeUnmount(() => {
   window.removeEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
   window.removeEventListener('storage', supportOwnerStorageChanged)
   document.getElementById('consultation-tab-human')?.removeEventListener('click', prepareCallback)
+  callbackMessageField()?.removeEventListener('input', markCallbackEdited)
   window.removeEventListener('resize', onViewportResize)
   window.removeEventListener('xc-corp-intake-assist', onIntakeAssist)
   window.matchMedia('(max-width: 960px)').removeEventListener('change', onMobileMqChange)

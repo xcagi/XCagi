@@ -209,6 +209,10 @@ it('binds the published callback form through its single intake script and displ
     const panel = page.getElementById('quick-inquiry-panel')!
     browser.document.body.append(browser.document.importNode(panel, true))
     const form = browser.document.querySelector('form')!
+    const field = form.querySelector('textarea[name="message"]')!
+    const note = browser.document.getElementById('quick-contact-draft-note')!
+    expect(field.getAttribute('aria-describedby')).toBe(note.id)
+    expect(note.textContent).toContain('可修改或清空')
     const submit = form.querySelector('button')!
     const receipt = browser.document.getElementById('quick-contact-success')!
     expect(submit.disabled).toBe(true)

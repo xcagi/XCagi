@@ -73,6 +73,7 @@
       <FloatingAgentRoot
         v-if="shouldShowButler"
         :male-avatar="shouldUseMaleButlerAvatar"
+        :public-reception-label="isPublicButlerRoute"
         :activity-owner="xiaocActivityOwner"
         :activity-ticket="xiaocActivityTicket"
       />
@@ -171,11 +172,11 @@ const isButlerRoute = computed(() =>
   route.name != null && route.name !== 'not-found' && !isAuthFormRoute(route) && !isAndroidEmbeddedShell.value,
 )
 const shouldShowButler = computed(() => isButlerRoute.value && isLoggedIn.value)
-/** 访客在公开浏览与购买页使用官网咨询引擎，受限路由由登录守卫接管。 */
-const shouldShowGuestCorpButler = computed(() =>
-  isButlerRoute.value && !isLoggedIn.value &&
-  !route.matched.some(record => record.meta.auth || record.meta.admin),
+/** 公开浏览与购买页统一展示官网接待名称，登录态仅决定使用哪个既有引擎。 */
+const isPublicButlerRoute = computed(() =>
+  isButlerRoute.value && !route.matched.some(record => record.meta.auth || record.meta.admin),
 )
+const shouldShowGuestCorpButler = computed(() => isPublicButlerRoute.value && !isLoggedIn.value)
 /** 管理员账号统一男版小 C；普通用户统一女版（含桌面客户端）。 */
 const shouldUseMaleButlerAvatar = computed(() => isAdmin.value)
 const xiaocActivityOwner = computed(() =>

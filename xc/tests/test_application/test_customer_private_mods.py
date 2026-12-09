@@ -48,11 +48,15 @@ def test_customer_mods_declare_account_scope():
 
 
 def test_packaging_exclusions_cover_customer_mods():
-    script = (FHD_ROOT / "scripts/package/stage-bundled-mods.sh").read_text(encoding="utf-8")
-    line = next((item for item in script.splitlines() if item.startswith("EXCLUDE_ALWAYS=(")), "")
-    assert line, "打包脚本缺少 EXCLUDE_ALWAYS"
-    for mod_id in CUSTOMER_PRIVATE_MOD_IDS:
-        assert mod_id in line, f"{mod_id} 必须从发布包排除"
+    scripts = FHD_ROOT / "scripts/package"
+    for filename, prefix in [
+        ("stage-bundled-mods.sh", "EXCLUDE_ALWAYS=("),
+        ("stage-bundled-mods.ps1", "$excludeAlways = @("),
+    ]:
+        source = (scripts / filename).read_text(encoding="utf-8-sig")
+        line = next(item for item in source.splitlines() if item.startswith(prefix))
+        excluded = {word.strip("'") for word in line[len(prefix):-1].replace(",", " ").split()}
+        assert CUSTOMER_PRIVATE_MOD_IDS <= excluded, (filename, CUSTOMER_PRIVATE_MOD_IDS - excluded)
 
 
 def test_customer_mod_api_is_blocked_without_entitlement():

@@ -8,7 +8,7 @@
     }"
     :style="panelStyle"
     role="dialog"
-    :aria-label="reception ? CORP_RECEPTION_NAME : 'AI 数字管家'"
+    :aria-label="showPublicReceptionName ? CORP_RECEPTION_NAME : 'AI 数字管家'"
     aria-modal="false"
   >
     <!-- 顶栏（可拖拽）-->
@@ -24,6 +24,7 @@
         :corp-mode="corpMode"
         :brand-logo-url="brandLogoUrl"
         :reception="reception"
+        :public-reception-label="showPublicReceptionName"
         :read-aloud="readAloud"
         :activity-available="!corpMode && activityOwner !== undefined"
         :activity-open="activityOpen"
@@ -149,6 +150,7 @@ const props = withDefaults(
   defineProps<{
     corpMode?: boolean
     reception?: boolean
+    publicReceptionLabel?: boolean
     readAloud?: boolean
     activityOwner?: number
     activityTicket?: number
@@ -164,6 +166,8 @@ const props = withDefaults(
     runIntakeTask: undefined,
   },
 )
+
+const showPublicReceptionName = computed(() => Boolean(props.reception || props.corpMode || props.publicReceptionLabel))
 
 defineEmits<{ (e: 'toggle-read-aloud'): void }>()
 const handoff = ref<InstanceType<typeof CorpAdvisorHandoff> | null>(null)

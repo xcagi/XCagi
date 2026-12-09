@@ -58,6 +58,40 @@ beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
 
 describe('public reception', () => {
+  it('prefills a callback once and respects a visitor who clears or edits the draft', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    const callback = document.createElement('div')
+    callback.innerHTML = '<button id="consultation-tab-human">回访</button><form id="quick-contact-form"><textarea name="message"></textarea></form>'
+    document.body.append(target, callback)
+    history.replaceState({}, '', '/solutions.html')
+    const { wrapper, store } = visit()
+    try {
+      const tab = callback.querySelector('button')!
+      const field = callback.querySelector('textarea')!
+      tab.click()
+      expect(field.value).toBe('')
+      store.addMessage({ id: 'callback-user', role: 'user', content: '订单对账需求', timestamp: 1 })
+      await nextTick()
+      tab.click()
+      expect(field.value).toBe('订单对账需求')
+      field.value = '修改后的需求'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      tab.click()
+      expect(field.value).toBe('修改后的需求')
+      field.value = ''
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      tab.click()
+      expect(field.value).toBe('')
+    } finally {
+      wrapper.unmount()
+      history.replaceState({}, '', originalPath)
+      callback.remove()
+      target.remove()
+    }
+  })
+
   it('switches from XiaoX to public XiaoC without losing draft or history and keeps private tickets gated', async () => {
     const originalPath = location.pathname + location.search + location.hash
     const target = document.createElement('div')
