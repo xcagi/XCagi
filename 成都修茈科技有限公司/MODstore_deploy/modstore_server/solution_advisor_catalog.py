@@ -169,7 +169,10 @@ _SERVICE_CONTEXT = re.compile(r"试跑|试用|体验|演示|售后|保障|退款
 # customer examples and reconciliation tables, where they are operational data.
 _PLAN_CLAIM = re.compile(
     r"买断|定制(?:费用|收费|起价|起步|报价|价格|权益)|(?:套餐|两档|两种方案).{0,18}(?:价|权益|确认|核实)|"
-    r"(?:软件|标准版|AI).{0,8}(?:权益|永久|按量|另计|续费|余额|价格|收费)|"
+    r"(?:软件|标准版|AI).{0,8}(?:权益|永久|按量|另计|续费|续租费|余额|价格|收费)|"
+    r"(?:下面|以下|下列).{0,16}(?:官方(?:购买|付款|支付|下单|开通)?(?:入口|链接|页面)|(?:购买|付款|支付|下单|开通)(?:入口|链接|页面))|"
+    r"(?:\d+\s*天\s*(?:全功能)?体验(?:版)?|企业体验(?:版)?).{0,16}(?:[¥￥]\s*\d|\d+\s*元)|"
+    r"购买\s*(?:\d+\s*天\s*)?企业体验版?|/market/account-plans\b|"
     r"(?:权益|官网(?:价格|定价)|软件(?:目录|条款)).{0,30}(?:确认|核实|收录)|"
     r"(?:员工|Mod|插件|模块).{0,12}(?:标价|售价|报价).{0,10}(?:[¥￥]|\d+\s*元)|/pricing\.html",
     re.I,
@@ -285,7 +288,7 @@ def public_business_advice(model_text: str, question: str) -> str:
             level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
             while pending_headings and pending_headings[-1][0] >= level:
                 pending_headings.pop()
-            price_section = bool(_PRICE_HEADING.match(line))
+            price_section = bool(_PRICE_HEADING.match(line) or _PLAN_CLAIM.search(line))
             if not price_section and not _PLAN_CLAIM.search(line):
                 pending_headings.append((level, line))
             continue
