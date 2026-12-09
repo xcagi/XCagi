@@ -1,5 +1,5 @@
 {
-  "lines": 3012437,
+  "lines": 3012449,
   "updated": "2026-12-09",
-  "note": "恢复 4 个工作流员工公开标记、同步完整性 fixture/哈希及 changelog；按最新 main 重算基线，保持 ai_employee 分类（#998）"
+  "note": "工作流员工恢复在 #2005 后重算：4 个公开标记、完整性 fixture/哈希与 changelog；保持 ai_employee（#998）"
 }
