@@ -365,6 +365,11 @@ def test_catalog_category_readback_preserves_server_product_type(kind, category,
         "different_category",
         "duplicate",
         "unapproved_category",
+        "null_items",
+        "numeric_items",
+        "mixed_items",
+        "boolean_filtered_id",
+        "float_filtered_id",
     ],
 )
 def test_catalog_category_readback_rejects_incomplete_or_conflicting_receipts(case):
@@ -395,6 +400,15 @@ def test_catalog_category_readback_rejects_incomplete_or_conflicting_receipts(ca
         filtered.append(dict(row))
     elif case == "unapproved_category":
         filtered[0]["compliance_status"] = "pending"
+    elif case == "null_items":
+        initial = None
+    elif case == "numeric_items":
+        filtered = 17
+    elif case == "mixed_items":
+        initial.append("invalid")
+    elif case in {"boolean_filtered_id", "float_filtered_id"}:
+        initial[0]["id"] = 1
+        filtered[0]["id"] = True if case == "boolean_filtered_id" else 1.0
 
     def opener(request, timeout=0):
         return _Response(
@@ -437,3 +451,43 @@ def test_unreadable_http_error_body_preserves_http_status():
         publisher._request_json("https://store.example/catalog", opener=opener)
     assert "error response body unavailable" in str(exc.value)
     assert "private response bytes" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "ok,summary",
+    [
+        ("false", {"pass": True}),
+        (1, {"pass": True}),
+        (True, [1]),
+        (True, {"pass": "false"}),
+        (True, {"pass": 1}),
+        (True, {"pass": False}),
+    ],
+)
+def test_publish_rejects_nonboolean_or_malformed_review_receipt(tmp_path, signing_key, ok, summary):
+    package = tmp_path / "receipt-verifier-1.2.3.xcmod"
+    digest = _package(package, signing_key)
+    methods = []
+
+    def opener(request, timeout=0):
+        methods.append(request.get_method())
+        assert request.get_method() == "POST"
+        return _Response(
+            {
+                "ok": ok,
+                "package": {"sha256": digest},
+                "review": {"summary": summary},
+            }
+        )
+
+    with pytest.raises(publisher.PublishError, match="upload response"):
+        publisher.publish_package(
+            package,
+            base_url="https://store.example",
+            token="test-token",
+            source_repository="owner/repo",
+            source_sha="a" * 40,
+            workflow_run_id="12345",
+            opener=opener,
+        )
+    assert methods == ["POST"]

@@ -85,13 +85,14 @@ def upsert_catalog_item_from_xc_package_dict(
     pkg_id = str(r.get("id") or "").strip()
     if not pkg_id or not str(r.get("version") or "").strip():
         return
+    fields = _package_fields(r)
     row = session.query(CatalogItem).filter(CatalogItem.pkg_id == pkg_id).first()
     if not row:
         row = CatalogItem(pkg_id=pkg_id, author_id=author_id, is_public=False)
         session.add(row)
     elif author_id is not None:
         row.author_id = author_id
-    for key, value in _package_fields(r).items():
+    for key, value in fields.items():
         setattr(row, key, value)
 
 
@@ -137,6 +138,7 @@ def sync_packages_json_to_catalog_items(session, *, admin_user_id: int) -> Dict[
             continue
         try:
             candidate = _historical_candidate(rows)
+            fields = _package_fields(candidate)
         except ValueError as exc:
             errors.append(f"{pkg_id}: {exc}")
             continue
@@ -149,7 +151,7 @@ def sync_packages_json_to_catalog_items(session, *, admin_user_id: int) -> Dict[
                 pkg_id=pkg_id,
                 author_id=admin_user_id,
                 is_public=False,
-                **_package_fields(candidate),
+                **fields,
             )
             .on_conflict_do_nothing(index_elements=["pkg_id"])
             .returning(CatalogItem.id)

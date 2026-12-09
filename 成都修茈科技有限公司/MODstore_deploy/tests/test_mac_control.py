@@ -373,6 +373,13 @@ def test_event_cursor_pages_preserve_all_history_without_other_task_rows(factory
             assert current["cursor"] == events[-1]["id"]
             current = client.get(url, params={"after": current["cursor"]}).json()
         assert seen == expected
+        for after in (0, expected[min(199, len(expected) - 1)] if expected else 0):
+            probe = client.get(url, params={"after": after, "event_limit": 1}).json()
+            later = [event_id for event_id in expected if event_id > after]
+            assert [event["id"] for event in probe["events"]] == later[:1]
+            assert probe["has_more"] is (len(later) > 1)
+        for invalid_limit in (0, 201):
+            assert client.get(url, params={"event_limit": invalid_limit}).status_code == 422
         if expected:
             assert current["events"][-1]["detail"] == {"receipt": f"original-{count - 1}"}
             assert client.get(url, params={"after": expected[-1]}).json()["events"] == []

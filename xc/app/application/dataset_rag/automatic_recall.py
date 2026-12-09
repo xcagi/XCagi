@@ -69,8 +69,9 @@ def submit_dataset_query(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> F
             # Executor boundary: future.result() must re-raise every worker failure.
             try:
                 result = fn(*args, **kwargs)
-            except BaseException as exc:  # noqa: BLE001
+            except BaseException as exc:
                 future.set_exception(exc)
+                raise
             else:
                 future.set_result(result)
         finally:

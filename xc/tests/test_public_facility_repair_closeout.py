@@ -41,6 +41,7 @@ def test_public_facility_defect_and_receipt_closeout(tmp_path, monkeypatch):
 
     base = f"/api/mod/{MOD_ID}/workspace"
     with open_client() as client:
+
         def create(section, code, **data):
             return client.post(
                 f"{base}/{section}", json={"code": code, "title": section, "data": data}
@@ -49,7 +50,12 @@ def test_public_facility_defect_and_receipt_closeout(tmp_path, monkeypatch):
         def advance(section, code, revision, action="advance"):
             return client.patch(f"{base}/{section}/{code}/{action}", json={"revision": revision})
 
-        defect = dict(facility="F1", inspection_ref="I1", fault="漏水", reported="2027-01-02")
+        defect = {
+            "facility": "F1",
+            "inspection_ref": "I1",
+            "fault": "漏水",
+            "reported": "2027-01-02",
+        }
         first = create("defects", "D1", **defect)
         assert first.status_code == 201
         assert create("defects", "D1", **defect).json() == first.json()
@@ -57,12 +63,22 @@ def test_public_facility_defect_and_receipt_closeout(tmp_path, monkeypatch):
         assert create("defects", "D2", **{**defect, "fault": "锈蚀"}).status_code == 201
         assert create("defects", "D3", **{**defect, "facility": "F2"}).status_code == 201
         assert create("defects", "D4", **{**defect, "inspection_ref": "I2"}).status_code == 201
-        repair = dict(defect="D1", technician="T1", work="更换密封件", hours="2")
+        repair = {
+            "defect": "D1",
+            "technician": "T1",
+            "work": "更换密封件",
+            "hours": "2",
+        }
         assert create("repairs", "W1", **repair).status_code == 201
         assert create("repairs", "W2", **repair).status_code == 409
         assert advance("defects", "D1", 1).status_code == 200
         assert advance("repairs", "W1", 1).status_code == 200
-        evidence = dict(repair="W1", reviewer="R1", acceptance_ref="WRONG", checked="2027-01-03")
+        evidence = {
+            "repair": "W1",
+            "reviewer": "R1",
+            "acceptance_ref": "WRONG",
+            "checked": "2027-01-03",
+        }
         assert create("inspections", "E1", **evidence).status_code == 201
         assert create("inspections", "E2", **evidence).status_code == 409
         assert advance("repairs", "W1", 2).status_code == 409

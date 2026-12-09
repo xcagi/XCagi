@@ -718,6 +718,38 @@ it.each(['scope', 'run'])('does not apply an old read receipt after the %s chang
   expect(store.tasks[0].attention_state).toBe('result_unread')
 })
 
+it.each(['same-time', 'later', 'run', 'attempt', 'matching'])('checks the selected detail before applying a read receipt: %s', async (change) => {
+  setActivePinia(createPinia())
+  const store = useAgentTaskCenterStore()
+  const observed = { ...task, updated_at: '2026-12-09T00:00:00Z', result_read_version: 'A', attention_state: 'result_unread', unread_count: 1 }
+  store.tasks = [observed]
+  store.selectedTaskId = task.task_id
+  store.selectedTask = observed
+  let resolve!: (value: unknown) => void
+  apiMock.markTaskRead.mockReturnValueOnce(new Promise((r) => { resolve = r }))
+  const pending = store.markTaskRead(task.task_id, 'A')
+  const detail = {
+    ...observed,
+    result_read_version: ['same-time', 'later'].includes(change) ? 'B' : 'A',
+    updated_at: change === 'later' ? '2026-12-09T00:01:00Z' : observed.updated_at,
+    active_run_id: change === 'run' ? 'run-2' : observed.active_run_id,
+    attempt: change === 'attempt' ? 2 : observed.attempt,
+  }
+  store.selectedTask = detail
+  const receipt = { ...observed, attention_state: '', unread_count: 0 }
+  resolve({ success: true, data: receipt })
+  const result = await pending
+  if (change === 'matching') {
+    expect(result).toEqual(receipt)
+    expect(store.unreadCount).toBe(0)
+  } else {
+    expect(result).toBeUndefined()
+    expect(store.selectedTask).toEqual(detail)
+    expect(store.tasks[0]).toEqual(observed)
+    expect(store.unreadCount).toBe(1)
+  }
+})
+
 describe('shared office stream consistency', () => {
   class Stream {
     static current: Stream

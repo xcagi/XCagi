@@ -130,9 +130,13 @@ def active_plan_id_for_user(db: Any, user_id: int) -> str:
     try:
         from modstore_server.models import UserPlan
 
-        # SAVEPOINT：查询失败时只回滚嵌套事务，避免吞掉异常后污染外层事务
-        # （否则后续客服建会话 INSERT 会变成 InFailedSqlTransaction → 500）
-        nested = db.begin_nested() if hasattr(db, "begin_nested") else None
+        # PostgreSQL 查询出错需要 SAVEPOINT；SQLite 只读查询不应开启外层读事务，
+        # 否则后续写入会与后台提交互等。调用者已有事务仍由调用者管理。
+        bind = db.get_bind() if hasattr(db, "get_bind") else None
+        sqlite = getattr(getattr(bind, "dialect", None), "name", None) == "sqlite"
+        if sqlite and hasattr(db, "begin_nested"):
+            db.flush()  # 保留 begin_nested 的入口 flush；无待写对象时不建立物理事务。
+        nested = db.begin_nested() if hasattr(db, "begin_nested") and not sqlite else None
         try:
             row = (
                 db.query(UserPlan)

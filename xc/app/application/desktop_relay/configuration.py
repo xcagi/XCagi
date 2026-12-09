@@ -96,15 +96,18 @@ class RelayConfigStore:
         with self._lock:
             path = self.ports.path()
             payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-            # 只备份可解析的完整 JSON；损坏文件不能覆盖掉上一次的好备份。
+            # 同绑定才能回退。新绑定发布前必须清除不相容的旧备份；
+            # 清理失败直接阻断写入，不能在主文件损坏后复活上一身份。
             backup = path.with_name(path.name + ".bak")
-            try:
-                if path.is_file() and not path.is_symlink():
-                    raw = path.read_text(encoding="utf-8")
-                    if raw.strip() and isinstance(json.loads(raw), dict):
-                        self._write_atomic(backup, raw)
-            except (OSError, ValueError):
-                pass
+            base_url = self.ports.base_url()
+            binding = RelayBinding.from_config(data, base_url)
+            current = self._load(path)
+            if current is not None and RelayBinding.from_config(current, base_url) == binding:
+                self._write_atomic(backup, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
+            else:
+                saved = self._load(backup)
+                if saved is None or RelayBinding.from_config(saved, base_url) != binding:
+                    backup.unlink(missing_ok=True)
             self._write_atomic(path, payload)
 
     def update_if_current(self, expected: RelayBinding, changes: JsonObject) -> JsonObject | None:

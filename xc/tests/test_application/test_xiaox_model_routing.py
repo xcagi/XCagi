@@ -476,6 +476,52 @@ def test_old_pass_cannot_put_unsettled_route_back_into_new_pool(
     assert len(account.attempts) == 2
 
 
+@pytest.mark.parametrize("backup_state", ["missing", "pending"])
+@pytest.mark.parametrize("qualify", [False, True])
+def test_unsettled_primary_without_eligible_backup_blocks_new_task(
+    account, monkeypatch, backup_state, qualify
+):
+    primary, alternate, discovery = qualified_routes(account, monkeypatch)
+    unavailable = (primary, alternate) if backup_state == "pending" else (primary,)
+    if backup_state == "missing":
+        discovery.return_value = [("litellm", "team-model")]
+    for index, settings in enumerate(unavailable):
+        journal = settings.qualification_file.with_name("setup-attempt.json")
+        attempt = json.loads(journal.read_text())
+        attempt.update(
+            state="failed",
+            error_code="runtime_qualification_receipt_pending",
+            pending_request_id=("a" if index == 0 else "b") * 32,
+            pending_receipt_until=10_000_000_000,
+            qualified_at=None,
+        )
+        journal.write_text(json.dumps(attempt))
+        settings.require_qualified()  # The original PASS still exists.
+    account.receipt = {"client_request_id": "a" * 32, "state": "settling"}
+    originals = {
+        path: path.read_bytes()
+        for settings in (primary, alternate)
+        for path in (
+            settings.qualification_file,
+            settings.qualification_file.with_name("setup-attempt.json"),
+        )
+    }
+    calls = len(account.calls)
+    monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
+    with pytest.raises(configuration.RuntimeSetupError) as blocked:
+        configuration.get_account_runtime_settings(
+            "41", qualify=qualify, task_routing=True, routing_request=RoutingRequest("你好")
+        )
+    assert blocked.value.code == "runtime_qualification_receipt_pending"
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert len(account.attempts) == 2
+    assert all(call.method == "GET" for call in account.calls[calls:])
+    receipt_calls = [call for call in account.calls[calls:] if "/chat/requests/" in call.url.path]
+    assert [(call.method, call.url.path) for call in receipt_calls] == (
+        [("GET", "/api/llm/chat/requests/" + "a" * 32)] if qualify else []
+    )
+
+
 def test_unsettled_primary_does_not_authorize_an_unaffordable_backup(account, monkeypatch):
     qualified_routes(account, monkeypatch)
     failed = _pending_primary(account, monkeypatch)

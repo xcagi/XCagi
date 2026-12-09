@@ -356,7 +356,10 @@ def test_public_github_board_stale_then_recover(monkeypatch):
     asyncio.run(run())
 
 
-def test_public_github_board_recent_timeout_keeps_issue_lists_and_recovers(monkeypatch):
+@pytest.mark.parametrize("timeout_kind", ["transport", "overall"])
+def test_public_github_board_recent_timeout_keeps_issue_lists_and_recovers(
+    monkeypatch, timeout_kind
+):
     import asyncio
     import time
 
@@ -365,6 +368,16 @@ def test_public_github_board_recent_timeout_keeps_issue_lists_and_recovers(monke
     from modstore_server import public_action_board as board
 
     async def run():
+        deadline = None
+        original_timeout = asyncio.timeout
+
+        def remember_timeout(seconds):
+            nonlocal deadline
+            deadline = original_timeout(seconds)
+            return deadline
+
+        if timeout_kind == "overall":
+            monkeypatch.setattr(board.asyncio, "timeout", remember_timeout)
         monkeypatch.setattr(board, "_github_issue_lock", asyncio.Lock())
         monkeypatch.setattr(board, "_github_issue_cache", None)
         monkeypatch.setattr(board, "_github_issue_expires", 0.0)
@@ -381,6 +394,10 @@ def test_public_github_board_recent_timeout_keeps_issue_lists_and_recovers(monke
             nonlocal recent_calls
             recent_calls += 1
             if recent_calls == 1:
+                if timeout_kind == "overall":
+                    assert deadline is not None
+                    deadline.reschedule(asyncio.get_running_loop().time())
+                    await asyncio.sleep(0)
                 raise httpx.ReadTimeout("recent activity slow")
             return [
                 {
