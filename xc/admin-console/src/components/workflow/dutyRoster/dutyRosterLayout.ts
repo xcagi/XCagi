@@ -22,11 +22,11 @@ export function createDutyRosterLayout(flowNodes: Ref<Node[]>, flowEdges: Ref<Ed
       const { positions, width, height } = computeGridLayout(
         children.map((c) => c.id),
         {
-          cols: DEPT_INNER_COLS,
+          cols: Math.max(1, Math.min(DEPT_INNER_COLS, children.length)),
           cellWidth: NODE_W,
           cellHeight: NODE_H,
-          gapX: 10,
-          gapY: 10,
+          gapX: 28,
+          gapY: 28,
           paddingX: 12,
           paddingY: 30,
           paddingBottom: 12,
@@ -49,13 +49,13 @@ export function createDutyRosterLayout(flowNodes: Ref<Node[]>, flowEdges: Ref<Ed
       }
     }
 
-    const colWidths = [0, 1, 2].map((c) =>
+    const colWidths = Array.from({ length: DEPT_OUTER_COLS }, (_, c) => c).map((c) =>
       Math.max(
         280,
         ...groupIds.filter((_, i) => i % DEPT_OUTER_COLS === c).map((gid) => boxSizes.get(gid)!.w),
       ),
     )
-    const rowHeights = [0, 1].map((r) =>
+    const rowHeights = Array.from({ length: Math.ceil(groupIds.length / DEPT_OUTER_COLS) }, (_, r) => r).map((r) =>
       Math.max(
         180,
         ...groupIds
@@ -75,6 +75,10 @@ export function createDutyRosterLayout(flowNodes: Ref<Node[]>, flowEdges: Ref<Ed
       if (group) group.position = { x, y }
     })
 
+    // Keep cards above relationship paths/labels, including edges within groups.
+    for (const node of rawNodes) {
+      if (node.type !== 'group') node.zIndex = 2
+    }
     flowNodes.value = rawNodes
     flowEdges.value = rawEdges
   }

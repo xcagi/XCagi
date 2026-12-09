@@ -155,7 +155,8 @@ vi.mock('@/utils/adminConsoleUrl', () => ({
   isAdminConsoleSpa: () => adminShell.enabled,
 }))
 
-vi.mock('@/constants/adminOperatorNav', () => ({
+vi.mock('@/constants/adminOperatorNav', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/constants/adminOperatorNav')>()),
   ADMIN_OPERATOR_BRAND_SUBTITLE: '运维管理',
   ADMIN_OPERATOR_HOME_ROUTE: 'admin-home',
 }))

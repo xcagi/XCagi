@@ -175,3 +175,50 @@ def test_real_cleanup_preserves_failed_apply_transaction(tmp_path, rollback_stat
         recovery = backup / "recovery-test/mods-update-state/plan.json"
         assert recovery.read_text() == "preserve original transaction"
         assert (backup / ".recovery-required").is_file()
+
+
+@pytest.mark.parametrize(
+    "skip,has_manifest,pip_exit,expected,called",
+    [("0", True, 0, 0, True), ("0", True, 23, 1, True),
+     ("1", False, 23, 0, False), ("0", False, 0, 1, False)],
+)
+def test_service_requirements_respect_skip_and_fail_closed(
+    tmp_path, skip, has_manifest, pip_exit, expected, called
+):
+    source = (Path(__file__).resolve().parents[2] / "scripts/deploy/fhd-apply-release.sh").read_text()
+    match = re.search(
+        r'^install_service_requirements\(\) \{\n.*?^\}\n\n'
+        r'if \[\[ "\$\{FHD_SKIP_PIP:-0\}" != "1" \]\]; then\n'
+        r'  install_service_requirements\nfi$',
+        source, re.M | re.S,
+    )
+    assert match is not None
+    assert "sync_orm_schema.py" not in source
+    manifest = tmp_path / "requirements.txt"
+    if has_manifest:
+        manifest.write_text("# fixture\n")
+    trace = tmp_path / "trace"
+    interpreter = tmp_path / "service-python"
+    interpreter.write_text(
+        "#!/bin/bash\nprintf '%s\\n' \"$@\" > "
+        + shlex.quote(str(trace)) + f"\nexit {pip_exit}\n"
+    )
+    interpreter.chmod(0o700)
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            f"DEPLOY_ROOT={shlex.quote(str(tmp_path))}",
+            f"FHD_SERVICE_PYTHON={shlex.quote(str(interpreter))}",
+            f"FHD_SKIP_PIP={skip}",
+            "log() { :; }",
+            "deploy_emit() { :; }",
+            match.group(0),
+        ]
+    )
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert trace.exists() is called
+    if called:
+        assert trace.read_text().splitlines() == [
+            "-m", "pip", "install", "--quiet", "--no-cache-dir", "-r", str(manifest),
+        ]
