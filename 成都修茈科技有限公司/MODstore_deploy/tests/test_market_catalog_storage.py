@@ -10,8 +10,13 @@ from modstore_server.models import CatalogItem, Purchase, User, get_session_fact
 
 
 def test_named_host_foundation_download_precedes_item_id_route(
-    client, auth_headers, monkeypatch, tmp_path
+    request, monkeypatch, tmp_path
 ):
+    # Resolve client/auth only after isolating the fixed host foundation package ID.
+    monkeypatch.setenv("MODSTORE_PYTEST_USE_SQLITE", "1")
+    monkeypatch.setenv("MODSTORE_DB_PATH", str(tmp_path / "host-foundation.db"))
+    client = request.getfixturevalue("client")
+    auth_headers = request.getfixturevalue("auth_headers")
     from modstore_server.host_foundation_pack import (
         BUNDLE_ARCHIVE_NAME,
         HOST_FOUNDATION_EMPLOYEE_PACK_ID,
