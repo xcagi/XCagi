@@ -46,7 +46,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
     )
     assert dispatch["env"]["SOURCE_SHA"] == "${{ steps.publish_candidate.outputs.source_sha }}"
     gh = tmp_path / "gh"
-    gh.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$ARGV_LOG"\n')
+    gh.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$ARGV_LOG"\nprintf \'%s\\n\' \'{"workflow_run_id":123}\'\n')
     gh.chmod(0o700)
     argv_log = tmp_path / "argv"
     summary = tmp_path / "summary"
@@ -55,6 +55,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "ARGV_LOG": str(argv_log),
         "GITHUB_STEP_SUMMARY": str(summary),
+        "GITHUB_OUTPUT": str(tmp_path / "outputs"),
         "REPO": "example/test",
         "APPROVED_IOS_VERSIONS": mapping,
         "PRODUCT_VERSION": product,
@@ -63,30 +64,22 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
     }
     subprocess.run(["bash", "-c", dispatch["run"]], env=env, cwd=ROOT, check=True)
     argv = argv_log.read_text().splitlines()
-    assert argv[:7] == [
-        "workflow",
-        "run",
-        "build-all-packages.yml",
-        "--repo",
-        "example/test",
-        "--ref",
-        "main",
+    assert (tmp_path / "outputs").read_text().splitlines() == ["run_id=123"]
+    assert argv[:8] == [
+        "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
+        "repos/example/test/actions/workflows/build-all-packages.yml/dispatches", "-f", "ref=main",
     ]
-    assert argv[7:13] == [
-        "-f",
-        f"version={product}",
-        "-f",
-        f"source_sha={SOURCE}",
-        "-f",
-        "ios_signing_mode=xcode-managed",
+    assert argv[8:14] == [
+        "-f", f"inputs[version]={product}", "-f", f"inputs[source_sha]={SOURCE}",
+        "-f", "inputs[ios_signing_mode]=xcode-managed",
     ]
-    assert argv[-2:] == ["-f", f"windows_signing_mode={windows_mode or 'unsigned'}"]
+    assert argv[-2:] == ["-f", f"inputs[windows_signing_mode]={windows_mode or 'unsigned'}"]
     if expected is None:
-        assert argv[13:-2] == []
+        assert argv[14:-2] == []
         assert "iOS BLOCKED" in summary.read_text()
     else:
         marketing, build = _derived(product) if expected == "derive" else expected
-        assert argv[13:-2] == ["-f", f"ios_marketing_version={marketing}", "-f", f"ios_build_number={build}"]
+        assert argv[14:-2] == ["-f", f"inputs[ios_marketing_version]={marketing}", "-f", f"inputs[ios_build_number]={build}"]
         assert "BLOCKED" not in summary.read_text()
 
 
