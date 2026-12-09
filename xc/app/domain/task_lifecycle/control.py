@@ -70,6 +70,14 @@ def empty_body() -> dict[str, Any]:
     }
 
 
+def decode_lifecycle_body(payload: str | None) -> dict[str, Any]:
+    """Decode a lifecycle row, preserving the legacy missing-row default."""
+    if payload is None:
+        return empty_body()
+    loaded = json.loads(payload)
+    return loaded if isinstance(loaded, dict) else empty_body()
+
+
 def remember(
     body: dict[str, Any], *, at: str, source: str, target: str, code: str, actor: str
 ) -> None:
@@ -130,10 +138,7 @@ class SessionBook:
             ),
             {"m": module, "t": tenant, "id": task_id},
         ).first()
-        if row is None:
-            return empty_body()
-        loaded = json.loads(row[0])
-        return loaded if isinstance(loaded, dict) else empty_body()
+        return decode_lifecycle_body(row[0] if row is not None else None)
 
     def put(self, module: str, tenant: str, task_id: str, body: dict[str, Any]) -> None:
         payload = json.dumps(body, ensure_ascii=False, sort_keys=True)

@@ -353,3 +353,67 @@ def test_legacy_utc_timestamp_expires_at_exact_boundary():
     started = "2026-01-02T03:04:05"
     assert not approval_deadline_elapsed(started, "2026-01-02T11:04:05.999999+08:00", 1)
     assert approval_deadline_elapsed(started, "2026-01-02T11:04:06+08:00", 1)
+
+
+def test_sql_expiry_scan_batches_lifecycle_reads(tmp_path):
+    import json
+
+    from sqlalchemy import event, text
+
+    from app.application.agent_orchestrator.task_execution_sql_repository import expire_sql_approvals
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.domain.task_lifecycle.control import SessionBook
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'approval-scan.db'}")
+    try:
+        factory = sessionmaker(bind=engine)
+        queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+        queue._ensure_schema()
+        recent = "2026-12-09T11:00:00+00:00"
+        current = "2026-12-09T12:00:00+00:00"
+        records = [
+            {
+                "run_id": f"run-{i}",
+                "task_id": f"task-{i}",
+                "user_id": "owner",
+                "tenant_id": f"tenant-{i % 2}",
+                "state": "waiting_approval",
+                "available_at": recent,
+                "created_at": recent,
+                "updated_at": recent,
+            }
+            for i in range(5000)
+        ]
+        with factory.begin() as db:
+            db.execute(AgentTaskExecutionRecord.__table__.insert(), records)
+            db.execute(
+                text(
+                    "INSERT INTO task_lifecycle_records(module, tenant_id, task_id, body_json) "
+                    "VALUES ('agent', :tenant, :run, :body)"
+                ),
+                [
+                    {
+                        "tenant": row["tenant_id"],
+                        "run": row["run_id"],
+                        "body": json.dumps({"approval_requested_at": recent}),
+                    }
+                    for row in records
+                ],
+            )
+        selects = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def count_select(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                selects.append(statement)
+
+        with factory.begin() as db:
+            assert not expire_sql_approvals(db, SessionBook(db), current, timeout_seconds=86400)
+        assert len(selects) <= 10
+        with factory() as db:
+            assert (
+                db.query(AgentTaskExecutionRecord).filter_by(state="waiting_approval").count()
+                == 5000
+            )
+    finally:
+        engine.dispose()

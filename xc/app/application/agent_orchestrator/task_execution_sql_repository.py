@@ -72,6 +72,37 @@ def fence_unleased_observation(db: Session, run_id: str) -> bool:
     return query.first() is None
 
 
+def _approval_scan_bodies(db: Session) -> dict[tuple[str, str], str | None]:
+    """Read the original lifecycle payloads for waiting queue rows in one query."""
+    from sqlalchemy import column, func, table
+
+    from app.db.models.agent import AgentTaskExecutionRecord as Record
+
+    lifecycle = table(
+        "task_lifecycle_records",
+        column("module"),
+        column("tenant_id"),
+        column("task_id"),
+        column("body_json"),
+    )
+    tenant = func.coalesce(Record.tenant_id, "")
+    return {
+        (str(tenant_id or ""), str(run_id)): payload
+        for run_id, tenant_id, payload in (
+            db.query(Record.run_id, Record.tenant_id, lifecycle.c.body_json)
+            .select_from(Record)
+            .outerjoin(
+                lifecycle,
+                (lifecycle.c.module == "agent")
+                & (lifecycle.c.tenant_id == tenant)
+                & (lifecycle.c.task_id == Record.run_id),
+            )
+            .filter(Record.state.in_(tuple(APPROVAL_STATES)))
+            .all()
+        )
+    }
+
+
 def expire_sql_approvals(
     db: Session,
     book: Any,
@@ -88,7 +119,7 @@ def expire_sql_approvals(
         SQLAlchemyAgentRunRepository,
     )
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
-    from app.domain.task_lifecycle.control import remember
+    from app.domain.task_lifecycle.control import decode_lifecycle_body, remember
 
     has_runs: bool | None = None
     elapsed = False
@@ -109,13 +140,26 @@ def expire_sql_approvals(
         # commit. Own the outer write transaction before SAVEPOINT to avoid
         # releasing the first savepoint committing the expiry early.
         connection.exec_driver_sql("BEGIN IMMEDIATE")
+    prefetched = _approval_scan_bodies(db) if candidate is None and rows else {}
     for record in rows:
-        body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
+        key = (str(record.tenant_id or ""), str(record.run_id))
+        body = (
+            decode_lifecycle_body(prefetched[key]) if key in prefetched else book.get("agent", *key)
+        )
         started = approval_request_time(body, record.updated_at)
         if not approval_deadline_elapsed(
             started, current, timeout_seconds, expiry_scan=candidate is None
         ):
             continue
+        if key in prefetched:
+            # A PostgreSQL writer may have changed the lifecycle after the
+            # scan. Re-read before attempting the original fenced transition.
+            body = book.get("agent", *key)
+            started = approval_request_time(body, record.updated_at)
+            if not approval_deadline_elapsed(
+                started, current, timeout_seconds, expiry_scan=True
+            ):
+                continue
         elapsed = True
         # Xiaox parents park on delegated receipts, clarification or a
         # paused turn. Their child approval owns the human deadline. Read
