@@ -186,8 +186,12 @@ class HybridRetriever:
         self._vector_weight = _non_negative(vector_weight, self.DEFAULT_VECTOR_WEIGHT)
         self._keyword_weight = _non_negative(keyword_weight, self.DEFAULT_KEYWORD_WEIGHT)
         # Explicit single-channel modes retain their existing weight contract.
-        self._keyword_enabled = self._mode == "keyword" or (self._mode == "hybrid" and self._keyword_weight > 0)
-        self._vector_enabled = self._mode == "vector" or (self._mode == "hybrid" and self._vector_weight > 0)
+        self._keyword_enabled = self._mode == "keyword" or (
+            self._mode == "hybrid" and self._keyword_weight > 0
+        )
+        self._vector_enabled = self._mode == "vector" or (
+            self._mode == "hybrid" and self._vector_weight > 0
+        )
         self._chunks: list[RetrievedChunk] = []
         self._bm25 = BM25()
         self._embeddings: list[list[float]] = []

@@ -1,7 +1,7 @@
 {
   "id": "public-facility-operations-industry",
   "name": "公共设施运营行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "独立基础配置；专业模块为待交付合同，非可执行功能。",
   "primary": false,
@@ -156,6 +156,11 @@
             "section": "repairs",
             "field": "defect"
           }
+        ],
+        "unique_fields": [
+          "facility",
+          "inspection_ref",
+          "fault"
         ]
       },
       {
@@ -233,7 +238,8 @@
         ],
         "unique_fields": [
           "repair"
-        ]
+        ],
+        "allow_cancel_booking": true
       }
     ]
   }

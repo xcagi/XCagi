@@ -120,6 +120,7 @@ WEB_COMMANDS = [
         "src/views/KellaiModule.test.ts",
         "src/api/kellaiBinding.test.ts",
         "src/stores/agentTaskCenter.test.ts",
+        "src/composables/chatWorkflowPanel/usePhoneAgentPolling.test.ts",
         "--maxWorkers=2",
     ],
     [
