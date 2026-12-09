@@ -10,7 +10,9 @@ from app.infrastructure.memory import semantic_projection
 
 
 @pytest.mark.parametrize("space", ["semantic", "legacy_hash"])
-@pytest.mark.parametrize("prefix", \n    ["personal-memory:v1:", "enterprise-memory:v1:", "global-preference:v1:"],\n)
+@pytest.mark.parametrize("prefix", 
+    ["personal-memory:v1:", "enterprise-memory:v1:", "global-preference:v1:"],
+)
 @pytest.mark.parametrize("top_k", [1, 3])
 def test_governed_recall_filters_before_limit(monkeypatch, space, prefix, top_k):
     owner = prefix + "fixture"
