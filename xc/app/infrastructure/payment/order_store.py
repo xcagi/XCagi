@@ -7,12 +7,14 @@ import json
 import logging
 import os
 import threading
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_data_dir
+from app.utils.process_lock import exclusive_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +26,16 @@ def order_store_path() -> Path:
     if custom:
         return Path(custom)
     return Path(get_data_dir()) / "model_payment_orders.json"
+
+
+@contextmanager
+def _write_lock() -> Iterator[None]:
+    # The sidecar must survive atomic replacement of the JSON ledger.
+    path = order_store_path().absolute()
+    with _lock, exclusive_file_lock(
+        str(path) + ".lock", blocking=True, timeout=30, reject_symlink=True
+    ):
+        yield
 
 
 def _utc_iso() -> str:
@@ -92,7 +104,7 @@ def record_checkout_pending(
     tenant_id: int | None = None,
 ) -> None:
     """预下单成功后写入待支付订单。"""
-    with _lock:
+    with _write_lock():
         data = _load()
         orders: dict[str, Any] = data["orders"]
         row: dict[str, Any] = {
@@ -134,7 +146,7 @@ def apply_notify_paid(
     marked_paid | already_paid | fulfillment_pending | unknown_order | amount_mismatch | trade_mismatch
     | invalid_notify | reconciliation_required
     """
-    with _lock:
+    with _write_lock():
         data = _load()
         orders: dict[str, Any] = data["orders"]
         if not out_trade_no.strip() or not trade_no.strip() or not total_amount.strip():
@@ -441,7 +453,7 @@ def update_order_status(
     """原地更新订单状态（closed / refunded 等）。找不到返回 None。"""
     if not out_trade_no:
         return None
-    with _lock:
+    with _write_lock():
         data = _load()
         orders: dict[str, Any] = data.setdefault("orders", {})
         o = orders.get(out_trade_no)
@@ -501,7 +513,7 @@ def reserve_refund_attempt(
 
     No provider request may be made unless this durable claim is committed.
     Pending or unknown provider outcomes cannot be auto-replayed. This is a
-    single-process JSON legacy safeguard, not PostgreSQL multi-process safety.
+    single-host JSON legacy safeguard, not PostgreSQL transaction safety.
     """
     if (
         not out_trade_no
@@ -511,7 +523,7 @@ def reserve_refund_attempt(
         or amount_cents <= 0
     ):
         return "refund_request_invalid", None
-    with _lock:
+    with _write_lock():
         state = _load()
         order = state["orders"].get(out_trade_no)
         if not isinstance(order, dict):
@@ -552,7 +564,7 @@ def observe_refund_provider_result(
     *, out_trade_no: str, out_request_no: str, provider_reported_success: bool
 ) -> bool:
     """Persist an observation, never confuse provider response with settlement."""
-    with _lock:
+    with _write_lock():
         state = _load()
         order = state["orders"].get(out_trade_no)
         attempt = (
@@ -585,7 +597,7 @@ def confirm_refund_from_provider_query(
     certify bank settlement or financial profit; independent external evidence
     is still required for those claims.
     """
-    with _lock:
+    with _write_lock():
         state = _load()
         order = state["orders"].get(out_trade_no)
         attempt = (
