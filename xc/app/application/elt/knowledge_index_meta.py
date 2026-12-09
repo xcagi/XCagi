@@ -9,14 +9,14 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 def _knowledge_index_meta(kb_receipt: dict[str, Any], tenant_id: int | str) -> dict[str, Any]:
     """Only the target document's committed receipt can establish vector coverage."""
-    rag_enabled = None
+    rag_enabled: bool | None = None
     try:
         from app.infrastructure.rag import is_rag_enabled
 
         rag_enabled = bool(is_rag_enabled())
     except RECOVERABLE_ERRORS:
         pass
-    meta = {
+    meta: dict[str, Any] = {
         "rag_enabled": rag_enabled,
         "embedding_count": None,
         "embedding_chunk_count": None,

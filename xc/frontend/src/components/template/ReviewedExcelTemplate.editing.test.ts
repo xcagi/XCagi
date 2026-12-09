@@ -145,10 +145,10 @@ describe('档案版本下载与入库状态', () => {
     expect(wrapper.get('[role=alert]').text()).toBe('原件已隔离')
   })
 
-  it('保存模板后展示审批等待与真实入库进度', async () => {
+  it.each([false, true])('保存模板后展示审批等待与真实入库进度（历史回执=%s）', async (legacy) => {
     mockClassifications({ 'intake.xlsx': classification('intake.xlsx', [sheet([region('A1:B2')])]) })
     api.confirmClassification.mockResolvedValue({ version: 'v2', confirmed: true, sheets: [sheet([region('A1:B2')])] })
-    elt.autoIngestProgress.mockResolvedValue({ status: 'running', kb_progress: { stage: 'embedding', pct: 40, message: '写入知识库', document_written: true, embedding_count: 2, index_status: 'complete', rag_enabled: true }, business_progress: { stage: 'queued', pct: 0, message: '排队' } })
+    elt.autoIngestProgress.mockResolvedValue({ status: 'running', kb_progress: { stage: 'embedding', pct: 40, message: legacy ? '文档已写入；向量索引已建立' : '写入知识库', document_written: true, embedding_count: 2, ...(legacy ? {} : { index_status: 'complete' as const }), rag_enabled: true }, business_progress: { stage: 'queued', pct: 0, message: '排队' } })
     api.previewReviewedIntake.mockResolvedValue({ intake: { run_id: 'run-intake', mod_id: '', candidate_sha256: 'candidate',
       knowledge: { action: 'new', documents: 1 }, business: { id: 'run-intake', target_type: 'knowledge', status: 'preview_ready', preview_revision: 'revision', summary: { new: 1, update: 0, skip: 0, error: 0 } } } })
     api.saveReviewedExcel.mockResolvedValue({ template_id: 'template-intake', auto_ingest: { success: true, batch_id: 'batch-intake', status: 'awaiting_approval' } })
@@ -165,7 +165,11 @@ describe('档案版本下载与入库状态', () => {
     expect(wrapper.text()).toContain('已提交审批工作台')
     expect(wrapper.text()).toContain('batch-intake')
     expect(wrapper.text()).toContain('文档已写入')
-    expect(wrapper.text()).toContain('文档分块向量 2')
+    expect(wrapper.text()).toContain(legacy ? '文档分块向量 待核对' : '文档分块向量 2')
+    if (legacy) {
+      expect(wrapper.text()).toContain('历史向量回执未核验')
+      expect(wrapper.text()).not.toContain('向量索引已建立')
+    }
     expect(elt.autoIngestProgress).toHaveBeenCalledWith('batch-intake')
     expect(wrapper.get('[aria-label="自动入库真实进度"]').text()).toContain('排队')
   })
