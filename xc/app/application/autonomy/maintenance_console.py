@@ -60,7 +60,9 @@ def api(method, path):
             allow_redirects=False,
         )
         if not 200 <= response.status_code < 300:
-            raise ValueError(f"维护执行服务返回错误（{response.status_code}）")
+            raise requests.HTTPError(
+                f"维护执行服务返回错误（{response.status_code}）", response=response
+            )
         return response.json()
 
 
@@ -82,15 +84,28 @@ def snapshot():
     rows = []
     for kind, job in configured.items():
         data = api("GET", f"job/{job}/executions?max=20")
-        for item in data.get("executions", []):
+        if not isinstance(data, dict) or not isinstance(data.get("executions"), list):
+            raise requests.RequestException("维护执行列表回执无效")
+        for item in data["executions"]:
+            raw_id = item.get("id") if isinstance(item, dict) else None
+            try:
+                execution_id = int(str(raw_id))
+            except ValueError as exc:
+                raise requests.RequestException("维护执行记录缺少有效编号") from exc
+            if execution_id < 1:
+                raise requests.RequestException("维护执行记录缺少有效编号")
+            started = item.get("date-started") or {}
+            ended = item.get("date-ended") or {}
+            if not isinstance(started, dict) or not isinstance(ended, dict):
+                raise requests.RequestException("维护执行记录时间回执无效")
             rows.append(
                 {
-                    "id": str(item["id"]),
+                    "id": str(execution_id),
                     "action": kind,
                     "label": LABELS[kind],
                     "status": item.get("status", "unknown"),
-                    "started_at": (item.get("date-started") or {}).get("date"),
-                    "ended_at": (item.get("date-ended") or {}).get("date"),
+                    "started_at": started.get("date"),
+                    "ended_at": ended.get("date"),
                     "recovery": "unverified",
                 }
             )

@@ -372,11 +372,16 @@ jobs:
             (.windows_interim_release | (.test_only != true or .version != $v)) and
             ([.release_history[0].deliveries[]? | select(.channel == "stable-ota" and .state == "withdrawn")] | length == 0)
           ' xc/config/download_release.json >/dev/null
+          manifest_channel_args=(--official-download-only)
           if [[ -n "${XCAGI_UPDATE_ED25519_PRIVATE_KEY:-}" ]]; then
             python3 xc/scripts/package/stage_desktop_ota.py \
               --artifacts artifacts --stage "$stage" --version "$VERSION" --sha "$RELEASE_SHA" \
               --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --built-at "$BUILT_AT"
+            test -s "$stage/latest.yml"
+            test -s "$stage/latest-mac.yml"
+            manifest_channel_args=(--auto-update-base "https://xiu-ci.com/xcagi-v${VERSION}")
           else
+            [[ ! -e "$stage/latest.yml" && ! -e "$stage/latest-mac.yml" ]]
             echo "::warning::XCAGI_UPDATE_ED25519_PRIVATE_KEY 未配置，本次跳过桌面 OTA feed 签名；官网安装包照常发布。"
             echo "桌面 OTA feed 未更新：缺少 Ed25519 签名私钥。" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -400,7 +405,7 @@ jobs:
           fi
           python3 xc/scripts/package/generate-download-manifest.py \
             --version "$VERSION" --generated-at "$BUILT_AT" \
-            --auto-update-base "https://xiu-ci.com/xcagi-v${VERSION}" \
+            "${manifest_channel_args[@]}" \
             --release-dir stage \
             --release-subdir "xcagi-v${VERSION}" \
             --git-sha "$RELEASE_SHA" \
@@ -498,11 +503,10 @@ jobs:
             ssh "${SSH_OPTS[@]}" "$remote" "mkdir -p '$stable/enterprise'"
           fi
           # Include each existing website consumer in the durable transaction.
-          printf '%s\n' "$official/manifest.json" "$official/download-release.json" \
-            "$stable/download-release.json" > stage/targets
+          printf '%s\n' "$official/manifest.json" "$official/download-release.json" > stage/targets
           if [[ "$ota" == 1 ]]; then
-            printf '%s\n' "$stable/manifest.json" "$stable/enterprise/latest.yml" \
-              "$stable/enterprise/latest-mac.yml" >> stage/targets
+            printf '%s\n' "$stable/download-release.json" "$stable/manifest.json" \
+              "$stable/enterprise/latest.yml" "$stable/enterprise/latest-mac.yml" >> stage/targets
           fi
           export XCMAX_PUBLIC_SITE_LIVE_ROOTS="${SITE_ROOT:-/opt/xcmax/current/成都修茈科技有限公司}"
           python3 xc/scripts/release/public_site_pointer_targets.py > stage/site-targets
@@ -552,6 +556,8 @@ jobs:
           curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/xcagi-v${VERSION}/manifest.json?run=$cache_key" \
             | cmp - "stage/xcagi-v${VERSION}/manifest.json"
           if [[ "$ota" == 1 ]]; then
+            curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/releases/stable/download-release.json?run=$cache_key" \
+              | cmp - stage/download-release.json
             curl -fsSL --retry 3 --max-time 60 "https://xiu-ci.com/releases/stable/manifest.json?run=$cache_key" \
               | cmp - "stage/xcagi-v$VERSION/manifest.json"
             for feed in latest.yml latest-mac.yml; do

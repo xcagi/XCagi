@@ -24,7 +24,13 @@ vi.mock('../composables/agent/useCorpAgentEngine', () => ({
         return
       }
       store.addMessage({ id: 'corp-msg-1', role: 'user', content: question, timestamp: 1 })
-      store.addMessage({ id: 'corp-msg-2', role: 'assistant', content: '您可以先了解考勤整理。', timestamp: 2 })
+      if (question === '食品厂方案') {
+        store.addMessage({ id: 'corp-msg-2', role: 'assistant', timestamp: 2,
+          content: '先试生产批次。\n## 系统配置清单\n\n**系统 MOD**\n- MES 生产执行管理 · 待核实\n\n## 实施明细\n\n1. 核对工单',
+          manifestRequirements: question })
+      } else {
+        store.addMessage({ id: 'corp-msg-2', role: 'assistant', content: '您可以先了解考勤整理。', timestamp: 2 })
+      }
     },
     runIntakeTask: vi.fn(),
   }),
@@ -140,11 +146,20 @@ describe('public reception', () => {
       expect(applyAdvisorSummary).toHaveBeenCalledWith(fullPlan)
 
       const source = '每天按订单号核对回款'
-      store.updateLastMessage({ content: '小X建议：选用系统包 package-v2', manifestRequirements: source })
+      store.updateLastMessage({ content: '先试一张订单。\n\n预算 2 万元，具体费用待报价。\n\n## 实施明细\n\n1. 核对回款\n2. 记录差额\n\n<em>待复核</em>', manifestRequirements: source })
       await nextTick()
+      for (const selector of ['.career-advisor-bubble .career-advisor-markdown', '.career-advisor-suggestion']) {
+        const body = wrapper.get(selector)
+        expect(body.findAll(':scope > p').map(p => p.text())).toEqual(['先试一张订单。', '预算 2 万元，具体费用待报价。'])
+        const appendix = body.get<HTMLDetailsElement>('details')
+        expect(appendix.element.open).toBe(false)
+        expect(appendix.get('summary').text()).toBe('实施明细')
+        expect(appendix.findAll('li').map(li => li.text())).toEqual(['核对回款', '记录差额'])
+        expect(appendix.find('em').exists()).toBe(false)
+      }
       await wrapper.get('.career-advisor-solution-body button').trigger('click')
       expect(wrapper.find('#advisor-plan-summary').exists()).toBe(false)
-      expect(wrapper.get('.career-advisor-plan .career-advisor-markdown').text()).toContain('小X建议：选用系统包 package-v2')
+      expect(wrapper.get<HTMLDetailsElement>('.career-advisor-plan details').element.open).toBe(false)
       expect(wrapper.get('.career-advisor-plan button[type="submit"]').text()).toBe('继续获取正式报价')
       expect(applyAdvisorSummary).toHaveBeenCalledTimes(1)
       await wrapper.get('.career-advisor-plan').trigger('submit')
@@ -155,6 +170,39 @@ describe('public reception', () => {
       await revise.trigger('click')
       expect(wrapper.find('.career-advisor-plan').exists()).toBe(false)
       expect(applyAdvisorSummary).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      delete window.XcContactIntake
+      history.replaceState({}, '', originalPath)
+      target.remove()
+    }
+  })
+
+  it('automatically opens the configuration dialog for a new plan and preserves the quote handoff', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.append(target)
+    history.replaceState({}, '', '/solutions.html')
+    const { wrapper, store } = visit()
+    const applyAdvisorSummary = vi.fn(() => true)
+    window.XcContactIntake = { applyDraft: vi.fn(), applyAdvisorSummary } as unknown as XcContactIntake
+    try {
+      await wrapper.get('#career-advisor-input').setValue('食品厂方案')
+      await wrapper.get('#career-advisor-input').trigger('keydown', { key: 'Enter' })
+      await vi.waitFor(() => expect(wrapper.get('dialog').attributes('open')).toBeDefined())
+      expect(wrapper.get('dialog').text()).toContain('MES 生产执行管理')
+      expect(wrapper.get('.career-advisor-bubble .career-advisor-markdown').text()).not.toContain('MES 生产执行管理')
+      await wrapper.get('dialog [aria-label="关闭系统配置"]').trigger('click')
+      expect(wrapper.find('dialog').exists()).toBe(false)
+      await wrapper.get('.career-advisor-bubble .career-configuration-open').trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('dialog').attributes('open')).toBeDefined())
+      await wrapper.get('dialog .career-advisor-send').trigger('click')
+      expect(wrapper.find('dialog').exists()).toBe(false)
+      expect(applyAdvisorSummary).not.toHaveBeenCalled()
+      await wrapper.get('.career-advisor-plan').trigger('submit')
+      expect(applyAdvisorSummary).toHaveBeenCalledWith('食品厂方案', 'workflow')
+      expect(store.messages.at(-1)?.manifestRequirements).toBe('食品厂方案')
     } finally {
       wrapper.unmount()
       delete window.XcContactIntake

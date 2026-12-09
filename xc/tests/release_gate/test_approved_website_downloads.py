@@ -294,7 +294,8 @@ def test_real_workflow_reconciles_approved_builds_and_only_releases_credentials_
     gate = next(i for i, s in enumerate(steps) if "stage_approved_downloads.py" in s.get("run", ""))
     assert "--native-release" in steps[gate]["run"]
     assert "stage_desktop_ota.py" in steps[gate]["run"]
-    assert "--official-download-only" not in steps[gate]["run"]
+    assert "--official-download-only" in steps[gate]["run"]
+    assert '"${manifest_channel_args[@]}"' in steps[gate]["run"]
     assert server_steps[-1]["env"]["FHD_PUSH_OFFICIAL_MAIN_RELEASE"] == "1"
     access = [i for i, s in enumerate(steps) if "SERVER_SSH_KEY" in s.get("env", {})]
     assert len(access) == 1 and access[0] > gate
@@ -504,3 +505,59 @@ def test_unified_desktop_ota_uses_original_receipts_and_client_signature(promoti
             name = row["url"].rsplit("/", 1)[-1]
             assert (stage / name).is_file()
             assert row["sha512"] == ota.sha512(stage / name)
+
+
+@pytest.mark.parametrize("mode", ["missing", "paired", "partial", "stale"])
+def test_publish_channel_selection_and_stable_targets(tmp_path, mode):
+    """Run the actual shell channel/target decisions with a synthetic signer."""
+    import os
+
+    workflow = yaml.safe_load((XC.parent / ".github/workflows/publish-release.yml").read_text())
+    steps = workflow["jobs"]["publish"]["steps"]
+    stage_step = next(s["run"] for s in steps if s.get("name") == "Stage installers and generate manifests")
+    publish_step = next(s["run"] for s in steps if s.get("name") == "Publish to the server")
+    start = stage_step.index('manifest_channel_args=(--official-download-only)')
+    end = stage_step.index("unset XCAGI_UPDATE_ED25519_PRIVATE_KEY") + len("unset XCAGI_UPDATE_ED25519_PRIVATE_KEY")
+    target_start = publish_step.index("# Include each existing website consumer")
+    target_end = publish_step.index("export XCMAX_PUBLIC_SITE_LIVE_ROOTS", target_start)
+    script = """set -euo pipefail
+stage=stage/xcagi-v$VERSION/enterprise
+mkdir -p "$stage"
+if [[ "$MODE" == stale ]]; then printf stale > "$stage/latest.yml"; fi
+python3() {
+  printf signed > "$stage/latest.yml"
+  if [[ "$MODE" == paired ]]; then printf signed > "$stage/latest-mac.yml"; fi
+}
+""" + stage_step[start:end] + """
+printf '%s\\n' "${manifest_channel_args[@]}" > stage/args
+ota=0
+if [[ -f "$stage/latest.yml" || -f "$stage/latest-mac.yml" ]]; then
+  test -s "$stage/latest.yml"
+  test -s "$stage/latest-mac.yml"
+  ota=1
+fi
+official=/official
+stable=/stable
+""" + publish_step[target_start:target_end]
+    result = subprocess.run(
+        ["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True,
+        env=dict(os.environ, MODE=mode, VERSION="1.2.3.4", RELEASE_SHA="a" * 40,
+                 RUN_ID="1", RUN_ATTEMPT="1", BUILT_AT="2026-12-09T00:00:00Z",
+                 GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+                 XCAGI_UPDATE_ED25519_PRIVATE_KEY="" if mode in {"missing", "stale"} else "synthetic"),
+    )
+    if mode in {"partial", "stale"}:
+        assert result.returncode != 0
+        assert not (tmp_path / "stage/targets").exists()
+        return
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / "stage/args").read_text().splitlines()
+    targets = (tmp_path / "stage/targets").read_text().splitlines()
+    expected = ["/official/manifest.json", "/official/download-release.json"]
+    if mode == "missing":
+        assert args == ["--official-download-only"]
+    else:
+        assert args == ["--auto-update-base", "https://xiu-ci.com/xcagi-v1.2.3.4"]
+        expected += ["/stable/download-release.json", "/stable/manifest.json",
+                     "/stable/enterprise/latest.yml", "/stable/enterprise/latest-mac.yml"]
+    assert targets == expected

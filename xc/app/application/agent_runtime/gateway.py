@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import os
 from collections.abc import Callable
 from typing import Any, Literal
 
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
 from app.application.agent_orchestrator.run_lifecycle import continuation_conversation_error
-from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
+from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.runtime_context import merge_runtime_context
@@ -30,7 +33,11 @@ from app.application.agent_runtime.instructions import (
     frozen_developer_instructions as _frozen_developer_instructions,
 )
 from app.application.agent_runtime.instructions import goal_instructions as _goal_instructions
-from app.application.agent_runtime.public_result import _failure, public_runtime_result
+from app.application.agent_runtime.public_result import (
+    _failure,
+    public_runtime_result,
+    request_persistence_uncertain,
+)
 from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
 from app.application.agent_task_context import publish_admitted_chat_run
 from app.domain.task_lifecycle.agent_runtime_contract import (
@@ -51,10 +58,35 @@ from app.infrastructure.xiaox.policy import (
     RuntimeSettings,
     runtime_settings,
 )
-from app.infrastructure.xiaox.queued_runtime import admit_runtime_request
+from app.infrastructure.xiaox.queued_runtime import (
+    admit_runtime_request,
+    record_runtime_request_result,
+)
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from app.node_role import passive_node_enabled
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import RECOVERABLE_ERRORS, operational_failure_category
+
+logger = logging.getLogger(__name__)
+_GATEWAY_OPERATIONAL_ERRORS = RECOVERABLE_ERRORS + (SQLAlchemyTimeoutError,)
+
+
+def _log_gateway_failure(stage: str, error: Exception, *, run_id: str, admitted: bool) -> str:
+    # Never log exception messages, SQL parameters, model credentials or user goals.
+    kind = (
+        "database_pool_timeout"
+        if isinstance(error, SQLAlchemyTimeoutError)
+        else operational_failure_category(error)
+    )
+    logger.warning(
+        "Xiaox gateway failure stage=%s kind=%s error_type=%s admitted=%s run_id=%s",
+        stage,
+        kind,
+        type(error).__name__,
+        admitted,
+        run_id,
+    )
+    return kind
+
 
 _CONTEXT_COMPARISON = (
     "user_id",
@@ -178,71 +210,6 @@ def _duplicate_result(
     return result
 
 
-def _record_request_result(
-    store: XiaoxBindingStore,
-    run_id: str,
-    request_key: str,
-    result: dict[str, Any],
-    *,
-    failed_before_execution: bool = False,
-) -> None:
-    def finish(run: AgentRun, metadata: dict[str, Any]) -> None:
-        request = run.metadata["runtime_requests"][request_key]
-        request.update(state="returned", result=copy.deepcopy(result), returned_at=utc_now_iso())
-        if (
-            failed_before_execution
-            and not metadata.get("coordinator_active")
-            and run.status in {"queued", "planning"}
-        ):
-            run.status = "blocked"
-            run.error = str(result.get("error") or "运行未能启动")
-            run.final_output["xiaox_result"] = copy.deepcopy(result)
-            run.add_event(
-                "runtime.admission.failed", run.error, {"error_code": result.get("error_code")}
-            )
-
-    try:
-        committed = store.update(run_id, finish).run
-    except RECOVERABLE_ERRORS:
-        # A commit ACK can be lost. Read this exact request before reporting an
-        # uncertain receipt; never replace its committed outcome with a failure.
-        current = store.repository.get(run_id)
-        request = (
-            (current.metadata.get("runtime_requests") or {}).get(request_key) if current else None
-        )
-        if not (
-            isinstance(request, dict)
-            and request.get("state") == "returned"
-            and request.get("result") == result
-        ):
-            raise
-        committed = current
-
-    # Observe the final SQL payload after the request acknowledgement, not an
-    # earlier terminal snapshot whose digest the acknowledgement would change.
-    if isinstance(store.repository, SQLAlchemyAgentRunRepository):
-        from app.application.agent_orchestrator.run_knowledge import record_terminal_learning_feedback
-
-        record_terminal_learning_feedback(committed)
-
-
-def _request_persistence_uncertain(result: dict[str, Any]) -> dict[str, Any]:
-    message = "原请求收尾尚待核对，请读取原任务回执，不要重新提交业务操作"
-    return {
-        **result,
-        "ok": False,
-        "business_completed": False,
-        "reply_completed": False,
-        "retryable": False,
-        "error_code": "runtime_persistence_uncertain",
-        "exit_status": "unknown",
-        "execution_state": "unknown",
-        "reconciliation_required": True,
-        "error": message,
-        "output": message,
-    }
-
-
 async def run_runtime_task_async(
     *,
     task: str,
@@ -270,6 +237,8 @@ async def run_runtime_task_async(
     store = None
     request_key = ""
     admitted = False
+    failure_stage = "runtime_admission"
+    runtime_invoked = False
     try:
         if (
             not isinstance(task, str)
@@ -303,6 +272,7 @@ async def run_runtime_task_async(
         mode = normalize_mode(context.get(CONTEXT_KEY))
         actions = _actions(allowed_actions)
         employee_catalogue_bound = actions is not None
+        failure_stage = "runtime_storage"
         repository = _repository or get_agent_run_repository()
         if not isinstance(repository, SQLAlchemyAgentRunRepository):
             raise XiaoxBindingError("durable_storage_required", "运行需要持久化任务仓储")
@@ -486,6 +456,7 @@ async def run_runtime_task_async(
         deferred = (
             start_paused or start_queued or (parent is not None and parent.status == "blocked")
         )
+        failure_stage = "runtime_setup"
         explicit_settings = settings is not None
         settings = settings or runtime_settings()
         required_capabilities = required_model_capabilities({"input": [input_data, history]})
@@ -540,6 +511,7 @@ async def run_runtime_task_async(
         authorized_routes = settings.authorized_route_identities()
         if is_resume and parent is not None:
             _validate_model_routes(parent, authorized_routes)
+        failure_stage = "runtime_admission"
         queue = None
         if start_queued:
             from app.infrastructure.xiaox.queued_runtime import (
@@ -734,6 +706,7 @@ async def run_runtime_task_async(
                     claimed.run, claimed.run.metadata["runtime_requests"][request_key], repository
                 )
             publish_admitted_chat_run(resolved_id, str(context["turn_id"]))
+        failure_stage = "runtime_startup"
         from fastapi import FastAPI
 
         from app.infrastructure.xiaox import XiaoxTransportConfig
@@ -773,6 +746,8 @@ async def run_runtime_task_async(
                 codex_bin=settings.codex_bin,
                 turn_timeout_seconds=settings.turn_timeout_seconds,
             )
+            failure_stage = "runtime_execution"
+            runtime_invoked = True
             result = await run_xiaox_agent(
                 run_id=resolved_id,
                 task=task,
@@ -794,11 +769,13 @@ async def run_runtime_task_async(
                 if on_event
                 else None,
             )
+        failure_stage = "runtime_persistence"
         result = dict(public_runtime_result(result))
         try:
-            _record_request_result(store, resolved_id, request_key, result)
-        except RECOVERABLE_ERRORS:
-            return _request_persistence_uncertain(result)
+            record_runtime_request_result(store, resolved_id, request_key, result)
+        except _GATEWAY_OPERATIONAL_ERRORS as exc:
+            _log_gateway_failure(failure_stage, exc, run_id=resolved_id, admitted=admitted)
+            return request_persistence_uncertain(result)
         return result
     except asyncio.CancelledError:
         if store is not None and admitted:
@@ -829,17 +806,32 @@ async def run_runtime_task_async(
                 resume_required=bool(run_id),
                 execution_state="blocked",
             )
-    except RECOVERABLE_ERRORS:
+    except _GATEWAY_OPERATIONAL_ERRORS as exc:
+        kind = _log_gateway_failure(
+            failure_stage,
+            exc,
+            run_id=resolved_id if admitted or not run_id else "",
+            admitted=admitted,
+        )
         result = _failure(
             "runtime_unavailable", "运行未能完成，原任务状态与回执已保留", run_id=resolved_id
         )
+        result.update(failure_stage=failure_stage, failure_kind=kind)
+        if runtime_invoked:
+            # A failed transport or teardown is not proof that the executor did nothing.
+            result.update(execution_state="unknown", reconciliation_required=True)
+        elif admitted and not run_id and failure_stage == "runtime_startup":
+            # A newly committed parent never entered the executor. Do not infer this
+            # for a resumed parent or a potentially ambiguous admission commit.
+            result.update(execution_state="blocked", execution_started=False)
     if store is not None and admitted:
         try:
-            _record_request_result(
-                store, resolved_id, request_key, result, failed_before_execution=True
+            record_runtime_request_result(
+                store, resolved_id, request_key, result, failed_before_execution=not runtime_invoked
             )
-        except RECOVERABLE_ERRORS:
-            result = _request_persistence_uncertain(result)
+        except _GATEWAY_OPERATIONAL_ERRORS as exc:
+            _log_gateway_failure("runtime_persistence", exc, run_id=resolved_id, admitted=admitted)
+            result = request_persistence_uncertain(result)
     return dict(public_runtime_result(result))
 
 

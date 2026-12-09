@@ -67,7 +67,7 @@ export function useImUnreadBadge() {
           const sessionCurrent = captureAuthSession()
           const read = controller = new AbortController()
           const total = await fetchImUnreadTotal(read.signal)
-          if (!read.signal.aborted && sessionCurrent() && canRead()) {
+          if (total !== null && !read.signal.aborted && sessionCurrent() && canRead()) {
             imUnreadTotal.value = total
             void setDesktopBadge(total)
           }

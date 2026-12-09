@@ -10,7 +10,8 @@ export function useXcmaxSync({ recentErrors }) {
   let statusRevision = 0
   function statusSnapshot(data = {}, state = 'unknown') {
     return { state, healthy: data.healthy, localCursor: data.local_cursor, remoteCursor: data.remote_cursor,
-      outboxCount: data.outbox_count, lastSyncAt: data.last_sync_at, conflictCount: data.conflict_count }
+      outboxCount: data.outbox_count, outboxFailedCount: data.outbox_failed_count,
+      inboxPendingCount: data.inbox_pending_count, lastReceivedAt: data.last_received_at, conflictCount: data.conflict_count }
   }
   const conflicts = ref([])
 

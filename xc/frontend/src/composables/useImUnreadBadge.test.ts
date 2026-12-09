@@ -158,6 +158,29 @@ describe('useImUnreadBadge', () => {
     }
   })
 
+  it('keeps the last verified badge when a refresh is unavailable and clears it on a real zero', async () => {
+    const { useRoute } = await import('vue-router')
+    vi.mocked(useRoute).mockReturnValue({ name: 'chat' } as any)
+    vi.mocked(fetchImUnreadTotal)
+      .mockResolvedValueOnce(7)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(9)
+      .mockResolvedValueOnce(0)
+    const wrapper = mount(Host)
+    try {
+      await flushPromises()
+      expect(wrapper.vm.imUnreadTotal).toBe(7)
+      await wrapper.vm.refreshImUnreadTotal()
+      expect(wrapper.vm.imUnreadTotal).toBe(7)
+      await wrapper.vm.refreshImUnreadTotal()
+      expect(wrapper.vm.imUnreadTotal).toBe(9)
+      await wrapper.vm.refreshImUnreadTotal()
+      expect(wrapper.vm.imUnreadTotal).toBe(0)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('retires an old account read and ignores its delayed result', async () => {
     const { useRoute } = await import('vue-router')
     vi.mocked(useRoute).mockReturnValue({ name: 'chat' } as any)

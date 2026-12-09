@@ -88,7 +88,10 @@ class MarketGateway:
         """Proxy server-function calls through the market token bound to the local session."""
         sensitive = _platform_config_path(path)
         dashboard_market = path.partition("?")[0] in _DASHBOARD_MARKET_PATHS
-        if sensitive or dashboard_market:
+        session_bound = (
+            sensitive or dashboard_market or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
+        )
+        if session_bound:
             gate = require_live_market_admin_session(request)
             if gate is not None:
                 return _platform_config_response(gate) if sensitive else gate
@@ -124,7 +127,7 @@ class MarketGateway:
             return JSONResponse(
                 {"success": False, "message": "市场账号代理不可用"}, status_code=500
             )
-        if sensitive or dashboard_market:
+        if session_bound:
             try:
                 authorization = await bound_market_authorization(request)
             except self._errors.recoverable():

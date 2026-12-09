@@ -350,6 +350,27 @@ describe('agent task center store', () => {
     expect(apiMock.retryRun).not.toHaveBeenCalled()
   })
 
+  it('keeps an original detail request when a limited list omits the selected task', async () => {
+    const store = useAgentTaskCenterStore()
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [] })
+    let failRead!: (error: Error) => void
+    apiMock.getTask.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRead = reject }))
+    const pending = store.openTask(task.task_id)
+
+    await store.refresh()
+    expect(store.selectedDetailRead.status).toBe('loading')
+    failRead(new Error('详情读取超时'))
+    await pending
+    await store.refresh()
+    expect(store.selectedDetailRead).toEqual({ taskId: task.task_id, status: 'failed', message: '详情读取超时' })
+
+    await store.refreshDetail()
+    expect(store.selectedTask?.task_id).toBe(task.task_id)
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(apiMock.getTask.mock.calls).toEqual([[task.task_id], [task.task_id]])
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+  })
+
   it('rejects mismatched detail identities and ignores late failures after selection changes', async () => {
     const store = useAgentTaskCenterStore()
     store.selectedTaskId = 'other-task'

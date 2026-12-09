@@ -18,6 +18,7 @@ from modstore_server.solution_advisor_catalog import (
     _terms,
     _verified_market_manifest,
 )
+from modstore_server.solution_capabilities import _configuration_lines
 
 _PLAN_REQUEST = re.compile(
     r"(?:流程|方案).{0,10}(?:设计|清单|用哪些|配置哪些)|(?:设计|规划|梳理).{0,10}流程|"
@@ -158,11 +159,18 @@ def semantic_planning_messages(questions: list[str], *, capabilities: dict | Non
             "客户只确认业务目标、业务规则、预算及最终报价/授权。优先复用已有系统和默认轻量ERP，"
             "不默认安装行业或系统Mod；已被替换的需求保留原文但按最新约束执行，按最新预算、现有系统、优先级分阶段实施，"
             "逐步明确输入、动作、产出、验收、前置环节；按需列业务能力和员工岗位检索词，明确哪些能力复用现有系统、哪些需要扩展，而非编造商品。"
+            "明确列出本方案实际选用的系统Mod、行业Mod、基础Mod和AI员工，不要只输出业务岗位名称。"
             "search_terms中优先填写候选目录中实际对应的准确id（可同时选择多个同类Mod）或准确名称；"
             "每个未被候选覆盖的必要业务能力仍须用具体短语单独列入search_terms，不要遗漏。"
+            "现有轻量ERP能够覆盖的采购、销售、客户、供应商、基础库存不必重复购买；仅为实际业务缺口选专业系统。"
             "不得编造商品id；没有候选时只列真实业务能力短语，在action中说明拟实施方式。"
             "不得输出价格、购买承诺、网址、邀请码或执行结果；服务端独立核验商品制品。"
-            "JSON仅含steps和context_sources。steps为1至32项，每项仅含action,input,output,acceptance,"
+            "JSON包含steps、context_sources和summary_steps。summary_steps按顺序列1至3个步骤编号："
+            "最能说明客户核心目标的具体业务场景、最值得让客户亲自验证的结果、后续才做的工作（若有）。"
+            "前两个编号可以相同；第三项须为后续不同的工作。"
+            "被选中的action用负责人能理解的短句写明谁做什么；acceptance举客户能检查的一件事。"
+            "使用客户自己的业务名称，所有商品内部id只放进search_terms。"
+            "steps为1至32项，每项仅含action,input,output,acceptance,"
             "search_terms(1至8个具体业务能力/岗位关键词),sources(引用原需求编号),"
             "requires(引用较早的步骤编号)。context_sources为适用于整体方案的原需求编号，"
             "包括规模、预算和既有系统等约束。所有原需求编号必须被steps.sources或context_sources覆盖，"
@@ -203,6 +211,12 @@ def _plan_text(value, limit: int) -> str:
 
 def semantic_requirements(questions: list[str], answer: str) -> str:
     """Serialize the reviewed plan into the existing intake contract, not a second store."""
+    requirements, _ = parse_semantic_plan(questions, answer)
+    return requirements
+
+
+def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[int, ...]]:
+    """Keep optional display references separate from the exact v1 quote handoff."""
     sources = planning_sources(questions)
     data = json.loads(answer)
     if isinstance(data, dict) and set(data) == {"clarifying_question"}:
@@ -210,7 +224,7 @@ def semantic_requirements(questions: list[str], answer: str) -> str:
         if question[-1:] not in ("?", "？") or question.count("?") + question.count("？") != 1:
             raise ValueError("规划澄清必须是一个问题")
         raise PlanClarification(question)
-    if not isinstance(data, dict) or set(data) != {"steps", "context_sources"}:
+    if not isinstance(data, dict) or (set(data) - {"summary_steps"}) != {"steps", "context_sources"}:
         raise ValueError("规划结构不完整")
     steps = data["steps"]
     if not isinstance(steps, list) or not 1 <= len(steps) <= 32:
@@ -256,7 +270,11 @@ def semantic_requirements(questions: list[str], answer: str) -> str:
     result = f"{_PLAN_HEADER}\n客户原始需求（保留供核对）：\n{original}\n{_PLAN_STEPS}\n" + "\n".join(actions)
     if len(result) > 24000:
         raise WorkflowTooLarge("完整方案超出需求表容量，请分阶段核对。")
-    return result
+    summary = data.get("summary_steps")
+    if (not isinstance(summary, list) or not 1 <= len(summary) <= 3
+            or any(type(i) is not int or not 1 <= i <= len(actions) for i in summary)):
+        return result, ()
+    return result, tuple(summary)
 
 
 def _design_actions(requirements: str) -> list[str]:
@@ -362,9 +380,10 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
     if db is None:
         raise CatalogLookupUnavailable("方案目录暂不可用")
     try:
-        from modstore_server.solution_capabilities import public_system_ids
+        from modstore_server.solution_capabilities import public_configuration_aliases, public_system_ids
 
         system_ids = public_system_ids()
+        aliases = public_configuration_aliases()
         private = _private_releases(owner_id) if owner_id is not None else []
 
         private_ids = {row["id"] for row in private}
@@ -397,15 +416,16 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                 term_groups = [[term] for term in terms] if _semantic_terms(action) else [terms]
                 candidates = {}
                 for group in term_groups:
-                    query = _matching_catalog_rows(db, group, fields)
+                    lookup = list(dict.fromkeys([*group, aliases[group[0]]])) if _semantic_terms(action) and group[0] in aliases else group
+                    query = _matching_catalog_rows(db, lookup, fields)
                     if _semantic_terms(action):
                         from sqlalchemy import func, or_
 
                         # Exact semantic selections must not be displaced by
                         # unrelated high-ranked substring matches.
                         exact_query = query.filter(or_(
-                            func.lower(CatalogItem.pkg_id) == group[0],
-                            func.lower(CatalogItem.name) == group[0],
+                            func.lower(CatalogItem.pkg_id).in_(lookup),
+                            func.lower(CatalogItem.name).in_(lookup),
                         ))
                         for row in exact_query.limit(49):
                             candidates[row.id] = row
@@ -421,6 +441,8 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                     kind = _kind(manifest, row.artifact, system_ids=system_ids)
                     name = str(manifest.get("name") or row.name)[:256]
                     score = _score(action, row.pkg_id, name, manifest)
+                    if _semantic_terms(action) and row.pkg_id in {aliases.get(term) for term in terms}:
+                        score = max(score, 80)
                     if kind and score:
                         matches.append((score, {"kind": kind, "status": "ready", "name": name,
                                                "package_id": row.pkg_id, "version": row.version, "sha256": row.sha256}))
@@ -446,6 +468,8 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                     exact = [item for _, item in matches if item["package_id"].casefold() == term]
                     if not exact:
                         exact = [item for _, item in matches if item["name"].casefold() == term]
+                    if not exact and term in aliases:
+                        exact = [item for _, item in matches if item["package_id"] == aliases[term]]
                     if len(exact) != 1:
                         uncovered.append(term)
                         continue
@@ -492,7 +516,11 @@ def _budget_amount(requirements: str) -> Decimal | None:
     return Decimal(value[1].replace(",", "").replace("，", "")) * (10000 if value[2] else 1)
 
 
-def _public_manifest_costs(db, manifest: dict, requirements: str) -> list[str]:
+def _yuan(amount: Decimal) -> str:
+    return f"{amount:,.2f}".rstrip("0").rstrip(".") + " 元"
+
+
+def _public_manifest_costs(db, manifest: dict, requirements: str) -> tuple[list[str], list[str], list[str]]:
     """Use exact verified package pins; never treat an estimate as an offer or install grant."""
     from modstore_server.account_license_plans import STANDARD_PLAN_ID, account_license_plan, public_commercial_terms
 
@@ -510,45 +538,54 @@ def _public_manifest_costs(db, manifest: dict, requirements: str) -> list[str]:
                 continue
             package = _verified_market_manifest(row, records.get((row.pkg_id, row.version)), require_signature=True)
             if package and market_item_public(row) and not row.delist_reason:
-                selected[row.pkg_id] = (row, package)
+                selected[row.pkg_id] = row
     if set(selected) != set(pins):
         raise CatalogLookupUnavailable("方案商品状态发生变化，小X需重新匹配目录")
-    lines = ["\n**小X核算的商品与预算（非正式报价）**"]
-    subtotal = Decimal(0)
-    for pid, (row, _) in selected.items():
-        subtotal += row.price
-        lines.append(f"- {pins[pid]['name']}：¥{row.price:.2f}，[商品详情](/market/catalog/{row.id})")
-    lines.append(f"- 已匹配公开商品去重标价合计：¥{subtotal:.2f}。小X将在报价前核实已有购买权益，未核实商品不按零元计。")
+    lines = ["\n**费用与预算（初步估算）**", ""]
+    subtotal = sum((row.price for row in selected.values()), Decimal(0))
     standard = account_license_plan(STANDARD_PLAN_ID) or {}
     amount = standard.get("amount_cents")
-    if type(amount) is int and amount >= 0:
-        base = Decimal(amount) / 100
-        lines.append(f"- 如尚无企业买断授权，另计标准软件 ¥{base:.2f}；已有授权不重复购买。")
-        budget = _budget_amount(requirements)
-        if budget is not None:
-            lines.append(f"- 客户预算 ¥{budget:.2f}；新购标准软件和已核实商品的已知标价合计 ¥{base + subtotal:.2f}。"
-                         + ("已超过预算，小X负责重新组合或分阶段规划；当前组合不作为预算内报价。" if base + subtotal > budget
-                            else "尚未包括待定制、实施及AI用量，不能认定总价已在预算内。"))
+    base = Decimal(amount) / 100 if type(amount) is int and amount >= 0 else None
+    budget = _budget_amount(requirements)
+    if budget is not None:
+        estimate = subtotal + (base or Decimal(0))
+        budget_line = f"- 您的预算是 {_yuan(budget)}。"
+        if base is not None and selected:
+            budget_line += f"标准软件和所选商品若全部新购，合计 {_yuan(estimate)}。"
+        if estimate > budget:
+            budget_line += "按新购计算，已知费用已超过预算。小X会核对已有授权，再调整首期范围。"
+        else:
+            budget_line += "总价能否控制在预算内，要等正式报价确认。"
+        lines.append(budget_line)
+    if base is not None:
+        lines.append(f"- 新购标准软件 {_yuan(base)}，已有企业买断授权可继续使用。")
+    else:
+        lines.append("- 标准软件授权价格待核实。")
+    product_lines = []
+    if selected:
+        example_names = []
+        for pid in pins:
+            row = selected[pid]
+            name = " ".join(pins[pid]["name"].split())
+            if not name or name.casefold() == pid.casefold() or re.fullmatch(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", name):
+                name = "AI 员工详情" if pins[pid]["kind"] == "employee" else "商品详情"
+            else:
+                name = _customer_text(name)
+                if len(example_names) < 2 and name not in example_names:
+                    example_names.append(name)
+            product_lines.append(f"- [{name}](/market/catalog/{row.id}) {_yuan(row.price)}")
+        examples = "，包括" + "、".join(example_names) if example_names else ""
+        lines.append(f"- 商品标价合计 {_yuan(subtotal)}，共 {len(selected)} 件{examples}。报价前会核对您已购买的商品。")
+    else:
+        lines.append("- 商品费用待核实。小X会先确认哪些环节可以用现有软件完成。")
     terms = public_commercial_terms()
     minimum = terms.get("customization_from_cents")
     if type(minimum) is int and minimum >= 0:
-        lines.append(f"- 定制 ¥{Decimal(minimum) / 100:.2f} 起，修茈科技负责评估实际范围及报价，AI使用费另计。")
-    lines.append("\n**小X负责的技术核验与安装条件**")
-    for pid, (_, package) in selected.items():
-        dependencies = package.get("dependencies")
-        if isinstance(dependencies, dict):
-            for dependency, version in dependencies.items():
-                if not isinstance(dependency, str) or not isinstance(version, str):
-                    lines.append(f"- {pins[pid]['name']}：存在未能解析的依赖声明，由技术团队核验后才能交付。")
-                    continue
-                planned = pins.get(dependency)
-                scope = ("方案已包含该依赖，小X负责核验版本兼容性" if planned else "小X负责核实已有宿主或依赖，并在必要时补充配置")
-                lines.append(f"- {pins[pid]['name']} 依赖 {dependency} {version}：{scope}。")
-        elif dependencies:
-            lines.append(f"- {pins[pid]['name']}：依赖格式由技术团队核验后才能交付。")
-    lines.append("按上述步骤实施；安装前由原授权安装链核验版本、依赖、现有权益和客户环境。"
-                 "草案中的可交付商品不代表已购买、已安装或已完成业务。")
-    return lines
+        lines.append(f"- 如需开发专用功能，定制 {_yuan(Decimal(minimum) / 100)}起。"
+                     "定制和实施费用按范围评估，AI 使用费另计。")
+    else:
+        lines.append("- 定制和实施费用按范围评估，AI 使用费另计。")
+    return lines, product_lines, _configuration_lines(manifest, selected, pins)
 
 
 def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
@@ -561,53 +598,86 @@ def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
     if not match:
         return action, []
     work, inputs, output, acceptance, requires = match.groups()
+    # A planner may copy a catalog slug into its business prose. Only mask IDs
+    # it actually used for lookup, so a customer's own batch numbers survive.
+    for term in _semantic_terms(action):
+        if re.fullmatch(r"[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)+", term):
+            token = re.compile(r"(?<![a-z0-9._-])" + re.escape(term) + r"(?![a-z0-9._-])", re.I)
+            work, inputs, output, acceptance = (token.sub("候选工具", field)
+                                                for field in (work, inputs, output, acceptance))
     details = [("输入", inputs), ("预期产出", output), ("验收标准", acceptance)]
     if requires != "无":
         details.append(("前置环节", requires))
     return work, details
 
 
-def workflow_reply(manifest: dict, *, db=None, requirements: str = "") -> str:
-    def plain(value: str) -> str:
-        return re.sub(r"([\\`*_{}\[\]()<>#!|])", r"\\\1", value)
+def _customer_text(value: str) -> str:
+    return re.sub(r"([\\`*_{}\[\]()<>#!|])", r"\\\1", " ".join(value.split()))
 
-    gaps = sum(item["status"] != "ready" for step in manifest["steps"] for item in step["items"])
-    lines = [
-        "## 小X为您设计的企业解决方案",
-        "我负责业务流程、模块与AI员工选型、技术核验及费用核算。"
-        "您只需要确认方案是否符合业务目标，以及最终交付范围和报价是否接受。",
-        "以下是当前方案建议，尚未授权安装或完成交付。",
-    ]
-    for number, step in enumerate(manifest["steps"], 1):
-        # Use headings and bullet points instead of nested Markdown numbering;
-        # the original renderer restarted the sequence on some mobile clients.
-        action, details = _customer_step(step["action"])
-        lines.append(f"\n**{number}. {plain(action)}**")
-        for label, value in details:
-            lines.append(f"- {label}：{plain(value)}")
-        ready = [item for item in step["items"] if item["status"] == "ready"]
-        pending = [item for item in step["items"] if item["status"] != "ready"]
-        if ready:
-            mode = "组合实现候选" if len(ready) > 1 else "直接复用候选"
-            lines.append(f"- 实施方式：{mode}（以下商品制品已核验，仍须按本环节标准验收）")
-        for item in ready:
-            lines.append(f"- {_LABELS[item['kind']]} · {plain(item['name'])}（{item['package_id']}，v{item['version']}）")
-        for item in pending:
-            gap_name, _ = _customer_step(item["name"])
-            lines.append(f"- 拟补充能力：{plain(gap_name)}。优先验证已有系统的配置、接口或模块组合；"
-                         "不足部分按本环节的工作、产出及验收标准定制。"
-                         "当前仅为实施设计，未核实的能力不列入安装清单。")
-    if gaps:
-        lines.append(f"\n**补充实施范围：** {gaps} 项拟复用配置、接入或定制的能力已列入上面的实施步骤。"
-                     "小X负责逐项核验并核算，不将未核实能力计为已具备或已报价。")
+
+def workflow_reply(
+    manifest: dict, *, db=None, requirements: str = "", summary_steps: tuple[int, ...] = (), commercial_terms: str = "",
+) -> str:
+    steps = manifest["steps"]
+    business_steps = [_customer_step(step["action"]) for step in steps]
+    lines = ["## 小X给您的方案建议", ""]
+    if business_steps:
+        focus = summary_steps[0] if summary_steps else 1
+        check = summary_steps[1] if len(summary_steps) > 1 else focus
+        action = business_steps[focus - 1][0]
+        lines.append(f"**建议做什么**　{_customer_text(action)}")
+        acceptance = dict(business_steps[check - 1][1]).get("验收标准")
+        if acceptance:
+            lines.append(f"\n**您可以这样验收**　{_customer_text(acceptance)}")
+        if len(summary_steps) == 3 and summary_steps[2] > focus:
+            later = business_steps[summary_steps[2] - 1][0]
+            lines.append(f"\n**后续安排**　{_customer_text(later)}")
+
+    products = []
+    configuration = []
     if db is not None and requirements.startswith(_PLAN_HEADER + "\n"):
         try:
-            lines.extend(_public_manifest_costs(db, manifest, requirements))
+            costs, products, configuration = _public_manifest_costs(db, manifest, requirements)
+            lines.extend(costs)
         except RECOVERABLE_ERRORS as exc:
             raise CatalogLookupUnavailable("方案商品及预算核对暂不可用") from exc
-    lines.append("\n**下一步：** 如果这个业务方向符合您的需求，可从当前咨询页继续获取正式报价。"
-                 "修茈科技负责完成技术评估及交付范围核验；您只需确认最终范围、报价与授权。"
-                 "正式授权后，由目标市场账号确认方案，领取本方案对应的企业邀请码，在小C工作区核销。")
+    if commercial_terms:
+        lines.append("- 您也可以展开「实施明细」，查看官方收费和服务条款。")
+    lines.append("\n**下一步**　如果方向合适，请点「查看方案与报价」。"
+                 "小X会核实现有软件能做哪些事，并列清交付范围和费用，供您决定是否授权实施。")
+
+    # The same read-only configuration is displayed in the website's dedicated
+    # dialog and remains readable in plain-text clients. The v1 handoff is unchanged.
+    lines.extend(configuration)
+    # The official chat folds this final section. Plain-text clients still receive the complete plan.
+    lines.extend(["", "## 实施明细", ""])
+    for number, (step, (action, details)) in enumerate(zip(steps, business_steps), 1):
+        lines.append(f"\n**{number}. {_customer_text(action)}**")
+        for label, value in details:
+            lines.append(f"- {label}：{_customer_text(value)}")
+        names = []
+        gaps = []
+        for item in step["items"]:
+            if item["status"] == "ready":
+                name = item["name"]
+                if name.casefold() == item["package_id"].casefold():
+                    name = "候选 AI 员工" if item["kind"] == "employee" else "候选软件"
+                names.append(_customer_text(name))
+            else:
+                gap, _ = _customer_step(item["name"])
+                gaps.extend(_customer_text(term) for term in re.split(r"[、；]", gap)
+                            if term != action and not _SAFE_ID.fullmatch(term))
+        if names:
+            lines.append("- 可供选用：" + "、".join(dict.fromkeys(names)))
+        if gaps:
+            lines.append("- 待核实的功能：" + "、".join(dict.fromkeys(gaps)))
+    if any(item["status"] != "ready" for step in steps for item in step["items"]):
+        lines.append("\n小X会逐项核实能否用已有软件完成，需要另外配置或开发的部分会写入正式报价。")
+    if products:
+        lines.extend(["\n**已核实的商品标价**", "", *products])
+    if commercial_terms:
+        lines.extend(["", commercial_terms])
+    lines.append("\n确认报价并正式授权后，您可领取本方案对应的企业邀请码，在小C工作区核销。")
     text = "\n".join(lines)
     if len(text) > 24000:
         raise WorkflowTooLarge("完整方案超出咨询展示容量，请分阶段核对；未截断方案。")
