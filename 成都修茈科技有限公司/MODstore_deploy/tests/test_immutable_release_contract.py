@@ -272,7 +272,7 @@ def test_immutable_release_is_exact_sha_atomic_and_rolls_back() -> None:
     assert "node scripts/install-native-bindings.mjs" in script
     assert script.index("--ignore-scripts") < script.index("npm run build")
     media = script.index(
-        '"$RUNTIME_NODE_BIN" "$BUILD_ROOT/xc/scripts/dev/materialize_media_assets.mjs" marketing'
+        '"$RUNTIME_NODE_BIN" "$BUILD_ROOT/xc/scripts/dev/materialize_media_assets.mjs" frontend'
     )
     assert script.index("npm run build") < media < script.index('chmod -R a-w "$BUILD_ROOT"')
     assert '|| fail "cannot reconstruct checksum-pinned public site media"' in script
