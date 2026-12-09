@@ -1099,7 +1099,11 @@ async def _run_public_corp_chat(
         question = re.sub(r"[\s？?。！!]+", "", latest.content).casefold()
         from modstore_server.xiaoc_cs_ssot import direct_public_automation_answer
 
-        text = direct_software_answer(question) or direct_public_automation_answer(latest.content)
+        previous = body.messages[-2] if len(body.messages) >= 2 else None
+        previous_answer = previous.content if (
+            previous and previous.role == "assistant" and isinstance(previous.content, str)
+        ) else ""
+        text = direct_software_answer(question, previous_answer=previous_answer) or direct_public_automation_answer(latest.content)
         if not text and body.page_id != "solutions" and question == "售后与技术支持":
             text = "您遇到的是安装、账号还是使用问题？可以先说一下卡在哪一步。要查询已有订单或工单，请登录[市场客服](/market/customer-service)。"
         elif not text and body.page_id != "solutions" and question == "了解ai员工":
