@@ -421,8 +421,12 @@ def get_entitlement(plan_id: str) -> dict[str, Any] | None:
 
 def list_orders(*, require_complete: bool = False, require_source: bool = False) -> list[dict[str, Any]]:
     """本地订单记录快照（按创建时间升序）。"""
-    with _lock:
-        data = _load(require_source=require_source)
+    if require_complete or require_source:
+        with _write_lock():
+            data = _load(require_source=require_source)
+    else:
+        with _lock:
+            data = _load(require_source=require_source)
     orders = data.get("orders")
     if require_complete and any(
         not isinstance(row, dict) or row.get("out_trade_no") != number or not number
