@@ -1,5 +1,5 @@
 {
-  "lines": 3015586,
+  "lines": 3015777,
   "updated": "2026-12-09",
-  "note": "2032 merge main e7965fbc 后重算：行业 str(dict) 兼容、测试和 vitest fs.allow 为本 PR 增量；PIN 7ff16053 覆盖叠加后的 MODstore tree（#998）"
+  "note": "#2032 历史行业对象兼容、两项回归及 Vitest 共享头像测试路径；相对 7a36fe7e5725 已登记基线 3015751 按 Git 差分净增 26 行，实际合并服务目录 PIN 7ff16053f1f78fa2eca4dbe204f3e662c9657424。完整原计数和测试仍需复验，不改计数规则。"
 }
