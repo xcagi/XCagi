@@ -341,12 +341,24 @@ class MessageSynchronizer:
     def refresh_dispatcher_row(self, row: dict[str, Any], task: dict[str, Any]) -> bool:
         task_id = str(task.get("id") or row.get("task_id") or "")
         task_status = str(task.get("status") or "").strip()
-        body = self.para_task_status_reply(task)
+        dispatch_status = str(row.get("status") or "")
+        if row.get("reconciliation_required") or dispatch_status in {
+            "dispatching",
+            "dispatch_unknown",
+            "dispatch_pending",
+        }:
+            # A remote parent describes only the already dispatched prefix.
+            # It cannot replace the original request's incomplete receipt.
+            status = "dispatch_pending" if dispatch_status == "dispatch_pending" else "dispatch_unknown"
+            body = self._ports.dispatch_reply(
+                {"status": status, "dispatcher": row.get("dispatcher"), "task_id": task_id}
+            )
+        else:
+            status = task_status or dispatch_status
+            body = self.para_task_status_reply(task)
         patch = {
             "body": body,
-            "status": "dispatch_unknown"
-            if row.get("reconciliation_required")
-            else task_status or str(row.get("status") or ""),
+            "status": status,
             "task_id": task_id,
             "task_status": task_status,
         }

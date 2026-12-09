@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.application.super_employee.messages import MessageSynchronizer
+from app.application.super_employee.profiles import CODEX_PROFILE
+from app.application.super_employee_service import SuperEmployeeService
 from app.domain.super_employee import DISPATCHER_MESSAGE_KIND
 from app.infrastructure.persistence.super_employee_history_index import HistoryIndex, RecoveryRows
 
@@ -129,3 +131,44 @@ def test_fallback_cursors_are_isolated_by_history_path_and_owner(tmp_path):
     assert round_ids("b", 7) == first
     assert round_ids("a", 8) == first
     assert round_ids("a", 7) == [1]
+
+
+
+@pytest.mark.parametrize(
+    "status,flag,remote,expected",
+    [
+        ("dispatch_pending", True, "completed", "dispatch_pending"),
+        ("dispatch_pending", True, "merged", "dispatch_pending"),
+        ("dispatch_pending", False, "completed", "dispatch_pending"),
+        ("dispatch_unknown", True, "completed", "dispatch_unknown"),
+        ("dispatch_unknown", False, "merged", "dispatch_unknown"),
+        ("dispatching", False, "completed", "dispatch_unknown"),
+        ("running", True, "completed", "dispatch_unknown"),
+        ("running", False, "completed", "completed"),
+        ("running", False, "merged", "merged"),
+        ("running", False, "failed", "failed"),
+    ],
+)
+def test_remote_parent_cannot_complete_unconfirmed_original_request(
+    tmp_path, status, flag, remote, expected
+):
+    service = SuperEmployeeService(CODEX_PROFILE, storage_root=tmp_path)
+    row = {
+        **_row("original", status=status),
+        "task_id": "task-original",
+        "reconciliation_required": flag,
+        "body": "old",
+    }
+    task = {"id": "task-original", "status": remote}
+    assert service._sync.refresh_dispatcher_row(row, task)
+    assert row["status"] == expected
+    assert row["task_status"] == remote
+    if expected == "dispatch_pending":
+        assert "部分设备尚未派发" in row["body"]
+    elif expected == "dispatch_unknown":
+        assert "待核对" in row["body"]
+    else:
+        assert row["body"] == service._sync.para_task_status_reply(task)
+    assert row["reconciliation_required"] is flag
+    assert row["user_id"] == 7 and row["dispatch_request_id"] == "original"
+    assert not service._sync.refresh_dispatcher_row(row, task)
