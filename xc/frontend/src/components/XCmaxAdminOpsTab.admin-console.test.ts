@@ -133,7 +133,7 @@ it('keeps proven staffing visible when change request status is unknown without 
   wrapper.unmount()
 })
 
-it.each([undefined, [{ code: 'PENDING_CHANGE_REQUESTS', count: '3' }], []])('requires valid blocker evidence for delivery readiness', async blockers => {
+it.each([{ blockers: undefined }, { blockers: [{ code: 'PENDING_CHANGE_REQUESTS', count: '3' }] }, { blockers: [] }])('requires valid blocker evidence for delivery readiness', async ({ blockers }) => {
   const complete = [{ id: 'role-1', in_catalog: true, local_installed: true }]
   vi.mocked(xcmaxOpsApi.closureStatus).mockResolvedValue({ success: true, data: {
     catalog_verified: true, remote_verified: true, change_requests_verified: true,
