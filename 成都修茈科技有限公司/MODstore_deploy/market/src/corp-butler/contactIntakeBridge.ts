@@ -27,6 +27,7 @@ export type AiAssistFillResult = { ok: boolean; message: string }
 export type XcContactIntake = {
   applyAdvisorSummary?: (summary: string, kind?: 'workflow') => boolean
   prefillAdvisorDraft?: (loadDraft: () => Promise<Partial<ContactIntakeState>>) => Promise<void>
+  prefillLiveAdvisorDraft?: (loadDraft: () => Promise<Partial<ContactIntakeState>>) => Promise<void>
   getState: () => ContactIntakeState
   goToStep: (stepId: IntakeStepId | string) => void
   applyDraft: (partial: Partial<ContactIntakeState>) => void

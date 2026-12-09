@@ -269,6 +269,36 @@ describe('public reception', () => {
     }
   })
 
+  it('starts live extraction without review or navigating away from chat', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.append(target)
+    history.replaceState({}, '', '/solutions.html')
+    const { wrapper } = visit()
+    const applyAdvisorSummary = vi.fn(() => true)
+    vi.mocked(api.agentCorpIntakeFill).mockResolvedValue({ success: true, draft: { industry: '食品制造' } })
+    const prefillLiveAdvisorDraft = vi.fn(async (loadDraft: () => Promise<unknown>) => {
+      expect(await loadDraft()).toEqual({ industry: '食品制造' })
+    })
+    window.XcContactIntake = { applyDraft: vi.fn(), applyAdvisorSummary, prefillLiveAdvisorDraft } as unknown as XcContactIntake
+    try {
+      await wrapper.get('#career-advisor-input').setValue('我们做食品，月底人工核对库存')
+      await wrapper.get('#career-advisor-input').trigger('keydown', { key: 'Enter' })
+      await vi.waitFor(() => expect(prefillLiveAdvisorDraft).toHaveBeenCalledTimes(1))
+      expect(api.agentCorpIntakeFill).toHaveBeenCalledWith({
+        message: '从客户已提供的信息整理业务问卷', advisor_context: '我们做食品，月底人工核对库存',
+      })
+      expect(applyAdvisorSummary).not.toHaveBeenCalled()
+      expect(wrapper.get('#career-advisor-input').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      delete window.XcContactIntake
+      history.replaceState({}, '', originalPath)
+      target.remove()
+    }
+  })
+
   it('automatically opens the configuration dialog for a new plan and preserves the quote handoff', async () => {
     const originalPath = location.pathname + location.search + location.hash
     const target = document.createElement('div')

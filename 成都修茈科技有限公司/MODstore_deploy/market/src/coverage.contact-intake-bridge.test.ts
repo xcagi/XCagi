@@ -281,6 +281,44 @@ it('passes the full reviewed plan through the published questionnaire and preser
   }
 })
 
+it('fills an unconfirmed live advisor draft, accepts factual revisions and protects manual edits', async () => {
+  const siteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+  const browser = new Window({ url: 'https://official.example/solutions.html' })
+  try {
+    const page = new browser.DOMParser().parseFromString(readFileSync(resolve(siteRoot, 'solutions.html'), 'utf8'), 'text/html')
+    browser.document.body.append(browser.document.importNode(page.getElementById('enterprise-intake')!, true))
+    vi.spyOn(browser, 'fetch').mockImplementation(async () => new browser.Response('{}'))
+    browser.document.cookie = 'csrf_token=live-intake'
+    browser.eval(readFileSync(resolve(siteRoot, 'contact-intake.js'), 'utf8'))
+    browser.document.dispatchEvent(new browser.Event('DOMContentLoaded'))
+    const pageWindow = browser as unknown as { XcContactIntake?: XcContactIntake }
+    await vi.waitFor(() => expect(pageWindow.XcContactIntake).toBeDefined())
+    const bridge = pageWindow.XcContactIntake!
+    const form = browser.document.querySelector('form')!
+    const industry = form.querySelector<HappyInput>('[name="industry"]')!
+    const role = form.querySelector<HappyInput>('[name="roleSummary"]')!
+    await bridge.prefillLiveAdvisorDraft!(async () => ({ industry: '电商', roleSummary: '每天核对订单', name: '不可填写' }))
+    expect(industry.value).toBe('电商')
+    expect(role.value).toBe('每天核对订单')
+    expect(form.querySelector<HappyInput>('[name="name"]')!.value).toBe('')
+    await bridge.prefillLiveAdvisorDraft!(async () => ({ industry: '食品制造', roleSummary: '每天核对出货单' }))
+    expect(industry.value).toBe('食品制造')
+    expect(role.value).toBe('每天核对出货单')
+    role.value = ''
+    role.dispatchEvent(new browser.Event('input', { bubbles: true }))
+    let resolveOld!: (draft: Partial<ContactIntakeState>) => void
+    const old = bridge.prefillLiveAdvisorDraft!(() => new Promise(resolve => { resolveOld = resolve }))
+    await bridge.prefillLiveAdvisorDraft!(async () => ({ industry: '仓储', roleSummary: '不应覆盖清空操作' }))
+    resolveOld({ industry: '过期回复', roleSummary: '不应覆盖' })
+    await old
+    expect(industry.value).toBe('仓储')
+    expect(role.value).toBe('')
+    expect(form.querySelector<HappyInput>('[name="extraNote"]')!.value).toBe('')
+  } finally {
+    await browser.happyDOM.close()
+  }
+})
+
 it('preserves the advisor-owned workflow and posts customer notes separately', async () => {
   const siteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
   const browser = new Window({ url: 'https://official.example/solutions.html' })

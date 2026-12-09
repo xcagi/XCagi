@@ -140,6 +140,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   let lastAdvisorSummary = null
   let useReviewedWorkflow = false
   let advisorPrefillGeneration = 0
+  const liveAdvisorValues = new Map()
+  const liveAdvisorTouched = new Set()
+  const rememberManualAdvisorEdit = (event) => {
+    const name = event.target?.name
+    if (name) liveAdvisorTouched.add(name === 'direction' ? 'directions' : name)
+  }
+  form.addEventListener('input', rememberManualAdvisorEdit)
+  form.addEventListener('change', rememberManualAdvisorEdit)
   let stepIndex = 0
   const csIntake = { active: false, uid: null, token: '' }
 
@@ -237,11 +245,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Only fill unanswered business facts. The original advisor source remains
   // separate, and a late response must never undo a customer's edits.
-  async function prefillAdvisorDraft(loadDraft) {
-    if (!lastAdvisorSummary || csIntake.active || isSubmitted() || typeof loadDraft !== 'function') return
+  async function prefillAdvisorDraft(loadDraft, live = false) {
+    if ((!lastAdvisorSummary && !live) || csIntake.active || isSubmitted() || typeof loadDraft !== 'function') return
     const generation = ++advisorPrefillGeneration
     const notice = document.getElementById('advisor-intake-notice')
-    const originalNotice = notice?.textContent || '已保留咨询内容。'
+    const originalNotice = live
+      ? (useReviewedWorkflow ? '已保留小X设计的完整方案和原始需求。' : '聊天与业务问卷同步，已填写的信息可核对和修改。')
+      : notice?.textContent || '已保留咨询内容。'
+    if (live && notice) notice.hidden = false
     const touched = new Set()
     const markTouched = (event) => {
       const name = event.target?.name
@@ -261,8 +272,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const patch = {}
       const roleSummary = advisorRoleSummary(draft)
       for (const key of allowed) {
-        if (touched.has(key) || (Array.isArray(state[key]) ? state[key].length : state[key])) continue
+        const present = Array.isArray(state[key]) ? state[key].length > 0 : Boolean(state[key])
+        const owned = live && liveAdvisorValues.has(key) && liveAdvisorValues.get(key) === JSON.stringify(state[key])
+        if (touched.has(key) || (live && liveAdvisorTouched.has(key)) || (present && !owned)) continue
         const value = key === 'roleSummary' ? roleSummary : draft?.[key]
+        if (live && JSON.stringify(value) === JSON.stringify(state[key])) continue
         if (key === 'directions') {
           if (Array.isArray(value) && value.length && value.every(v => typeof v === 'string')) patch[key] = value
         } else if (typeof value === 'string' && value.trim()) {
@@ -270,7 +284,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
       }
       const count = Object.keys(patch).length
-      if (count) applyDraft(patch)
+      if (count) {
+        applyDraft(patch)
+        if (live) {
+          syncStateFromFields()
+          for (const key of Object.keys(patch)) liveAdvisorValues.set(key, JSON.stringify(state[key]))
+        }
+      }
       if (notice) notice.textContent = originalNotice + (count
         ? ` 已预填 ${count} 项，请核对并补充尚未提供的信息。`
         : ' 未找到可新增的明确业务信息，已有填写内容保持不变。')
@@ -1670,7 +1690,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   function setConsultationMode(mode) {
     if (!views.chat || !views.human) return
     for (const [name, view] of Object.entries(views)) {
-      if (view) view.hidden = name !== mode
+      // Public advisors can keep chatting while reviewing the business form.
+      // Signed customer-service forms retain their existing isolated view.
+      const parallelChat = mode === 'detail' && !signedIntake && name === 'chat' && document.getElementById('xc-career-advisor')
+      if (view) view.hidden = name !== mode && !parallelChat
     }
     if (mode === 'chat') chatTab?.setAttribute('aria-current', 'true')
     else chatTab?.removeAttribute('aria-current')
@@ -1719,6 +1742,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.XcContactIntake = {
     applyAdvisorSummary,
     prefillAdvisorDraft,
+    prefillLiveAdvisorDraft: (loadDraft) => prefillAdvisorDraft(loadDraft, true),
     getState: () => ({ ...state, directions: [...state.directions] }),
     goToStep: goToStepById,
     applyDraft,

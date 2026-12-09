@@ -130,7 +130,7 @@
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。小X负责设计业务流程、配置模块和AI员工；您只需确认业务方向和最终报价。</p>
         </div>
         <footer class="career-advisor-solution-footer">
-          <a href="#full-inquiry">直接填写企业需求</a>
+          <a href="#full-inquiry">查看同步的企业需求向导</a>
         </footer>
       </aside>
       <aside v-else class="career-advisor-solution" aria-labelledby="support-ticket-title">
@@ -223,6 +223,7 @@ const supportOpened = ref(activeRole.value === 'c' && hasMarketToken.value)
 const publicRole = ref<ConsultationRole>(activeRole.value === 'c' && !hasMarketToken.value ? 'c' : 'x')
 const loginHref = isAdvisorPage ? supportLoginHref(location.search) : ''
 const publicHistories: Record<ConsultationRole, AgentMessage[] | null> = { x: null, c: null }
+let liveAdvisorEpoch = 0
 let stopPublicBinding = isAdvisorPage
   ? bindCorpReceptionSession(agentStore, publicRole.value === 'x' ? 'advisor' : 'reception')
   : undefined
@@ -252,6 +253,7 @@ const advisorPrompts = computed(() => publicRole.value === 'x'
 
 function selectRole(next: ConsultationRole) {
   if (!isAdvisorPage || next === activeRole.value || agentStore.isLoading) return
+  liveAdvisorEpoch += 1
   const nextPublicRole = next === 'c' && !hasMarketToken.value ? 'c' : 'x'
   closeSystemConfiguration()
   if (nextPublicRole !== publicRole.value) {
@@ -275,6 +277,7 @@ function selectRole(next: ConsultationRole) {
 
 function invalidateSupportOwner() {
   if (!isAdvisorPage) return
+  liveAdvisorEpoch += 1
   // Never keep authenticated work orders mounted across identity replacement.
   supportOpened.value = false
   hasMarketToken.value = false
@@ -445,6 +448,7 @@ const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
 
 function clearAdvisor() {
+  liveAdvisorEpoch += 1
   closeSystemConfiguration()
   agentStore.clearMessages()
   editingFailureId.value = ''
@@ -529,6 +533,7 @@ async function submitAdvisor() {
 }
 
 async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
+  const epoch = ++liveAdvisorEpoch
   const failed = failedAdvisorTurn.value
   const retry = failed && (failed.reply.id === replacedFailureId || failed.question.content === message)
   if (failed && retry) {
@@ -542,6 +547,21 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
   scrollAdvisorLog()
   await request
   const reply = agentStore.messages.at(-1)
+  if (isAdvisorPage && activeRole.value === 'x' && publicRole.value === 'x' && epoch === liveAdvisorEpoch
+      && reply?.id === pendingId && reply?.role === 'assistant' && !reply.isLoading && !reply.isError) {
+    const form = getBridge()
+    const context = agentStore.messages.filter(turn => turn.role === 'user' && !turn.isError && !turn.isLoading)
+      .map(turn => turn.content.trim()).filter(Boolean).join('\n\n')
+    if (context && Array.from(context).length <= MAX_PUBLIC_REPLY_LENGTH && form?.prefillLiveAdvisorDraft) {
+      // Do not await extraction in the conversation path or navigate away from chat.
+      void form.prefillLiveAdvisorDraft(async () => {
+        const res = await api.agentCorpIntakeFill({ message: '从客户已提供的信息整理业务问卷', advisor_context: context }) as { success?: boolean; draft?: Partial<ContactIntakeState> }
+        if (epoch !== liveAdvisorEpoch || activeRole.value !== 'x' || publicRole.value !== 'x'
+            || res.success !== true || !res.draft) throw new Error('预填未完成或咨询已变化')
+        return res.draft
+      })
+    }
+  }
   if (activeRole.value === 'x' && publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
     await openSystemConfiguration(reply)
   }
