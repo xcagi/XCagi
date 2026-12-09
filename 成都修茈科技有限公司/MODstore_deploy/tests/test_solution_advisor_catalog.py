@@ -17,7 +17,11 @@ from modstore_server.models import CatalogItem, User
 from modstore_server.solution_advisor_catalog import (
     CatalogLookupUnavailable,
     advisor_catalog_items,
+    asks_software_terms,
     build_solution_manifest,
+    direct_software_answer,
+    market_price_clause,
+    public_terms_fallback,
 )
 from tests.fixtures.solution_catalog import CUSTOMER_QUESTION as CUSTOMER_QUESTION
 from tests.fixtures.solution_catalog import _semantic_fixture as _semantic_fixture
@@ -279,8 +283,6 @@ def test_paid_checkout_followup_keeps_clickable_entries_without_model(
     ],
 )
 def test_checkout_shortcut_preserves_other_products_support_and_business_questions(question):
-    from modstore_server.solution_advisor_catalog import direct_software_answer
-
     assert not direct_software_answer(question)
 
 
@@ -371,8 +373,6 @@ def test_market_quote_outage_remains_distinct_from_an_empty_market(monkeypatch, 
 
 
 def test_software_followup_and_employee_followup_keep_their_subject():
-    from modstore_server.solution_advisor_catalog import asks_software_terms, market_price_clause
-
     assert asks_software_terms(["准备本地部署", "怎么收费？"])
     assert not asks_software_terms(["库存盘点员工", "多少钱？"])
     assert market_price_clause("软件买断多少钱？库存盘点插件多少钱？") == "库存盘点插件多少钱"
@@ -858,11 +858,6 @@ def test_public_employee_name_in_configuration(
 
 @pytest.mark.parametrize("separator, amount", [("，", "5,000"), (",", "5,000"), ("，", "5，000")])
 def test_budget_fallback_uses_business_facts_and_catalog_prices(separator, amount):
-    from modstore_server.solution_advisor_catalog import (
-        asks_software_terms,
-        public_terms_fallback,
-    )
-
     question = f"我们是15人五金批发公司，出货单用Excel，还要核对库存和考勤{separator}{amount}预算。"
     assert asks_software_terms([question])
     result = public_terms_fallback(question)
@@ -903,8 +898,6 @@ def test_budget_fallback_uses_business_facts_and_catalog_prices(separator, amoun
     ],
 )
 def test_budget_fallback_does_not_guess_ambiguous_or_nonbusiness_amounts(question):
-    from modstore_server.solution_advisor_catalog import public_terms_fallback
-
     result = public_terms_fallback(question)
     assert "初步配置" not in result["content"]
     assert "个性化业务分析本轮暂时不可用" in result["content"]
@@ -922,8 +915,6 @@ def test_budget_fallback_does_not_guess_ambiguous_or_nonbusiness_amounts(questio
     ],
 )
 def test_budget_fallback_recognizes_explicit_amount_without_unrelated_ranges(question):
-    from modstore_server.solution_advisor_catalog import public_terms_fallback
-
     result = public_terms_fallback(question)
     assert "5,000 − 3,000" in result["content"]
     assert "= 2,000 元" in result["content"]
