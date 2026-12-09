@@ -25,7 +25,7 @@ fresh_db = fresh_db_fixture
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location(
-    "publish_para_candidate", ROOT / "FHD/scripts/autonomy/publish_para_candidate.py"
+    "publish_para_candidate", ROOT / "xc/scripts/autonomy/publish_para_candidate.py"
 )
 publisher = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = publisher
@@ -636,7 +636,7 @@ def test_publisher_reuses_same_remote_sha_and_pr_and_retains_pending_delivery(
     if original_pr:
         from types import SimpleNamespace
 
-        monkeypatch.syspath_prepend(str(ROOT / "FHD"))
+        monkeypatch.syspath_prepend(str(ROOT / "xc"))
         from scripts.dev import para_pr_repair
 
         value["base_sha"] = "a" * 40
