@@ -355,6 +355,7 @@ class SyncDb:
 
     def get_status(self) -> dict[str, Any]:
         with _get_conn() as conn:
+            conn.execute("BEGIN")
             local_cursor_row = conn.execute("SELECT MAX(id) FROM sync_changes").fetchone()
             local_cursor = local_cursor_row[0] if local_cursor_row else None
 
@@ -368,21 +369,32 @@ class SyncDb:
             ).fetchone()
             last_sync_at = last_sync_row[0] if last_sync_row else None
 
-            outbox_count = conn.execute(
-                "SELECT COUNT(*) FROM sync_outbox WHERE status='pending'"
-            ).fetchone()[0]
-            conflict_count = conn.execute(
-                "SELECT COUNT(*) FROM sync_inbox WHERE status='conflict'"
-            ).fetchone()[0]
+            receipt = conn.execute(
+                "SELECT received_at FROM sync_inbox ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            outbox = dict(
+                conn.execute(
+                    "SELECT status, COUNT(*) FROM sync_outbox "
+                    "WHERE status IN ('pending', 'failed') GROUP BY status"
+                )
+            )
+            inbox = dict(
+                conn.execute(
+                    "SELECT status, COUNT(*) FROM sync_inbox "
+                    "WHERE status IN ('pending', 'conflict') GROUP BY status"
+                )
+            )
 
-        healthy = outbox_count == 0 and conflict_count == 0
         return {
-            "healthy": healthy,
+            "healthy": not (outbox or inbox),
             "local_cursor": local_cursor,
             "remote_cursor": remote_cursor,
-            "outbox_count": outbox_count,
-            "conflict_count": conflict_count,
+            "outbox_count": outbox.get("pending", 0),
+            "outbox_failed_count": outbox.get("failed", 0),
+            "inbox_pending_count": inbox.get("pending", 0),
+            "conflict_count": inbox.get("conflict", 0),
             "last_sync_at": last_sync_at,
+            "last_received_at": receipt[0] if receipt else None,
         }
 
     def get_changes(

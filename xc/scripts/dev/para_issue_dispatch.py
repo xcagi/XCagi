@@ -133,7 +133,10 @@ class DispatchClient:
 
     def create(self, body: dict[str, Any]) -> dict:
         route = "github-pr-tasks" if "pull_request" in body else "tasks"
-        return self._task(self._call("POST", f"/api/service/mac-control/{route}", body))
+        response = self._call("POST", f"/api/service/mac-control/{route}", body)
+        if response.get("accepted") is not True:
+            raise ValueError("dispatch acceptance not confirmed")
+        return self._task(response)
 
     def find_issue(self, repo: str, number: int, base: str) -> dict | None:
         query = urllib.parse.urlencode({"repository": repo, "base_branch": base})
@@ -155,9 +158,12 @@ class DispatchClient:
 
     @staticmethod
     def _task(response: dict) -> dict:
-        task = response.get("task") if isinstance(response, dict) else None
-        if not isinstance(task, dict):
+        task = response.get("task")
+        if response.get("success") is not True or not isinstance(task, dict):
             raise ValueError("invalid dispatch receipt")
+        task_id = task.get("id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError("missing dispatch task identity")
         return task
 
 

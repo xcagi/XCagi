@@ -114,6 +114,49 @@ def issue(monkeypatch, tmp_path):
     return posts
 
 
+@pytest.mark.parametrize("success", [False, None, "true"])
+def test_failed_or_unconfirmed_envelope_cannot_return_a_completed_task(monkeypatch, success):
+    client = mod.DispatchClient("https://dispatch.invalid", "test")
+    task = {"id": "original", "state": "execution_completed"}
+    receipt = {"task": task}
+    if success is not None:
+        receipt["success"] = success
+    monkeypatch.setattr(client, "_call", lambda *args: receipt)
+    with pytest.raises(ValueError):
+        client.get("original")
+
+
+@pytest.mark.parametrize("accepted", [False, None, "true"])
+def test_task_creation_requires_explicit_acceptance(monkeypatch, accepted):
+    client = mod.DispatchClient("https://dispatch.invalid", "test")
+    receipt = {"success": True, "task": {"id": "original"}}
+    if accepted is not None:
+        receipt["accepted"] = accepted
+    monkeypatch.setattr(client, "_call", lambda *args: receipt)
+    with pytest.raises(ValueError):
+        client.create({"request_key": "original"})
+
+
+@pytest.mark.parametrize("task_id", [None, "", " ", 12])
+def test_task_creation_requires_a_stored_task_identity(monkeypatch, task_id):
+    client = mod.DispatchClient("https://dispatch.invalid", "test")
+    receipt = {"success": True, "accepted": True, "task": {"id": task_id}}
+    monkeypatch.setattr(client, "_call", lambda *args: receipt)
+    with pytest.raises(ValueError):
+        client.create({"request_key": "original"})
+
+
+def test_confirmed_create_and_observation_accept_the_original_task(monkeypatch):
+    client = mod.DispatchClient("https://dispatch.invalid", "test")
+    task = {"id": "original", "state": "queued"}
+    receipts = iter(
+        [{"success": True, "accepted": True, "task": task}, {"success": True, "task": task}]
+    )
+    monkeypatch.setattr(client, "_call", lambda *args: next(receipts))
+    assert client.create({"request_key": "original"}) == task
+    assert client.get("original") == task
+
+
 def test_standalone_workflow_ignores_a_user_authored_issue(issue, monkeypatch):
     monkeypatch.setenv("PARA_ORIGINAL_PR_ONLY", "1")
     monkeypatch.setattr(mod.DispatchClient, "create", lambda *a: pytest.fail("unexpected dispatch"))

@@ -7,9 +7,11 @@ import copy
 import json
 import threading
 from dataclasses import asdict
+from unittest.mock import Mock
 
 import pytest
 
+from app.application.agent_runtime import gateway
 from app.infrastructure.xiaox import XiaoxTransportError
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -812,3 +814,45 @@ def test_deployment_upgrade_preserves_original_waiting_request_and_thread(
     )
     assert rejected["error_code"] == "runtime_changed" and len(state.calls) == 2
     assert len(state.repository.list_recent()) == 1
+
+
+def test_gateway_database_pool_timeout_has_safe_diagnostic(setup_gateway, monkeypatch, caplog):
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+    monkeypatch.setattr(
+        gateway,
+        "get_agent_run_repository",
+        Mock(side_effect=SQLAlchemyTimeoutError("private pool details")),
+    )
+    result = asyncio.run(setup_gateway.invoke())
+    assert result["error_code"] == "runtime_unavailable"
+    assert result["failure_stage"] == "runtime_storage"
+    assert result["failure_kind"] == "database_pool_timeout"
+    assert "execution_started" not in result
+    assert "database_pool_timeout" in caplog.text
+    assert "private pool details" not in caplog.text + json.dumps(result)
+    assert setup_gateway.calls == []
+
+
+def test_gateway_executor_exception_does_not_claim_no_execution(setup_gateway, monkeypatch):
+    from app.application.agent_runtime.chat import runtime_chat_payload
+
+    async def fail(**_kwargs):
+        raise ConnectionError("private transport details")
+
+    monkeypatch.setattr(gateway, "run_xiaox_agent", fail)
+    result = asyncio.run(setup_gateway.invoke())
+    assert result["failure_stage"] == "runtime_execution"
+    assert result["execution_state"] == "unknown"
+    assert result["reconciliation_required"] is True
+    assert "execution_started" not in result
+    payload = runtime_chat_payload({**result, "execution_started": False})
+    assert payload["requires_reconciliation"] is True
+    assert "execution_started" not in payload
+    saved = setup_gateway.repository.get(result["run_id"])
+    assert saved.status == "blocked"
+    assert saved.final_output["xiaox_result"]["execution_state"] == "unknown"
+    assert any(event.event_type == "runtime.execution.uncertain" for event in saved.events)
+    duplicate = asyncio.run(setup_gateway.invoke())
+    assert duplicate["deduplicated"] is True
+    assert duplicate["execution_state"] == "unknown"

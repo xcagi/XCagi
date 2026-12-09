@@ -100,8 +100,10 @@ def test_nightly_windows_signing_mode_validated_before_candidate_mutation(mode, 
     validate = names.index("Validate Windows candidate signing mode")
     assert validate < names.index("Merge the daily changelog PR")
     assert validate < names.index("Prepare the release candidate")
-    assert "vars.NIGHTLY_WINDOWS_SIGNING_MODE || 'unsigned'" in release["env"]["WINDOWS_SIGNING_MODE"]
-    assert "inputs.windows_signing_mode" in release["env"]["WINDOWS_SIGNING_MODE"]
+    assert release["env"]["WINDOWS_SIGNING_MODE"] == (
+        "${{ github.event_name == 'workflow_dispatch' && inputs.windows_signing_mode "
+        "|| vars.NIGHTLY_WINDOWS_SIGNING_MODE || 'signed' }}"
+    )
     input_spec = yaml.load(NIGHTLY.read_text(), Loader=yaml.BaseLoader)["on"]["workflow_dispatch"]["inputs"]["windows_signing_mode"]
     assert input_spec["default"] == "unsigned"
     assert input_spec["options"] == ["unsigned", "signed"]

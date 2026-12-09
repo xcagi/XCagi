@@ -4,7 +4,7 @@ export interface ControlTask {
   id: string
   state: string
   reason: string
-  request: { message: string; target: string; ticket_id?: number; customer_id?: number; parent_task_id?: string; source_sha?: string; source_archive_sha256?: string }
+  request: { message: string; target: string; mode?: string; verify_on_windows?: boolean; ticket_id?: number; customer_id?: number; parent_task_id?: string; source_sha?: string; source_archive_sha256?: string }
   para_task_id: string
   updated_at: number
   execution: { status?: string; merge_commit_sha?: string; subtasks?: Array<{ id: string; device_name: string; status: string }>; reports?: Array<{ event_id: string; report: string; applied: number; status: string; received_at: string }> }
@@ -32,6 +32,17 @@ const base = '/api/xcmax/admin/mac-control'
 export const readFleet = () => json<Fleet>(`${base}/fleet`)
 export const readTasks = () => json<{ tasks: ControlTask[] }>(`${base}/tasks`)
 export const readTask = (id: string, after = 0) => json<{ task: ControlTask; cursor?: number; events: Array<{ id: number; state: string; created_at: number }> }>(`${base}/tasks/${encodeURIComponent(id)}?after=${after}`)
+export async function lookupControlRequest(requestKey: string): Promise<ControlTask | null> {
+  const query = new URLSearchParams({ request_key: requestKey })
+  const receipt = await json<{ success: boolean; request_key: string; task: ControlTask | null }>(`${base}/task-requests?${query}`, { method: 'GET', cache: 'no-store' })
+  const task = receipt?.task
+  if (receipt?.success !== true || receipt.request_key !== requestKey ||
+      (task !== null && (!task || typeof task.id !== 'string' || !task.id.trim() || typeof task.state !== 'string' ||
+        !task.request || !task.execution || !task.delivery))) {
+    throw new Error('原任务受理回执无法核实')
+  }
+  return receipt.task
+}
 export const readCustomerFacts = (id: number) => json<{ source: string; observed_at: number; deliveries: unknown[] }>(`${base}/facts?customer_id=${id}`)
 export const cancelTask = (id: string) => json(`${base}/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
 export const submitControlTask = (message: string, requestKey: string, target: string, mode: string, ticketId?: number, verifyOnWindows = false) => json<{ task: ControlTask }>(

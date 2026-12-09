@@ -135,7 +135,6 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       }
       selectedTask.value = sameRun ? mergeDetailWithSummary(detail, summary) : summary
     }
-    if (!summary && !selectedTask.value) selectedTaskId.value = ''
   }
 
   async function refresh(afterAction = false): Promise<void> {

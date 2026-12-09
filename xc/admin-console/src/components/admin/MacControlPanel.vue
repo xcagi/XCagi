@@ -17,6 +17,7 @@
       <label>任务类型<select v-model="mode"><option value="review">只读分析与验证</option><option value="code">开发并推进到现有审批点</option></select></label>
       <label>关联工单（可选）<input v-model="ticketId" type="number" min="1" /></label>
       <label v-if="target === 'mac' && mode === 'code'"><input v-model="verifyWindows" type="checkbox" />代码推送后交给 Windows 验证同一提交</label>
+      <button v-if="pending" type="button" :disabled="sending" @click="recoverRequest">只读核对原任务</button>
       <button :disabled="sending || !draft.trim() || !fleet?.enabled">{{ sending ? '保存中…' : '交给主控' }}</button>
     </form>
     <ul class="tasks"><li v-for="task in tasks" :key="task.id"><button @click="inspect(task.id)">{{ promptPreview(task.request.message) }}</button><span>{{ label(task.state) }} · {{ stamp(task.updated_at) }}</span><small v-if="task.reason" :title="task.reason">{{ reasonText(task.reason) }}</small><details><summary>查看完整任务提示词</summary><pre>{{ task.request.message }}</pre></details></li></ul>
@@ -37,7 +38,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getApiBase } from '@/utils/apiBase'
 import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import { statusLabel } from '../../utils/statusLabel'
-import { cancelTask, readFleet, readTask, readTasks, submitControlTask, type ControlTask, type Fleet } from '../../../../frontend/src/api/macControl'
+import { cancelTask, lookupControlRequest, readFleet, readTask, readTasks, submitControlTask, type ControlTask, type Fleet } from '../../../../frontend/src/api/macControl'
 
 const fleet = ref<Fleet | null>(null)
 const tasks = ref<ControlTask[]>([])
@@ -47,7 +48,7 @@ const draft = ref(''), target = ref('mac'), mode = ref('review'), error = ref(''
 const ticketId = ref('')
 const verifyWindows = ref(false)
 const loading = ref(false), sending = ref(false)
-let pending: { text: string; target: string; mode: string; key: string; ticketId?: number; verifyWindows?: boolean } | null = null
+const pending = ref<{ text: string; target: string; mode: string; key: string; ticketId?: number; verifyWindows?: boolean } | null>(null)
 const pendingStorage = computed(() => {
   const account = getRuntimeTenantStorageScopeInput()
   if (!account?.localUserId && !account?.marketUserId) return ''
@@ -105,6 +106,37 @@ async function inspect(id: string) {
   }
   catch (e) { if (request === detailRequest) error.value = e instanceof Error ? e.message : '读取任务失败' }
 }
+async function recoverRequest() {
+  const original = pending.value
+  const storageKey = pendingStorage.value
+  if (!original || sending.value || !storageKey) return
+  const current = generation
+  sending.value = true
+  try {
+    const task = await lookupControlRequest(original.key)
+    if (current !== generation) return
+    if (!task) throw new Error('当前绑定的市场管理员未查到原受理记录，请核对原账号和请求。')
+    const request = task.request
+    if (request?.message !== original.text || request.target !== original.target || request.mode !== original.mode ||
+        (request.ticket_id ?? undefined) !== original.ticketId || Boolean(request.verify_on_windows) !== Boolean(original.verifyWindows)) {
+      throw new Error('原任务参数与回执不一致，请核对原请求。')
+    }
+    detailRequest++
+    selected.value = task
+    events.value = []
+    if (draft.value.trim() === original.text && target.value === original.target && mode.value === original.mode &&
+        String(ticketId.value || '') === String(original.ticketId || '') && Boolean(verifyWindows.value) === Boolean(original.verifyWindows)) {
+      draft.value = ''
+    }
+    pending.value = null
+    sessionStorage.removeItem(storageKey)
+    error.value = ''
+  } catch (e) {
+    if (current === generation) error.value = e instanceof Error ? e.message : '原受理回执暂时不可读'
+  } finally {
+    if (current === generation) sending.value = false
+  }
+}
 async function submit() {
   const storageKey = pendingStorage.value
   if (sending.value || !storageKey || !fleet.value?.enabled || !draft.value.trim()) return
@@ -112,11 +144,14 @@ async function submit() {
   const text = draft.value.trim()
   const ticket = ticketId.value ? Number(ticketId.value) : undefined
   const verify = verifyWindows.value && target.value === 'mac' && mode.value === 'code'
-  if (!pending || pending.text !== text || pending.target !== target.value || pending.mode !== mode.value || pending.ticketId !== ticket || Boolean(pending.verifyWindows) !== verify) pending = { text, target: target.value, mode: mode.value, key: crypto.randomUUID(), ticketId: ticket, verifyWindows: verify }
-  try { sessionStorage.setItem(storageKey, JSON.stringify(pending)) } catch { error.value = '无法保存请求标识，请允许会话存储后重试'; return }
+  if (!pending.value || pending.value.text !== text || pending.value.target !== target.value || pending.value.mode !== mode.value ||
+      pending.value.ticketId !== ticket || Boolean(pending.value.verifyWindows) !== verify) {
+    pending.value = { text, target: target.value, mode: mode.value, key: crypto.randomUUID(), ticketId: ticket, verifyWindows: verify }
+  }
+  try { sessionStorage.setItem(storageKey, JSON.stringify(pending.value)) } catch { error.value = '无法保存请求标识，请允许会话存储后重试'; return }
   sending.value = true
   try {
-    const result = await submitControlTask(text, pending.key, pending.target, pending.mode, pending.ticketId, pending.verifyWindows)
+    const result = await submitControlTask(text, pending.value.key, pending.value.target, pending.value.mode, pending.value.ticketId, pending.value.verifyWindows)
     if (current !== generation) return
     if (typeof result?.task?.id !== 'string' || !result.task.id.trim()) {
       throw new Error('宿主未返回任务编号，请用原请求核对受理结果')
@@ -125,7 +160,7 @@ async function submit() {
     events.value = []
     selected.value = result.task
     draft.value = ''
-    pending = null
+    pending.value = null
     sessionStorage.removeItem(storageKey)
     await refresh()
   } catch (e) {
@@ -151,7 +186,7 @@ watch(pendingStorage, storageKey => {
   tasks.value = []
   selected.value = null
   events.value = []
-  pending = null
+  pending.value = null
   draft.value = ''
   error.value = ''
   target.value = 'mac'
@@ -165,7 +200,7 @@ watch(pendingStorage, storageKey => {
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
     if (saved && typeof saved.key === 'string' && typeof saved.text === 'string') {
-      pending = saved
+      pending.value = saved
       draft.value = saved.text
       target.value = saved.target
       mode.value = saved.mode

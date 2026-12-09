@@ -67,7 +67,9 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
       const status = error instanceof ApiError ? error.status : undefined
       const payload = error instanceof ApiError ? error.detail as { detail?: unknown } | null : null
       const incomplete = payload?.detail === INCOMPLETE_REPLY || (error instanceof Error && error.message === INCOMPLETE_REPLY)
-      const content = incomplete ? INCOMPLETE_REPLY
+      const invalidSolution = error instanceof Error && error.message === INVALID_SOLUTION
+      const content = invalidSolution ? INVALID_SOLUTION
+        : incomplete ? INCOMPLETE_REPLY
         : status === 429 ? '咨询过于频繁，请稍后重试。'
         : status === 408 || status === 504 ? '本轮咨询超时，问题已保留，请重试。'
         : status === 413 || status === 422 ? '本轮问题或会话内容过长、格式不符合要求，请精简后重试。'
@@ -125,6 +127,57 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
 }
 
 const INCOMPLETE_REPLY = '本轮未收到完整答复，请重试。'
+const INVALID_SOLUTION = '本轮方案的交接清单与原需求不一致，请重新生成方案。'
+const SEMANTIC_PLAN_HEADER = '【小X企业方案草稿 v1】\n'
+const SEMANTIC_PLAN_STEPS = '【待确认实施步骤】\n'
+
+// Mirror the server's str.strip() and planning_sources() for the v1 handoff
+// envelope. Verify the exact questions submitted in this request, including
+// retained earlier turns, rather than requiring the plan to equal raw prose.
+function trimPlanSource(text: string): string {
+  return text.replace(/^[\t\n\v\f\r\x1c-\x1f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, '')
+}
+
+function matchesSemanticPlan(source: string, draft: unknown, userTurns: string[]): boolean {
+  if (Array.from(source).length > MAX_PUBLIC_REPLY_LENGTH || !draft || typeof draft !== 'object') return false
+  const steps = (draft as { steps?: unknown }).steps
+  if (!Array.isArray(steps) || !steps.length || steps.length > 32) return false
+  const actions: string[] = []
+  for (const step of steps) {
+    if (!step || typeof step.action !== 'string' || !step.action.startsWith('能力：')
+        || /[\r\n]/.test(step.action) || Array.from(step.action).length > 500
+        || !Array.isArray(step.items) || !step.items.length) return false
+    actions.push(step.action)
+  }
+  const clauses = userTurns.flatMap(turn => trimPlanSource(turn).split(/(?<=[。！？!?；;])|\r?\n/))
+    .map(trimPlanSource).filter(Boolean)
+  if (!clauses.length || clauses.length > 64) return false
+  const original = clauses.map((clause, index) => `> ${index + 1}. ${clause}`).join('\n')
+  const expected = SEMANTIC_PLAN_HEADER + '客户原始需求（保留供核对）：\n'
+    + original + '\n' + SEMANTIC_PLAN_STEPS + actions.join('\n')
+  return source === expected
+}
+
+function validatedManifestRequirements(res: {
+  manifest_draft?: unknown; manifest_requirements?: unknown; answer_source?: unknown
+}, userTurns: string[]): string {
+  const source = res.manifest_requirements
+  if (typeof source !== 'string' || !source.trim() || !res.manifest_draft
+      || Array.from(source).length > MAX_PUBLIC_REPLY_LENGTH) throw new Error(INVALID_SOLUTION)
+  const semantic = res.answer_source === 'semantic_solution' || source.startsWith(SEMANTIC_PLAN_HEADER)
+  if (semantic) {
+    if ((res.answer_source !== undefined && res.answer_source !== 'semantic_solution')
+        || !matchesSemanticPlan(source, res.manifest_draft, userTurns)) throw new Error(INVALID_SOLUTION)
+    return source
+  }
+  // Retain the original raw-scope check for older responses during a rolling
+  // deployment. A response explicitly marked semantic cannot use this path.
+  const recent = userTurns.slice(-2)
+  if (res.answer_source !== undefined || (!recent.includes(source) && recent.join('\n') !== source)) {
+    throw new Error(INVALID_SOLUTION)
+  }
+  return source
+}
 
 function recentCorpTurns(history: AgentMessage[], currentSize: number) {
   const turns: Array<{ question: AgentMessage; reply: AgentMessage; size: number }> = []
@@ -177,18 +230,14 @@ async function tryCorpLlmChat(
     page_id: pageId,
     page_context: pageContext,
     visitor_id: visitorId,
-  })) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown }
+  })) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown; answer_source?: unknown }
 
   const text = (res?.content || res?.message || '').trim()
   if (res?.success === false || !text || isPublicAssistantDraft(text)) throw new Error(INCOMPLETE_REPLY)
-  if (pageId === 'solutions' && res.manifest_draft) {
-    const source = res.manifest_requirements
-    const userTurns = [...historyMsgs.filter(m => m.role === 'user').map(m => m.content), userText].slice(-2)
-    if (typeof source !== 'string' || !source.trim() ||
-        (!userTurns.includes(source) && userTurns.join('\n') !== source)) {
-      throw new Error(INCOMPLETE_REPLY)
-    }
-    return { content: text, manifestRequirements: source }
+  if (pageId === 'solutions' && (res.manifest_draft != null || res.manifest_requirements != null
+      || res.answer_source === 'semantic_solution')) {
+    const userTurns = [...historyMsgs.filter(m => m.role === 'user').map(m => m.content), userText]
+    return { content: text, manifestRequirements: validatedManifestRequirements(res, userTurns) }
   }
   return { content: text }
 }

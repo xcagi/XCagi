@@ -28,8 +28,8 @@ describe('adminConsoleUrl', () => {
     expect(url).toContain(encodeURIComponent('/xcmax-admin/users'))
   })
 
-  it('resolveAdminConsoleHomeUrl points to xcmax-admin', () => {
-    expect(resolveAdminConsoleHomeUrl()).toContain('/admin/xcmax-admin')
+  it('resolveAdminConsoleHomeUrl points to the chat home', () => {
+    expect(resolveAdminConsoleHomeUrl()).toBe(`${resolveAdminConsoleOrigin()}/admin/`)
   })
 
   it('maps local development origins to the admin console dev port', () => {
@@ -44,7 +44,7 @@ describe('adminConsoleUrl', () => {
       },
     })
     try {
-      expect(resolveAdminConsoleHomeUrl()).toBe('http://localhost:5011/admin/xcmax-admin')
+      expect(resolveAdminConsoleHomeUrl()).toBe('http://localhost:5011/admin/')
     } finally {
       Object.defineProperty(window, 'location', { configurable: true, value: original })
     }
@@ -52,7 +52,7 @@ describe('adminConsoleUrl', () => {
 
   it('uses explicit admin console origin when configured', () => {
     vi.stubEnv('VITE_ADMIN_CONSOLE_ORIGIN', 'http://127.0.0.1:7001/')
-    expect(resolveAdminConsoleHomeUrl()).toBe('http://127.0.0.1:7001/admin/xcmax-admin')
+    expect(resolveAdminConsoleHomeUrl()).toBe('http://127.0.0.1:7001/admin/')
   })
 
   it('does not loop desktop backend origin back to local /admin', () => {

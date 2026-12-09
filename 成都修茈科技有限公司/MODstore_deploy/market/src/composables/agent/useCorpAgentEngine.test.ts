@@ -77,6 +77,78 @@ describe('useCorpAgentEngine', () => {
     expect(store.messages[store.messages.length - 1].isError).toBe(true)
   })
 
+  // The wire envelope is produced by solution_manifest.semantic_requirements().
+  // Keep the expected numbered clauses explicit to catch server/client drift.
+  const customerQuestion = '我做服装电商的，有3家网店、20个员工和一个仓库，想让AI帮我管订单、库存、采购、财务和客服。预算1万，你帮我设计一套适合我们公司的方案，需要买哪些模块和AI员工？'
+  const action = '能力：库存管理；工作：同步网店库存；输入：订单；产出：库存表；验收：账实一致；前置环节：无；需求依据：1'
+  const header = '【小X企业方案草稿 v1】\n客户原始需求（保留供核对）：\n'
+  const boundary = '\n【待确认实施步骤】\n'
+  const customerClauses = '> 1. 我做服装电商的，有3家网店、20个员工和一个仓库，想让AI帮我管订单、库存、采购、财务和客服。\n> 2. 预算1万，你帮我设计一套适合我们公司的方案，需要买哪些模块和AI员工？'
+  const semanticResponse = {
+    success: true,
+    content: '## 小X设计的企业解决方案\n同步网店库存。',
+    answer_source: 'semantic_solution',
+    manifest_draft: { steps: [{ action, items: [{ kind: 'custom', status: 'pending_custom', name: '库存同步' }] }] },
+    manifest_requirements: header + customerClauses + boundary + action,
+  }
+
+  it('accepts the exact semantic handoff returned for the production customer question', async () => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce(semanticResponse)
+    await useCorpAgentEngine().handleInput(customerQuestion)
+    expect(useAgentStore().messages.at(-1)).toMatchObject({
+      content: semanticResponse.content, manifestRequirements: semanticResponse.manifest_requirements,
+      isLoading: false,
+    })
+    expect(useAgentStore().messages.at(-1)?.isError).not.toBe(true)
+  })
+
+  it('accepts a semantic handoff with all submitted user turns, including the original need and a later budget revision', async () => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    const engine = useCorpAgentEngine()
+    const firstRevision = '已有财务软件。\n请保留它。'
+    const lastRevision = '预算降到5000元！'
+    vi.mocked(api.agentCorpChat)
+      .mockResolvedValueOnce(semanticResponse)
+      .mockResolvedValueOnce({ success: true, content: '会保留现有财务软件。' })
+      .mockResolvedValueOnce({
+        ...semanticResponse,
+        manifest_requirements: header + customerClauses
+          + '\n> 3. 已有财务软件。\n> 4. 请保留它。\n> 5. 预算降到5000元！' + boundary + action,
+      })
+    await engine.handleInput(customerQuestion)
+    await engine.handleInput(firstRevision)
+    await engine.handleInput(lastRevision)
+    expect(vi.mocked(api.agentCorpChat).mock.calls[2][0].messages.filter(m => m.role === 'user').map(m => m.content))
+      .toEqual([customerQuestion, firstRevision, lastRevision])
+    expect(useAgentStore().messages.at(-1)?.manifestRequirements).toContain('> 5. 预算降到5000元！')
+    expect(useAgentStore().messages.at(-1)?.isError).not.toBe(true)
+  })
+
+  it('accepts the same validated semantic envelope before the answer_source field is deployed', async () => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce({ ...semanticResponse, answer_source: undefined })
+    await useCorpAgentEngine().handleInput(customerQuestion)
+    expect(useAgentStore().messages.at(-1)?.manifestRequirements).toBe(semanticResponse.manifest_requirements)
+  })
+
+  it.each([
+    ['substituted customer scope', { ...semanticResponse, manifest_requirements: semanticResponse.manifest_requirements.replace('预算1万', '预算9万') }],
+    ['substituted action', { ...semanticResponse, manifest_requirements: semanticResponse.manifest_requirements.replace('工作：同步网店库存', '工作：更换财务软件') }],
+    ['missing actions', { ...semanticResponse, manifest_draft: { steps: [] } }],
+    ['missing manifest', { ...semanticResponse, manifest_draft: undefined }],
+    ['missing requirements', { ...semanticResponse, manifest_requirements: undefined }],
+    ['raw text instead of semantic envelope', { ...semanticResponse, manifest_requirements: customerQuestion }],
+  ])('rejects an invalid semantic handoff: %s', async (_, response) => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce(response)
+    await useCorpAgentEngine().handleInput(customerQuestion)
+    expect(useAgentStore().messages.at(-1)).toMatchObject({
+      isError: true, content: '本轮方案的交接清单与原需求不一致，请重新生成方案。',
+    })
+    expect(useAgentStore().messages.at(-1)?.manifestRequirements).toBeUndefined()
+  })
+
   it('prefers intake skill on contact page when matched', async () => {
     const intake = await import('./skills/corpIntakeSkill')
     vi.mocked(intake.matchCorpIntakeIntent).mockReturnValue({ kind: 'review' })
