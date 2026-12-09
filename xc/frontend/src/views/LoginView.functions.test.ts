@@ -945,6 +945,77 @@ describe('LoginView functions – startQrLogin error handling', () => {
     expect(vm.errorMessage).toBeTruthy()
   })
 
+  it('shows the QR issue error and clears it when refreshing successfully', async () => {
+    mockAuthApiIssueAuthQr.mockRejectedValueOnce(new Error('QR generate failed'))
+    const { wrapper } = await mountLoginView()
+    const vm = wrapper.vm as any
+    try {
+      vm.switchLoginMode('qr')
+      await flushPromises()
+      const panel = wrapper.get('.login-qr-panel')
+      expect(vm.errorMessage).toBeTruthy()
+      expect(panel.get('[role="alert"]').text()).toContain(vm.errorMessage)
+      expect(panel.find('img').exists()).toBe(false)
+      mockAuthApiIssueAuthQr.mockResolvedValueOnce({
+        data: { qr_id: 'fresh', poll_secret: 'secret', expires_at: Math.floor(Date.now() / 1000) + 300 },
+      })
+      await panel.get('button').trigger('click')
+      await flushPromises()
+      expect(panel.find('[role="alert"]').exists()).toBe(false)
+      expect(panel.find('img').exists()).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['local', 'server'])('shows the %s QR expiry and hides the stale image', async (source) => {
+    mockAuthApiIssueAuthQr.mockResolvedValue({
+      data: { qr_id: 'test-qr', poll_secret: 'secret', expires_at: Math.floor(Date.now() / 1000) + 300 },
+    })
+    mockAuthApiPollAuthQr.mockResolvedValue({ data: { status: 'expired' } })
+    const { wrapper } = await mountLoginView()
+    const vm = wrapper.vm as any
+    try {
+      vm.switchLoginMode('qr')
+      await flushPromises()
+      const panel = wrapper.get('.login-qr-panel')
+      expect(panel.find('img').exists()).toBe(true)
+      if (source === 'local') vm.qrExpiresAt = 0
+      await vm.pollQrStatus()
+      await flushPromises()
+      expect(vm.errorMessage).toBeTruthy()
+      expect(panel.get('[role="alert"]').text()).toContain(vm.errorMessage)
+      expect(panel.find('img').exists()).toBe(false)
+      expect(vm.qrPollTimer).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
+  it('refreshes the countdown on the existing poll even while a request is in flight', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    mockAuthApiIssueAuthQr.mockResolvedValue({
+      data: { qr_id: 'test-qr', poll_secret: 'secret', expires_at: now + 30 },
+    })
+    let finish!: (value: unknown) => void
+    mockAuthApiPollAuthQr.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { wrapper } = await mountLoginView()
+    const vm = wrapper.vm as any
+    try {
+      vm.switchLoginMode('qr')
+      await flushPromises()
+      expect(vm.qrCountdown).toBe(30)
+      const pending = vm.pollQrStatus()
+      clock.mockReturnValue((now + 10) * 1000)
+      await vm.pollQrStatus()
+      expect(vm.qrCountdown).toBe(20)
+      expect(mockAuthApiPollAuthQr).toHaveBeenCalledTimes(1)
+      finish({ data: { status: 'pending' } })
+      await pending
+      expect(wrapper.get('.login-qr-panel').find('[role="alert"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      clock.mockRestore()
+    }
+  })
+
   it('startQrLogin handles response without data wrapper', async () => {
     mockAuthApiIssueAuthQr.mockResolvedValue({
       qr_id: 'direct-qr',

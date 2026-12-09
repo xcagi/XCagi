@@ -251,22 +251,6 @@ class SessionProgress:
 
     async def fail(self, sid: str, step_id: str, error: str) -> None:
         message = (error or "步骤失败").strip()[:1000]
-        if step_id == "workflow_sandbox" and message:
-            try:
-                from modstore_server.craft_failure_signals import (
-                    emit_craft_step_failure,
-                )
-
-                async with self.store.lock:
-                    self.store.hydrate(sid)
-                    signal_session = self.store.data.get(sid) or {}
-                emit_craft_step_failure(
-                    step_id="workflow_sandbox",
-                    error=message,
-                    user_id=int(signal_session.get("user_id") or 0),
-                )
-            except RECOVERABLE_ERRORS as exc:
-                _LOG.debug("workflow_sandbox fail signal emit skipped (%s)", type(exc).__name__)
         async with self.store.lock:
             self.store.hydrate(sid)
             session = self.store.data.get(sid)
@@ -285,7 +269,21 @@ class SessionProgress:
                 selected = next((step for step in session["steps"] if step["id"] == step_id), None)
             if selected is not None:
                 selected.update(status="error", message=message)
-            self.store.persist(sid)
+            if not self.store.persist(sid):
+                return
+        if step_id == "workflow_sandbox" and message:
+            try:
+                from modstore_server.craft_failure_signals import (
+                    emit_craft_step_failure,
+                )
+
+                emit_craft_step_failure(
+                    step_id="workflow_sandbox",
+                    error=message,
+                    user_id=int(session.get("user_id") or 0),
+                )
+            except RECOVERABLE_ERRORS as exc:
+                _LOG.debug("workflow_sandbox fail signal emit skipped (%s)", type(exc).__name__)
 
     async def finish(self, sid: str, artifact: Payload) -> None:
         async with self.store.lock:
