@@ -653,10 +653,13 @@ def test_scope_discovery_does_not_starve_tenants_after_first_page(ledger):
 
 def test_scope_discovery_revisits_idle_scope_during_continuous_backlog(ledger):
     store, factory = ledger
-    scopes = {}
-    for i in range(6):
-        tenant = str(i + 1)
-        scopes[tenant] = store.append(observation(i, tenant_id=tenant), attested=True)["scope"]
+    def append_verified(index, tenant):
+        with store.transaction() as db:
+            sample = store.append(observation(index, tenant_id=tenant), session=db, attested=True)
+            assert sample["eligible"]
+            return sample["scope"]
+
+    scopes = {str(i + 1): append_verified(i, str(i + 1)) for i in range(6)}
     idle = scopes["1"]
 
     def acknowledge(scope, observed):
@@ -676,7 +679,7 @@ def test_scope_discovery_revisits_idle_scope_during_continuous_backlog(ledger):
     visits = []
     for round_index in range(8):
         for i in range(2, 7):
-            store.append(observation(100 + round_index * 6 + i, tenant_id=str(i)), attested=True)
+            append_verified(100 + round_index * 6 + i, str(i))
         # Reopen from the same durable database, not in-memory scheduler state.
         store = storage.LearningStore(factory)
         selected = store.scopes(limit=5)
