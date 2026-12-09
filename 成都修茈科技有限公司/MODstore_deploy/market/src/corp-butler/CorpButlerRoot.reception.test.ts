@@ -140,11 +140,20 @@ describe('public reception', () => {
       expect(applyAdvisorSummary).toHaveBeenCalledWith(fullPlan)
 
       const source = '每天按订单号核对回款'
-      store.updateLastMessage({ content: '小X建议：选用系统包 package-v2', manifestRequirements: source })
+      store.updateLastMessage({ content: '先试一张订单。\n\n预算 2 万元，具体费用待报价。\n\n## 实施明细\n\n1. 核对回款\n2. 记录差额\n\n<em>待复核</em>', manifestRequirements: source })
       await nextTick()
+      for (const selector of ['.career-advisor-bubble .career-advisor-markdown', '.career-advisor-suggestion']) {
+        const body = wrapper.get(selector)
+        expect(body.findAll(':scope > p').map(p => p.text())).toEqual(['先试一张订单。', '预算 2 万元，具体费用待报价。'])
+        const appendix = body.get<HTMLDetailsElement>('details')
+        expect(appendix.element.open).toBe(false)
+        expect(appendix.get('summary').text()).toBe('实施明细')
+        expect(appendix.findAll('li').map(li => li.text())).toEqual(['核对回款', '记录差额'])
+        expect(appendix.find('em').exists()).toBe(false)
+      }
       await wrapper.get('.career-advisor-solution-body button').trigger('click')
       expect(wrapper.find('#advisor-plan-summary').exists()).toBe(false)
-      expect(wrapper.get('.career-advisor-plan .career-advisor-markdown').text()).toContain('小X建议：选用系统包 package-v2')
+      expect(wrapper.get<HTMLDetailsElement>('.career-advisor-plan details').element.open).toBe(false)
       expect(wrapper.get('.career-advisor-plan button[type="submit"]').text()).toBe('继续获取正式报价')
       expect(applyAdvisorSummary).toHaveBeenCalledTimes(1)
       await wrapper.get('.career-advisor-plan').trigger('submit')
