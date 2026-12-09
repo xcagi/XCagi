@@ -564,7 +564,8 @@ class DatasetRetrieval:
             state = self._repository.datasets.get(dataset_key)
             document = state.documents.get(doc_key) if state is not None else None
             if (
-                document is None
+                state is None
+                or document is None
                 or (tenant_key and document.tenant_id != tenant_key)
                 or not document_visible_to(document.metadata, access_context)
             ):
