@@ -1,7 +1,7 @@
 {
   "id": "new-energy-equipment-industry",
   "name": "新能源与装备行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -40,7 +40,7 @@
   "backend": {
     "entry": "industry_business"
   },
-  "description": "项目设备出厂交接支持分批确认、差异登记与回执查询。",
+  "description": "项目设备出厂交接、逐台设备型号批次及配套凭证核对、差异登记与原回执恢复。",
   "frontend": {
     "routes": "frontend/routes",
     "pro_entry_path": "/mod/new-energy-equipment-industry/handover",
@@ -50,6 +50,12 @@
         "label": "项目设备出厂交接",
         "icon": "fa-briefcase",
         "path": "/mod/new-energy-equipment-industry/handover"
+      },
+      {
+        "id": "new-energy-equipment-industry-equipment-dispatch",
+        "label": "逐台设备出厂交接核对",
+        "icon": "fa-clipboard-check",
+        "path": "/mod/new-energy-equipment-industry/equipment-dispatch"
       }
     ]
   }
