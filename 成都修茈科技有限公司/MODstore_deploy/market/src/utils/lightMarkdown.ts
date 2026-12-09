@@ -114,7 +114,7 @@ function inlineFormat(raw: string, ph: PlaceholderTable): string {
   return s
 }
 
-function renderTable(rows: string[], ph: PlaceholderTable): string {
+function renderTable(rows: string[], formatInline: (text: string) => string): string {
   if (rows.length < 2) return ''
   const split = (line: string) =>
     line
@@ -135,7 +135,7 @@ function renderTable(rows: string[], ph: PlaceholderTable): string {
   const th = header
     .map((c, i) => {
       const a = align[i] ? ` style="text-align:${align[i]}"` : ''
-      return `<th${a}>${inlineFormat(c, ph)}</th>`
+      return `<th${a}>${formatInline(c)}</th>`
     })
     .join('')
   const tr = body
@@ -143,7 +143,7 @@ function renderTable(rows: string[], ph: PlaceholderTable): string {
       const tds = row
         .map((c, i) => {
           const a = align[i] ? ` style="text-align:${align[i]}"` : ''
-          return `<td${a}>${inlineFormat(c, ph)}</td>`
+          return `<td${a}>${formatInline(c)}</td>`
         })
         .join('')
       return `<tr>${tds}</tr>`
@@ -157,8 +157,10 @@ function isTableHeaderSep(line: string): boolean {
 }
 
 /** 主入口：把 markdown 字符串渲染为安全 HTML 字符串。*/
-export function renderMarkdown(src: string): string {
+export function renderMarkdown(src: string, compactInline?: (text: string) => string): string {
   const ph = new PlaceholderTable()
+  // The compact butler uses its existing restricted link policy; share block parsing.
+  const formatInline = compactInline ?? ((text: string) => inlineFormat(text, ph))
   // NUL is reserved for renderer-owned tokens; input must never impersonate one.
   const text = String(src ?? '').replaceAll('\u0000', '\uFFFD').replace(/\r\n?/g, '\n')
 
@@ -167,6 +169,9 @@ export function renderMarkdown(src: string): string {
     const langSafe = String(lang || '')
       .toLowerCase()
       .slice(0, 24)
+    if (compactInline) {
+      return `${lead}${ph.push(`<pre class="bubble-code"><code>${escapeHtml(code)}</code></pre>`)}`
+    }
     if (langSafe === 'mermaid') {
       return `${lead}${ph.push(`<div class="md-mermaid" data-source="${escapeHtml(code)}"></div>`)}`
     }
@@ -196,7 +201,7 @@ export function renderMarkdown(src: string): string {
     if (!buf.length) return
     const joined = buf.join('\n').trim()
     if (!joined) return
-    out.push(`<p class="md-p">${inlineFormat(joined, ph)}</p>`)
+    out.push(`<p class="md-p">${formatInline(joined)}</p>`)
   }
 
   let paraBuf: string[] = []
@@ -227,7 +232,7 @@ export function renderMarkdown(src: string): string {
       paraBuf = []
       flushList()
       const lv = heading[1].length
-      out.push(`<h${lv} class="md-h md-h${lv}">${inlineFormat(heading[2], ph)}</h${lv}>`)
+      out.push(`<h${lv} class="md-h md-h${lv}">${formatInline(heading[2])}</h${lv}>`)
       i += 1
       continue
     }
@@ -250,7 +255,7 @@ export function renderMarkdown(src: string): string {
         quote.push(lines[i].replace(/^>\s?/, ''))
         i += 1
       }
-      out.push(`<blockquote class="md-quote">${inlineFormat(quote.join('\n'), ph)}</blockquote>`)
+      out.push(`<blockquote class="md-quote">${formatInline(quote.join('\n'))}</blockquote>`)
       continue
     }
 
@@ -264,7 +269,7 @@ export function renderMarkdown(src: string): string {
         tableLines.push(lines[i])
         i += 1
       }
-      out.push(renderTable(tableLines, ph))
+      out.push(renderTable(tableLines, formatInline))
       continue
     }
 
@@ -280,7 +285,7 @@ export function renderMarkdown(src: string): string {
         listIndent = indent
       }
       const content = ulMatch ? ulMatch[3] : (olMatch as RegExpMatchArray)[3]
-      listBuf.push(`<li class="md-li">${inlineFormat(content, ph)}</li>`)
+      listBuf.push(`<li class="md-li">${formatInline(content)}</li>`)
       void listIndent
       i += 1
       continue
@@ -296,6 +301,37 @@ export function renderMarkdown(src: string): string {
 
   const html = out.join('\n')
   return ph.flush(html)
+}
+
+/** Display-only projection of the accumulated stream; the final reply is never truncated. */
+export function streamingMarkdownSource(src: string): string {
+  const text = String(src ?? '').replace(/\r\n?/g, '\n')
+  const lines = text.split('\n')
+  let fenceStart = -1
+  for (let i = 0; i < lines.length; i++) {
+    if (fenceStart < 0 && /^ {0,3}```[\w+-]*\s*$/.test(lines[i])) fenceStart = i
+    else if (fenceStart >= 0 && /^ {0,3}```\s*$/.test(lines[i])) fenceStart = -1
+  }
+  // Do not render unfinished code fences as prose.
+  if (fenceStart >= 0) return lines.slice(0, fenceStart).join('\n')
+  const line = lines.pop() ?? ''
+  if (/^ {0,3}```\s*$/.test(line)) return text
+  const previous = lines.length ? lines.join('\n') + '\n' : ''
+  if (/^\s*(?:#{1,6}|[-+*>]|\d+[.)]|`{1,2})\s*$/.test(line)) return previous
+  const blockPrefix = line.match(/^\s*(?:#{1,6}|[-+*]|\d+[.)]|>)\s+/)?.[0] ?? ''
+  let i = blockPrefix.length
+  while (i < line.length) {
+    const tail = line.slice(i)
+    const complete = tail.match(/^(?:!?\[[^\]\n]+\]\([^)\s]+(?:\s+"[^"]*")?\)|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|`[^`\n]+`|\*[^*\n]+\*|_[^_\n]+_)/)
+    if (complete) {
+      i += complete[0].length
+      continue
+    }
+    if (/^(?:!?\[|\*\*?|__?|~~?|`|!$)/.test(tail)) break
+    i++
+  }
+  if (i === blockPrefix.length && blockPrefix) return previous
+  return previous + line.slice(0, i)
 }
 
 /** 把 chat 文本中可能出现的「<<<XXX>>>」类内部协议片段隐藏（仅在直接对话场景使用）。*/

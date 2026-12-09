@@ -15,6 +15,19 @@ describe('renderButlerBubbleHtml', () => {
     expect(doc.querySelector('script, img, [onerror]')).toBeNull()
   })
 
+  it('renders headings, lists and both purchase links, including streamed chunks', () => {
+    const raw = '## 当前官方收费与服务边界\n\n- **体验：¥99** [购买体验](/pricing.html)\n- **许可：¥3,000** [购买买断](/pricing.html)'
+    for (let i = 1; i <= raw.length; i++) {
+      const doc = new DOMParser().parseFromString(renderButlerBubbleHtml(raw.slice(0, i), true), 'text/html')
+      expect(doc.body.textContent).not.toMatch(/##|\*\*|\[购买|\/pricing\.html/)
+    }
+    const doc = new DOMParser().parseFromString(renderButlerBubbleHtml(raw), 'text/html')
+    expect(doc.querySelector('h2')?.textContent).toBe('当前官方收费与服务边界')
+    expect(doc.querySelectorAll('li')).toHaveLength(2)
+    expect(Array.from(doc.querySelectorAll('a'), a => a.textContent)).toEqual(['购买体验', '购买买断'])
+    expect(doc.body.textContent).toContain('¥3,000')
+  })
+
   it('linkifies markdown links with 点我跳转 label', () => {
     const html = renderButlerBubbleHtml('请 [点我打开 AI 市场](/market/) 继续')
     expect(html).toContain('href="/market/"')
