@@ -107,7 +107,9 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
             : '响应缺少 data'
       return { lastPolledAt, running: false, fetchError: msg }
     } catch (e) {
-      const err = e instanceof Error ? e.message : String(e)
+      const err = controller.signal.aborted
+        ? String(controller.signal.reason?.message ?? controller.signal.reason)
+        : e instanceof Error ? e.message : String(e)
       return { lastPolledAt, running: false, fetchError: err }
     } finally {
       window.clearTimeout(timeout)
