@@ -57,14 +57,15 @@ export function createWorkflowComponentsAliasPlugin(frontendDir) {
   }
 }
 
-/** xc/mods 优先；缺失时回退到 xc/XCAGI/mods。 */
-export function modViewsDir(frontendDir, modId) {
-  const rel = path.join(modId, 'frontend', 'views')
-  const candidates = [path.resolve(frontendDir, '../mods', rel), path.resolve(frontendDir, '../XCAGI/mods', rel)]
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p
-  }
-  return candidates[0]
+/** Resolve editable views before falling back to an existing flat installation. */
+export function modViewsDir(frontendDir, modId, { installedFallback = true } = {}) {
+  const source = path.resolve(frontendDir, '../mods')
+  const views = path.join(modId, 'frontend', 'views')
+  const flat = path.join(source, views)
+  const layers = ['foundation', 'system', 'industry', 'custom', 'bridge', 'employees', 'tools']
+  const candidates = [flat, ...layers.map(layer => path.join(source, layer, views))]
+  if (installedFallback) candidates.push(path.resolve(frontendDir, '../XCAGI/mods', views))
+  return candidates.find(candidate => fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory()) || flat
 }
 
 /**

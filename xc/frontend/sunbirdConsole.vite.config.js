@@ -8,7 +8,7 @@ import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import path from 'path'
-import fs from 'fs'
+import { modViewsDir } from './vite.shared-alias.js'
 import { fileURLToPath } from 'url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -21,15 +21,6 @@ const hostConstants = path.join(hostSrc, 'constants')
 
 const API_BASE = process.env.VITE_API_BASE || 'http://127.0.0.1:5000'
 const devPort = Number(process.env.VITE_DEV_PORT || 5012)
-
-function modViewsDir(modId) {
-  const rel = path.join(modId, 'frontend', 'views')
-  for (const base of [path.resolve(hostRoot, '../mods'), path.resolve(hostRoot, '../XCAGI/mods')]) {
-    const p = path.join(base, rel)
-    if (fs.existsSync(p)) return p
-  }
-  return path.join(hostRoot, '../mods', rel)
-}
 
 const adminSrc = path.join(sunbirdRoot, '../admin-console/src')
 
@@ -119,15 +110,15 @@ export default defineConfig(() => ({
       { find: '@amin', replacement: path.resolve(hostRoot, '../AMIN') },
       {
         find: '@mod-views/taiyangniao-pro',
-        replacement: modViewsDir('taiyangniao-pro'),
+        replacement: modViewsDir(hostRoot, 'taiyangniao-pro'),
       },
       {
         find: '@mod-views/xcagi-lan-license-bridge',
-        replacement: modViewsDir('xcagi-lan-license-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-lan-license-bridge'),
       },
       {
         find: '@mod-views/xcagi-customer-service-bridge',
-        replacement: modViewsDir('xcagi-customer-service-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-customer-service-bridge'),
       },
       {
         find: '@mod-frontend/xcagi-customer-service-bridge',
@@ -135,31 +126,31 @@ export default defineConfig(() => ({
       },
       {
         find: '@mod-views/xcagi-approval-bridge',
-        replacement: modViewsDir('xcagi-approval-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-approval-bridge'),
       },
       {
         find: '@mod-views/xcagi-planner-bridge',
-        replacement: modViewsDir('xcagi-planner-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-planner-bridge'),
       },
       {
         find: '@mod-views/xcagi-model-payment-bridge',
-        replacement: modViewsDir('xcagi-model-payment-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-model-payment-bridge'),
       },
       {
         find: '@mod-views/xcagi-erp-domain-bridge',
-        replacement: modViewsDir('xcagi-erp-domain-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-erp-domain-bridge'),
       },
       {
         find: '@mod-views/xcagi-office-employee-pack-bridge',
-        replacement: modViewsDir('xcagi-office-employee-pack-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-office-employee-pack-bridge'),
       },
       {
         find: '@mod-views/xcagi-workflow-visualization-bridge',
-        replacement: modViewsDir('xcagi-workflow-visualization-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-workflow-visualization-bridge'),
       },
       {
         find: '@mod-views/xcagi-core-workflow-employees',
-        replacement: modViewsDir('xcagi-workflow-visualization-bridge'),
+        replacement: modViewsDir(hostRoot, 'xcagi-workflow-visualization-bridge'),
       },
       {
         find: '@admin-console-inject/adminHostRoutes',
