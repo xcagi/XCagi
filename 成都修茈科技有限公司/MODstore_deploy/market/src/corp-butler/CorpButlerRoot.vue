@@ -189,7 +189,7 @@ import { saveCorpBallPosition } from './corpBallPosition'
 import { bindHomeReceptionDock } from './corpHomeReceptionDock'
 import { advisorProfileFromContext, getBridge, type ContactIntakeState } from './contactIntakeBridge'
 import { api } from '../api'
-import { bindCorpReceptionSession, claimCorpReceptionGreeting, claimCorpReceptionPreview, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
+import { bindCorpReceptionSession, claimCorpReceptionGreeting, claimCorpReceptionPreview, completedPublicQuestions, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
 import { initialConsultationRole, supportLoginHref, type ConsultationRole } from './consultationRole'
 import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
@@ -456,12 +456,19 @@ const reviewingPlan = ref(false)
 const planSummary = ref('')
 const reviewedPlanMessage = ref<AgentMessage | null>(null)
 const reviewingWorkflow = ref(false)
-let reviewedCustomerContext = ''
 let advisorDraftRequest: { context: string; epoch: number; promise: Promise<Partial<ContactIntakeState>> } | undefined
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
 const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
+
+function currentAdvisorFacts(): string {
+  const turns = completedPublicQuestions(agentStore.messages)
+  // Missing older turns may include a withdrawal. Keep the saved answers until
+  // the customer supplies a complete context or edits the questionnaire.
+  if (turns.some(turn => turn.question.publicHistoryIncomplete)) return ''
+  return turns.map(turn => turn.question.content.trim()).filter(Boolean).join('\n\n')
+}
 
 function loadAdvisorDraft(context: string): Promise<Partial<ContactIntakeState>> {
   const epoch = liveAdvisorEpoch
@@ -503,12 +510,6 @@ function clearAdvisor() {
 }
 
 async function reviewAdvisorPlan(message: AgentMessage) {
-  // Snapshot only customer-authored turns preceding the reviewed reply; never
-  // treat the advisor's proposed workflow as an existing customer fact.
-  const index = agentStore.messages.findIndex(turn => turn.id === message.id)
-  reviewedCustomerContext = index < 0 ? '' : agentStore.messages.slice(0, index)
-    .filter(turn => turn.role === 'user' && !turn.isError && !turn.isLoading)
-    .map(turn => turn.content.trim()).filter(Boolean).join('\n\n')
   reviewingWorkflow.value = Boolean(message.manifestRequirements)
   planSummary.value = message.manifestRequirements || message.content
   reviewedPlanMessage.value = reviewingWorkflow.value ? { ...message } : null
@@ -551,7 +552,9 @@ function transferAdvisorPlan() {
   }
   handoffError.value = ''
   reviewingPlan.value = false
-  const context = reviewedCustomerContext
+  // The selected plan stays intact, while the questionnaire uses the customer's
+  // latest facts. Reviewing an older reply must not restore a retracted task.
+  const context = currentAdvisorFacts()
   if (context && form.prefillAdvisorDraft) {
     void form.prefillAdvisorDraft(() => loadAdvisorDraft(context), advisorProfileFromContext(context))
   }
@@ -582,8 +585,7 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
   if (isAdvisorPage && activeRole.value === 'x' && publicRole.value === 'x' && epoch === liveAdvisorEpoch
       && reply?.id === pendingId && reply?.role === 'assistant' && !reply.isLoading && !reply.isError) {
     const form = getBridge()
-    const context = agentStore.messages.filter(turn => turn.role === 'user' && !turn.isError && !turn.isLoading)
-      .map(turn => turn.content.trim()).filter(Boolean).join('\n\n')
+    const context = currentAdvisorFacts()
     if (context && Array.from(context).length <= MAX_PUBLIC_REPLY_LENGTH && form?.prefillLiveAdvisorDraft) {
       // Do not await extraction in the conversation path or navigate away from chat.
       void form.prefillLiveAdvisorDraft(() => loadAdvisorDraft(context), advisorProfileFromContext(context))

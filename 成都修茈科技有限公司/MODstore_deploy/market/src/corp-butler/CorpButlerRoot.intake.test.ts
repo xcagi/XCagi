@@ -9,6 +9,7 @@ import CorpButlerRoot from './CorpButlerRoot.vue'
 import { bindCorpReceptionSession } from './corpReceptionSession'
 import { useAgentStore } from '../stores/agent'
 import { api } from '../api'
+import { RECEPTION_SESSION_KEY } from '../infrastructure/storage/corpReceptionBoundary'
 import type { ContactIntakeState } from './contactIntakeBridge'
 
 vi.mock('../api', async (getActual) => {
@@ -161,6 +162,16 @@ function expectKnownProfile() {
   }
 }
 
+function disposeVisit() {
+  wrapper?.unmount()
+  wrapper = undefined
+  for (const remove of removePageListeners.splice(0)) remove()
+  delete window.XcContactIntake
+  delete window.XcAdvisorIntakeSession
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+}
+
 beforeEach(() => {
   originalPath = location.pathname + location.search + location.hash
   localStorage.clear()
@@ -174,12 +185,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const finish of finishRequests.splice(0)) finish()
   await flushUi()
-  wrapper?.unmount()
-  wrapper = undefined
-  for (const remove of removePageListeners.splice(0)) remove()
-  delete window.XcContactIntake
-  delete window.XcAdvisorIntakeSession
-  document.body.innerHTML = ''
+  disposeVisit()
   history.replaceState({}, '', originalPath)
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -321,5 +327,147 @@ describe('consultation to the real enterprise questionnaire', () => {
     expect(selectedRole()).toBe('财务')
     expect(window.XcContactIntake?.getAdvisorManualFacts?.()).toMatchObject({ userRole: '财务' })
     expect(api.agentCorpIntakeFill).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['我不再核对库存。', '整理订单'],
+    ['我不再核对库存，是整理考勤。', '整理订单，是整理考勤'],
+    ['我不再处理采购。', '我每天核对库存，整理订单'],
+    ['我不再核对库存，我不再整理订单。', ''],
+    ['日常工作：待补充', ''],
+  ])('retains only the stated work after %s and ignores conflicting model facts', async (correction, expected) => {
+    const first = pendingExtraction()
+    await visit()
+    await send('我每天核对库存，整理订单。')
+    expect(field('roleSummary').value).toBe('我每天核对库存，整理订单')
+    const latest = pendingExtraction()
+    await send(correction)
+    expect(field('roleSummary').value).toBe(expected)
+    latest.resolve({ success: true, draft: { roleSummary: '错误恢复的核对库存', sampleDesc: '本轮补充样例' } })
+    await flushUi()
+    first.resolve({ success: true, draft: { roleSummary: '过期库存任务', sampleDesc: '过期样例' } })
+    await flushUi()
+    expect(field('roleSummary').value).toBe(expected)
+    expect(field('sampleDesc').value).toBe('本轮补充样例')
+    expect(JSON.parse(sessionStorage.getItem(RECEPTION_SESSION_KEY)!).intake?.fields?.roleSummary?.value ?? '').toBe(expected)
+  })
+
+  it('allows the current model to resolve an ambiguous partial retraction without accepting an older response', async () => {
+    const old = pendingExtraction()
+    await visit()
+    await send('我每天核对库存和整理订单。')
+    const current = pendingExtraction()
+    await send('我不再核对库存。')
+    expect(field('roleSummary').value).toBe('我每天核对库存和整理订单')
+    current.resolve({ success: true, draft: { roleSummary: '整理订单' } })
+    await flushUi()
+    old.resolve({ success: true, draft: { roleSummary: '过期库存工作', sampleDesc: '过期样例' } })
+    await flushUi()
+    expect(field('roleSummary').value).toBe('整理订单')
+    expect(field('sampleDesc').value).toBe('')
+  })
+
+  it.each(['客户手填的独立工作', ''])('preserves the manual work value %j across a later partial retraction', async (manual) => {
+    pendingExtraction()
+    await visit()
+    await send('我每天核对库存，整理订单。')
+    await edit('roleSummary', manual)
+    const current = pendingExtraction()
+    await send('我不再核对库存。')
+    current.resolve({ success: true, draft: { roleSummary: '整理订单' } })
+    await flushUi()
+    expect(field('roleSummary').value).toBe(manual)
+    expect(window.XcContactIntake?.getAdvisorManualFacts?.()).toMatchObject({ roleSummary: manual })
+  })
+
+  it.each([false, true])('restores the corrected work and manual-clear ownership after a page reload (manual=%s)', async (manual) => {
+    const first = pendingExtraction()
+    await visit()
+    await send('我每天核对库存，整理订单。')
+    first.resolve({ success: true, draft: {} })
+    await flushUi()
+    const current = pendingExtraction()
+    await send('我不再核对库存。')
+    current.resolve({ success: true, draft: { roleSummary: '整理订单' } })
+    await flushUi()
+    if (manual) await edit('roleSummary', '')
+    const expected = manual ? '' : '整理订单'
+    window.dispatchEvent(new Event('pagehide'))
+    expect(JSON.parse(sessionStorage.getItem(RECEPTION_SESSION_KEY)!).intake.fields.roleSummary)
+      .toEqual({ value: expected, source: manual ? 'manual' : 'advisor' })
+    disposeVisit()
+    const restored = await visit()
+    expect(restored.messages.some(message => message.content === '我不再核对库存。')).toBe(true)
+    expect(field('roleSummary').value).toBe(expected)
+    const afterReload = pendingExtraction()
+    await confirmRequirements()
+    afterReload.resolve({ success: true, draft: { roleSummary: '不应恢复的库存任务' } })
+    await flushUi()
+    expect(field('roleSummary').value).toBe(expected)
+  })
+
+  it('discards an unresolved work correction when the original conversation is cleared', async () => {
+    pendingExtraction()
+    const store = await visit()
+    await send('我每天核对库存，整理订单。')
+    const request = pendingExtraction()
+    await send('我不再核对库存。')
+    expect(field('roleSummary').value).toBe('整理订单')
+    store.clearMessages()
+    await flushUi()
+    expect(field('roleSummary').value).toBe('')
+    request.resolve({ success: true, draft: { roleSummary: '旧会话的整理订单', sampleDesc: '旧会话样例' } })
+    await flushUi()
+    expect(field('roleSummary').value).toBe('')
+    expect(field('sampleDesc').value).toBe('')
+    expect(JSON.parse(sessionStorage.getItem(RECEPTION_SESSION_KEY) || '{}').intake).toBeUndefined()
+  })
+
+  it.each([{ isLoading: true }, { isError: true }, { publicHistoryUnverified: true }])(
+    'does not import a later incomplete or unverified exchange into historical-plan confirmation: %j', async (flags) => {
+      const first = pendingExtraction()
+      const store = await visit()
+      await send('我每天整理订单。')
+      first.resolve({ success: true, draft: {} })
+      await flushUi()
+      store.addMessage({ id: 'corp-msg-incomplete-user', role: 'user', content: '我不再整理订单。', timestamp: 100 })
+      store.addMessage({ id: 'corp-msg-incomplete-reply', role: 'assistant', content: '回复未完成或待核实', timestamp: 101, ...flags })
+      await flushUi()
+      const current = pendingExtraction()
+      await confirmRequirements()
+      current.resolve({ success: true, draft: {} })
+      await flushUi()
+      expect(field('roleSummary').value).toBe('我每天整理订单')
+    },
+  )
+
+  it('does not resurrect a withdrawn task from an incomplete compacted conversation after reload', async () => {
+    const first = pendingExtraction()
+    const store = await visit()
+    await send('我每天核对库存。')
+    first.resolve({ success: true, draft: {} })
+    await flushUi()
+    const current = pendingExtraction()
+    await send('我不再核对库存。')
+    current.resolve({ success: true, draft: {} })
+    await flushUi()
+    expect(field('roleSummary').value).toBe('')
+    // Use the real bounded conversation writer to omit an oversized old prefix,
+    // including the withdrawal, while retaining its original incomplete marker.
+    for (let index = 0; index < 25; index++) {
+      const content = index < 11 ? '补充背景：' + '资料'.repeat(990) : `补充背景第${index}项`
+      store.addMessage({ id: `corp-msg-context-user-${index}`, role: 'user', content, timestamp: 100 + index * 2 })
+      store.addMessage({ id: `corp-msg-context-reply-${index}`, role: 'assistant', content: '补充背景已记录。', timestamp: 101 + index * 2 })
+    }
+    window.dispatchEvent(new Event('pagehide'))
+    disposeVisit()
+    const restored = await visit()
+    expect(restored.messages.some(message => message.publicHistoryIncomplete)).toBe(true)
+    expect(restored.messages.some(message => message.content === '我不再核对库存。')).toBe(false)
+    const requests = vi.mocked(api.agentCorpIntakeFill).mock.calls.length
+    pendingExtraction()
+    await confirmRequirements()
+    expect(field('roleSummary').value).toBe('')
+    expect(api.agentCorpIntakeFill).toHaveBeenCalledTimes(requests)
   })
 })
