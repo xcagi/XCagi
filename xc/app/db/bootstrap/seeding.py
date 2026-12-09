@@ -13,7 +13,7 @@ from app.db.bootstrap.orm_tables import _serialized_schema_bind
 
 
 @contextmanager
-def _seed_transaction(real_engine: Engine) -> Iterator[Connection]:
+def _seed_transaction(real_engine: Engine | Connection) -> Iterator[Connection]:
     """Serialize default seeds before reading their existence.
 
     Separate read-then-insert transactions can both see an empty RBAC table,
@@ -21,6 +21,10 @@ def _seed_transaction(real_engine: Engine) -> Iterator[Connection]:
     through the read and the whole seed makes concurrent startup idempotent.
     PostgreSQL shares the original schema advisory lock and bounded wait.
     """
+    if isinstance(real_engine, Connection):
+        # The schema bootstrap owns this transaction and its advisory lock.
+        yield real_engine
+        return
     if real_engine.dialect.name == "postgresql":
         with _serialized_schema_bind(real_engine) as bind:
             yield cast(Connection, bind)
@@ -79,7 +83,7 @@ def seed_admin(
     logger.info("已写入初始管理员账户（username=%s）", username)
 
 
-def seed_rbac(real_engine: Engine, *, logger: Logger) -> None:
+def seed_rbac(real_engine: Engine | Connection, *, logger: Logger) -> None:
     from sqlalchemy import inspect
     from sqlalchemy.orm import sessionmaker
 

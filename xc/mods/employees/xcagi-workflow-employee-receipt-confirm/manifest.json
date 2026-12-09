@@ -1,7 +1,7 @@
 {
   "id": "xcagi-workflow-employee-receipt-confirm",
   "name": "收货确认 AI 员工",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "成都修茈科技有限公司",
   "description": "星标意图 → 收货/对账类客户反馈写入工作流进程；对话跟进确认。",
   "primary": false,

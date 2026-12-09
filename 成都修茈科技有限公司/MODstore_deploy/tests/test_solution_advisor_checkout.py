@@ -264,3 +264,61 @@ def test_public_price_summary_and_advisor_prompt_cover_official_entries():
     assert "一律明确待确认并指向/market/" not in prompt
     assert not direct_software_answer("能提供无剪辑演示并用我的订单试跑吗？")
     assert not direct_software_answer("免费体验能自动处理我的出货单吗？")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "预算5万元做五金库存",
+        "预算5 万元做五金库存",
+        "预算3千元做库存",
+        "预算3 千元做库存",
+        "预算5000美元做五金库存",
+        "预算5000 美元做五金库存",
+        "库存预算5000 USD",
+        "-5000元预算做库存",
+        "- 5000 元预算做库存",
+        "− 5000 元预算做库存",
+        "- ￥5000预算做库存",
+        "$5000预算做库存",
+        "$ 5000 元预算做库存",
+        "USD 5000元预算做库存",
+    ],
+)
+def test_budget_fallback_rejects_unsupported_units_currency_and_signed_amounts(question):
+    from modstore_server.solution_advisor_catalog import (
+        has_business_budget_context,
+        public_terms_fallback,
+    )
+
+    assert not has_business_budget_context(question)
+    result = public_terms_fallback(question)
+    assert "初步配置" not in result["content"]
+    assert "预算核算" not in result["content"]
+    assert "个性化业务分析本轮暂时不可用" in result["content"]
+    assert "manifest_draft" not in result
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "库存预算5000元。",
+        "库存预算 5,000 人民币。",
+        "库存预算￥5000，先做库存。",
+        "库存，5000预算。",
+        "库存，￥ 5000 元的预算。",
+        "库存预算5000。",
+        "库存预算5000",
+    ],
+)
+def test_budget_fallback_keeps_explicit_yuan_and_delimited_bare_amounts(question):
+    from modstore_server.solution_advisor_catalog import (
+        has_business_budget_context,
+        public_terms_fallback,
+    )
+
+    assert has_business_budget_context(question)
+    result = public_terms_fallback(question)
+    assert "5,000 − 3,000" in result["content"]
+    assert "= 2,000 元" in result["content"]
+    assert "manifest_draft" not in result
