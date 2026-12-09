@@ -119,6 +119,57 @@ def test_channel_weights_rebalance_rrf() -> None:
     assert ranked(vector_weight=-1.0)[0] == 0  # 非法权重回落默认 1.0
 
 
+@pytest.mark.parametrize("persisted", [False, True])
+@pytest.mark.parametrize(
+    ("vector_weight", "keyword_weight", "expected"),
+    [
+        (1.0, 1.0, [(0, "vector"), (1, "bm25")]),
+        (0.0, 1.0, [(1, "bm25")]),
+        (1.0, 0.0, [(0, "vector")]),
+        (0.0, 0.0, []),
+    ],
+)
+def test_hybrid_disabled_channels_are_not_evidence(
+    persisted, vector_weight, keyword_weight, expected
+) -> None:
+    semantic = RetrievedChunk(text="alpha passage", score=0.9, chunk_index=0)
+    lexical = RetrievedChunk(text="target token", score=0.0, chunk_index=1)
+    calls: list[str] = []
+
+    def embedder(text: str) -> list[float]:
+        calls.append(text)
+        return [1.0, 0.0] if "alpha" in text or text == "target" else [0.0, 1.0]
+
+    retriever = HybridRetriever(
+        embedder=embedder,
+        top_k=2,
+        vector_weight=vector_weight,
+        keyword_weight=keyword_weight,
+        vector_candidates=[semantic] if persisted else None,
+    )
+    retriever.index([semantic, lexical])
+    hits = retriever.retrieve("target")
+    assert [(hit.chunk_index, hit.source) for hit in hits] == expected
+    assert all(hit.score > 0 for hit in hits)
+    assert bool(calls) == (not persisted and vector_weight > 0)
+
+
+@pytest.mark.parametrize(
+    ("vector_weight", "keyword_weight", "source"),
+    [(1.0, 1.0, "hybrid"), (0.0, 1.0, "bm25"), (1.0, 0.0, "vector")],
+)
+def test_hybrid_source_reports_only_enabled_channels(vector_weight, keyword_weight, source) -> None:
+    chunk = RetrievedChunk(text="target token", score=0.9)
+    retriever = HybridRetriever(
+        vector_weight=vector_weight, keyword_weight=keyword_weight, vector_candidates=[chunk]
+    )
+    retriever.index([chunk])
+    hits = retriever.retrieve("target")
+    assert len(hits) == 1
+    assert hits[0].source == source
+    assert hits[0].score == pytest.approx((vector_weight + keyword_weight) / 61)
+
+
 def test_schema_bounds_channel_weights() -> None:
     assert DatasetQueryRequest(query="退款", keyword_weight=2.5).keyword_weight == 2.5
     with pytest.raises(ValidationError):
@@ -153,3 +204,101 @@ def test_dispatcher_passes_retrieval_mode(trusted_actor) -> None:
     assert mock_get.return_value.query.call_args.kwargs["retrieval_mode"] == "keyword"
     assert mock_get.return_value.query.call_args.kwargs["vector_weight"] == 2.5
     assert mock_get.return_value.query.call_args.kwargs["keyword_weight"] == 0.5
+
+
+@pytest.mark.parametrize(
+    ("mode", "vector_weight", "vector_enabled"),
+    [("hybrid", 0.0, False), ("vector", 0.0, True), ("hybrid", -1.0, True)],
+)
+def test_disabled_dense_lane_preserves_authorized_keyword_budget(
+    tmp_path, monkeypatch, mode, vector_weight, vector_enabled
+):
+    from dataclasses import replace
+
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        vector_index_path=tmp_path / "vectors.sqlite",
+        vector_index_backend_name="sqlite",
+        embedder=lambda text: [0.8, 0.6] if text == "visible passage" else [1.0, 0.0],
+        rebuild_workers_enabled=False,
+    )
+    for source, text, metadata in (
+        ("visible", "visible passage", {}),
+        ("hidden", "restricted passage", {"acl": {"allow_actors": ["alice"]}}),
+    ):
+        assert service.ingest_document(
+            dataset_id="kb",
+            source=source,
+            text=text,
+            tenant_id="t1",
+            chunk_strategy="fixed",
+            metadata=metadata,
+            access_context=_ctx(),
+        )["success"]
+    reader = DatasetAccessContext(
+        actor_id="bob",
+        tenant_id="t1",
+        permissions=frozenset({"dataset.read"}),
+        is_admin=False,
+    )
+    gap_options = {"dataset_id": "kb", "tenant_id": "t1", "access_context": reader}
+    before_gaps = service.query_gaps(**gap_options)
+    assert before_gaps == {"success": True, "dataset_id": "kb", "gaps": [], "total": 0}
+    gap_path = tmp_path / "dataset_query_gaps.json"
+    before_gap_bytes = gap_path.read_bytes() if gap_path.exists() else None
+    with service._repository.lock:
+        state = service._repository.datasets["kb"]
+        visible = next(chunk for chunk in state.chunks if chunk.text == "visible passage")
+        hidden = next(chunk for chunk in state.chunks if chunk.text == "restricted passage")
+        state.chunks = [
+            replace(
+                chunk,
+                char_start=number * 100,
+                char_end=number * 100 + len(chunk.text),
+                metadata=dict(chunk.metadata or {}),
+            )
+            for chunk, count in ((visible, 10001), (hidden, 400))
+            for number in range(count)
+        ]
+        state.group_chunks(renumber=True)
+        service._vector._sync_vector_index_locked(state)
+        assert state.index["vector_backend_sync_status"] == "synced"
+
+    candidate_calls = []
+    original_query = service._vector._query_vector_index_candidates
+
+    def observed_candidates(**kwargs):
+        candidate_calls.append(kwargs["top_k"])
+        return original_query(**kwargs)
+
+    monkeypatch.setattr(service._vector, "_query_vector_index_candidates", observed_candidates)
+    monkeypatch.setattr(
+        "app.application.dataset_rag.retrieval._auto_rerank_available", lambda: False
+    )
+    result = service.query(
+        dataset_id="kb",
+        query="visible",
+        tenant_id="t1",
+        access_context=reader,
+        retrieval_mode=mode,
+        vector_weight=vector_weight,
+        keyword_weight=1.0,
+        top_k=5,
+        rerank=False,
+        mmr_lambda=0.0,
+    )
+    if vector_enabled:
+        assert candidate_calls == [400]
+        assert result == {
+            "success": False,
+            "dataset_id": "kb",
+            "chunks": [],
+            "message": "authorized vector fallback exceeds 10000 chunks",
+        }
+    else:
+        assert candidate_calls == []
+        assert result["success"] is True
+        assert result["vector_backend_used"] is False
+        assert [chunk["text"] for chunk in result["chunks"]] == ["visible passage"] * 5
+    assert service.query_gaps(**gap_options) == before_gaps
+    assert (gap_path.read_bytes() if gap_path.exists() else None) == before_gap_bytes
