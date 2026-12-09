@@ -124,7 +124,7 @@ def public_configuration_candidates() -> dict[str, dict]:
     for pid, record in _source_manifests().items():
         kind = _kind(record, record.get("artifact") or "mod", system_ids=system_ids)
         if kind and _SAFE_ID.fullmatch(pid):
-            result[pid] = _summary(record, kind, "现有公开能力，待核实可交付制品")
+            result[pid] = _summary(record, kind, "公开源码候选，尚未核实可交付")
     root = _host_source_root()
     if root is None:
         return result
@@ -215,7 +215,7 @@ def public_capability_context(db, questions: list[str]) -> dict:
         raise CatalogLookupUnavailable("方案目录暂不可用")
     try:
         system_ids = public_system_ids()
-        source = _source_manifests()
+        source = public_configuration_candidates()
         rows = db.query(CatalogItem).filter(
             *_market_catalog_visibility_filters(),
             CatalogItem.artifact.in_(("mod", "employee_pack")),
@@ -232,14 +232,7 @@ def public_capability_context(db, questions: list[str]) -> dict:
             if key in packages and packages[key] != row:
                 conflicts.add(key)
             packages[key] = row
-        candidates = {}
-        for pid, manifest in source.items():
-            if not _SAFE_ID.fullmatch(pid):
-                continue
-            candidates[pid] = _summary(
-                manifest, _kind(manifest, manifest.get("artifact") or "mod", system_ids=system_ids),
-                "公开源码候选，尚未核实可交付",
-            )
+        candidates = dict(source)
         for row in rows[:_MAX_ROWS]:
             key = (row.pkg_id, row.version)
             record = packages.get(key)
@@ -252,8 +245,14 @@ def public_capability_context(db, questions: list[str]) -> dict:
             metadata = {**record, "name": row.name, "description": record.get("description") or row.description}
             kind = _kind(metadata, row.artifact, system_ids=system_ids)
             candidates[row.pkg_id] = _summary(metadata, kind, "公开商品候选，待核验制品与权益")
-        words = _terms(" ".join(questions[-3:]))
+        # Keep business-specific candidates near the front even when the
+        # first customer sentence contains company size and other background.
+        words = set(word for turn in questions[-3:] for word in _terms(turn))
+        requested_text = " ".join(questions[-3:]).casefold()
+        direct = {pid for alias, pid in public_configuration_aliases().items()
+                  if len(alias) >= 3 and alias in requested_text}
         ordered = sorted(candidates.values(), key=lambda v: (
+            v["id"] not in direct,
             -sum(word in (" ".join((v["id"], v["name"], v["description"], *v["tags"]))).lower()
                  for word in words), v["id"],
         ))
