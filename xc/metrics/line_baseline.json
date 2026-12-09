@@ -1,5 +1,5 @@
 {
-  "lines": 3015560,
+  "lines": 3015586,
   "updated": "2026-12-09",
-  "note": "合并 #2012 原已审 PR 源码，保留现行 main 0c91a9701d51、已合入的行数门禁回归与原发布格式。按固定 main 现登记基线 3014258 和 Git 差分净增 1302 行；完整原计数器仍需复跑确认。MODstore 源码 PIN 取合并树实际目录 SHA 30d690dc353081cf54e7d872aaef724d10805011，不修改计数、覆盖率、结构或安全门禁。"
+  "note": "2032 merge main e7965fbc 后重算：行业 str(dict) 兼容、测试和 vitest fs.allow 为本 PR 增量；PIN 7ff16053 覆盖叠加后的 MODstore tree（#998）"
 }
