@@ -8,6 +8,13 @@
       }"
     >
       <FloatingAgentBall v-if="!isAdvisorPage" v-show="!homeEndVisible" :is-speaking="introSpeaking" force-light corp-mode :reception="reception" />
+      <div v-if="showWelcome && !isOpen && !homeEndVisible && !isAdvisorPage"
+        class="corp-reception-welcome" :style="welcomeStyle" role="group" aria-label="小C迎宾">
+        <button type="button" class="corp-reception-welcome__invite" @click="openWelcome">
+          你好，我是小C。哪块重复表格最耗时间？点我聊聊。
+        </button>
+        <button type="button" class="corp-reception-welcome__close" aria-label="关闭迎宾提示" @click="dismissWelcome">×</button>
+      </div>
       <Transition name="panel-pop">
         <FloatingAgentPanel
           v-if="isOpen && !isAdvisorPage"
@@ -182,7 +189,7 @@ import { saveCorpBallPosition } from './corpBallPosition'
 import { bindHomeReceptionDock } from './corpHomeReceptionDock'
 import { advisorProfileFromContext, getBridge, type ContactIntakeState } from './contactIntakeBridge'
 import { api } from '../api'
-import { bindCorpReceptionSession, claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
+import { bindCorpReceptionSession, claimCorpReceptionGreeting, claimCorpReceptionPreview, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
 import { initialConsultationRole, supportLoginHref, type ConsultationRole } from './consultationRole'
 import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
@@ -586,7 +593,56 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
     await openSystemConfiguration(reply)
   }
 }
-// Text greets the visitor only when they engage. The public session is restored before mount.
+// A quiet preview is separate from the chat greeting and never sends a message.
+const showWelcome = ref(false)
+let welcomeTimer: ReturnType<typeof setTimeout> | undefined
+let welcomeHideTimer: ReturnType<typeof setTimeout> | undefined
+let welcomeShownInMount = false
+const welcomeStyle = computed(() => {
+  const p = position.value ?? { x: 8, y: 120 }
+  return {
+    left: `clamp(8px, ${p.x - 176}px, calc(100vw - 258px))`,
+    ...(p.y >= 120
+      ? { bottom: `calc(100vh - ${p.y}px + 8px)` }
+      : { top: `${p.y + 94}px` }),
+  }
+})
+function dismissWelcome() {
+  clearTimeout(welcomeTimer)
+  clearTimeout(welcomeHideTimer)
+  welcomeTimer = undefined
+  welcomeHideTimer = undefined
+  showWelcome.value = false
+}
+function welcomeEligible() {
+  return props.reception && !isAdvisorPage && !isOpen.value && !homeEndVisible.value
+    && !welcomeShownInMount && !agentStore.messages.length && agentStore.canOpenPanel
+    && document.visibilityState !== 'hidden'
+}
+function scheduleWelcome() {
+  if (!welcomeEligible() || welcomeTimer !== undefined) return
+  welcomeTimer = setTimeout(() => {
+    welcomeTimer = undefined
+    if (!welcomeEligible() || !claimCorpReceptionPreview()) return
+    welcomeShownInMount = true
+    showWelcome.value = true
+    welcomeHideTimer = setTimeout(dismissWelcome, 12000)
+  }, 3000)
+}
+function onWelcomeVisibility() {
+  if (document.visibilityState === 'hidden') dismissWelcome()
+  else scheduleWelcome()
+}
+function openWelcome() {
+  dismissWelcome()
+  if (agentStore.canOpenPanel) agentStore.openPanel()
+}
+watch(homeEndVisible, visible => {
+  if (visible) dismissWelcome()
+  else scheduleWelcome()
+})
+
+// The full text greeting is inserted only when visitors engage.
 let greeted = false
 const readAloud = ref(false)
 let speechSequence = 0
@@ -597,6 +653,7 @@ watch(isOpen, (open) => {
     stopSpeech()
     return
   }
+  dismissWelcome()
   if (greeted) return
   greeted = true
   if (!claimCorpReceptionGreeting() || agentStore.messages.length) return
@@ -701,6 +758,8 @@ function onIntakeAssist(ev: Event) {
 }
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', onWelcomeVisibility)
+  scheduleWelcome()
   stopHomeDock = bindHomeReceptionDock(visible => { homeEndVisible.value = visible }, () => agentStore.openPanel())
   if (isAdvisorPage) {
     document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
@@ -716,6 +775,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  dismissWelcome()
+  document.removeEventListener('visibilitychange', onWelcomeVisibility)
   liveAdvisorEpoch += 1
   advisorDraftRequest = undefined
   stopHomeDock?.()
@@ -733,6 +794,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
+/* Quiet, dismissible website reception; no overlay or automatic panel opening. */
+.corp-reception-welcome { position: fixed; z-index: 20004; box-sizing: border-box; width: min(250px, calc(100vw - 16px)); display: flex; align-items: flex-start; gap: 6px; padding: 10px; border: 1px solid #dce3ee; border-radius: 14px; color: #25334a; background: #fff; box-shadow: 0 4px 20px rgba(25, 40, 66, .14); pointer-events: auto; }
+.corp-reception-welcome__invite { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 1.5; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.corp-reception-welcome__close { flex: none; padding: 0 4px; border: 0; background: transparent; color: #526176; font: inherit; cursor: pointer; }
+.corp-reception-welcome button:focus-visible { outline: 2px solid #354a78; outline-offset: 2px; border-radius: 4px; }
 /* 官网在线咨询：复用同一 agent store、公开引擎和确认式方案交接。 */
 .career-advisor-chat { display: grid; grid-template-columns: minmax(0, 65fr) minmax(0, 35fr); gap: 0; text-align: left; border: 1px solid #dfe3e8; border-radius: 12px; overflow: hidden; background: #fff; color: #273344; }
 .career-advisor-pane-switch { display: none; }
