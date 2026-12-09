@@ -1,7 +1,7 @@
 {
   "id": "business-services-industry",
   "name": "企业服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "服务委托、交付批次、客户反馈。",
   "primary": false,
@@ -156,7 +156,12 @@
             "label": "反馈日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "delivery",
+          "evidence_ref"
+        ],
+        "allow_cancel_booking": true
       }
     ]
   }

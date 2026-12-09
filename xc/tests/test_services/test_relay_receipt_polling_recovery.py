@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import threading
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+from app.application.desktop_relay import e2ee
+from app.application.desktop_relay.polling import RelayTaskDelivery
+
+_SEALED_RESULT = e2ee.seal_result({"ok": True}, b"x" * 32)
+
+
+def receipt(**changes):
+    return {
+        "owner": 7,
+        "state": "pending",
+        "created_at": 100,
+        "status": "completed",
+        "result": dict(_SEALED_RESULT),
+        **changes,
+    }
+
+
+def delivery_for(tmp_path, monkeypatch, rows, *, updated_rows=..., status=200):
+    config = tmp_path / "binding.json"
+    config.write_text(
+        json.dumps({
+            "relay_id": "relay",
+            "desktop_token": "synthetic",
+            "pending_result_receipts": rows,
+        }),
+        encoding="utf-8",
+    )
+    posts = []
+
+    def read():
+        return json.loads(config.read_text(encoding="utf-8"))
+
+    def handler(request):
+        posts.append(json.loads(request.content))
+        if updated_rows is not ...:
+            changed = read()
+            changed["pending_result_receipts"] = updated_rows
+            config.write_text(json.dumps(changed), encoding="utf-8")
+        return httpx.Response(
+            status,
+            json={"data": {
+                "desktop": {"status": "paired", "relay_id": "relay"},
+                "tasks": [{"task_id": "bad"}, {"task_id": "new"}],
+            }},
+        )
+
+    ports = Mock()
+    ports.read_config.side_effect = read
+    ports.base_url.return_value = "https://relay.invalid"
+    ports.api_url.side_effect = lambda path, base: base + path
+    ports.state_lock.return_value = threading.Lock()
+    ports.inflight_lock.return_value = threading.Lock()
+    ports.inflight.return_value = set()
+    ports.max_concurrent.return_value = 2
+    ports.stop_signal.return_value = threading.Event()
+    ports.now.return_value = 1000
+    ports.timeout.return_value = 30
+    ports.http_client.side_effect = lambda _: httpx.Client(
+        transport=httpx.MockTransport(handler), trust_env=False
+    )
+    ports.update_config.side_effect = lambda *_: read()
+    ports.update_receipt.return_value = True
+    delivery = RelayTaskDelivery(ports, logging.getLogger(__name__))
+    monkeypatch.setattr(delivery, "_submit", Mock())
+    monkeypatch.setattr(delivery, "_deliver_receipt", Mock())
+    monkeypatch.setattr(delivery, "_stop_receipt", Mock())
+    return delivery, posts, read
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        {},
+        receipt(created_at="bad"),
+        receipt(last_attempt=[]),
+        receipt(owner=True),
+        receipt(status=1),
+        receipt(result={"plaintext": "not a sealed result"}),
+        receipt(result={**_SEALED_RESULT, "nonce": "synthetic-nonce"}),
+        receipt(result={**_SEALED_RESULT, "ct": "synthetic-ciphertext"}),
+        receipt(result={**_SEALED_RESULT, "nonce": base64.b64encode(b"x" * 11).decode()}),
+        receipt(result={**_SEALED_RESULT, "ct": base64.b64encode(b"x" * 15).decode()}),
+        receipt(created_at=float("inf")),
+        receipt(state=[]),
+    ],
+)
+def test_malformed_row_preserved_without_replaying(tmp_path, monkeypatch, bad):
+    delivery, posts, read = delivery_for(
+        tmp_path, monkeypatch, {"bad": bad, "good": receipt()}
+    )
+    delivery.poll_once()
+    delivery.poll_once()
+    assert [post["max_tasks"] for post in posts] == [2, 2]
+    assert [call.args[1] for call in delivery._submit.call_args_list] == ["new", "new"]
+    assert [call.args[1] for call in delivery._deliver_receipt.call_args_list] == ["good", "good"]
+    assert [call.args[1] for call in delivery.ports.update_receipt.call_args_list] == ["good", "good"]
+    assert read()["pending_result_receipts"]["bad"] == bad
+    delivery._stop_receipt.assert_not_called()
+
+
+@pytest.mark.parametrize("rows", [[], ["bad"], 1, "bad", False])
+def test_invalid_queue_renews_only(tmp_path, monkeypatch, rows):
+    delivery, posts, read = delivery_for(tmp_path, monkeypatch, rows)
+    delivery.poll_once()
+    assert posts[0]["max_tasks"] == 0
+    assert read()["pending_result_receipts"] == rows
+    delivery._submit.assert_not_called()
+    delivery.ports.update_receipt.assert_not_called()
+
+
+def test_queue_corrupted_during_poll_blocks_returned_tasks(tmp_path, monkeypatch):
+    delivery, posts, read = delivery_for(tmp_path, monkeypatch, {}, updated_rows=["bad"])
+    delivery.poll_once()
+    assert posts[0]["max_tasks"] == 2
+    assert read()["pending_result_receipts"] == ["bad"]
+    delivery._submit.assert_not_called()
+    delivery._deliver_receipt.assert_not_called()
+
+
+def test_binding_failure_keeps_bad_row(tmp_path, monkeypatch):
+    delivery, posts, read = delivery_for(
+        tmp_path, monkeypatch, {"bad": None, "good": receipt()}, status=404
+    )
+    delivery.poll_once()
+    assert len(posts) == 1
+    assert delivery._stop_receipt.call_args.args[1:] == (
+        "good", receipt(), "binding_unavailable"
+    )
+    assert read()["pending_result_receipts"]["bad"] is None
+    delivery._submit.assert_not_called()
+
+
+def test_null_queue_preserves_existing_compatibility(tmp_path, monkeypatch):
+    delivery, posts, _ = delivery_for(tmp_path, monkeypatch, None)
+    delivery.poll_once()
+    assert posts[0]["max_tasks"] == 2
+    assert [call.args[1] for call in delivery._submit.call_args_list] == ["bad", "new"]
