@@ -10,6 +10,7 @@ import copy
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from app.application.agent_runtime.conversation_attachments import live_goal_file_evidence
 from app.application.agent_runtime.goal_verification_task import (
     current_review_inputs as _current_review_inputs,
 )
@@ -191,6 +192,7 @@ def verify_runtime_goal(
             feedback="分批核验的原目标、证据、输出或来源清单已变化，不能复用旧批次。",
         )
         return _finish_report(report)
+    file_evidence, _ = live_goal_file_evidence(binding.run, binding.context, contract, snapshot)
     for index, saved in enumerate(checkpoint["reports"]):
         if (
             not isinstance(saved, dict)
@@ -212,6 +214,7 @@ def verify_runtime_goal(
                 contract,
                 snapshot,
                 output,
+                file_evidence=file_evidence,
                 require_completion=False,
                 source_batch=batches[index],
             )
@@ -301,7 +304,12 @@ def verify_runtime_goal(
             report["plan_delivery"] = partial["plan_delivery"]
     aggregate["feedback"] = "\n".join(feedback)
     try:
-        aggregate, errors = validate_goal_review(aggregate, contract, snapshot, output)
+        file_evidence, _ = live_goal_file_evidence(
+            binding.run, binding.context, contract, snapshot
+        )
+        aggregate, errors = validate_goal_review(
+            aggregate, contract, snapshot, output, file_evidence=file_evidence
+        )
     except (TypeError, ValueError, KeyError):
         report.update(
             error_code="goal_verification_format_invalid", feedback="分批核验总报告超出合同或无效。"
@@ -341,6 +349,8 @@ def verify_runtime_goal(
             "semantic_obligations_reviewed_by": "independent_model",
         },
     )
-    if not complete and not valid_compensation_review(aggregate, contract, snapshot, output):
+    if not complete and not valid_compensation_review(
+        aggregate, contract, snapshot, output, file_evidence=file_evidence
+    ):
         report.update(status="unavailable", error_code="goal_verification_invalid_gap")
     return _finish_report(report)
