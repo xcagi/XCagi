@@ -94,17 +94,13 @@ def receipt_payload(db, key):
     return payload
 
 
-def verify_manual_row(db, row, provenance):
+def verify_manual_row(db, row, provenance, *, dimension):
     """Verify immutable inserted event, not the mutable current product image."""
     try:
         payload = receipt_payload(db, provenance["receipt_key"])
-        dimension = (
-            db.query(EltPriceDimension)
-            .filter_by(tenant_id=row.tenant_id, product_id=row.product_id)
-            .one_or_none()
-        )
         return (
             dimension is not None
+            and (dimension.tenant_id, dimension.product_id) == (row.tenant_id, row.product_id)
             and (dimension.currency, dimension.price_unit)
             == (provenance["currency"], provenance["price_unit"])
             and payload["event"] == image(row)
@@ -139,7 +135,7 @@ def state(db, product_id, tenant):
     if dimension is None:
         raise ValueError("catalog price dimension unavailable")
     effective = effective_history(
-        history, verify_manual=lambda row, p: verify_manual_row(db, row, p)
+        history, verify_manual=lambda row, p: verify_manual_row(db, row, p, dimension=dimension)
     )
     raw = {
         "product": image(product),
@@ -421,7 +417,7 @@ def execute_catalog_price(params, action, *, source_factory=None):
                     db.flush()
                     active = effective_history(
                         history + [row],
-                        verify_manual=lambda item, p: verify_manual_row(db, item, p),
+                        verify_manual=lambda item, p: verify_manual_row(db, item, p, dimension=dimension),
                     )
                     product.price = Decimal(str(effective_price(history_events(active))["price"]))
                     db.flush()
