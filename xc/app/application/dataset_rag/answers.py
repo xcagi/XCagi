@@ -55,8 +55,11 @@ def _cited_answer(
     for citation in citations:
         source = _citation_to_dict(citation)
         # Multi-query sets dataset_id on each pooled row from its authorized query.
-        dataset = (result["chunks"][citation.index - 1].get("dataset_id")
-                   if result.get("dataset_ids") else result.get("dataset_id"))
+        dataset = (
+            result["chunks"][citation.index - 1].get("dataset_id")
+            if result.get("dataset_ids")
+            else result.get("dataset_id")
+        )
         if dataset:
             source["dataset_id"] = dataset
         sources.append(source)
@@ -445,8 +448,10 @@ class DatasetAnswers:
                 break
             text = chunk.text
             if len(text) > remaining:
-                text = text[: max(0, remaining - 1)] + "…"
                 truncated = True
+                if remaining == 1:
+                    break
+                text = text[: remaining - 1] + "…"
             budgeted.append(
                 RetrievedChunk(
                     text=text,
@@ -470,10 +475,8 @@ class DatasetAnswers:
             max_source_chars=256,
         )
         result["context_chars"] = emitted_chars
-        result["context_truncated"] = (
-            truncated or format_truncated or visible_count < len(budgeted)
-        )
-        if visible_count == 0 or not prompt.strip():
+        result["context_truncated"] = truncated or format_truncated or visible_count < len(budgeted)
+        if visible_count == 0 or emitted_chars == 0 or not prompt.strip():
             return None
         tracker = CitationTracker(retrieved_chunks=retrieved[:visible_count])
         return prompt, tracker, retrieved
@@ -500,6 +503,7 @@ class DatasetAnswers:
         llm_stream: Callable[[str, str], Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """SSE 事件流：meta → 若干 delta → done（拒答时直接 delta+done）。"""
+
         def retrieve() -> dict[str, Any]:
             result = self._query(
                 dataset_id=dataset_id,
@@ -548,14 +552,25 @@ class DatasetAnswers:
         )
         query_text = str(result.get("query") or query)
         if not result.get("success"):
-            yield {"event": "error", "data": {"message": "知识库检索失败，请检查访问权限和查询条件"}}
+            yield {
+                "event": "error",
+                "data": {"message": "知识库检索失败，请检查访问权限和查询条件"},
+            }
             return
         if prepared is None:
             refusal = "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
             yield {"event": "delta", "data": {"text": refusal}}
             yield {
                 "event": "done",
-                "data": {"answer": refusal, "citations": [], "answer_citation_occurrences": [], "no_answer": True},
+                "data": {
+                    "answer": refusal,
+                    "citations": [],
+                    "answer_citation_occurrences": [],
+                    "no_answer": True,
+                    "answer_grounded": False,
+                    "context_chars": result.get("context_chars", 0),
+                    "context_truncated": bool(result.get("context_truncated")),
+                },
             }
             return
         prompt, tracker, retrieved = prepared
@@ -606,7 +621,7 @@ class DatasetAnswers:
             result["answer_citation_occurrences"] = []
             result["raw"] = ""
             result["no_answer"] = True
-            result.setdefault("answer_grounded", False)
+            result["answer_grounded"] = False
             return result
         prompt, tracker, retrieved = prepared
         if llm_call is None:

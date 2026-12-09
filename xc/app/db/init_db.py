@@ -25,10 +25,15 @@ from app.db.bootstrap.engine_selection import EngineSelection
 from app.db.bootstrap.im_migration import ensure_message_provenance
 from app.db.bootstrap.ingestion_tables import init_distillation_tables as init_distillation_tables
 from app.db.bootstrap.ingestion_tables import init_extract_logs_tables as init_extract_logs_tables
-from app.db.bootstrap.template_tables import TemplateTables
-from app.db.bootstrap.orm_tables import GroupName, OrmBootstrap, table_group
+from app.db.bootstrap.orm_tables import (
+    GroupName,
+    OrmBootstrap,
+    _serialized_schema_bind,
+    table_group,
+)
 from app.db.bootstrap.postgres_auth import PostgresAuthBootstrap
 from app.db.bootstrap.runtime import RuntimeBootstrap
+from app.db.bootstrap.template_tables import TemplateTables
 from app.db.db_base import Base
 from app.db.elt_bootstrap import ensure_sqlite_elt_bootstrap as ensure_sqlite_elt_bootstrap
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -324,7 +329,8 @@ def ensure_enterprise_cognition_bootstrap(
 def _seed_postgresql_rbac_defaults(real_engine: Engine) -> None:
     selected = table_group("rbac", _orm_table)
     if selected.tables and hasattr(real_engine, "_run_ddl_visitor"):
-        Base.metadata.create_all(real_engine, tables=list(selected.tables), checkfirst=True)
+        with _serialized_schema_bind(real_engine) as bind:
+            Base.metadata.create_all(bind, tables=list(selected.tables), checkfirst=True)
     seeding.seed_rbac(real_engine, logger=logger)
 
 

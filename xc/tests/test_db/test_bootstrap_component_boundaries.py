@@ -211,6 +211,9 @@ def test_postgresql_sequence_prepares_existing_profile_columns_before_admin_seed
             """)
             )
     postgres = _PostgresSequenceOnSQLite(underlying)
+    # This sequence fixture translates PG DDL onto SQLite. The native PG tests
+    # cover actual advisory locks and independent startup processes.
+    monkeypatch.setattr(init_db.seeding, "_serialized_schema_bind", lambda engine: engine.begin())
     monkeypatch.setattr(init_db, "_resolve_auth_bootstrap_engine", lambda *args, **kwargs: postgres)
     monkeypatch.setattr(
         sqlalchemy,
@@ -264,9 +267,14 @@ def test_postgresql_auth_bootstrap_seeds_rbac_and_preserves_custom_roles(monkeyp
             text("INSERT INTO roles (name, description, is_system) VALUES (:name, '', FALSE)"),
             {"name": "tenant:1:auditor"},
         )
-    monkeypatch.setattr(init_db, "_resolve_auth_bootstrap_engine", lambda *args, **kwargs: underlying)
+    monkeypatch.setattr(
+        init_db, "_resolve_auth_bootstrap_engine", lambda *args, **kwargs: underlying
+    )
     monkeypatch.setattr(init_db, "_seed_default_admin_user", lambda engine: None)
     monkeypatch.setattr(underlying.dialect, "name", "postgresql")
+    # This is the SQLite-backed seed contract; native PG tests cover advisory SQL.
+    monkeypatch.setattr(init_db, "_serialized_schema_bind", lambda engine: engine.begin())
+    monkeypatch.setattr(init_db.seeding, "_serialized_schema_bind", lambda engine: engine.begin())
 
     for _ in range(2):
         init_db.ensure_postgresql_auth_bootstrap(underlying)
@@ -276,9 +284,14 @@ def test_postgresql_auth_bootstrap_seeds_rbac_and_preserves_custom_roles(monkeyp
         assert connection.execute(text("SELECT COUNT(*) FROM permissions")).scalar_one() == len(
             DEFAULT_PERMISSIONS
         )
-        assert connection.execute(
-            text("SELECT COUNT(*) FROM roles WHERE name = 'tenant:1:auditor' AND is_system = FALSE")
-        ).scalar_one() == 1
+        assert (
+            connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM roles WHERE name = 'tenant:1:auditor' AND is_system = FALSE"
+                )
+            ).scalar_one()
+            == 1
+        )
         grants = connection.execute(
             text(
                 "SELECT r.name, p.code FROM role_permissions rp "
@@ -484,6 +497,12 @@ def test_postgresql_auth_bootstrap_seeds_rbac_idempotently_and_preserves_custom_
     try:
         # Simulate a PostgreSQL dialect on a real SQLAlchemy Engine so create_all + ORM seeding run.
         monkeypatch.setattr(engine.dialect, "name", "postgresql")
+        # Keep this composition fixture on real SQLite transactions; native PG
+        # schema and seed locking are covered in test_postgresql_rbac_concurrent.py.
+        monkeypatch.setattr(init_db, "_serialized_schema_bind", lambda engine: engine.begin())
+        monkeypatch.setattr(
+            init_db.seeding, "_serialized_schema_bind", lambda engine: engine.begin()
+        )
         monkeypatch.setattr(init_db, "_resolve_auth_bootstrap_engine", lambda *a, **kw: engine)
         # Pre-create users/sessions so PostgresAuthBootstrap does not run PG-specific BIGSERIAL DDL on SQLite.
         with engine.begin() as conn:
@@ -524,4 +543,3 @@ def test_postgresql_auth_bootstrap_seeds_rbac_idempotently_and_preserves_custom_
             assert session.query(Role).count() == len(DEFAULT_ROLES) + 1
     finally:
         engine.dispose()
-
