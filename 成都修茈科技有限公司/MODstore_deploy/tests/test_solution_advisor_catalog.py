@@ -881,6 +881,15 @@ def test_budget_fallback_uses_business_facts_and_catalog_prices(separator, amoun
     "question",
     [
         "库存预算 3000-5000 元",
+        "库存预算5000元—6000元",
+        "库存预算5000元–6000元",
+        "库存预算5000元－6000元",
+        "库存预算5000人民币—6000人民币",
+        "库存 3000—5000 元预算",
+        "库存预算5000元—6000元，考勤预算5000元",
+        "库存 -5000 元预算",
+        "库存预算5000美元",
+        "库存预算5万元",
         "五金批发预算 3000 元，考勤预算 5000 元",
         "只有预算 5000 元",
         "库存 12,34预算",
@@ -899,3 +908,23 @@ def test_budget_fallback_does_not_guess_ambiguous_or_nonbusiness_amounts(questio
     result = public_terms_fallback(question)
     assert "初步配置" not in result["content"]
     assert "个性化业务分析本轮暂时不可用" in result["content"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "库存预算5000元，员工10-15人",
+        "库存预算5000元，员工10至15人",
+        "员工10–15人，库存预算5000元",
+        "库存5000元预算",
+        "库存 5000 元预算",
+        "库存 5000预算",
+    ],
+)
+def test_budget_fallback_recognizes_explicit_amount_without_unrelated_ranges(question):
+    from modstore_server.solution_advisor_catalog import public_terms_fallback
+
+    result = public_terms_fallback(question)
+    assert "5,000 − 3,000" in result["content"]
+    assert "= 2,000 元" in result["content"]
+    assert "manifest_draft" not in result
