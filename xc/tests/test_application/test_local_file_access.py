@@ -668,6 +668,10 @@ def test_revoked_file_source_is_hidden_while_cleanup_is_pending(tmp_path, monkey
         reopened = DatasetRagApplicationService(**storage)
         assert preview(reopened, document.document_id)["total"] == 0
         assert preview(reopened, independent)["total"] > 0
+        exported = reopened.export_dataset(indexer.DATASET_ID, access_context=read)
+        assert exported["success"]
+        assert [row["document_id"] for row in exported["documents"]] == [independent]
+        assert {row["metadata"]["document_id"] for row in exported["chunks"]} == {independent}
         for mode in ("keyword", "vector", "hybrid"):
             result = reopened.query(
                 dataset_id=indexer.DATASET_ID, query="sample", retrieval_mode=mode, access_context=read,
@@ -693,3 +697,65 @@ def test_revoked_file_source_is_hidden_while_cleanup_is_pending(tmp_path, monkey
             indexer.DATASET_ID, tenant_id="1", access_context=indexer._access_context(7, 1),
         )
         assert cleared["success"] and cleared["deleted_documents"] == 2
+
+
+@pytest.mark.parametrize("ownership", ["original", "other_grant", "unknown", "other_tenant"])
+def test_revoked_purge_reconciles_only_proven_orphan_chunks(tmp_path, monkeypatch, ownership):
+    import json
+    from app.application.dataset_rag_app_service import (
+        DATASET_READ_PERMISSION, DatasetAccessContext, DatasetRagApplicationService,
+    )
+
+    storage = dict(storage_path=tmp_path / "dataset.json", embedder=lambda _: [1.0],
+                   rebuild_workers_enabled=False, vector_index_backend_name="none")
+    dataset = DatasetRagApplicationService(**storage)
+    monkeypatch.setattr("app.application.dataset_rag_app_service.get_dataset_rag_app_service",
+                        lambda: dataset)
+    monkeypatch.setattr(indexer, "request_purge", lambda *_: True)
+    monkeypatch.setattr(indexer, "_on_current_device", lambda _: True)
+    root = tmp_path / "docs"
+    root.mkdir()
+    with tenant_scope(1):
+        grant = service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(root))
+        source = _write(root / "one.txt", "first source")
+        _write(root / "two.txt", "second source")
+        indexer._sync_grant(grant["id"], 7, 1)
+        doc = indexer._existing_document(grant["id"], 7, 1, str(source.resolve()))
+        service.revoke_grant(owner_id=7, tenant=1, grant_id=grant["id"])
+
+        # Historical snapshots can contain worksheet chunks without a manifest.
+        path = storage["storage_path"]
+        raw = json.loads(path.read_text())
+        state = raw["datasets"][indexer.DATASET_ID]
+        del state["documents"][doc.document_id]
+        for chunk in state["chunks"]:
+            metadata = chunk["metadata"]
+            if metadata["document_id"] != doc.document_id:
+                continue
+            if ownership == "other_grant":
+                metadata["grant_id"] += 1
+            elif ownership == "unknown":
+                metadata.pop("grant_id")
+                metadata.pop("local_file")
+            elif ownership == "other_tenant":
+                metadata["tenant_id"] = "2"
+        path.write_text(json.dumps(raw))
+        dataset = DatasetRagApplicationService(**storage)
+        read = DatasetAccessContext(actor_id="7", tenant_id="1",
+                                    permissions=frozenset({DATASET_READ_PERMISSION}))
+        result = dataset.query(dataset_id=indexer.DATASET_ID, query="first source",
+                               retrieval_mode="keyword", access_context=read)
+        assert result["success"] and not result["chunks"]
+        exported = dataset.export_dataset(indexer.DATASET_ID, access_context=read)
+        assert exported["success"] and not exported["chunks"] and not exported["documents"]
+        indexer._purge_grant(grant["id"], 7, 1)
+        status = indexer.status_snapshot(grant["id"], 7, 1)
+        remaining = json.loads(path.read_text())["datasets"][indexer.DATASET_ID]["chunks"]
+        if ownership == "original":
+            assert status["scan_status"] == "revoked" and not remaining
+        else:
+            assert status["scan_status"] == "purge_error" and status["total_documents"] == 1
+            assert remaining and all(c["metadata"]["document_id"] == doc.document_id for c in remaining)
+            with pytest.raises(service.LocalFileAccessError, match="清理"):
+                service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(root))
+        assert source.is_file()

@@ -506,49 +506,87 @@ class DocumentLifecycle:
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             if state is None or doc_key not in state.documents:
-                # Cache absence is not durable evidence after a failed write/load.
-                if self._repository.storage_path.exists():
+                # The durable store can retain historical chunks without a document
+                # manifest. A withdrawal receipt must account for those chunks.
+                local_withdrawal = (
+                    dataset_key == "local-files" and expected_metadata is not None
+                    and expected_metadata.get("local_file") is True
+                    and type(expected_metadata.get("grant_id")) is int
+                )
+                orphans = [
+                    chunk.metadata for chunk in (state.chunks if state and local_withdrawal else [])
+                    if (chunk.metadata or {}).get("document_id") == doc_key
+                ]
+                durable_store = self._repository.storage_path.exists()
+                if orphans and not durable_store:
+                    self._repository.lock.revision = None
+                    raise RuntimeError("missing durable dataset for orphan cleanup")
+                if durable_store:
                     payload = self._repository.read_committed_dataset(dataset_key)
+                    if payload is None and orphans:
+                        self._repository.lock.revision = None
+                        raise RuntimeError("dataset cache does not match durable records")
                     if payload is not None:
                         if not isinstance(payload.get("documents"), dict):
                             raise ValueError("invalid durable dataset documents")
-                        if doc_key in payload["documents"]:
+                        durable_orphans = []
+                        if local_withdrawal:
+                            chunks = payload.get("chunks")
+                            if not isinstance(chunks, list) or any(not isinstance(row, dict) for row in chunks):
+                                raise ValueError("invalid durable dataset chunks")
+                            durable_orphans = [
+                                row["metadata"] for row in chunks
+                                if (row.get("metadata") or {}).get("document_id") == doc_key
+                            ]
+                        if doc_key in payload["documents"] or durable_orphans != orphans:
                             self._repository.lock.revision = None
-                            raise RuntimeError("dataset cache does not match durable documents")
-                return {
-                    "success": False,
-                    "dataset_id": dataset_key,
-                    "document_id": doc_key,
-                    "message": "document not found",
-                    "error_code": "dataset_document_not_found",
-                }
-            document = state.documents[doc_key]
-            denied = _ensure_tenant_allowed(
-                context, document.tenant_id, dataset_id=dataset_key, operation="delete_document"
-            )
-            if denied is not None:
-                denied["document_id"] = doc_key
-                return denied
-            if not document_visible_to(document.metadata, context) or any(
-                (chunk.metadata or {}).get("document_id") == doc_key
-                and not document_visible_to(chunk.metadata, context)
-                for chunk in state.chunks
-            ):
-                return {"success": False, "error_code": "dataset_document_not_found"}
-            if (
-                expected_version is not None
-                and document.version != expected_version
-                or (
-                    expected_metadata is not None
-                    and any(
-                        (
-                            document.metadata.get(key) != value
-                            for key, value in expected_metadata.items()
+                            raise RuntimeError("dataset cache does not match durable records")
+                if not orphans:
+                    return {
+                        "success": False,
+                        "dataset_id": dataset_key,
+                        "document_id": doc_key,
+                        "message": "document not found",
+                        "error_code": "dataset_document_not_found",
+                    }
+                if expected_version is not None or context is None or not context.tenant_id:
+                    return {"success": False, "error_code": "dataset_document_conflict"}
+                for metadata in orphans:
+                    if (metadata.get("tenant_id") != context.tenant_id
+                            or not document_visible_to(metadata, context)):
+                        return {"success": False, "error_code": "dataset_document_not_found"}
+                    if (metadata.get("local_file") is not True
+                            or type(metadata.get("grant_id")) is not int
+                            or any(metadata.get(k) != v for k, v in expected_metadata.items())):
+                        return {"success": False, "error_code": "dataset_document_conflict"}
+            else:
+                document = state.documents[doc_key]
+                denied = _ensure_tenant_allowed(
+                    context, document.tenant_id, dataset_id=dataset_key, operation="delete_document"
+                )
+                if denied is not None:
+                    denied["document_id"] = doc_key
+                    return denied
+                if not document_visible_to(document.metadata, context) or any(
+                    (chunk.metadata or {}).get("document_id") == doc_key
+                    and not document_visible_to(chunk.metadata, context)
+                    for chunk in state.chunks
+                ):
+                    return {"success": False, "error_code": "dataset_document_not_found"}
+                if (
+                    expected_version is not None
+                    and document.version != expected_version
+                    or (
+                        expected_metadata is not None
+                        and any(
+                            (
+                                document.metadata.get(key) != value
+                                for key, value in expected_metadata.items()
+                            )
                         )
                     )
-                )
-            ):
-                return {"success": False, "error_code": "dataset_document_conflict"}
+                ):
+                    return {"success": False, "error_code": "dataset_document_conflict"}
             persisted = False
             try:
                 state.documents.pop(doc_key, None)
