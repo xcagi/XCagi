@@ -23,6 +23,7 @@ const apiMock = vi.hoisted(() => ({
 
 const routerMock = vi.hoisted(() => ({
   push: vi.fn(),
+  replace: vi.fn(),
 }))
 
 const routeMock = vi.hoisted(() => ({
@@ -239,7 +240,7 @@ describe('AI store view coverage', () => {
 
     expect(vm.artifactLabel('employee_pack')).toBe('AI 员工包')
     expect(vm.artifactLabel('unknown')).toBe('unknown')
-    expect(vm.materialCategoryLabel('ai_employee')).toBe('AI 员工')
+    expect(vm.materialCategoryLabel('ai_employee')).toBe('员工')
     expect(vm.licenseScopeLabel('enterprise')).toBe('企业级')
     expect(vm.complianceStatusLabel('under_review')).toBe('投诉处理中')
     expect(vm.securityLabel('confidential')).toBe('保密')
@@ -308,6 +309,7 @@ describe('AI store view coverage', () => {
   })
 
   it('covers AI store unauthenticated and API failure branches', async () => {
+    routeMock.query = { nav: 'all', attachModId: 'mod_1' }
     const wrapper = mount(AiStoreView, globalMount)
     await flushPromises()
     const vm = wrapper.vm as UnsafeTestValue
@@ -364,6 +366,7 @@ describe('AI store view coverage', () => {
   })
 
   it('covers AI store delist guard, cancel, success and failure branches', async () => {
+    routeMock.query = { nav: 'all' }
     const wrapper = mount(AiStoreView, globalMount)
     await flushPromises()
     const vm = wrapper.vm as UnsafeTestValue
@@ -400,14 +403,16 @@ describe('AI store view coverage', () => {
     await vm.attachCardToMod({ ...vm.items[0], artifact: 'workflow' })
     expect(vm.err).toContain('AI 员工包')
 
-    vm.items = [
+    const groupedItems = [
       storeItem({ id: 101, pkg_id: 'word-full-read-employee', name: 'Word 读取员' }),
       storeItem({ id: 102, pkg_id: 'json-report-employee', name: 'JSON 报告员' }),
       storeItem({ id: 103, pkg_id: 'emp_customer_service', name: '客服员工' }),
     ]
     vm.setStoreNav('office')
+    vm.items = groupedItems
     expect(vm.displayGroups.some((g: { items: unknown[] }) => g.items.length)).toBe(true)
     vm.setStoreNav('office_aux')
+    vm.items = groupedItems
     expect(vm.displayGroups.some((g: { items: unknown[] }) => g.items.length)).toBe(true)
 
     apiMock.catalog.mockResolvedValueOnce({
@@ -415,6 +420,7 @@ describe('AI store view coverage', () => {
       total: 2,
     })
     vm.setStoreNav('office')
+    await vm.$nextTick()
     await vm.loadItems()
     expect(vm.items.map((it: { pkg_id: string }) => it.pkg_id)).toEqual(['word-full-read-employee'])
 
@@ -423,13 +429,14 @@ describe('AI store view coverage', () => {
       total: 2,
     })
     vm.setStoreNav('office_aux')
+    await vm.$nextTick()
     await vm.loadItems()
     expect(vm.items.map((it: { pkg_id: string }) => it.pkg_id)).toEqual(['json-report-employee'])
     expect(vm.officeAuxNavBadge).toBe('1')
 
     apiMock.catalog.mockRejectedValueOnce(new Error('badge down'))
     await vm.refreshOfficeAuxNavBadge()
-    expect(vm.officeAuxNavBadge).toBe('0')
+    expect(vm.officeAuxNavBadge).toBe('')
 
     apiMock.catalog.mockRejectedValueOnce(new ApiError('too many', 429))
     await vm.loadItems()
