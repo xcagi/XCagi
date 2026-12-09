@@ -3,20 +3,21 @@
 A skill is a folder under ``.agents/skills/<name>/SKILL.md`` with YAML
 front-matter (``name``, ``description``, optional ``triggers``) and Markdown
 instructions. Automatic matching uses triggers; the reserved `/skill <name>`
-command selects one named skill. Optional `manual_only: true` disables automatic
+command selects one named skill (quote names containing spaces). Optional `manual_only: true` disables automatic
 matching for that skill.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-__all__ = ["Skill", "SkillSelectionError", "load_skills", "match_skills", "skill_rules"]
+__all__ = ["Skill", "SkillSelectionError", "load_skills", "match_skills", "skill_rules", "skill_rule_selection"]
 
 _SKILL_GLOB = "*/SKILL.md"
 _MAX_SKILL_CHARS = 1500
@@ -45,7 +46,17 @@ def _explicit_skill_name(message: str) -> str | None:
     parts = str(message or "").split(maxsplit=2)
     if not str(message or "").startswith("/skill") or not parts or parts[0] != "/skill":
         return None
-    return parts[1].casefold() if len(parts) > 1 else ""
+    if len(parts) < 2:
+        return ""
+    if parts[1].startswith(('"', "'")):
+        lexer = shlex.shlex(message[len("/skill"):].lstrip(), posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        try:
+            return lexer.get_token() or ""
+        except ValueError:
+            return ""
+    return parts[1]
 
 
 def _workspace_roots() -> list[Path]:
@@ -144,9 +155,15 @@ def match_skills(message: str, skills: list[Skill] | None = None) -> list[Skill]
     available = load_skills() if skills is None else skills
     explicit = _explicit_skill_name(message)
     if explicit is not None:
+        # Give already-registered literal tokens their historical interpretation.
+        tokens = message.split(maxsplit=2)
+        if len(tokens) > 1 and tokens[1].startswith(('"', "'")):
+            literal = next((s for s in available if s.name.casefold() == tokens[1].casefold()), None)
+            if literal is not None:
+                return [literal]
         if not 1 <= len(explicit) <= _MAX_NAME_CHARS:
             return []
-        return [skill for skill in available if skill.name.casefold() == explicit][:1]
+        return [skill for skill in available if skill.name.casefold() == explicit.casefold()][:1]
     return [
         skill for skill in available
         if not skill.manual_only and any(t in text for t in skill.triggers)
@@ -155,11 +172,18 @@ def match_skills(message: str, skills: list[Skill] | None = None) -> list[Skill]
 
 def skill_rules(message: str, skills: list[Skill] | None = None) -> list[str]:
     """Planner rule lines for matched skills, bounded per skill."""
+    return skill_rule_selection(message, skills)[0]
+
+
+def skill_rule_selection(
+    message: str, skills: list[Skill] | None = None
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Select guidance once and record how much of each match fits the existing budgets."""
     explicit = _explicit_skill_name(message) is not None
     if os.environ.get("XCAGI_AGENT_SKILLS_ENABLED", "1") == "0":
         if explicit:
             raise SkillSelectionError("宿主技能已停用")
-        return []
+        return [], []
     matched = match_skills(message, skills)
     if explicit and not matched:
         raise SkillSelectionError("指定宿主技能不可用；请核对技能名称及宿主配置")
@@ -168,12 +192,19 @@ def skill_rules(message: str, skills: list[Skill] | None = None) -> list[str]:
             f"指定宿主技能正文超过 {_MAX_SKILL_CHARS} 字符上限，不能完整加载；请缩短后重试"
         )
     rules: list[str] = []
+    selection = []
     remaining = _MAX_RULE_CHARS
-    for skill in matched[:_MAX_MATCHED_SKILLS]:
-        body = skill.content[:_MAX_SKILL_CHARS]
-        rule = f"技能「{skill.name[:_MAX_NAME_CHARS]}」：{body}"[:remaining]
-        if not rule:
-            break
-        rules.append(rule)
-        remaining -= len(rule)
-    return rules
+    for skill in matched[:_MAX_LOADED_SKILLS]:
+        name = skill.name[:_MAX_NAME_CHARS]
+        prefix = f"技能「{name}」："
+        body = skill.content[:min(_MAX_SKILL_CHARS, max(0, remaining - len(prefix)))]
+        if len(rules) >= _MAX_MATCHED_SKILLS or not body:
+            body = ""
+            status = "omitted"
+        else:
+            rule = prefix + body
+            rules.append(rule)
+            remaining -= len(rule)
+            status = "complete" if len(body) == len(skill.content) else "truncated"
+        selection.append({"name": name, "status": status, "included_chars": len(body)})
+    return rules, selection

@@ -231,6 +231,7 @@ def test_host_skill_guidance_keeps_switch_budget_paths_and_original_snapshot(
     assert len(evidence) == 1 and evidence[0]["source"] == "host_skill"
     rules = evidence[0]["rules"]
     assert len(rules) == 4 and sum(map(len, rules)) <= 6000
+    assert [row["status"] for row in evidence[0]["selection"]] == ["truncated"] * 4 + ["omitted"]
     assert "SECRET" not in str(rules) and "FORGED" not in str(rules)
     run.metadata["runtime_goal_contract"] = contract
     (root / "0" / "SKILL.md").write_text("replacement", encoding="utf-8")
@@ -271,6 +272,7 @@ def test_explicit_host_skill_is_frozen_and_unavailable_selection_rejected(
         {
             "source": "host_skill",
             "rules": ["技能「inventory-check」：original guidance"],
+            "selection": [{"name": "inventory-check", "status": "complete", "included_chars": 17}],
             "status": "completed",
         }
     ]
