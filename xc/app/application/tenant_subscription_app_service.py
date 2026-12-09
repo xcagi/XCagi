@@ -7,7 +7,8 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, text
+from sqlalchemy import case
+from sqlalchemy.exc import IntegrityError
 
 from app.db.models.tenant import Tenant
 from app.db.models.user import Session as UserSession
@@ -143,15 +144,7 @@ def provision_trial_for_user(*, user_id: int, username: str, display_name: str =
     code_base = _slug_code(username)
 
     with get_db() as db:
-        # SQLite ignores FOR UPDATE; reserve its writer before the first read.
-        # PostgreSQL serializes initializers for this account on the original user row.
-        dialect = db.get_bind().dialect.name
-        if dialect == "sqlite":
-            db.execute(text("BEGIN IMMEDIATE"))
-        user_query = db.query(User).filter(User.id == int(user_id))
-        if dialect == "postgresql":
-            user_query = user_query.with_for_update()
-        user = user_query.first()
+        user = db.query(User).filter(User.id == int(user_id)).first()
         if not user:
             return None
         if user.tenant_id:
@@ -159,29 +152,58 @@ def provision_trial_for_user(*, user_id: int, username: str, display_name: str =
             if tenant:
                 return int(tenant.id)
 
+        # End the read snapshot before taking a write lock, including SQLite WAL.
+        # The existing-binding fast path above never reserves a writer.
+        previous_binding = user.tenant_id
+        db.rollback()
+        claimed = (
+            db.query(User)
+            .filter(User.id == int(user_id), User.tenant_id == previous_binding)
+            .update({User.tenant_id: User.tenant_id}, synchronize_session=False)
+        )
+        if not claimed:
+            return (
+                db.query(Tenant.id)
+                .join(User, User.tenant_id == Tenant.id)
+                .filter(User.id == int(user_id))
+                .scalar()
+            )
+
         code = code_base
         suffix = 0
-        while db.query(Tenant).filter(Tenant.code == code).first():
+        while True:
+            occupied = db.query(Tenant.id).filter(Tenant.code == code)
+            if not occupied.first():
+                tenant = Tenant(
+                    code=code,
+                    name=(display_name or username or code)[:256],
+                    is_active=True,
+                    trial_started_at=now,
+                    trial_expires_at=expires,
+                    plan_id=None,
+                    created_at=now,
+                )
+                try:
+                    with db.begin_nested():
+                        db.add(tenant)
+                        db.flush()
+                    break
+                except IntegrityError:
+                    # Another account may have committed the same slug. Roll
+                    # back only this candidate; other integrity errors propagate.
+                    if not occupied.first():
+                        raise
             suffix += 1
             code = f"{code_base}-{suffix}"
 
-        tenant = Tenant(
-            code=code,
-            name=(display_name or username or code)[:256],
-            is_active=True,
-            trial_started_at=now,
-            trial_expires_at=expires,
-            plan_id=None,
-            created_at=now,
-        )
-        db.add(tenant)
-        db.flush()
-        user.tenant_id = int(tenant.id)
+        tenant_id = int(tenant.id)
+        tenant_name = tenant.name or ""
+        user.tenant_id = tenant_id
         db.commit()
         logger.info(
             "[tenant-subscription] trial provisioned user_id=%s tenant_id=%s expires=%s",
             user_id,
-            tenant.id,
+            tenant_id,
             expires.isoformat(),
         )
         try:
@@ -189,12 +211,12 @@ def provision_trial_for_user(*, user_id: int, username: str, display_name: str =
 
             neuro_notify_tenant_changed(
                 "created",
-                tenant_id=str(tenant.id),
-                tenant_name=tenant.name or "",
+                tenant_id=str(tenant_id),
+                tenant_name=tenant_name,
             )
         except RECOVERABLE_ERRORS:
             logger.debug("neuro_notify_tenant_changed skipped", exc_info=True)
-        return int(tenant.id)
+        return tenant_id
 
 
 def sync_tenant_display_name(*, user_id: int, company_brand: str, db: Any = None) -> str:
