@@ -212,7 +212,28 @@ _PUBLIC_ENTRY_REQUEST = re.compile(
 )
 
 
-def direct_software_answer(question: str) -> str:
+_CHECKOUT_FOLLOWUP = re.compile(
+    r"(?:(?:那|那么|请问|现在|我|我们|我现在|我们现在)?(?:可以|能否|能不能|是否|想|想要|要)?"
+    r"(?:直接)?(?:购买|付款|支付|下单|开通)(?:吗|么|呢)?"
+    r"|(?:那|那么|请问|现在)?(?:怎么|如何|在哪|在哪里|哪里|哪儿)(?:直接)?(?:购买|付款|支付|下单|开通)"
+    r"|(?:那|那么|请问)?(?:请|可以|能否|能不能)?(?:直接)?(?:给我|发我|发给我|提供)"
+    r"(?:两个|两条|这两个|这两条|对应的|官方的|官方)?(?:购买|付款|支付|下单|开通)(?:入口|链接)(?:吗|么|呢)?"
+    r")(?:(?:不需要|不用|无需|不必)(?:先)?(?:提交|填写|填)(?:企业|业务)?需求表(?:吗|么|呢)?)?"
+)
+
+
+def _previous_software_options(previous_answer: str) -> bool:
+    # Conversation text supplies only intent context, never prices or destinations.
+    return (
+        "saas-trial-30" in previous_answer and "saas-permanent-standard" in previous_answer
+    ) or (
+        "体验" in previous_answer and "买断" in previous_answer
+        and bool(re.search(r"(?<!\d)99(?!\d)", previous_answer))
+        and bool(re.search(r"(?<!\d)3[,，]?000(?!\d)", previous_answer))
+    )
+
+
+def direct_software_answer(question: str, *, previous_answer: str = "") -> str:
     """Handle the site's pricing controls and short, explicit plan questions offline."""
     question = re.sub(r"[\s？?。！!、，,]+", "", question).casefold()
     question = re.sub(
@@ -220,6 +241,8 @@ def direct_software_answer(question: str) -> str:
         r"(?:[¥￥\d]|元|软件|买断|体验版?|企业|付款|支付|下单|购买|开通|的|一个|一条)*(?:链接|入口))",
         "", question,
     )
+    if _CHECKOUT_FOLLOWUP.fullmatch(question) and _previous_software_options(previous_answer):
+        return public_software_price_summary(for_checkout=True)
     # A checkout request takes precedence over revising an earlier proposal.
     # Keep product selection, operational questions and payment support in consultation.
     if (
