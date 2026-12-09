@@ -97,3 +97,77 @@ def test_tool_executor_refuses_plan_mode_before_dispatch():
     assert result["error_code"] == "execution_mode_plan_blocked"
     assert result["execution_status"] == "not_started"
     assert result["retryable"] is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "直接执行是不允许的。",
+        "开始执行只是举例。",
+        "直接执行是不安全的，先评估一下。",
+        "按方案执行的前提条件有哪些",
+        "按计划执行是否合适",
+        "直接执行只是一个假设",
+        "开始执行，但是还需要审核",
+        "直接执行，先评估一下",
+        "直接执行，只是举例",
+        "请“不要”直接执行",
+        "直接执行“只是举例”",
+        "直接执行，为什么",
+        "按方案执行还是继续规划",
+        "直接执行需要什么条件",
+        "如果审批通过，现在请直接执行。",
+        "若财务同意，本轮请按方案执行。",
+        "除非客户授权，这次请开始执行。",
+        "等我确认，现在请开始执行。",
+        "如果审批通过。现在请直接执行。",
+        "只有审批通过，现在请直接执行。",
+        "假设审批通过，然后现在请直接执行。",
+        "等我确认，然后现在请开始执行。",
+        "审批通过后，立即执行。",
+        "客户授权之后，本轮请开始执行。",
+        "财务同意以后，现在请按方案执行。",
+        "请在客户批准后，直接执行。",
+        "付款到账后，再按方案执行。",
+        "核实库存后才，本次请立即执行。",
+        "验收完成前，请直接执行。",
+        "之后，立即执行。",
+    ],
+)
+def test_ambiguous_directive_preserves_plan_and_tool_gate(text):
+    from app.application.ai_chat.dialogue_memory import apply_turn_execution_mode
+    from app.domain.task_lifecycle.execution_mode import deny_reason, requested_mode_from_text
+
+    data = {"execution_mode": "plan"}
+    context = {}
+    assert requested_mode_from_text(text) == "plan"
+    assert apply_turn_execution_mode(data, context, text) == "plan"
+    assert data["execution_mode"] == context["_runtime_execution_mode"] == "plan"
+
+    def lookup_spec(tool_id, action):
+        return SimpleNamespace(read_only=action == "list")
+
+    assert deny_reason("plan", "products", "create", {}, lookup_spec=lookup_spec)
+    assert not deny_reason("plan", "products", "list", {}, lookup_spec=lookup_spec)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "请立即执行该方案！",
+        "现在请开始执行吧。",
+        "直接执行方案",
+        "请按计划执行！",
+        "先评估一下，然后现在请直接执行",
+        "已经审批通过，现在请直接执行。",
+        "最后，请直接执行。",
+        "我确认，现在请直接执行。",
+    ],
+)
+def test_complete_affirmative_directive_can_release_stored_plan(text):
+    from app.application.ai_chat.dialogue_memory import apply_turn_execution_mode
+
+    data = {"execution_mode": "plan"}
+    context = {}
+    assert apply_turn_execution_mode(data, context, text) == "execute"
+    assert data["execution_mode"] == context["_runtime_execution_mode"] == "execute"

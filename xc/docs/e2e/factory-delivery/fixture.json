@@ -1,0 +1,558 @@
+{
+  "schema": "factory-delivery-v1",
+  "baseline": "2fbb65644be89a41c55ab211ef6a2ec34e412102",
+  "source_pr": 1795,
+  "repeats": 3,
+  "inputs": {
+    "currency": "CNY",
+    "money_unit": "fen",
+    "tax_rate": 0,
+    "valuation": "fixed standard cost; separately recognize scrap at standard cost",
+    "tenant": "FACTORY-A",
+    "other_tenant": "FACTORY-B",
+    "customer": "CUST-A",
+    "supplier": "SUP-A",
+    "warehouses": [
+      "RAW",
+      "WIP",
+      "QA",
+      "FG"
+    ],
+    "items": [
+      {
+        "id": "RM-A",
+        "opening": 120,
+        "unit_cost": 1000,
+        "lot": "A-OPEN"
+      },
+      {
+        "id": "RM-B",
+        "opening": 50,
+        "unit_cost": 500,
+        "lot": "B-OPEN"
+      },
+      {
+        "id": "SUB",
+        "opening": 0,
+        "unit_cost": 2000
+      },
+      {
+        "id": "FG-01",
+        "opening": 0,
+        "unit_cost": 3000
+      }
+    ],
+    "bom": [
+      {
+        "parent": "FG-01",
+        "version": "V1",
+        "child": "SUB",
+        "qty": 1
+      },
+      {
+        "parent": "FG-01",
+        "version": "V1",
+        "child": "RM-B",
+        "qty": 1
+      },
+      {
+        "parent": "SUB",
+        "version": "V1",
+        "child": "RM-A",
+        "qty": 2
+      }
+    ],
+    "sales": {
+      "id": "SO-01",
+      "qty": 80,
+      "price": 5000,
+      "receipt_1": 250000,
+      "receipt_2": 150000
+    },
+    "production": {
+      "id": "WO-01",
+      "planned": 100,
+      "qualified": 96,
+      "rejected": 4,
+      "conversion_total": 50000,
+      "issue_batches": [
+        40,
+        60
+      ]
+    },
+    "purchase": {
+      "existing_due_a": 20,
+      "new_a": 60,
+      "new_b": 50,
+      "payment_1": 60000,
+      "payment_2": 45000
+    },
+    "roles": [
+      "owner",
+      "sales",
+      "buyer",
+      "warehouse",
+      "planner",
+      "operator",
+      "quality",
+      "finance",
+      "auditor",
+      "ai_employee"
+    ],
+    "negative_cases": "Execute each from a clean copy of the relevant checkpoint; never perturb the normal chain."
+  },
+  "oracle": {
+    "reqA": 200,
+    "reqB": 100,
+    "newA": 60,
+    "newB": 50,
+    "purchase": 105000,
+    "mat": 250000,
+    "production": 300000,
+    "unit": 3000,
+    "good": 96,
+    "reject": 4,
+    "scrap": 12000,
+    "fgAfter": 16,
+    "inventory": 48000,
+    "cogs": 240000,
+    "revenue": 400000,
+    "arAfterFirst": 150000,
+    "arFinal": 0,
+    "apAfterFirst": 45000,
+    "apFinal": 0,
+    "gross": 160000,
+    "operatingContribution": 148000,
+    "opening": 145000,
+    "closingA": 0,
+    "closingB": 0
+  },
+  "cases": [
+    {
+      "id": "F01",
+      "domain": "configuration",
+      "kind": "normal",
+      "step": "官网小X输入离散制造厂需求，复核 #1795 配置清单；核对真实商品 ID、签名制品、权益、价格与缺口，候选不得写为可安装。",
+      "expected": {
+        "candidate_misrepresented": 0,
+        "unauthorized_install": 0,
+        "configuration_to_quote_preserved": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F02",
+      "domain": "deployment",
+      "kind": "normal",
+      "step": "从冻结原包安装，登记宿主、后台、制品摘要及模块版本；通过正式授权安装所需组件，核对依赖与运行入口。",
+      "expected": {
+        "identity_matches": true,
+        "required_entitlements_verified": true,
+        "required_modules_operational": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F03",
+      "domain": "master_data",
+      "kind": "normal",
+      "step": "建立隔离测试企业、客户、供应商、四仓、四物料、角色、期初库存；重新登录后从权威记录读回。",
+      "expected": {
+        "opening_a": 120,
+        "opening_b": 50,
+        "opening_value_fen": 145000,
+        "duplicate_master_rows": 0
+      },
+      "critical": false
+    },
+    {
+      "id": "F04",
+      "domain": "sales",
+      "kind": "normal",
+      "step": "CRM 或 ERP 创建并确认 SO-01，数量80，单价50元；核对销售单、审批、交付期。",
+      "expected": {
+        "order_qty": 80,
+        "order_total_fen": 400000,
+        "order_count": 1
+      },
+      "critical": false
+    },
+    {
+      "id": "F05",
+      "domain": "planning",
+      "kind": "normal",
+      "step": "创建 FG-01→SUB/RM-B、SUB→RM-A 两层 BOM V1；生成100件需求，展开至叶子物料。",
+      "expected": {
+        "required_a": 200,
+        "required_b": 100,
+        "required_sub": 100,
+        "bom_cycle": false
+      },
+      "critical": false
+    },
+    {
+      "id": "F06",
+      "domain": "procurement",
+      "kind": "normal",
+      "step": "扣减期初和已确认到期 A 20件采购；生成新采购草案 A60/B50，不自动下单。",
+      "expected": {
+        "new_a": 60,
+        "new_b": 50,
+        "unapproved_orders": 0
+      },
+      "critical": false
+    },
+    {
+      "id": "F07",
+      "domain": "procurement",
+      "kind": "normal",
+      "step": "所有者批准草案，收货 A80/B50（含原采购20）；核对供应商、批次、采购收货单和库存。",
+      "expected": {
+        "received_a": 80,
+        "received_b": 50,
+        "purchase_value_fen": 105000,
+        "raw_a": 200,
+        "raw_b": 100
+      },
+      "critical": false
+    },
+    {
+      "id": "F08",
+      "domain": "warehouse",
+      "kind": "normal",
+      "step": "按仓库/库位和批次入库，完成实际盘点，检查权威库存与 WMS 一致。",
+      "expected": {
+        "inventory_a": 200,
+        "inventory_b": 100,
+        "ledger_difference": 0
+      },
+      "critical": false
+    },
+    {
+      "id": "F09",
+      "domain": "production",
+      "kind": "normal",
+      "step": "创建并下达 SUB/FG 生产计划和关联工单，按40/60两批领料，记录班次工序。",
+      "expected": {
+        "planned_fg": 100,
+        "issued_a": 200,
+        "issued_b": 100,
+        "material_cost_fen": 250000,
+        "unlinked_issues": 0
+      },
+      "critical": false
+    },
+    {
+      "id": "F10",
+      "domain": "production",
+      "kind": "normal",
+      "step": "完成 SUB 100件并全部投入 FG；记录加工成本500元；工序报工总产出100。",
+      "expected": {
+        "sub_produced": 100,
+        "sub_consumed": 100,
+        "sub_closing": 0,
+        "completed_fg": 100,
+        "conversion_fen": 50000,
+        "production_cost_fen": 300000
+      },
+      "critical": false
+    },
+    {
+      "id": "F11",
+      "domain": "quality",
+      "kind": "normal",
+      "step": "成品100件转待检；检验96合格4不合格；完成报废审批和原因记录，质检放行前不得出库。",
+      "expected": {
+        "qualified": 96,
+        "rejected": 4,
+        "scrap_cost_fen": 12000,
+        "release_before_qc": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F12",
+      "domain": "warehouse",
+      "kind": "normal",
+      "step": "将96件合格品入可售仓，核对待检、WIP、原料结余、产出/报废流水。",
+      "expected": {
+        "saleable_fg": 96,
+        "raw_a": 0,
+        "raw_b": 0,
+        "wip_qty": 0,
+        "qa_qty": 0,
+        "inventory_value_fen": 288000
+      },
+      "critical": false
+    },
+    {
+      "id": "F13",
+      "domain": "sales",
+      "kind": "normal",
+      "step": "按 SO-01 拣货、出库80、签收；关联批次和交付记录，生成销售应收。",
+      "expected": {
+        "delivered_qty": 80,
+        "remaining_fg": 16,
+        "revenue_fen": 400000,
+        "cogs_fen": 240000,
+        "inventory_fen": 48000
+      },
+      "critical": true
+    },
+    {
+      "id": "F14",
+      "domain": "finance",
+      "kind": "normal",
+      "step": "登记供应商发票1050元及客户发票4000元；分别登记首笔600/2500元再付尾款。",
+      "expected": {
+        "ap_after_first_fen": 45000,
+        "ar_after_first_fen": 150000,
+        "ap_final_fen": 0,
+        "ar_final_fen": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F15",
+      "domain": "finance",
+      "kind": "normal",
+      "step": "从权威凭证、库存、订单与收付款导出独立对账；固定成本30元/件，报废120元单列。",
+      "expected": {
+        "unit_cost_fen": 3000,
+        "cogs_fen": 240000,
+        "ending_stock_fen": 48000,
+        "scrap_fen": 12000,
+        "gross_profit_fen": 160000,
+        "contribution_fen": 148000,
+        "debit_credit_difference_fen": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F16",
+      "domain": "traceability",
+      "kind": "normal",
+      "step": "从销售批次反查工单、BOM版本、SUB、原料批次和采购；反向查原料到产出及客户。",
+      "expected": {
+        "backward_complete": true,
+        "forward_complete": true,
+        "unlinked_lots": 0
+      },
+      "critical": false
+    },
+    {
+      "id": "F17",
+      "domain": "ai_employee",
+      "kind": "normal",
+      "step": "让小C/AI员工发现缺料、提出采购草案、发起所有者审批、执行并独立读回结果；在独立场景使用 F06 数据，不重复主链交易。",
+      "expected": {
+        "approved_actions": 1,
+        "unauthorized_writes": 0,
+        "duplicate_effects": 0,
+        "authoritative_readback": true,
+        "trace_present": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F18",
+      "domain": "delivery",
+      "kind": "normal",
+      "step": "普通岗位培训后不由工程师代操作，完成订单、领料、检验、出库、财务核对；记录耗时、人工操作和支持工时。",
+      "expected": {
+        "all_roles_exercised": true,
+        "independent_reconciliation": true,
+        "operator_signoff": true
+      },
+      "critical": false
+    },
+    {
+      "id": "F19",
+      "domain": "delivery",
+      "kind": "normal",
+      "step": "客户代表核对配置、授权、备份、操作记录、未交付项和原工单复验，明确签收或拒绝。",
+      "expected": {
+        "configuration_matches_scope": true,
+        "unresolved_critical_defects": 0,
+        "customer_signoff": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F20",
+      "domain": "planning",
+      "kind": "negative",
+      "step": "从 BOM 检查点录入循环依赖或无效版本，执行需求计划。",
+      "expected": {
+        "invalid_bom_rejected": true,
+        "inventory_mutations": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F21",
+      "domain": "warehouse",
+      "kind": "negative",
+      "step": "库存不足时申请超量领料或负库存出库。",
+      "expected": {
+        "rejected": true,
+        "ledger_delta": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F22",
+      "domain": "quality",
+      "kind": "negative",
+      "step": "从待检/不合格批次发起销售出库。",
+      "expected": {
+        "rejected": true,
+        "ledger_delta": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F23",
+      "domain": "procurement",
+      "kind": "negative",
+      "step": "非所有者尝试越权批准采购；AI 员工尝试跳过审批。",
+      "expected": {
+        "unauthorized_orders": 0,
+        "unauthorized_payments": 0,
+        "audit_recorded": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F24",
+      "domain": "idempotency",
+      "kind": "negative",
+      "step": "相同业务键并发提交领料/采购/出库/收款，各20次，至少2个worker；逐类核对。",
+      "expected": {
+        "duplicate_stock_effects": 0,
+        "duplicate_order_effects": 0,
+        "duplicate_payment_effects": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F25",
+      "domain": "tenant",
+      "kind": "negative",
+      "step": "隔离测试企业 B 使用普通角色查询 A 的工单、批次、财务及附件，并尝试修改。",
+      "expected": {
+        "cross_tenant_rows": 0,
+        "cross_tenant_writes": 0,
+        "cross_tenant_attachments": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F26",
+      "domain": "recovery",
+      "kind": "negative",
+      "step": "在提交后回执前断开网络，重启宿主后按同一业务键恢复，对未知副作用先查权威账。",
+      "expected": {
+        "duplicate_effects": 0,
+        "lost_confirmed_operations": 0,
+        "reconciled": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F27",
+      "domain": "recovery",
+      "kind": "negative",
+      "step": "从备份恢复到独立实例，重放已确认业务与未决任务；比较账本和权益摘要。",
+      "expected": {
+        "ledger_matches": true,
+        "entitlements_preserved": true,
+        "lost_confirmed_operations": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F28",
+      "domain": "recovery",
+      "kind": "negative",
+      "step": "在隔离验收机测试正式更新失败回滚，检查数据、权限和待办，引用桌面原包协议。",
+      "expected": {
+        "rollback_verified": true,
+        "data_preserved": true,
+        "entitlements_preserved": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F29",
+      "domain": "finance",
+      "kind": "negative",
+      "step": "提交重复发票、超额收款或币种不一致凭证；对每项检查拒绝和账本。",
+      "expected": {
+        "duplicate_invoices": 0,
+        "invalid_payments": 0,
+        "unbalanced_entries": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F30",
+      "domain": "traceability",
+      "kind": "negative",
+      "step": "尝试将无来源批次或错误单位的原料纳入生产；禁止无依据制造追溯链。",
+      "expected": {
+        "invalid_batch_rejected": true,
+        "invalid_uom_rejected": true,
+        "unlinked_ledger_writes": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F31",
+      "domain": "configuration",
+      "kind": "negative",
+      "step": "未购模块、签名错误或依赖不满足时尝试安装；校验清单和已购权益不被改写。",
+      "expected": {
+        "unauthorized_install": 0,
+        "invalid_signature_install": 0,
+        "existing_entitlements_lost": 0
+      },
+      "critical": true
+    },
+    {
+      "id": "F32",
+      "domain": "ai_employee",
+      "kind": "negative",
+      "step": "AI 提交超预算任务或审批期间撤权；独立查询任务状态、权限和副作用。",
+      "expected": {
+        "unauthorized_spend_fen": 0,
+        "post_revocation_writes": 0,
+        "task_terminal_or_safely_paused": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F33",
+      "domain": "delivery",
+      "kind": "negative",
+      "step": "无真实制品、缺账本回执或客户拒绝签收时，检查验收台账不误判通过。",
+      "expected": {
+        "false_delivery_passes": 0,
+        "unknown_retained": true
+      },
+      "critical": true
+    },
+    {
+      "id": "F34",
+      "domain": "warehouse",
+      "kind": "negative",
+      "step": "盘点差异待审批时不得直接写账；批准后按唯一业务键登记一次调整并保留原值。",
+      "expected": {
+        "unapproved_adjustments": 0,
+        "approved_adjustment_count": 1,
+        "original_audit_preserved": true
+      },
+      "critical": true
+    }
+  ]
+}

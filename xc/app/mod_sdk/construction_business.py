@@ -9,13 +9,23 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
 from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import Column, Index, MetaData, Table, bindparam, func, literal, literal_column, select
+from sqlalchemy import (
+    Column,
+    Index,
+    MetaData,
+    Table,
+    bindparam,
+    func,
+    literal,
+    literal_column,
+    select,
+)
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.schema import CreateIndex
 
@@ -46,7 +56,7 @@ def validate_fields(section: dict, values: dict) -> dict:
                 instant = datetime.fromisoformat(value)
                 if instant.utcoffset() is None:
                     raise ValueError
-                value = instant.astimezone(timezone.utc).isoformat(timespec="microseconds")
+                value = instant.astimezone(UTC).isoformat(timespec="microseconds")
             elif kind == "positive_integer":
                 if not re.fullmatch(r"[1-9][0-9]{0,7}", value):
                     raise ValueError
@@ -207,6 +217,16 @@ def check_record_limits(conn: sqlite3.Connection, section: dict, data: dict) -> 
         raise HTTPException(409, "本次登记超出关联记录的额度或人数上限")
 
 
+def check_verification_parent(conn, section, data, sections):
+    if not (key := section.get("verify_parent_started")):
+        return
+    parent = next(field["ref"] for field in section["fields"] if field["key"] == key)
+    work = conn.execute("SELECT stage FROM business_records WHERE section=? AND code=?",
+                        (parent, data.get(key))).fetchone()
+    if work is None or not 0 < work["stage"] < len(sections[parent]["states"]) - 1:
+        raise HTTPException(409, "关联施工工单必须处于施工中，才能核对验收凭据")
+
+
 def check_completion(conn: sqlite3.Connection, section: dict, code: str, sections: dict) -> None:
     for link in section.get("complete_with", []):
         child = sections[link["section"]]
@@ -330,6 +350,7 @@ def register_workspace_routes(app, mod_id: str, manifest_path: Path, *, config_k
             if row["stage"] >= len(section["states"]) - 1:
                 raise HTTPException(409, "已到最终登记状态")
             if row["stage"] + 1 == len(section["states"]) - 1:
+                check_verification_parent(conn, section, json.loads(row["data"]), sections)
                 check_completion(conn, section, code, sections)
             conn.execute(
                 "UPDATE business_records SET stage=stage+1,revision=revision+1 WHERE section=? AND code=?",

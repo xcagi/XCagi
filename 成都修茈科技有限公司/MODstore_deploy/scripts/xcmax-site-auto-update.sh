@@ -581,21 +581,38 @@ pip_sync() {
   log "Python 依赖已同步"
 }
 
-java_payment_build() {
+java_payment_build() (
   if [[ "${XCMAX_SKIP_JAVA_BUILD:-0}" == "1" ]]; then
+    log "XCMAX_SKIP_JAVA_BUILD=1，显式跳过 Java 支付构建"
     return 0
   fi
   local jdir="${MODSTORE_ROOT}/java_payment_service"
   if [[ ! -f "${jdir}/pom.xml" ]]; then
-    return 0
+    log "ERROR: Java 支付构建缺少 pom.xml"
+    return 1
   fi
   if ! command -v mvn >/dev/null 2>&1; then
-    log "WARN: 未找到 mvn，跳过 Java 支付构建"
-    return 0
+    log "ERROR: 未找到 mvn，无法构建 Java 支付服务"
+    return 1
   fi
-  (cd "$jdir" && mvn -q -DskipTests package >>"$LOG" 2>&1)
-  log "Java payment-service 已构建"
-}
+  # Maven runs against only the selected Git tree. The independent live checkout
+  # can contain old sources, and a failed package must not overwrite its JAR.
+  local stage artifact=target/payment-service-1.0.0.jar digest
+  mkdir -p "$jdir/target" || return 1
+  stage="$(mktemp -d "$jdir/target/.xcagi-payment.XXXXXX")" || return 1
+  trap 'rm -rf -- "$stage"' EXIT
+  git -C "$XCMAX_ROOT" archive "${NEW_XCMAX_SHA}:${MODSTORE_PREFIX}/java_payment_service" |
+    tar -x --anchored --exclude=target -C "$stage" || return 1
+  [[ -f "$stage/pom.xml" ]] || { log "ERROR: 目标提交缺少 Java 支付 pom.xml"; return 1; }
+  (cd "$stage" && mvn -q -DskipTests package) >>"$LOG" 2>&1 || return 1
+  if [[ ! -f "$stage/$artifact" || -L "$stage/$artifact" || ! -s "$stage/$artifact" ]]; then
+    log "ERROR: 目标提交未生成 Java 支付服务 JAR"
+    return 1
+  fi
+  digest="$(sha256sum < "$stage/$artifact")" || return 1
+  mv -fT -- "$stage/$artifact" "$jdir/$artifact" || return 1
+  log "Java payment-service 已构建 git=$NEW_XCMAX_SHA jar_sha256=${digest%% *}"
+)
 
 docker_stack_up() {
   if [[ "${XCMAX_SKIP_DOCKER:-0}" == "1" ]]; then
@@ -775,7 +792,7 @@ if [[ "$backend_changed" == true ]] || paths_changed \
 fi
 
 if paths_changed "^${MODSTORE_PREFIX}/java_payment_service/"; then
-  java_payment_build || log "WARN: java build 失败"
+  java_payment_build || { log "ERROR: Java 支付构建失败，保留旧 SHA 并等待重试"; exit 1; }
 fi
 
 if paths_changed "^${MODSTORE_PREFIX}/(docker-compose\\.yml|Dockerfile)"; then

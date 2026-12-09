@@ -8,6 +8,13 @@
       }"
     >
       <FloatingAgentBall v-if="!isAdvisorPage" v-show="!homeEndVisible" :is-speaking="introSpeaking" force-light corp-mode :reception="reception" />
+      <div v-if="showWelcome && !isOpen && !homeEndVisible && !isAdvisorPage"
+        class="corp-reception-welcome" :style="welcomeStyle" role="group" aria-label="小C迎宾">
+        <button type="button" class="corp-reception-welcome__invite" @click="openWelcome">
+          你好，我是小C。哪块重复表格最耗时间？点我聊聊。
+        </button>
+        <button type="button" class="corp-reception-welcome__close" aria-label="关闭迎宾提示" @click="dismissWelcome">×</button>
+      </div>
       <Transition name="panel-pop">
         <FloatingAgentPanel
           v-if="isOpen && !isAdvisorPage"
@@ -62,7 +69,7 @@
             <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : publicRole === 'x' ? '小X' : '小C' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
-              <p v-if="msg.isLoading && msg.progressText && msg.content" class="career-advisor-streaming" aria-live="off">{{ msg.content }}</p>
+              <div v-if="msg.isLoading && msg.progressText && msg.content" class="career-advisor-markdown career-advisor-streaming" aria-live="off" v-html="renderMarkdown(streamingMarkdownSource(msg.content))" />
               <p v-else-if="msg.isLoading" class="career-advisor-typing" role="status">{{ msg.progressText || '正在连接咨询服务…' }}<span aria-hidden="true"> •••</span></p>
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
@@ -174,15 +181,15 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { renderMarkdown } from '../utils/lightMarkdown'
+import { renderMarkdown, streamingMarkdownSource } from '../utils/lightMarkdown'
 import { configurationView } from './configurationView'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
 import { bindHomeReceptionDock } from './corpHomeReceptionDock'
-import { getBridge, type ContactIntakeState } from './contactIntakeBridge'
+import { advisorProfileFromContext, getBridge, type ContactIntakeState } from './contactIntakeBridge'
 import { api } from '../api'
-import { bindCorpReceptionSession, claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
+import { bindCorpReceptionSession, claimCorpReceptionGreeting, claimCorpReceptionPreview, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
 import { initialConsultationRole, supportLoginHref, type ConsultationRole } from './consultationRole'
 import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
@@ -450,10 +457,34 @@ const planSummary = ref('')
 const reviewedPlanMessage = ref<AgentMessage | null>(null)
 const reviewingWorkflow = ref(false)
 let reviewedCustomerContext = ''
+let advisorDraftRequest: { context: string; epoch: number; promise: Promise<Partial<ContactIntakeState>> } | undefined
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
 const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
+
+function loadAdvisorDraft(context: string): Promise<Partial<ContactIntakeState>> {
+  const epoch = liveAdvisorEpoch
+  if (advisorDraftRequest?.context === context && advisorDraftRequest.epoch === epoch) return advisorDraftRequest.promise
+  if (Array.from(context).length > MAX_PUBLIC_REPLY_LENGTH) return Promise.reject(new Error('咨询内容超出预填容量'))
+  // Chat and confirmation share the same extraction, including an in-flight
+  // response. Opening the questionnaire must not restart a model request.
+  const promise = api.agentCorpIntakeFill({
+    message: '从客户已提供的信息整理业务问卷', advisor_context: context,
+  }, AbortSignal.timeout(12_000)).then(value => {
+    const res = value as { success?: boolean; draft?: Partial<ContactIntakeState> }
+    if (epoch !== liveAdvisorEpoch || activeRole.value !== 'x' || publicRole.value !== 'x'
+        || res.success !== true || !res.draft || typeof res.draft !== 'object' || Array.isArray(res.draft)) {
+      throw new Error('预填未完成或咨询已变化')
+    }
+    return res.draft
+  }).catch(error => {
+    if (advisorDraftRequest?.promise === promise) advisorDraftRequest = undefined
+    throw error
+  })
+  advisorDraftRequest = { context, epoch, promise }
+  return promise
+}
 
 function clearAdvisor() {
   receiptId.value = 0
@@ -522,15 +553,7 @@ function transferAdvisorPlan() {
   reviewingPlan.value = false
   const context = reviewedCustomerContext
   if (context && form.prefillAdvisorDraft) {
-    void form.prefillAdvisorDraft(async () => {
-      if (Array.from(context).length > MAX_PUBLIC_REPLY_LENGTH) throw new Error('咨询内容超出预填容量')
-      const res = await api.agentCorpIntakeFill({
-        message: '从客户已提供的信息整理业务问卷',
-        advisor_context: context,
-      }) as { success?: boolean; draft?: Partial<ContactIntakeState> }
-      if (res.success !== true || !res.draft) throw new Error('预填未完成')
-      return res.draft
-    })
+    void form.prefillAdvisorDraft(() => loadAdvisorDraft(context), advisorProfileFromContext(context))
   }
 }
 
@@ -563,19 +586,63 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
       .map(turn => turn.content.trim()).filter(Boolean).join('\n\n')
     if (context && Array.from(context).length <= MAX_PUBLIC_REPLY_LENGTH && form?.prefillLiveAdvisorDraft) {
       // Do not await extraction in the conversation path or navigate away from chat.
-      void form.prefillLiveAdvisorDraft(async () => {
-        const res = await api.agentCorpIntakeFill({ message: '从客户已提供的信息整理业务问卷', advisor_context: context }) as { success?: boolean; draft?: Partial<ContactIntakeState> }
-        if (epoch !== liveAdvisorEpoch || activeRole.value !== 'x' || publicRole.value !== 'x'
-            || res.success !== true || !res.draft) throw new Error('预填未完成或咨询已变化')
-        return res.draft
-      })
+      void form.prefillLiveAdvisorDraft(() => loadAdvisorDraft(context), advisorProfileFromContext(context))
     }
   }
   if (activeRole.value === 'x' && publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
     await openSystemConfiguration(reply)
   }
 }
-// Text greets the visitor only when they engage. The public session is restored before mount.
+// A quiet preview is separate from the chat greeting and never sends a message.
+const showWelcome = ref(false)
+let welcomeTimer: ReturnType<typeof setTimeout> | undefined
+let welcomeHideTimer: ReturnType<typeof setTimeout> | undefined
+let welcomeShownInMount = false
+const welcomeStyle = computed(() => {
+  const p = position.value ?? { x: 8, y: 120 }
+  return {
+    left: `clamp(8px, ${p.x - 176}px, calc(100vw - 258px))`,
+    ...(p.y >= 120
+      ? { bottom: `calc(100vh - ${p.y}px + 8px)` }
+      : { top: `${p.y + 94}px` }),
+  }
+})
+function dismissWelcome() {
+  clearTimeout(welcomeTimer)
+  clearTimeout(welcomeHideTimer)
+  welcomeTimer = undefined
+  welcomeHideTimer = undefined
+  showWelcome.value = false
+}
+function welcomeEligible() {
+  return props.reception && !isAdvisorPage && !isOpen.value && !homeEndVisible.value
+    && !welcomeShownInMount && !agentStore.messages.length && agentStore.canOpenPanel
+    && document.visibilityState !== 'hidden'
+}
+function scheduleWelcome() {
+  if (!welcomeEligible() || welcomeTimer !== undefined) return
+  welcomeTimer = setTimeout(() => {
+    welcomeTimer = undefined
+    if (!welcomeEligible() || !claimCorpReceptionPreview()) return
+    welcomeShownInMount = true
+    showWelcome.value = true
+    welcomeHideTimer = setTimeout(dismissWelcome, 12000)
+  }, 3000)
+}
+function onWelcomeVisibility() {
+  if (document.visibilityState === 'hidden') dismissWelcome()
+  else scheduleWelcome()
+}
+function openWelcome() {
+  dismissWelcome()
+  if (agentStore.canOpenPanel) agentStore.openPanel()
+}
+watch(homeEndVisible, visible => {
+  if (visible) dismissWelcome()
+  else scheduleWelcome()
+})
+
+// The full text greeting is inserted only when visitors engage.
 let greeted = false
 const readAloud = ref(false)
 let speechSequence = 0
@@ -586,6 +653,7 @@ watch(isOpen, (open) => {
     stopSpeech()
     return
   }
+  dismissWelcome()
   if (greeted) return
   greeted = true
   if (!claimCorpReceptionGreeting() || agentStore.messages.length) return
@@ -690,6 +758,8 @@ function onIntakeAssist(ev: Event) {
 }
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', onWelcomeVisibility)
+  scheduleWelcome()
   stopHomeDock = bindHomeReceptionDock(visible => { homeEndVisible.value = visible }, () => agentStore.openPanel())
   if (isAdvisorPage) {
     document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
@@ -705,6 +775,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  dismissWelcome()
+  document.removeEventListener('visibilitychange', onWelcomeVisibility)
+  liveAdvisorEpoch += 1
+  advisorDraftRequest = undefined
   stopHomeDock?.()
   stopPublicBinding?.()
   window.removeEventListener('xc-solution-received', onSolutionReceived)
@@ -720,6 +794,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
+/* Quiet, dismissible website reception; no overlay or automatic panel opening. */
+.corp-reception-welcome { position: fixed; z-index: 20004; box-sizing: border-box; width: min(250px, calc(100vw - 16px)); display: flex; align-items: flex-start; gap: 6px; padding: 10px; border: 1px solid #dce3ee; border-radius: 14px; color: #25334a; background: #fff; box-shadow: 0 4px 20px rgba(25, 40, 66, .14); pointer-events: auto; }
+.corp-reception-welcome__invite { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 1.5; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.corp-reception-welcome__close { flex: none; padding: 0 4px; border: 0; background: transparent; color: #526176; font: inherit; cursor: pointer; }
+.corp-reception-welcome button:focus-visible { outline: 2px solid #354a78; outline-offset: 2px; border-radius: 4px; }
 /* 官网在线咨询：复用同一 agent store、公开引擎和确认式方案交接。 */
 .career-advisor-chat { display: grid; grid-template-columns: minmax(0, 65fr) minmax(0, 35fr); gap: 0; text-align: left; border: 1px solid #dfe3e8; border-radius: 12px; overflow: hidden; background: #fff; color: #273344; }
 .career-advisor-pane-switch { display: none; }

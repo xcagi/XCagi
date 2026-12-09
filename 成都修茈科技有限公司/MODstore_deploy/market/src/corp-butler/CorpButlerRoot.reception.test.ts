@@ -154,6 +154,11 @@ describe('public reception', () => {
       expect(bubble().get('.career-advisor-streaming').text()).toBe('先看<img src="x">')
       expect(bubble().find('img').exists()).toBe(false)
       expect(bubble().find('button').exists()).toBe(false)
+      store.messages.at(-1)!.content = '## 当前官方收费与服务边界\n- **¥3,000** [买断](/pricing.html'
+      await nextTick()
+      expect(bubble().get('.career-advisor-streaming h2').text()).toBe('当前官方收费与服务边界')
+      expect(bubble().get('.career-advisor-streaming li strong').text()).toBe('¥3,000')
+      expect(bubble().get('.career-advisor-streaming').text()).not.toContain('[买断]')
       store.updateLastMessage({ content: '先看**订单**。', isLoading: false })
       await nextTick()
       expect(bubble().get('.career-advisor-markdown strong').text()).toBe('订单')
@@ -288,7 +293,7 @@ describe('public reception', () => {
       await vi.waitFor(() => expect(prefillLiveAdvisorDraft).toHaveBeenCalledTimes(1))
       expect(api.agentCorpIntakeFill).toHaveBeenCalledWith({
         message: '从客户已提供的信息整理业务问卷', advisor_context: '我们做食品，月底人工核对库存',
-      })
+      }, expect.any(AbortSignal))
       expect(applyAdvisorSummary).not.toHaveBeenCalled()
       expect(wrapper.find('#career-advisor-input').exists()).toBe(true)
     } finally {
@@ -345,13 +350,88 @@ describe('public reception', () => {
       expect(prefillAdvisorDraft).toHaveBeenCalledTimes(1)
       expect(api.agentCorpIntakeFill).toHaveBeenCalledWith({
         message: '从客户已提供的信息整理业务问卷', advisor_context: '食品厂方案',
-      })
+      }, expect.any(AbortSignal))
       expect(store.messages.at(-1)?.manifestRequirements).toBe('食品厂方案')
     } finally {
       wrapper.unmount()
       delete window.XcContactIntake
       history.replaceState({}, '', originalPath)
       target.remove()
+    }
+  })
+
+  it('shows a quiet welcome after three visible seconds and opens only when clicked', async () => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const { wrapper, store } = visit()
+    try {
+      await vi.advanceTimersByTimeAsync(2999)
+      expect(wrapper.find('.corp-reception-welcome').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(wrapper.get('.corp-reception-welcome').text()).toContain('重复表格')
+      expect(store.isOpen).toBe(false)
+      expect(store.messages).toEqual([])
+      expect(speakCorpIntro).not.toHaveBeenCalled()
+      await wrapper.get('.corp-reception-welcome__invite').trigger('click')
+      expect(store.isOpen).toBe(true)
+      expect(wrapper.find('.corp-reception-welcome').exists()).toBe(false)
+      expect(store.messages.map(m => m.content)).toEqual([CORP_RECEPTION_GREETING])
+      expect(speakCorpIntro).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      visibility.mockRestore()
+    }
+  })
+
+  it('respects dismissal across website pages without consuming the chat greeting', async () => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const first = visit()
+    try {
+      await vi.advanceTimersByTimeAsync(3000)
+      await first.wrapper.get('.corp-reception-welcome__close').trigger('click')
+      expect(first.wrapper.find('.corp-reception-welcome').exists()).toBe(false)
+      expect(first.store.isOpen).toBe(false)
+    } finally {
+      first.wrapper.unmount()
+    }
+    const next = visit()
+    try {
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(next.wrapper.find('.corp-reception-welcome').exists()).toBe(false)
+      next.store.openPanel()
+      expect(next.store.messages.map(m => m.content)).toEqual([CORP_RECEPTION_GREETING])
+    } finally {
+      next.wrapper.unmount()
+      visibility.mockRestore()
+    }
+  })
+
+  it('cancels the preview on early engagement and hides an ignored preview after twelve seconds', async () => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const first = visit()
+    try {
+      first.store.openPanel()
+      first.store.closePanel()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(first.wrapper.find('.corp-reception-welcome').exists()).toBe(false)
+    } finally {
+      first.wrapper.unmount()
+    }
+    localStorage.clear()
+    sessionStorage.clear()
+    const next = visit()
+    try {
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(next.wrapper.find('.corp-reception-welcome').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(12000)
+      expect(next.wrapper.find('.corp-reception-welcome').exists()).toBe(false)
+      expect(next.store.messages).toEqual([])
+      expect(next.store.isOpen).toBe(false)
+    } finally {
+      next.wrapper.unmount()
+      visibility.mockRestore()
     }
   })
 

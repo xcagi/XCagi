@@ -11,6 +11,7 @@ type Conversation = {
   advisor: AgentMessage[]
   handoff: string
   greeted: boolean
+  previewed?: boolean
   intake?: Record<string, unknown>
 }
 
@@ -120,6 +121,7 @@ function read(): Conversation {
           reception: restoredMessages(record.reception, record.format, false),
           advisor: restoredMessages(record.advisor, record.format, true),
           greeted: record.greeted === true,
+          previewed: record.previewed === true,
           handoff: typeof record.handoff === 'string' ? record.handoff.slice(0, MAX_ADVISOR_DRAFT) : '',
         }
       }
@@ -130,7 +132,7 @@ function read(): Conversation {
 }
 
 function write(conversation: Conversation) {
-  if (conversation.greeted || conversation.reception.length || conversation.advisor.length || conversation.handoff || conversation.intake) {
+  if (conversation.greeted || conversation.previewed || conversation.reception.length || conversation.advisor.length || conversation.handoff || conversation.intake) {
     sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify({ ...conversation, format: 3 }))
   } else {
     sessionStorage.removeItem(RECEPTION_SESSION_KEY)
@@ -149,10 +151,24 @@ export function claimCorpReceptionGreeting(): boolean {
   }
 }
 
-/** Last visitor-authored questions are an editable draft, never a forwarded transcript. */
+/** Claim a preview once per owner-bound tab; it does not consume the panel greeting. */
+export function claimCorpReceptionPreview(): boolean {
+  try {
+    const record = read()
+    if (record.previewed || record.greeted || record.reception.length) return false
+    record.previewed = true
+    write(record)
+    return true
+  } catch {
+    // Do not repeat unsolicited prompts if the session cannot remember dismissal.
+    return false
+  }
+}
+
+/** Retained visitor-authored questions form an editable draft, never a forwarded transcript. */
 export function suggestCorpAdvisorDraft(messages: AgentMessage[]): string {
   return publicMessages(messages).filter(m => m.role === 'user' && m.content !== '[图片]')
-    .slice(-3).map(m => m.content).join('\n')
+    .map(m => m.content).join('\n')
 }
 
 export function saveCorpAdvisorDraft(text: string): boolean {

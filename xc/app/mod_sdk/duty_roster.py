@@ -45,6 +45,17 @@ def is_retired_duty_employee_id(pkg_id: str) -> bool:
     return str(pkg_id or "").strip().lower() in retired_duty_employee_ids()
 
 
+def current_workflow_employees(members: list[Any]) -> list[Any]:
+    """Project active seats from a manifest, including legacy lists of plain IDs."""
+    return [
+        member
+        for member in members
+        if not is_retired_duty_employee_id(
+            member.get("id") if isinstance(member, dict) else member
+        )
+    ]
+
+
 def all_planned_duty_employee_ids() -> frozenset[str]:
     doc = load_duty_roster_document()
     ids: list[str] = []
@@ -109,6 +120,7 @@ def load_duty_employee_records() -> list[dict[str, Any]]:
 __all__ = [
     "load_duty_roster_document",
     "all_planned_duty_employee_ids",
+    "current_workflow_employees",
     "load_departments",
     "load_duty_employee_records",
     "primary_department_for_pkg",

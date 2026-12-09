@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
+import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -12,7 +13,7 @@ from app.db.models.mobile_notification import MobileNotificationOutbox
 from app.db.models.user import Session, User
 from app.di import get_service_registry
 from app.domain.shared_services import mobile_push
-from app.domain.shared_services.mobile_push_binding import bind_installation, eligible
+from app.domain.shared_services.mobile_push_binding import bind_installation, eligible, endpoint_id
 from app.fastapi_routes.mobile_extensions.models import DeviceRegisterBody
 from app.fastapi_routes.mobile_extensions.routes_devices import DeviceRoutes, DeviceRoutesPorts
 from app.infrastructure.auth.dependencies import resolve_session_user
@@ -20,6 +21,78 @@ from app.infrastructure.session.session_manager import session_has_expired
 from app.utils.time import utc_now_naive
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.task_admission import admission_sessions as admission_sessions
+
+
+@pytest.mark.parametrize("provider", ["", " ", "\t", " \n\t ", "fcm", " FCM "])
+def test_blank_provider_registration_remains_eligible_and_idempotent(
+    trusted_actor, monkeypatch, provider
+):
+    actor = trusted_actor(tenant_id=3)
+    app = FastAPI()
+    app.include_router(
+        DeviceRoutes(
+            DeviceRoutesPorts(
+                actor.factory.begin, lambda *_: None, lambda: None, utc_now_naive, lambda: None
+            ),
+            resolve_session_user,
+        ).router
+    )
+    monkeypatch.setattr("app.db.session.get_db", actor.factory.begin)
+    monkeypatch.setattr("app.db.session.get_host_db", actor.factory.begin)
+    body = {
+        "fcm_token": "canonical-provider-device",
+        "push_provider": provider,
+        "installation_proof": "p" * 43,
+        "binding_sequence": 1,
+    }
+    with TestClient(app) as client:
+        assert client.post("/devices/register", headers=actor.headers, json=body).status_code == 200
+        # The same logical request must keep the original binding sequence.
+        body["push_provider"] = "fcm"
+        assert client.post("/devices/register", headers=actor.headers, json=body).status_code == 200
+    with actor.factory() as db:
+        row = db.query(MobileDeviceToken).one()
+        assert row.push_provider == "fcm"
+        assert row.endpoint_hash == endpoint_id("fcm", body["fcm_token"])
+        assert eligible(db, row, is_expired=session_has_expired)
+
+
+def test_historical_blank_endpoint_requires_a_new_authorized_sequence(trusted_actor):
+    actor = trusted_actor(tenant_id=3)
+    body = DeviceRegisterBody(
+        fcm_token="historical-provider-device",
+        installation_proof="h" * 43,
+        binding_sequence=1,
+    )
+
+    def register():
+        with actor.factory.begin() as db:
+            bind_installation(
+                db,
+                body,
+                actor.user_id,
+                actor.session_id,
+                utc_now_naive(),
+                is_expired=session_has_expired,
+            )
+
+    register()
+    with actor.factory.begin() as db:
+        row = db.query(MobileDeviceToken).one()
+        row.push_provider = ""
+        row.endpoint_hash = endpoint_id("", body.fcm_token)
+    with actor.factory() as db:
+        assert not eligible(db, db.query(MobileDeviceToken).one(), is_expired=session_has_expired)
+    with pytest.raises(HTTPException) as conflict:
+        register()
+    assert conflict.value.status_code == 409
+    body.binding_sequence = 2
+    body.push_provider = " \t "
+    register()
+    with actor.factory() as db:
+        row = db.query(MobileDeviceToken).one()
+        assert row.binding_sequence == 2 and row.push_provider == "fcm"
+        assert eligible(db, row, is_expired=session_has_expired)
 
 
 def test_formal_device_handoff_and_private_outbox(trusted_actor, monkeypatch):

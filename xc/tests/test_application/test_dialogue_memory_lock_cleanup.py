@@ -47,7 +47,7 @@ def test_success_retains_registered_lease_until_settlement(turn_lock):
     assert m.prepare_chat_turn("message", context()) is None
     turn_lock.acquire.assert_called_once_with(timeout=0)
     turn_lock.release.assert_not_called()
-    assert {("synthetic", "turn"): turn_lock} == m._INFLIGHT
+    assert m._INFLIGHT["synthetic", "turn"].lock is turn_lock
     m._write.assert_called_once()
 
 

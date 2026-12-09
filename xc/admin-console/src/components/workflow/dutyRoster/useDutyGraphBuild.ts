@@ -8,7 +8,7 @@ import type { DutyRosterState } from './useDutyRosterState'
 import type { EmpRow } from './dutyRosterTypes'
 import type { DutyLoopCore } from './useDutyLoopCore'
 import type { DutyData } from './useDutyRosterData'
-type DutyFitView = (opts?: { padding?: number; maxZoom?: number; duration?: number; nodes?: string[] }) => void | Promise<boolean>
+type DutyFitView = (opts?: { padding?: number; minZoom?: number; maxZoom?: number; duration?: number; nodes?: string[] }) => void | Promise<boolean>
 import { YUANGON_PKG_ROLE_LABELS, SIX_LINE_DEPARTMENTS, DEPARTMENT_ORDER, DEPARTMENT_COLORS } from '@host/domain/yuangonDutyRoster'
 import { clientWorkshopNodeId, listClientWorkshops } from '@host/domain/clientWorkshops'
 import { computeAutoLayout, computeGridLayout } from '@host/composables/useAutoLayout'
@@ -493,10 +493,12 @@ function buildClientWorkshopGraph() {
 // ─────────────────────────────────────────────────────────────────────────────
 // Reactivity: rebuild on data change
 // ─────────────────────────────────────────────────────────────────────────────
+let fittedTopology = ''
 watch([onDutyEmployees, healthMap, depsMap, viewMode, empLlmMap, capabilityMap, runNodeStatusMap, loopParticipantIdSet], () => {
   if (viewMode.value === 'loop') {
     flowNodes.value = []
     flowEdges.value = []
+    fittedTopology = ''
     return
   }
   if (viewMode.value === 'client') {
@@ -508,11 +510,15 @@ watch([onDutyEmployees, healthMap, depsMap, viewMode, empLlmMap, capabilityMap, 
   } else {
     buildHubGraph(onDutyEmployees.value)
   }
+  // Health/capability polling must not undo the administrator's manual zoom.
+  const topology = JSON.stringify([viewMode.value, flowNodes.value.map(n => [n.id, n.parentNode, n.position]), flowEdges.value.map(e => [e.id, e.source, e.target])])
+  if (!flowNodes.value.length || fittedTopology === topology) return
+  fittedTopology = topology
   const fitOpts =
     viewMode.value === 'department'
-      ? { padding: 0.06, maxZoom: 0.85, duration: 300 }
+      ? { padding: 0.06, minZoom: 0.65, maxZoom: 1.1, duration: 300 }
       : { padding: 0.12, maxZoom: 1, duration: 300 }
-  nextTick(() => { fitView(fitOpts) })
+  nextTick(() => { void fitView(fitOpts) })
 }, { deep: true })
 
 watch(viewMode, (mode) => {

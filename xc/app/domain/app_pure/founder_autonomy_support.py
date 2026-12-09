@@ -425,7 +425,7 @@ def _build_attention_items(
             {
                 "kind": "employee_receipt",
                 "count": unproven_employees,
-                "label": "AI 员工尚无真实运行回执",
+                "label": "AI 员工尚无有效能力回执",
                 "route": "workflow-employee-space",
             }
         )

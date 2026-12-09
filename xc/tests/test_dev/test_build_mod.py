@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,20 @@ def test_missing_artifact_defaults_to_mod_and_uses_xcmod(tmp_path: Path) -> None
     package, meta = builder.build_xcemp(source, tmp_path / "dist")
     assert package.suffix == ".xcmod"
     assert meta["artifact"] == "mod"
+
+
+def test_cli_builds_without_host_site_packages(tmp_path: Path) -> None:
+    source = tmp_path / "sample-mod"
+    source.mkdir()
+    (source / "manifest.json").write_text(
+        json.dumps({"id": "sample-mod", "name": "Sample", "version": "1.0.0"})
+    )
+    output = tmp_path / "dist"
+    subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT), "--src", str(source), "--out", str(output)],
+        check=True,
+    )
+    assert (output / "sample-mod-1.0.0.xcmod").is_file()
 
 
 def test_employee_pack_uses_xcemp(tmp_path: Path) -> None:

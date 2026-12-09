@@ -185,36 +185,49 @@ def public_personal_experience_summary() -> str:
     plan = account_license_plan(PERSONAL_PLAN_ID) or {}
     amount = plan.get("amount_cents")
     if type(amount) is not int or amount != 0 or plan.get("license_type") != "free":
-        return "本轮未能核实个人免费体验授权，请查看[官网价格说明](/pricing.html)。"
-    description = plan.get("description") or ""
-    raw_features = plan.get("features")
-    features = [s for s in raw_features if isinstance(s, str) and s.strip()] if isinstance(raw_features, list) else []
-    scope = "；".join(["不含企业业务模块", *features])
+        return "我暂时没能确认个人版的免费体验权益，您可以先看看[官网价格说明](/pricing.html)。"
+    quota = plan.get("quota_cents")
+    quota_note = (
+        f"验证邮箱后，如果活动还有预算，您还可以领取 {quota / 100:g} 元 AI 额度。"
+        if type(quota) is int and quota > 0 else ""
+    )
     return (
-        f"**个人免费体验**：¥0，{description}{scope}。"
-        "[免费体验个人版](/market/account-plans?plan=saas-personal-free&source=official-site)。"
+        "**个人免费体验**：¥0，您可以先下载 XCAGI，和小C聊聊，体验基础聊天和记忆功能。"
+        "个人版不能使用企业业务模块，也不能使用任何 Mod；"
+        "如果想体验公司的业务，可以考虑企业体验版，付费 Mod 需要另购。"
+        + quota_note
+        + "[免费体验个人版](/market/account-plans?plan=saas-personal-free&source=official-site)"
     )
 
 
 def public_site_demo_summary() -> str:
     """Reference the published homepage control; do not claim live acceptance."""
     return (
-        "**产品演示**：[官网首页](/#home-workspace-preview)桌面工作台旁设有“播放演示”入口。"
-        "演示资源可用时点击播放；若暂时无法播放，可查看工作台原图。"
-        "这是普通产品展示，不等同于已验收的无剪辑业务演示或自助试跑环境。"
+        "想先看看 XCAGI 用起来是什么样？打开[官网首页](/#home-workspace-preview)，"
+        "在桌面工作台旁点一下“播放演示”就行。"
+        "如果视频暂时打不开，您也可以先点开工作台图片，看看实际界面。"
+        "这里是普通产品介绍，不是已通过验收的无剪辑业务演示。"
+        "如果您想看完整的业务演示，或者用自己的数据试跑，还需要另行确认能否安排。"
     )
 
 
-def public_software_price_summary() -> str:
+def public_software_price_summary(*, for_checkout: bool = False) -> str:
     """Quote the active checkout catalog and published public product entry points."""
     plan = account_license_plan(STANDARD_PLAN_ID)
     terms = public_commercial_terms()
-    parts = []
+    parts = ["可以直接在以下官方购买页开通，无需先填写业务需求表或等待人工回访。"] if for_checkout else []
+    checkout_entries = []
     if plan:
-        parts.append(
+        standard_entry = (
             f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，一次付费，永久使用已购标准功能，"
             "含客户、商品、订单与出货管理及 AI 入口。"
+            f"[购买 ¥{plan['amount_cents'] / 100:,g} 软件买断]"
+            f"(/market/account-plans?plan={plan['id']}&source=official-site)。"
         )
+        if for_checkout:
+            checkout_entries.append("## 标准软件买断\n\n" + standard_entry)
+        else:
+            parts.append(standard_entry)
         if "无软件续租费" in plan.get("features", []):
             parts.append("已购标准软件无软件续租费。")
     minimum = terms.get("customization_from_cents")
@@ -226,17 +239,34 @@ def public_software_price_summary() -> str:
         parts.append("本轮未能读取定制起价，请以官网最新确认的正式条款为准。")
     if terms.get("ai_billing") == "usage":
         parts.append(terms.get("ai_description") or "AI 使用费按实际用量另计。")
-    parts.append(public_personal_experience_summary())
+    if not for_checkout:
+        parts.append(public_personal_experience_summary())
     trial = account_license_plan("saas-trial-30")
     if trial and all(
         isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
     ):
-        parts.append(
+        trial_entry = (
             f"{trial['duration_days']} 天全功能体验 {trial['amount_cents'] / 100:,g} 元，"
             f"含 {trial['quota_cents'] / 100:,g} 元 AI 使用额度。"
-            "这是体验商品口径，不代表自助试跑环境或无剪辑演示已经核验。"
+            f"[购买 ¥{trial['amount_cents'] / 100:,g} 企业体验]"
+            f"(/market/account-plans?plan={trial['id']}&source=official-site)。"
         )
-    parts.append(public_site_demo_summary())
+        if for_checkout:
+            checkout_entries.insert(0, f"## {trial['duration_days']} 天全功能体验\n\n" + trial_entry)
+        else:
+            parts.append(trial_entry)
+    if for_checkout:
+        parts[1:1] = checkout_entries
+        parts.append(
+            "**付款与开通**：打开对应购买页，确认所选方案；未登录时先登录或注册，"
+            "返回该方案后点击购买，按收银台提示完成支付。"
+            "只有收银台确认支付成功、方案已生效后，才算开通；随后用同一市场账号登录 XCAGI 桌面端。"
+            "企业体验与买断沿以上入口购买，不需要选择 ¥0 个人版。"
+            "特殊格式对账、考勤规则等定制需求仍需另行确认范围和报价，不因软件付款即视为交付。"
+        )
+    else:
+        parts.append("企业体验商品不等于已核实的独立自助试跑环境或无剪辑演示。")
+        parts.append(public_site_demo_summary())
     parts.append("查看[官网价格说明](/pricing.html)。")
     return "\n\n".join(parts)
 

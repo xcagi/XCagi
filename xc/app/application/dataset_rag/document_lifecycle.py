@@ -40,7 +40,11 @@ from app.application.dataset_rag.models import (
     _utc_now_iso,
     chunk_key,
 )
-from app.application.dataset_rag.repository import DatasetRepository, DatasetSnapshotError
+from app.application.dataset_rag.repository import (
+    DatasetRepository,
+    DatasetSnapshotCapacityError,
+    DatasetSnapshotError,
+)
 from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
 from app.infrastructure.document_parsing.file_scan import FileScanBlocked, admit_file
 from app.infrastructure.rag import RetrievedChunk
@@ -469,6 +473,13 @@ class DocumentLifecycle:
                 "error_code": "dataset_file_scan_blocked",
                 "message": str(exc),
                 "file_scan": exc.receipt,
+            }
+        except DatasetSnapshotCapacityError:
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "message": "知识库存储超过支持容量，原已提交数据保持不变，请联系管理员处理",
+                "error_code": "dataset_storage_capacity_exceeded",
             }
         except DatasetSnapshotError:
             logger.exception("dataset snapshot failed during document ingestion")

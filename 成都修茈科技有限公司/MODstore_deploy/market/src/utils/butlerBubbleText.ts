@@ -3,6 +3,8 @@
  * 仅允许 http(s) 与站内绝对路径，禁止 javascript: 等危险协议。
  */
 
+import { renderMarkdown, streamingMarkdownSource } from './lightMarkdown'
+
 const SAFE_ABS = /^https?:\/\//i
 const SAFE_REL = /^\/[A-Za-z0-9][A-Za-z0-9_\-./%?#=&]*$/
 
@@ -47,12 +49,7 @@ function renderInline(content: string): string {
   }).replace(/\n/g, '<br>')
 }
 
-/** Escaped compact Markdown; fenced code never executes or linkifies URLs. */
-export function renderButlerBubbleHtml(content: string): string {
-  const fenced = /(```[^\n`]*\r?\n[\s\S]*?```)/g
-  return String(content || '').split(fenced).map((part) => {
-    const code = /^```[^\n`]*\r?\n([\s\S]*?)```$/.exec(part)
-    if (code) return '<pre class="bubble-code"><code>' + escapeHtml(code[1]) + '</code></pre>'
-    return renderInline(part)
-  }).join('')
+/** Share the block grammar while preserving compact butler links and escaping. */
+export function renderButlerBubbleHtml(content: string, streaming = false): string {
+  return renderMarkdown(streaming ? streamingMarkdownSource(content) : content, renderInline)
 }
