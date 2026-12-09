@@ -153,6 +153,7 @@ def test_snapshot_readback_dispatch_preserves_absolute_parent_deadline(monkeypat
         assert request == {
             "call_id": "existing-call",
             "contract_sha256": "frozen-contract",
+            "original_observation": False,
             "session_id": "original-generation",
         }
         assert result == {"success": True, "session_id": "original-generation"}

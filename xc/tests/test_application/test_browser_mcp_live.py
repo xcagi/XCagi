@@ -380,6 +380,21 @@ def test_live_scopes_preserve_state_and_submit_once(browser_runtime, fixture_sit
     assert "Fixture reference" in untouched and reference not in untouched
 
 
+def test_live_scoped_snapshot_rechecks_only_the_original_observation(browser_runtime, fixture_site):
+    runtime = browser_runtime
+    url, submissions = fixture_site
+    navigation = _call(runtime, 0, "browser_navigate", {"url": url})
+    session = navigation["session_id"]
+    full = _call(runtime, 0, "browser_snapshot", {}, session)["content"]
+    button = _target(full, "button", "Submit fixture")
+    scoped = _call(
+        runtime, 0, "browser_snapshot", {"target": button, "depth": 1, "boxes": True}, session
+    )
+    assert "Submit fixture" in scoped["content"]
+    assert "textbox" not in scoped["content"]
+    assert submissions == []
+
+
 def test_live_missing_evidence_and_lost_generation_fail_closed(browser_runtime, fixture_site):
     runtime = browser_runtime
     url, submissions = fixture_site
