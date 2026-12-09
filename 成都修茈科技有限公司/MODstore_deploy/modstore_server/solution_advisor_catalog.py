@@ -282,8 +282,7 @@ def _business_budget_context(question: str) -> tuple[Decimal, list[str]] | None:
                 (
                     prefix[-1] not in _BUDGET_DELIMITERS
                     and not any(
-                        re.search(rf"(?:{pattern})$", prefix, re.I)
-                        for pattern, _ in _BUSINESS_WORK
+                        re.search(rf"(?:{pattern})$", prefix, re.I) for pattern, _ in _BUSINESS_WORK
                     )
                 )
                 or re.search(r"[\d.][,，.]$", prefix)
