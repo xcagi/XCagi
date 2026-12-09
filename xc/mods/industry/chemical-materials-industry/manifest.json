@@ -1,9 +1,9 @@
 {
   "id": "chemical-materials-industry",
   "name": "化工与新材料行业包",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "XCAGI",
-  "description": "配方用料计算、批次证据、安全资料缺项核对。只读证据与业务规划初版，未提供审核放行或生产过账。",
+  "description": "配方用料计算、批次证据、安全资料缺项核对及包装批次点收。原交接凭证登记，不提供审核放行或生产过账。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -27,6 +27,12 @@
         "label": "成品包装批次移交",
         "icon": "fa-briefcase",
         "path": "/mod/chemical-materials-industry/handover"
+      },
+      {
+        "id": "chemical-materials-industry-packaging-receipt",
+        "label": "成品包装批次点收",
+        "icon": "fa-briefcase",
+        "path": "/mod/chemical-materials-industry/packaging-receipt"
       }
     ]
   },

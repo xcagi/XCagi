@@ -1,9 +1,9 @@
 {
   "id": "food-beverage-industry",
   "name": "食品饮料制造行业包",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "XCAGI",
-  "description": "配方用料计算、批次证据、效期优先候选和追溯缺项。只读证据与业务规划初版，未提供审核放行或生产过账。",
+  "description": "配方用料计算、批次证据、效期优先候选和追溯缺项。只读证据与业务规划初版，未提供审核放行或生产过账。 新增冷链批次到仓日期、温度与破损差异点收。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
@@ -27,6 +27,12 @@
         "label": "成品批次冷链交接",
         "icon": "fa-briefcase",
         "path": "/mod/food-beverage-industry/handover"
+      },
+      {
+        "id": "food-beverage-industry-cold-chain-receipt",
+        "label": "冷链批次到仓点收",
+        "icon": "fa-briefcase",
+        "path": "/mod/food-beverage-industry/cold-chain-receipt"
       }
     ]
   },
