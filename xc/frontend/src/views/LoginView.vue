@@ -255,8 +255,12 @@ onUnmounted(() => {
 
         <div v-else class="login-qr-panel">
           <p class="login-subheading">{{ $t('login.qrHint') }}</p>
-          <img v-if="qrDataUrl" :src="qrDataUrl" :alt="$t('login.qrAlt')" class="login-qr-image" width="220" height="220" />
-          <p v-if="qrExpiresAt" class="login-hint">
+          <div v-if="errorMessage" class="login-error" role="alert" data-testid="login-error">
+            <strong class="login-error-title">{{ $t('login.errTitle') }}</strong>
+            <span class="login-error-detail">{{ errorMessage }}</span>
+          </div>
+          <img v-if="qrDataUrl && !errorMessage && qrCountdown > 0" :src="qrDataUrl" :alt="$t('login.qrAlt')" class="login-qr-image" width="220" height="220" />
+          <p v-if="qrExpiresAt && !errorMessage" class="login-hint">
             {{ $t('login.qrCountdown', { seconds: qrCountdown }) }}
           </p>
           <button type="button" class="login-sso" :disabled="loading" @click="startQrLogin">

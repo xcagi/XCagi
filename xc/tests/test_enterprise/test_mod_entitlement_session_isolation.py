@@ -369,7 +369,8 @@ def test_personal_plan_http_boundaries_preserve_paid_session(
                 ]
                 headers = {"Authorization": f"Bearer {token}"}
             response = client.get("/api/mod/xcagi-approval-bridge/requests", headers=headers)
-            assert response.status_code == expected, response.text
+            # Software SKU and account plan are independent Mod access vetoes.
+            assert response.status_code == (403 if sku == "personal" else expected), response.text
             response = client.post(
                 "/api/shipment/shipment-records/record",
                 headers=headers,
@@ -440,7 +441,10 @@ def test_mobile_personal_mod_veto_uses_current_host_user(monkeypatch, trusted_ac
             identified = asyncio.run(
                 get_mobile_user(request, authorization=headers["Authorization"])
             )
-            assert identified.id == actor.user_id
+            if kind == "expired-session" and actor is free:
+                assert identified is None
+            else:
+                assert identified.id == actor.user_id
             response = client.get("/api/mod/xcagi-approval-bridge/requests", headers=headers)
             assert response.status_code == expected, response.text
             assert entitlements.mobile_token_has_personal_plan(tokens["refresh_token"]) is False

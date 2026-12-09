@@ -591,6 +591,10 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             access_context=access_context,
         )
 
+    def recall_revision(self) -> tuple[int, int, int, int] | None:
+        """Fence queued evidence with the existing committed-store generation."""
+        return self._repository.lock.revision_now()
+
     def query(
         self,
         *,

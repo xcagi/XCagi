@@ -10,7 +10,7 @@ export function useLoginViewQr(
   options: { completeLoginSuccess: (raw: Record<string, unknown>) => Promise<void> },
 ) {
   const { t } = useI18n()
-  const { accountKind, errorMessage, qrDataUrl, qrPollTimer, qrExpiresAt, qrId, qrPollSecret } = state
+  const { accountKind, errorMessage, qrDataUrl, qrPollTimer, qrExpiresAt, qrNow, qrId, qrPollSecret } = state
   const { completeLoginSuccess } = options
   let cycle: { controller: AbortController; polling: boolean } | null = null
 
@@ -44,6 +44,7 @@ export function useLoginViewQr(
       if (cycle !== current) return
       qrId.value = id
       qrPollSecret.value = String(data.poll_secret || '')
+      qrNow.value = Math.floor(Date.now() / 1000)
       qrExpiresAt.value = Number(data.expires_at || 0)
       qrDataUrl.value = image
       qrPollTimer.value = window.setInterval(() => {
@@ -59,7 +60,9 @@ export function useLoginViewQr(
   async function pollQrStatus() {
     if (qrPollTimer.value == null || !qrId.value || !qrPollSecret.value) return
     const current = cycle
-    if (!current || current.polling) return
+    if (!current) return
+    qrNow.value = Math.floor(Date.now() / 1000)
+    if (current.polling) return
     if (qrExpiresAt.value <= Math.floor(Date.now() / 1000)) {
       stopQrPoll()
       errorMessage.value = t('login.errQrExpired')

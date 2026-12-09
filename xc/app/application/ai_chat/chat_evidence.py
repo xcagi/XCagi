@@ -8,12 +8,13 @@ import re
 from concurrent.futures import wait
 from typing import Any
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from langchain_core.messages import convert_to_openai_messages, trim_messages
 
 from app.application.dataset_rag.automatic_recall import (
     dataset_selection,
     is_knowledge_question,
+    require_unchanged_recall_access,
     submit_dataset_query,
     visible_dataset_ids,
 )
@@ -21,6 +22,7 @@ from app.infrastructure.rag import is_rag_enabled
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+_RECALL_ERRORS = (HTTPException,) + RECOVERABLE_ERRORS
 _PREPARED_EVIDENCE = object()
 _KNOWLEDGE_CLEAR_REQUEST = re.compile(
     r"(?:清理|清空|删除|清除|重置).{0,20}(?:知识库|知识|资料库|文档库|空间|记忆)"
@@ -412,29 +414,42 @@ def prepare_chat_evidence(
             if str(item.get("statement") or "").strip()
         ][:8]
 
-        def query_dataset(dataset: str) -> tuple[str, dict[str, Any]]:
+        def query_dataset(
+            dataset: str,
+        ) -> tuple[str, dict[str, Any], tuple[int, int, int, int] | None]:
+            current = require_unchanged_recall_access(
+                access, dataset_access_context_from_request(request)
+            )
+            revision = service.recall_revision()
             response = service.query(
                 dataset_id=dataset,
                 query=message[:4000],
                 top_k=4,
                 tenant_id=tenant,
-                access_context=access,
+                access_context=current,
                 include_sheet_context=True,
             )
-            return dataset, response
+            return dataset, response, revision
 
+        result["chat_knowledge_evidence"] = []
         futures = [submit_dataset_query(query_dataset, dataset) for dataset in eligible]
-        responses: dict[str, dict[str, Any]] = {}
+        received = []
         completed, pending = wait(futures, timeout=4.0)
         for future in pending:
             future.cancel()
         for future in completed:
             try:
-                dataset, response = future.result()
-            except RECOVERABLE_ERRORS:
+                received.append(future.result())
+            except _RECALL_ERRORS:
                 logger.warning("chat dataset query failed", exc_info=True)
                 continue
-            responses[dataset] = response
+        require_unchanged_recall_access(access, dataset_access_context_from_request(request))
+        revision = service.recall_revision()
+        responses = {
+            dataset: response
+            for dataset, response, source_revision in received
+            if source_revision == revision
+        }
         result["chat_knowledge_incomplete"] = not catalog.get("success") or any(
             not isinstance(responses.get(dataset), dict) or not responses[dataset].get("success")
             for dataset in eligible
@@ -494,7 +509,7 @@ def prepare_chat_evidence(
                 re.search(r"刚才|之前|上次|上面|那个|这个|它的|上述", message)
             )
         result["chat_knowledge_evidence"] = (memory_evidence + evidence)[:8]
-    except RECOVERABLE_ERRORS:
+    except _RECALL_ERRORS:
         if result.get("_chat_evidence_authorized") is True:
             result["chat_knowledge_incomplete"] = True
         logger.warning("chat knowledge recall unavailable", exc_info=True)

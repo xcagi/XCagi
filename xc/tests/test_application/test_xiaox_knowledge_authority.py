@@ -209,6 +209,7 @@ def test_partial_or_timed_out_discovery_leaves_an_unavailable_receipt(monkeypatc
 
     actor = trusted_actor(tenant_id=8, permissions=["dataset.read"])
     discovery = SimpleNamespace(
+        recall_revision=lambda: (1, 2, 3, 4),
         status=lambda **_: {
             "success": True,
             "datasets": {

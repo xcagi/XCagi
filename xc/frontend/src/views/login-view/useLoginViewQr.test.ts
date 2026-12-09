@@ -22,6 +22,7 @@ function fixture() {
     qrDataUrl: ref(''),
     qrPollTimer: ref<number | null>(null),
     qrExpiresAt: ref(0),
+    qrNow: ref(Math.floor(Date.now() / 1000)),
     qrId: ref(''),
     qrPollSecret: ref(''),
   }
