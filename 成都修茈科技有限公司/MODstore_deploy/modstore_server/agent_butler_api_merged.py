@@ -902,9 +902,9 @@ async def butler_cs_ssot_retrieve(
 
 # One budget for the entire public consultation, including a late transfer
 # from ordinary chat to the semantic planner. Reserve time for checked results.
-_PUBLIC_CHAT_TIMEOUT_SECONDS = 95.0
-_PUBLIC_CHAT_FINISH_RESERVE_SECONDS = 10.0
-_PUBLIC_CHAT_RETRY_MIN_SECONDS = 20.0
+_PUBLIC_CHAT_TIMEOUT_SECONDS = 40.0
+_PUBLIC_CHAT_FINISH_RESERVE_SECONDS = 5.0
+_PUBLIC_CHAT_RETRY_MIN_SECONDS = 15.0
 _PUBLIC_CHAT_DEADLINE: ContextVar[float | None] = ContextVar(
     "public_chat_deadline", default=None
 )
@@ -1116,8 +1116,27 @@ async def _run_public_corp_chat(
             if loop.time() >= deadline:
                 raise TimeoutError("public consultation budget exhausted")
             return result
-    except TimeoutError as exc:
-        raise _facade().HTTPException(504, "本轮咨询超时，请重试。") from exc
+    except (TimeoutError, _facade().HTTPException) as exc:
+        if isinstance(exc, _facade().HTTPException) and exc.status_code != 504:
+            raise
+        # Return an honest, actionable conversation reply, not an unverified plan.
+        # The SSE finalizer reconciles any partially streamed answer with it.
+        from modstore_server.solution_advisor_catalog import asks_software_terms, public_terms_fallback
+        from modstore_server.xiaoc_cs_ssot import last_user_text
+
+        recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
+        if asks_software_terms(recent):
+            result = public_terms_fallback(recent[-1])
+        else:
+            text = (
+                "您的需求我收到了，不过这轮没能及时完成详细分析，暂时还不能给出已核实的方案或报价。"
+                "不用重新描述刚才的需求。我们可以先从一项最费时间的工作入手："
+                "告诉我现有数据来自哪张表或哪个系统、希望得到什么结果；"
+                "如果涉及算账，再补充实际金额、成本或数量，我就可以继续核对。"
+            )
+            result = {"success": True, "content": text, "message": text, "answer_source": "consultation_timeout_fallback"}
+        result["analysis_status"] = "incomplete"
+        return result
     finally:
         _PUBLIC_CHAT_DEADLINE.reset(token)
 
