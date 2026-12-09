@@ -44,6 +44,17 @@ describe('chat failure recovery', () => {
     expect(chatFailureRecoveryText(undefined)).toContain('结果未知')
   })
 
+  it.each([
+    { data: { execution_outcome: 'unknown' } },
+    { result: { outcome_unknown: true } },
+    { data: { tool_records: [{ output: { requires_reconciliation: true } }] } },
+    { execution: { effect: 'unknown' } },
+  ])('retains the original uncertain receipt over an earlier no-start hint', receipt => {
+    const record = readChatExecution({ execution_started: false, ...receipt })
+    expect(record?.outcome).toBe('unknown')
+    expect(chatFailureRecoveryText(record)).toContain('不要重复提交')
+  })
+
   it('reconciliation overrides a stale pre-execution hint', () => {
     const record = readChatExecution({
       execution_state: 'unknown',

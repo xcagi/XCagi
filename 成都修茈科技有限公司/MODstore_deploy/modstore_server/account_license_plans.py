@@ -7,6 +7,8 @@ products below authorize an XCAGI desktop account.
 from __future__ import annotations
 
 import json
+import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -253,3 +255,25 @@ __all__ = [
     "public_personal_experience_summary",
     "public_site_demo_summary",
 ]
+
+
+def reject_conflicting_software_quote(text: str) -> None:
+    """Reject explicit model-generated software prices contradicting active terms.
+
+    This deliberately does not classify arbitrary amounts in a customer's budget.
+    The authoritative server-rendered section remains the source of price facts.
+    """
+    plan = account_license_plan(STANDARD_PLAN_ID) or {}
+    terms = public_commercial_terms()
+    claims = (
+        (r"买断(?:价格|价|费用|收费)?", plan.get("amount_cents")),
+        (r"定制(?:服务)?(?:起价|价格|费用|收费)?", terms.get("customization_from_cents")),
+    )
+    for label, cents in claims:
+        for match in re.finditer(
+            label + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
+            text,
+        ):
+            amount = Decimal(match.group(1).replace(",", "").replace("，", ""))
+            if type(cents) is not int or amount * 100 != cents:
+                raise RuntimeError("模型报价与现售条款不一致")

@@ -41,6 +41,7 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     withhold_runtime_output,
 )
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,64 @@ def admit_runtime_request(run: AgentRun, key: str, digest: str, turn_id: str) ->
         "created_at": utc_now_iso(),
     }
     run.metadata["runtime_current_request_key"] = outer_key if worker else key
+
+
+def record_runtime_request_result(
+    store: XiaoxBindingStore,
+    run_id: str,
+    request_key: str,
+    result: dict[str, Any],
+    *,
+    failed_before_execution: bool = False,
+) -> None:
+    def finish(run: AgentRun, metadata: dict[str, Any]) -> None:
+        request = run.metadata["runtime_requests"][request_key]
+        request.update(state="returned", result=copy.deepcopy(result), returned_at=utc_now_iso())
+        uncertain_execution = (
+            result.get("execution_state") == "unknown"
+            and result.get("reconciliation_required") is True
+        )
+        if (
+            (failed_before_execution or uncertain_execution)
+            and not metadata.get("coordinator_active")
+            and run.status in {"queued", "planning"}
+        ):
+            run.status = "blocked"
+            run.error = str(result.get("error") or "运行未能启动")
+            run.final_output["xiaox_result"] = copy.deepcopy(result)
+            run.add_event(
+                "runtime.execution.uncertain"
+                if uncertain_execution
+                else "runtime.admission.failed",
+                run.error,
+                {"error_code": result.get("error_code")},
+            )
+
+    try:
+        committed = store.update(run_id, finish).run
+    except RECOVERABLE_ERRORS:
+        # A commit ACK can be lost. Read this exact request before reporting an
+        # uncertain receipt; never replace its committed outcome with a failure.
+        current = store.repository.get(run_id)
+        request = (
+            (current.metadata.get("runtime_requests") or {}).get(request_key) if current else None
+        )
+        if not (
+            isinstance(request, dict)
+            and request.get("state") == "returned"
+            and request.get("result") == result
+        ):
+            raise
+        committed = current
+
+    # Observe the final SQL payload after the request acknowledgement, not an
+    # earlier terminal snapshot whose digest the acknowledgement would change.
+    if isinstance(store.repository, SQLAlchemyAgentRunRepository):
+        from app.application.agent_orchestrator.run_knowledge import (
+            record_terminal_learning_feedback,
+        )
+
+        record_terminal_learning_feedback(committed)
 
 
 def durable_queue(repository: SQLAlchemyAgentRunRepository) -> SQLAlchemyTaskExecutionRepository:
