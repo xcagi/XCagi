@@ -195,6 +195,7 @@ import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
 import type { AgentMessage } from '../types/agent'
 import CustomerServiceWorkspace from './CustomerServiceWorkspace.vue'
+import { assistantAvatarUrl } from './assistantAvatar'
 import SolutionIntakeFollowup from '../components/SolutionIntakeFollowup.vue'
 import AdvisorSolutionCards from './AdvisorSolutionCards.vue'
 import { isCorpMobileViewport } from './corpViewport'
@@ -239,9 +240,7 @@ let stopPublicBinding = isAdvisorPage
 const { handleInput: engineHandleInput, runIntakeTask: engineRunIntakeTask } = useCorpAgentEngine({
   publicSupport: () => isAdvisorPage && publicRole.value === 'c',
 })
-const advisorAvatarUrl = computed(() => publicRole.value === 'x'
-  ? '/corp-butler/ai-butler-male-avatar-v1.jpg'
-  : '/corp-butler/ai-butler-female-avatar-v1.png')
+const advisorAvatarUrl = computed(() => assistantAvatarUrl(publicRole.value === 'x'))
 const advisorAvatarFailed = ref(false)
 const xDraft = ref(isAdvisorPage ? takeCorpAdvisorDraft() : '')
 const cDraft = ref('')
