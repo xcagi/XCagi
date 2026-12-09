@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { beforeEach, expect, it, vi } from 'vitest'
 import EnterpriseSolutionHandoff from './EnterpriseSolutionHandoff.vue'
+import EnterpriseSolutionManifest from './EnterpriseSolutionManifest.vue'
 import { apiFetch } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
@@ -85,5 +86,20 @@ it('applies only on request and independently rechecks the current installation'
   await flushPromises()
   expect(apiFetch).toHaveBeenLastCalledWith('/api/workspace/enterprise-solutions/WO-demo/verification', { method: 'GET', cache: 'no-store' })
   expect(panel.text()).toContain('已根据本机当前安装文件和运行状态复核')
+  panel.unmount()
+})
+
+it('preserves verified custom items and reads legacy pending receipts as scope to confirm', () => {
+  const panel = mount(EnterpriseSolutionManifest, { props: {
+    manifest: { steps: [{ action: '核对标签', items: [
+      { kind: 'custom', status: 'ready', name: '标签打印', package_id: 'labels', version: '1' },
+      { kind: 'custom', status: 'pending_custom', name: '客户指定格式' },
+    ] }] },
+    receipt: { items: [{ step_index: 0, item_index: 1, status: 'pending_custom', detail: '待定制交付签名版本。' }] },
+  } })
+  expect(panel.text()).toContain('定制 Mod · 标签打印')
+  expect(panel.text()).toContain('实施范围 · 客户指定格式')
+  expect(panel.text()).toContain('覆盖方式待确认')
+  expect(panel.text()).not.toContain('待定制')
   panel.unmount()
 })

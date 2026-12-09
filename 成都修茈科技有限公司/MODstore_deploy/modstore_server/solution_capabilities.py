@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from modstore_server.catalog_publication_policy import is_private_package, require_public_manifest
+from modstore_server.catalog_quality import PUBLIC_OFFICE_EMPLOYEE_PKG_IDS, canonical_display_name
 from modstore_server.catalog_store import load_store
 from modstore_server.duty_roster import all_planned_employee_ids, is_restricted_market_package
 from modstore_server.host_foundation_pack import HOST_FOUNDATION_EMPLOYEE_PACK_ID, is_infrastructure_pkg
@@ -20,7 +21,7 @@ from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable
 
 _MAX_ROWS = 1024
 _MAX_CONTEXT_CHARS = 30000
-_LAYERS = ("foundation", "system", "industry", "tools", "_employees")
+_LAYERS = ("foundation", "system", "industry", "tools", "_employees", "employees")
 
 
 def _host_source_root() -> Path | None:
@@ -28,8 +29,9 @@ def _host_source_root() -> Path | None:
     from modstore_server.infrastructure.library_paths import cfg
 
     configured = resolved_xcagi(cfg())
-    canonical = Path(__file__).resolve().parents[3] / "xc"
-    for root in (canonical, configured):
+    server_root = Path(__file__).resolve().parent.parent
+    canonical = server_root.parent.parent / "xc"
+    for root in (canonical, configured, server_root / "advisor_source"):
         if root is not None and (root / "mods").is_dir():
             return root
     return None
@@ -166,9 +168,10 @@ def _visible(record: dict) -> bool:
     )
 
 
-def _source_manifests() -> dict[str, dict]:
+def _source_manifests(root: Path | None = None) -> dict[str, dict]:
     """Use the existing source directories; never scan customer deliveries or mods_admin."""
-    root = _host_source_root()
+    if root is None:
+        root = _host_source_root()
     if root is None:
         return {}
     base = root / "mods"
@@ -188,7 +191,13 @@ def _source_manifests() -> dict[str, dict]:
             try:
                 require_public_manifest(manifest)
             except ValueError:
-                continue
+                # The original Office packs predate the listing flag. The published
+                # Office registry supplies their public identity, never release or rights.
+                if (manifest.get("artifact") != "employee_pack" or "public_listing" in manifest
+                        or child.name not in PUBLIC_OFFICE_EMPLOYEE_PKG_IDS):
+                    continue
+                manifest = {"id": child.name, "name": canonical_display_name(child.name),
+                            "artifact": "employee_pack"}
             if child.name in result and result[child.name] != manifest:
                 conflicts.add(child.name)
             result[child.name] = manifest
@@ -207,10 +216,50 @@ def _summary(record: dict, kind: str | None, source: str) -> dict:
     }
 
 
-def public_capability_context(db, questions: list[str]) -> dict:
+# The default enterprise ERP scope in the product charter (P009).
+# Only exact, ordinary operations are covered. For example, an inventory
+# ledger is standard, while multi-store inventory synchronization needs review.
+_STANDARD_ERP = {
+    "产品档案": ("产品档案", "商品档案", "产品资料"),
+    "客户档案": ("客户档案", "客户资料"),
+    "供应商档案": ("供应商档案", "供应商资料"),
+    "采购订单": ("采购订单", "采购单", "采购登记"),
+    "销售订单": ("销售订单", "销售单", "销售订单登记"),
+    "基础库存": ("基础库存", "库存台账", "库存查询"),
+    "出入库登记": ("出入库登记", "出库登记", "入库登记"),
+}
+
+
+def standard_erp_capability(term: str) -> str | None:
+    term = term.strip().casefold()
+    return next((label for label, names in _STANDARD_ERP.items() if term in names), None)
+
+
+def configuration_term_index(
+    candidates: dict, aliases: dict[str, str], *, include_tags: bool = True,
+) -> dict[str, str | None]:
+    """Resolve exact public identities. Tags may suggest a candidate for review."""
+    names: dict[str, set[str]] = {}
+    for alias, pid in aliases.items():
+        names.setdefault(alias, set()).add(pid)
+    for pid, row in candidates.items():
+        labels = (row["name"], *row["tags"]) if include_tags else (row["name"],)
+        for value in labels:
+            term = value.strip().casefold()
+            if len(term) >= 2:
+                names.setdefault(term, set()).add(pid)
+    # Preserve ambiguity: a source-only homonym must not disappear when SQL
+    # subsequently returns just one verified product with that name.
+    resolved = {term: next(iter(ids)) if len(ids) == 1 else None for term, ids in names.items()}
+    # An explicit package ID remains authoritative even if another product uses
+    # it as a search tag. Installation still validates the released artifact.
+    resolved.update((pid, pid) for pid in candidates)
+    return resolved
+
+
+def public_planning_catalog(db) -> tuple[dict[str, dict], bool]:
     """Expose semantic candidates, not price, entitlement, or installation claims."""
     from modstore_server.solution_manifest import _kind, _SAFE_ID
-    from modstore_server.solution_advisor_catalog import _terms
 
     if db is None:
         raise CatalogLookupUnavailable("方案目录暂不可用")
@@ -245,99 +294,148 @@ def public_capability_context(db, questions: list[str]) -> dict:
             # are re-read and signature-verified by build_manifest.
             metadata = {**record, "name": row.name, "description": record.get("description") or row.description}
             kind = _kind(metadata, row.artifact, system_ids=system_ids)
-            candidates[row.pkg_id] = _summary(metadata, kind, "公开商品候选，待核验制品与权益")
-        # Keep business-specific candidates near the front even when the
-        # first customer sentence contains company size and other background.
-        words = set(word for turn in questions[-3:] for word in _terms(turn))
-        requested_text = " ".join(questions[-3:]).casefold()
-        direct = {pid for alias, pid in public_configuration_aliases().items()
-                  if len(alias) >= 3 and alias in requested_text}
-        ordered = sorted(candidates.values(), key=lambda v: (
-            v["id"] not in direct,
-            -sum(word in (" ".join((v["id"], v["name"], v["description"], *v["tags"]))).lower()
-                 for word in words), v["id"],
-        ))
-        selected = []
-        size = 0
-        for candidate in ordered:
-            cost = len(json.dumps(candidate, ensure_ascii=False))
-            if size + cost > _MAX_CONTEXT_CHARS:
-                continue
-            selected.append(candidate)
-            size += cost
-        return {
-            "candidates": selected,
-            "truncated": len(rows) > _MAX_ROWS or len(selected) != len(ordered),
-            "public_source_available": _host_source_root() is not None,
-            "customer_installed_state": "未绑定客户工作区；仅复用客户明确告知的现有系统，不推定已装或已授权",
-        }
+            if kind is not None or row.pkg_id not in candidates:
+                candidates[row.pkg_id] = _summary(metadata, kind, "公开商品候选，待核验制品与权益")
+        return candidates, len(rows) > _MAX_ROWS
     except RECOVERABLE_ERRORS as exc:
         raise CatalogLookupUnavailable("方案能力目录暂不可用") from exc
 
 
-def _configuration_lines(manifest: dict, selected: dict, pins: dict) -> list[str]:
-    """Show a read-only configuration projection, never a second install manifest."""
+def public_capability_context(db, questions: list[str], *, catalog=None) -> dict:
+    """Rank a bounded view for the model while preserving the complete lookup for review."""
+    from modstore_server.solution_advisor_catalog import _terms
+
+    candidates, catalog_truncated = public_planning_catalog(db) if catalog is None else catalog
+    # Keep business-specific candidates near the front even when the
+    # first customer sentence contains company size and other background.
+    words = set(word for turn in questions[-3:] for word in _terms(turn))
+    requested_text = " ".join(questions[-3:]).casefold()
+    direct = {pid for alias, pid in public_configuration_aliases().items()
+              if len(alias) >= 3 and alias in requested_text}
+    ordered = sorted(candidates.values(), key=lambda v: (
+        v["id"] not in direct,
+        -sum(word in (" ".join((v["id"], v["name"], v["description"], *v["tags"]))).lower()
+             for word in words), v["id"],
+    ))
+    selected = []
+    size = 0
+    for candidate in ordered:
+        cost = len(json.dumps(candidate, ensure_ascii=False))
+        if size + cost > _MAX_CONTEXT_CHARS:
+            continue
+        selected.append(candidate)
+        size += cost
+    return {
+        "candidates": selected,
+        "standard_erp_capabilities": list(_STANDARD_ERP),
+        "truncated": catalog_truncated or len(selected) != len(ordered),
+        "public_source_available": _host_source_root() is not None,
+        "customer_installed_state": "未绑定客户工作区；仅复用客户明确告知的现有系统，不推定已装或已授权",
+    }
+
+
+def _configuration_lines(manifest: dict, selected: dict, pins: dict, *, candidates: dict | None = None) -> list[str]:
+    """Describe coverage for planning. Only verified public pins have market prices."""
     from modstore_server.solution_manifest import (
-        _LABELS,
-        _SAFE_ID,
-        _customer_text,
-        _semantic_terms,
-        _yuan,
+        _LABELS, _SAFE_ID, _SPECIAL_RULE, _customer_step, _customer_text, _semantic_terms, _yuan,
     )
 
+    if candidates is None:
+        candidates = public_configuration_candidates()
+    term_index = configuration_term_index(candidates, public_configuration_aliases())
     groups = {kind: [] for kind in _LABELS}
-    aliases = public_configuration_aliases()
-    candidates = public_configuration_candidates()
-    by_name = {}
-    for pid, row in candidates.items():
-        by_name.setdefault(row["name"].casefold(), set()).add(pid)
-    seen = set(pins)
-    unresolved = []
+    standard = {}
+    unresolved = {}
+    seen = set()
+    ready_names = set()
+    public_names = []
+    candidate_names = []
+    custom_names = []
 
-    def display_name(name: str, pid: str, kind: str) -> str:
+    def display_name(name: str, pid: str, fallback: str) -> str:
         if not name or name.casefold() == pid.casefold() or re.fullmatch(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", name):
-            return "AI 员工（查看详情）" if kind == "employee" else "模块（查看详情）"
+            return fallback
         return _customer_text(name)
-    for pid, item in pins.items():
-        row = selected[pid]
-        name = display_name(item["name"], pid, item["kind"])
-        groups[item["kind"]].append(
-            f"- [{name}](/market/catalog/{row.id}) · {_yuan(row.price)} · 制品已核验，授权待确认"
-        )
+
     for step in manifest["steps"]:
         for item in step["items"]:
-            if item["status"] == "ready":
+            if item["status"] != "ready":
                 continue
-            for term in _semantic_terms(step["action"]):
-                if aliases.get(term) in pins or any(term == key or term == pin["name"].casefold() for key, pin in pins.items()):
-                    continue
-                # A known source/baseline candidate is not a published offer.
-                exact = by_name.get(term, set())
-                pid = term if term in candidates else (next(iter(exact)) if len(exact) == 1 else aliases.get(term))
-                if pid and pid in candidates:
-                    if pid not in seen:
-                        row = candidates[pid]
-                        kind = row["type"]
-                        if kind in groups:
-                            name = display_name(row["name"], pid, kind)
-                            groups[kind].append(f"- {name} · 现有配置候选，可交付版本及费用待核实")
-                            seen.add(pid)
-                elif not _SAFE_ID.fullmatch(term) and term not in unresolved:
-                    unresolved.append(term)
-    lines = ["", "## 系统配置清单", "",
-             "**标准基础系统**",
-             "- 新企业默认轻量 ERP（采购、销售、产品、客户、供应商、库存）；已有系统优先复用或接入，不强制重复安装。"]
-    for kind, label in (("foundation", "基础 MOD"), ("system", "系统 MOD"), ("industry", "行业 MOD"),
-                        ("custom", "定制 MOD"), ("employee", "AI 员工")):
-        lines.extend(["", f"**{label}**"])
+            pid = item["package_id"]
+            if pid in seen:
+                continue
+            kind = item["kind"]
+            name = display_name(item["name"], pid, "AI 员工" if kind == "employee" else "模块")
+            ready_names.update((pid.casefold(), item["name"].casefold()))
+            seen.add(pid)
+            if kind == "custom":
+                custom_names.append(name)
+                groups[kind].append(f"- {name} · 本客户专属制品，实施范围与费用待确认")
+            else:
+                public_names.append(name)
+                row = selected[pid]
+                groups[kind].append(f"- [{name}](/market/catalog/{row.id}) · {_yuan(row.price)} · 制品已核验，授权待确认")
+
+    for step in manifest["steps"]:
+        for term in _semantic_terms(step["action"]):
+            pid = term_index.get(term)
+            if term in ready_names:
+                continue
+            label = standard_erp_capability(term)
+            if label:
+                standard[label] = None
+            elif pid in pins:
+                continue
+            elif pid in candidates and candidates[pid]["type"] in groups:
+                if pid not in seen:
+                    row = candidates[pid]
+                    kind = row["type"]
+                    name = display_name(row["name"], pid, "AI 员工" if kind == "employee" else "模块")
+                    groups[kind].append(f"- {name} · 现有配置候选，可交付版本及费用待核实")
+                    candidate_names.append(name)
+                    seen.add(pid)
+            elif not _SAFE_ID.fullmatch(term):
+                unresolved[_customer_text(term)] = None
+            else:
+                # Unknown technical IDs stay internal. Keep the customer's business action visible.
+                work, _ = _customer_step(step["action"])
+                unresolved[_customer_text(work)] = None
+        for item in step["items"]:
+            if item["status"] == "pending_custom" and (
+                "；专属业务规则" in item["name"]
+                or (item["name"] == step["action"] and _SPECIAL_RULE.search(step["action"]))
+            ):
+                work, _ = _customer_step(step["action"])
+                unresolved[_customer_text(work) + "（专属规则）"] = None
+
+    lines = ["", "## 系统配置清单", "", "**标准基础系统**",
+             "- 标准版自带轻量 ERP，可管理采购、销售、产品、客户、供应商和基础库存。"]
+    if standard:
+        lines.append("- 本次可复用：" + "、".join(_customer_text(name) for name in standard))
+    if public_names or candidate_names or custom_names:
+        summary = []
+        if public_names:
+            summary.append(f"已核验可选模块或员工 {len(public_names)} 项（{'、'.join(public_names[:2])}{'等' if len(public_names) > 2 else ''}）")
+        if candidate_names:
+            summary.append(f"已匹配现有候选 {len(candidate_names)} 项（{'、'.join(candidate_names[:2])}{'等' if len(candidate_names) > 2 else ''}），版本及费用待核实")
+        if custom_names:
+            summary.append(f"客户专属制品 {len(custom_names)} 项")
+        lines.extend(["", "**本次选配**", "- " + "。".join(summary) + "。"])
+    if not candidates and not seen and _host_source_root() is None:
+        lines.extend(["", "**目录状态**",
+                      "- 本轮未取得 MOD 和 AI 员工候选。业务需求已保留，重新匹配后再确认选配、费用和工期。"])
+    elif unresolved:
+        lines.extend(["", "**待确认范围**",
+                      f"- 有 {len(unresolved)} 项业务能力需核实覆盖范围。小X会核对现有系统能否完成，确需开发的部分单独报价。"])
+    lines.extend(["", "**工期参考**",
+                  "- 标准能力随基础系统启用。现有模块组合可按 1～3 个工作日预估。",
+                  "- 如确认需要定制，轻量调整参考 3～7 个工作日，复杂开发参考 7～30 个工作日。具体从需求与资料确认后起算，正式排期随报价确认。"])
+    if any(groups.values()) or unresolved:
+        lines.extend(["", "### 配置明细"])
+    for kind in ("foundation", "system", "industry", "custom", "employee"):
         if groups[kind]:
-            lines.extend(groups[kind])
-        elif kind == "custom":
-            lines.append("- 无已确认定制商品；差异功能待评估。")
-        else:
-            lines.append("- 暂无已选或可核实的配置项，不代表需要另行购买。")
+            label = _LABELS[kind].replace("Mod", "MOD")
+            lines.extend(["", f"**{label}**", *groups[kind]])
     if unresolved:
-        lines.extend(["", "**待补充的业务能力**", "- " + "、".join(_customer_text(term) for term in unresolved)])
-    lines.extend(["", "配置候选与已核验商品分开显示。只有已核验商品进入正式报价的安装清单；"
-                  "购买、安装与授权均按原企业交付流程确认。"])
+        lines.extend(["", "**待核实的业务能力**", *("- " + term for term in unresolved)])
     return lines
