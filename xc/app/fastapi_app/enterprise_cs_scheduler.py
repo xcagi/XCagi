@@ -6,6 +6,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select
+from starlette.concurrency import run_in_threadpool
 
 from app.application.enterprise_cs_automation import (
     RETRY_DELAY_SECONDS,
@@ -22,9 +23,7 @@ logger = logging.getLogger(__name__)
 _SCAN_GRACE = timedelta(seconds=20)
 
 
-async def recover_enterprise_cs_messages() -> None:
-    if not _enabled():
-        return
+def _pending_enterprise_cs_messages() -> list[tuple[int, int, int]]:
     now = utc_now_naive()
     with HostSessionLocal() as db:
         oldest_ids = (
@@ -55,6 +54,13 @@ async def recover_enterprise_cs_messages() -> None:
             .order_by(ImMessage.id)
             .limit(16)
         ).all()
+        return [(cid, uid, mid) for cid, uid, mid in pending]
+
+
+async def recover_enterprise_cs_messages() -> None:
+    if not _enabled():
+        return
+    pending = await run_in_threadpool(_pending_enterprise_cs_messages)
     for conversation_id, user_id, message_id in pending:
         try:
             # Recovery jobs carry only message identity. A ticket write still
