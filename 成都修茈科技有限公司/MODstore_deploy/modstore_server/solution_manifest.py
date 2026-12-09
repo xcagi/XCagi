@@ -531,9 +531,14 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict) -> list[str
         by_name.setdefault(row["name"].casefold(), set()).add(pid)
     seen = set(pins)
     unresolved = []
+
+    def display_name(name: str, pid: str, kind: str) -> str:
+        if not name or name.casefold() == pid.casefold() or re.fullmatch(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", name):
+            return "AI 员工（查看详情）" if kind == "employee" else "模块（查看详情）"
+        return _customer_text(name)
     for pid, item in pins.items():
         row = selected[pid]
-        name = _customer_text(item["name"])
+        name = display_name(item["name"], pid, item["kind"])
         groups[item["kind"]].append(
             f"- [{name}](/market/catalog/{row.id}) · {_yuan(row.price)} · 制品已核验，授权待确认"
         )
@@ -542,7 +547,7 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict) -> list[str
             if item["status"] == "ready":
                 continue
             for term in _semantic_terms(step["action"]):
-                if any(term == key or term == pin["name"].casefold() for key, pin in pins.items()):
+                if aliases.get(term) in pins or any(term == key or term == pin["name"].casefold() for key, pin in pins.items()):
                     continue
                 # A known source/baseline candidate is not a published offer.
                 exact = by_name.get(term, set())
@@ -552,7 +557,7 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict) -> list[str
                         row = candidates[pid]
                         kind = row["type"]
                         if kind in groups:
-                            name = _customer_text(row["name"])
+                            name = display_name(row["name"], pid, kind)
                             groups[kind].append(f"- {name} · 现有配置候选，可交付版本及费用待核实")
                             seen.add(pid)
                 elif not _SAFE_ID.fullmatch(term) and term not in unresolved:
