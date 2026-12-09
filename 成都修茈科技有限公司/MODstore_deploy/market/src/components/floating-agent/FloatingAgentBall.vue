@@ -52,6 +52,7 @@ import { useButlerWorkbenchTrayStore } from '../../stores/butlerWorkbenchTray'
 import { useWorkbenchTheme } from '../../composables/useWorkbenchTheme'
 import { CORP_RECEPTION_NAME } from '../../content/siteKnowledge'
 import { saveCorpBallPosition } from '../../corp-butler/corpBallPosition'
+import { assistantAvatarUrl } from '../../corp-butler/assistantAvatar'
 
 const agentStore = useAgentStore()
 const trayStore = useButlerWorkbenchTrayStore()
@@ -70,12 +71,8 @@ const props = defineProps<{
 }>()
 
 const label = computed(() => (props.reception || props.corpMode || props.publicReceptionLabel) ? CORP_RECEPTION_NAME : '小C助理')
-const avatarFileName = computed(() => (props.maleAvatar ? 'ai-butler-male-avatar-v1.jpg' : 'ai-butler-female-avatar-v1.png'))
-
 /** 官网固定女版；市场内按 maleAvatar 切换管理员男版 / 普通女版。 */
-const brandLogoUrl = computed(() =>
-  props.corpMode ? '/corp-butler/ai-butler-female-avatar-v1.png' : `${import.meta.env.BASE_URL}${avatarFileName.value}`,
-)
+const brandLogoUrl = computed(() => assistantAvatarUrl(!props.corpMode && !!props.maleAvatar))
 
 const ballRef = ref<HTMLButtonElement | null>(null)
 
