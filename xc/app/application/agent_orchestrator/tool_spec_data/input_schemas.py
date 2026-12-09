@@ -1119,6 +1119,13 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_status")] = {
 _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_observe")] = {
     "type": "object",
     "properties": {
+        "app_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "description": "只观察此宿主登记应用。当前平台适配器无法证明窗口画面隔离，返回未支持；不回退主屏或生成执行快照。",
+        },
         "include_controls": {
             "type": "boolean",
             "description": "可选。观察前台窗口的 Windows UI Automation 或 macOS 辅助功能控件。",

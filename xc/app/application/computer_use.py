@@ -334,6 +334,7 @@ class ComputerUseService:
                     "success": True,
                     "enabled": enabled,
                     "desktop_mode": is_desktop_mode(),
+                    "application_capture_supported": False,
                     "dependencies": {
                         name: importlib.util.find_spec(name) is not None
                         for name in ("pyautogui", "pyperclip", "playwright", "pywinauto")
@@ -348,7 +349,15 @@ class ComputerUseService:
                 return _failure("computer_use_disabled", "Computer Use 未在本机启用")
             if action == "computer_observe":
                 if (
-                    set(params) - {"include_controls", "grounding_query", "grounding_mode"}
+                    set(params)
+                    - {"app_id", "include_controls", "grounding_query", "grounding_mode"}
+                    or (
+                        "app_id" in params
+                        and (
+                            not isinstance(params["app_id"], str)
+                            or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", params["app_id"])
+                        )
+                    )
                     or not isinstance(params.get("include_controls", False), bool)
                     or params.get("grounding_mode", "text") not in ("text", "visual")
                     or (
@@ -364,6 +373,18 @@ class ComputerUseService:
                     validate_query(params["grounding_query"])
                 self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with FileLock(str(self.root / "device.lock"), timeout=0):
+                    if "app_id" in params:
+                        if not is_desktop_mode():
+                            return _failure(
+                                "computer_permission_denied", "系统桌面观察只能在桌面宿主运行"
+                            )
+                        if self.get_profile(params["app_id"]) is None:
+                            return _failure("desktop_profile_not_found", "应用档案未登记")
+                        # A profile identifies an app. Current adapters capture only the display.
+                        return _failure(
+                            "computer_application_capture_unsupported",
+                            "当前宿主无法验证图像仅来自指定应用，未采集任何画面或控件。",
+                        )
                     observation = self._desktop().observe(**params)
                     if not observation.get("success"):
                         return observation
@@ -396,7 +417,10 @@ class ComputerUseService:
                 snapshot["visual_target"] = visual
         controls = observation.get("native_controls")
         # Focus identity can remain available when the control tree is incomplete.
-        if controls and all(type(controls.get(k)) is int and controls[k] > 0 for k in ("window_handle", "process_id")):
+        if controls and all(
+            type(controls.get(k)) is int and controls[k] > 0
+            for k in ("window_handle", "process_id")
+        ):
             snapshot["window_handle"] = controls["window_handle"]
             snapshot["process_id"] = controls["process_id"]
             if controls.get("source") == "ax" and controls.get("native_save_panel") is True:
@@ -628,7 +652,9 @@ class ComputerUseService:
                 else:
                     result = adapter.execute(
                         steps,
-                        None if transition is not None or file_condition is not None else verification,
+                        None
+                        if transition is not None or file_condition is not None
+                        else verification,
                         cancelled=cancelled,
                         **({"expected": expected} if expected is not None else {}),
                     )
