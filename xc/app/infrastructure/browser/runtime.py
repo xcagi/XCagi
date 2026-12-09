@@ -227,12 +227,14 @@ async def execute_browser_plan(
     chooser_page: Page | None = None
     chooser_event: Any = None
     navigation: ExplicitGetNavigation | None = None
-    # Count only up to two; an untrusted page cannot grow a buffer.
     planned_steps = plan.get("steps", [])
-    single_download = isinstance(planned_steps, list) and sum(
+    watches_downloads = isinstance(planned_steps, list) and any(
         step.get("action") == "download" for step in planned_steps if isinstance(step, dict)
-    ) == 1
-    observed_downloads = 0
+    )
+    active_download: tuple[int, Page] | None = None
+    observed_steps: set[int] = set()
+    ambiguous_steps: set[int] = set()
+    unbound_download = False
 
     def require_allowed(url: str) -> None:
         if _origin(url) not in allowed:
@@ -450,12 +452,18 @@ async def execute_browser_plan(
                 chooser_event = event
 
         def on_download(_event: Any) -> None:
-            nonlocal observed_downloads
-            observed_downloads = min(2, observed_downloads + 1)
+            nonlocal unbound_download
+            if active_download is None or active_download[1] is not new_page:
+                unbound_download = True
+                return
+            index = active_download[0]
+            if index in observed_steps:
+                ambiguous_steps.add(index)
+            observed_steps.add(index)
 
         new_page.on("crash", on_crash)
         new_page.on("filechooser", on_chooser)
-        if single_download:
+        if watches_downloads:
             new_page.on("download", on_download)
 
         async def navigated(frame: Any) -> None:
@@ -561,6 +569,7 @@ async def execute_browser_plan(
                         )
                     else:
                         for index, step in enumerate(plan.get("steps", [])):
+                            active_download = None
                             page = check_network(step.get("tab", "main"))
                             timeout = _timeout(deadline_monotonic)
                             action = step["action"]
@@ -577,6 +586,7 @@ async def execute_browser_plan(
                                 before_action()
                             attempted = True
                             if action == "download":
+                                active_download = (index, page)
                                 async with page.expect_download(timeout=timeout) as pending:
                                     await locator.click(timeout=timeout)
                                 download = await pending.value
@@ -717,12 +727,19 @@ async def execute_browser_plan(
                     if owned is not None:
                         with suppress(PlaywrightError, TimeoutError):
                             await asyncio.wait_for(owned.close(), timeout=2)
-                if single_download and observed_downloads > 1:
+                if unbound_download or ambiguous_steps:
                     from app.domain.browser_receipt import mark_delivery_incomplete
 
-                    # No approved identity distinguishes the observed candidates.
+                    # Multiple native events in one action window have no confirmed winner.
+                    # An event outside its approved page/window cannot be assigned to any step.
                     result["artifacts"] = [
-                        artifact for artifact in result["artifacts"] if "download" not in artifact
+                        artifact
+                        for artifact in result["artifacts"]
+                        if "download" not in artifact
+                        or (
+                            not unbound_download
+                            and artifact["download"].get("step_index") not in ambiguous_steps
+                        )
                     ]
                     mark_delivery_incomplete(result, "browser_attachment_unconfirmed")
                     result["verified"] = False
