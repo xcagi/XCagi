@@ -139,6 +139,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const maxAdvisorNoteCharacters = 24000
   let lastAdvisorSummary = null
   let useReviewedWorkflow = false
+  let advisorPrefillGeneration = 0
   let stepIndex = 0
   const csIntake = { active: false, uid: null, token: '' }
 
@@ -204,6 +205,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // answers. The lead's existing message is the source for the server's
     // manifest rebuild; the questionnaire carries additional customer facts.
     lastAdvisorSummary = text
+    advisorPrefillGeneration += 1
     useReviewedWorkflow = advisorOwnsPlan
     revealContactPanel('#full-inquiry')
     const notice = document.getElementById('advisor-intake-notice')
@@ -215,6 +217,52 @@ document.addEventListener('DOMContentLoaded', async () => {
       notice.focus()
     }
     return true
+  }
+
+  // Only fill unanswered business facts. The original advisor source remains
+  // separate, and a late response must never undo a customer's edits.
+  async function prefillAdvisorDraft(loadDraft) {
+    if (!lastAdvisorSummary || csIntake.active || isSubmitted() || typeof loadDraft !== 'function') return
+    const generation = ++advisorPrefillGeneration
+    const notice = document.getElementById('advisor-intake-notice')
+    const originalNotice = notice?.textContent || '已保留咨询内容。'
+    const touched = new Set()
+    const markTouched = (event) => {
+      const name = event.target?.name
+      if (name) touched.add(name === 'direction' ? 'directions' : name)
+    }
+    form.addEventListener('input', markTouched)
+    form.addEventListener('change', markTouched)
+    const current = () => generation === advisorPrefillGeneration && !isSubmitted()
+    if (notice) notice.textContent = originalNotice + ' 正在根据您刚才的描述预填业务信息，您可继续填写。'
+    try {
+      const draft = await loadDraft()
+      if (!current()) return
+      syncStateFromFields()
+      const allowed = ['userRole', 'industry', 'roleSummary', 'primaryGoal', 'directions',
+        'manualSteps', 'painGoals', 'sampleDesc', 'company', 'timeline', 'budget',
+        'needIntegration', 'integrationNote']
+      const patch = {}
+      for (const key of allowed) {
+        if (touched.has(key) || (Array.isArray(state[key]) ? state[key].length : state[key])) continue
+        const value = draft?.[key]
+        if (key === 'directions') {
+          if (Array.isArray(value) && value.length && value.every(v => typeof v === 'string')) patch[key] = value
+        } else if (typeof value === 'string' && value.trim()) {
+          patch[key] = value.trim()
+        }
+      }
+      const count = Object.keys(patch).length
+      if (count) applyDraft(patch)
+      if (notice) notice.textContent = originalNotice + (count
+        ? ` 已预填 ${count} 项，请核对并补充尚未提供的信息。`
+        : ' 未找到可新增的明确业务信息，已有填写内容保持不变。')
+    } catch {
+      if (current() && notice) notice.textContent = originalNotice + ' 自动预填暂不可用；原需求与已填写内容仍保留，可继续填写。'
+    } finally {
+      form.removeEventListener('input', markTouched)
+      form.removeEventListener('change', markTouched)
+    }
   }
 
   function applyAdvisorPlan() {
@@ -1653,6 +1701,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   window.XcContactIntake = {
     applyAdvisorSummary,
+    prefillAdvisorDraft,
     getState: () => ({ ...state, directions: [...state.directions] }),
     goToStep: goToStepById,
     applyDraft,

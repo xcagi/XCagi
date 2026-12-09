@@ -9,6 +9,12 @@ import { CORP_RECEPTION_GREETING } from '../content/siteKnowledge'
 import type { XcContactIntake } from './contactIntakeBridge'
 import { bindCorpReceptionSession } from './corpReceptionSession'
 import { speakCorpIntro } from './corpPageIntro'
+import { api } from '../api'
+
+vi.mock('../api', async (getActual) => {
+  const actual = await getActual<typeof import('../api')>()
+  return { ...actual, api: { ...actual.api, agentCorpIntakeFill: vi.fn() } }
+})
 
 vi.mock('./corpPageIntro', async (getActual) => ({
   ...await getActual<typeof import('./corpPageIntro')>(),
@@ -201,7 +207,11 @@ describe('public reception', () => {
     history.replaceState({}, '', '/solutions.html')
     const { wrapper, store } = visit()
     const applyAdvisorSummary = vi.fn(() => true)
-    window.XcContactIntake = { applyDraft: vi.fn(), applyAdvisorSummary } as unknown as XcContactIntake
+    vi.mocked(api.agentCorpIntakeFill).mockResolvedValue({ success: true, draft: { industry: '食品制造' } })
+    const prefillAdvisorDraft = vi.fn(async (loadDraft: () => Promise<unknown>) => {
+      expect(await loadDraft()).toEqual({ industry: '食品制造' })
+    })
+    window.XcContactIntake = { applyDraft: vi.fn(), applyAdvisorSummary, prefillAdvisorDraft } as unknown as XcContactIntake
     try {
       await wrapper.get('#career-advisor-input').setValue('食品厂方案')
       await wrapper.get('#career-advisor-input').trigger('keydown', { key: 'Enter' })
@@ -226,6 +236,10 @@ describe('public reception', () => {
       expect(wrapper.get('.career-advisor-plan .advisor-solution-cards').text()).toContain('MES 生产执行管理 · 待核实')
       await wrapper.get('.career-advisor-plan').trigger('submit')
       expect(applyAdvisorSummary).toHaveBeenCalledWith('食品厂方案', 'workflow')
+      expect(prefillAdvisorDraft).toHaveBeenCalledTimes(1)
+      expect(api.agentCorpIntakeFill).toHaveBeenCalledWith({
+        message: '从客户已提供的信息整理业务问卷', advisor_context: '食品厂方案',
+      })
       expect(store.messages.at(-1)?.manifestRequirements).toBe('食品厂方案')
     } finally {
       wrapper.unmount()
