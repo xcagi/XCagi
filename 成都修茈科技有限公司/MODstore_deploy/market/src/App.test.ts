@@ -27,7 +27,10 @@ vi.mock('./api', () => ({
 }))
 
 vi.mock('./components/floating-agent/FloatingAgentRoot.vue', () => ({
-  default: { template: '<div class="butler-stub" />' },
+  default: {
+    props: { publicReceptionLabel: Boolean },
+    template: '<div class="butler-stub" :data-public-reception="String(publicReceptionLabel)" />',
+  },
 }))
 
 vi.mock('./corp-butler/CorpButlerRoot.vue', () => ({
@@ -194,9 +197,17 @@ describe('App shell', () => {
     await useAuthStore(pinia).refreshSession(true)
     await flushPromises()
     expect(assistants()).toEqual(['butler-stub'])
-    await router.push('/ai-store')
+    expect(wrapper.get('.butler-stub').attributes('data-public-reception')).toBe('true')
+    for (const path of ['/ai-store', '/catalog/7', '/templates', '/plans', '/account-plans']) {
+      await router.push(path)
+      await flushPromises()
+      expect(assistants(), path).toEqual(['butler-stub'])
+      expect(wrapper.get('.butler-stub').attributes('data-public-reception'), path).toBe('true')
+    }
+    await router.push('/workbench/home')
     await flushPromises()
     expect(assistants()).toEqual(['butler-stub'])
+    expect(wrapper.get('.butler-stub').attributes('data-public-reception')).toBe('false')
   })
 
   it('keeps deliveries customer-only even for a previously unlocked administrator', async () => {
