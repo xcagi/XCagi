@@ -1,7 +1,7 @@
 {
   "id": "pdf-generate-employee",
   "name": "PDF 生成员",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "author": "XCAGI",
   "description": "制作 PDF 生成员工包",
   "artifact": "employee_pack",
@@ -122,5 +122,6 @@
       "default_output_relpath": "outputs/document_parsed.json",
       "default_pdf_output_relpath": "outputs/generated_document.pdf"
     }
-  }
+  },
+  "public_listing": true
 }
