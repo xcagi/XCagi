@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - suite: release
-            head: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
+            head: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
             backend: >-
               tests/release_gate/test_approved_website_downloads.py
               tests/release_gate/test_public_release_transaction.py
@@ -31,7 +31,7 @@ jobs:
               tests/test_dev/test_ios_nightly_dispatch.py
             frontend: ''
           - suite: history
-            head: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
+            head: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
             backend: >-
               tests/test_application/test_super_employee_ack_fairness.py
               tests/test_application/test_super_employee_dispatch_recovery.py
@@ -41,7 +41,7 @@ jobs:
               tests/test_routes/test_mobile_super_employee_receipts.py
             frontend: ''
           - suite: admin
-            head: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
+            head: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
             backend: >-
               tests/test_services/test_xcmax_sync_service.py
               tests/test_services/test_xcmax_sync_dal_boundary.py
@@ -58,7 +58,7 @@ jobs:
               src/composables/adminStatusObservation.test.js
               src/components/XCmaxAdminOpsTab.admin-console.test.ts
           - suite: scm
-            head: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
+            head: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
             backend: >-
               tests/test_deep_mods/test_scm_procurement.py
               tests/test_deep_mods/test_scm_workspace.py
@@ -66,7 +66,7 @@ jobs:
             frontend: >-
               tests/scmSupplyPlanPage.test.js
           - suite: workbench
-            head: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
+            head: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
             backend: >-
               tests/test_dev/test_para_issue_dispatch.py
               tests/test_dev/test_original_pr_promotion.py
@@ -76,14 +76,16 @@ jobs:
               src/components/chat/chatFailureRecovery.test.ts
               src/api/agentRuns.test.ts
           - suite: durable
-            head: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
-            backend: tests/test_routes/test_platform_model_proxy.py
+            head: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
+            backend: >-
+              tests/test_routes/test_platform_model_proxy.py
+              tests/test_routes/test_route_golden.py
             frontend: >-
               src/api/macControl.test.ts
               tests/macControlPanel.test.ts
               src/components/MacControlPanel.admin-console.test.ts
           - suite: gateway
-            head: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
+            head: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
             backend: >-
               tests/test_application/test_xiaox_gateway.py
               tests/test_application/test_xiaox_gateway_routes.py
@@ -95,7 +97,7 @@ jobs:
               tests/test_application/test_xiaox_queued_runtime.py
             frontend: ''
           - suite: solution
-            head: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
+            head: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
             backend: tests/integration/test_enterprise_solution_chain.py
             frontend: ''
     steps:
