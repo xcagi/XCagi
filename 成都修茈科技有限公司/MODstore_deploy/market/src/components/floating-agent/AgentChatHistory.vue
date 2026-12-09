@@ -131,21 +131,33 @@ function onScroll() {
   if (host) followingLatest.value = host.scrollHeight - host.scrollTop - host.clientHeight <= 48
 }
 
+function pinToLatest() {
+  const host = scrollEl.value
+  if (!host || !followingLatest.value) return
+  // A smooth scroll emits intermediate scroll events far from the new bottom.
+  // Those events used to disable followingLatest during a growing streamed reply.
+  host.scrollTo({ top: host.scrollHeight, behavior: 'instant' })
+}
+
 function jumpToLatest() {
   followingLatest.value = true
-  void nextTick(() => {
-    if (scrollEl.value && followingLatest.value) scrollEl.value.scrollTop = scrollEl.value.scrollHeight
-  })
+  // Wait for the sticky "latest" button to disappear before measuring.
+  void nextTick(pinToLatest)
 }
 
 onMounted(jumpToLatest)
 
 // Reading older turns must not force a jump to the bottom on every streamed token.
 watch(
-  () => [messages.value.length, messages.value.at(-1)?.content, messages.value.at(-1)?.isLoading, Boolean(pendingAction.value)] as const,
+  () => [messages.value.length, messages.value.at(-1)?.content, messages.value.at(-1)?.isLoading, messages.value.at(-1)?.progressText, Boolean(pendingAction.value)] as const,
   ([length], previous) => {
-    if (length > (previous?.[0] ?? 0) && messages.value.at(-1)?.role === 'user') followingLatest.value = true
-    if (followingLatest.value) jumpToLatest()
+    const previousLength = previous?.[0] ?? 0
+    if (length > previousLength && messages.value.slice(previousLength).some(message => message.role === 'user')) {
+      jumpToLatest()
+      return
+    }
+    // The post-flush watcher runs after the rendered message has grown.
+    pinToLatest()
   },
   { flush: 'post' },
 )
@@ -164,7 +176,7 @@ export default { name: 'AgentChatHistory' }
   flex-direction: column;
   gap: 0;
   min-height: 0;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
 }
 
 .chat-follow-latest { position: sticky; bottom: 10px; align-self: flex-end; z-index: 1; margin: 4px 0 0; padding: 8px 12px; min-height: 36px; border: 1px solid var(--xc-color-border, rgba(148,163,184,.3)); border-radius: 999px; background: var(--xc-color-surface, #202b3d); color: var(--xc-color-text, #fff); cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
