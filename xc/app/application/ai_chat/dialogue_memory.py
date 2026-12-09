@@ -38,6 +38,7 @@ _SYSTEM = (
 )
 
 _INFLIGHT: dict[tuple[str, str], FileLock] = {}
+_PENDING_SETTLEMENTS: dict[tuple[str, str], dict[str, Any]] = {}
 _REVISION_KEY = "_conversation_revision"
 _INPUT_FINGERPRINT_KEY = "_conversation_input_fingerprint"
 _MEMORY_TTL_SECONDS = 90 * 24 * 60 * 60
@@ -203,6 +204,10 @@ def prepare_chat_turn(
             context[_INPUT_FINGERPRINT_KEY] = prior["input_fingerprint"]
         if turn_id and _turn_is_live(key, turn_id):
             return _payload("这一轮正在处理，不会重复执行。", "processing", replay=True)
+        if turn_id and (key, turn_id) in _PENDING_SETTLEMENTS:
+            if not _flush_pending_settlement(key, turn_id, context, locked=True):
+                return _payload("原轮次回执待核对，请读取原任务。", "unknown", replay=True)
+            data = _read(key, context)
         _close_abandoned(key, data)
         data = _read(key, context)
         data[CONVERSATION_KEY] = mode
@@ -254,6 +259,122 @@ def prepare_chat_turn(
         return None
 
 
+def _apply_settlement(
+    data: dict[str, Any],
+    text: str,
+    context: Mapping[str, Any],
+    payload: Mapping[str, Any] | None,
+    status: str,
+    turn_id: str,
+) -> tuple[bool, bool]:
+    """Apply terminal receipt to conversation data.
+
+    Returns ``(should_write, release_lease)``.
+    """
+    reply = ""
+    if isinstance(payload, Mapping):
+        reply = str(payload.get("response") or payload.get("message") or "")
+    prior = _user_turn(data, turn_id)
+    if prior is not None and not _same_input(prior, text, context):
+        logger.warning("dialogue settle skipped: turn already bound to another input")
+        return False, False
+    previous = _assistant_for(data, turn_id)
+    if previous and previous.get("status") in AGENT_TERMINAL_STATES:
+        return False, True
+    previous_payload = previous.get("payload") if previous else None
+    if isinstance(previous_payload, Mapping) and isinstance(payload, Mapping):
+        previous_run = previous_payload.get("run_id") or previous_payload.get("agent_run_id")
+        current_run = payload.get("run_id") or payload.get("agent_run_id")
+        if previous_run and previous_run != current_run:
+            logger.warning("dialogue settle skipped: turn already bound to another run")
+            return False, False
+    receipt = {
+        "role": "assistant",
+        "content": reply,
+        "turn_id": turn_id,
+        "status": status,
+        "at": time.time(),
+        "payload": _public_payload(payload, status),
+    }
+    in_turns = any(
+        item.get("role") == "user" and item.get("turn_id") == turn_id
+        for item in data.get("turns") or []
+    )
+    if in_turns or not turn_id:
+        data["active"] = True
+        stored = next(
+            (
+                item
+                for item in data["turns"]
+                if turn_id and item.get("role") == "assistant" and item.get("turn_id") == turn_id
+            ),
+            None,
+        )
+        if stored is None:
+            data["turns"].append(receipt)
+        else:
+            stored.update(receipt)
+    if turn_id:
+        receipts = data.setdefault("receipts", {})
+        receipts[turn_id] = {
+            **receipt,
+            "message": _redact_input(text),
+            "input_fingerprint": _input_fingerprint(text, context),
+        }
+    return True, True
+
+
+def _flush_pending_settlement(
+    key: str,
+    turn_id: str,
+    context: Mapping[str, Any] | None = None,
+    *,
+    locked: bool = False,
+) -> bool:
+    pending = _PENDING_SETTLEMENTS.get((key, turn_id))
+    if pending is None:
+        return False
+    pending_ctx = pending.get("context") or context or {}
+    try:
+        if locked:
+            data = _read(key, pending_ctx)
+            should_write, _ = _apply_settlement(
+                data,
+                str(pending.get("message") or ""),
+                pending_ctx,
+                pending.get("payload"),
+                str(pending.get("status") or "failed"),
+                turn_id,
+            )
+            if should_write:
+                _write(key, data)
+        else:
+            with _lock(key):
+                data = _read(key, pending_ctx)
+                should_write, _ = _apply_settlement(
+                    data,
+                    str(pending.get("message") or ""),
+                    pending_ctx,
+                    pending.get("payload"),
+                    str(pending.get("status") or "failed"),
+                    turn_id,
+                )
+                if should_write:
+                    _write(key, data)
+    except ConversationRevisionError:
+        _PENDING_SETTLEMENTS.pop((key, turn_id), None)
+        return False
+    except RECOVERABLE_ERRORS:
+        logger.warning(
+            "dialogue pending settlement flush deferred for turn_id=%s",
+            turn_id,
+            exc_info=True,
+        )
+        return False
+    _PENDING_SETTLEMENTS.pop((key, turn_id), None)
+    return True
+
+
 def settle_chat_turn(
     message: str,
     context: Mapping[str, Any] | None,
@@ -265,69 +386,34 @@ def settle_chat_turn(
         return
     turn_id = str((context or {}).get("turn_id") or "").strip()[:160]
     text = str(message or "")
-    reply = ""
-    if isinstance(payload, Mapping):
-        reply = str(payload.get("response") or payload.get("message") or "")
+    ctx = dict(context or {})
     release_lease = False
     try:
         with _lock(key):
-            data = _read(key, context)
-            prior = _user_turn(data, turn_id)
-            if prior is not None and not _same_input(prior, text, context or {}):
-                logger.warning("dialogue settle skipped: turn already bound to another input")
-                return
-            previous = _assistant_for(data, turn_id)
-            if previous and previous.get("status") in AGENT_TERMINAL_STATES:
-                release_lease = True
-                return
-            previous_payload = previous.get("payload") if previous else None
-            if isinstance(previous_payload, Mapping) and isinstance(payload, Mapping):
-                previous_run = previous_payload.get("run_id") or previous_payload.get(
-                    "agent_run_id"
-                )
-                current_run = payload.get("run_id") or payload.get("agent_run_id")
-                if previous_run and previous_run != current_run:
-                    logger.warning("dialogue settle skipped: turn already bound to another run")
-                    return
-            receipt = {
-                "role": "assistant",
-                "content": reply,
-                "turn_id": turn_id,
-                "status": status,
-                "at": time.time(),
-                "payload": _public_payload(payload, status),
-            }
-            in_turns = any(
-                item.get("role") == "user" and item.get("turn_id") == turn_id
-                for item in data.get("turns") or []
+            data = _read(key, ctx)
+            should_write, release_lease = _apply_settlement(
+                data, text, ctx, payload, status, turn_id
             )
-            if in_turns or not turn_id:
-                data["active"] = True
-                stored = next(
-                    (
-                        item
-                        for item in data["turns"]
-                        if turn_id
-                        and item.get("role") == "assistant"
-                        and item.get("turn_id") == turn_id
-                    ),
-                    None,
-                )
-                if stored is None:
-                    data["turns"].append(receipt)
-                else:
-                    stored.update(receipt)
-            if turn_id:
-                receipts = data.setdefault("receipts", {})
-                receipts[turn_id] = {
-                    **receipt,
-                    "message": _redact_input(text),
-                    "input_fingerprint": _input_fingerprint(text, context or {}),
-                }
-            _write(key, data)
-            release_lease = True
+            if should_write:
+                _write(key, data)
+        if turn_id and release_lease:
+            _PENDING_SETTLEMENTS.pop((key, turn_id), None)
     except ConversationRevisionError:
         release_lease = True
+        if turn_id:
+            _PENDING_SETTLEMENTS.pop((key, turn_id), None)
+        raise
+    except RECOVERABLE_ERRORS:
+        # Execution has already exited; release the live lease so retries do not
+        # stay stuck in "processing", and retain a save-only pending settlement.
+        release_lease = True
+        if turn_id:
+            _PENDING_SETTLEMENTS[key, turn_id] = {
+                "message": text,
+                "context": ctx,
+                "payload": dict(payload) if isinstance(payload, Mapping) else None,
+                "status": status,
+            }
         raise
     finally:
         if release_lease:
@@ -343,6 +429,8 @@ def stored_turn_receipt(
     if not key:
         return None
     with _lock(key):
+        if turn_id and (key, turn_id) in _PENDING_SETTLEMENTS:
+            _flush_pending_settlement(key, turn_id, context, locked=True)
         data = _read(key, context)
         user = _user_turn(data, turn_id)
         assistant = _assistant_for(data, turn_id)
@@ -675,6 +763,9 @@ def _build_summary(turns: list[dict[str, Any]], existing: Any = None) -> dict[st
 
 
 def turn_status(key: str, turn_id: str) -> str:
+    if turn_id and (key, turn_id) in _PENDING_SETTLEMENTS:
+        if not _flush_pending_settlement(key, turn_id):
+            return "unknown"
     data = _read(key)
     assistant = _assistant_for(data, turn_id)
     if assistant:
@@ -765,6 +856,7 @@ def _close_abandoned(key: str, data: dict[str, Any]) -> None:
             item.get("role") == "user"
             and item.get("turn_id")
             and not _turn_is_live(key, str(item["turn_id"]))
+            and (key, str(item["turn_id"])) not in _PENDING_SETTLEMENTS
         ):
             if _assistant_for(data, str(item["turn_id"])) is None:
                 turns.insert(

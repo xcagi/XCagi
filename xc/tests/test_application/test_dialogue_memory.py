@@ -403,7 +403,9 @@ def test_failed_transcript_write_does_not_leave_turn_in_flight(
     assert prepare_chat_turn("private message", context) is None
 
 
-def test_failed_settlement_keeps_the_turn_lock_until_receipt_is_durable(memory_dir, monkeypatch):
+def test_failed_settlement_releases_live_lock_and_recovers_when_storage_returns(
+    memory_dir, monkeypatch
+):
     from app.application.ai_chat import dialogue_memory as memory
 
     context = _context("settle-failure", "first")
@@ -413,8 +415,8 @@ def test_failed_settlement_keeps_the_turn_lock_until_receipt_is_durable(memory_d
         patch.setattr(memory, "_write", lambda *_: (_ for _ in ()).throw(OSError("disk")))
         with pytest.raises(OSError):
             settle_chat_turn("task", context, {"response": "done"}, "completed")
-    assert turn_status(key, "first") == "processing"
-    settle_chat_turn("task", context, {"response": "done"}, "completed")
+        assert not memory._turn_is_live(key, "first")
+        assert turn_status(key, "first") == "unknown"
     assert turn_status(key, "first") == "completed"
     assert not memory._turn_is_live(key, "first")
 

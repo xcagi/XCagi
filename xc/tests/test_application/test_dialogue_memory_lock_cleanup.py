@@ -91,3 +91,67 @@ except Timeout:
         [sys.executable, "-c", script, str(path), contender], timeout=10, check=False
     )
     assert result.returncode == 0
+
+
+def test_transient_settle_write_failure_releases_lease_and_recovers_save_only(
+    tmp_path, monkeypatch
+):
+    import copy
+    import errno
+
+    monkeypatch.setattr(m, "_memory_dir", lambda: tmp_path)
+    monkeypatch.setattr(m, "_INFLIGHT", {})
+    monkeypatch.setattr(m, "_PENDING_SETTLEMENTS", {})
+    monkeypatch.setattr(m, "conversation_key", lambda context: "conv-1952")
+    monkeypatch.setattr(m, "bind_chat_turn_context", lambda text, context: None)
+
+    store: dict[str, dict] = {
+        "conv-1952": {"turns": [], "receipts": {}, "revision": 1, "active": True}
+    }
+    fail_writes = {"remaining": 0}
+
+    def fake_read(key, context=None):
+        return copy.deepcopy(store[key])
+
+    def fake_write(key, data):
+        if fail_writes["remaining"] > 0:
+            fail_writes["remaining"] -= 1
+            raise OSError(errno.ENOSPC, "No space left on device")
+        store[key] = copy.deepcopy(data)
+
+    monkeypatch.setattr(m, "_read", fake_read)
+    monkeypatch.setattr(m, "_write", fake_write)
+
+    ctx = {
+        "turn_id": "turn-1952",
+        m._INPUT_FINGERPRINT_KEY: m._input_fingerprint("hello", {"turn_id": "turn-1952"}),
+    }
+    assert m.prepare_chat_turn("hello", ctx) is None
+    assert m._turn_is_live("conv-1952", "turn-1952") is True
+
+    # Inject a transient ENOSPC during settle_chat_turn (and one more for the first retry).
+    fail_writes["remaining"] = 2
+    with pytest.raises(OSError) as raised:
+        m.settle_chat_turn("hello", ctx, {"response": "done", "run_id": "r1"}, "completed")
+    assert raised.value.errno == errno.ENOSPC
+
+    # Execution lease must be released immediately so the turn is not stuck in "processing".
+    assert m._turn_is_live("conv-1952", "turn-1952") is False
+    assert ("conv-1952", "turn-1952") not in m._INFLIGHT
+    assert ("conv-1952", "turn-1952") in m._PENDING_SETTLEMENTS
+
+    # While storage is still failing, retry reports "unknown" (never re-executes, never "processing").
+    pending_replay = m.prepare_chat_turn("hello", dict(ctx))
+    assert pending_replay is not None
+    assert pending_replay["execution_state"] == "unknown"
+    assert pending_replay["data"]["replay"] is True
+
+    # Once storage recovers, retry flushes the pending settlement save-only and returns original receipt.
+    recovered = m.prepare_chat_turn("hello", dict(ctx))
+    assert recovered is not None
+    assert recovered["execution_state"] == "completed"
+    assert recovered["response"] == "done"
+    assert recovered["data"]["replay"] is True
+    assert ("conv-1952", "turn-1952") not in m._PENDING_SETTLEMENTS
+    assert m.turn_status("conv-1952", "turn-1952") == "completed"
+
