@@ -11,7 +11,10 @@ import { bindCorpReceptionSession } from './corpReceptionSession'
 import { speakCorpIntro } from './corpPageIntro'
 import { api } from '../api'
 
-vi.mock('../api', () => ({ api: { agentCorpIntakeFill: vi.fn() } }))
+vi.mock('../api', async (getActual) => {
+  const actual = await getActual<typeof import('../api')>()
+  return { ...actual, api: { ...actual.api, agentCorpIntakeFill: vi.fn() } }
+})
 
 vi.mock('./corpPageIntro', async (getActual) => ({
   ...await getActual<typeof import('./corpPageIntro')>(),

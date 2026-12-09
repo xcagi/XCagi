@@ -301,7 +301,13 @@ it('preserves the advisor-owned workflow and posts customer notes separately', a
     expect(extraNote.value).toBe('已有客户补充说明')
     const industry = form.querySelector<HappyInput>('[name="industry"]')!
     const roleSummary = form.querySelector<HappyInput>('[name="roleSummary"]')!
+    await bridge.prefillAdvisorDraft!(async () => ({ industry: '电商', roleSummary: '每天人工核对订单与回款' }))
+    expect(industry.value).toBe('电商')
+    expect(roleSummary.value).toBe('每天人工核对订单与回款')
+    expect(browser.document.getElementById('advisor-intake-notice')?.textContent).toContain('已预填 2 项')
+    expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
     industry.value = '手动修订的行业'
+    roleSummary.value = ''
     let resolveDraft!: (draft: Partial<ContactIntakeState>) => void
     const pending = bridge.prefillAdvisorDraft!(() => new Promise(resolve => { resolveDraft = resolve }))
     expect(browser.document.getElementById('advisor-intake-notice')?.textContent).toContain('正在根据')
