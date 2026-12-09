@@ -74,15 +74,23 @@ document.addEventListener('DOMContentLoaded', () => {
     revealItems.forEach((item) => item.classList.add('visible'))
   }
 
-  const backToTop = document.getElementById('back-to-top')
-  if (backToTop) {
+  // A single click must reach the document origin, even on very long pages.
+  const bindBackToTop = () => {
+    const backToTop = document.getElementById('back-to-top')
+    if (!backToTop || backToTop.dataset.bound === '1') return
+    backToTop.dataset.bound = '1'
     const update = () => backToTop.classList.toggle('visible', window.scrollY > 420)
     update()
     window.addEventListener('scroll', update, { passive: true })
-    backToTop.addEventListener('click', () => {
-      window.scrollTo({ top: 0, behavior: reducedMotion?.matches ? 'instant' : 'smooth' })
+    backToTop.addEventListener('click', (event) => {
+      event.preventDefault()
+      // Explicit instant overrides the site's CSS scroll-behavior: smooth.
+      window.scrollTo({ top: 0, behavior: 'instant' })
+      update()
     })
   }
+  bindBackToTop()
+  document.addEventListener('xcagi:site-chrome-ready', bindBackToTop)
 
   const form = document.getElementById('contact-form')
   const success = document.getElementById('form-success')

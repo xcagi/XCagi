@@ -164,14 +164,14 @@
           <h3>接入开放接口</h3>
           <p>浏览市场目录、同步已授权的 Mod、调用模型网关。</p>
           <a href="#open-api">查看接口示例 →</a>
-          <a class="dev-link" href="/market/dev?tab=docs">完整 API 文档 →</a>
+          <a class="dev-link" href="#api-docs">开放 API 文档（免登录） →</a>
         </article>
         <article class="card" id="developer-workbench">
           <p class="section-kicker">04 · Console</p>
           <h3>开发者工作台</h3>
           <p>登录后管理访问令牌、Webhook 和开发资料。</p>
-          <a href="/market/dev?tab=tokens">管理 API Token →</a>
-          <a class="dev-link" href="/market/dev?tab=webhooks">管理 Webhook →</a>
+          <a href="/market/dev?tab=tokens">管理 API Token（需登录） →</a>
+          <a class="dev-link" href="/market/dev?tab=webhooks">管理 Webhook（需登录） →</a>
         </article>
       </div>
     </div>
@@ -194,7 +194,7 @@
           <p>先在开发者工作台创建含 <code>mod:sync</code> 的 PAT，并在本地设置环境变量。</p>
           <pre class="dev-api-pre"><code>curl --fail-with-body https://xiu-ci.com/v1/mod-sync/mods \
   -H "Authorization: Bearer $MODSTORE_PAT"</code></pre>
-          <a href="/market/dev?tab=tokens">创建或吊销令牌 →</a>
+          <a href="/market/dev?tab=tokens">创建或吊销令牌（需登录） →</a>
         </article>
       </div>
       <details class="dev-detail" id="xcauto">
@@ -208,8 +208,69 @@
         <summary>认证、SDK 与接口边界</summary>
         <p>宿主 Mod SDK 用于模块开发；MODstore REST 接入目前提供 HTTP 示例和 OpenAPI 契约，不承诺独立发布的官方客户端 SDK。创建、吊销 Token 和管理 Webhook 使用登录会话；通用员工、工作流与管理接口不接受 PAT。其他 scope 名称不代表接口已开放。</p>
         <p>令牌明文只显示一次，不要写入前端或提交到仓库。接口可用性以服务响应及授权为准。</p>
-        <a href="/market/dev?tab=docs">Python / TypeScript 示例与完整接口文档 →</a>
+        <a href="#api-docs">Python / TypeScript 示例与开放 API 文档（免登录） →</a>
       </details>
+    </div>
+  </section>
+
+  <section class="section" id="api-docs" aria-labelledby="api-docs-title">
+    <div class="container">
+      <div class="section-head">
+        <div><p class="section-kicker">API Reference</p><h2 id="api-docs-title">开放 API 文档</h2></div>
+        <p>无需注册或登录即可阅读。接口调用仍遵循认证、资源授权和计费规则。</p>
+      </div>
+      <p>服务地址：<code>https://xiu-ci.com</code>。以下为面向第三方接入的接口参考；不包含内部管理接口，也不将阅读权限等同于调用授权。</p>
+      <div class="grid grid-2">
+        <article class="card">
+          <h3>公开市场目录</h3>
+          <p><code>GET /api/market/catalog</code> · 无需凭证。</p>
+          <p>可用 <code>limit</code> 和 <code>offset</code> 分页读取目录，响应为 JSON。请求示例见<a href="#open-api">第一次调用</a>。</p>
+        </article>
+        <article class="card">
+          <h3>已授权 Mod</h3>
+          <p><code>GET /v1/mod-sync/mods</code> · 读取当前账号可同步的 Mod。</p>
+          <p><code>GET /v1/mod-sync/export-zip/{mod_id}</code> · 下载已授权模块包（ZIP）；<code>mod_id</code> 为实际模块标识。</p>
+          <p>使用有效账号 JWT，或带 <code>mod:sync</code> 的 PAT；服务端仍校验资源归属。服务端共享库写入不属于普通第三方授权。</p>
+        </article>
+        <article class="card">
+          <h3>XCauto 模型网关</h3>
+          <p><code>GET /v1/models</code> · 查询模型列表。</p>
+          <p><code>POST /v1/chat/completions</code> · OpenAI 兼容对话；请求包含 <code>model</code> 和 <code>messages</code>，默认账户模型 <code>xcauto-account</code>。</p>
+          <p>使用登录 JWT；<code>llm:use</code> PAT 仅在专用计费服务明确启用时可用。实际调用计费，详见<a href="#xcauto">模型 API 说明</a>。</p>
+        </article>
+        <article class="card">
+          <h3>Webhook 接入</h3>
+          <p>登录后可按授权配置订阅、测试投递与查看记录。接收方应使用 HMAC 签名验证消息，并按事件 ID 去重。</p>
+          <p><a href="/market/dev?tab=webhooks">配置 Webhook（需登录） →</a></p>
+        </article>
+      </div>
+      <details class="dev-detail">
+        <summary>认证与权限</summary>
+        <p>公开市场目录无需令牌；需认证的接口使用 <code>Authorization: Bearer &lt;token&gt;</code>。PAT 必须具备接口明确支持的 scope，且不扩大账号本身的授权。Token 明文仅显示一次，建议保存于服务端环境变量，不写入浏览器代码、URL 或仓库。</p>
+        <p>通用员工、工作流、管理和凭证管理接口不接受 PAT；账户数据、模块授权和模型费用均按原合同校验。</p>
+        <a href="/market/dev?tab=tokens">管理 API Token（需登录） →</a>
+      </details>
+      <details class="dev-detail">
+        <summary>Python / TypeScript 示例：读取公开市场</summary>
+        <p>无需凭证，可使用标准 HTTP 客户端；以下不依赖独立 XCAGI REST SDK。</p>
+        <pre class="dev-api-pre"><code>import urllib.request
+import json
+
+url = "https://xiu-ci.com/api/market/catalog?limit=5&amp;offset=0"
+with urllib.request.urlopen(url, timeout=30) as response:
+    print(json.load(response))</code></pre>
+        <pre class="dev-api-pre"><code>const url = "https://xiu-ci.com/api/market/catalog?limit=5&amp;offset=0";
+const response = await fetch(url);
+if (!response.ok) throw new Error(`HTTP ${response.status}`);
+console.log(await response.json());</code></pre>
+        <p>TypeScript 示例适用于支持 fetch 的服务端环境。其他语言可按同一 HTTP 契约接入。</p>
+      </details>
+      <details class="dev-detail">
+        <summary>错误码、限流与重试</summary>
+        <p><code>400 / 422</code>：检查参数和请求体；<code>401</code>：检查登录或令牌有效性；<code>403</code>：检查授权范围；<code>404</code>：检查资源标识及访问权限；<code>409</code>：处理冲突；<code>429</code>：遵循服务端配额或限流提示，退避后重试。</p>
+        <p><code>5xx</code>：服务异常。只读请求可有界退避重试；写入、模型计费或结果未知的调用不得盲目重放，应先核对原请求结果。实际额度与速率限制以账号合同和服务响应为准。</p>
+      </details>
+      <p>需要全量服务契约或交互式调试？<a href="/market/dev?tab=docs">进入开发者工作台查看全量接口文档（需登录） →</a>。阅读本页无需登录。</p>
     </div>
   </section>
 

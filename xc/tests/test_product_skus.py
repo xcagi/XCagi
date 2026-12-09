@@ -152,10 +152,12 @@ def test_legacy_export_without_roster_reserves_only_store_employee_sources(tmp_p
     script = tmp_path / "scripts/dev/mods_ssot.py"
     script.parent.mkdir(parents=True)
     shutil.copyfile(root / "scripts/dev/mods_ssot.py", script)
+    import json
+
     for source in ("employees/store-auditor", "employees/office-worker", "tools/store-receipt"):
         directory = tmp_path / "mods" / source
         directory.mkdir(parents=True)
-        (directory / "manifest.json").write_text("{}", encoding="utf-8")
+        (directory / "manifest.json").write_text(json.dumps({"id": directory.name}), encoding="utf-8")
 
     def run(*args):
         return subprocess.run([sys.executable, str(script), *args], capture_output=True)
@@ -168,6 +170,41 @@ def test_legacy_export_without_roster_reserves_only_store_employee_sources(tmp_p
     assert not (output / "store-auditor").exists()
     (output / "store-auditor").mkdir()
     assert run("check", "--mod", "store-auditor").returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("second_path", "second_manifest"),
+    [
+        ("widget", '{"id":"widget"}'),
+        ("custom/widget", '{"id":"widget"}'),
+        ("custom/alias", '{"id":"widget"}'),
+        ("custom/alias", '{}'),
+    ],
+)
+def test_mod_identity_conflict_stops_export_before_any_write(tmp_path, second_path, second_manifest):
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    script = tmp_path / "scripts/dev/mods_ssot.py"
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(root / "scripts/dev/mods_ssot.py", script)
+    for location, manifest in [("system/widget", '{"id":"widget"}'), (second_path, second_manifest)]:
+        source = tmp_path / "mods" / location
+        source.mkdir(parents=True)
+        (source / "manifest.json").write_text(manifest, encoding="utf-8")
+    output = tmp_path / "XCAGI/mods/widget"
+    output.mkdir(parents=True)
+    previous = output / "original.txt"
+    previous.write_bytes(b"previous export")
+    for args in [("check", "--mod", "widget"), ("sync", "--prune"), ("sync", "--mod", "widget")]:
+        result = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True)
+        assert result.returncode == 1
+        assert second_path in result.stderr and "Traceback" not in result.stderr
+        assert list(output.iterdir()) == [previous]
+        assert previous.read_bytes() == b"previous export"
 
 
 def test_optional_market_packages_cannot_be_copied_into_the_flat_host_export(tmp_path):

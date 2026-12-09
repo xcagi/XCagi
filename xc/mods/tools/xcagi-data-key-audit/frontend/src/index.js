@@ -58,32 +58,37 @@ export function mount(root, sdk) {
   page.append(title, description, file, csv, keys, run, clear, status, output)
   root.append(page)
   let generation = 0
+  let fileGeneration = 0
+  let filePending = false
   let disposed = false
   const active = (token) => !disposed && !sdk.signal.aborted && token === generation
+  const activeFile = (token) => !disposed && !sdk.signal.aborted && token === fileGeneration
   const resetOutput = () => { output.textContent = ''; status.textContent = '' }
-  const invalidate = () => { generation += 1; resetOutput(); run.disabled = false }
-  csv.addEventListener('input', invalidate, { signal: sdk.signal })
+  const invalidate = () => { generation += 1; resetOutput(); run.disabled = filePending }
+  const cancelFile = () => { fileGeneration += 1; filePending = false }
+  csv.addEventListener('input', () => { cancelFile(); file.value = ''; invalidate() }, { signal: sdk.signal })
   keys.addEventListener('input', invalidate, { signal: sdk.signal })
   clear.addEventListener('click', () => {
-    invalidate(); csv.value = ''; keys.value = ''; file.value = ''
+    cancelFile(); invalidate(); csv.value = ''; keys.value = ''; file.value = ''
   }, { signal: sdk.signal })
   file.addEventListener('change', async () => {
-    invalidate()
-    const token = generation
+    cancelFile(); invalidate()
+    const token = fileGeneration
     const selected = file.files?.[0]
     if (!selected) return
     csv.value = ''
     if (selected.size > 800000) { status.textContent = '文件过大，请分批审计'; return }
+    filePending = true
     run.disabled = true
     try {
       const contents = new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer())
-      if (!active(token)) return
+      if (!activeFile(token)) return
       if (contents.length > 200000) throw new Error('CSV 不得超过 200000 字符')
       csv.value = contents
     } catch (error) {
-      if (active(token)) { csv.value = ''; status.textContent = '无法读取 CSV，请使用 UTF-8 编码并检查文件大小' }
+      if (activeFile(token)) { csv.value = ''; status.textContent = '无法读取 CSV，请使用 UTF-8 编码并检查文件大小' }
     } finally {
-      if (active(token)) run.disabled = false
+      if (activeFile(token)) { filePending = false; run.disabled = false }
     }
   }, { signal: sdk.signal })
   run.addEventListener('click', async () => {
@@ -123,5 +128,5 @@ export function mount(root, sdk) {
       if (active(token)) run.disabled = false
     }
   }, { signal: sdk.signal })
-  return () => { disposed = true; generation += 1; csv.value = ''; keys.value = ''; file.value = ''; resetOutput(); page.remove() }
+  return () => { disposed = true; generation += 1; cancelFile(); csv.value = ''; keys.value = ''; file.value = ''; resetOutput(); page.remove() }
 }
