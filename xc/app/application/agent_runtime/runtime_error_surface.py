@@ -6,6 +6,49 @@ import re
 from typing import Any
 
 
+_QUALIFICATION_ERRORS = {
+    "runtime_qualification_required": "当前路由的运行验收尚未完成。",
+    "runtime_qualification_failed": "当前模型尚未通过独立运行验收。",
+    "runtime_qualification_unavailable": "本机 Xiaox 运行组件不可用，请检查安装。",
+    "runtime_qualification_evidence_missing": "模型的流式、工具、压缩或恢复检查尚未全部通过。",
+    "runtime_qualification_config_invalid": "本机运行验收目录无效，请检查私有数据目录。",
+    "runtime_qualification_limit": "运行验收已达到调用或响应上限。",
+    "runtime_qualification_interrupted": "上次运行验收已中断，调用结果尚未核清，请确认后重新验收。",
+    "runtime_host_changed": "验收期间本机版本已变化，请重启应用后重新验收。",
+    "runtime_billing_evidence_missing": "无法核对模型计费回执，请检查平台模型计费配置。",
+    "runtime_usage_evidence_missing": "模型未返回有效用量，请检查网关的用量回执。",
+    "runtime_network_denial_unverified": "模型出口访问限制未通过检查，请检查本机运行组件。",
+    "runtime_upstream_attempts_unverified": "无法核实固定上游且关闭备用路由，请检查模型网关配置。",
+    "runtime_stream_evidence_missing": "模型未通过 Responses 流式协议检查。",
+    "runtime_model_identity_mismatch": "模型响应标识与已保存的上游配置不一致。",
+    "runtime_model_response_failed": "模型响应失败，请检查已保存的模型配置。",
+    "runtime_model_probe_failed": "模型验收请求未完成，请检查模型网关连接。",
+    "runtime_model_quota_exhausted": "当前模型供应商的用量额度已用尽。",
+    "runtime_qualification_receipt_pending": "后台正在核对原模型验收请求，保留原请求及用量记录。",
+    "runtime_qualification_receipt_unknown": "原模型验收到达对账时限，终态仍待确认，原请求已保留。",
+    "runtime_qualification_receipt_unavailable": "原验收请求已结束，缺少可用于验收的完整执行证据。",
+    "runtime_probe_turn_failed": "固定执行器未完成工具调用或原任务恢复检查。",
+    "runtime_vision_probe_failed": "当前模型未完成图片验收请求。",
+    "runtime_vision_evidence_missing": "当前模型未通过图片识别验收。",
+    "runtime_probe_receipt_missing": "无法核验隔离测试的实际操作回执。",
+}
+
+
+_RECEIPT_PROBLEMS = {
+    "invalid_binding": "原验收请求的路由绑定无法核实。",
+    "read_timeout": "读取原验收回执超时。",
+    "read_unavailable": "原验收回执服务暂不可达。",
+    "access_denied": "原验收回执的账号访问未通过。",
+    "not_found": "未查到原验收回执；不能据此确认未执行。",
+    "invalid_response": "回执服务返回了无法核验的响应。",
+    "identity_mismatch": "原请求或模型身份未匹配。",
+    "processing": "原验收请求仍在处理。",
+    "settling": "原验收请求仍在结算。",
+    "terminal_unverified": "原验收请求缺少已核实终态。",
+    "proof_unverified": "原验收回执缺少有效的模型、用量或计费证据。",
+}
+
+
 # Database-driver diagnostics are private, including statements and bound values.
 # Do not classify ordinary SQL examples as errors merely because they contain SQL.
 _DATABASE_DIAGNOSTIC = re.compile(
@@ -46,7 +89,7 @@ def public_runtime_failure(error: Exception) -> dict[str, Any]:
     if not isinstance(error, configuration.RuntimePolicyError):
         raise TypeError("runtime policy error required")
     messages = {
-        **configuration._QUALIFICATION_ERRORS,
+        **_QUALIFICATION_ERRORS,
         "runtime_not_qualified": "运行配置尚未通过核验，请检查模型设置或联系部署管理员。",
         "runtime_configuration_required": "请核对模型设置",
         "runtime_login_required": "当前账号登录已失效，请重新登录后继续原任务。",
@@ -66,7 +109,7 @@ def public_runtime_failure(error: Exception) -> dict[str, Any]:
     checks = getattr(error, "checks", {})
     receipt_problem = getattr(error, "receipt_problem", "")
     note = (
-        configuration._RECEIPT_PROBLEMS.get(receipt_problem, "")
+        _RECEIPT_PROBLEMS.get(receipt_problem, "")
         if isinstance(receipt_problem, str)
         and code in {"runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"}
         else ""

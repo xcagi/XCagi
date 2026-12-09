@@ -9,7 +9,8 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from app.application.agent_runtime.configuration import RuntimePolicyError, _RECEIPT_PROBLEMS
+from app.application.agent_runtime.configuration import RuntimePolicyError
+from app.application.agent_runtime.runtime_error_surface import _RECEIPT_PROBLEMS
 from app.application.agent_runtime.runtime_error_surface import (
     actionable_execution_failure,
     public_runtime_failure,
