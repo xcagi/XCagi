@@ -251,6 +251,8 @@ def test_compound_question_publishes_official_terms_and_preserves_workflow(monke
     monkeypatch.setattr(facade, "chat_dispatch", AsyncMock(return_value={
         "ok": True, "finish_reason": "stop", "content": (
             "### 确认输入与规则\n按订单编号比对两张表。"
+            "### 30 天企业体验\n[购买 ¥99 企业体验](/market/account-plans?plan=saas-trial-30&source=official-site)。\n"
+            "### ¥3,000 软件买断\n[购买 ¥3,000 买断](/market/account-plans?plan=saas-permanent-standard&source=official-site)。\n"
             "¥999 起定制和 ¥3,000 买断的具体权益尚未在权威市场目录中得到确认。\n\n"
             "### 价格边界\n买断要 8,888 元。\n"
             "按订单号联查发货与回款，按行输出。\n"
@@ -279,6 +281,8 @@ def test_compound_question_publishes_official_terms_and_preserves_workflow(monke
     assert "尚未在权威市场目录" not in content and "就能开通" not in content
     assert "999 元起" in content and "3,000 元" in content and "及 AI 入口" in content
     assert "无剪辑演示的可用性待确认" in content
+    for plan in ("saas-trial-30", "saas-permanent-standard"):
+        assert content.count(f"/market/account-plans?plan={plan}&source=official-site") == 2
 
 
 def test_market_quote_outage_remains_distinct_from_an_empty_market(monkeypatch, public_client):
