@@ -166,6 +166,9 @@ def test_employee_admission_rejects_specialized_dispatch(boundary, handler):
         "missing_count",
         "modified",
         "mutation",
+        "raw_csv",
+        "debug_values",
+        "raw_rows",
     ],
 )
 def test_receipt_rejects_stale_or_malformed_result_then_recovers(boundary, kind):
@@ -189,6 +192,9 @@ def test_receipt_rejects_stale_or_malformed_result_then_recovers(boundary, kind)
             "bool_count": {"record_count": True},
             "false_pass": {"verdict": "pass"},
             "modified": {"source_modified": True},
+            "raw_csv": {"raw_csv": current["csv_text"]},
+            "debug_values": {"debug": {"duplicate_values": ["001"]}},
+            "raw_rows": {"rows": ["001,A"]},
         }
         return {**result, **patches[kind]}
 

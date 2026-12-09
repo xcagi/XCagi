@@ -117,7 +117,19 @@ def _verify_receipt(source: tuple[str, list[str]] | None, result: dict) -> None:
     missing = result.get("missing_key_records")
     groups = result.get("duplicate_groups")
     if (
-        result.get("schema") != "business_key_audit.v1"
+        set(result) != {
+            "schema",
+            "source_sha256",
+            "key_columns",
+            "record_count",
+            "missing_key_records",
+            "duplicate_groups",
+            "duplicate_record_count",
+            "verdict",
+            "record_index_base",
+            "source_modified",
+        }
+        or result.get("schema") != "business_key_audit.v1"
         or result.get("source_sha256") != expected
         or result.get("key_columns") != keys
         or result.get("source_modified") is not False
