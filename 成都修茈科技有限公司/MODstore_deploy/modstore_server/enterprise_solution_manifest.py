@@ -73,7 +73,7 @@ def workspace_package_rights(db, owner_id: int, manifest: SolutionManifest) -> d
     from modstore_server.solution_advisor_catalog import _verified_market_manifest
     from modstore_server.solution_manifest import _private_releases
 
-    pins = {}
+    pins: dict[str, set[tuple[str, str, str]]] = {}
     for step in manifest.steps:
         for item in step.items:
             if isinstance(item, ReadyItem):
@@ -82,8 +82,8 @@ def workspace_package_rights(db, owner_id: int, manifest: SolutionManifest) -> d
     access = dict.fromkeys(pins, False)
     modes: dict[str, str] = {}
     rights = {"package_access": access, "package_install_modes": modes}
-    public_ids = set()
-    custom_ids = set()
+    public_ids: set[str] = set()
+    custom_ids: set[str] = set()
     for package_id, candidates in pins.items():
         if len(candidates) == 1:
             kind, _, _ = next(iter(candidates))
@@ -103,23 +103,35 @@ def workspace_package_rights(db, owner_id: int, manifest: SolutionManifest) -> d
     if not rows:
         return rights
     records = {
-        (row.get("id"), row.get("version")): row for row in load_store(strict=True)["packages"]
+        (row.get("id"), row.get("version")): row
+        for row in load_store(strict=True)["packages"]
         if isinstance(row, dict)
     }
-    purchases = set(db.scalars(select(Purchase.catalog_id).where(
-        Purchase.user_id == owner_id, Purchase.catalog_id.in_([row.id for row in rows])
-    )))
+    purchases = set(
+        db.scalars(
+            select(Purchase.catalog_id).where(
+                Purchase.user_id == owner_id, Purchase.catalog_id.in_([row.id for row in rows])
+            )
+        )
+    )
     for row in rows:
         _, version, sha256 = next(iter(pins[row.pkg_id]))
         record = records.get((row.pkg_id, version))
-        if (row.version != version or row.sha256 != sha256 or not market_item_public(row)
-                or row.delist_reason or not record or record.get("stored_filename") != row.stored_filename):
+        if (
+            row.version != version
+            or row.sha256 != sha256
+            or not market_item_public(row)
+            or row.delist_reason
+            or not record
+            or record.get("stored_filename") != row.stored_filename
+        ):
             continue
         if not _verified_market_manifest(row, record, require_signature=True):
             continue
         modes[row.pkg_id] = "workspace" if row.price == 0 else "market_managed"
         access[row.pkg_id] = (
-            row.price == 0 or row.author_id == owner_id
+            row.price == 0
+            or row.author_id == owner_id
             or (row.id in purchases and purchase_is_current(db, owner_id, row.id))
         )
     return rights

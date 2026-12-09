@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from modstore_server.all_hands_policy import MAX_ALL_HANDS_EMPLOYEES
+from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 
 def butler_orchestrate_steps() -> List[Dict[str, Any]]:
@@ -136,12 +137,8 @@ class DigestLineExecuteDTO(BaseModel):
         description="PHASE-A（默认，P-S+P-App 补丁）| P-W | P-S | P-App | S-R",
     )
     force: bool = Field(False, description="忽略同 base_version 幂等跳过")
-    list_kinds: Optional[List[str]] = Field(
-        None, description="默认 patches"
-    )
-    priorities: Optional[List[str]] = Field(
-        None, description="如 P0,P1"
-    )
+    list_kinds: Optional[List[str]] = Field(None, description="默认 patches")
+    priorities: Optional[List[str]] = Field(None, description="如 P0,P1")
 
 
 def _validate_public_corp_messages(body: CorpChatDTO) -> None:
@@ -170,19 +167,23 @@ def _validate_public_corp_messages(body: CorpChatDTO) -> None:
             if not isinstance(part, dict):
                 raise HTTPException(422, "咨询消息格式不正确")
             if (
-                part.get("type") == "text" and isinstance(part.get("text"), str)
+                part.get("type") == "text"
+                and isinstance(part.get("text"), str)
                 and set(part) == {"type", "text"}
             ):
                 if len(part["text"]) > 16000:
                     raise HTTPException(413, "单条咨询内容过长")
                 text_size += len(part["text"])
             elif (
-                part.get("type") == "image_url" and isinstance(part.get("image_url"), dict)
+                part.get("type") == "image_url"
+                and isinstance(part.get("image_url"), dict)
                 and set(part) == {"type", "image_url"}
                 and set(part["image_url"]) == {"url"}
             ):
                 url = part["image_url"].get("url")
-                if not isinstance(url, str) or not re.match(r"^data:image/(?:jpeg|png|webp|gif);base64,", url, re.I):
+                if not isinstance(url, str) or not re.match(
+                    r"^data:image/(?:jpeg|png|webp|gif);base64,", url, re.I
+                ):
                     raise HTTPException(422, "仅支持直接上传的图片")
                 image_count += 1
                 image_size += len(url)
@@ -214,9 +215,20 @@ _PUBLIC_DRAFT_MARKER = re.compile(
 
 # Incomplete, line-initial variants of the completed markers tested above.
 _PUBLIC_DRAFT_STARTS = (
-    *(f"we need {to}{verb}" for to in ("", "to ") for verb in ("answer", "respond", "craft", "provide")),
-    *(f"let's craft {article}{noun}" for article in ("", "a ", "the ") for noun in ("reply", "response", "answer")),
-    "analysis", "internal reasoning", "internal thought", "internal thoughts",
+    *(
+        f"we need {to}{verb}"
+        for to in ("", "to ")
+        for verb in ("answer", "respond", "craft", "provide")
+    ),
+    *(
+        f"let's craft {article}{noun}"
+        for article in ("", "a ", "the ")
+        for noun in ("reply", "response", "answer")
+    ),
+    "analysis",
+    "internal reasoning",
+    "internal thought",
+    "internal thoughts",
 )
 _PUBLIC_DRAFT_TAGS = ("think", "thinking", "reasoning", "analysis")
 # Python's case-insensitive regex also matches both Turkish forms of I.
@@ -226,7 +238,7 @@ _PUBLIC_DRAFT_TRANSLATION = str.maketrans({"İ": "i", "ı": "i", "’": "'"})
 def _public_solution_intent(text: str) -> bool:
     """A model may recognize planning language missed by the fast lexical route."""
     try:
-        return json.loads(text) == {"intent": "enterprise_plan"}
+        return bool(json.loads(text) == {"intent": "enterprise_plan"})
     except ValueError:
         return False
 
@@ -243,7 +255,9 @@ def public_stream_prefix(pending: str, reasoning: str, *, first: bool) -> str:
     if first and pending.startswith("["):
         # Hold potential JSON arrays, but allow a normal opening Markdown link.
         rest = pending[1:].lstrip()
-        json_literal = any(word.startswith(rest) or rest.startswith(word) for word in ("true", "false", "null"))
+        json_literal = any(
+            word.startswith(rest) or rest.startswith(word) for word in ("true", "false", "null")
+        )
         if not rest or rest[0] in '["{]-0123456789' or json_literal:
             return ""
     limit = len(pending)
@@ -254,7 +268,14 @@ def public_stream_prefix(pending: str, reasoning: str, *, first: bool) -> str:
     # private tags were detected above; a comparison or <br> can pass now.
     tag = pending.rfind("<")
     if tag >= 0:
-        name = pending[tag + 1:].lstrip().removeprefix("/").lstrip().translate(_PUBLIC_DRAFT_TRANSLATION).casefold()
+        name = (
+            pending[tag + 1 :]
+            .lstrip()
+            .removeprefix("/")
+            .lstrip()
+            .translate(_PUBLIC_DRAFT_TRANSLATION)
+            .casefold()
+        )
         if any(candidate.startswith(name) for candidate in _PUBLIC_DRAFT_TAGS):
             limit = min(limit, tag)
     # "Analysis\n   " could still be followed by a colon. Inspect the final
@@ -288,7 +309,12 @@ def _public_reply_looks_cut_off(text: Any) -> bool:
     for line in text.splitlines():
         match = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
         if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+            if (
+                match
+                and match[1][0] == fence[0]
+                and len(match[1]) >= len(fence)
+                and not match[2].strip()
+            ):
                 fence = ""
                 tail = ""
         elif match and not (match[1][0] == "\x60" and "\x60" in match[2]):
@@ -310,14 +336,128 @@ def _public_final_answer(response: dict[str, Any]) -> str:
         raise RuntimeError("模型未返回可用正文")
     text = response.get("content")
     _require_complete_butler_reply(text, [], response.get("finish_reason"))
+    assert isinstance(text, str)  # The completion check rejects every non-string body.
     text = text.strip()
     trace = response.get("reasoning_trace")
     if (
-        isinstance(trace, str) and trace.strip() and (
-            trace.strip() == text or (len(trace.strip()) >= 24 and trace.strip() in text)
-        )
+        isinstance(trace, str)
+        and trace.strip()
+        and (trace.strip() == text or (len(trace.strip()) >= 24 and trace.strip() in text))
     ) or _looks_like_public_draft(text):
         raise RuntimeError("模型返回非正式答复")
     if _public_reply_looks_cut_off(text):
         raise RuntimeError("模型回复在段落中途结束")
     return text
+
+
+_INTAKE_USER_ROLES = frozenset(
+    {"企业负责人", "业务或销售", "运营或行政", "财务", "IT或技术", "其他"}
+)
+
+_INTAKE_PRIMARY_GOALS = frozenset(
+    {"重复录入太累", "经常出错", "太慢跟不上", "系统各干各的", "想先小试点"}
+)
+
+_INTAKE_DIRECTIONS = frozenset({"少做表格单据", "流程更顺", "上AI助手", "和现有系统打通"})
+
+_INTAKE_TIMELINES = frozenset({"2 周内", "1 个月内", "1–3 个月", "季度内", "先评估"})
+
+_INTAKE_BUDGETS = frozenset(
+    {
+        "1–5 万",
+        "5–10 万",
+        "10–50 万",
+        "50–100 万",
+        "5 万以内",
+        "5–20 万",
+        "20–50 万",
+        "50 万以上",
+    }
+)
+
+_INTAKE_NEED_INTEGRATION = frozenset({"yes", "no"})
+
+_INTAKE_TEXT_LIMITS: Dict[str, int] = {
+    "industry": 128,
+    "roleSummary": 2000,
+    "manualSteps": 4000,
+    "painGoals": 2000,
+    "sampleDesc": 1000,
+    "name": 128,
+    "phone": 64,
+    "email": 256,
+    "company": 256,
+    "integrationNote": 500,
+    "extraNote": 2000,
+}
+
+
+def _clip_text(val: Any, max_len: int) -> str:
+    s = str(val or "").strip()
+    return s[:max_len] if s else ""
+
+
+def _validate_intake_draft(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    if "userRole" in raw:
+        v = _clip_text(raw.get("userRole"), 32)
+        if v in _INTAKE_USER_ROLES:
+            out["userRole"] = v
+    if "primaryGoal" in raw:
+        v = _clip_text(raw.get("primaryGoal"), 64)
+        if v in _INTAKE_PRIMARY_GOALS:
+            out["primaryGoal"] = v
+    if "directions" in raw:
+        dirs = raw.get("directions")
+        if isinstance(dirs, list):
+            cleaned = []
+            for item in dirs[:8]:
+                s = _clip_text(item, 64)
+                if s in _INTAKE_DIRECTIONS and s not in cleaned:
+                    cleaned.append(s)
+            if cleaned:
+                out["directions"] = cleaned
+    if "timeline" in raw:
+        v = _clip_text(raw.get("timeline"), 32)
+        if v in _INTAKE_TIMELINES:
+            out["timeline"] = v
+    if "budget" in raw:
+        v = _clip_text(raw.get("budget"), 32)
+        if v in _INTAKE_BUDGETS:
+            out["budget"] = v
+    if "needIntegration" in raw:
+        v = _clip_text(raw.get("needIntegration"), 8)
+        if v in _INTAKE_NEED_INTEGRATION:
+            out["needIntegration"] = v
+    for key, max_len in _INTAKE_TEXT_LIMITS.items():
+        if key in raw:
+            v = _clip_text(raw.get(key), max_len)
+            if v:
+                out[key] = v
+    return out
+
+
+def _parse_intake_llm_json(text: str) -> Dict[str, Any]:
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        raw = "\n".join(lines).strip()
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except RECOVERABLE_ERRORS:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                data = json.loads(raw[start : end + 1])
+                return data if isinstance(data, dict) else {}
+            except RECOVERABLE_ERRORS:
+                pass
+    return {}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from modstore_server.api.service_auth import (
@@ -45,6 +45,16 @@ async def api_pipeline_status():
     from modstore_server.production_line_orchestrator import get_production_line_status
 
     return {"ok": True, "data": get_production_line_status()}
+
+
+@router.get("/dispatches/{queue_id}/handoff", dependencies=_ADMIN)
+def api_dispatch_handoff(queue_id: int):
+    from modstore_server.production_line_employee import read_management_handoff
+
+    try:
+        return read_management_handoff(queue_id)
+    except RECOVERABLE_ERRORS as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/run")

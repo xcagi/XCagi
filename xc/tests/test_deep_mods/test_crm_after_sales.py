@@ -19,7 +19,7 @@ from app.mod_sdk.mods_bus import import_mod_backend_py
 CORE = "xcagi-crm"
 ADDON = "xcagi-crm-after-sales"
 BASE = f"/api/mod/{ADDON}"
-SOURCES = Path(__file__).resolve().parents[2] / "mods"
+SOURCES = Path(__file__).resolve().parents[2] / "mods" / "system"
 
 
 def grant(accounts, tenant, rights):

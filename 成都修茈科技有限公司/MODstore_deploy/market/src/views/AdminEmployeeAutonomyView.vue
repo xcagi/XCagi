@@ -31,6 +31,16 @@ interface EmployeeSuggestion {
   summary?: string
 }
 
+interface EmployeeHandoff {
+  status: 'awaiting_host'
+  suggestion_id: number
+  employee_id: string
+  management_skill_id: string
+  candidate_sha256: string
+  source_record: { approved_by_user_id: number }
+  host_task_fields: Record<string, unknown>
+}
+
 interface EmployeeBriefTask {
   id: number | string
   owner_employee_id?: string
@@ -50,6 +60,7 @@ interface CollabMessage {
 
 const dashboard = ref<AutonomyDashboard>({})
 const suggestions = ref<EmployeeSuggestion[]>([])
+const handoffs = ref<EmployeeHandoff[]>([])
 const briefTasks = ref<EmployeeBriefTask[]>([])
 const threads = ref<CollabThread[]>([])
 const messages = ref<CollabMessage[]>([])
@@ -135,9 +146,30 @@ async function approveSuggestion(id: number) {
   error.value = ''
   info.value = ''
   try {
-    await api.adminEmployeeSuggestionApprove(id, true)
-    info.value = `建议 #${id} 已批准并分发`
+    const result = (await api.adminEmployeeSuggestionApprove(id, true)) as EmployeeHandoff | undefined
     await loadAll()
+    if (result?.status === 'awaiting_host') {
+      handoffs.value = [result]
+      info.value = `建议 #${id} 已批准，等待主机接收/执行`
+    } else {
+      info.value = `建议 #${id} 已批准并分发`
+    }
+  } catch (e: unknown) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function viewHandoff(id: number) {
+  actionLoading.value = true
+  error.value = ''
+  info.value = ''
+  handoffs.value = []
+  try {
+    const result = (await api.adminEmployeeSuggestionHandoff(id)) as EmployeeHandoff
+    handoffs.value = [result]
+    info.value = `建议 #${id} 已批准，等待主机接收/执行`
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -172,15 +204,18 @@ async function batchReview(action: 'approve' | 'reject') {
   error.value = ''
   info.value = ''
   try {
-    await api.adminEmployeeSuggestionBatchReview({
+    const result = (await api.adminEmployeeSuggestionBatchReview({
       ids: selectedSuggestionIds.value,
       action,
       reason,
       dispatch_now: true,
-    })
-    info.value = `批量${action === 'approve' ? '批准' : '驳回'}完成`
+    })) as { success?: number; failed?: number; pending_count?: number; handoffs?: EmployeeHandoff[] } | undefined
     selectedSuggestionIds.value = []
     await loadAll()
+    handoffs.value = result?.handoffs || []
+    info.value = result?.pending_count
+      ? `批量${action === 'approve' ? '批准' : '驳回'}：已处理 ${result.success || 0}，等待主机接收/执行 ${result.pending_count}，失败 ${result.failed || 0}`
+      : `批量${action === 'approve' ? '批准' : '驳回'}完成`
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -341,6 +376,7 @@ onMounted(() => {
               <option value="rejected">rejected</option>
               <option value="done">done</option>
               <option value="dispatched">dispatched</option>
+              <option value="awaiting_host">待主机接收/执行</option>
             </select>
           </label>
           <button type="button" class="btn ghost" :disabled="actionLoading" @click="batchReview('approve')">批量批准</button>
@@ -376,9 +412,16 @@ onMounted(() => {
               <td class="mono">{{ (s.target_employee_ids || []).join(', ') }}</td>
               <td>{{ s.kind }}</td>
               <td>{{ s.risk_level }}</td>
-              <td>{{ s.status }}</td>
+              <td>{{ s.status === 'awaiting_host' ? '待主机接收/执行' : s.status }}</td>
               <td class="summary">{{ (s.summary || '').slice(0, 80) }}</td>
               <td>
+                <button
+                  v-if="s.status === 'awaiting_host'"
+                  type="button"
+                  class="btn link"
+                  :disabled="actionLoading"
+                  @click="viewHandoff(Number(s.id))"
+                >查看交接</button>
                 <button
                   v-if="s.status === 'pending'"
                   type="button"
@@ -398,6 +441,25 @@ onMounted(() => {
           </tbody>
         </table>
         <p v-if="!loading && !suggestions.length" class="muted">暂无建议单</p>
+      </div>
+    </section>
+
+    <section v-if="handoffs.length" class="panel">
+      <h2>待交接的员工候选包</h2>
+      <p>原审批和候选包已保留。请在管理端核对下列派工内容后，通过现有任务入口提交；审计尚未执行。</p>
+      <div v-for="handoff in handoffs" :key="handoff.suggestion_id">
+        <p>建议 #{{ handoff.suggestion_id }} · 原审批人 #{{ handoff.source_record.approved_by_user_id }}</p>
+        <p>员工：{{ handoff.employee_id }} · 技能：{{ handoff.management_skill_id }}</p>
+        <p>候选摘要：<code>{{ handoff.candidate_sha256 }}</code></p>
+        <details open>
+          <summary>管理端派工内容（/api/agent/tasks）</summary>
+          <textarea
+            aria-label="管理端派工内容"
+            readonly
+            rows="12"
+            :value="JSON.stringify(handoff.host_task_fields, null, 2)"
+          />
+        </details>
       </div>
     </section>
 

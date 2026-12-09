@@ -562,8 +562,8 @@ def test_receipt_source_attestation_executes_strict_identity_checks(
         "/api/ops/self-maintenance/deployment-receipt",
         ".recorded == true or .idempotent == true",
         "/api/ops/self-maintenance/evolution-deployment-receipt",
-        'cmp --silent "$source_archive" "$archive"',
-        "FHD/scripts/dev/publish_modstore.py",
+        'cmp --silent "$source_archive" "$deployed_archive"',
+        "xc/scripts/dev/publish_modstore.py",
     ):
         assert marker in rendered
     script = next(s["run"] for s in workflow["jobs"]["receipt"]["steps"] if s.get("id") == "source")
@@ -661,6 +661,100 @@ def test_receipt_source_attestation_executes_strict_identity_checks(
         )
         if result.returncode == 0:
             assert f"merge_sha={product}\n" in output.read_text()
+
+
+def test_receipt_keeps_controller_code_separate_from_attested_package_bytes(tmp_path):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/prod-deploy-receipt.yml").read_text())
+    receipt_job = workflow["jobs"]["receipt"]
+    assert "github.ref == 'refs/heads/main' &&" in receipt_job["if"]
+    assert workflow["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "pull-requests": "read",
+    }
+    checkouts = [
+        s for s in receipt_job["steps"] if s.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert len(checkouts) == 1
+    assert checkouts[0]["with"] == {
+        "ref": "${{ github.sha }}",
+        "fetch-depth": 0,
+        "persist-credentials": False,
+    }
+    steps = {s.get("name"): s for s in receipt_job["steps"]}
+    publication = steps["Publish changed employee packs to public MODstore"]
+    assert publication["env"]["MERGE_SHA"] == "${{ steps.source.outputs.merge_sha }}"
+    checkout = tmp_path / "controller"
+    checkout.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "receipt-test@example.invalid")
+    git("config", "user.name", "Receipt test")
+    catalog = checkout / "成都修茈科技有限公司/MODstore_deploy/modstore_server/catalog_data"
+    (catalog / "files").mkdir(parents=True)
+    (catalog / "packages.json").write_text('{"packages": []}')
+    publisher = checkout / "xc/scripts/dev/publish_modstore.py"
+    publisher.parent.mkdir(parents=True)
+    publisher.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "Path(sys.argv[sys.argv.index('--receipt') + 1]).write_bytes(Path(sys.argv[1]).read_bytes())\n"
+    )
+    git("add", ".")
+    git("commit", "-qm", "trusted publication controller")
+    package = {
+        "id": "fixture-employee",
+        "version": "1.0.0",
+        "stored_filename": "fixture.xcemp",
+        "artifact": "employee_pack",
+    }
+    (catalog / "packages.json").write_text(json.dumps({"packages": [package]}))
+    archive = catalog / "files/fixture.xcemp"
+    archive.write_bytes(b"reviewed package bytes")
+    git("add", ".")
+    git("commit", "-qm", "reviewed employee package")
+    source_sha = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "successful deployment")
+    deployed_sha = git("rev-parse", "HEAD")
+    archive.write_bytes(b"newer controller package bytes")
+    git("add", ".")
+    git("commit", "-qm", "later controller revision")
+    controller_sha = git("rev-parse", "HEAD")
+    environment = {
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "PACKAGE_SOURCE_SHA": source_sha,
+        "SOURCE_WORKFLOW_ID": "34",
+        "GITHUB_REPOSITORY": "owner/repo",
+        "MODSTORE_AUTO_PUBLISH_TOKEN": "test-only",
+        "MODSTORE_BASE_URL": "https://example.invalid",
+    }
+    subprocess.run(
+        ["bash", "-c", steps["Derive changed employee-pack identities"]["run"]],
+        cwd=checkout,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    recorded = tmp_path / "evolution-publication-receipts/fixture-employee-1.0.0.receipt.json"
+    for merge_sha, allowed in [(deployed_sha, True), (controller_sha, False), ("invalid", False)]:
+        recorded.unlink(missing_ok=True)
+        result = subprocess.run(
+            ["bash", "-c", publication["run"]],
+            cwd=checkout,
+            env={**environment, "MERGE_SHA": merge_sha},
+            capture_output=True,
+            text=True,
+        )
+        assert (result.returncode == 0) is allowed, result.stderr
+        assert recorded.exists() is allowed
+        if allowed:
+            assert recorded.read_bytes() == b"reviewed package bytes"
+        assert archive.read_bytes() == b"newer controller package bytes"
+        assert git("rev-parse", "HEAD") == controller_sha
 
 
 def test_corp_site_deploy_uses_canonical_vhost_and_fails_closed_on_public_smoke() -> None:
@@ -786,6 +880,7 @@ def test_fixed_release_guard_rejects_production_advance(tmp_path: Path) -> None:
             text=True,
         )
         assert (result.returncode == 0) == (expected == 0), result.stderr
+
 
 def test_release_builds_the_public_advisor():
     script = (ROOT / "scripts/xcmax-immutable-release.sh").read_text(encoding="utf-8")

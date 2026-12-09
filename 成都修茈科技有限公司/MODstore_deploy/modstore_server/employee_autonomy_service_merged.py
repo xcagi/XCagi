@@ -421,6 +421,7 @@ def approve_suggestion(
     if sid <= 0:
         return {"ok": False, "error": "invalid suggestion id"}
     sf = _facade().get_session_factory()
+    awaiting_host = False
     with sf() as session:
         row = session.get(_facade().EmployeeSuggestion, sid, with_for_update=True)
         if not row:
@@ -431,6 +432,7 @@ def approve_suggestion(
             return receipt
         already_approved = False
         if row.kind == "employee_evolution":
+            awaiting_host = row.status == "awaiting_host"
             reviewer = session.get(User, int(approved_by_user_id or 0))
             if reviewer is None or not reviewer.is_admin or reviewer.deleted_at is not None:
                 return {"ok": False, "error": "curator_approval_required"}
@@ -440,7 +442,7 @@ def approve_suggestion(
                 )
 
                 return completed_curator_receipt(session, row)
-            already_approved = (
+            already_approved = awaiting_host or (
                 row.status in {"approved", "dispatched"}
                 and row.approved_by_user_id is not None
                 and row.approved_at is not None
@@ -469,7 +471,7 @@ def approve_suggestion(
             },
             source="admin",
         )
-    if dispatch_now:
+    if dispatch_now or awaiting_host:
         return _facade().dispatch_suggestion(sid, approved_by_user_id=approved_by_user_id)
     return {"ok": True, "suggestion_id": sid}
 
@@ -747,6 +749,7 @@ def dispatch_pending_suggestions(limit: int = 20) -> _facade().Dict[str, _facade
         ids = [(int(r.id), str(r.status or ""), str(r.risk_level or "")) for r in rows]
     processed = 0
     ok_count = 0
+    pending_count = 0
     skipped = 0
     errors: _facade().List[str] = []
     for sid, status, risk in ids:
@@ -755,7 +758,9 @@ def dispatch_pending_suggestions(limit: int = 20) -> _facade().Dict[str, _facade
             sid, approved_by_user_id=0, force_approve_if_needed=force
         )
         processed += 1
-        if out.get("ok"):
+        if out.get("status") == "awaiting_host":
+            pending_count += 1
+        elif out.get("ok"):
             ok_count += 1
         else:
             skipped += 1
@@ -764,6 +769,7 @@ def dispatch_pending_suggestions(limit: int = 20) -> _facade().Dict[str, _facade
         "ok": True,
         "processed": processed,
         "ok_count": ok_count,
+        "pending_count": pending_count,
         "skipped": skipped,
         "errors": errors[:20],
     }
@@ -1271,6 +1277,9 @@ def run_employee_evolution_scan(
                 status = "suggested"
         suggestion_id: _facade().Optional[int] = None
         if status == "suggested":
+            from modstore_server.employee_evolution_dispatch import curator_dispatch_target
+
+            curator = curator_dispatch_target()
             out = _facade().create_employee_suggestion(
                 source_employee_id="evolution-engine",
                 summary=f"员工 {employee_id} 自进化建议（失败 {fail_count} 次）",
@@ -1283,8 +1292,9 @@ def run_employee_evolution_scan(
                     "prompt_before": current_prompt[:30000],
                     "prompt_after": improved[:30000],
                     "diff_explanation": diff_expl,
+                    "management_skill_id": curator["management_skill_id"],
                 },
-                target_employee_ids=["employee-pack-curator"],
+                target_employee_ids=[curator["employee_id"]],
                 kind="employee_evolution",
                 risk_level="medium",
                 emit_event=True,

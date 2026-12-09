@@ -35,10 +35,17 @@ def test_resolve_taiyangniao_backend_from_env(monkeypatch) -> None:
     assert data["taiyangniao_backend_path"] == "/opt/taiyangniao/backend"
 
 
-@pytest.mark.parametrize("relative", [
-    "mods/custom", "xc/mods/custom", "FHD/mods/custom",
-    "mods/industry", "mods", "XCAGI/mods",
-])
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "mods/custom",
+        "xc/mods/custom",
+        "FHD/mods/custom",
+        "mods/industry",
+        "mods",
+        "XCAGI/mods",
+    ],
+)
 def test_taiyangniao_backend_resolves_editable_and_installed_roots(tmp_path, monkeypatch, relative):
     backend = tmp_path / relative / "taiyangniao-pro" / "backend"
     backend.mkdir(parents=True)
@@ -73,7 +80,12 @@ def test_example_employee_finds_current_and_historical_sources(tmp_path, monkeyp
     candidates = module._candidate_backend_dirs({}, {"source_backend_path": str(explicit)})
     assert candidates[:2] == [source.parent.parent / "vendor", explicit]
     for relative in (
-        "mods/custom", "xc/mods/custom", "FHD/mods/custom", "mods/industry", "mods", "XCAGI/mods"
+        "mods/custom",
+        "xc/mods/custom",
+        "FHD/mods/custom",
+        "mods/industry",
+        "mods",
+        "XCAGI/mods",
     ):
         assert tmp_path / relative / "taiyangniao-pro/backend" in candidates
     assert len(candidates) == len(set(candidates))

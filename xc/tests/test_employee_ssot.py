@@ -173,11 +173,12 @@ def test_platform_shell_employee_ssot_endpoint(monkeypatch):
 
 def test_mobile_employee_ssot_payload_matches_kotlin_dto():
     """手机端 employee-ssot 派生自同一 SSOT；JSON 键须与 Android Kotlin DTO 对齐。"""
+    from types import SimpleNamespace
+
+    from fastapi import Request
+
     import app.fastapi_routes.mobile_api
     from app.fastapi_routes.mobile_api_extensions import _employee_ssot_payload
-
-    from types import SimpleNamespace
-    from fastapi import Request
 
     principal = SimpleNamespace(id=1, tier="admin", role="admin", tenant_id=None)
     payload = _employee_ssot_payload(Request({"type": "http", "headers": []}), principal)
@@ -274,4 +275,42 @@ def test_retired_roster_requires_removal_from_active_sources_and_projects_histor
         and isinstance(node.target, ast.Name)
         and node.target.id in {"RETIRED_DUTY_EMPLOYEE_IDS", "YUANGON_AREAS", "SIX_LINE_DEPARTMENTS"}
     }
-    assert blocks == {"RETIRED_DUTY_EMPLOYEE_IDS": [pid], "YUANGON_AREAS": {}, "SIX_LINE_DEPARTMENTS": {}}
+    assert blocks == {
+        "RETIRED_DUTY_EMPLOYEE_IDS": [pid],
+        "YUANGON_AREAS": {},
+        "SIX_LINE_DEPARTMENTS": {},
+    }
+
+
+def test_modstore_roster_generation_preserves_literals_and_is_idempotent():
+    import ast
+    import runpy
+
+    gen = runpy.run_path(str(FHD / "scripts/dev/sync_duty_roster.py"))
+    source = gen["TARGETS"]["modstore"].read_text(encoding="utf-8")
+    doc = {
+        "areas": {
+            "review": {
+                "label": '核对 "交付"\\记录\n客户\'确认',
+                "ids": ["first-officer", "second-officer"],
+                "enabled": True,
+                "optional": None,
+            }
+        },
+        "departments": {},
+        "retired_employee_ids": ["former-officer"],
+        "management_skill_owners": {"former-officer": "first-officer"},
+    }
+    generate = gen["generate_modstore_duty_roster_py"]
+    projected = generate(source, doc)
+    values = {
+        node.target.id: ast.literal_eval(node.value)
+        for node in ast.parse(projected).body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+    }
+    assert values["YUANGON_AREAS"] == doc["areas"]
+    assert values["SIX_LINE_DEPARTMENTS"] == doc["departments"]
+    assert values["RETIRED_DUTY_EMPLOYEE_IDS"] == doc["retired_employee_ids"]
+    assert values["MANAGEMENT_SKILL_OWNERS"] == doc["management_skill_owners"]
+    assert generate(projected, doc) == projected
+    assert "def all_planned_employee_ids()" in projected

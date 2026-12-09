@@ -56,7 +56,9 @@ def migration_lock(data_dir: str | os.PathLike[str] | None = None) -> Iterator[N
 
 
 def backup_database(
-    data_dir: str | os.PathLike[str] | None = None, version: str = "unknown", *,
+    data_dir: str | os.PathLike[str] | None = None,
+    version: str = "unknown",
+    *,
     preserve_empty_schema: bool = False,
 ) -> Path | None:
     """使用 sqlite3.backup() API 做在线热备份，业务在跑也能备份。
@@ -135,10 +137,15 @@ def recover_if_corrupt(
     """
     # Startup self-check runs before Alembic; share its existing reentrant lock
     # so another startup/migration cannot replace the image being inspected.
+    entered = False
     try:
         with migration_lock(data_dir):
+            entered = True
             return _recover_if_corrupt_locked(data_dir)
     except (OSError, sqlite3.Error) as exc:
+        if not entered:
+            logger.warning("database recovery lock unavailable; preserving original: %s", exc)
+            return {"action": "check_unavailable", "detail": str(exc)}
         logger.error("database recovery could not complete safely: %s", exc)
         return {"action": "corrupt_no_backup", "detail": f"recovery failed: {exc}"}
 
@@ -390,7 +397,9 @@ def _restamp_direct(db_path: Path, expected: str, target: str) -> None:
                 (target, expected),
             ).rowcount
             if changed != 1:
-                raise RuntimeError("database revision changed after backup; refusing automatic restamp")
+                raise RuntimeError(
+                    "database revision changed after backup; refusing automatic restamp"
+                )
     logger.warning("alembic version table rewritten to %s", target)
 
 
@@ -482,7 +491,9 @@ def run_alembic_upgrade(
             )
         _run_alembic_cli("upgrade", version)
         if version in {"head", "heads"} and not is_schema_current(data_dir):
-            raise RuntimeError("database does not contain all packaged migration heads after upgrade")
+            raise RuntimeError(
+                "database does not contain all packaged migration heads after upgrade"
+            )
 
 
 def _known_alembic_heads() -> list[str]:

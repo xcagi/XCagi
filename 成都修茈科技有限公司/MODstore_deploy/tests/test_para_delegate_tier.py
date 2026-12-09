@@ -684,9 +684,7 @@ def test_pinned_target_with_contradictory_busy_report_never_creates_remote_task(
                 {
                     "id": "pinned",
                     "status": "online",
-                    "tools": [
-                        {"toolName": "codex", "status": status, "currentTask": current}
-                    ],
+                    "tools": [{"toolName": "codex", "status": status, "currentTask": current}],
                 }
             ]
         )
@@ -726,9 +724,7 @@ def test_maintenance_device_poll_preserves_other_original_tasks_and_tool_occupan
     monkeypatch.setattr(para_client.para_auth, "_para_db_file", lambda: db_path)
     monkeypatch.setattr(para_client.para_auth, "_guest_auth_headers", lambda *_: {})
     restarts = []
-    monkeypatch.setattr(
-        para_client, "_kickstart_para_agent", lambda: restarts.append(True)
-    )
+    monkeypatch.setattr(para_client, "_kickstart_para_agent", lambda: restarts.append(True))
     for status, current, expected in (
         ("idle", "original", True),
         ("running", "", True),
@@ -739,9 +735,7 @@ def test_maintenance_device_poll_preserves_other_original_tasks_and_tool_occupan
                 {
                     "id": "pinned",
                     "status": "online",
-                    "tools": [
-                        {"toolName": "codex", "status": status, "currentTask": current}
-                    ],
+                    "tools": [{"toolName": "codex", "status": status, "currentTask": current}],
                 }
             ]
         )
@@ -749,17 +743,13 @@ def test_maintenance_device_poll_preserves_other_original_tasks_and_tool_occupan
         observed = para_client._wait_for_para_device_online()
         assert observed["online"]
         assert bool(observed.get("busy")) is expected
-        assert observed["reason"] == (
-            "device_busy_wait_timeout" if expected else "online"
-        )
+        assert observed["reason"] == ("device_busy_wait_timeout" if expected else "online")
         assert not remote.posted_tasks and not restarts
     with sqlite3.connect(db_path) as db:
-        assert db.execute(
-            "SELECT current_task,status FROM tool_statuses"
-        ).fetchall() == [("original", "idle")]
-        assert db.execute("SELECT id,status FROM tasks").fetchall() == [
-            ("original", "running")
+        assert db.execute("SELECT current_task,status FROM tool_statuses").fetchall() == [
+            ("original", "idle")
         ]
+        assert db.execute("SELECT id,status FROM tasks").fetchall() == [("original", "running")]
         assert db.execute("SELECT task_id,status FROM sub_tasks").fetchall() == [
             ("original", "running")
         ]
@@ -776,9 +766,7 @@ def test_force_run_busy_observation_limits_only_fresh_remote_work(monkeypatch):
     _integ_env(monkeypatch)
     monkeypatch.setenv("MODSTORE_PARA_DEVICE_ID", "pinned")
     monkeypatch.setenv("MODSTORE_SELF_MAINTENANCE_ALLOW_BUSY_DEVICE", "0")
-    monkeypatch.delenv(
-        "MODSTORE_SELF_MAINTENANCE_DEVICE_ONLINE_WAIT_SEC", raising=False
-    )
+    monkeypatch.delenv("MODSTORE_SELF_MAINTENANCE_DEVICE_ONLINE_WAIT_SEC", raising=False)
     monkeypatch.setenv("MODSTORE_SELF_MAINTENANCE_STEP_RETRIES", "0")
     monkeypatch.setattr(dispatch, "_loop_platform_bench_override", lambda: None)
     observations = []
@@ -787,9 +775,7 @@ def test_force_run_busy_observation_limits_only_fresh_remote_work(monkeypatch):
         observations.append(True)
         return {"busy": True, "online": True, "device_id": "pinned"}
 
-    monkeypatch.setattr(
-        dispatch.para_client, "_wait_for_para_device_online", read_device
-    )
+    monkeypatch.setattr(dispatch.para_client, "_wait_for_para_device_online", read_device)
     transported = []
 
     def transport(req):
@@ -801,9 +787,7 @@ def test_force_run_busy_observation_limits_only_fresh_remote_work(monkeypatch):
     def execute(employee, task, payload, **kwargs):
         if payload.get("handler") == "direct_python":
             return {"result": {"ok": True, "output": "local"}}
-        return h.dispatch_para_delegate(
-            task=task, input_data=payload, employee_id=employee
-        )
+        return h.dispatch_para_delegate(task=task, input_data=payload, employee_id=employee)
 
     monkeypatch.setattr(dispatch.employee_executor, "execute_employee_task", execute)
 

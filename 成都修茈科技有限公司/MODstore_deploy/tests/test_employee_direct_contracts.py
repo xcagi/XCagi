@@ -2,27 +2,18 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from pathlib import Path
+
+import pytest
 
 from modstore_server.duty_burn_in_handlers import bind_reviewed_burn_in_handlers
 from modstore_server.employee_executor import (
     _action_direct_python,
     _actions_real,
     _deterministic_direct_input_ready,
+    execute_employee_task,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-EMPLOYEE_ROOT = REPO_ROOT / "FHD" / "mods" / "_employees"
-ADMIN_EMPLOYEE_ROOT = REPO_ROOT / "FHD" / "mods_admin" / "_employees"
-
-
-def _employee_dir(employee_id: str) -> Path:
-    for root in (EMPLOYEE_ROOT, ADMIN_EMPLOYEE_ROOT):
-        candidate = root / employee_id
-        if candidate.is_dir():
-            return candidate
-    return EMPLOYEE_ROOT / employee_id
-
+from modstore_server.services.employee import ManagementDispatchRequired
+from tests.duty_contract_fixtures import duty_fixture_source
 
 ADDITIONAL_DIRECT_WORKERS = {
     "artifact-generator": "artifact_generator",
@@ -59,7 +50,7 @@ DIRECT_WORKER_VERSIONS["test-qa-runner"] = "2.0.3"
 
 
 def _load_worker(employee_id: str, module_name: str):
-    path = _employee_dir(employee_id) / "backend" / "employees" / f"{module_name}.py"
+    path = duty_fixture_source(employee_id).module_path(module_name)
     spec = importlib.util.spec_from_file_location(f"test_{module_name}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -68,7 +59,7 @@ def _load_worker(employee_id: str, module_name: str):
 
 
 def _manifest(employee_id: str) -> dict:
-    return json.loads((_employee_dir(employee_id) / "manifest.json").read_text(encoding="utf-8"))
+    return duty_fixture_source(employee_id).manifest
 
 
 def test_interview_contract_produces_structured_read_only_gap_report() -> None:
@@ -350,7 +341,7 @@ def test_llm_ops_burn_in_binding_does_not_replace_normal_handlers() -> None:
     assert bound["actions"]["direct_python"] == actions["direct_python"]
 
 
-def test_read_only_burn_in_executes_reviewed_sources_not_stale_catalog(
+def test_read_only_fixtures_use_owned_sources_and_reject_retired_runtime(
     monkeypatch,
 ) -> None:
     def stale_catalog_must_not_run(*_args, **_kwargs):
@@ -374,23 +365,36 @@ def test_read_only_burn_in_executes_reviewed_sources_not_stale_catalog(
     ):
         manifest = _manifest(employee_id)
         direct = manifest["employee_config_v2"]["actions"]["direct_python"]
-        result = _action_direct_python(
-            {"direct_python": direct},
-            {
-                "input": {
-                    **direct["burn_in_fixture"],
-                    "burn_in": True,
-                    "burn_in_read_only": True,
-                }
-            },
-            "fixture-only reviewed duty audit",
-            employee_id,
-        )
-
-        assert result["ok"] is True, (employee_id, result)
-        assert result["output"]["status"] == "approved", (employee_id, result)
-        assert result["output"]["read_only"] is True, employee_id
-        assert result["output"]["side_effects"] == [], employee_id
+        source = duty_fixture_source(employee_id)
+        inputs = {
+            "input": {**direct["burn_in_fixture"], "burn_in": True, "burn_in_read_only": True}
+        }
+        if source.skill_id:
+            with pytest.raises(ManagementDispatchRequired) as rejected:
+                execute_employee_task(
+                    employee_id, "fixture-only reviewed duty audit", inputs["input"]
+                )
+            assert rejected.value.detail["employee_id"] == source.owner_id
+            assert rejected.value.detail["management_skill_id"] == source.skill_id
+            blocked = _action_direct_python(
+                {"direct_python": direct}, inputs, "fixture-only reviewed duty audit", employee_id
+            )
+            assert blocked["ok"] is False
+            assert blocked["error"] == f"employee is not in reviewed duty contracts: {employee_id}"
+            # This checks pure fixture behavior, not host runtime admission.
+            output = _load_worker(employee_id, direct["module"]).run(
+                direct["burn_in_fixture"], {"employee_id": source.owner_id}
+            )
+        else:
+            result = _action_direct_python(
+                {"direct_python": direct}, inputs, "fixture-only reviewed duty audit", employee_id
+            )
+            assert result["ok"] is True, (employee_id, result)
+            output = result["output"]
+        assert output["ok"] is True, (employee_id, output)
+        assert output["status"] == "approved", (employee_id, output)
+        assert output["read_only"] is True, employee_id
+        assert output["side_effects"] == [], employee_id
 
 
 def test_test_qa_burn_in_preserves_only_its_reviewed_direct_handler(

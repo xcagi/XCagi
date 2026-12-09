@@ -130,7 +130,7 @@ def evidence(monkeypatch, tmp_path):
         },
     }
     scanners = runpy.run_path(
-        str(Path(__file__).resolve().parents[3] / "FHD/scripts/security/security_release_gate.py")
+        str(Path(__file__).resolve().parents[3] / "xc/scripts/security/security_release_gate.py")
     )["REQUIRED_SCANNERS"]
     sources = {
         "40": {

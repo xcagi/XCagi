@@ -2,7 +2,7 @@
 /** Compile a self-contained Mod entry before packaging/signing it. */
 import { createRequire } from 'node:module'
 import { readFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
-import { dirname, resolve, relative, isAbsolute } from 'node:path'
+import { basename, dirname, resolve, relative, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 
@@ -58,9 +58,12 @@ const options = {
 // Keep the original package-relative source names in shared signed JS/CSS bundles.
 // The checkout layout and the caller's working directory are not package inputs.
 // Account-scoped deliveries retain their separately versioned compiler contract.
+const parent = dirname(modRoot)
+const managedLayout = basename(modRoot) === manifest.id && (basename(parent) === 'mods' ||
+  (['foundation', 'system', 'industry', 'custom'].includes(basename(parent)) && basename(dirname(parent)) === 'mods'))
 let workspace, result
 try {
-  if (runtime.compiler !== 'vue' && manifest.scope !== 'account') {
+  if (managedLayout && runtime.compiler !== 'vue' && manifest.scope !== 'account') {
     if (typeof manifest.id !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(manifest.id)) {
       throw new Error('Expected a local Mod identifier')
     }

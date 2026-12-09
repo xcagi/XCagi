@@ -55,7 +55,7 @@ def test_shipped_mimo_capacity_matches_existing_offline_declaration():
     import json
     from pathlib import Path
 
-    catalog = Path(__file__).resolve().parents[3] / "FHD/config/model_context_windows.json"
+    catalog = Path(__file__).resolve().parents[3] / "xc/config/model_context_windows.json"
     offline = json.loads(catalog.read_text(encoding="utf-8"))["models"]
     declared = llm_catalog_data.declared_model_capabilities("xiaomi", "mimo-v2.6-flash")
     assert declared["context_window"] == offline["xiaomi/mimo-v2.6-flash"]

@@ -1605,6 +1605,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             xc/scripts/security
+            xc/scripts/ci
 
       - name: Download normalized security evidence for stable upload
         if: ${{ inputs.release_channel == 'stable' }}

@@ -67,11 +67,7 @@ def customer_workflow(execution_experiment, monkeypatch, tmp_path):
         monkeypatch.setattr(module, "datetime", Clock)
     employee = "csv-generate-" + uuid4().hex[:12]
     root = (
-        Path(__file__).resolve().parents[3]
-        / "FHD"
-        / "mods"
-        / "_employees"
-        / "csv-generate-employee"
+        Path(__file__).resolve().parents[3] / "xc" / "mods" / "_employees" / "csv-generate-employee"
     )
     manifest = json.loads((root / "manifest.json").read_text())
     manifest["id"] = employee

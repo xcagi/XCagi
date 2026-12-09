@@ -5,6 +5,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
+
 from modstore_server import employee_runtime, models, task_router, workflow_scheduler
 from modstore_server.duty_workforce_contracts import (
     contract_schedule,
@@ -60,7 +61,11 @@ def test_work_contracts_cover_the_roster_exactly() -> None:
     assert len(contracts) == 12
     assignments = list(workforce_assignments())
     assert len(assignments) == 55
-    assert {r["management_skill_id"]: r["employee_id"] for r in assignments if r.get("management_skill_id")} == roster["management_skill_owners"]
+    assert {
+        r["management_skill_id"]: r["employee_id"]
+        for r in assignments
+        if r.get("management_skill_id")
+    } == roster["management_skill_owners"]
     shared = payload["defaults"]["acceptance"][0]
     assert all(shared in row["acceptance"] for row in assignments)
     assert sum(bool(row["trigger"].get("cron")) for row in assignments) == 22
@@ -158,13 +163,15 @@ def test_source_filtered_event_contract_builds_safe_system_input(monkeypatch) ->
     contract = matching_duty_event_contract(
         "intake-dispatcher",
         "employee.task.done",
-        "intent-analyst", management_skill_id="employee-planner",
+        "intent-analyst",
+        management_skill_id="employee-planner",
     )
     assert contract["risk_level"] == "low"
     assert not matching_duty_event_contract(
         "intake-dispatcher",
         "employee.task.done",
-        "wrong-source", management_skill_id="employee-planner",
+        "wrong-source",
+        management_skill_id="employee-planner",
     )
     assert not matching_duty_event_contract("deploy-release-officer", "ci.passed", "github")
 
@@ -359,7 +366,9 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
         "modstore_server.employee_executor.execute_employee_task",
         lambda *a, **kw: pytest.fail("independent storefront executed a management duty"),
     )
-    payment = next(job for job in employee_jobs if job["id"] == "emp_cron_payment-billing-reconciler")
+    payment = next(
+        job for job in employee_jobs if job["id"] == "emp_cron_payment-billing-reconciler"
+    )
     assert str(payment["trigger"].timezone) == "Asia/Shanghai"
     with pytest.raises(DeferredJobRun) as deferred_payment:
         payment["fn"]()

@@ -233,7 +233,11 @@ async def stream_openai_compatible(
             choice0 = (data.get("choices") or [{}])[0] or {}
             delta = choice0.get("delta") or {}
             if on_reasoning:
-                trace = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking")
+                trace = (
+                    delta.get("reasoning_content")
+                    or delta.get("reasoning")
+                    or delta.get("thinking")
+                )
                 if isinstance(trace, str) and trace:
                     on_reasoning(trace)
             content = delta.get("content")
@@ -367,14 +371,18 @@ def _oai_to_gemini(messages: List[Dict[str, str]]) -> List[Dict[str, Any]]:
         if role == "system":
             continue
         content = (m.get("content") or "").strip()
-        contents.append({"role": "user" if role == "user" else "model", "parts": [{"text": content}]})
+        contents.append(
+            {"role": "user" if role == "user" else "model", "parts": [{"text": content}]}
+        )
     return contents
 
 
 def _gemini_body(messages: List[Dict[str, str]], max_tokens: Optional[int]) -> Dict[str, Any]:
     contents = _facade()._oai_to_gemini(messages)
     payload: Dict[str, Any] = {"contents": contents}
-    instructions = [{"text": m["content"]} for m in messages if m.get("role") == "system" and m.get("content")]
+    instructions = [
+        {"text": m["content"]} for m in messages if m.get("role") == "system" and m.get("content")
+    ]
     if instructions:
         payload["systemInstruction"] = {"parts": instructions}
     if max_tokens is not None:
@@ -413,7 +421,8 @@ async def chat_google(
     # native routing bypasses the OpenAI-compatible normalizer.
     texts = [
         str(p.get("text") or "")
-        for p in parts if isinstance(p, dict) and p.get("thought") is not True
+        for p in parts
+        if isinstance(p, dict) and p.get("thought") is not True
     ]
     usage = data.get("usageMetadata") or data.get("usage") or {}
     if isinstance(usage, dict):
@@ -436,8 +445,13 @@ async def chat_google(
 
 
 async def stream_native_consultation(
-    provider: str, base_url: str, api_key: str, model: str, messages: List[Dict[str, str]],
-    max_tokens: int | None, on_reasoning: Callable[[str], None],
+    provider: str,
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    max_tokens: int | None,
+    on_reasoning: Callable[[str], None],
 ) -> AsyncIterator[Dict[str, Any]]:
     """Stream the public text-only route when no OpenAI-style stream adapter applies."""
     if provider == "google":
@@ -450,8 +464,13 @@ async def stream_native_consultation(
         headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
 
     async with llm_http_response(
-        url, api_key, headers, body, timeout=_facade()._STREAM_TIMEOUT,
-        limits=_facade()._STREAM_LIMITS, stream=True,
+        url,
+        api_key,
+        headers,
+        body,
+        timeout=_facade()._STREAM_TIMEOUT,
+        limits=_facade()._STREAM_LIMITS,
+        stream=True,
     ) as response:
         if response.status_code >= 300:
             yield {"type": "error", "status": response.status_code, "error": "模型供应商请求失败"}
@@ -481,9 +500,15 @@ async def stream_native_consultation(
             else:
                 delta = data.get("delta") or data.get("content_block") or {}
                 kind = delta.get("type")
-                if kind in {"thinking", "thinking_delta"} and isinstance(delta.get("thinking"), str):
+                if kind in {"thinking", "thinking_delta"} and isinstance(
+                    delta.get("thinking"), str
+                ):
                     on_reasoning(delta["thinking"])
-                if kind in {"text", "text_delta"} and isinstance(delta.get("text"), str) and delta["text"]:
+                if (
+                    kind in {"text", "text_delta"}
+                    and isinstance(delta.get("text"), str)
+                    and delta["text"]
+                ):
                     yield {"type": "delta", "delta": delta["text"]}
                 finish = delta.get("stop_reason")
             if finish:

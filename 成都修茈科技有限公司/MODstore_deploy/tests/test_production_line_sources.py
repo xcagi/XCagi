@@ -29,7 +29,7 @@ def native_build(tmp_path, monkeypatch):
     from modstore_server.models import DailyDigestRecord
 
     sha, version, repo = "a" * 40, "1.0.0.7", "42433422/XCMAX"
-    fhd = Path(__file__).resolve().parents[3] / "FHD"
+    fhd = Path(__file__).resolve().parents[3] / "xc"
     verifier_path = fhd / "scripts/deploy/lib/verify_release_archive.py"
     verifier_bytes = verifier_path.read_bytes()
     spec = importlib.util.spec_from_file_location("native_release_verifier_fixture", verifier_path)

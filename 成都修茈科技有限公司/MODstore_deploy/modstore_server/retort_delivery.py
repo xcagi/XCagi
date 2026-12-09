@@ -84,7 +84,7 @@ def _successful_steps(repo, run_id, attempt):
 
 def _source_contract():
     # Reuse the verifier shipped with this release, never an operator-selected module.
-    path = Path(__file__).resolve().parents[3] / "scripts/ci/verify_modstore_release_approval.py"
+    path = Path(__file__).resolve().parents[3] / "xc/scripts/ci/verify_modstore_release_approval.py"
     spec = importlib.util.spec_from_file_location("_xcmax_release_source_contract", path)
     if not spec or not spec.loader:
         raise ValueError("original production source verifier unavailable")

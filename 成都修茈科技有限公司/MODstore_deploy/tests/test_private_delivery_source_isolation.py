@@ -74,6 +74,7 @@ def test_same_id_owners_generate_compile_sign_distinct_sources(client, monkeypat
                     "sdk_version": 1,
                     "source": "frontend/src/index.js",
                     "entry": "frontend/runtime/index.js",
+                    "routes": [{"path": "/mod/same-private-id", "title": "Private calculation"}],
                 },
             },
             "delivery_verification": {

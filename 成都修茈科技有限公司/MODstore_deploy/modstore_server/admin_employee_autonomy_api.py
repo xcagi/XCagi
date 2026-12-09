@@ -6,7 +6,7 @@ from __future__ import annotations
 import importlib
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 
 from modstore_server.admin_employee_autonomy_helpers import (
     _extract_mentions_from_text as _extract_mentions_from_text,
@@ -171,9 +171,23 @@ def list_employee_suggestions(
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
+@router.get("/suggestions/{suggestion_id}/handoff")
+def read_employee_evolution_handoff(
+    suggestion_id: int,
+    _admin_user: User = Depends(require_admin),
+) -> Dict[str, Any]:
+    from modstore_server.employee_evolution_dispatch import execute_approved_evolution
+
+    out = execute_approved_evolution(suggestion_id, prepare=False)
+    if out.get("status") != "awaiting_host":
+        raise HTTPException(409, str(out.get("error") or "curator_handoff_unverified"))
+    return out
+
+
 @router.post("/suggestions/{suggestion_id}/approve")
 def approve_employee_suggestion(
     suggestion_id: int,
+    response: Response,
     body: Dict[str, Any] = Body(default_factory=dict),
     admin_user: User = Depends(require_admin),
 ) -> Dict[str, Any]:
@@ -185,6 +199,9 @@ def approve_employee_suggestion(
         approved_by_user_id=int(admin_user.id),
         dispatch_now=dispatch_now,
     )
+    if out.get("status") == "awaiting_host":
+        response.status_code = 202
+        return out
     if not out.get("ok"):
         raise HTTPException(400, str(out.get("error") or "approve failed"))
     return out
@@ -243,6 +260,7 @@ def batch_review_employee_suggestions(
 
     ok = 0
     failed = 0
+    handoffs: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
     for sid in ids:
         if action == "approve":
@@ -257,7 +275,9 @@ def batch_review_employee_suggestions(
                 rejected_reason=reason or "(batch reject)",
                 rejected_by_user_id=int(admin_user.id),
             )
-        if out.get("ok"):
+        if out.get("status") == "awaiting_host":
+            handoffs.append(out)
+        elif out.get("ok"):
             ok += 1
         else:
             failed += 1
@@ -267,6 +287,8 @@ def batch_review_employee_suggestions(
         "action": action,
         "total": len(ids),
         "success": ok,
+        "pending_count": len(handoffs),
+        "handoffs": handoffs,
         "failed": failed,
         "errors": errors,
     }

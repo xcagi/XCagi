@@ -124,8 +124,10 @@ def test_duplicate_without_committed_checkpoint_stays_failed(postgres_ledger, ca
                     CONSTRAINT = 'scheduler_job_health_pkey', MESSAGE = 'private_driver_text';
             END $$
         """)
-        conn.exec_driver_sql("CREATE TRIGGER inject_unique BEFORE INSERT ON scheduler_job_health "
-                             "FOR EACH ROW EXECUTE FUNCTION inject_unique()")
+        conn.exec_driver_sql(
+            "CREATE TRIGGER inject_unique BEFORE INSERT ON scheduler_job_health "
+            "FOR EACH ROW EXECUTE FUNCTION inject_unique()"
+        )
     body = scheduler_runtime.get_runtime_status()
     assert body["ok"] is False and body["summary"] == {"error": "runtime_status_unavailable"}
     assert "stage=reconcile_health sqlstate=23505" in caplog.text

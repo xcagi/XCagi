@@ -588,8 +588,7 @@ async def run_all_hands_report_session(
             "current_employee_name": str(evt.get("employee_name") or ""),
             "current_employee_status": str(evt.get("employee_status") or ""),
             "updated_at": str(
-                evt.get("updated_at")
-                or butler.datetime.now(butler.timezone.utc).isoformat() + "Z"
+                evt.get("updated_at") or butler.datetime.now(butler.timezone.utc).isoformat() + "Z"
             ),
         }
         async with _SESSION_LOCK:

@@ -359,6 +359,9 @@ def test_production_adapter_uses_exact_release_and_real_scan_contract(dispatch_e
     assert receipt.workflow_run_id == "900"
     assert receipt.head_sha == MERGE_SHA
     clearance = next(call for call in gateway.commands if call[0] == sys.executable)
+    assert Path(clearance[1]) == (
+        gateway.repo_root / "xc/scripts/security/verify_security_scan_pair.py"
+    )
     assert clearance[clearance.index("--release-sha") + 1] == MERGE_SHA
     assert clearance[clearance.index("--repository") + 1] == "owner/product"
     assert clearance[clearance.index("--current-run-id") + 1] == "700"
@@ -404,8 +407,13 @@ def test_unknown_dispatch_is_never_replayed(dispatch_environment):
     assert _writes(second) == []
 
 
-@pytest.mark.parametrize("failure", ["revoked", "wrong_sha", "failed_clearance", "corrupt_ledger"])
-def test_missing_authority_or_evidence_never_dispatches(dispatch_environment, monkeypatch, failure):
+@pytest.mark.parametrize(
+    "failure",
+    ["revoked", "wrong_sha", "failed_clearance", "legacy_verifier_only", "corrupt_ledger"],
+)
+def test_missing_authority_or_evidence_never_dispatches(
+    dispatch_environment, monkeypatch, tmp_path, failure
+):
     gateway = GitHubFixture([])
     if failure == "revoked":
         monkeypatch.setenv("MODSTORE_SELF_MAINTENANCE_PRODUCTION_DEPLOY_ENABLED", "0")
@@ -413,6 +421,11 @@ def test_missing_authority_or_evidence_never_dispatches(dispatch_environment, mo
         gateway.scan_sha = "d" * 40
     elif failure == "failed_clearance":
         gateway.clearance = False
+    elif failure == "legacy_verifier_only":
+        gateway.repo_root = tmp_path
+        legacy = tmp_path / "FHD/scripts/security/verify_security_scan_pair.py"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("# Historical layout is not the current release controller.\n")
     else:
         store.ledger_path().write_text('{"truncated":')
     with pytest.raises(DeploymentReceiptError):

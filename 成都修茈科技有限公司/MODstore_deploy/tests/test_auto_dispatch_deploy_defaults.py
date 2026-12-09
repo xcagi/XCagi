@@ -33,9 +33,11 @@ def test_production_requires_explicit_envs(monkeypatch):
 def test_force_remote_trigger_outlives_para_wait_budget():
     script = (
         Path(__file__).resolve().parents[3]
-        / "FHD"
+        / "xc"
         / "scripts"
         / "deploy"
         / "force_self_maintenance_remote.sh"
     ).read_text(encoding="utf-8")
-    assert "--max-time 2400 -o /tmp/loop-run.json" in script
+    assert '--max-time 2400 -o "$WORK_DIR/loop-run.json"' in script
+    assert 'WORK_DIR="$(mktemp -d)"' in script
+    assert "umask 077" in script

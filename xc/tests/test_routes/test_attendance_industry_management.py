@@ -9,7 +9,7 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
-ROUTES = import_module("mods.attendance-industry.backend.management_routes")
+ROUTES = import_module("mods.system.attendance-industry.backend.management_routes")
 
 # 数据按登录账号隔离后，管理端点需要登录态；存量 seed 数据迁移后归属太阳鸟账号。
 TEST_OWNER = "SUNBIRD"
@@ -23,7 +23,8 @@ class _FakeUser:
 @pytest.fixture(autouse=True)
 def signed_in_owner(monkeypatch):
     monkeypatch.setattr(
-        "app.infrastructure.auth.dependencies.resolve_session_user", lambda request: _FakeUser(TEST_OWNER)
+        "app.infrastructure.auth.dependencies.resolve_session_user",
+        lambda request: _FakeUser(TEST_OWNER),
     )
 
 
@@ -220,7 +221,7 @@ def test_attendance_records_support_search_and_month_filter(tmp_path: Path) -> N
 def test_management_and_conversion_share_roster_even_after_last_person_deleted(tmp_path):
     db_path = tmp_path / "attendance.db"
     _seed_db(db_path)
-    module = import_module("mods.attendance-industry.backend.blueprints")
+    module = import_module("mods.system.attendance-industry.backend.blueprints")
     client = _client(db_path)
     assert module._resolve_personnel_roster(db_path, TEST_OWNER) == [("生产部", "木工", "张三")]
 
@@ -336,7 +337,8 @@ def test_persisted_order_is_global_stale_safe_and_owner_scoped(tmp_path, monkeyp
     )
     assert [r[2] for r in read_attendance_roster(object())] == ["丙", "乙", "丁"]
     monkeypatch.setattr(
-        "app.infrastructure.auth.dependencies.resolve_session_user", lambda request: _FakeUser("OTHER")
+        "app.infrastructure.auth.dependencies.resolve_session_user",
+        lambda request: _FakeUser("OTHER"),
     )
     assert client.get(base).json()["data"]["total"] == 0
     client.post(base, json={"employee_name": "乙"})

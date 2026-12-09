@@ -28,13 +28,19 @@ def ssot_path() -> _facade().Path:
     mono = (_facade().os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
     if mono:
         candidates.append(
+            _facade().Path(mono).expanduser().resolve() / "xc" / "config" / "release_train.json"
+        )
+        candidates.append(
             _facade().Path(mono).expanduser().resolve() / "FHD" / "config" / "release_train.json"
         )
     try:
         from modstore_server.integrations.ops_action_handlers import repo_root
 
         root = repo_root()
+        candidates.append(root / "xc" / "config" / "release_train.json")
         candidates.append(root / "FHD" / "config" / "release_train.json")
+        candidates.append(root.parent / "xc" / "config" / "release_train.json")
+        candidates.append(root.parent / "FHD" / "config" / "release_train.json")
         candidates.append(root / "config" / "release_train.json")
     except RECOVERABLE_ERRORS:
         pass

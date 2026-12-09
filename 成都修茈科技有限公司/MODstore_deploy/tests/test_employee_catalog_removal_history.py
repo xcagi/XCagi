@@ -7,8 +7,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from modstore_server import catalog_store, models
-from modstore_server.db import db_base as models_db
 from modstore_server.auth_service import create_access_token, decode_access_token
+from modstore_server.db import db_base as models_db
 from modstore_server.models import (
     CatalogItem,
     Entitlement,
@@ -44,9 +44,7 @@ def account(db, name, *, admin=False):
     )
     db.add(user)
     db.flush()
-    return {
-        "Authorization": "Bearer " + create_access_token(user.id, name, is_admin=admin)
-    }
+    return {"Authorization": "Bearer " + create_access_token(user.id, name, is_admin=admin)}
 
 
 @pytest.mark.parametrize("operation", ["remove", "employee", "purge"])
@@ -68,9 +66,7 @@ def test_historical_buyer_keeps_verified_archive_and_ledger(
         source,
     )
     with get_session_factory()() as db:
-        buyer = int(
-            decode_access_token(auth_headers["Authorization"].split()[-1])["sub"]
-        )
+        buyer = int(decode_access_token(auth_headers["Authorization"].split()[-1])["sub"])
         admin = account(db, "operator", admin=True)
         stranger = account(db, "stranger")
         wallet = db.query(Wallet).filter_by(user_id=buyer).first()
@@ -125,9 +121,7 @@ def test_historical_buyer_keeps_verified_archive_and_ledger(
     assert client.get(endpoint + "/download", headers=auth_headers).content == raw
 
     def store_ids(headers):
-        response = client.get(
-            "/api/employees/", params={"scope": "store"}, headers=headers
-        )
+        response = client.get("/api/employees/", params={"scope": "store"}, headers=headers)
         assert response.status_code == 200, response.text
         return {row["id"] for row in response.json()}
 
@@ -141,10 +135,7 @@ def test_historical_buyer_keeps_verified_archive_and_ledger(
     assert client.get("/api/market/catalog", params={"q": pid}).json()["total"] == 0
     with get_session_factory()() as db:
         historical = db.get(CatalogItem, item_id)
-        assert (
-            historical.pkg_id == pid
-            and historical.stored_filename == rec["stored_filename"]
-        )
+        assert historical.pkg_id == pid and historical.stored_filename == rec["stored_filename"]
         assert (
             db.get(Purchase, receipt_id).user_id,
             db.get(Entitlement, grant_id).catalog_id,

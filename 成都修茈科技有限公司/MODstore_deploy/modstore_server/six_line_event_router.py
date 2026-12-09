@@ -122,7 +122,11 @@ def append_digest_backlog(entry: Dict[str, Any]) -> str:
         **entry,
         "at": datetime.now(UTC).isoformat(),
     }
-    target = str(entry.get("employee_id") or _DISPATCH_LINE_DEFAULT_EMPLOYEE.get(str(entry.get("dispatch_line") or "P-S")) or "")
+    target = str(
+        entry.get("employee_id")
+        or _DISPATCH_LINE_DEFAULT_EMPLOYEE.get(str(entry.get("dispatch_line") or "P-S"))
+        or ""
+    )
     if target in MANAGEMENT_SKILL_OWNERS:
         row.update(employee_id=MANAGEMENT_SKILL_OWNERS[target], management_skill_id=target)
     with path.open("a", encoding="utf-8") as f:

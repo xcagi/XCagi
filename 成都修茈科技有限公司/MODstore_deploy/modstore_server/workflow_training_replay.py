@@ -483,8 +483,7 @@ def _remap(value, original, workspace):
 
 def _sandbox_support():
     return (
-        Path(__file__).resolve().parents[3]
-        / "FHD/scripts/autonomy/runtime_tools/opencode_agent.mjs"
+        Path(__file__).resolve().parents[3] / "xc/scripts/autonomy/runtime_tools/opencode_agent.mjs"
     )
 
 
@@ -521,7 +520,7 @@ def _run_worker(request, directory, env, *, timeout=60):
         raise ValueError("training_replay_sandbox_unavailable")
     wrapper = (
         Path(__file__).resolve().parents[3]
-        / "FHD/scripts/autonomy/runtime_tools/promptfoo_sandbox.mjs"
+        / "xc/scripts/autonomy/runtime_tools/promptfoo_sandbox.mjs"
     )
     with (
         tempfile.TemporaryDirectory(
@@ -610,7 +609,7 @@ def evaluate_business_replay(output, source):
                 key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "LANG") if key in os.environ
             }
             env.update(
-                PYTHONPATH=os.pathsep.join((str(project), str(repository / "FHD"))),
+                PYTHONPATH=os.pathsep.join((str(project), str(repository / "xc"))),
                 HOME=str(root),
                 TMPDIR=str(root),
                 DATABASE_URL=f"sqlite:///{root / 'replay.db'}",

@@ -9,16 +9,23 @@ import pytest
 
 
 def test_duty_roster_matrix_matches_aggregated_ids() -> None:
-    """人数随 YUANGON_AREAS 增减而变，不测固定数字；只保证矩阵与聚合函数一致且无重复。"""
+    """同一 owner 可承担多个区域；区域内唯一，聚合去重且退休身份不复活。"""
     from modstore_server import duty_roster as dr
 
     flat: list[str] = []
-    for block in dr.YUANGON_AREAS.values():
-        ids = block.get("ids") if isinstance(block.get("ids"), list) else []
-        flat.extend(str(x) for x in ids if str(x).strip())
+    for area, block in dr.YUANGON_AREAS.items():
+        ids = block.get("ids")
+        assert isinstance(ids, list) and ids
+        assert all(
+            isinstance(employee, str) and employee.strip() == employee and employee
+            for employee in ids
+        )
+        assert len(ids) == len(set(ids)), f"同一区域 {area} 存在重复 owner: {ids}"
+        flat.extend(ids)
     assert flat, "YUANGON_AREAS 应至少包含一个编制 id"
-    assert len(flat) == len(set(flat)), f"编制矩阵中存在重复 pkg_id: {flat}"
     assert dr.all_planned_employee_ids() == frozenset(flat)
+    assert set(flat).isdisjoint(dr.RETIRED_DUTY_EMPLOYEE_IDS)
+    assert set(dr.MANAGEMENT_SKILL_OWNERS.values()).issubset(flat)
 
 
 def test_digest_bucket_cap_respected(monkeypatch: pytest.MonkeyPatch) -> None:

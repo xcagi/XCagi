@@ -120,7 +120,9 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
         or ((board.get("goals") or {}).get("items"))
     )
     if board_empty:
-        published = _load_published_action_board(selected_day, current=selected_date == calendar_date)
+        published = _load_published_action_board(
+            selected_day, current=selected_date == calendar_date
+        )
         if published:
             board = published
 

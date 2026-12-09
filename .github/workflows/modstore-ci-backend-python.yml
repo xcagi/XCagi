@@ -1,0 +1,258 @@
+# CI SSOT: generated from MODstore_deploy/.github/workflows/ci-backend-python.yml — DO NOT edit here.
+# Edit that source, then run: python xc/scripts/dev/publish_ci_workflows_to_root.py
+name: CI - Backend Python
+run-name: CI - Backend Python ${{ inputs.release_sha || github.sha }}${{ inputs.delivery_request_id && format(' [delivery:{0}]', inputs.delivery_request_id) || '' }}
+
+on:
+  push:
+    branches: [main, develop, master]
+    paths:
+      - "成都修茈科技有限公司/MODstore_deploy/**"
+      - "xc/packages/xcagi_common/**"
+      - "xc/packages/retort_engine/**"
+      - "xc/mods/_employees/**"
+      - "xc/mods_admin/_employees/**"
+  pull_request:
+    branches: [main, develop, master]
+    paths:
+      - "成都修茈科技有限公司/MODstore_deploy/**"
+      - "xc/packages/xcagi_common/**"
+      - "xc/packages/retort_engine/**"
+      - "xc/mods/_employees/**"
+      - "xc/mods_admin/_employees/**"
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact main commit to validate after a protected merge
+        required: false
+        default: ""
+        type: string
+      delivery_request_id:
+        description: Original post-merge CI request identity
+        required: false
+        default: ""
+        type: string
+
+env:
+  PYTHON_VERSION: "3.11"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Candidate tests never inherit repository-wide write permissions.
+permissions:
+  contents: read
+
+
+defaults:
+  run:
+    working-directory: 成都修茈科技有限公司/MODstore_deploy
+
+jobs:
+  release-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Validate dispatched main commit
+        if: github.event_name == 'workflow_dispatch' && inputs.release_sha != ''
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid release SHA'; exit 1; }
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          pytest_pin="$(python "$GITHUB_WORKSPACE/xc/scripts/dev/check_requirements_lock.py" --pytest-pin)"
+          [[ "$pytest_pin" =~ ^pytest==[0-9]+(\.[0-9]+){2}$ ]]
+          python -m pip install --upgrade pip
+          pip install "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_core" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_checkpoint" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-sqlite" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_prebuilt" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_sdk" \
+            -e "$GITHUB_WORKSPACE/xc/packages/retort_engine" \
+            -e "$GITHUB_WORKSPACE/xc/packages/xcagi_common" -e ".[web,dev,governance]" "$pytest_pin"
+
+      - name: Release gate subset (hard)
+        run: python -m pytest -m release_gate -q --tb=short
+
+  modstore-backend-test:
+    # The pinned SRT namespace/seccomp chain has this explicit Linux host contract.
+    runs-on: ubuntu-22.04
+    needs: [release-gate]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: component-test-only
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      RETORT_TEST_POSTGRES_DSN: postgresql+psycopg://postgres:component-test-only@127.0.0.1:5432/postgres
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          pytest_pin="$(python "$GITHUB_WORKSPACE/xc/scripts/dev/check_requirements_lock.py" --pytest-pin)"
+          [[ "$pytest_pin" =~ ^pytest==[0-9]+(\.[0-9]+){2}$ ]]
+          python -m pip install --upgrade pip
+          pip install "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_core" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_checkpoint" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-sqlite" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_prebuilt" \
+            "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_sdk" \
+            -e "$GITHUB_WORKSPACE/xc/packages/retort_engine" \
+            -e "$GITHUB_WORKSPACE/xc/packages/xcagi_common" -e ".[web,dev,governance,llm-router]" "$pytest_pin"
+
+      - name: Test shared employee archive builds
+        run: python -m pytest "$GITHUB_WORKSPACE/xc/packages/xcagi_common/tests" -q
+
+      - name: Set up the real private Mod frontend compiler
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+
+      - name: Install runtime Mod compiler dependencies
+        run: bash "$GITHUB_WORKSPACE/xc/scripts/ci/npm_ci_with_network_retry.sh" --prefix "$GITHUB_WORKSPACE/xc/frontend" --no-audit --no-fund
+
+      - name: Build the corporate widget used by backend publication contracts
+        run: |
+          bash "$GITHUB_WORKSPACE/xc/scripts/ci/npm_ci_with_network_retry.sh" --prefix market --no-audit --no-fund
+          npm --prefix market run build:corp-butler
+
+      - name: Install the pinned experiment evaluator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat ripgrep
+          mkdir -p "$RUNNER_TEMP/xcagi-promptfoo"
+          cp "$GITHUB_WORKSPACE/xc/scripts/autonomy/runtime_tools/capability_trainer_deps/"{package.json,package-lock.json} "$RUNNER_TEMP/xcagi-promptfoo/"
+          bash "$GITHUB_WORKSPACE/xc/scripts/ci/npm_ci_with_network_retry.sh" --prefix "$RUNNER_TEMP/xcagi-promptfoo" --ignore-scripts --no-audit --no-fund
+          echo "PROMPTFOO_CLI=$RUNNER_TEMP/xcagi-promptfoo/node_modules/.bin/promptfoo" >> "$GITHUB_ENV"
+          echo "PROMPTFOO_SANDBOX_ENTRY=$RUNNER_TEMP/xcagi-promptfoo/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js" >> "$GITHUB_ENV"
+
+      - name: Install the pinned native report consumer
+        run: |
+          mkdir -p "$RUNNER_TEMP/xcagi-report"
+          cp "$GITHUB_WORKSPACE/xc/scripts/autonomy/runtime_tools/github_executor_deps/opencode/"{package.json,package-lock.json} "$RUNNER_TEMP/xcagi-report/"
+          bash "$GITHUB_WORKSPACE/xc/scripts/ci/npm_ci_with_network_retry.sh" --prefix "$RUNNER_TEMP/xcagi-report" --ignore-scripts --include=optional --no-audit --no-fund
+          echo "PARA_TEST_OPENCODE_BINARY=$RUNNER_TEMP/xcagi-report/node_modules/opencode-linux-x64-baseline/bin/opencode" >> "$GITHUB_ENV"
+
+      - name: Run Black formatter check
+        run: black --check --diff modman/ modstore_server/ tests/
+
+      - name: Run isort check
+        run: isort --check-only --diff modman/ modstore_server/ tests/
+
+      - name: Run Flake8 linting
+        run: pip install flake8 && flake8 modman/ modstore_server/ tests/
+
+      - name: Run mypy type checking
+        run: |
+          # 与 pyproject.toml 的开发工具版本一致。
+          pip install mypy==2.4.1 types-redis types-requests types-pyyaml types-paramiko types-passlib types-psutil types-pytz
+          mypy --no-error-summary
+
+      - name: Run tests with coverage (global floor — ratchet)
+        env:
+          MODSTORE_JWT_SECRET: ci-test-secret-at-least-32-characters-long
+          MODSTORE_DATABASE_URL: "sqlite+pysqlite:///:memory:"
+          # Ratchet floor; keep aligned with the site backend workflow and coverage-gates.md.
+          MODSTORE_PY_COVERAGE_FLOOR: '40'
+          MODSTORE_EMAIL_DEBUG: '1'
+        run: |
+          python -m pytest tests/ -v --cov=modman --cov=modstore_server --cov-branch \
+            --cov-report=term-missing --cov-report=xml \
+            --cov-fail-under=${MODSTORE_PY_COVERAGE_FLOOR}
+
+      # coverage report --fail-under=80 (per-module); webhook_dispatcher uses WEBHOOK_DISPATCHER_COVERAGE_FLOOR.
+      - name: Critical modules coverage report (80% floor)
+        env:
+          WEBHOOK_DISPATCHER_COVERAGE_FLOOR: '60'
+        run: |
+          python <<'PY'
+          import os
+          import subprocess
+
+          modules_80 = [
+              "modstore_server/payment_orders.py",
+              "modstore_server/payment_contract.py",
+              "modstore_server/application/payment_gateway.py",
+              "modstore_server/eventing/contracts.py",
+              "modstore_server/webhook_api.py",
+          ]
+          for m in modules_80:
+              subprocess.run(
+                  ["coverage", "report", "--fail-under=80", f"--include={m}"],
+                  check=True,
+              )
+          floor = os.environ.get("WEBHOOK_DISPATCHER_COVERAGE_FLOOR", "60")
+          subprocess.run(
+              [
+                  "coverage",
+                  "report",
+                  f"--fail-under={floor}",
+                  "--include=modstore_server/webhook_dispatcher.py",
+              ],
+              check=True,
+          )
+          PY
+
+      - name: Upload coverage report
+        uses: codecov/codecov-action@v7
+        with:
+          files: ./coverage.xml
+          flags: backend
+          name: modstore-backend
+          fail_ci_if_error: false
+
+  java-payment-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: 成都修茈科技有限公司/MODstore_deploy/java_payment_service
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: 成都修茈科技有限公司/MODstore_deploy/java_payment_service/pom.xml
+
+      - name: Run Java payment tests and package
+        run: mvn -B test package

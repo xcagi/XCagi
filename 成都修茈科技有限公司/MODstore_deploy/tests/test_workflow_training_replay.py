@@ -126,7 +126,7 @@ def _native_stderr_diagnostic(monkeypatch):
 
 def _fixture(kind="csv", *, wrong_reference=False, module_suffix="", order="A-1"):
     employee = f"{kind}-generate-employee"
-    root = Path(__file__).resolve().parents[3] / "FHD/mods/_employees" / employee
+    root = Path(__file__).resolve().parents[3] / "xc/mods/_employees" / employee
     manifest = json.loads((root / "manifest.json").read_text())
     manifest["employee_config_v2"]["workspace_policy"] = {
         "scope_globs": ["inputs/**", "outputs/**"],
@@ -704,8 +704,8 @@ def test_worker_policy_has_no_network_or_ambient_customer_directory(
         str(control),
         str(tmp_path),
         str(project),
-        str(project.parents[1] / "FHD"),
-        str(project.parents[1] / "FHD/packages"),
+        str(project.parents[1] / "xc"),
+        str(project.parents[1] / "xc/packages"),
         str(project.parents[1] / "packages"),
     ):
         assert private not in readable

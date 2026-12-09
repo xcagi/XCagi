@@ -400,12 +400,29 @@ def test_bundle_selects_exact_module_after_employee_wrapping(client, monkeypatch
         assert db.query(UserMod).filter_by(user_id=user.id, mod_id=first["id"]).count() == 0
 
 
-def test_private_rework_starts_existing_factory_once_and_records_failure(client, monkeypatch):
+@pytest.mark.parametrize(
+    "source_directory,empty_current_directory", [("xc", False), ("FHD", False), ("FHD", True)]
+)
+def test_private_rework_starts_existing_factory_once_and_records_failure(
+    client, monkeypatch, tmp_path, source_directory, empty_current_directory
+):
+    from modstore_server import customer_issue_api
     from modstore_server import workbench_delivery_bridge as bridge
     from modstore_server.customer_issue_intake import dispatch_pending_issue_events
     from modstore_server.models import get_session_factory
     from modstore_server.models_cs import CustomerServiceTicket
 
+    source = Path(customer_issue_api.__file__).resolve().parents[3]
+    catalog = tmp_path / source_directory / "config/customer_delivery.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_bytes((source / "xc/config/customer_delivery.json").read_bytes())
+    if empty_current_directory:
+        (tmp_path / "xc").mkdir()
+    monkeypatch.setattr(
+        customer_issue_api,
+        "__file__",
+        str(tmp_path / "company/MODstore_deploy/modstore_server/customer_issue_api.py"),
+    )
     calls = []
 
     async def start(owner, payload, **kwargs):

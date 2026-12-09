@@ -56,7 +56,7 @@ def _mutate_worker(root, barrier, operation):
             assert orders.merge_fields("AUDIT-LOCAL", fulfilled=True)
 
 
-@pytest.mark.parametrize("preceding_test_root", [None, "FHD"])
+@pytest.mark.parametrize("preceding_test_root", [None, "xc"])
 def test_concurrent_projection_writes_preserve_payment_status_and_receipt(
     monkeypatch, preceding_test_root
 ):

@@ -510,6 +510,138 @@ def _readback(queue_id, expected, step):
     }
 
 
+def _management_target(employee: str) -> dict:
+    from modstore_server.services.employee import (
+        ManagementDispatchRequired,
+        require_store_execution_id,
+    )
+
+    try:
+        require_store_execution_id(employee)
+    except ManagementDispatchRequired as exc:
+        return exc.detail
+    raise ValueError("production_management_target_mismatch")
+
+
+def _handoff_fields(queue, expected, target):
+    task_id = f"production-line-{queue.id}"
+    source = {
+        "kind": "production_line",
+        "pending_brief_task_id": int(queue.id),
+        "source_ref": queue.source_ref,
+        "original_employee_id": queue.owner_employee_id,
+        "created_by_user_id": expected["created_by_user_id"],
+        "source_sha": expected["source_sha"],
+        "input_sha256": hashlib.sha256(_json(expected).encode()).hexdigest(),
+    }
+    skill = target.get("management_skill_id")
+    return {
+        **target,
+        "ok": False,
+        "status": "awaiting_host",
+        "reason": "management_dispatch_required",
+        "task_id": task_id,
+        "pending_brief_task_id": int(queue.id),
+        "requires_approval": True,
+        "source_record": source,
+        "original_input": expected,
+        "business_input_status": "review_source_before_submit",
+        "host_task_fields": {
+            "task_id": task_id,
+            "tool_id": "employee",
+            "action": "execute",
+            "params": {
+                "employee_id": target["employee_id"],
+                "task": queue.task_brief,
+                "input": {
+                    "management_source_ref": source,
+                    **({"management_skill_id": skill} if skill else {}),
+                },
+            },
+            # This is reviewable source material, never a host actor or approval grant.
+            "runtime_context": {"source": "admin_employee_workspace"},
+        },
+    }
+
+
+def _read_handoff(db, queue, expected, step):
+    _require(
+        queue.status == "awaiting_host"
+        and not queue.dispatched_run_id
+        and queue.completed_at is None
+        and queue.source_kind == "production_line"
+        and queue.source_ref == f"{step}:{expected['source_sha']}",
+        "production_handoff_identity_mismatch",
+    )
+    payload = {key: value for key, value in expected.items() if key != "pending_brief_task_id"}
+    fingerprint = hashlib.sha256(
+        _json(["production_line", queue.owner_employee_id, queue.task_brief, payload]).encode()
+    ).hexdigest()
+    _require(
+        queue.fingerprint == fingerprint
+        and json.loads(queue.payload_json)["input"] == payload
+        and expected["pending_brief_task_id"] == queue.id
+        and expected["production_step_id"] == step,
+        "production_handoff_input_changed",
+    )
+    actor = db.get(User, expected["created_by_user_id"])
+    _require(
+        actor is not None
+        and actor.is_admin
+        and not actor.deleted_at
+        and actor.account_state not in {"disabled", "deleted", "suspended", "blocked"},
+        "production_admin_actor_required",
+    )
+    receipt = _handoff_fields(queue, expected, _management_target(str(queue.owner_employee_id)))
+    _require(
+        bool(queue.dispatched_result_json)
+        and _json(json.loads(queue.dispatched_result_json)) == _json(receipt),
+        "production_handoff_unverified",
+    )
+    return {"step": step, "result": receipt}
+
+
+def read_management_handoff(queue_id: int) -> dict:
+    """Read the original pending material without creating a task or granting authority."""
+    with get_session_factory()() as db:
+        queue = db.get(PendingBriefTask, queue_id)
+        _require(queue is not None, "production_handoff_not_found")
+        assert queue is not None
+        expected = {
+            **json.loads(str(queue.payload_json))["input"],
+            "pending_brief_task_id": queue_id,
+        }
+        return _read_handoff(db, queue, expected, expected["production_step_id"])
+
+
+def _defer_management_dispatch(queue_id, expected, step, result):
+    with get_session_factory()() as db:
+        queue = db.get(PendingBriefTask, queue_id)
+        _require(queue is not None, "production_handoff_not_found")
+        assert queue is not None
+        target = _management_target(str(queue.owner_employee_id))
+        _require(
+            result.get("ok") is False
+            and all(
+                result.get(key) == target.get(key)
+                for key in ("code", "employee_id", "management_skill_id", "management_endpoint")
+            ),
+            "production_management_target_mismatch",
+        )
+        _require(
+            queue.status == "running"
+            and not queue.dispatched_run_id
+            and queue.completed_at is None,
+            "production_handoff_identity_mismatch",
+        )
+        queue.status = "awaiting_host"
+        queue.dispatched_result_json = _json(_handoff_fields(queue, expected, target))
+        # Validate the full binding before preserving the first receipt; replays never rewrite it.
+        result = _read_handoff(db, queue, expected, step)
+        db.commit()
+        return result
+
+
 def dispatch_employee_step(step: str, employee: str, task: str, context: dict) -> dict:
     queue_id = None
     try:
@@ -528,6 +660,8 @@ def dispatch_employee_step(step: str, employee: str, task: str, context: dict) -
                 created_by_user_id=expected["created_by_user_id"],
                 include_dependencies=True,
             )
+            if isinstance(result, dict) and result.get("code") == "management_dispatch_required":
+                return _defer_management_dispatch(queue_id, expected, step, result)
             # A native run id is only a locator. The fresh graph and its actual effect decide completion.
             run_id = result.get("id") if isinstance(result, dict) else None
             if type(run_id) is int and run_id > 0:
@@ -536,6 +670,10 @@ def dispatch_employee_step(step: str, employee: str, task: str, context: dict) -
                     assert row is not None
                     cast(Any, row).dispatched_run_id = str(run_id)
                     db.commit()
+        with get_session_factory()() as db:
+            queue = db.get(PendingBriefTask, queue_id)
+            if queue is not None and queue.status == "awaiting_host":
+                return cast(dict[str, Any], _read_handoff(db, queue, expected, step))
         return cast(dict[str, Any], _readback(queue_id, expected, step))
     except RECOVERABLE_ERRORS + (HTTPException, InvalidSignature) as exc:
         return {

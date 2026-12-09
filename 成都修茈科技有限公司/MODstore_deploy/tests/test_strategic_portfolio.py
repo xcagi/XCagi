@@ -916,9 +916,17 @@ def test_google_enforces_output_cap_and_accounts_thinking_tokens(monkeypatch):
                 status_code=200,
                 text=json.dumps(
                     {
-                        "candidates": [{"content": {"parts": [
-                            {"text": "private draft", "thought": True}, {"text": "done"}
-                        ]}, "finishReason": "STOP"}],
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {"text": "private draft", "thought": True},
+                                        {"text": "done"},
+                                    ]
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
                         "usageMetadata": {
                             "promptTokenCount": 10,
                             "candidatesTokenCount": 3,

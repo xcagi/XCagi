@@ -487,8 +487,20 @@ def _scheduler_sqlstate(exc: BaseException) -> str:
     original = getattr(exc, "orig", None)
     code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
     if isinstance(code, str) and code in {
-        "08001", "08003", "08006", "23505", "25006", "40001", "40P01", "42501", "42703",
-        "42P01", "53300", "55P03", "57014", "57P01",
+        "08001",
+        "08003",
+        "08006",
+        "23505",
+        "25006",
+        "40001",
+        "40P01",
+        "42501",
+        "42703",
+        "42P01",
+        "53300",
+        "55P03",
+        "57014",
+        "57P01",
     }:
         return code
     return "unknown"
@@ -610,7 +622,9 @@ def get_runtime_status(
     except RECOVERABLE_ERRORS as exc:
         logger.error(
             "get_runtime_status 读取失败: error_type=%s stage=%s sqlstate=%s",
-            public_exception_type(exc), stage, _scheduler_sqlstate(exc),
+            public_exception_type(exc),
+            stage,
+            _scheduler_sqlstate(exc),
         )
         return {
             "generated_at": now.isoformat(),

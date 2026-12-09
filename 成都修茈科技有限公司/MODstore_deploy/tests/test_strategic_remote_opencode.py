@@ -187,7 +187,7 @@ def test_existing_actions_controller_real_opencode_sdk_sql_and_native_artifact(
     env = {
         **os.environ,
         "REPORT_LOOPBACK": f"http://127.0.0.1:{sock.getsockname()[1]}",
-        "REPORT_RUNTIME_TOOLS": str(root / "FHD/scripts/autonomy/runtime_tools"),
+        "REPORT_RUNTIME_TOOLS": str(root / "xc/scripts/autonomy/runtime_tools"),
     }
     try:
         result = subprocess.run(

@@ -488,9 +488,10 @@ def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(tmp_path
 
     archived_at = "2026-08-12T12:01:00+00:00"
     # Applying the cancel command alone does not persist the run's terminal state.
-    assert process_two_repo.archive_task(
-        user_id="u1", task_id="task-xg-5003", archived_at=archived_at
-    ) is None
+    assert (
+        process_two_repo.archive_task(user_id="u1", task_id="task-xg-5003", archived_at=archived_at)
+        is None
+    )
     restored.status = "cancelled"
     restored.add_event("run.cancelled", "cancelled")
     restored_repo.save(restored)
@@ -701,6 +702,10 @@ def test_run_scopes_reads_json_projection_and_observes_saves(tmp_path) -> None:
         scopes = repo.list_run_scopes(user_id="owner")
         assert scopes["task-2"] == [("owner", "t2", "")]
         assert scopes["task-1"] == [("owner", "t1", "m1")]
+        assert repo.list_run_scopes(user_id="owner", task_ids={"task-1"}) == {
+            "task-1": [("owner", "t1", "m1")]
+        }
+        assert repo.list_run_scopes(user_id="owner", task_ids=set()) == {}
     finally:
         engine.dispose()
 
@@ -789,6 +794,9 @@ def test_sql_task_query_preserves_metadata_identity(tmp_path, task_id) -> None:
         assert repo.list_run_scopes(user_id="owner") == (
             {expected: [("owner", "tenant-1", "other-mod")]} if expected else {}
         )
+        assert repo.list_run_scopes(user_id="owner", task_ids={expected}) == (
+            {expected: [("owner", "tenant-1", "other-mod")]} if expected else {}
+        )
         assert repo.recent_task_refs(user_id="owner", tenant_id="tenant-1") == (
             [(run.run_id, expected, "tenant-1")] if expected else []
         )
@@ -834,6 +842,9 @@ def test_sql_projection_preserves_existing_scope_for_nonfinite_run_data(tmp_path
         assert repo.list_run_scopes(user_id="owner") == {
             "safe": [("owner", "tenant-1", "allowed-mod")],
             "restricted": [("owner", "tenant-1", "other-mod")],
+        }
+        assert repo.list_run_scopes(user_id="owner", task_ids={"restricted"}) == {
+            "restricted": [("owner", "tenant-1", "other-mod")]
         }
         assert _visible_scoped_task_ids(repo, "owner") == ["safe"]
         assert [

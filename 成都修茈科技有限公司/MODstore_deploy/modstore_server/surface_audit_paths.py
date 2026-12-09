@@ -26,7 +26,7 @@ def repo_root() -> Path:
     repo = (os.environ.get("MODSTORE_REPO_ROOT") or "").strip()
     if repo:
         path = Path(repo).expanduser().resolve()
-        if (path / "FHD").is_dir():
+        if (path / "xc" / "app").is_dir() or (path / "FHD").is_dir():
             return path
     try:
         from modstore_server.daily_digest import _repo_root as root_fn
@@ -44,10 +44,14 @@ def fhd_root() -> Path:
     if explicit:
         candidates.append(Path(explicit).expanduser().resolve())
     mono = (os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
-    if mono:
-        candidates.append(Path(mono).expanduser().resolve() / "FHD")
+    roots = [Path(mono).expanduser().resolve()] if mono else []
     root = repo_root()
-    candidates.extend((root / "FHD", root.parent / "FHD"))
+    roots.extend((root, root.parent))
+    for parent in roots:
+        current = parent / "xc"
+        if (current / "app").is_dir():
+            candidates.append(current)
+        candidates.append(parent / "FHD")
     for fhd in candidates:
         if fhd.is_dir():
             return fhd

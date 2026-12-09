@@ -1176,9 +1176,7 @@ class SQLAlchemyAgentRunRepository:
         with self.transaction() as db:
             # Dispatch/recovery take the queue fence before the run. Historical runs
             # may predate the queue schema or have no execution row.
-            has_queue = inspect(db.connection()).has_table(
-                AgentTaskExecutionRecord.__tablename__
-            )
+            has_queue = inspect(db.connection()).has_table(AgentTaskExecutionRecord.__tablename__)
             if has_queue:
                 db.query(AgentTaskExecutionRecord).filter_by(run_id=run.run_id).update(
                     {AgentTaskExecutionRecord.updated_at: AgentTaskExecutionRecord.updated_at},
@@ -1204,7 +1202,11 @@ class SQLAlchemyAgentRunRepository:
                     queue.park_unclaimed_in_session(db, run.run_id)
                 elif current_worker_execution_repository() is None:
                     queue._transition(
-                        run.run_id, "cancelled", error_code="cancelled", session=db, expected_run=run
+                        run.run_id,
+                        "cancelled",
+                        error_code="cancelled",
+                        session=db,
+                        expected_run=run,
                     )
             if saved and command is not None and command.status == "requested":
                 command.status = "applied"
@@ -1312,7 +1314,11 @@ class SQLAlchemyAgentRunRepository:
         )
         record = db.get(AgentRunRecord, run.run_id, populate_existing=True)
         previous = self._record_to_run(record) if record is not None else None
-        if run.status == "waiting_user" or previous and previous.status in {"waiting_user", "blocked"}:
+        if (
+            run.status == "waiting_user"
+            or previous
+            and previous.status in {"waiting_user", "blocked"}
+        ):
             from app.application.agent_orchestrator.clarification import ClarificationAnswerError
             from app.application.agent_orchestrator.clarification_deadlines import (
                 guard_answer,
@@ -1320,8 +1326,11 @@ class SQLAlchemyAgentRunRepository:
             )
 
             if previous is not None:
-                if (previous.final_output.get("error_code") == "input_expired"
-                        and run.status not in {"blocked", "cancelled"} and not allow_plan_revision):
+                if (
+                    previous.final_output.get("error_code") == "input_expired"
+                    and run.status not in {"blocked", "cancelled"}
+                    and not allow_plan_revision
+                ):
                     raise ClarificationAnswerError("原补答已到期，请重新发起或核对原任务")
                 if guard_answer(db, previous, run, now=utc_now_iso()) and control_stops_execution(
                     self._latest_control_record(db, previous.run_id)
@@ -1443,7 +1452,9 @@ class SQLAlchemyAgentRunRepository:
         with self._session_scope(read_only=True) as db:
             runs = {}
             for offset in range(0, len(ids), 200):
-                rows = db.query(AgentRunRecord).filter(AgentRunRecord.run_id.in_(ids[offset : offset + 200]))
+                rows = db.query(AgentRunRecord).filter(
+                    AgentRunRecord.run_id.in_(ids[offset : offset + 200])
+                )
                 for row in rows:
                     runs[row.run_id] = self._record_to_run(row)
             return runs
@@ -1523,9 +1534,7 @@ class SQLAlchemyAgentRunRepository:
             if include_legacy_identity:
                 identity = or_(identity, AgentRunRecord.run_id == wanted_task)
             query = query.filter(identity)
-        records = query.order_by(
-            AgentRunRecord.created_at.asc(), AgentRunRecord.run_id.asc()
-        ).all()
+        records = query.order_by(AgentRunRecord.created_at.asc(), AgentRunRecord.run_id.asc()).all()
         runs: list[AgentRun] = []
         for record in records:
             run = self._record_to_run(record)
@@ -1547,8 +1556,12 @@ class SQLAlchemyAgentRunRepository:
         with self._session_scope(read_only=True) as db:
             return db.get_bind()
 
-    def list_run_scopes(self, *, user_id: str) -> dict[str, list[tuple[str, str, str]]]:
-        """Read current authorization scopes without hydrating unrelated payload fields."""
+    def list_run_scopes(
+        self, *, user_id: str, task_ids: set[str] | None = None
+    ) -> dict[str, list[tuple[str, str, str]]]:
+        """Read authorization scopes, including all attempts of each requested task."""
+        if task_ids is not None and not task_ids:
+            return {}
         user_id = str(user_id or "")
         self._ensure_schema()
         scopes: dict[str, list[tuple[str, str, str]]] = {}
@@ -1557,21 +1570,29 @@ class SQLAlchemyAgentRunRepository:
 
             if db.get_bind().dialect.name == "sqlite":
                 # 只解析任务归属字段，避免构建每条运行的完整对象。
-                rows = (
-                    db.query(
-                        AgentRunRecord.run_id,
-                        *_sqlite_identity_columns(
-                            AgentRunRecord.payload_json,
-                            "$.user_id",
-                            _TASK_ID_PATH,
-                            _TENANT_PATH,
-                            _MOD_PATH,
+                column = AgentRunRecord.payload_json
+                query = db.query(
+                    AgentRunRecord.run_id,
+                    *_sqlite_identity_columns(
+                        column, "$.user_id", _TASK_ID_PATH, _TENANT_PATH, _MOD_PATH
+                    ),
+                ).filter(AgentRunRecord.user_id == user_id)
+                if task_ids is not None:
+                    # Keep non-strict JSON and ambiguous scalar identities for the
+                    # existing Python mapper; only reject definite text mismatches.
+                    query = query.filter(
+                        case(
+                            (
+                                func.json_valid(column) == 1,
+                                or_(
+                                    func.json_extract(column, _TASK_ID_PATH).in_(sorted(task_ids)),
+                                    func.json_type(column, _TASK_ID_PATH).not_in(("text", "null")),
+                                ),
+                            ),
+                            else_=True,
                         )
                     )
-                    .filter(AgentRunRecord.user_id == user_id)
-                    .all()
-                )
-                for row in rows:
+                for row in query.yield_per(100):
                     if row.identity_json is None:
                         run = self._record_to_run(row)
                         if run is None or not (task_id := _explicit_task_id(run)):
@@ -1581,14 +1602,19 @@ class SQLAlchemyAgentRunRepository:
                         raw_user, raw_task, raw_tenant, raw_mod = json.loads(row.identity_json)
                         task_id = str(raw_task or "")
                         scope = (str(raw_user or ""), str(raw_tenant or ""), str(raw_mod or ""))
-                    if task_id:
+                    if task_id and (task_ids is None or task_id in task_ids):
                         scopes.setdefault(task_id, []).append(scope)
                 return scopes
-        for run in self.list_task_runs_for_user(user_id=user_id):
-            if task_id := _explicit_task_id(run):
-                scopes.setdefault(task_id, []).append(
-                    (run.user_id, tenant_id_of_run(run), mod_id_of_run(run))
-                )
+            # Preserve the non-SQLite mapper, but avoid hydrating all rows at once.
+            records = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == user_id)
+            for record in records.yield_per(100):
+                run = self._record_to_run(record)
+                if run is None or not (task_id := _explicit_task_id(run)):
+                    continue
+                if task_ids is None or task_id in task_ids:
+                    scopes.setdefault(task_id, []).append(
+                        (run.user_id, tenant_id_of_run(run), mod_id_of_run(run))
+                    )
         return scopes
 
     def recent_task_refs(

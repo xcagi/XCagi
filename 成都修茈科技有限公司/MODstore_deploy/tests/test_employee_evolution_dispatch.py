@@ -7,6 +7,7 @@ import json
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.fernet import Fernet
@@ -15,9 +16,14 @@ from fastapi.testclient import TestClient
 
 from modstore_server import employee_autonomy_service
 from modstore_server.admin_employee_autonomy_api import router
-from modstore_server.api.deps import require_admin
+from modstore_server.api.deps import get_current_user, require_admin
 from modstore_server.duty_workforce_contracts import load_reviewed_duty_manifest
-from modstore_server.employee_evolution_dispatch import CuratorCandidateDenied, _candidate_archive
+from modstore_server.employee_evolution_dispatch import (
+    CuratorCandidateDenied,
+    _candidate_archive,
+    curator_dispatch_target,
+    execute_approved_evolution,
+)
 from modstore_server.employee_runtime import parse_employee_config_v2
 from modstore_server.integrations.repository_packages import load_repository_module
 from modstore_server.models import (
@@ -45,11 +51,7 @@ def test_candidate_rejects_changes_to_structured_prompt_prefix(tmp_path):
         _candidate_archive(source, hashlib.sha256(source.read_bytes()).hexdigest(), record)
 
 
-@pytest.mark.parametrize("legacy_dispatched", [False, True])
-@pytest.mark.parametrize("structured", [False, True, "legacy"])
-def test_operator_approval_executes_real_curator_and_reads_private_candidate(
-    tmp_path, monkeypatch, legacy_dispatched, structured
-):
+def _evolution_case(tmp_path, monkeypatch, structured=False, legacy=False):
     repo = Path(__file__).resolve().parents[3]
     catalog = tmp_path / "catalog"
     runtime = tmp_path / "runtime"
@@ -66,6 +68,16 @@ def test_operator_approval_executes_real_curator_and_reads_private_candidate(
     monkeypatch.setattr(
         "modstore_server.employee_collab_reporter.report_suggestion_dispatched",
         lambda **kwargs: reports.append(kwargs["suggestion_id"]),
+    )
+
+    def forbidden_execution(*args, **kwargs):
+        pytest.fail("the standalone store cannot execute a formal management employee")
+
+    monkeypatch.setattr(
+        "modstore_server.employee_executor._action_direct_python", forbidden_execution
+    )
+    monkeypatch.setattr(
+        "modstore_server.employee_executor.execute_employee_task", forbidden_execution
     )
     init_db()
     employee_id = "doc-knowledge-curator"
@@ -88,14 +100,22 @@ def test_operator_approval_executes_real_curator_and_reads_private_candidate(
         source.writestr(f"{employee_id}/backend/employees/worker.py", b"# retained runtime")
         source.writestr("META-INF/signature.json", b"signature for the original manifest")
     original = artifact.read_bytes()
+    target = curator_dispatch_target()
     with get_session_factory()() as db:
         admin = User(username="evolution-admin", password_hash="test", is_admin=True)
         suggestion = EmployeeSuggestion(
             source_employee_id="evolution-engine",
-            target_employee_ids_json='["employee-pack-curator"]',
+            target_employee_ids_json=json.dumps(
+                ["employee-pack-curator"] if legacy else [target["employee_id"]]
+            ),
             kind="employee_evolution",
             payload_json=json.dumps(
-                {"employee_id": employee_id, "prompt_before": before, "prompt_after": after}
+                {
+                    "employee_id": employee_id,
+                    "prompt_before": before,
+                    "prompt_after": after,
+                    **({} if legacy else {"management_skill_id": target["management_skill_id"]}),
+                }
             ),
             risk_level="medium",
         )
@@ -116,22 +136,53 @@ def test_operator_approval_executes_real_curator_and_reads_private_candidate(
         )
         db.flush()
         suggestion_id, admin_id = suggestion.id, admin.id
-        db.add(
-            EmployeeEvolutionRecord(
-                employee_id=employee_id,
-                created_suggestion_id=suggestion_id,
-                prompt_before=before,
-                prompt_after=after,
-            )
+        record = EmployeeEvolutionRecord(
+            employee_id=employee_id,
+            created_suggestion_id=suggestion_id,
+            prompt_before=before,
+            prompt_after=after,
         )
+        db.add(record)
+        db.flush()
+        record_id = record.id
         db.commit()
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_admin] = lambda: User(id=admin_id, is_admin=True)
+    return SimpleNamespace(
+        app=app,
+        suggestion_id=suggestion_id,
+        record_id=record_id,
+        admin_id=admin_id,
+        employee_id=employee_id,
+        before=before,
+        after=after,
+        agent=agent,
+        artifact=artifact,
+        original=original,
+        runtime=runtime,
+        events=events,
+        reports=reports,
+        route=f"/api/admin/employee-autonomy/suggestions/{suggestion_id}",
+    )
+
+
+@pytest.mark.parametrize("legacy_state", [None, "pending", "dispatched"])
+@pytest.mark.parametrize("structured", [False, True, "legacy"])
+def test_operator_approval_retains_original_candidate_for_management_handoff(
+    tmp_path, monkeypatch, legacy_state, structured
+):
+    state = _evolution_case(tmp_path, monkeypatch, structured, legacy=legacy_state is not None)
+    suggestion_id, admin_id = state.suggestion_id, state.admin_id
+    employee_id, after, agent = state.employee_id, state.after, state.agent
+    artifact, original, runtime = state.artifact, state.original, state.runtime
     assert employee_autonomy_service.dispatch_suggestion(
         suggestion_id, force_approve_if_needed=True
     ) == {
         "ok": False,
         "error": "curator_approval_required",
     }
-    if legacy_dispatched:
+    if legacy_state == "dispatched":
         with get_session_factory()() as db:
             row = db.get(EmployeeSuggestion, suggestion_id)
             row.approved_by_user_id = admin_id
@@ -139,21 +190,39 @@ def test_operator_approval_executes_real_curator_and_reads_private_candidate(
             row.status = "dispatched"
             row.created_task_ids_json = '["employee-pack-curator"]'
             db.commit()
-        assert employee_autonomy_service.dispatch_pending_suggestions()["ok_count"] == 1
+        dispatched = employee_autonomy_service.dispatch_pending_suggestions()
+        assert dispatched["pending_count"] == 1 and dispatched["ok_count"] == 0
+        assert dispatched["errors"] == []
         assert employee_autonomy_service.dispatch_pending_suggestions()["processed"] == 0
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[require_admin] = lambda: User(id=admin_id, is_admin=True)
-    with TestClient(app) as client:
+    with TestClient(state.app) as client:
         route = f"/api/admin/employee-autonomy/suggestions/{suggestion_id}/approve"
+        if legacy_state != "dispatched":
+            assert client.get(state.route + "/handoff").status_code == 409
         response = client.post(route, json={"dispatch_now": True})
-        assert response.status_code == 200, response.json()
+        assert response.status_code == 202, response.json()
         receipt = response.json()
+        assert receipt["ok"] is False and receipt["status"] == "awaiting_host"
         assert client.post(route, json={"dispatch_now": True}).json() == receipt
+        read_approved = client.post(route, json={"dispatch_now": False})
+        assert read_approved.status_code == 202 and read_approved.json() == receipt
+        assert client.get(state.route + "/handoff").json() == receipt
+        batch = client.post(
+            "/api/admin/employee-autonomy/suggestions/batch-review",
+            json={"ids": [suggestion_id], "action": "approve", "dispatch_now": True},
+        ).json()
+        assert batch["success"] == 0 and batch["pending_count"] == 1 and batch["failed"] == 0
+        assert batch["handoffs"] == [receipt]
+        without_dispatch = client.post(
+            "/api/admin/employee-autonomy/suggestions/batch-review",
+            json={"ids": [suggestion_id], "action": "approve", "dispatch_now": False},
+        ).json()
+        assert without_dispatch["success"] == 0 and without_dispatch["handoffs"] == [receipt]
 
+    assert employee_autonomy_service.dispatch_pending_suggestions()["processed"] == 0
     assert receipt["signature_status"] == "awaiting_release_signature"
-    assert events.count("employee.suggestion.dispatched") == 1
-    assert reports == [suggestion_id]
+    assert receipt["employee_id"] == "employee-interview-assistant"
+    assert receipt["management_skill_id"] == "employee-pack-curator"
+    assert state.events.count("employee.suggestion.dispatched") == 0 and state.reports == []
     assert artifact.read_bytes() == original
     private = load_repository_module("retort_engine.secure_artifacts")
     evidence = private.read_private_json(runtime / receipt["artifact_ref"], allow_legacy=False)
@@ -171,20 +240,169 @@ def test_operator_approval_executes_real_curator_and_reads_private_candidate(
             )
         assert staged.read(f"{employee_id}/backend/employees/worker.py") == b"# retained runtime"
         assert "META-INF/signature.json" not in staged.namelist()
-    audit = json.loads(base64.b64decode(evidence["files"]["receipt.json"]))["audit"]
-    assert audit["meta"]["employee_id"] == "employee-pack-curator"
-    assert audit["ready_for_packaging"] is True
+    saved = json.loads(base64.b64decode(evidence["files"]["receipt.json"]))
+    assert saved["handoff"] == receipt and "audit" not in saved
+    assert saved["source_pack"]["sha256"] == hashlib.sha256(original).hexdigest()
+    fields = receipt["host_task_fields"]
+    assert fields["task_id"] == receipt["task_id"]
+    assert fields["params"]["employee_id"] == receipt["employee_id"]
+    assert fields["params"]["input"]["manifest"] == actual_manifest
+    assert fields["params"]["input"]["management_skill_id"] == receipt["management_skill_id"]
+    assert fields["params"]["input"]["management_source_ref"] == receipt["source_record"]
+    assert fields["runtime_context"] == {"source": "admin_employee_workspace"}
+    assert "_actor_authorization" not in json.dumps(fields)
+    assert "_trusted_duty_contract_execution" not in json.dumps(fields)
     with get_session_factory()() as db:
         row = db.get(EmployeeSuggestion, suggestion_id)
-        assert row.status == "done"
-        assert row.created_task_ids_json == json.dumps([receipt["metric_id"]])
-        metric = db.get(EmployeeExecutionMetric, receipt["metric_id"])
-        assert metric.status == "success"
-        assert metric.task == f"employee-evolution:{suggestion_id}"
-        assert db.query(EmployeeExecutionMetric).count() == 1
+        assert row.status == "awaiting_host" and row.approved_by_user_id == admin_id
+        assert receipt["source_record"]["approved_at"] == row.approved_at.isoformat()
+        assert receipt["source_record"]["evolution_record_id"] == state.record_id
+        assert receipt["source_record"]["original_dispatch_refs"] == json.loads(
+            row.created_task_ids_json
+        )
+        assert db.query(EmployeeExecutionMetric).count() == 0
+        second_admin = User(username="other-admin", password_hash="test", is_admin=True)
+        db.add(second_admin)
+        db.flush()
+        second_id = second_admin.id
+        db.commit()
+    retained = (runtime / receipt["artifact_ref"]).read_bytes()
+    assert (
+        employee_autonomy_service.approve_suggestion(suggestion_id, approved_by_user_id=second_id)
+        == receipt
+    )
+    assert (runtime / receipt["artifact_ref"]).read_bytes() == retained
     (runtime / receipt["artifact_ref"]).unlink()
     assert employee_autonomy_service.approve_suggestion(
         suggestion_id, approved_by_user_id=admin_id
-    ) == {"ok": False, "error": "curator_receipt_unverified"}
+    ) == {"ok": False, "error": "curator_handoff_unverified"}
+    assert not (runtime / receipt["artifact_ref"]).exists()
     with get_session_factory()() as db:
-        assert db.query(EmployeeExecutionMetric).count() == 1
+        assert db.get(EmployeeSuggestion, suggestion_id).status == "awaiting_host"
+        assert db.query(EmployeeExecutionMetric).count() == 0
+
+
+@pytest.mark.parametrize(
+    "mutation", ["source_bytes", "source_record", "wrong_target", "wrong_skill", "revoked"]
+)
+def test_handoff_rejects_changed_source_or_authority(tmp_path, monkeypatch, mutation):
+    state = _evolution_case(tmp_path, monkeypatch)
+    employee_autonomy_service.approve_suggestion(
+        state.suggestion_id, approved_by_user_id=state.admin_id, dispatch_now=False
+    )
+    if mutation == "source_bytes":
+        state.artifact.write_bytes(state.original + b"changed")
+    else:
+        with get_session_factory()() as db:
+            suggestion = db.get(EmployeeSuggestion, state.suggestion_id)
+            if mutation == "source_record":
+                db.get(EmployeeEvolutionRecord, state.record_id).prompt_after = "unapproved change"
+            elif mutation == "wrong_target":
+                suggestion.target_employee_ids_json = '["site-content-editor"]'
+            elif mutation == "wrong_skill":
+                payload = json.loads(suggestion.payload_json)
+                payload["management_skill_id"] = "seo-sitemap-curator"
+                suggestion.payload_json = json.dumps(payload)
+            else:
+                db.get(User, state.admin_id).is_admin = False
+            db.commit()
+    denied = execute_approved_evolution(state.suggestion_id)
+    assert denied["ok"] is False and "host_task_fields" not in denied
+    assert denied["error"] == {
+        "source_bytes": "installed_pack_archive_unavailable",
+        "source_record": "evolution_record_mismatch",
+    }.get(mutation, "curator_approval_required")
+    assert not list(state.runtime.rglob("*.json"))
+    with get_session_factory()() as db:
+        assert db.query(EmployeeExecutionMetric).count() == 0
+        assert db.get(EmployeeSuggestion, state.suggestion_id).status == "approved"
+
+
+@pytest.mark.parametrize(
+    "mutation", ["receipt", "candidate", "approval", "missing_approver", "missing_time", "revoked"]
+)
+def test_pending_readback_rejects_changed_original_without_repreparing(
+    tmp_path, monkeypatch, mutation
+):
+    state = _evolution_case(tmp_path, monkeypatch)
+    receipt = employee_autonomy_service.approve_suggestion(
+        state.suggestion_id, approved_by_user_id=state.admin_id
+    )
+    evidence_path = state.runtime / receipt["artifact_ref"]
+    if mutation == "candidate":
+        private = load_repository_module("retort_engine.secure_artifacts")
+        evidence = private.read_private_json(evidence_path, allow_legacy=False)
+        evidence["files"]["candidate.xcemp"] = base64.b64encode(state.original).decode()
+        private.write_private_json(evidence_path, evidence)
+    else:
+        with get_session_factory()() as db:
+            suggestion = db.get(EmployeeSuggestion, state.suggestion_id)
+            if mutation == "receipt":
+                payload = json.loads(suggestion.payload_json)
+                payload["curator_handoff"]["source_record"]["source_sha256"] = "0" * 64
+                suggestion.payload_json = json.dumps(payload)
+            elif mutation == "approval":
+                suggestion.approved_at = datetime(2025, 1, 1)
+            elif mutation == "missing_approver":
+                suggestion.approved_by_user_id = None
+            elif mutation == "missing_time":
+                suggestion.approved_at = None
+            else:
+                db.get(User, state.admin_id).is_admin = False
+            db.commit()
+    with get_session_factory()() as db:
+        row = db.get(EmployeeSuggestion, state.suggestion_id)
+        approved_by, approved_at = row.approved_by_user_id, row.approved_at
+    retained = evidence_path.read_bytes()
+    with TestClient(state.app) as client:
+        response = client.get(state.route + "/handoff")
+        assert response.status_code == 409
+        assert response.json()["detail"] in {
+            "curator_handoff_unverified",
+            "curator_approval_required",
+        }
+        for dispatch_now in (True, False):
+            assert (
+                client.post(
+                    state.route + "/approve", json={"dispatch_now": dispatch_now}
+                ).status_code
+                == 400
+            )
+    assert evidence_path.read_bytes() == retained
+    assert employee_autonomy_service.dispatch_pending_suggestions()["processed"] == 0
+    with get_session_factory()() as db:
+        assert db.query(EmployeeExecutionMetric).count() == 0
+        assert db.get(EmployeeSuggestion, state.suggestion_id).status == "awaiting_host"
+        row = db.get(EmployeeSuggestion, state.suggestion_id)
+        assert (row.approved_by_user_id, row.approved_at) == (approved_by, approved_at)
+
+
+def test_candidate_integrity_still_rejects_wrong_identity_and_baseline(tmp_path, monkeypatch):
+    state = _evolution_case(tmp_path, monkeypatch)
+    with get_session_factory()() as db:
+        record = db.get(EmployeeEvolutionRecord, state.record_id)
+        with pytest.raises(CuratorCandidateDenied, match="employee_pack_source_integrity_failed"):
+            _candidate_archive(state.artifact, "0" * 64, record)
+        original = record.prompt_before
+        record.prompt_before = "a different original prompt"
+        with pytest.raises(CuratorCandidateDenied, match="employee_pack_baseline_changed"):
+            _candidate_archive(state.artifact, hashlib.sha256(state.original).hexdigest(), record)
+        record.prompt_before = original
+        manifest = load_reviewed_duty_manifest(state.employee_id)
+        manifest["id"] = "unapproved-employee"
+        changed = tmp_path / "wrong-employee.xcemp"
+        with zipfile.ZipFile(changed, "w") as archive:
+            archive.writestr(f"{state.employee_id}/manifest.json", json.dumps(manifest))
+        with pytest.raises(CuratorCandidateDenied, match="employee_pack_identity_mismatch"):
+            _candidate_archive(changed, hashlib.sha256(changed.read_bytes()).hexdigest(), record)
+    assert state.artifact.read_bytes() == state.original
+
+
+def test_handoff_read_requires_real_admin_dependency(tmp_path, monkeypatch):
+    state = _evolution_case(tmp_path, monkeypatch)
+    state.app.dependency_overrides.pop(require_admin)
+    state.app.dependency_overrides[get_current_user] = lambda: User(id=99, is_admin=False)
+    with TestClient(state.app) as client:
+        assert client.get(state.route + "/handoff").status_code == 403
+    with get_session_factory()() as db:
+        assert db.get(EmployeeSuggestion, state.suggestion_id).status == "pending"

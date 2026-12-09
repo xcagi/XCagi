@@ -24,15 +24,24 @@ from modstore_server.customer_service_tools import begin_immediate_write
 from modstore_server.db.enterprise_solutions import EnterpriseSolution
 from modstore_server.db.identity import LandingContactSubmission, User
 from modstore_server.db.work_orders import WorkOrderEvent
-from modstore_server.enterprise_solution_manifest import SolutionManifest, WorkspaceReport, workspace_package_rights
+from modstore_server.enterprise_solution_manifest import (
+    ReadyItem,
+    SolutionManifest,
+    WorkspaceReport,
+    workspace_package_rights,
+)
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
-from modstore_server.solution_manifest import WorkflowTooLarge
-from modstore_server.production_line_business import BusinessScope, MissingEvidence, accepted_prospect_quote
+from modstore_server.production_line_business import (
+    BusinessScope,
+    MissingEvidence,
+    accepted_prospect_quote,
+)
 from modstore_server.public_contact_payloads import format_contact_audit_code
+from modstore_server.solution_customer_followup import router as customer_followup_router
+from modstore_server.solution_manifest import WorkflowTooLarge
+from modstore_server.solution_reception import review_questionnaire, verified_solution_reception
 from modstore_server.work_order_api import _append_event
 from modstore_server.work_order_core import derive_wo_id
-from modstore_server.solution_customer_followup import router as customer_followup_router
-from modstore_server.solution_reception import review_questionnaire, verified_solution_reception
 
 
 def _private_response(response: Response) -> None:
@@ -92,7 +101,7 @@ def _state(plan: EnterpriseSolution) -> str:
     if plan.revoked_at:
         return "revoked"
     if plan.code_hash:
-        return "expired" if plan.expires_at <= _now() else "issued"
+        return "expired" if plan.expires_at is None or plan.expires_at <= _now() else "issued"
     return "authorized" if plan.authorized_at else "approved"
 
 
@@ -139,9 +148,16 @@ def _view(db: Session, plan: EnterpriseSolution, *, for_update=False, with_acces
     recorded = snapshot.get("approved_quote")
     if not valid_review or "approved_quote" in snapshot:
         current = None
-        if isinstance(recorded, dict) and type(recorded.get("ticket_id")) is int and recorded["ticket_id"] > 0:
-            scope = BusinessScope(landing_contact_id=plan.landing_contact_id, customer_user_id=plan.market_user_id,
-                                  ticket_id=recorded["ticket_id"])
+        if (
+            isinstance(recorded, dict)
+            and type(recorded.get("ticket_id")) is int
+            and recorded["ticket_id"] > 0
+        ):
+            scope = BusinessScope(
+                landing_contact_id=plan.landing_contact_id,
+                customer_user_id=plan.market_user_id,
+                ticket_id=recorded["ticket_id"],
+            )
             try:
                 current = accepted_prospect_quote(db, scope, for_update=for_update)
             except MissingEvidence:
@@ -211,7 +227,7 @@ def _eligible(db: Session, user: User | None, subject: str) -> bool:
 
 def _check_target(db: Session, owner_id: int, subject: str) -> User:
     target = db.scalar(select(User).where(User.id == owner_id).with_for_update())
-    if not _eligible(db, target, subject):
+    if target is None or not _eligible(db, target, subject):
         raise HTTPException(403, "目标账号需要已核验的同一企业主体和有效企业桌面权益")
     return target
 
@@ -223,9 +239,13 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
         raise HTTPException(422, "无效的分页位置")
     query = (
         select(LandingContactSubmission, EnterpriseSolution)
-        .outerjoin(EnterpriseSolution, EnterpriseSolution.landing_contact_id == LandingContactSubmission.id)
-        .where(LandingContactSubmission.source.in_(("solutions", "cs_intake")),
-               EnterpriseSolution.redeemed_at.is_(None))
+        .outerjoin(
+            EnterpriseSolution, EnterpriseSolution.landing_contact_id == LandingContactSubmission.id
+        )
+        .where(
+            LandingContactSubmission.source.in_(("solutions", "cs_intake")),
+            EnterpriseSolution.redeemed_at.is_(None),
+        )
     )
     if before:
         query = query.where(LandingContactSubmission.id < before)
@@ -247,18 +267,24 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
             if plan_stage not in {"approved", "awaiting_quote_review"}:
                 continue
         pending.append((lead.id, order, plan_stage))
-    events = {}
+    events: dict[str, set[str]] = {}
     if pending:
-        for order, event in db.execute(select(WorkOrderEvent.wo_id, WorkOrderEvent.event).where(
-            WorkOrderEvent.wo_id.in_([order for _, order, _ in pending]),
-            WorkOrderEvent.source == "solution_reception_host",
-        )):
+        for order, event in db.execute(
+            select(WorkOrderEvent.wo_id, WorkOrderEvent.event).where(
+                WorkOrderEvent.wo_id.in_([order for _, order, _ in pending]),
+                WorkOrderEvent.source == "solution_reception_host",
+            )
+        ):
             events.setdefault(order, set()).add(event)
     items = []
     for sid, order, plan_stage in pending:
         recorded = events.get(order, set())
         stage = "received"
-        for event, name in (("host_claim", "assigned"), ("service_read", "service_reviewed"), ("partner_read", "assessed")):
+        for event, name in (
+            ("host_claim", "assigned"),
+            ("service_read", "service_reviewed"),
+            ("partner_read", "assessed"),
+        ):
             if event in recorded:
                 stage = name
         items.append({"audit_code": format_contact_audit_code(sid), "stage": plan_stage or stage})
@@ -279,16 +305,14 @@ def admin_solution(sid: int, db: MarketDB, admin: Admin):
     reception["requirements"] = lead.message
     reception["confirmed_questionnaire"] = review_questionnaire(db, lead)
     candidates = db.scalars(
-        select(User).where(
-            User.verified_email_sha256 == verified_email_digest(lead.email)
-        )
+        select(User).where(User.verified_email_sha256 == verified_email_digest(lead.email))
     ).all()
     target = None
     if len(candidates) == 1:
         candidate = candidates[0]
-        if candidate.email and verified_email_digest(
-            candidate.email
-        ) == verified_email_digest(lead.email):
+        if candidate.email and verified_email_digest(candidate.email) == verified_email_digest(
+            lead.email
+        ):
             target = {
                 "market_user_id": candidate.id,
                 "enterprise_subject_id": candidate.enterprise_subject_id,
@@ -326,9 +350,7 @@ def approve(
         raise HTTPException(422, "请明确批准已复核的方案及交付范围")
     begin_immediate_write(db)
     lead = db.scalar(
-        select(LandingContactSubmission)
-        .where(LandingContactSubmission.id == sid)
-        .with_for_update()
+        select(LandingContactSubmission).where(LandingContactSubmission.id == sid).with_for_update()
     )
     if lead is None:
         raise HTTPException(404, "找不到原始需求")
@@ -364,12 +386,18 @@ def approve(
         receipt["manifest"] = old_manifest
     manifest_changed = plan is not None and old_manifest != receipt.get("manifest")
     quote_ticket_id = body.quote_ticket_id
-    if manifest_changed and quote_ticket_id is None and "quote_ticket_id" not in body.model_fields_set:
+    if (
+        manifest_changed
+        and quote_ticket_id is None
+        and "quote_ticket_id" not in body.model_fields_set
+    ):
         old_quote = old_snapshot.get("approved_quote")
         if isinstance(old_quote, dict):
             quote_ticket_id = old_quote.get("ticket_id")
     if quote_ticket_id is not None:
-        scope = BusinessScope(landing_contact_id=sid, customer_user_id=target.id, ticket_id=quote_ticket_id)
+        scope = BusinessScope(
+            landing_contact_id=sid, customer_user_id=target.id, ticket_id=quote_ticket_id
+        )
         try:
             receipt["approved_quote"] = accepted_prospect_quote(db, scope, for_update=True)
         except MissingEvidence as exc:
@@ -388,33 +416,60 @@ def approve(
     )
     digest = hashlib.sha256(content.encode()).hexdigest()
     if plan is None:
-        plan = EnterpriseSolution(landing_contact_id=sid, work_order_no=receipt["work_order_id"],
-                                  market_user_id=target.id, enterprise_subject_id=body.enterprise_subject_id)
+        plan = EnterpriseSolution(
+            landing_contact_id=sid,
+            work_order_no=receipt["work_order_id"],
+            market_user_id=target.id,
+            enterprise_subject_id=body.enterprise_subject_id,
+        )
         db.add(plan)
     else:
         previous = _view(db, plan, for_update=True)
-        if previous["status"] != "awaiting_quote_review" and old_snapshot.get("terms_sha256", plan.approval_digest) == digest:
+        if (
+            previous["status"] != "awaiting_quote_review"
+            and old_snapshot.get("terms_sha256", plan.approval_digest) == digest
+        ):
             return {"ok": True, "plan": previous}
         quote_added = previous["pricing_status"] == "pending_quote" and quote_ticket_id is not None
         if manifest_changed and body.expected_approval_digest != plan.approval_digest:
             raise HTTPException(409, "修订配置清单前须确认原方案版本。")
-        if (not (previous["status"] == "awaiting_quote_review" or quote_added or manifest_changed)
-                or plan.market_user_id != target.id or plan.enterprise_subject_id != body.enterprise_subject_id
-                or plan.redeemed_at or plan.summary != body.summary or plan.delivery_scope != body.delivery_scope):
+        if (
+            not (previous["status"] == "awaiting_quote_review" or quote_added or manifest_changed)
+            or plan.market_user_id != target.id
+            or plan.enterprise_subject_id != body.enterprise_subject_id
+            or plan.redeemed_at
+            or plan.summary != body.summary
+            or plan.delivery_scope != body.delivery_scope
+        ):
             raise HTTPException(409, "该原始需求已有不同的正式方案，请核对")
         old_quote = old_snapshot.get("approved_quote")
         old_quote_hash = old_quote.get("quote_sha256") if isinstance(old_quote, dict) else None
         # Returning to identical terms in a later revision still needs fresh consent.
         receipt["terms_sha256"] = digest
         digest = hashlib.sha256(f"{plan.approval_digest}:{digest}".encode()).hexdigest()
-        _append_event(db, commit=False, event={
-            "wo_id": plan.work_order_no, "event": "manifest_revised" if manifest_changed else "quote_revised", "source": "enterprise_solution",
-            "dedup_key": plan.approval_digest,
-            "ref": {"previous_digest": plan.approval_digest, "new_digest": digest,
-                    "approved_by": plan.approved_by, "approved_at": _time(plan.approved_at),
+        _append_event(
+            db,
+            commit=False,
+            event={
+                "wo_id": plan.work_order_no,
+                "event": "manifest_revised" if manifest_changed else "quote_revised",
+                "source": "enterprise_solution",
+                "dedup_key": plan.approval_digest,
+                "ref": {
+                    "previous_digest": plan.approval_digest,
+                    "new_digest": digest,
+                    "approved_by": plan.approved_by,
+                    "approved_at": _time(plan.approved_at),
                     "accepted_at": _time(plan.accepted_at),
-                    "previous_quote_sha256": old_quote_hash if isinstance(old_quote_hash, str) and re.fullmatch(r"[a-f0-9]{64}", old_quote_hash) else None},
-        })
+                    "previous_quote_sha256": (
+                        old_quote_hash
+                        if isinstance(old_quote_hash, str)
+                        and re.fullmatch(r"[a-f0-9]{64}", old_quote_hash)
+                        else None
+                    ),
+                },
+            },
+        )
         plan.authorized_by = plan.authorized_at = plan.revoked_by = plan.revoked_at = None
         plan.code_hash = plan.expires_at = plan.accepted_at = None
     plan.summary = body.summary
@@ -514,9 +569,7 @@ def redeem(body: Redeem, db: MarketDB, user: Customer):
     digest = hashlib.sha256(body.code.encode()).hexdigest()
     plan = db.scalar(
         select(EnterpriseSolution)
-        .where(
-            EnterpriseSolution.code_hash == digest, EnterpriseSolution.market_user_id == user.id
-        )
+        .where(EnterpriseSolution.code_hash == digest, EnterpriseSolution.market_user_id == user.id)
         .with_for_update()
     )
     if plan is None or _state(plan) != "issued":
@@ -544,8 +597,11 @@ def record_configuration(sid: int, body: WorkspaceReport, db: MarketDB, user: Cu
     """Record the owner's desktop observations against the exact redeemed offer."""
     plan = _locked_plan(db, sid, user.id)
     _check_target(db, user.id, plan.enterprise_subject_id)
-    if (not plan.redeemed_at or plan.workspace_life_id != str(body.workspace_life_id)
-            or plan.approval_digest != body.approval_digest):
+    if (
+        not plan.redeemed_at
+        or plan.workspace_life_id != str(body.workspace_life_id)
+        or plan.approval_digest != body.approval_digest
+    ):
         raise HTTPException(409, "工作区或已核销方案版本不一致。")
     manifest = _stored_evidence(plan).get("manifest")
     parsed_manifest = SolutionManifest.model_validate(manifest) if manifest else None
@@ -562,21 +618,35 @@ def record_configuration(sid: int, body: WorkspaceReport, db: MarketDB, user: Cu
     prior_id = str(body.previous_receipt_id) if body.previous_receipt_id else None
     if prior_id != (latest.dedup_key if latest else None):
         raise HTTPException(409, "已有新的配置回执，请重新读取本机状态再回传。")
-    verified_ids = {
-        parsed_manifest.steps[item.step_index].items[item.item_index].package_id
-        for item in body.items if item.status == "verified"
-    }
+    verified_ids: set[str] = set()
+    for item in body.items:
+        if item.status != "verified":
+            continue
+        manifest_item = parsed_manifest.steps[item.step_index].items[item.item_index]
+        if not isinstance(manifest_item, ReadyItem):
+            raise HTTPException(422, "尚未指定制品的项目需保留待确认状态。")
+        verified_ids.add(manifest_item.package_id)
     if verified_ids:
         rights = _current_access(db, plan, parsed_manifest)
         if not all(
-            rights["package_access"].get(mid) and rights["package_install_modes"].get(mid) == "workspace"
+            rights["package_access"].get(mid)
+            and rights["package_install_modes"].get(mid) == "workspace"
             for mid in verified_ids
         ):
-            raise HTTPException(409, "有配置项的版本、权益或安装方式不允许本工作区直接配置，请重新核对。")
-    _append_event(db, commit=False, event={
-        "wo_id": plan.work_order_no, "event": "config_report",
-        "source": "enterprise_solution_desktop", "dedup_key": key, "ref": snapshot,
-    })
+            raise HTTPException(
+                409, "有配置项的版本、权益或安装方式不允许本工作区直接配置，请重新核对。"
+            )
+    _append_event(
+        db,
+        commit=False,
+        event={
+            "wo_id": plan.work_order_no,
+            "event": "config_report",
+            "source": "enterprise_solution_desktop",
+            "dedup_key": key,
+            "ref": snapshot,
+        },
+    )
     db.commit()
     recorded = db.scalar(_reports(plan).where(WorkOrderEvent.dedup_key == key))
     return {"ok": True, "receipt": _report_view(recorded)}

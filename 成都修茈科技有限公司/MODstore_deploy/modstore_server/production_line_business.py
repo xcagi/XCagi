@@ -82,7 +82,9 @@ def _lead(db, scope):
     }
 
 
-def create_prospect_requirement(db, landing_contact_id: int, *, commit: bool = True) -> dict[str, Any]:
+def create_prospect_requirement(
+    db, landing_contact_id: int, *, commit: bool = True
+) -> dict[str, Any]:
     """Reuse the original work-order writer in the intake transaction."""
     from modstore_server.work_order_api import CandidateBody, _create_candidate, _created_facts
 
@@ -106,7 +108,11 @@ def create_prospect_requirement(db, landing_contact_id: int, *, commit: bool = T
 
 
 def _ticket(db, scope, *, for_update=False):
-    ticket = db.get(CustomerServiceTicket, scope.ticket_id, with_for_update=for_update) if scope.ticket_id else None
+    ticket = (
+        db.get(CustomerServiceTicket, scope.ticket_id, with_for_update=for_update)
+        if scope.ticket_id
+        else None
+    )
     _require(
         not scope.landing_contact_id or ticket is not None, "prospect_customer_binding_missing"
     )
@@ -380,8 +386,10 @@ def _accepted_quote_cents(quote):
         cents = payment_amount_cents({"total_amount": quote.get("amount")})
     except (ValueError, ArithmeticError, TypeError) as exc:
         raise MissingEvidence("accepted_original_quote_missing") from exc
-    _require(quote.get("status") == "accepted" and quote.get("quote_no") and cents > 0,
-             "accepted_original_quote_missing")
+    _require(
+        quote.get("status") == "accepted" and quote.get("quote_no") and cents > 0,
+        "accepted_original_quote_missing",
+    )
     return cents
 
 
@@ -391,19 +399,27 @@ def accepted_prospect_quote(db, scope: BusinessScope, *, for_update=False) -> di
 
     try:
         ticket, _ = _ticket(db, scope, for_update=for_update)
-        _require(ticket is not None and ticket.intent == "custom_delivery", "custom_delivery_required")
+        _require(
+            ticket is not None and ticket.intent == "custom_delivery", "custom_delivery_required"
+        )
         evidence = json.loads(ticket.evidence_json or "{}")
         _require(isinstance(evidence, dict), "quote_evidence_invalid")
         quote = custom_delivery_crm(evidence)["quote"]
         cents = _accepted_quote_cents(quote)
         number = quote.get("quote_no")
-        _require(isinstance(number, str) and 0 < len(number.strip()) <= 128 and number.isprintable(), "quote_number_invalid")
+        _require(
+            isinstance(number, str) and 0 < len(number.strip()) <= 128 and number.isprintable(),
+            "quote_number_invalid",
+        )
         currency = str(quote.get("currency") or "").strip()
         _require(re.fullmatch(r"[A-Z]{3}", currency), "quote_currency_missing")
     except (TypeError, AttributeError, KeyError, ArithmeticError, json.JSONDecodeError) as exc:
         raise MissingEvidence("quote_evidence_invalid") from exc
-    return {"ticket_id": ticket.id, "quote_sha256": _digest(quote),
-            "summary": f"{quote['quote_no']} · {currency} {cents // 100}.{cents % 100:02d}"}
+    return {
+        "ticket_id": ticket.id,
+        "quote_sha256": _digest(quote),
+        "summary": f"{quote['quote_no']} · {currency} {cents // 100}.{cents % 100:02d}",
+    }
 
 
 def _observe(db, step_id, scope):

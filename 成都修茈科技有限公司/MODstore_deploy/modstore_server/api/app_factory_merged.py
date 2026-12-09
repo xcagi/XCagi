@@ -348,4 +348,9 @@ def create_app(config: _facade().AppConfig | None = None) -> _facade().FastAPI:
     _facade()._register_core_routes(app, cfg)
     _facade()._register_optional_routes(app, cfg)
     _facade()._register_diagnostics(app)
+    # Prepare lazy router schemas before concurrent first requests can build them.
+    for route in app.routes:
+        route_contexts = getattr(route, "effective_route_contexts", None)
+        if route_contexts is not None:
+            list(route_contexts())
     return app

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,74 @@ from types import SimpleNamespace
 import pytest
 
 from modstore_server import surface_audit_deps as deps
+
+
+@pytest.mark.parametrize("hosts, selected", [("xc", "xc"), ("FHD", "FHD"), ("xc,FHD", "xc")])
+def test_product_configuration_paths_preserve_current_legacy_and_explicit_sources(
+    tmp_path, monkeypatch, hosts, selected
+):
+    from modstore_server import (
+        digest_vibe_line_dispatch,
+        download_release,
+        release_train,
+        runtime_inventory,
+        surface_audit_paths,
+        time_rail_workflow,
+    )
+    from modstore_server.api import host_config_routes
+
+    overrides = {
+        "MODSTORE_DOWNLOAD_RELEASE_JSON": "download_release.json",
+        "MODSTORE_RELEASE_TRAIN_JSON": "release_train.json",
+        "MODSTORE_TIME_RAIL_GRAPH_JSON": "time_rail_workflow_graph.json",
+        "MODSTORE_DUTY_WORK_CONTRACTS_PATH": "duty_employee_work_contracts.json",
+    }
+    for name in (*overrides, "XCAGI_FHD_ROOT", "XCMAX_FHD_ROOT", "MODSTORE_DAILY_FHD_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("MODSTORE_GIT_REPO_ROOT", raising=False)
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(tmp_path))
+    monkeypatch.setenv("MODSTORE_REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        host_config_routes,
+        "__file__",
+        str(tmp_path / "company/market/modstore_server/api/config.py"),
+    )
+    filenames = [
+        *overrides.values(),
+        "six_line_employee_map.json",
+        "runtime_inventory.generated.json",
+    ]
+    for host in (*hosts.split(","), "explicit"):
+        root = tmp_path / host
+        (root / "app").mkdir(parents=True)
+        config = root / "config"
+        (config / "host_profiles").mkdir(parents=True)
+        for name in filenames:
+            (config / name).write_text(
+                json.dumps({"layout": host, "schema": runtime_inventory.SCHEMA})
+            )
+        (config / "host_profiles/_base.json").write_text(json.dumps({"layout": host}))
+
+    expected = tmp_path / selected
+    assert surface_audit_paths.fhd_root() == expected
+    assert host_config_routes._fhd_root() == expected
+    assert host_config_routes._read_json("host_profiles/_base.json")["layout"] == selected
+    assert download_release.ssot_path() == expected / "config/download_release.json"
+    assert release_train.ssot_path() == expected / "config/release_train.json"
+    assert time_rail_workflow.graph_json_path() == expected / "config/time_rail_workflow_graph.json"
+    assert digest_vibe_line_dispatch.load_six_line_employee_map()["layout"] == selected
+    assert runtime_inventory.load_published_runtime_inventory()["layout"] == selected
+
+    explicit = tmp_path / "explicit"
+    for variable, filename in overrides.items():
+        monkeypatch.setenv(variable, str(explicit / "config" / filename))
+    monkeypatch.setenv("XCAGI_FHD_ROOT", str(explicit))
+    assert surface_audit_paths.fhd_root() == explicit
+    assert host_config_routes._fhd_root() == explicit
+    assert download_release.ssot_path() == explicit / "config/download_release.json"
+    assert release_train.ssot_path() == explicit / "config/release_train.json"
+    assert time_rail_workflow.graph_json_path() == explicit / "config/time_rail_workflow_graph.json"
+    assert digest_vibe_line_dispatch.load_six_line_employee_map()["layout"] == "explicit"
 
 
 def test_playwright_install_nonzero_is_a_failure(

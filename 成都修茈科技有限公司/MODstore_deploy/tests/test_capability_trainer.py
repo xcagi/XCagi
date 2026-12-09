@@ -57,9 +57,12 @@ def _ready_discovery(monkeypatch, paths=()):
         ("README.md", set()),
     ],
 )
+@pytest.mark.parametrize("runtime_root", ["xc", "FHD"])
 def test_discover_selects_existing_exam_surfaces_without_exposing_secrets(
-    monkeypatch, path, expected
+    monkeypatch, path, expected, runtime_root
 ):
+    if path.startswith("FHD/"):
+        path = runtime_root + path[3:]
     discovered = _ready_discovery(monkeypatch, [path])
     assert set(discovered["surfaces"]) == expected
     assert discovered["status"] == ("READY" if expected else "NOT_APPLICABLE")
@@ -126,14 +129,31 @@ def test_existing_exam_workflow_uses_protected_main_change_discovery():
 
     root = Path(__file__).resolve().parents[3]
     for path in (
-        root / "FHD/.github/workflows/capability-trainer.yml",
+        root / "xc/.github/workflows/capability-trainer.yml",
         root / ".github/workflows/fhd-capability-trainer.yml",
     ):
         workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         assert workflow["on"]["push"]["branches"] == ["main"]
         assert "pull_request" not in workflow["on"]
         assert "github.ref_protected" in workflow["jobs"]["train"]["if"]
+        assert "github.repository == 'xcagi/XCagi'" in workflow["jobs"]["train"]["if"]
+        assert "github.ref == 'refs/heads/main'" in workflow["jobs"]["train"]["if"]
+        if path.parent == root / ".github/workflows":
+            assert workflow["defaults"]["run"]["working-directory"] == "xc"
         steps = workflow["jobs"]["train"]["steps"]
+        checkout = next(
+            step for step in steps if step.get("uses", "").startswith("actions/checkout@")
+        )
+        assert checkout["with"]["ref"] == "${{ github.sha }}"
+        assert checkout["with"]["persist-credentials"] == "false"
+        install = next(
+            step
+            for step in steps
+            if step.get("name") == "Install product validation and bounded model client"
+        )
+        assert "-e packages/retort_engine -e packages/xcagi_common" in install["run"]
+        for package in ("retort_engine", "xcagi_common"):
+            assert (root / "xc/packages" / package / "pyproject.toml").is_file()
         discovery = next(step for step in steps if step.get("id") == "discovery")
         assert "--source-sha" in discovery["run"]
         assert "git -c core.quotePath=false diff --name-only" in discovery["run"]

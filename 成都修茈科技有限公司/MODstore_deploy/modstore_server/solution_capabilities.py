@@ -3,6 +3,7 @@
 This is not an entitlement or install catalogue. Only the existing signed
 package verification and account-bound delivery path can create install pins.
 """
+
 from __future__ import annotations
 
 import json
@@ -13,15 +14,137 @@ from modstore_server.catalog_publication_policy import is_private_package, requi
 from modstore_server.catalog_quality import PUBLIC_OFFICE_EMPLOYEE_PKG_IDS, canonical_display_name
 from modstore_server.catalog_store import load_store
 from modstore_server.duty_roster import all_planned_employee_ids, is_restricted_market_package
-from modstore_server.host_foundation_pack import HOST_FOUNDATION_EMPLOYEE_PACK_ID, is_infrastructure_pkg
+from modstore_server.enterprise_entitlements import ENTERPRISE_ASSIGNABLE_MODS
+from modstore_server.host_foundation_pack import (
+    HOST_FOUNDATION_EMPLOYEE_PACK_ID,
+    is_infrastructure_pkg,
+)
 from modstore_server.market_catalog_api import _market_catalog_visibility_filters
 from modstore_server.models import CatalogItem
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
-from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable
+from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable, _terms
 
 _MAX_ROWS = 1024
 _MAX_CONTEXT_CHARS = 30000
 _LAYERS = ("foundation", "system", "industry", "tools", "_employees", "employees")
+
+
+_PLAN_TERMS = re.compile(r"^能力：([^；\n]+)；")
+
+
+_GENERIC = {
+    "企业",
+    "客户",
+    "业务",
+    "管理",
+    "流程",
+    "进行",
+    "需要",
+    "我们",
+    "一个",
+    "支持",
+    "模块",
+    "员工",
+    "行业",
+    "通用",
+    "方案",
+    "定制",
+    "系统",
+    "然后",
+    "处理",
+    "数据",
+    "工作",
+    "按需",
+    "可以",
+    "导出",
+    "导入",
+}
+
+
+def _kind(manifest: dict, artifact: str, *, system_ids: frozenset[str] = frozenset()) -> str | None:
+    mid = manifest["id"]
+    if (
+        mid == HOST_FOUNDATION_EMPLOYEE_PACK_ID
+        or str(manifest.get("scope") or "").lower() == "account"
+    ):
+        return None
+    if artifact != (manifest.get("artifact") or "mod"):
+        return None
+    if artifact == "employee_pack":
+        return "employee"
+    if artifact != "mod":
+        return None
+    # Earlier system manifests predate the classification field. Resolve the
+    # published enterprise workspaces, including the common attendance system.
+    if mid in system_ids or (
+        mid in ENTERPRISE_ASSIGNABLE_MODS
+        and (mid.startswith("xcagi-") or mid == "attendance-industry")
+    ):
+        return "system"
+    if mid == "xcagi-data-key-audit":
+        return "foundation"
+    if isinstance(manifest.get("industry"), dict) and manifest["industry"].get("id"):
+        return "industry"
+    declared = manifest.get("mod_category")
+    return declared if declared in ("foundation", "system", "industry") else None
+
+
+def _semantic_terms(action: str) -> list[str]:
+    match = _PLAN_TERMS.match(action)
+    if not match:
+        return []
+    return list(
+        dict.fromkeys(
+            term.strip().casefold()
+            for term in match[1].split("、")
+            if len(term.strip()) >= 2 and term.strip() not in _GENERIC
+        )
+    )
+
+
+def _score(action: str, mid: str, name: str, manifest: dict) -> int:
+    text = action.casefold()
+    semantic = _semantic_terms(action)
+    if semantic:
+        title = name.casefold()
+        tags = manifest.get("tags") or []
+        tag_text = " ".join(str(tag).casefold() for tag in tags) if isinstance(tags, list) else ""
+        description = str(manifest.get("description") or "").casefold()
+        exact = sum(term == mid or term == title for term in semantic)
+        strong = sum(term in title or term in mid or term in tag_text for term in semantic)
+        weak = sum(len(term) >= 4 and term in description for term in semantic)
+        return (
+            100 + min(20, strong)
+            if exact
+            else (70 + min(19, strong) if strong else (60 + min(9, weak) if weak else 0))
+        )
+    if re.search(r"(?<![a-z0-9._-])" + re.escape(mid) + r"(?![a-z0-9._-])", text):
+        return 100
+    if name and name.casefold() in text:
+        return 90
+    tokens = set(_terms(action)) - _GENERIC
+    if not tokens:
+        return 0
+    # Full, specific package tags or verbatim catalog phrases are stronger
+    # evidence than bigram overlap. A shared generic word does not select a Mod.
+    tags = manifest.get("tags")
+    if isinstance(tags, list) and any(
+        isinstance(tag, str)
+        and len(tag) >= 2
+        and tag.casefold() not in _GENERIC
+        and tag.casefold() in text
+        for tag in tags
+    ):
+        return 70
+    description = str(manifest.get("description") or "").casefold()
+    for phrase in re.findall(r"[\u3400-\u9fff]{4,}|[a-z][a-z0-9-]{2,}", text):
+        for i in range(len(phrase) - 3):
+            fragment = phrase[i : i + 4]
+            if fragment in ("系统管理", "企业管理", "业务流程", "业务系统", "管理系统", "业务管理"):
+                continue
+            if fragment in name.casefold() or fragment in description:
+                return 60
+    return 0
 
 
 def _host_source_root() -> Path | None:
@@ -36,9 +159,9 @@ def _host_source_root() -> Path | None:
     if published.is_symlink():
         root = published.resolve()
         return root if (root / "mods").is_dir() else None
-    for root in (canonical, configured, server_root / "advisor_source"):
-        if root is not None and (root / "mods").is_dir():
-            return root
+    for candidate in (canonical, configured, server_root / "advisor_source"):
+        if candidate is not None and (candidate / "mods").is_dir():
+            return candidate
     return None
 
 
@@ -59,7 +182,11 @@ def public_system_ids() -> frozenset[str]:
     if root is None:
         return frozenset()
     values = _read_manifest(root / "config" / "industry_baseline.json").get("system_mod_ids")
-    return frozenset(v for v in values if isinstance(v, str)) if isinstance(values, list) else frozenset()
+    return (
+        frozenset(v for v in values if isinstance(v, str))
+        if isinstance(values, list)
+        else frozenset()
+    )
 
 
 # Conventional business names are not separate catalogue entries.
@@ -90,6 +217,7 @@ def public_configuration_aliases() -> dict[str, str]:
         return {}
     baseline = _read_manifest(root / "config" / "industry_baseline.json")
     matches: dict[str, set[str]] = {}
+
     def add(alias, pid):
         if isinstance(alias, str) and isinstance(pid, str) and len(alias.strip()) >= 2:
             matches.setdefault(alias.strip().casefold(), set()).add(pid)
@@ -112,7 +240,12 @@ def public_configuration_aliases() -> dict[str, str]:
         pid = row.get("mod_id")
         if not isinstance(pid, str) or is_infrastructure_pkg(pid.lower()):
             continue
-        aliases = [option["id"], option.get("name"), row.get("product_name"), *(option.get("aliases") or [])]
+        aliases = [
+            option["id"],
+            option.get("name"),
+            row.get("product_name"),
+            *(option.get("aliases") or []),
+        ]
         for alias in aliases:
             if isinstance(alias, str):
                 add(alias, pid)
@@ -127,10 +260,10 @@ def public_configuration_candidates() -> dict[str, dict]:
     An industry known to onboarding may lack a market publication. It remains
     a candidate, not a product that can be bought or installed.
     """
-    from modstore_server.solution_manifest import _kind, _SAFE_ID
+    from modstore_server.solution_manifest import _SAFE_ID
 
     system_ids = public_system_ids()
-    result = {}
+    result: dict[str, dict] = {}
     for pid, record in _source_manifests().items():
         kind = _kind(record, record.get("artifact") or "mod", system_ids=system_ids)
         if kind and _SAFE_ID.fullmatch(pid):
@@ -142,18 +275,28 @@ def public_configuration_candidates() -> dict[str, dict]:
     industries = baseline.get("industry_packages") or {}
     for industry in baseline.get("onboarding_open_industry_ids") or []:
         record = industries.get(industry) or {}
-        pid = record.get("mod_id")
+        baseline_pid = record.get("mod_id")
         name = record.get("product_name")
-        if (not isinstance(pid, str) or not _SAFE_ID.fullmatch(pid)
-                or not isinstance(name, str) or pid in result
-                or pid in system_ids or is_infrastructure_pkg(pid.lower())
-                or is_restricted_market_package(pid, "mod")):
+        if (
+            not isinstance(baseline_pid, str)
+            or not _SAFE_ID.fullmatch(baseline_pid)
+            or not isinstance(name, str)
+            or baseline_pid in result
+            or baseline_pid in system_ids
+            or is_infrastructure_pkg(baseline_pid.lower())
+            or is_restricted_market_package(baseline_pid, "mod")
+        ):
             continue
         # Do not expose the contents of non-public manifests. The public
         # onboarding identity and name are sufficient to propose the industry.
-        result[pid] = {"id": pid, "name": name[:80], "type": "industry",
-                       "description": str(record.get("note") or "")[:100],
-                       "tags": [], "source": "行业配置候选，尚未核实可交付"}
+        result[baseline_pid] = {
+            "id": baseline_pid,
+            "name": name[:80],
+            "type": "industry",
+            "description": str(record.get("note") or "")[:100],
+            "tags": [],
+            "source": "行业配置候选，尚未核实可交付",
+        }
     return result
 
 
@@ -184,13 +327,17 @@ def _source_manifests(root: Path | None = None) -> dict[str, dict]:
     base = root / "mods"
     if base.is_symlink():
         return {}
-    result = {}
+    result: dict[str, dict] = {}
     conflicts = set()
     for directory in (base, *(base / layer for layer in _LAYERS)):
         if directory.is_symlink() or not directory.is_dir():
             continue
         for child in sorted(directory.iterdir()):
-            if child.is_symlink() or not child.is_dir() or child.name in (*_LAYERS, "custom", "bridge"):
+            if (
+                child.is_symlink()
+                or not child.is_dir()
+                or child.name in (*_LAYERS, "custom", "bridge")
+            ):
                 continue
             manifest = _read_manifest(child / "manifest.json")
             if manifest.get("id") != child.name or not _visible(manifest):
@@ -200,11 +347,17 @@ def _source_manifests(root: Path | None = None) -> dict[str, dict]:
             except ValueError:
                 # The original Office packs predate the listing flag. The published
                 # Office registry supplies their public identity, never release or rights.
-                if (manifest.get("artifact") != "employee_pack" or "public_listing" in manifest
-                        or child.name not in PUBLIC_OFFICE_EMPLOYEE_PKG_IDS):
+                if (
+                    manifest.get("artifact") != "employee_pack"
+                    or "public_listing" in manifest
+                    or child.name not in PUBLIC_OFFICE_EMPLOYEE_PKG_IDS
+                ):
                     continue
-                manifest = {"id": child.name, "name": canonical_display_name(child.name),
-                            "artifact": "employee_pack"}
+                manifest = {
+                    "id": child.name,
+                    "name": canonical_display_name(child.name),
+                    "artifact": "employee_pack",
+                }
             if child.name in result and result[child.name] != manifest:
                 conflicts.add(child.name)
             result[child.name] = manifest
@@ -252,7 +405,10 @@ def standard_erp_capability(term: str) -> str | None:
 
 
 def configuration_term_index(
-    candidates: dict, aliases: dict[str, str], *, include_tags: bool = True,
+    candidates: dict,
+    aliases: dict[str, str],
+    *,
+    include_tags: bool = True,
 ) -> dict[str, str | None]:
     """Resolve exact public identities. Tags may suggest a candidate for review."""
     names: dict[str, set[str]] = {}
@@ -275,26 +431,33 @@ def configuration_term_index(
 
 def public_planning_catalog(db) -> tuple[dict[str, dict], bool]:
     """Expose semantic candidates, not price, entitlement, or installation claims."""
-    from modstore_server.solution_manifest import _kind, _SAFE_ID
+    from modstore_server.solution_manifest import _SAFE_ID
 
     if db is None:
         raise CatalogLookupUnavailable("方案目录暂不可用")
     try:
         system_ids = public_system_ids()
         source = public_configuration_candidates()
-        rows = db.query(CatalogItem).filter(
-            *_market_catalog_visibility_filters(),
-            CatalogItem.artifact.in_(("mod", "employee_pack")),
-            (CatalogItem.delist_reason == "") | (CatalogItem.delist_reason.is_(None)),
-        ).order_by(CatalogItem.id).limit(_MAX_ROWS + 1).all()
-        packages = {}
+        rows = (
+            db.query(CatalogItem)
+            .filter(
+                *_market_catalog_visibility_filters(),
+                CatalogItem.artifact.in_(("mod", "employee_pack")),
+                (CatalogItem.delist_reason == "") | (CatalogItem.delist_reason.is_(None)),
+            )
+            .order_by(CatalogItem.id)
+            .limit(_MAX_ROWS + 1)
+            .all()
+        )
+        packages: dict[tuple[str, str], dict] = {}
         conflicts = set()
         for row in load_store(strict=True)["packages"]:
             if not isinstance(row, dict):
                 continue
-            key = (row.get("id"), row.get("version"))
-            if not all(isinstance(v, str) for v in key):
+            package_id, version = row.get("id"), row.get("version")
+            if not isinstance(package_id, str) or not isinstance(version, str):
                 continue
+            key = (package_id, version)
             if key in packages and packages[key] != row:
                 conflicts.add(key)
             packages[key] = row
@@ -302,17 +465,35 @@ def public_planning_catalog(db) -> tuple[dict[str, dict], bool]:
         for row in rows[:_MAX_ROWS]:
             key = (row.pkg_id, row.version)
             record = packages.get(key)
-            if key in conflicts or not record or not _visible(record) or not _SAFE_ID.fullmatch(row.pkg_id):
+            if (
+                key in conflicts
+                or not record
+                or not _visible(record)
+                or not _SAFE_ID.fullmatch(row.pkg_id)
+            ):
                 continue
-            if record.get("sha256") != row.sha256 or record.get("release_channel", "stable") != "stable":
+            if (
+                record.get("sha256") != row.sha256
+                or record.get("release_channel", "stable") != "stable"
+            ):
                 continue
             # Public listing metadata is only a planning hint. Selected items
             # are re-read and signature-verified by build_manifest.
-            public_name = _readable_name(
-                row.pkg_id, row.name, record.get("name"), source.get(row.pkg_id, {}).get("name"),
-                canonical_display_name(row.pkg_id) if row.artifact == "employee_pack" else None,
-            ) or row.pkg_id
-            metadata = {**record, "name": public_name, "description": record.get("description") or row.description}
+            public_name = (
+                _readable_name(
+                    row.pkg_id,
+                    row.name,
+                    record.get("name"),
+                    source.get(row.pkg_id, {}).get("name"),
+                    canonical_display_name(row.pkg_id) if row.artifact == "employee_pack" else None,
+                )
+                or row.pkg_id
+            )
+            metadata = {
+                **record,
+                "name": public_name,
+                "description": record.get("description") or row.description,
+            }
             kind = _kind(metadata, row.artifact, system_ids=system_ids)
             if kind is not None or row.pkg_id not in candidates:
                 candidates[row.pkg_id] = _summary(metadata, kind, "公开商品候选，待核验制品与权益")
@@ -330,13 +511,22 @@ def public_capability_context(db, questions: list[str], *, catalog=None) -> dict
     # first customer sentence contains company size and other background.
     words = set(word for turn in questions[-3:] for word in _terms(turn))
     requested_text = " ".join(questions[-3:]).casefold()
-    direct = {pid for alias, pid in public_configuration_aliases().items()
-              if len(alias) >= 3 and alias in requested_text}
-    ordered = sorted(candidates.values(), key=lambda v: (
-        v["id"] not in direct,
-        -sum(word in (" ".join((v["id"], v["name"], v["description"], *v["tags"]))).lower()
-             for word in words), v["id"],
-    ))
+    direct = {
+        pid
+        for alias, pid in public_configuration_aliases().items()
+        if len(alias) >= 3 and alias in requested_text
+    }
+    ordered = sorted(
+        candidates.values(),
+        key=lambda v: (
+            v["id"] not in direct,
+            -sum(
+                word in (" ".join((v["id"], v["name"], v["description"], *v["tags"]))).lower()
+                for word in words
+            ),
+            v["id"],
+        ),
+    )
     selected = []
     size = 0
     for candidate in ordered:
@@ -354,7 +544,9 @@ def public_capability_context(db, questions: list[str], *, catalog=None) -> dict
     }
 
 
-def _configuration_candidate(term: str, candidates: dict, term_index: dict) -> str | None:
+def _configuration_candidate(
+    term: str, candidates: dict[str, dict], term_index: dict[str, str | None]
+) -> str | None:
     if term in term_index:
         return term_index[term]
     # The model sometimes joins the product family and operation it saw in the
@@ -363,7 +555,9 @@ def _configuration_candidate(term: str, candidates: dict, term_index: dict) -> s
     match = re.fullmatch(r"([a-z]{2,5})[\s·-]*([\u3400-\u9fff]{2,32})", term)
     if match:
         pid = "xcagi-" + match[1]
-        if candidates.get(pid, {}).get("type") == "system" and match[2] in _SYSTEM_NAMES.get(pid, ()):
+        if candidates.get(pid, {}).get("type") == "system" and match[2] in _SYSTEM_NAMES.get(
+            pid, ()
+        ):
             return pid
     return None
 
@@ -385,31 +579,43 @@ def _requested_employee_ids(customer_text: str, candidates: dict) -> set[str]:
             if len(ids) != 1 or name not in clause:
                 continue
             before, _, after = clause.partition(name)
-            if re.search(r"不要|不用|不需要|不想用|无需|不选|不考虑|取消|排除|已经有|已有", before) or re.match(
-                r"(?:先|暂时)?(?:不要|不用|不需要|取消|已有)", after
-            ):
+            if re.search(
+                r"不要|不用|不需要|不想用|无需|不选|不考虑|取消|排除|已经有|已有", before
+            ) or re.match(r"(?:先|暂时)?(?:不要|不用|不需要|取消|已有)", after):
                 requested.discard(ids[0])
-            elif re.search(r"想用|希望用|希望使用|需要|想要|请用|请配|选用|加上|新增|改用|配置", before):
+            elif re.search(
+                r"想用|希望用|希望使用|需要|想要|请用|请配|选用|加上|新增|改用|配置", before
+            ):
                 requested.add(ids[0])
     return requested
 
 
 def _configuration_lines(
-    manifest: dict, selected: dict, pins: dict, *, candidates: dict | None = None, customer_text: str = "",
+    manifest: dict,
+    selected: dict,
+    pins: dict,
+    *,
+    candidates: dict | None = None,
+    customer_text: str = "",
 ) -> list[str]:
     """Describe coverage for planning. Only verified public pins have market prices."""
     from modstore_server.solution_manifest import (
-        _LABELS, _SAFE_ID, _SPECIAL_RULE, _customer_step, _customer_text, _semantic_terms, _yuan,
+        _LABELS,
+        _SAFE_ID,
+        _SPECIAL_RULE,
+        _customer_step,
+        _customer_text,
+        _yuan,
     )
 
     if candidates is None:
         candidates = public_configuration_candidates()
     term_index = configuration_term_index(candidates, public_configuration_aliases())
-    groups = {kind: [] for kind in _LABELS}
-    standard = {}
-    unresolved = {}
+    groups: dict[str, list[str]] = {kind: [] for kind in _LABELS}
+    standard: dict[str, None] = {}
+    unresolved: dict[str, None] = {}
     seen = set()
-    ready_names = set()
+    ready_names: set[str] = set()
     public_names = []
     candidate_names = []
     custom_names = []
@@ -438,7 +644,9 @@ def _configuration_lines(
             else:
                 public_names.append(name)
                 row = selected[pid]
-                groups[kind].append(f"- [{name}](/market/catalog/{row.id}) · {_yuan(row.price)} · 制品已核验，授权待确认")
+                groups[kind].append(
+                    f"- [{name}](/market/catalog/{row.id}) · {_yuan(row.price)} · 制品已核验，授权待确认"
+                )
 
     for step in manifest["steps"]:
         for term in _semantic_terms(step["action"]):
@@ -450,7 +658,7 @@ def _configuration_lines(
                 standard[label] = None
             elif pid in pins:
                 continue
-            elif pid in candidates and candidates[pid]["type"] in groups:
+            elif pid is not None and pid in candidates and candidates[pid]["type"] in groups:
                 if pid not in seen:
                     row = candidates[pid]
                     kind = row["type"]
@@ -479,31 +687,60 @@ def _configuration_lines(
         groups["employee"].append(f"- {name} · 您点名的岗位，可交付版本及费用待核实")
         candidate_names.append(name)
 
-    lines = ["", "## 系统配置清单", "", "**标准基础系统**",
-             "- 标准版自带轻量 ERP，可管理采购、销售、产品、客户、供应商和基础库存。"]
+    lines = [
+        "",
+        "## 系统配置清单",
+        "",
+        "**标准基础系统**",
+        "- 标准版自带轻量 ERP，可管理采购、销售、产品、客户、供应商和基础库存。",
+    ]
     if standard:
         lines.append("- 本次可复用：" + "、".join(_customer_text(name) for name in standard))
     if public_names or candidate_names or custom_names:
         summary = []
         if public_names:
-            summary.append(f"已核验可选模块或员工 {len(public_names)} 项（{'、'.join(public_names[:2])}{'等' if len(public_names) > 2 else ''}）")
+            summary.append(
+                f"已核验可选模块或员工 {len(public_names)} 项（{'、'.join(public_names[:2])}{'等' if len(public_names) > 2 else ''}）"
+            )
         if candidate_names:
-            summary.append(f"已匹配现有候选 {len(candidate_names)} 项（{'、'.join(candidate_names[:2])}{'等' if len(candidate_names) > 2 else ''}），版本及费用待核实")
+            summary.append(
+                f"已匹配现有候选 {len(candidate_names)} 项（{'、'.join(candidate_names[:2])}{'等' if len(candidate_names) > 2 else ''}），版本及费用待核实"
+            )
         if custom_names:
             summary.append(f"客户专属制品 {len(custom_names)} 项")
         lines.extend(["", "**本次选配**", "- " + "。".join(summary) + "。"])
     if not candidates and not seen and _host_source_root() is None:
-        lines.extend(["", "**目录状态**",
-                      "- 本轮未取得 MOD 和 AI 员工候选。业务需求已保留，重新匹配后再确认选配、费用和工期。"])
+        lines.extend(
+            [
+                "",
+                "**目录状态**",
+                "- 本轮未取得 MOD 和 AI 员工候选。业务需求已保留，重新匹配后再确认选配、费用和工期。",
+            ]
+        )
     elif unresolved and _host_source_root() is None:
-        lines.extend(["", "**目录状态**",
-                      "- 本轮仅核对了可读取的市场条目。完整模块与岗位目录暂未载入，其余需求待目录恢复后复核。"])
+        lines.extend(
+            [
+                "",
+                "**目录状态**",
+                "- 本轮仅核对了可读取的市场条目。完整模块与岗位目录暂未载入，其余需求待目录恢复后复核。",
+            ]
+        )
     elif unresolved:
-        lines.extend(["", "**待确认范围**",
-                      f"- 有 {len(unresolved)} 项业务能力需核实覆盖范围。小X会核对现有系统能否完成，确需开发的部分单独报价。"])
-    lines.extend(["", "**工期参考**",
-                  "- 标准能力随基础系统启用。现有模块组合可按 1～3 个工作日预估。",
-                  "- 如确认需要定制，轻量调整参考 3～7 个工作日，复杂开发参考 7～30 个工作日。具体从需求与资料确认后起算，正式排期随报价确认。"])
+        lines.extend(
+            [
+                "",
+                "**待确认范围**",
+                f"- 有 {len(unresolved)} 项业务能力需核实覆盖范围。小X会核对现有系统能否完成，确需开发的部分单独报价。",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "**工期参考**",
+            "- 标准能力随基础系统启用。现有模块组合可按 1～3 个工作日预估。",
+            "- 如确认需要定制，轻量调整参考 3～7 个工作日，复杂开发参考 7～30 个工作日。具体从需求与资料确认后起算，正式排期随报价确认。",
+        ]
+    )
     if any(groups.values()) or unresolved:
         lines.extend(["", "### 配置明细"])
     for kind in ("foundation", "system", "industry", "custom", "employee"):

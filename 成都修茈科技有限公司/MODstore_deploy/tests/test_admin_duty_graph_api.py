@@ -28,7 +28,10 @@ def test_admin_duty_graph_requires_admin(tmp_path, monkeypatch):
     user = types.SimpleNamespace(id=1, username="u", is_admin=False, email="u@u")
     app.dependency_overrides[get_current_user] = lambda: user
     try:
-        assert client.get("/api/admin/duty-graph/handoffs", params={"kind": "incident"}).status_code == 403
+        assert (
+            client.get("/api/admin/duty-graph/handoffs", params={"kind": "incident"}).status_code
+            == 403
+        )
         assert client.get("/api/admin/duty-graph/handoffs/cron/1").status_code == 403
         r = client.post("/api/admin/employees/execution-capabilities", json={})
         assert r.status_code == 403
@@ -250,6 +253,7 @@ def test_admin_duty_graph_cycle_detected(tmp_path, monkeypatch):
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
+
 def test_admin_can_read_original_handoffs_and_host_task_fields(tmp_path, monkeypatch):
     import json
     from datetime import UTC, datetime
@@ -260,9 +264,7 @@ def test_admin_can_read_original_handoffs_and_host_task_fields(tmp_path, monkeyp
     from modstore_server.services.employee import handoff_digest
 
     app, client = _new_client(tmp_path, monkeypatch)
-    app.dependency_overrides[get_current_user] = lambda: types.SimpleNamespace(
-        id=17, is_admin=True
-    )
+    app.dependency_overrides[get_current_user] = lambda: types.SimpleNamespace(id=17, is_admin=True)
     input_data = {"summary": "receipt fixture"}
     pending = {
         "task_id": "incident-123-test-qa-runner-quality-validator",
@@ -279,9 +281,7 @@ def test_admin_can_read_original_handoffs_and_host_task_fields(tmp_path, monkeyp
                 event_type="fixture",
                 source="operator",
                 fingerprint="fixture-fingerprint",
-                payload_json=json.dumps(
-                    {**input_data, "_management_handoffs": [pending]}
-                ),
+                payload_json=json.dumps({**input_data, "_management_handoffs": [pending]}),
             )
         )
         db.flush()
@@ -308,16 +308,12 @@ def test_admin_can_read_original_handoffs_and_host_task_fields(tmp_path, monkeyp
         db.commit()
     try:
         for kind, identity in (("incident", 123), ("cron", 124)):
-            assert client.get(
-                "/api/admin/duty-graph/handoffs", params={"kind": kind}
-            ).json()["records"] == [identity]
-            detail = client.get(
-                f"/api/admin/duty-graph/handoffs/{kind}/{identity}"
-            ).json()
+            assert client.get("/api/admin/duty-graph/handoffs", params={"kind": kind}).json()[
+                "records"
+            ] == [identity]
+            detail = client.get(f"/api/admin/duty-graph/handoffs/{kind}/{identity}").json()
             task = detail["tasks"][0]
-            assert (
-                task["host_task_fields"]["params"]["employee_id"] == task["employee_id"]
-            )
+            assert task["host_task_fields"]["params"]["employee_id"] == task["employee_id"]
             assert (
                 task["host_task_fields"]["params"]["input"]["management_skill_id"]
                 == task["management_skill_id"]

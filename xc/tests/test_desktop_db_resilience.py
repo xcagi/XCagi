@@ -168,7 +168,9 @@ def test_locked_live_database_is_not_replaced(tmp_path, monkeypatch, with_backup
     assert not (tmp_path / "config" / "database-recovery-required").exists()
     with closing(connect(db)) as verified:
         assert verified.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
-            ("alice",), ("bob",), ("carol",),
+            ("alice",),
+            ("bob",),
+            ("carol",),
         ]
     assert recover_if_corrupt(tmp_path)["action"] == "ok"
 
@@ -212,6 +214,57 @@ def test_readonly_journal_check_preserves_original_evidence(tmp_path, monkeypatc
     assert journal.read_bytes() == b"original journal evidence"
     assert not list(db.parent.glob("xcagi.db.corrupt-*"))
     assert not (tmp_path / "config" / "database-recovery-required").exists()
+
+
+@pytest.mark.parametrize("error_type", [TimeoutError, PermissionError])
+def test_migration_lock_unavailable_does_not_mark_database_corrupt(
+    tmp_path, monkeypatch, error_type
+):
+    from contextlib import contextmanager
+
+    from app.desktop_runtime import migrate
+
+    _reset_desktop_env(monkeypatch)
+    db = ensure_desktop_dirs(tmp_path)["data"] / "xcagi.db"
+    _create_test_db(db)
+    original = db.read_bytes()
+    lock = migrate.migration_lock
+
+    @contextmanager
+    def unavailable(_data_dir):
+        raise error_type("migration lock unavailable")
+        yield
+
+    monkeypatch.setattr(migrate, "migration_lock", unavailable)
+    assert recover_if_corrupt(tmp_path)["action"] == "check_unavailable"
+    with pytest.raises(RuntimeError, match="database health check unavailable"):
+        configure_desktop_environment(tmp_path)
+    assert not (tmp_path / "config" / "database-recovery-required").exists()
+    assert db.read_bytes() == original
+    assert not list(db.parent.glob("xcagi.db.corrupt-*"))
+
+    monkeypatch.setattr(migrate, "migration_lock", lock)
+    configure_desktop_environment(tmp_path)
+    assert "XCAGI_DESKTOP_DB_RECOVERY" not in os.environ
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
+            ("alice",),
+            ("bob",),
+        ]
+
+
+def test_recovery_failure_after_lock_acquisition_keeps_original_failure(tmp_path, monkeypatch):
+    from app.desktop_runtime import migrate
+
+    _reset_desktop_env(monkeypatch)
+    db = ensure_desktop_dirs(tmp_path)["data"] / "xcagi.db"
+    _create_test_db(db)
+
+    def fail(_data_dir):
+        raise OSError("recovery failed after acquiring lock")
+
+    monkeypatch.setattr(migrate, "_recover_if_corrupt_locked", fail)
+    assert recover_if_corrupt(tmp_path)["action"] == "corrupt_no_backup"
 
 
 def test_recover_if_corrupt_recovers_from_backup(tmp_path, monkeypatch):

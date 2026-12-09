@@ -30,7 +30,7 @@ permissions:
 
 defaults:
   run:
-    working-directory: FHD
+    working-directory: xc
 
 env:
   XCAGI_BUILD_SHA: ${{ inputs.release_sha }}
@@ -56,6 +56,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             xc/scripts/security
+            xc/scripts/ci
 
       - uses: actions/setup-python@v7
         with:

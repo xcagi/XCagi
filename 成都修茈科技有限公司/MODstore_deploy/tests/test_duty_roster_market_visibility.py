@@ -41,6 +41,7 @@ def test_retired_identity_denies_new_market_actions_and_preserves_prior_purchase
     import uuid
 
     import pytest
+
     from modstore_server import catalog_store, duty_roster, employee_runtime
     from modstore_server.auth_service import decode_access_token
     from modstore_server.build_employee_pack import (
@@ -79,14 +80,9 @@ def test_retired_identity_denies_new_market_actions_and_preserves_prior_purchase
         db.commit()
         purchase_id = purchase.id
         assert (
-            employee_runtime.load_employee_pack_resolved(db, pid, user_id=user_id)[
-                "pack_id"
-            ]
-            == pid
+            employee_runtime.load_employee_pack_resolved(db, pid, user_id=user_id)["pack_id"] == pid
         )
-    assert (
-        client.get(f"/v1/packages/{pid}/1.0.0/download").content == archive.read_bytes()
-    )
+    assert client.get(f"/v1/packages/{pid}/1.0.0/download").content == archive.read_bytes()
     assert client.get(f"/api/market/catalog/{item_id}").status_code == 200
     monkeypatch.setattr(duty_roster, "RETIRED_DUTY_EMPLOYEE_IDS", [pid])
     for spelling in (pid, pid.upper()):
@@ -95,21 +91,14 @@ def test_retired_identity_denies_new_market_actions_and_preserves_prior_purchase
         assert duty_roster.is_restricted_market_package(spelling, "mod")
     assert duty_roster.is_store_employee_pack("independent-employee", "employee_pack")
     assert client.get("/api/market/catalog", params={"q": pid}).json()["total"] == 0
-    assert all(
-        row["id"] != pid for row in client.get("/v1/index.json").json()["packages"]
-    )
+    assert all(row["id"] != pid for row in client.get("/v1/index.json").json()["packages"])
     assert client.get(f"/v1/packages/{pid}/1.0.0/download").status_code == 404
     assert client.get(f"/api/market/catalog/{item_id}").status_code == 404
     assert (
-        client.post(
-            f"/api/market/catalog/{item_id}/buy", headers=auth_headers
-        ).status_code
-        == 404
+        client.post(f"/api/market/catalog/{item_id}/buy", headers=auth_headers).status_code == 404
     )
     assert (
-        client.get(
-            f"/api/market/catalog/{item_id}/download", headers=auth_headers
-        ).status_code
+        client.get(f"/api/market/catalog/{item_id}/download", headers=auth_headers).status_code
         == 404
     )
     for action in ("approve", "restore"):
@@ -141,9 +130,7 @@ def test_retired_identity_denies_new_market_actions_and_preserves_prior_purchase
         response = client.post(
             "/v1/packages",
             headers={"Authorization": "Bearer authorized-fixture"},
-            data={
-                "metadata": json.dumps(dict(rec, version="2", public_listing=listing))
-            },
+            data={"metadata": json.dumps(dict(rec, version="2", public_listing=listing))},
             files={"file": ("old.xcemp", archive.read_bytes(), "application/zip")},
         )
         assert response.status_code == 403
@@ -166,9 +153,7 @@ def test_retired_identity_denies_new_market_actions_and_preserves_prior_purchase
         )
     assert pid not in catalog_store.employee_pack_records_from_store()
     with get_session_factory()() as db:
-        assert not employee_runtime.user_may_access_employee_pack(
-            db, user_id, pid, execute=True
-        )
+        assert not employee_runtime.user_may_access_employee_pack(db, user_id, pid, execute=True)
         for requested in (pid, pid.upper(), pid.removesuffix("-employee")):
             with pytest.raises(ValueError):
                 employee_runtime.load_employee_pack_resolved(
@@ -177,4 +162,6 @@ def test_retired_identity_denies_new_market_actions_and_preserves_prior_purchase
         assert db.get(Purchase, purchase_id).catalog_id == item_id
         assert db.get(CatalogItem, item_id).pkg_id == pid
     assert catalog_store.get_package(pid, "1.0.0") == stored
-    assert (catalog_store.files_dir() / stored["stored_filename"]).read_bytes() == archive.read_bytes()
+    assert (
+        catalog_store.files_dir() / stored["stored_filename"]
+    ).read_bytes() == archive.read_bytes()
