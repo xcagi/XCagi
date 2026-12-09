@@ -12,6 +12,8 @@ import os
 import re
 import threading
 import uuid
+import weakref
+from _thread import LockType
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,8 +31,31 @@ _SEGMENT_PATTERN = re.compile(r"[^0-9A-Za-z_.-]+")
 _INDEX_NAME = "index.json"
 _INDEX_VERSION = 1
 _INDEX_LOCK_TIMEOUT_SECONDS = 30.0
-# 同进程线程串行化；跨进程再叠加 OS 文件锁，避免多 worker 覆盖索引。
-_INDEX_LOCK = threading.Lock()
+
+
+# The weak mapping shares a fast in-process lock only while a partition is in use.
+_partition_locks: weakref.WeakValueDictionary[Path, LockType] = weakref.WeakValueDictionary()
+_partition_locks_guard = threading.Lock()
+
+
+def _reset_partition_locks() -> None:
+    global _partition_locks, _partition_locks_guard
+    _partition_locks = weakref.WeakValueDictionary()
+    _partition_locks_guard = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_partition_locks)
+
+
+def _partition_lock(root: Path) -> LockType:
+    key = root.resolve()
+    with _partition_locks_guard:
+        lock = _partition_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _partition_locks[key] = lock
+        return lock
 
 
 def _default_root() -> Path:
@@ -123,11 +148,9 @@ class ArtifactStore:
     @contextmanager
     def _locked(self, *, audit: bool = False) -> Iterator[None]:
         with (
-            _INDEX_LOCK,
+            _partition_lock(self.root),
             exclusive_file_lock(
-                self.root / ".index.lock",
-                blocking=True,
-                timeout=_INDEX_LOCK_TIMEOUT_SECONDS,
+                self.root / ".index.lock", blocking=True, timeout=_INDEX_LOCK_TIMEOUT_SECONDS
             ),
         ):
             if self._pending.is_symlink():

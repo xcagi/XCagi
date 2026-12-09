@@ -126,3 +126,14 @@ def test_delete_then_reupload_keeps_scope_and_rows(tmp_path: Path) -> None:
     assert store.load_rows(ARTIFACT_ID) == {"data": [["value"]]}
     assert [item["id"] for item in store.list_all()] == [ARTIFACT_ID]
     assert other.load_rows(ARTIFACT_ID) == {}
+
+
+def test_other_partition_reads_while_original_transaction_is_still_open(tmp_path: Path) -> None:
+    first = ArtifactStore(tmp_path, scope=SCOPE)
+    second = ArtifactStore(tmp_path, scope=ArtifactScope(owner_user_id="101", tenant_id="8"))
+    second.save(_record())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with first._locked():
+            other_read = pool.submit(second.list_all)
+            assert [entry["id"] for entry in other_read.result(timeout=3)] == [ARTIFACT_ID]
+    assert first.list_all() == []

@@ -229,14 +229,15 @@ async def upload_attachments(
 
 @router.get("/")
 async def list_attachments_api(request: Request) -> dict[str, Any]:
-    store = ArtifactStore(scope=_require_scope(request))
-    return {"ok": True, "attachments": store.list_all()}
+    scope = _require_scope(request)
+    attachments = await run_in_threadpool(lambda: ArtifactStore(scope=scope).list_all())
+    return {"ok": True, "attachments": attachments}
 
 
 @router.get("/{artifact_id}")
 async def get_attachment(artifact_id: str, request: Request) -> dict[str, Any]:
-    store = ArtifactStore(scope=_require_scope(request))
-    record = store.get(artifact_id)
+    scope = _require_scope(request)
+    record = await run_in_threadpool(lambda: ArtifactStore(scope=scope).get(artifact_id))
     if record is None:
         raise HTTPException(status_code=404, detail="附件不存在")
     return {"ok": True, "artifact": record.to_dict()}
@@ -244,7 +245,8 @@ async def get_attachment(artifact_id: str, request: Request) -> dict[str, Any]:
 
 @router.delete("/{artifact_id}")
 async def delete_attachment(artifact_id: str, request: Request) -> dict[str, Any]:
-    store = ArtifactStore(scope=_require_scope(request))
-    if not store.delete(artifact_id):
+    scope = _require_scope(request)
+    deleted = await run_in_threadpool(lambda: ArtifactStore(scope=scope).delete(artifact_id))
+    if not deleted:
         raise HTTPException(status_code=404, detail="附件不存在")
     return {"ok": True, "deleted": artifact_id}
