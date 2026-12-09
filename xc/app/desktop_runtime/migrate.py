@@ -135,10 +135,15 @@ def recover_if_corrupt(
     """
     # Startup self-check runs before Alembic; share its existing reentrant lock
     # so another startup/migration cannot replace the image being inspected.
+    entered = False
     try:
         with migration_lock(data_dir):
+            entered = True
             return _recover_if_corrupt_locked(data_dir)
     except (OSError, sqlite3.Error) as exc:
+        if not entered:
+            logger.warning("database recovery lock unavailable; preserving original: %s", exc)
+            return {"action": "check_unavailable", "detail": str(exc)}
         logger.error("database recovery could not complete safely: %s", exc)
         return {"action": "corrupt_no_backup", "detail": f"recovery failed: {exc}"}
 
