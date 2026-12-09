@@ -78,6 +78,9 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     ai_employee: {
       material_category: 'ai_employee',
     },
+    industry_mod: {
+      material_category: 'mod_asset',
+    },
   }
 
   const isMarketCollectionTab = (tab: string): boolean => Boolean(MARKET_TAB_QUERY[tab])
@@ -190,7 +193,8 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     const type = marketType.value
     const query = searchQuery.value.trim()
     const current = () => version === requestVersion && tab === currentTab.value && type === marketType.value
-    const marketQuery = type === 'employee' ? MARKET_TAB_QUERY[tab] : undefined
+    // 已安装与宿主基础员工来自本机目录；公开员工和模块都以市场真实库存为准。
+    const marketQuery = tab === 'installed' || tab === 'host_foundation' ? undefined : MARKET_TAB_QUERY[tab]
     const cacheKey = buildMarketCatalogCacheKey(tab, query)
     const queryKey = `${type}:${cacheKey}`
     if (activeQueryKey !== queryKey) {
