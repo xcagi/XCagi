@@ -103,7 +103,7 @@ export default defineConfig(({ command }) => {
       },
     },
     server: {
-      fs: { allow: [__dirname, path.resolve(__dirname, '../../../xc/frontend/src/constants'), path.resolve(__dirname, '../../../xc/frontend/src/domain/llm'), path.resolve(__dirname, '../../../xc/frontend/src/views/mod-store'), path.resolve(__dirname, '../../../xc/frontend/src/utils'), path.resolve(__dirname, '../../../xc/frontend/src/assets/avatars/employees'), path.resolve(__dirname, '../../../xc/frontend/src/styles'), path.resolve(__dirname, '../../../xc/frontend/public/font-awesome/fonts'), path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-female-avatar-v1.png'), path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-male-avatar-v1.jpg')] },
+      fs: { allow: [__dirname, path.resolve(__dirname, '../../../xc/frontend/src/constants'), path.resolve(__dirname, '../../../xc/frontend/src/domain/llm'), path.resolve(__dirname, '../../../xc/frontend/src/views/mod-store'), path.resolve(__dirname, '../../../xc/frontend/src/utils'), path.resolve(__dirname, '../../../xc/frontend/src/assets/avatars/employees'), path.resolve(__dirname, '../../../xc/frontend/src/assets/system-mod-icons'), path.resolve(__dirname, '../../../xc/frontend/src/styles'), path.resolve(__dirname, '../../../xc/frontend/public/font-awesome/fonts'), path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-female-avatar-v1.png'), path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-male-avatar-v1.jpg')] },
       port: 5176,
       proxy: {
         '/api': {

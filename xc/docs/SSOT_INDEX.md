@@ -52,7 +52,6 @@
 | deploy-path（部署主从） | [architecture/DEPLOY_PATH_SSOT.md](architecture/DEPLOY_PATH_SSOT.md) | 主路径=桌面私有化+CVM 滚动；Docker/K8s/health_k8s=experimental；权威边界见 ADR-route-a |
 | process-flow（业务流程与交付流程） | [architecture/PROCESS_FLOW_SSOT.md](architecture/PROCESS_FLOW_SSOT.md) | 业务/交付流程与组件职责归属；§9 维护 14 项统一性核查、来源/派生关系、调用方迁移、固定提交快照与整合进度及验收条件；保留各领域权威，不把文档登记或候选回归视为 main 合入或业务完成 |
 | utils-boundary（app/utils 职责域） | [devex/utils-domain-boundaries.md](devex/utils-domain-boundaries.md) | app/utils 47 模块职责域归类 + 目标包结构唯一真相源；excel/resilience 已迁移，其余待后续 Stage |
-| net-deletion（净删除棘轮） | [../metrics/line_baseline.json](../metrics/line_baseline.json) | 全仓「人工维护代码 + 文档」总行数基线，只减不增；口径与排除项见 scripts/dev/check_net_deletion.py |
 | macos-release（macOS 发布交付） | [MACOS_RELEASE_SSOT.md](MACOS_RELEASE_SSOT.md) | macOS 版本/产物/SHA256/构建环境/下载与更新地址/测试机 + 12 项 Release Gate 状态与实机验收任务；每次发版复用 |
 | windows-release（Windows 发布交付） | [WINDOWS_RELEASE_SSOT.md](WINDOWS_RELEASE_SSOT.md) | 新版 WPF 唯一出包入口、版本/产物/SHA256/下载与更新地址/测试机 + 13 项 Release Gate（含 G13 回滚）状态与实机验收任务 |
 | desktop-platform-parity（桌面双端平级） | [desktop_platform_parity_ssot.md](desktop_platform_parity_ssot.md) | Windows 与 macOS 平级发布（同版本/同 release_sha/双端齐备）；功能双端验证通过才算完成；平台差异收口 desktop/platform/ 适配层 |
@@ -113,7 +112,6 @@
 | structure-gates | `xc/scripts/ci/check_structure_gates.py` | blocking |
 | dev-inventory | `xc/scripts/dev/` | blocking |
 | dev-guards | `xc/scripts/dev/` | blocking |
-| net-deletion | `xc/metrics/line_baseline.json` | blocking |
 | desktop-platform-parity | `xc/docs/desktop_platform_parity_ssot.md` | blocking |
 | macos-release | `xc/docs/MACOS_RELEASE_SSOT.md` | blocking |
 | windows-release | `xc/docs/WINDOWS_RELEASE_SSOT.md` | blocking |

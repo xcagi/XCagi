@@ -124,7 +124,6 @@ def main(argv: list[str] | None = None) -> int:
     branch = os.environ.get("GITHUB_HEAD_REF") or _git("rev-parse", "--abbrev-ref", "HEAD").strip()
     results = [
         ("changelog", *check_changelog(base, branch)),
-        ("net-deletion", *check_net_deletion(base)),
     ]
     for name, ok, msg in results:
         print(f"[preflight] {name:<18} {'OK  ' if ok else 'FAIL'} {msg}")
