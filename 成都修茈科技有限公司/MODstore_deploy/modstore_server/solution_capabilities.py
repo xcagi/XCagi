@@ -31,6 +31,11 @@ def _host_source_root() -> Path | None:
     configured = resolved_xcagi(cfg())
     server_root = Path(__file__).resolve().parent.parent
     canonical = server_root.parent.parent / "xc"
+    # The systemd hot updater atomically publishes metadata alongside the running API.
+    published = server_root / "advisor_source.current"
+    if published.is_symlink():
+        root = published.resolve()
+        return root if (root / "mods").is_dir() else None
     for root in (canonical, configured, server_root / "advisor_source"):
         if root is not None and (root / "mods").is_dir():
             return root

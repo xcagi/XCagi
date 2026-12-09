@@ -61,3 +61,16 @@ def test_legacy_office_planning_reads_only_public_identity(tmp_path, monkeypatch
     assert rows["excel-full-read-employee"]["name"] == "Excel 读取员"
     assert rows["excel-full-read-employee"]["type"] == "employee"
     assert "内部旧名称" not in str(rows)
+
+
+def test_hot_update_uses_published_snapshot_ahead_of_stale_release(tmp_path, monkeypatch):
+    live = tmp_path / "release" / "site" / "MODstore_deploy"
+    stale = tmp_path / "release" / "xc"
+    snapshot = live / ".advisor-sources" / "revision"
+    (stale / "mods").mkdir(parents=True)
+    (snapshot / "mods").mkdir(parents=True)
+    monkeypatch.setattr(capabilities, "__file__", str(live / "modstore_server/solution_capabilities.py"))
+    monkeypatch.setattr("modman.repo_config.resolved_xcagi", lambda _: stale)
+    assert capabilities._host_source_root() == stale
+    (live / "advisor_source.current").symlink_to(snapshot)
+    assert capabilities._host_source_root() == snapshot

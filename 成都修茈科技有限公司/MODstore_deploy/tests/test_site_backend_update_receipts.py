@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,14 @@ def site(tmp_path):
     put(deploy / "market/dist/index.html", INDEX)
     put(deploy / "market/dist/assets/app.js", "fixture")
     put(deploy / "pyproject.toml", "[project]\n")
+    # Exercise Git snapshot selection and activation here. The projection itself has
+    # dedicated tests against real public and private manifests.
+    put(deploy / "scripts/package_advisor_source.py", """import shutil, sys
+shutil.copytree(sys.argv[1], sys.argv[2])
+""")
+    put(source / "xc/mods/system/warehouse/manifest.json", '{"id":"warehouse"}')
+    for filename in ("industry_baseline.json", "industry_presets.json"):
+        put(source / "xc/config" / filename, "{}")
     api = deploy / "modstore_server/api.py"
     put(api, "old-code")
     git(source, "add", ".")
@@ -88,6 +97,11 @@ case "$3" in
 esac
 """, True)
     put(live / ".venv/bin/python", """#!/bin/sh
+if [ "$1:$2" = "-m:scripts.package_advisor_source" ]; then
+    test "$FAULT" != package || exit 4
+    test "$FAULT" != empty_package || exit 0
+    exec "$TEST_PYTHON" "$@"
+fi
 test "$1:$2" = "-m:pip" || exit 9
 shift 2
 exec "$(dirname "$0")/pip" "$@"
@@ -102,7 +116,7 @@ exec "$(dirname "$0")/pip" "$@"
         "XCMAX_PUBLICATION_LOCK": str(tmp_path / "publish.lock"), "MODSTORE_ENV_DIR": str(tmp_path / "env"),
         "XCMAX_SKIP_JAVA_BUILD": "1", "XCMAX_SKIP_DOCKER": "1", "XCMAX_FORCE_AUTO_UPDATE": "0",
         "XCMAX_FORCE_SITE_PUBLISH": "0", "NVM_DIR": str(tmp_path / "nvm"),
-        "TEST_CALLS": str(tmp_path / "calls"),
+        "TEST_CALLS": str(tmp_path / "calls"), "TEST_PYTHON": sys.executable,
     }
 
     def run(fault=""):
@@ -199,3 +213,58 @@ fi
     assert result.returncode == 0, (result.stderr, (tmp_path / "cron.log").read_text())
     assert (live.parent / "corp-butler/corp-butler.js").read_text().strip() == "rebuilt"
     assert all((state / name).read_text().strip() == git(source, "rev-parse", "HEAD") for name in RECEIPTS)
+
+
+@pytest.mark.parametrize("relative", ["xc/config/industry_presets.json", "xc/mods/system/warehouse/manifest.json"])
+def test_catalog_only_change_publishes_exact_commit_and_retries(tmp_path, site, relative):
+    previous, candidate, live, state, run = site
+    for name in RECEIPTS:
+        put(state / name, previous + "\n")
+    assert run().returncode == 0
+    pointer = live / "advisor_source.current"
+    assert pointer.resolve().name == candidate
+    source = tmp_path / "origin"
+    put(source / relative, '{"revision":2}')
+    git(source, "commit", "-qam", "only advisor metadata")
+    target = git(source, "rev-parse", "HEAD")
+    # A dirty / extra local manifest is outside the selected commit.
+    checkout = tmp_path / "checkout"
+    git(checkout, "pull", "--ff-only")
+    put(checkout / relative, '{"dirty":true}')
+    put(checkout / "xc/mods/stray/manifest.json", "{}")
+    release_env = tmp_path / "env/modstore-release.env"
+    put(release_env, "MODSTORE_GIT_SHA=" + candidate + "\n")
+    assert run().returncode == 0
+    assert pointer.resolve().name == candidate
+    put(release_env, "MODSTORE_GIT_SHA=" + target + "\n")
+    for fault in ("package", "empty_package"):
+        assert run(fault).returncode != 0
+        assert pointer.resolve().name == candidate
+        assert all((state / name).read_text().strip() == candidate for name in RECEIPTS)
+    recovered = run()
+    assert recovered.returncode == 0, (recovered.stderr, (tmp_path / "cron.log").read_text())
+    assert pointer.resolve().name == target
+    assert (pointer / Path(relative).relative_to("xc")).read_text() == '{"revision":2}'
+    assert not (pointer / "mods/stray").exists()
+    assert all((state / name).read_text().strip() == target for name in RECEIPTS)
+
+
+def test_moving_last_manifest_out_of_catalog_removes_published_entry(tmp_path, site):
+    previous, candidate, live, state, run = site
+    for name in RECEIPTS:
+        put(state / name, previous + "\n")
+    assert run().returncode == 0
+    pointer = live / "advisor_source.current"
+    assert pointer.resolve().name == candidate
+    assert (pointer / "mods/system/warehouse/manifest.json").is_file()
+
+    source = tmp_path / "origin"
+    git(source, "mv", "xc/mods/system/warehouse/manifest.json", "archived-manifest.json")
+    git(source, "commit", "-qm", "archive the final manifest")
+    target = git(source, "rev-parse", "HEAD")
+    result = run()
+    assert result.returncode == 0, (result.stderr, (tmp_path / "cron.log").read_text())
+    assert pointer.resolve().name == target
+    assert list((pointer / "mods").iterdir()) == []
+    assert (pointer / "config/industry_baseline.json").is_file()
+    assert all((state / name).read_text().strip() == target for name in RECEIPTS)
