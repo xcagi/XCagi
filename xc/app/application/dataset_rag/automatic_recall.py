@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import BoundedSemaphore
+from time import monotonic
+from typing import Any, Callable
 
 from app.application.dataset_rag.access_policy import (
     DATASET_READ_PERMISSION,
@@ -17,6 +19,7 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 DATASET_QUERY_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-knowledge")
 _QUERY_TIMEOUT_SECONDS = 4.0
+_DATASET_QUERY_SLOTS = BoundedSemaphore(20)  # four running plus sixteen waiting
 _KNOWLEDGE_QUERY = re.compile(
     r"(?:查(?:一下|下|询|看)?|搜索|找一下|告诉我|请问|有哪些|是什么|多少|谁是|介绍一下|说明一下|"
     r"怎么(?:办|用|做|使用|操作)|如何(?:使用|操作)|使用指南|操作手册|为什么|是否|有没有|能不能|可以吗|产品|客户|订单|账单|库存|"
@@ -45,6 +48,38 @@ _KNOWLEDGE_TOPIC = re.compile(
     re.I,
 )
 _EXPLICIT_LOOKUP = re.compile(r"查阅|检索|搜索|查找|查询|查一下|查下|找一下")
+
+
+def submit_dataset_query(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future[Any]:
+    """Keep cancelled work charged until its wrapper actually leaves the queue."""
+    future: Future[Any] = Future()
+    if not _DATASET_QUERY_SLOTS.acquire(blocking=False):
+        future.set_exception(TimeoutError("dataset query pool busy"))
+        return future
+    deadline = monotonic() + _QUERY_TIMEOUT_SECONDS
+
+    def run() -> None:
+        try:
+            if not future.set_running_or_notify_cancel():
+                return
+            if monotonic() >= deadline:
+                future.set_exception(TimeoutError("dataset query expired before execution"))
+                return
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+        finally:
+            _DATASET_QUERY_SLOTS.release()
+
+    try:
+        DATASET_QUERY_POOL.submit(run)
+    except BaseException:
+        _DATASET_QUERY_SLOTS.release()
+        raise
+    return future
 
 
 def is_knowledge_question(message: str, *, for_goal: bool = False) -> bool:
@@ -145,7 +180,7 @@ def goal_dataset_evidence(
                 return []
             # One fused top-five across the visible catalog limits prompt size.
             # The existing service applies document ACLs inside every dataset.
-            future = DATASET_QUERY_POOL.submit(
+            future = submit_dataset_query(
                 service.multi_query, dataset_ids=targets, query=query[:4000], top_k=5, **scope
             )
             try:
