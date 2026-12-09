@@ -46,7 +46,7 @@ def build_execution_coverage(
             )
             .filter(
                 EmployeeExecutionMetric.status.in_(_SUCCESS_STATUSES),
-                EmployeeExecutionMetric.created_at >= cutoff,
+                EmployeeExecutionMetric.created_at.between(cutoff, now),
             )
             .group_by(EmployeeExecutionMetric.employee_id)
             .all()
@@ -58,7 +58,7 @@ def build_execution_coverage(
             )
             .filter(
                 EmployeeExecutionMetric.status.in_(_SUCCESS_STATUSES),
-                EmployeeExecutionMetric.created_at >= cutoff,
+                EmployeeExecutionMetric.created_at.between(cutoff, now),
                 EmployeeExecutionMetric.task.like(f"{_BURN_IN_TASK_PREFIX}%"),
             )
             .group_by(EmployeeExecutionMetric.employee_id)
@@ -71,7 +71,7 @@ def build_execution_coverage(
             )
             .filter(
                 EmployeeExecutionMetric.status.in_(_SUCCESS_STATUSES),
-                EmployeeExecutionMetric.created_at >= production_cutoff,
+                EmployeeExecutionMetric.created_at.between(production_cutoff, now),
                 or_(
                     EmployeeExecutionMetric.task.is_(None),
                     ~EmployeeExecutionMetric.task.like(f"{_BURN_IN_TASK_PREFIX}%"),
