@@ -98,6 +98,56 @@ describe('phone agent polling and recovery', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each([
+    ['/api/mod/phone/', 'headers'], ['https://phone.example.test', 'headers'],
+    ['/api/mod/phone/', 'body'], ['https://phone.example.test', 'body'],
+  ])('bounds %s status %s and keeps the next tick read-only', async (base, phase) => {
+    vi.stubGlobal('__XCMAX_API_BASE__', '/fhd-api')
+    const { deps, poll } = setup()
+    deps.getPhoneAgentApiBase.mockReturnValue(base)
+    const pending = (signal: AbortSignal) => new Promise<never>((_, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    fetchMock.mockImplementationOnce((_url, init) => phase === 'headers'
+      ? pending(init?.signal)
+      : Promise.resolve({ ok: true, json: () => pending(init?.signal) }))
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ success: true, data: { running: true } }))))
+    try {
+      poll.startPhoneAgentStatusPoll()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(deps.onStatusUpdate).toHaveBeenCalledWith('enabled', {
+        running: false, lastPolledAt: 1000, fetchError: '电话员工状态读取超时',
+      })
+      expect(deps.onStatusUpdate).toHaveBeenLastCalledWith('enabled', expect.objectContaining({ running: true }))
+      expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2)
+      expect(fetchMock.mock.calls.every(([url]) => String(url).includes('/status?'))).toBe(true)
+    } finally { poll.stopPhoneAgentStatusPoll() }
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('aborts only the active status read when polling restarts', async () => {
+    vi.stubGlobal('__XCMAX_API_BASE__', '/fhd-api')
+    const { deps, poll } = setup()
+    let signal: AbortSignal | undefined
+    fetchMock.mockImplementationOnce((_url, init) => new Promise<never>((_, reject) => {
+      signal = init?.signal
+      signal?.addEventListener('abort', () => reject(signal?.reason), { once: true })
+    }))
+    try {
+      poll.startPhoneAgentStatusPoll()
+      await vi.advanceTimersByTimeAsync(0)
+      reply({ success: true, data: { running: true } })
+      poll.startPhoneAgentStatusPoll()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(signal?.aborted).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(deps.onStatusUpdate).toHaveBeenCalledTimes(1)
+      expect(deps.onStatusUpdate).toHaveBeenCalledWith('enabled', { running: true, lastPolledAt: 3000 })
+    } finally { poll.stopPhoneAgentStatusPoll() }
+  })
+
   it('keeps 100 healthy ticks read-only', async () => {
     const { deps, poll } = setup()
     fetchMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ success: true, data: { running: true } }))))

@@ -48,6 +48,28 @@ def _ingest(
     return result["document"]["document_id"]
 
 
+def test_ingest_receipt_counts_only_target_document_vectors(tmp_path) -> None:
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        embedder=lambda text: [] if "new content" in text else [1.0, 2.0],
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
+    )
+    old = service.ingest_document(
+        dataset_id="kb", source="old.md", text="old content",
+        tenant_id="t1", access_context=_ctx(),
+    )
+    new = service.ingest_document(
+        dataset_id="kb", source="new.md", text="new content",
+        tenant_id="t1", access_context=_ctx(),
+    )
+    assert old["success"] and new["success"]
+    assert old["document_embedding_count"] > 0
+    assert new["document"]["chunk_count"] > 0
+    assert new["document_embedding_count"] == 0
+    assert new["document_persisted"] is True
+
+
 def test_chunks_are_paginated_in_document_order(tmp_path) -> None:
     service = _service(tmp_path)
     document_id = _ingest(service)

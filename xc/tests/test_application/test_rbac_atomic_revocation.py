@@ -6,7 +6,9 @@ already authenticated session usable after a failed invalidation.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event, current_thread
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -140,3 +142,76 @@ def test_platform_scope_cannot_grant_cross_tenant_or_admin_role(role_host, forbi
     with factory() as db:
         assert db.query(User).filter(User.id == alice_id).one().role == "tenant:7:worker"
         assert db.query(UserSession).filter(UserSession.user_id == alice_id).count() == 1
+
+@pytest.mark.parametrize("first", ["assign", "delete"])
+def test_role_assignment_and_deletion_serialize(role_host, first):
+    engine, factory, _role_id, alice_id, bob_id = role_host
+    factory.configure(autoflush=False)
+    target = "tenant:7:operator"
+    with factory() as db:
+        target_id = db.query(Role.id).filter(Role.name == target).scalar()
+
+    parked, attempted, release = Event(), Event(), Event()
+
+    def before(_conn, _cursor, statement, _params, _context, _many):
+        sql = statement.strip().lower()
+        name = current_thread().name
+        if name.startswith("second") and sql == "begin immediate":
+            attempted.set()
+        if first == "assign" and name.startswith("first") and sql.startswith(
+            "delete from sessions"
+        ):
+            parked.set()
+            assert release.wait(5)
+
+    def after(_conn, _cursor, statement, _params, _context, _many):
+        if (
+            first == "delete"
+            and current_thread().name.startswith("first")
+            and statement.lower().startswith("select users.id")
+        ):
+            parked.set()
+            assert release.wait(5)
+
+    def operate(action):
+        try:
+            service = RbacAppService()
+            if action == "assign":
+                service.assign_user_role(alice_id, target, tenant_id=7)
+            else:
+                service.delete_role(target_id, tenant_id=7)
+        except AppError as exc:
+            return exc.status_code
+        return 200
+
+    event.listen(engine, "before_cursor_execute", before)
+    event.listen(engine, "after_cursor_execute", after)
+    second = "delete" if first == "assign" else "assign"
+    try:
+        with (
+            ThreadPoolExecutor(1, thread_name_prefix="first") as a,
+            ThreadPoolExecutor(1, thread_name_prefix="second") as b,
+        ):
+            first_result = a.submit(operate, first)
+            try:
+                assert parked.wait(5)
+                second_result = b.submit(operate, second)
+                second_result.add_done_callback(lambda _: attempted.set())
+                assert attempted.wait(5)
+            finally:
+                release.set()
+            assert first_result.result(5) == 200
+            assert second_result.result(5) == (409 if first == "assign" else 404)
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+        event.remove(engine, "after_cursor_execute", after)
+
+    with factory() as db:
+        role = db.query(Role).filter(Role.id == target_id).first()
+        alice = db.query(User).filter(User.id == alice_id).one()
+        assert (role is not None) == (first == "assign")
+        assert alice.role == (target if first == "assign" else "tenant:7:worker")
+        assert db.query(UserSession).filter(UserSession.user_id == alice_id).count() == (
+            0 if first == "assign" else 1
+        )
+        assert db.query(UserSession).filter(UserSession.user_id == bob_id).count() == 1
