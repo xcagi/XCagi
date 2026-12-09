@@ -1,5 +1,5 @@
 {
-  "lines": 3011250,
+  "lines": 3011251,
   "updated": "2026-12-09",
-  "note": "行业对象归一化增加 26 行及 2 项回归，部署 scope 修正 2 行；净增 33 行，防止 attendance 发布再次触发 varchar(64) 500（#998）"
+  "note": "官网默认员工 tab 修复新增 1 行注释/语句：登录用户默认 host_foundation 时保持标题、筛选和 collection 一致，避免误显 0（#1863）"
 }
