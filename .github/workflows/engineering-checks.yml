@@ -803,6 +803,8 @@ jobs:
           tests/test_application/test_memory_v2_agent_routes.py::test_memory_readback_survives_service_restart_without_initializing_or_writing
           tests/test_application/test_memory_v2_agent_routes.py::test_memory_noop_confirmation_deduplication_and_delete_keep_original_record
           tests/neuro/test_finance_report_registration.py
+          tests/test_infrastructure/test_payment_order_store_replay_fence.py
+          tests/test_infrastructure/test_payment_order_store_concurrency.py
           tests/test_domain
       - name: Verify governed knowledge routes and persisted approvals
         run: >-
