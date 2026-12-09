@@ -1001,14 +1001,20 @@ def _public_solution_intent(text: str) -> bool:
 
 def _render_public_solution(db, requirements: str, *, include_terms: bool, question: str) -> dict:
     from modstore_server.solution_advisor_catalog import build_solution_manifest, public_commercial_answer
-    from modstore_server.solution_manifest import workflow_reply
+    from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
 
+    # Public proposals must come from the validated semantic planner. The
+    # legacy delimiter parser remains available for historical/admin handoffs
+    # but must never turn a visitor's prose into a public installation plan.
+    if not requirements.startswith(_PLAN_HEADER + "\n") or "\n" + _PLAN_STEPS + "\n" not in requirements:
+        raise _facade().HTTPException(503, "本轮尚未生成完整业务方案，请重试。")
     draft = build_solution_manifest(db, requirements)
     text = workflow_reply(draft, db=db, requirements=requirements)
     if include_terms:
         text = public_commercial_answer(text, question)
     return {"success": True, "content": text, "message": text,
-            "manifest_draft": draft, "manifest_requirements": requirements}
+            "manifest_draft": draft, "manifest_requirements": requirements,
+            "answer_source": "semantic_solution"}
 
 
 @_facade().router.post("/corp-chat")
@@ -1063,23 +1069,18 @@ async def butler_corp_chat(
     include_terms = bool(commerce_question or (recent and re.search(r"试跑|试用|体验|演示|售后|保障|退款", recent[-1])))
     if body.page_id == "solutions":
         from modstore_server.solution_manifest import (
-            PlanClarification, WorkflowTooLarge, requests_enterprise_plan, requests_workflow, workflow_actions,
+            PlanClarification, WorkflowTooLarge, requests_enterprise_plan, requests_workflow,
         )
 
-        semantic = bool(recent and requests_enterprise_plan(recent[-1], user_turns[:-1]))
-        if latest and latest.role == "user" and recent and (semantic or requests_workflow(recent[-1])):
+        # Both explicit enterprise requests and the older workflow/Mod-list
+        # intent signals enter the same semantic planner. Never fall back to
+        # splitting the visitor's raw text into purported implementation steps.
+        planning_requested = bool(recent and (
+            requests_enterprise_plan(recent[-1], user_turns[:-1]) or requests_workflow(recent[-1])
+        ))
+        if latest and latest.role == "user" and planning_requested:
             try:
-                if semantic:
-                    requirements = await _semantic_solution_requirements(db, user_turns)
-                else:
-                    requirements = recent[-1]
-                    if not workflow_actions(requirements) and len(recent) > 1:
-                        requirements = recent[-2]
-                    elif len(recent) > 1 and re.search(r"^(?:另外|在此基础上|基于(?:刚才|上面)|还(?:需要|要)|再加)", requirements):
-                        requirements = "\n".join(recent)
-                    if not workflow_actions(requirements):
-                        text = "请描述客户要完成的业务，按先后写出输入、操作和期望结果。小X会逐步匹配可交付的包并标出待定制项。"
-                        return {"success": True, "content": text, "message": text}
+                requirements = await _semantic_solution_requirements(db, user_turns)
                 return _render_public_solution(db, requirements, include_terms=include_terms, question=recent[-1])
             except PlanClarification as exc:
                 text = str(exc)
