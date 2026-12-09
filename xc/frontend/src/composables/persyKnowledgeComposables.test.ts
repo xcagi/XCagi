@@ -366,8 +366,11 @@ describe('Persy knowledge composables', () => {
     expect(mocks.submitFeedback.mock.calls[0][0]).toMatchObject({
       datasetId: 'A', query: '退款流程', answer: '原答案', rating: 'up',
     })
+    const signal = mocks.submitFeedback.mock.calls[0][1] as AbortSignal
+    expect(signal.aborted).toBe(false)
     if (scope === 'dataset') activeDatasetId.value = 'B'
     else updateProductReadAccountScope({ tenantId: 851, localUserId: 3 })
+    expect(signal.aborted).toBe(true)
     await recall.submitAnswerFeedback('down')
     expect(mocks.submitFeedback).toHaveBeenCalledTimes(1)
     recall.queryText.value = '新问题'
@@ -536,6 +539,7 @@ describe('Persy knowledge composables', () => {
         answer: '七天内可退款',
         citations: [expect.objectContaining({ source: '退款.md', chunk_index: 0 })],
       }),
+      expect.any(AbortSignal),
     )
     expect(recall.feedbackRating.value).toBe('up')
     expect(recall.feedbackMessage.value).toBe('感谢反馈')
