@@ -69,7 +69,7 @@
             <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : publicRole === 'x' ? '小X' : '小C' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
-              <p v-if="msg.isLoading && msg.progressText && msg.content" class="career-advisor-streaming" aria-live="off">{{ msg.content }}</p>
+              <div v-if="msg.isLoading && msg.progressText && msg.content" class="career-advisor-markdown career-advisor-streaming" aria-live="off" v-html="renderMarkdown(streamingMarkdownSource(msg.content))" />
               <p v-else-if="msg.isLoading" class="career-advisor-typing" role="status">{{ msg.progressText || '正在连接咨询服务…' }}<span aria-hidden="true"> •••</span></p>
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
@@ -181,7 +181,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { renderMarkdown } from '../utils/lightMarkdown'
+import { renderMarkdown, streamingMarkdownSource } from '../utils/lightMarkdown'
 import { configurationView } from './configurationView'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
