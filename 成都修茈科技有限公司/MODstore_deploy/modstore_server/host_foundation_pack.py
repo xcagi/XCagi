@@ -36,5 +36,9 @@ def is_infrastructure_pkg(pkg_id: str | None) -> bool:
     return False
 
 
+def is_host_foundation_pack(pkg_id: str | None) -> bool:
+    return str(pkg_id or "").strip() == HOST_FOUNDATION_EMPLOYEE_PACK_ID
+
+
 def host_foundation_pkg_ids_list() -> List[str]:
     return [HOST_FOUNDATION_EMPLOYEE_PACK_ID]

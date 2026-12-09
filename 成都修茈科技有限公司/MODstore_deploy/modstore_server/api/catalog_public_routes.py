@@ -60,6 +60,7 @@ from modstore_server.employee_config_v2 import (
     extract_or_upgrade_v2_config,
     validate_v2_config,
 )
+from modstore_server.host_foundation_pack import is_host_foundation_pack
 from modstore_server.industry_taxonomy import get_industry_tree
 from modstore_server.models import get_session_factory
 from modstore_server.vector_store import insert_embedding as insert_embedding
@@ -227,13 +228,15 @@ async def api_upload_package(
     v2cfg = extract_or_upgrade_v2_config(rec) if is_employee_upload else {}
     sf = get_session_factory()
     if is_employee_upload:
+        # The host foundation bundle installs bridges; it is not a workflow heart.
+        is_host_foundation = is_host_foundation_pack(pkg_id)
         with sf() as db:
             errs = validate_v2_config(
                 v2cfg,
                 db=db,
                 user_id=None,
-                require_workflow_heart=True,
-                require_workflow_sandbox=True,
+                require_workflow_heart=not is_host_foundation,
+                require_workflow_sandbox=not is_host_foundation,
             )
         if errs:
             raise HTTPException(400, "V2 配置校验失败: " + "; ".join(errs))

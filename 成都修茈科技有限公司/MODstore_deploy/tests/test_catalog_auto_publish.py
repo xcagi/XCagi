@@ -12,6 +12,7 @@ import pytest
 
 from modstore_server.catalog_store import package_manifest_alignment_errors
 from modstore_server.employee_config_v2 import validate_v2_config
+from modstore_server.host_foundation_pack import is_host_foundation_pack
 
 
 @pytest.fixture
@@ -407,6 +408,12 @@ def test_direct_python_employee_does_not_require_workflow_heart() -> None:
         "actions": {"handlers": ["direct_python"], "direct_python": {}},
     }
     assert validate_v2_config(config, require_workflow_heart=True) == []
+
+
+def test_host_foundation_is_the_only_workflow_heart_exempt_bundle() -> None:
+    assert is_host_foundation_pack("xcagi-host-foundation-employee")
+    assert not is_host_foundation_pack("word-full-read-employee")
+    assert not is_host_foundation_pack("xcagi-workflow-employee-label-print")
 
 
 def test_root_manifest_is_valid_for_employee_alignment(tmp_path) -> None:
