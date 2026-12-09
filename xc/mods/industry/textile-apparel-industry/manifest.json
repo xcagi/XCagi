@@ -1,7 +1,7 @@
 {
   "id": "textile-apparel-industry",
   "name": "纺织服装行业包",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "XCAGI",
   "description": "款色码 SKU 规划、面辅料用量计算。只读证据与业务规划初版，未提供审核放行或生产过账。",
   "primary": false,
@@ -27,6 +27,12 @@
         "label": "裁片外协交接",
         "icon": "fa-briefcase",
         "path": "/mod/textile-apparel-industry/handover"
+      },
+      {
+        "id": "textile-apparel-industry-cut-receipt",
+        "label": "裁片外协分项点收",
+        "icon": "fa-briefcase",
+        "path": "/mod/textile-apparel-industry/cut-receipt"
       }
     ]
   },
