@@ -86,6 +86,33 @@ class _Response:
         return self._raw
 
 
+def test_metadata_uses_industry_id_for_catalog_column() -> None:
+    metadata = publisher._metadata(
+        {
+            "id": "attendance-industry",
+            "version": "1.0.7",
+            "public_listing": True,
+            "industry": {"id": "考勤", "description": "x" * 2900},
+        },
+        package_sha256="a" * 64,
+        source_repository="xcagi/XCagi",
+        source_sha="b" * 40,
+        workflow_run_id="1",
+    )
+    assert metadata["industry"] == "考勤"
+
+
+def test_metadata_rejects_an_industry_that_cannot_fit_the_catalog_column() -> None:
+    with pytest.raises(publisher.PublishError, match="industry"):
+        publisher._metadata(
+            {"id": "sample", "version": "1.0.0", "public_listing": True, "industry": "x" * 65},
+            package_sha256="a" * 64,
+            source_repository="xcagi/XCagi",
+            source_sha="b" * 40,
+            workflow_run_id="1",
+        )
+
+
 def test_publish_verifies_review_listing_and_download(tmp_path: Path, signing_key) -> None:
     package = tmp_path / "receipt-verifier-1.2.3.xcmod"
     digest = _package(package, signing_key)
