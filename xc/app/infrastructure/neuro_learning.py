@@ -732,9 +732,8 @@ class LearningStore:
                     func.json_extract_path_text(cast(body, JSON), "lease_until"), Float
                 )
                 offset = cast(func.json_extract_path_text(cast(body, JSON), "offset"), Float)
-            # Durable oldest observation first: a busy tenant cannot permanently
-            # occupy the first page. Pending sources take priority, with bounded
-            # work and the same fairness order within that group.
+            # Oldest durable observation wins even when other scopes have backlog.
+            # Pending sources only break ties, so historical evidence gets reviewed.
             latest = func.max(NeuroEventLog.id)
             return list(
                 db.scalars(
@@ -761,8 +760,8 @@ class LearningStore:
                     )
                     .group_by(NeuroEventLog.source, body)
                     .order_by(
-                        case((latest > func.coalesce(offset, 0), 0), else_=1),
                         func.coalesce(last_observed, 0),
+                        case((latest > func.coalesce(offset, 0), 0), else_=1),
                         NeuroEventLog.source,
                     )
                     .limit(max(1, min(limit, 100)))
