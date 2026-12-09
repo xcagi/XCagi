@@ -856,3 +856,40 @@ def test_gateway_executor_exception_does_not_claim_no_execution(setup_gateway, m
     duplicate = asyncio.run(setup_gateway.invoke())
     assert duplicate["deduplicated"] is True
     assert duplicate["execution_state"] == "unknown"
+
+
+def test_disconnect_keeps_original_cancellation_when_receipt_pool_is_exhausted(
+    setup_gateway, monkeypatch, tmp_path, caplog
+):
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import QueuePool
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'receipts.db'}", poolclass=QueuePool,
+        pool_size=1, max_overflow=0, pool_timeout=0.05,
+    )
+    started = []
+
+    async def disconnect_after_admission(*, run_id, binding_store, **kwargs):
+        started.append(run_id)
+
+        def checkout_for_update(*_):
+            with engine.connect():
+                pytest.fail("the sole receipt connection must still be checked out")
+
+        monkeypatch.setattr(binding_store, "update", checkout_for_update)
+        raise asyncio.CancelledError("caller disconnected")
+
+    monkeypatch.setattr(gateway, "run_xiaox_agent", disconnect_after_admission)
+    try:
+        with engine.connect(), pytest.raises(asyncio.CancelledError, match="caller disconnected"):
+            asyncio.run(setup_gateway.invoke())
+    finally:
+        engine.dispose()
+    assert len(started) == 1
+    assert setup_gateway.repository.get(started[0]) is not None
+    assert "runtime_persistence" in caplog.text and "database_pool_timeout" in caplog.text
+    assert "QueuePool limit" not in caplog.text
+    duplicate = asyncio.run(setup_gateway.invoke())
+    assert duplicate["run_id"] == started[0]
+    assert len(started) == 1

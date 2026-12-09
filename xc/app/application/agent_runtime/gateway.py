@@ -786,8 +786,8 @@ async def run_runtime_task_async(
                         state="interrupted"
                     ),
                 )
-            except RECOVERABLE_ERRORS:
-                pass  # Preserve cancellation; durable coordinator receipts remain authoritative.
+            except _GATEWAY_OPERATIONAL_ERRORS as exc:
+                _log_gateway_failure("runtime_persistence", exc, run_id=resolved_id, admitted=True)
         raise
     except (
         AgentModAuthorizationError,
