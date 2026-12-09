@@ -2,7 +2,7 @@
 
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 
 router = APIRouter()
 
@@ -23,6 +23,16 @@ async def fleet(request: Request):
 @router.get("/admin/mac-control/tasks")
 async def tasks(request: Request):
     return await proxy(request, "GET", "tasks")
+
+
+@router.get("/admin/mac-control/task-requests")
+async def lookup_task_request(
+    request: Request,
+    response: Response,
+    request_key: str = Query(min_length=8, max_length=128),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await proxy(request, "GET", "task-requests?" + urlencode({"request_key": request_key}))
 
 
 @router.get("/admin/mac-control/tasks/{task_id}")

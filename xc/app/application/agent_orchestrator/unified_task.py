@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -252,6 +253,43 @@ def owned_task_receipt_ids(
         return {}
 
 
+def prepare_task_request_params(
+    *,
+    task_id: str,
+    tool_id: str,
+    action: str,
+    runtime_context: dict[str, Any],
+    prepare_params: Callable[[dict[str, Any] | None], dict[str, Any]],
+) -> tuple[dict[str, Any], AgentRun | None]:
+    """Prepare a new admission or verify parameters against the scoped original, read-only."""
+    user = str(runtime_context["user_id"])
+    tenant = str(runtime_context["tenant_id"])
+    orchestrator = AgentOrchestrator()
+    task = orchestrator.get_task(user_id=user, tenant_id=tenant, task_id=task_id)
+    if task is None:
+        runs = [
+            run
+            for run in orchestrator.list_task_runs(user_id=user, task_id=task_id)
+            if tenant_id_of_run(run) == tenant
+        ]
+        if not runs:
+            return prepare_params(None), None
+        run = runs[-1]
+    else:
+        run = orchestrator.get_run(task.active_run_id)
+    if run is None or (run.metadata.get("task_context") or {}).get("task_id") != task_id:
+        raise UnifiedTaskError("原任务的执行记录待核对")
+    _assert_reused_run_scope(run, user_id=user, tenant_id=tenant, runtime_context=runtime_context)
+    if (run.metadata.get("runtime_context") or {}).get("route") != runtime_context.get("route"):
+        raise UnifiedTaskConflictError("原请求入口不同")
+    if len(run.steps) != 1 or (run.steps[0].tool_id, run.steps[0].action) != (tool_id, action):
+        raise UnifiedTaskConflictError("原请求能力不同")
+    params = prepare_params(run.steps[0].params)
+    if _request_fingerprint(tool_id, action, params) != _run_request_fingerprint(run):
+        raise UnifiedTaskConflictError("原请求参数不同")
+    return params, run
+
+
 def publish_task_run(
     *,
     orchestrator: AgentOrchestrator,
@@ -475,6 +513,7 @@ __all__ = [
     "UnifiedTaskResult",
     "create_unified_task",
     "owned_task_receipt_ids",
+    "prepare_task_request_params",
     "publish_task_run",
     "run_owned_by",
     "scoped_tasks",

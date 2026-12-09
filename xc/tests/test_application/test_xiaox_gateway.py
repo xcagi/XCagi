@@ -714,7 +714,9 @@ def test_missing_deployment_config_preserves_original_run_pointer_without_replan
     assert state.repository.get(first["run_id"]).status == "waiting_user"
 
 
-def test_startup_failure_has_durable_blocked_parent_and_no_replay(setup_gateway, monkeypatch):
+def test_startup_failure_has_durable_blocked_parent_and_no_replay(
+    setup_gateway, monkeypatch, caplog
+):
     state = setup_gateway
 
     def fail(_app):
@@ -723,6 +725,13 @@ def test_startup_failure_has_durable_blocked_parent_and_no_replay(setup_gateway,
     monkeypatch.setattr(gateway, "LocalRuntimeServer", fail)
     result = asyncio.run(state.invoke())
     assert result["error_code"] == "runtime_unavailable" and "secret" not in json.dumps(result)
+    assert result["failure_stage"] == "runtime_startup"
+    assert result["execution_started"] is False
+    assert "stage=runtime_startup" in caplog.text and "ConnectionError" in caplog.text
+    assert "secret" not in caplog.text
+    from app.application.agent_runtime.chat import runtime_chat_payload
+
+    assert runtime_chat_payload(result)["execution_started"] is False
     assert state.repository.get(result["run_id"]).status == "blocked"
     duplicate = asyncio.run(state.invoke())
     assert duplicate["deduplicated"] is True and state.calls == []

@@ -116,7 +116,7 @@ function toggleApproval() {
   approvalMode.setEnabled(!approvalMode.state.enabled)
 }
 
-/** 全权限自动：选择前弹窗二次确认，确认后高危写入也自动审批。 */
+/** 全权限自动：确认当前会话的审批偏好，服务端仍独立核验实际执行授权。 */
 async function selectFullAuto() {
   if (approvalMode.state.enabled && approvalMode.state.mode === 'full') return
   const confirmCurrentScope = approvalMode.beginFullConfirmation()

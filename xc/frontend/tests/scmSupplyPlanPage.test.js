@@ -71,6 +71,28 @@ it('keeps the original payload after a transport failure and reports the pending
   expect(root.textContent).not.toContain('ERP 采购草稿已创建')
 })
 
+it('displays a recovered draft as the original receipt after a lost response', async () => {
+  const submit = vi.fn().mockRejectedValueOnce(Error('response lost')).mockResolvedValueOnce(response({
+    success: true, deduplicated: true, run_id: 'original-run', data: { id: 42, order_no: 'AGPO-42', status: 'draft' },
+  }))
+  const { root, click, confirm } = page({ submit })
+  await confirm()
+  await click('用原请求重试')
+  await vi.waitFor(() => expect(root.textContent).toContain('已找回原采购申请的创建回执'))
+  expect(root.textContent).toContain('AGPO-42')
+  expect(root.textContent).toContain('original-run')
+  expect(submit.mock.calls[0][0]).toEqual(submit.mock.calls[1][0])
+})
+
+it('keeps an inconclusive lookup after a lost response in reconciliation', async () => {
+  const submit = vi.fn().mockRejectedValueOnce(Error('response lost')).mockResolvedValueOnce(response({}, 409))
+  const { root, click, confirm } = page({ submit })
+  await confirm()
+  await click('用原请求重试')
+  await vi.waitFor(() => expect(root.textContent).toContain('未能确认原采购回执'))
+  expect(submit.mock.calls[0][0]).toEqual(submit.mock.calls[1][0])
+})
+
 it('honors reconciliation and forbids automatic repeat submission', async () => {
   const { root, button, confirm } = page({ submit: () => response({
     success: false, reconciliation_required: true, retryable: false, run_id: 'run-4',

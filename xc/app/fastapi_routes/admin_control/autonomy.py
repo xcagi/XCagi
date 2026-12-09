@@ -322,13 +322,13 @@ class AutonomyAdmin:
             if operation not in {"snapshot", "execution_evidence"}:
                 args = (*args, actor)
             return {"ok": True, **await run_in_threadpool(getattr(service, operation), *args)}
+        except service.requests.RequestException:
+            return JSONResponse(
+                {"ok": False, "message": "维护服务请求失败或回执无效，请刷新核对执行状态。"},
+                status_code=502,
+            )
         except (ValueError, KeyError, OSError):
             return JSONResponse(
                 {"ok": False, "message": "维护服务未就绪或操作不适用，请刷新状态后检查任务配置。"},
                 status_code=409,
-            )
-        except service.requests.RequestException:
-            return JSONResponse(
-                {"ok": False, "message": "维护服务暂时无法连接；没有自动重发任务。"},
-                status_code=502,
             )

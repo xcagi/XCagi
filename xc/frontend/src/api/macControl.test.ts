@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { readFleet, submitControlTask } from './macControl'
+import { lookupControlRequest, readFleet, submitControlTask } from './macControl'
 
 const fetchMock = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/apiBase', () => ({ apiFetch: fetchMock }))
@@ -15,6 +15,26 @@ describe('Mac control management contract', () => {
     const payload = JSON.parse(fetchMock.mock.calls[0][1].body)
     expect(payload.durable_request.request_key).toBe('stable-key')
     expect(payload.durable_request.auto_merge).toBeUndefined()
+  })
+  it('only reads a task or explicit absence for the same original request', async () => {
+    for (const task of [{ id: 'original', state: 'queued', request: { message: 'x' }, execution: {}, delivery: {} }, null]) {
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, request_key: 'a & b/key', task }) })
+      expect(await lookupControlRequest('a & b/key')).toEqual(task)
+    }
+    for (const [url, options] of fetchMock.mock.calls) {
+      expect(url).toBe('/api/xcmax/admin/mac-control/task-requests?request_key=a+%26+b%2Fkey')
+      expect(options.method).toBe('GET')
+    }
+  })
+  it.each([
+    { success: false, request_key: 'original', task: { id: 'other' } },
+    { success: true, request_key: 'other-key', task: null },
+    { success: true, request_key: 'original' },
+    { success: true, request_key: 'original', task: { id: ' ' } },
+  ])('rejects an unverified readback', async receipt => {
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => receipt })
+    await expect(lookupControlRequest('original')).rejects.toThrow()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
   it('does not show an authentication failure as an empty healthy fleet', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 401, json: async () => ({ detail: 'login required' }) })
