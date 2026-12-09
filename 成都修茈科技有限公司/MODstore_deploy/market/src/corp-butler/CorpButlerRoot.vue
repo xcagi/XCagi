@@ -7,7 +7,7 @@
         'butler-float-root--speaking': introSpeaking,
       }"
     >
-      <FloatingAgentBall v-if="!isAdvisorPage" :is-speaking="introSpeaking" force-light corp-mode :reception="reception" />
+      <FloatingAgentBall v-if="!isAdvisorPage" v-show="!homeEndVisible" :is-speaking="introSpeaking" force-light corp-mode :reception="reception" />
       <Transition name="panel-pop">
         <FloatingAgentPanel
           v-if="isOpen && !isAdvisorPage"
@@ -170,6 +170,7 @@ import { renderMarkdown } from '../utils/lightMarkdown'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
+import { bindHomeReceptionDock } from './corpHomeReceptionDock'
 import { getBridge, type ContactIntakeState } from './contactIntakeBridge'
 import { api } from '../api'
 import { bindCorpReceptionSession, claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
@@ -197,6 +198,8 @@ const props = defineProps<{ reception?: boolean }>()
 const agentStore = useAgentStore()
 const { isOpen, position } = storeToRefs(agentStore)
 const introSpeaking = ref(false)
+const homeEndVisible = ref(false)
+let stopHomeDock: (() => void) | undefined
 const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /^\/solutions(?:\.html)?\/?$/i.test(location.pathname)
 function marketTokenPresent() {
   try {
@@ -648,6 +651,7 @@ function onIntakeAssist(ev: Event) {
 }
 
 onMounted(() => {
+  stopHomeDock = bindHomeReceptionDock(visible => { homeEndVisible.value = visible }, () => agentStore.openPanel())
   if (isAdvisorPage) {
     document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
     callbackMessageField()?.addEventListener('input', markCallbackEdited)
@@ -661,6 +665,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopHomeDock?.()
   stopPublicBinding?.()
   window.removeEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
   window.removeEventListener('storage', supportOwnerStorageChanged)

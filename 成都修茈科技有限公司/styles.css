@@ -4078,6 +4078,9 @@ body[data-page="index"] {
 .home-final-cta { padding-block: clamp(40px, 6vw, 78px); color: #fff; background: #13263f; }
 .home-final-cta .home-wrap { display: flex; justify-content: space-between; align-items: center; gap: 24px; }
 .home-final-cta .home-kicker { color: #b8d5ff; }
+.home-final-cta-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.home-final-cta .home-reception-link { color: #fff; font-weight: 650; text-decoration: underline; text-underline-offset: 4px; }
+body[data-page="index"] .home-final-cta :is(a, button):focus-visible { outline-color: #fff; }
 .home-final-cta .home-button { background: #fff; color: #15273f; white-space: nowrap; }
 body[data-page="index"] main :focus-visible { outline: 3px solid #1763d5; outline-offset: 3px; }
 body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline-color: #fff; }

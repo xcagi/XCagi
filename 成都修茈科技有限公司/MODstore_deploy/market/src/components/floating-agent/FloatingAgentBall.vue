@@ -365,7 +365,7 @@ onBeforeUnmount(() => {
   box-shadow: var(--wb-card-shadow, 0 4px 12px rgba(0, 0, 0, 0.08));
 }
 
-/* 官网：与市场同为竖排头像+名称（无胶囊底） */
+/* 官网：竖排头像+名称；不透明名称底色保证跨背景可读。 */
 .butler-ball.butler-ball--corp-anchor {
   top: 0;
   left: 0;
@@ -379,7 +379,7 @@ onBeforeUnmount(() => {
   min-width: 72px;
   min-height: 88px;
   height: auto;
-  gap: 6px;
+  gap: 4px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -388,14 +388,22 @@ onBeforeUnmount(() => {
 
 .butler-ball.butler-ball--corp-anchor .butler-ball__label {
   display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 2px 3px;
+  border-radius: 6px;
+  background: #fff;
   color: #20274a;
-  letter-spacing: 0.025em;
-  text-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.95),
-    0 0 8px rgba(255, 255, 255, 0.6);
+  font-size: 11px;
+  line-height: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  letter-spacing: 0;
+  text-shadow: none;
 }
 
 .butler-ball.butler-ball--corp-anchor .butler-ball__logo-wrap {
+  box-sizing: border-box;
   width: 56px;
   height: 56px;
   border: 2px solid rgba(255, 255, 255, 0.96);
