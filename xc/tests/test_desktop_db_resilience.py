@@ -911,3 +911,49 @@ def test_newer_schema_refuses_blind_downgrade_and_keeps_rows(tmp_path, monkeypat
         ]
     assert mod_file.read_text(encoding="utf-8").startswith("{")
     assert config_file.read_text(encoding="utf-8").startswith("{")
+
+
+@pytest.mark.parametrize("fault", ["removed", "permission", "none"])
+def test_recovery_candidate_stat_fault_preserves_fallback(tmp_path, monkeypatch, fault):
+    _reset_desktop_env(monkeypatch)
+    dirs = ensure_desktop_dirs(tmp_path)
+    db = dirs["data"] / "xcagi.db"
+    corrupt = b"not a SQLite database\0" * 50
+    db.write_bytes(corrupt)
+    fallback = dirs["backups"] / "xcagi-good.db"
+    other = dirs["backups"] / "xcagi-other.db"
+    _create_test_db(fallback)
+    _create_test_db(other)
+    os.utime(fallback, (100, 100))
+    os.utime(other, (200, 200))
+    if fault == "none":
+        fallback.unlink()
+    real_stat = Path.stat
+    seen = []
+
+    def stat(path, *args, **kwargs):
+        if path == other:
+            seen.append(path)
+            if fault in {"removed", "none"}:
+                path.unlink(missing_ok=True)
+                raise FileNotFoundError("backup removed after enumeration")
+            raise PermissionError("backup metadata unavailable")
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", stat)
+        result = recover_if_corrupt(tmp_path)
+    assert seen
+    assert [p.read_bytes() for p in db.parent.glob("xcagi.db.corrupt-*")] == [corrupt]
+    marker = tmp_path / "config" / "database-recovery-required"
+    if fault == "none":
+        assert result["action"] == "corrupt_no_backup"
+        assert marker.exists() and not db.exists()
+    else:
+        assert result == {"action": "restored", "detail": fallback.name}
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            assert conn.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
+                ("alice",), ("bob",)
+            ]
+        assert not marker.exists()
