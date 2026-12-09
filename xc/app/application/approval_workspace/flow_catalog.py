@@ -67,14 +67,12 @@ class FlowCatalog:
         ):
             return unsupported_approval_policy()
         with self.repository.session() as db:
-            existed = (
-                db.query(ApprovalFlow)
-                .filter(ApprovalFlow.flow_key == flow_key, ApprovalFlow.is_deleted == False)
-                .first()
-            )
+            # The global unique key also reserves soft-deleted history.
+            existed = db.query(ApprovalFlow).filter(ApprovalFlow.flow_key == flow_key).first()
             if existed:
                 return JSONResponse(
-                    {"success": False, "message": f"flow_key 已存在：{flow_key}"}, status_code=409
+                    {"success": False, "message": f"flow_key 已存在：{flow_key}，请使用未占用的标识"},
+                    status_code=409,
                 )
             flow = self.flow_factory(
                 flow_key=flow_key,
