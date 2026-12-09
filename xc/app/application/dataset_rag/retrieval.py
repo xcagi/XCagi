@@ -55,7 +55,7 @@ from app.application.dataset_rag.retrieval_policy import (
 from app.application.dataset_rag.vector_index import VectorIndexService
 from app.domain.app_pure.dataset_synonyms import expand_query, normalize_synonyms
 from app.infrastructure.rag import HybridRetriever, RetrievedChunk
-from app.infrastructure.rag.hybrid_retriever import BM25IndexCache
+from app.infrastructure.rag.hybrid_retriever import BM25IndexCache, _non_negative
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -354,6 +354,10 @@ class DatasetRetrieval:
         retrieval_query = expand_query(query_text, index_snapshot.get("synonyms"))
         mode = str(retrieval_mode or "hybrid").strip().lower()
         mode = mode if mode in {"hybrid", "vector", "keyword"} else "hybrid"
+        vector_enabled = mode == "vector" or (
+            mode == "hybrid"
+            and _non_negative(vector_weight, HybridRetriever.DEFAULT_VECTOR_WEIGHT) > 0
+        )
         # 向量库只能先取候选再按 ACL 过滤；有受限文档时扩大候选池，避免
         # 受限结果占满名额导致本来可见的文档被挤出。
         context = _coerce_access_context(access_context)
@@ -368,7 +372,7 @@ class DatasetRetrieval:
         local_condition = CONDITION in (metadata_filter or {}) and (
             self._vector._vector_index_backend_name() not in {"sqlite_vector", "none"}
         )
-        if local_condition and len(scope_chunks) > 10000 and mode != "keyword":
+        if local_condition and len(scope_chunks) > 10000 and vector_enabled:
             return {"success": False, "dataset_id": dataset_key, "chunks": [],
                     "message": "metadata condition exceeds local vector fallback limit of 10000 chunks"}
         vector_candidates = None
@@ -376,7 +380,7 @@ class DatasetRetrieval:
         # Keyword recall always uses the complete scoped corpus, independently
         # of the dense backend's top-k, availability, or embedding model.
         if (
-            mode != "keyword"
+            vector_enabled
             and not local_condition
             and not qa_pairs
             and index_snapshot.get("vector_backend_sync_status") == "synced"
