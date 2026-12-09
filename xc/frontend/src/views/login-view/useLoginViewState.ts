@@ -25,6 +25,7 @@ export function useLoginViewState(route: RouteLocationNormalizedLoaded) {
   const qrDataUrl = ref('')
   const qrPollTimer = ref<number | null>(null)
   const qrExpiresAt = ref(0)
+  const qrNow = ref(Math.floor(Date.now() / 1000))
   const qrId = ref('')
   const qrPollSecret = ref('')
   const usernameFocused = ref(false)
@@ -74,7 +75,7 @@ export function useLoginViewState(route: RouteLocationNormalizedLoaded) {
   })
 
   const qrCountdown = computed(() => {
-    const left = Math.max(0, qrExpiresAt.value - Math.floor(Date.now() / 1000))
+    const left = Math.max(0, qrExpiresAt.value - qrNow.value)
     return left
   })
 
@@ -97,6 +98,7 @@ export function useLoginViewState(route: RouteLocationNormalizedLoaded) {
     qrDataUrl,
     qrPollTimer,
     qrExpiresAt,
+    qrNow,
     qrId,
     qrPollSecret,
     usernameFocused,
