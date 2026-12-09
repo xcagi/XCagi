@@ -8,6 +8,7 @@
     {
       "id": "subjects",
       "label": "课题",
+      "correct_premature_closure": true,
       "fields": [
         {
           "key": "title",

@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import Workspace from './TechnologyBusinessWorkspace.vue'
 import { apiFetch } from '@/utils/apiBase'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 vi.mock('@/utils/apiBase', () => ({ apiFetch: vi.fn() }))
 
@@ -70,6 +71,104 @@ it('keeps the original draft visible and reloads its signed replacement receipt'
     expect(wrapper.get('tbody').text()).toContain('经办人 7')
     expect(wrapper.get('tbody').text()).toContain('复测通过且客户签收')
     expect(wrapper.find('tbody button').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+const researchConfig = { name: '科研工作区', entities: [{
+  id: 'subjects', label: '课题', fields: [], statuses: ['proposed', 'approved', 'closed'],
+  metrics: {}, correct_premature_closure: true,
+}] }
+const legacySubject = {
+  code: 'S1', data: {}, metrics: {}, stage: 2, status: 'closed', revision: 3, can_correct_closure: true,
+}
+
+it('requires explicit owner confirmation and renders only the persisted correction outcome', async () => {
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  const reason = '核对原始实验后批准纠正提前结题'
+  const receipt = {
+    command: { reason }, approved_by: 7, approved_at: '2026-12-09T00:00:00Z',
+    original_record: { revision: 3 }, restored_revision: 4,
+  }
+  const corrected = {
+    ...legacySubject, stage: 1, status: 'approved', revision: 4,
+    can_correct_closure: false, closure_correction: receipt,
+  }
+  fetch.mockResolvedValueOnce(Response.json(researchConfig))
+    .mockResolvedValueOnce(Response.json({ records: [legacySubject], next_after: null }))
+    .mockResolvedValueOnce(Response.json({ detail: '须由当前企业主批准历史纠正' }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json(corrected))
+    .mockResolvedValueOnce(Response.json({ records: [corrected], next_after: null }))
+  const wrapper = mount(Workspace, { props: { modId: 'research-technology-industry' } })
+  try {
+    await flushPromises()
+    await wrapper.get('tbody button').trigger('click')
+    const form = wrapper.get('.closure-correction-form')
+    expect(form.get('button').attributes('disabled')).toBeDefined()
+    await form.get('textarea').setValue(reason)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await form.get('input[type="checkbox"]').setValue(true)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(fetch.mock.calls[2][0]).toBe('/api/mod/research-technology-industry/workspace/subjects/S1/correct-closure')
+    expect(JSON.parse(fetch.mock.calls[2][1]!.body as string)).toEqual({ revision: 3, reason, confirmed: true })
+    expect(wrapper.get('[role="alert"]').text()).toBe('须由当前企业主批准历史纠正')
+    expect(wrapper.get('tbody td:nth-last-child(2)').text()).toBe('已结题')
+    expect(wrapper.find('.closure-correction-receipt').exists()).toBe(false)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('tbody td:nth-last-child(2)').text()).toBe('已批准')
+    expect(wrapper.find('.closure-correction-form').exists()).toBe(false)
+    expect(wrapper.get('.closure-correction-receipt').text()).toContain('批准人 7')
+    expect(wrapper.get('.closure-correction-receipt').text()).toContain(reason)
+    expect(wrapper.get('.closure-correction-receipt').text()).toContain('原结题版本 3')
+    expect(wrapper.get('.closure-correction-receipt').text()).toContain('实验是否完成以实际验证状态为准')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('does not offer a correction for a normally completed subject', async () => {
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  fetch.mockResolvedValueOnce(Response.json(researchConfig))
+    .mockResolvedValueOnce(Response.json({ records: [{ ...legacySubject, can_correct_closure: false }], next_after: null }))
+  const wrapper = mount(Workspace, { props: { modId: 'research-technology-industry' } })
+  try {
+    await flushPromises()
+    expect(wrapper.get('tbody td:nth-last-child(2)').text()).toBe('已结题')
+    expect(wrapper.find('tbody button').exists()).toBe(false)
+    expect(wrapper.find('.closure-correction-form').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('discards an unsubmitted correction approval when the account changes', async () => {
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  fetch.mockResolvedValueOnce(Response.json(researchConfig))
+    .mockResolvedValueOnce(Response.json({ records: [legacySubject], next_after: null }))
+    .mockResolvedValueOnce(Response.json(researchConfig))
+    .mockResolvedValueOnce(Response.json({ records: [], next_after: null }))
+  const wrapper = mount(Workspace, { props: { modId: 'research-technology-industry' } })
+  try {
+    await flushPromises()
+    await wrapper.get('tbody button').trigger('click')
+    const form = wrapper.get('.closure-correction-form')
+    await form.get('textarea').setValue('已填写的旧账号纠正理由')
+    await form.get('input[type="checkbox"]').setValue(true)
+    productReadAccountEpoch.value++
+    await flushPromises()
+    expect(wrapper.find('.closure-correction-form').exists()).toBe(false)
+    expect(wrapper.find('tbody tr').exists()).toBe(false)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(fetch.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(0)
   } finally {
     wrapper.unmount()
   }

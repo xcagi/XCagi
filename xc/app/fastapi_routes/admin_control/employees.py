@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import Body, Request
@@ -9,6 +10,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.application.admin_control.protocols import ErrorPolicy
+
+# Bound an HTTP observer, including time queued for the shared I/O pool. This
+# does not cancel the scheduler or promise that a blocked filesystem read ends.
+_DUTY_HEALTH_WAIT_SECONDS = 5.0
 
 
 class LocalEmployees:
@@ -22,7 +27,37 @@ class LocalEmployees:
 
         if not _session_id_from_request(request):
             return JSONResponse({"success": False, "message": "请先登录"}, status_code=401)
-        return await run_in_threadpool(build_local_duty_graph_health)
+        state = request.app.state
+        worker = getattr(state, "local_duty_graph_health_worker", None)
+        if worker is None or worker.done():
+            # Share only an in-flight read of process health within this app.
+            # Its task owns the original pool token until the real I/O ends.
+            worker = asyncio.create_task(run_in_threadpool(build_local_duty_graph_health))
+            state.local_duty_graph_health_worker = worker
+
+            def completed(done: asyncio.Task[dict[str, Any]]) -> None:
+                if getattr(state, "local_duty_graph_health_worker", None) is done:
+                    del state.local_duty_graph_health_worker
+                if not done.cancelled() and (error := done.exception()) is not None:
+                    self._errors.logger.warning(
+                        "local duty graph health read failed",
+                        exc_info=(type(error), error, error.__traceback__),
+                    )
+
+            worker.add_done_callback(completed)
+        try:
+            return await asyncio.wait_for(asyncio.shield(worker), _DUTY_HEALTH_WAIT_SECONDS)
+        except TimeoutError:
+            return JSONResponse(
+                {
+                    "success": False,
+                    "source": "local",
+                    "error_code": "duty_graph_health_busy",
+                    "message": "编制健康检查繁忙，请稍后重试",
+                },
+                status_code=503,
+                headers={"Retry-After": "1"},
+            )
 
     async def local_employee_cron_jobs(self, request: Request):
         """本机员工定时任务列表（管理端点火状态）。"""

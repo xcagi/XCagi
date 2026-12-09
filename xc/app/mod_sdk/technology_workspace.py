@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import DecimalException
 from pathlib import Path
 from typing import Annotated
@@ -41,6 +41,11 @@ class CreateRecord(BaseModel):
 class AdvanceRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(strict=True, ge=1)
+
+
+class CorrectResearchClosure(AdvanceRecord):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=1000)]
+    confirmed: bool = Field(strict=True)
 
 
 @contextmanager
@@ -177,6 +182,23 @@ def register_workspace_routes(
         for entity_id, entity in entities.items()
         if "completion_parent" in entity
     }
+    research_correction = (
+        mod_id == "research-technology-industry"
+        and entities.get("subjects", {}).get("correct_premature_closure") is True
+    )
+    if research_correction and (
+        entities["subjects"]["statuses"] != ["proposed", "approved", "closed"]
+        or entities.get("experiments", {}).get("statuses") != ["planned", "executed", "verified"]
+        or completion_parents.get("experiments", {}).get("target") != "subjects"
+    ):
+        raise ValueError("Research correction requires the original subject/experiment lifecycle")
+
+    def unfinished_experiments(conn, code, *, first_only=False):
+        return conn.execute(
+            "SELECT * FROM business_records WHERE section='experiments' AND stage<>2 "
+            "AND json_extract(data, '$.subject_id')=? ORDER BY code"
+            + (" LIMIT 1" if first_only else ""), (code,),
+        ).fetchall()
 
     def require_open_completion_parent(conn, entity_id, values):
         link = completion_parents.get(entity_id)
@@ -262,7 +284,15 @@ def register_workspace_routes(
         verification = value.pop("verification", None)
         if verification:
             value["verification"] = json.loads(verification)
+        correction = value.pop("closure_correction", None)
+        if correction:
+            value["closure_correction"] = json.loads(correction)
         entity_id = row["section"]
+        if research_correction and entity_id == "subjects":
+            value["can_correct_closure"] = bool(
+                row["stage"] == 2 and not correction
+                and unfinished_experiments(conn, row["code"], first_only=True)
+            )
         value["status"] = entities[entity_id]["statuses"][row["stage"]]
         value["metrics"] = (
             domain.metrics(contract, entity_id, value["data"], resolve_with(conn))
@@ -346,7 +376,7 @@ def register_workspace_routes(
                     conn.execute("ALTER TABLE business_records ADD COLUMN verification TEXT")
                 receipt = {
                     "verified_by": get_logged_in_user(request).id,
-                    "verified_at": datetime.now(timezone.utc).isoformat(),
+                    "verified_at": datetime.now(UTC).isoformat(),
                 }
                 conn.execute(
                     "UPDATE business_records SET verification=? WHERE section=? AND code=?",
@@ -393,6 +423,68 @@ def register_workspace_routes(
                 if read(conn, entity_id, code) is None:
                     raise HTTPException(404, "记录不存在")
                 return plan_history(conn, entity_id, code, after)
+
+    if research_correction:
+        @router.patch("/subjects/{code}/correct-closure")
+        def correct_closure(
+            code: str, body: CorrectResearchClosure, request: Request,
+            path: Path = Depends(write_storage),
+        ):
+            if not body.confirmed:
+                raise HTTPException(422, "须由当前企业主明确批准纠正提前结题")
+            with closing(connect(path)) as conn, conn, contract_errors():
+                conn.execute("BEGIN IMMEDIATE")
+                # Recheck after waiting for the original workspace transaction.
+                # A general edit grant is not an owner's human approval.
+                current_path, can_edit = access(request)
+                actor = get_logged_in_user(request)
+                scope = enterprise_intelligence_scope(actor)
+                if current_path != path or not can_edit or scope is None or not scope[1]:
+                    raise HTTPException(403, "须由当前企业主批准历史纠正")
+                row = read(conn, "subjects", code)
+                if row is None:
+                    raise HTTPException(404, "课题不存在")
+                saved = row["closure_correction"] if "closure_correction" in row.keys() else None
+                command = body.model_dump()
+                if saved:
+                    receipt = json.loads(saved)
+                    if receipt.get("command") == command and receipt.get("approved_by") == actor.id:
+                        return present(row, conn)
+                    raise HTTPException(409, "已有历史纠正凭据，不能覆盖或重复纠正")
+                if row["revision"] != body.revision:
+                    raise HTTPException(409, "记录版本已变更，请刷新")
+                if row["stage"] != 2:
+                    raise HTTPException(409, "仅可纠正已结题且留有未验证实验的课题")
+                pending = unfinished_experiments(conn, code)
+                if not pending:
+                    raise HTTPException(409, "没有未验证实验，无需纠正结题")
+                resolve = resolve_with(conn)
+                domain.validate_record(contract, "subjects", json.loads(row["data"]), resolve)
+                for experiment in pending:
+                    if experiment["stage"] not in (0, 1):
+                        raise HTTPException(409, "历史实验状态不可核验，请保全原记录")
+                    domain.validate_record(
+                        contract, "experiments", json.loads(experiment["data"]), resolve,
+                    )
+                receipt = {
+                    "command": command,
+                    "owner_id": scope[0], "mod_id": mod_id, "subject_code": code,
+                    "approved_by": actor.id,
+                    "approved_at": datetime.now(UTC).isoformat(),
+                    # Preserve every original column, including the exact JSON
+                    # text. Older rows have no close approver/time to reconstruct.
+                    "original_record": dict(row),
+                    "unfinished_experiments": [dict(item) for item in pending],
+                    "restored_status": "approved", "restored_revision": body.revision + 1,
+                }
+                if "closure_correction" not in row.keys():
+                    conn.execute("ALTER TABLE business_records ADD COLUMN closure_correction TEXT")
+                conn.execute(
+                    "UPDATE business_records SET stage=1, revision=revision+1, closure_correction=? "
+                    "WHERE section='subjects' AND code=?",
+                    (json.dumps(receipt, ensure_ascii=False), code),
+                )
+                return present(read(conn, "subjects", code), conn)
 
     if entities.get("deliveries", {}).get("supersede_failed_drafts"):
         @router.patch("/deliveries/{code}/supersede")
