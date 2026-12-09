@@ -406,10 +406,11 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
                 is_admin=access.is_admin,
                 mod_id=access.mod_id,
             )
-        status = self.status(
+        status = self._status.status(
             dataset_id,
             tenant_id=tenant_id,
             access_context=list_context,
+            for_cleanup=True,
             include_documents=True,
         )
         if not status.get("success"):
@@ -453,10 +454,11 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
                     self._persist_locked()
                     deleted_chunks += removed
                 vector_synced = state.index.get("vector_backend_sync_status") != "failed"
-        remaining = self.status(
+        remaining = self._status.status(
             dataset_id,
             tenant_id=tenant_id,
             access_context=list_context,
+            for_cleanup=True,
             include_documents=False,
         )
         receipt = {

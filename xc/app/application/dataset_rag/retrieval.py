@@ -22,7 +22,7 @@ from app.application.dataset_rag.access_policy import (
 from app.application.dataset_rag.chunk_context import expanded_context, section_context
 from app.application.dataset_rag.document_acl import (
     document_acl,
-    document_visible_to,
+    document_read_filter,
     filter_chunks_by_acl,
 )
 from app.application.dataset_rag.knowledge_graph import _build_knowledge_graph_payload
@@ -348,7 +348,7 @@ class DatasetRetrieval:
         scope_chunks = _filter_chunks(
             chunks, tenant_id=tenant_key, version=version, metadata_filter=metadata_filter or {}
         )
-        scope_chunks = filter_chunks_by_acl(scope_chunks, access_context)
+        scope_chunks = filter_chunks_by_acl(scope_chunks, access_context, dataset_id=dataset_key)
         # 术语表（可选）：把用户口语词展开为语料里的写法，只影响召回通道，
         # 引用与证据覆盖率仍按原问题计算。
         retrieval_query = expand_query(query_text, index_snapshot.get("synonyms"))
@@ -484,7 +484,7 @@ class DatasetRetrieval:
                     version=version,
                     metadata_filter=metadata_filter or {},
                 ),
-                access_context,
+                access_context, dataset_id=dataset_key,
             )
             scope_chunks = [
                 replace(chunk, metadata=dict(chunk.metadata or {})) for chunk in scope_chunks
@@ -560,6 +560,7 @@ class DatasetRetrieval:
         if denied is not None:
             denied.update({"document": None, "chunks": [], "total": 0})
             return denied
+        visible = document_read_filter(dataset_key, access_context)
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             document = state.documents.get(doc_key) if state is not None else None
@@ -567,7 +568,7 @@ class DatasetRetrieval:
                 state is None
                 or document is None
                 or (tenant_key and document.tenant_id != tenant_key)
-                or not document_visible_to(document.metadata, access_context)
+                or not visible(document.metadata)
             ):
                 return {
                     "success": False,
@@ -587,7 +588,7 @@ class DatasetRetrieval:
             chunks = [
                 replace(chunk, metadata=dict(chunk.metadata or {}))
                 for chunk in state.chunks_by_document.get(doc_key, ())
-                if document_visible_to(chunk.metadata, access_context)
+                if visible(chunk.metadata)
             ]
         can_manage = (
             (context := _coerce_access_context(access_context)) is not None
@@ -829,6 +830,7 @@ class DatasetRetrieval:
         if denied is not None:
             denied.update({"nodes": [], "edges": [], "stats": {}})
             return denied
+        visible = document_read_filter(dataset_key, access_context)
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             if state is None:
@@ -839,13 +841,13 @@ class DatasetRetrieval:
                     doc
                     for doc in state.documents.values()
                     if (not tenant_key or doc.tenant_id == tenant_key)
-                    and document_visible_to(doc.metadata, access_context)
+                    and visible(doc.metadata)
                 ]
                 chunks = filter_chunks_by_acl(
                     _filter_chunks(
                         enabled_chunks(state), tenant_id=tenant_key, version="", metadata_filter={}
                     ),
-                    access_context,
+                    access_context, dataset_id=dataset_key,
                 )
         return _build_knowledge_graph_payload(
             dataset_id=dataset_key,
