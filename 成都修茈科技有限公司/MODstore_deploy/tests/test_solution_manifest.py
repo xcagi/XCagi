@@ -442,6 +442,34 @@ def test_budget_shorthand_and_revision(requirement, expected):
     assert _budget_amount(requirement) == Decimal(expected)
 
 
+@pytest.mark.parametrize(("revision", "expected"), [
+    ("预算上限5000元。", "5000"), ("预算从1万元降到5000元。", "5000"),
+    ("预算1万5千元。", "15000"), ("预算1.5万元。", "15000"), ("预算上限0元。", "0"),
+    ("设备报价9000元。", "10000"), ("预算待定，设备报价9000元。", None),
+    ("预算5000到8000元。", None), ("预算从1万元降到待定。", None),
+    ("预算调整为￥5,000元，设备报价8000元。", "5000"),
+])
+def test_latest_customer_budget_supersedes_earlier_value(revision, expected):
+    from decimal import Decimal
+    from modstore_server.solution_manifest import _budget_amount
+    source = "客户原始需求：\n> 1. 预算1万元。\n> 2. " + revision + "\n【待确认实施步骤】\n预算999元"
+    assert _budget_amount(source) == (None if expected is None else Decimal(expected))
+
+
+def test_verified_catalogue_cost_compares_with_latest_budget(catalogue):
+    from decimal import Decimal
+    from modstore_server.solution_manifest import _public_manifest_costs
+    catalogue.query(CatalogItem).filter_by(pkg_id="xcagi-wms").one().price = Decimal("5000")
+    catalogue.commit()
+    manifest = build_solution_manifest(catalogue, "WMS 仓储管理")
+    for revision in ["预算上限5000元。", "预算从1万元降到5000元。", "预算上限0元。"]:
+        lines, _, _ = _public_manifest_costs(catalogue, manifest, "预算1万元。"+revision)
+        assert "8,000 元" in " ".join(lines) and "已超过预算" in " ".join(lines)
+    lines, _, _ = _public_manifest_costs(catalogue, manifest, "预算1万元。预算待定。")
+    assert "最新预算待核实" in " ".join(lines)
+    assert "您的预算是" not in " ".join(lines)
+
+
 def test_semantic_composition_keeps_multiple_system_mods_and_explicit_gap(catalogue):
     from modstore_server.solution_manifest import semantic_requirements, workflow_reply
 

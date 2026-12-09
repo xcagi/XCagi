@@ -4,7 +4,7 @@ import { useAgentStore } from '../stores/agent'
 import type { AgentMessage } from '../types/agent'
 import { clearAuthTokens, setAuthTokens } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_SESSION_KEY } from '../infrastructure/storage/corpReceptionBoundary'
-import { bindCorpReceptionSession, claimCorpReceptionGreeting, saveCorpAdvisorDraft, suggestCorpAdvisorDraft, takeCorpAdvisorDraft } from './corpReceptionSession'
+import { bindCorpReceptionSession, completedPublicQuestions, claimCorpReceptionGreeting, saveCorpAdvisorDraft, suggestCorpAdvisorDraft, takeCorpAdvisorDraft } from './corpReceptionSession'
 
 let stop: (() => void) | undefined
 afterEach(() => stop?.())
@@ -89,6 +89,33 @@ describe('public website conversation continuity', () => {
     stop?.()
     clearAuthTokens()
     expect(open('reception').messages).toEqual([])
+  })
+
+  it('keeps the original customer clauses after reload even when answers exceed the message limit', () => {
+    let store = open('advisor')
+    const questions = ['预算1万元。', '预算上限0元。', ...Array.from({length: 32}, (_, i) => '约束' + i)]
+    questions.forEach((text, i) => {
+      store.addMessage(msg(2*i, 'user', text))
+      store.addMessage(msg(2*i+1, 'assistant', '已记录。'))
+      if (i === 18) store = open('advisor')
+    })
+    const restored = open('advisor').messages
+    expect(restored.length).toBeLessThanOrEqual(30)
+    expect(completedPublicQuestions(restored).flatMap(t => t.question.content.split('\n'))).toEqual(questions)
+    setAuthTokens({ access_token: 'new-account' })
+    expect(open('advisor').messages).toEqual([])
+  })
+
+  it('marks a full legacy cache with unknown middle turns for explicit reconfirmation', () => {
+    const store = open('advisor')
+    for (let i = 0; i < 15; i++) {
+      store.addMessage(msg(i*2, 'user', i === 0 ? '预算1万元' : '需求'))
+      store.addMessage(msg(i*2+1, 'assistant', '已记录'))
+    }
+    const record = JSON.parse(sessionStorage.getItem(RECEPTION_SESSION_KEY)!)
+    record.format = 2
+    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify(record))
+    expect(open('advisor').messages[0].publicHistoryIncomplete).toBe(true)
   })
 
   it('greets once per session even after clearing the transcript', () => {

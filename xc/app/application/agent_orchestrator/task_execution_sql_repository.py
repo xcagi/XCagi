@@ -72,6 +72,61 @@ def fence_unleased_observation(db: Session, run_id: str) -> bool:
     return query.first() is None
 
 
+def _begin_queue_write(db: Session) -> None:
+    connection = db.connection()
+    if connection.dialect.name == "sqlite" and not getattr(
+        connection.connection.driver_connection, "in_transaction", False
+    ):
+        # A savepoint may never be the outer transaction of an approval write.
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def _elapsed_approval_rows(
+    db: Session, current: str, timeout_seconds: float
+) -> list[AgentTaskExecutionRecord]:
+    from app.db.models.agent import AgentTaskExecutionRecord as Queue
+    from app.db.models.task_lifecycle import TaskLifecycleRecord as Lifecycle
+    from app.domain.task_lifecycle.control import SessionBook
+
+    # Read each original request time with its queue identity in one snapshot.
+    # Missing legacy rows still use updated_at, invalid times remain pending.
+    waiting = (
+        db.query(Queue.run_id, Queue.updated_at, Lifecycle.body_json)
+        .outerjoin(
+            Lifecycle,
+            and_(
+                Lifecycle.module == "agent",
+                Lifecycle.tenant_id == Queue.tenant_id,
+                Lifecycle.task_id == Queue.run_id,
+            ),
+        )
+        .filter(Queue.state.in_(tuple(APPROVAL_STATES)))
+    )
+    due_ids = [
+        run_id
+        for run_id, updated_at, payload in waiting.yield_per(256)
+        if approval_deadline_elapsed(
+            approval_request_time(SessionBook.decode_body(payload), updated_at),
+            current,
+            timeout_seconds,
+            expiry_scan=True,
+        )
+    ]
+    # Only due rows need full queue objects. Re-read their current state here
+    # and their original clock again under the normal settlement transaction.
+    rows = []
+    for start in range(0, len(due_ids), 256):
+        rows.extend(
+            db.query(Queue)
+            .filter(
+                Queue.run_id.in_(due_ids[start : start + 256]),
+                Queue.state.in_(tuple(APPROVAL_STATES)),
+            )
+            .all()
+        )
+    return rows
+
+
 def expire_sql_approvals(
     db: Session,
     book: Any,
@@ -92,23 +147,13 @@ def expire_sql_approvals(
 
     has_runs: bool | None = None
     elapsed = False
-    rows = (
-        [candidate]
-        if candidate is not None
-        else (
-            db.query(AgentTaskExecutionRecord)
-            .filter(AgentTaskExecutionRecord.state.in_(tuple(APPROVAL_STATES)))
-            .all()
-        )
-    )
-    connection = db.connection()
-    if connection.dialect.name == "sqlite" and not getattr(
-        connection.connection.driver_connection, "in_transaction", False
-    ):
-        # Keep the candidate snapshot unlocked so concurrent approval can
-        # commit. Own the outer write transaction before SAVEPOINT to avoid
-        # releasing the first savepoint committing the expiry early.
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    if candidate is None:
+        rows = _elapsed_approval_rows(db, current, timeout_seconds)
+        if not rows:
+            return False
+    else:
+        rows = [candidate]
+    _begin_queue_write(db)
     for record in rows:
         body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
         started = approval_request_time(body, record.updated_at)
@@ -490,6 +535,8 @@ class SQLAlchemyTaskExecutionRepository:
 
             book = SessionBook(db)
             self._expire_approvals(db, book, current)
+            if candidates:
+                _begin_queue_write(db)
             for candidate in candidates:
                 if (
                     candidate.state == "queued"
