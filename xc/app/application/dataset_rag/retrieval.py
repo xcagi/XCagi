@@ -563,22 +563,29 @@ class DatasetRetrieval:
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             document = state.documents.get(doc_key) if state is not None else None
-            chunks = list(state.chunks) if state is not None else []
-        if (
-            document is None
-            or (tenant_key and document.tenant_id != tenant_key)
-            or not document_visible_to(document.metadata, access_context)
-        ):
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "document_id": doc_key,
-                "message": "document not found",
-                "error_code": "dataset_document_not_found",
-                "document": None,
-                "chunks": [],
-                "total": 0,
-            }
+            if (
+                state is None
+                or document is None
+                or (tenant_key and document.tenant_id != tenant_key)
+                or not document_visible_to(document.metadata, access_context)
+            ):
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "document_id": doc_key,
+                    "message": "document not found",
+                    "error_code": "dataset_document_not_found",
+                    "document": None,
+                    "chunks": [],
+                    "total": 0,
+                }
+            # Keep the document and its chunk references from the same snapshot.
+            # Do not copy unrelated documents or scan chunks for denied previews.
+            chunks = [
+                chunk
+                for chunk in state.chunks
+                if str((chunk.metadata or {}).get("document_id") or "") == doc_key
+            ]
         can_manage = (
             (context := _coerce_access_context(access_context)) is not None
             and bool(context.actor_id)
@@ -592,8 +599,7 @@ class DatasetRetrieval:
             (
                 chunk
                 for chunk in chunks
-                if str((chunk.metadata or {}).get("document_id") or "") == doc_key
-                and document_visible_to(chunk.metadata, access_context)
+                if document_visible_to(chunk.metadata, access_context)
             ),
             key=lambda item: (item.char_start, item.chunk_index),
         )
