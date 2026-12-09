@@ -4,7 +4,7 @@
 
 | 已定位入口（相对 xc/） | 分类 | 处置 |
 |---|---|---|
-| app/db、app/mod_sdk/owned_price_catalog.py、app/mod_sdk/client_primary_erp.py、mods/industry/taiyangniao-pro/backend/{product,customer,attendance}_routes.py、app/application/attendance_import_app_service.py、mods/attendance-industry/backend/management_routes.py | 企业商品/客户/考勤业务事实 | 企业正式数据库是目标唯一来源；原 Mod 数据须保全、逐项对账，未经迁移不得删除；现有调用链尚须复验 |
+| app/db、app/mod_sdk/owned_price_catalog.py、app/mod_sdk/client_primary_erp.py、mods/custom/taiyangniao-pro/backend/{product,customer,attendance}_routes.py、app/application/attendance_import_app_service.py、mods/system/attendance-industry/backend/management_routes.py | 企业商品/客户/考勤业务事实 | 企业正式数据库是目标唯一来源；原 Mod 数据须保全、逐项对账，未经迁移不得删除；现有调用链尚须复验 |
 | app/domain/shared_services/user_cs_crm_store.py、user_cs_delivery_signoff.py | CRM、发票、签收业务事实（非缓存） | crm.db / signoffs.db 保留原始证据；核对 CRM/pipeline 与正式服务的唯一写者及记录 ID 后迁移 |
 | app/infrastructure/billing/model_usage.py | 计费及钱包相关账本 | 不可当缓存删除；需核对与平台财务/结算账本的一致性与唯一结算权 |
 | app/application/agent_tool_registry_store.py、app/security/license_store.py | 工具注册、许可与权限事实 | 不可当缓存删除；核对身份/权限权威边界及恢复策略 |

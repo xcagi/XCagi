@@ -14,7 +14,9 @@ from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 def _candidate_paths() -> Iterable[Path]:
     monorepo = str(os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
-    roots = ([Path(monorepo).expanduser()] if monorepo else []) + list(Path(__file__).resolve().parents)
+    roots = ([Path(monorepo).expanduser()] if monorepo else []) + list(
+        Path(__file__).resolve().parents
+    )
     for root in roots:
         for host in ("xc", "FHD"):
             yield root / host / "config" / "duty_employee_work_contracts.json"
@@ -63,6 +65,7 @@ def load_workforce_contracts(path: Optional[Path] = None) -> Dict[str, Any]:
         if employee_id in seen:
             raise RuntimeError(f"duplicate duty work contract: {employee_id}")
         seen.add(employee_id)
+
         def normalize(role: Dict[str, Any], skill: str = "") -> Dict[str, Any]:
             trigger = role.get("trigger") if isinstance(role.get("trigger"), dict) else {}
             if not str(trigger.get("cron") or "").strip() and not trigger.get("events"):
@@ -198,7 +201,11 @@ def workforce_event_bindings(path: Optional[Path] = None) -> list[Dict[str, Any]
                 {
                     "employee_id": employee_id,
                     "event_type": event_type,
-                    **({"management_skill_id": contract["management_skill_id"]} if contract.get("management_skill_id") else {}),
+                    **(
+                        {"management_skill_id": contract["management_skill_id"]}
+                        if contract.get("management_skill_id")
+                        else {}
+                    ),
                     "mission": str(contract.get("mission") or ""),
                     "mode": str(contract.get("mode") or "event"),
                     "risk_level": str(contract.get("risk_level") or "medium"),
@@ -360,7 +367,9 @@ def _enrich_operational_event_duty_input(
             payload["update_context"] = dict(context)
 
 
-def _reviewed_direct_event_input_ready(employee_id: str, payload: Dict[str, Any], management_skill_id: str = "") -> bool:
+def _reviewed_direct_event_input_ready(
+    employee_id: str, payload: Dict[str, Any], management_skill_id: str = ""
+) -> bool:
     """Fail closed when a deterministic handler's declared real input is absent."""
 
     if management_skill_id:
@@ -398,7 +407,9 @@ def duty_event_execution_input(
 ) -> Dict[str, Any]:
     """Build fail-closed executor input for a reviewed low/medium event duty."""
 
-    contract = matching_duty_event_contract(employee_id, event_type, source, management_skill_id=management_skill_id)
+    contract = matching_duty_event_contract(
+        employee_id, event_type, source, management_skill_id=management_skill_id
+    )
     if not contract:
         return {}
     project_root = str(
@@ -432,7 +443,9 @@ def duty_event_execution_input(
         "customer-service-api",
         "customer-service-sim",
     }:
-        _enrich_customer_ticket_duty_input(management_skill_id or employee_id, payload, incident_body)
+        _enrich_customer_ticket_duty_input(
+            management_skill_id or employee_id, payload, incident_body
+        )
     _enrich_operational_event_duty_input(
         management_skill_id or employee_id,
         str(event_type or "").strip(),
@@ -442,7 +455,9 @@ def duty_event_execution_input(
     )
     if management_skill_id:
         payload["management_skill_id"] = management_skill_id
-    payload["_duty_input_ready"] = _reviewed_direct_event_input_ready(employee_id, payload, management_skill_id)
+    payload["_duty_input_ready"] = _reviewed_direct_event_input_ready(
+        employee_id, payload, management_skill_id
+    )
     return payload
 
 

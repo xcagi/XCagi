@@ -21,7 +21,9 @@ def _b64url_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode((s + pad).encode("ascii"))
 
 
-def verify_cs_intake_token(market_user_id: int, token: str, *, require_configured: bool = False) -> bool:
+def verify_cs_intake_token(
+    market_user_id: int, token: str, *, require_configured: bool = False
+) -> bool:
     secret = _LINK_SECRET
     if require_configured:
         secret = (os.environ.get("XCAGI_CS_INTAKE_LINK_SECRET") or "").strip()
@@ -35,9 +37,7 @@ def verify_cs_intake_token(market_user_id: int, token: str, *, require_configure
             return False
         if int(exp_s) < int(time.time()):
             return False
-        expect = hmac.new(
-            secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
-        ).digest()
+        expect = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).digest()
         return hmac.compare_digest(_b64url(expect), sig)
     except (ValueError, OSError, UnicodeDecodeError):
         return False

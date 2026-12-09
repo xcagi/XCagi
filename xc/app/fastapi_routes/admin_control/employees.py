@@ -37,7 +37,9 @@ class LocalEmployees:
         tenant_id = trusted_tenant(principal.metadata)
         from app.infrastructure.auth.tenant_context import is_platform_admin
 
-        if tenant_id is None and not (is_platform_admin(principal.user) and principal.metadata.get("account_kind") == "admin"):
+        if tenant_id is None and not (
+            is_platform_admin(principal.user) and principal.metadata.get("account_kind") == "admin"
+        ):
             return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
         context = _trusted_context(request, int(principal.user.id), tenant_id)
         return {
@@ -81,25 +83,40 @@ class LocalEmployees:
         tenant_id = trusted_tenant(meta)
         from app.infrastructure.auth.tenant_context import is_platform_admin
 
-        if tenant_id is None and not (is_platform_admin(principal.user) and principal.metadata.get("account_kind") == "admin"):
+        if tenant_id is None and not (
+            is_platform_admin(principal.user) and principal.metadata.get("account_kind") == "admin"
+        ):
             return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
         window = {key: body[key] for key in ("effective_start", "effective_end") if key in body}
         if window and body.get("schedule_enabled") is not True:
-            return JSONResponse({"success": False, "message": "有效期仅适用于启用定时登记"}, status_code=400)
+            return JSONResponse(
+                {"success": False, "message": "有效期仅适用于启用定时登记"}, status_code=400
+            )
         registration = body.get("schedule_enabled")
         notice = body.get("notify_on_execution_failure")
-        if "notify_on_execution_failure" in body and (registration is not True or type(notice) is not bool):
-            return JSONResponse({"success": False, "message": "失败提醒须在本人启用的定时登记中明确选择"}, status_code=400)
+        if "notify_on_execution_failure" in body and (
+            registration is not True or type(notice) is not bool
+        ):
+            return JSONResponse(
+                {"success": False, "message": "失败提醒须在本人启用的定时登记中明确选择"},
+                status_code=400,
+            )
         if "schedule_enabled" in body:
             if type(registration) is not bool:
-                return JSONResponse({"success": False, "message": "schedule_enabled 必须是布尔值"}, status_code=400)
+                return JSONResponse(
+                    {"success": False, "message": "schedule_enabled 必须是布尔值"}, status_code=400
+                )
             if any(key in body for key in ("task", "input_data", "workspace_root")):
-                return JSONResponse({"success": False, "message": "定时登记不接受单次任务参数"}, status_code=400)
+                return JSONResponse(
+                    {"success": False, "message": "定时登记不接受单次任务参数"}, status_code=400
+                )
             from app.application.employee_runtime.scheduler import set_employee_cron_registration
 
             with owned_tenant_scope(tenant_id) if tenant_id else tenant_scope(None):
                 result = set_employee_cron_registration(
-                    job_id, enabled=registration, **({"window": window} if window else {}),
+                    job_id,
+                    enabled=registration,
+                    **({"window": window} if window else {}),
                     **({"notify_on_execution_failure": notice} if notice is not None else {}),
                     runtime_context=_trusted_context(request, int(user.id), tenant_id),
                 )

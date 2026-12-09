@@ -38,7 +38,7 @@ def test_local_runtime_installer_is_exact_clean_audited_and_recoverable() -> Non
 
 
 def test_manual_trigger_requires_manifest_and_uses_absolute_sqlite_url() -> None:
-    script = (REPO_ROOT / "trigger_loop_manual.sh").read_text(encoding="utf-8")
+    script = (REPO_ROOT / "xc/scripts/autonomy/trigger_loop_manual.sh").read_text(encoding="utf-8")
 
     assert "runtime provenance manifest missing" in script
     assert 'DATABASE_URL="sqlite:///$MODSTORE_RUNTIME_DB_PATH"' in script

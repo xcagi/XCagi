@@ -64,10 +64,7 @@ def host_activity(envelope: Any, start: datetime, end: datetime) -> dict[str, An
     refunds = {}
     trade_ids = set()
     for row in snap["activity"]:
-        if (
-            not isinstance(row, dict)
-            or not start <= utc_instant(row.get("occurred_at")) < end
-        ):
+        if not isinstance(row, dict) or not start <= utc_instant(row.get("occurred_at")) < end:
             raise ValueError("invalid host activity")
         number = _identity(row.get("out_trade_no"))
         source = _identity(row.get("source_id"))
@@ -77,11 +74,7 @@ def host_activity(envelope: Any, start: datetime, end: datetime) -> dict[str, An
         cents = row.get("amount_cents")
         if type(cents) is not int or cents <= 0:
             raise ValueError("invalid host amount")
-        if (
-            kind == "payment_observed"
-            and number not in payments
-            and source not in trade_ids
-        ):
+        if kind == "payment_observed" and number not in payments and source not in trade_ids:
             payments[number] = (cents, source)
             trade_ids.add(source)
         elif kind == "refund_confirmed" and (number, source) not in refunds:
@@ -137,17 +130,13 @@ def _account_refunds(session, orders, start: datetime, end: datetime):
     return confirmed_orders, refunds
 
 
-def payment_totals(
-    session, start: datetime, end: datetime, host: dict[str, Any]
-) -> dict[str, Any]:
+def payment_totals(session, start: datetime, end: datetime, host: dict[str, Any]) -> dict[str, Any]:
     try:
         orders, _ = payment_orders.list_orders(require_complete=True, limit=None)
         payments = {}
         account_orders, refunds = _account_refunds(session, orders, start, end)
         market_trades = {}
-        confirmed = session.query(RefundRequest).filter(
-            RefundRequest.status == "refunded"
-        )
+        confirmed = session.query(RefundRequest).filter(RefundRequest.status == "refunded")
         if confirmed.filter(RefundRequest.updated_at.is_(None)).first() is not None:
             raise ValueError("confirmed market refund timestamp missing")
         # The market writes its SQL refund before setting the local JSON refund flag.
@@ -198,9 +187,7 @@ def payment_totals(
             else:
                 payments[number] = (cents, trade)
         unidentified_refunds = {
-            number
-            for number, source in refunds
-            if not isinstance(source, str) or not source
+            number for number, source in refunds if not isinstance(source, str) or not source
         }
         for key, cents in host["refunds"].items():
             number, _ = key

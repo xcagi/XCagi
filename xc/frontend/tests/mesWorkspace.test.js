@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { mount } from '../../mods/xcagi-mes/frontend/runtime/index.js'
+import { mount } from '../../mods/system/xcagi-mes/frontend/runtime/index.js'
 
 const allPermissions = ['query_orders', 'query_boms', 'preview_material_requirements', 'create_order', 'confirm_order', 'consume', 'report', 'finish']
 const receipt = data => ({ ok: true, json: async () => ({ success: true, ...data }) })

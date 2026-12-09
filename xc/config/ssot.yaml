@@ -30,10 +30,13 @@ domains:
     owner: ci
     enabled: true
     ssot: .github/workflows/
-    derived: []
-    mode: verify
+    derived:
+      - .github/workflows/modstore-ci-backend-python.yml
+      - .github/workflows/modstore-prod-deploy.yml
+      - .github/workflows/modstore-prod-deploy-receipt.yml
+    mode: sync+verify
     check: python scripts/dev/ssot_plugins/ci_workflows.py check
-    sync: null
+    sync: python scripts/dev/publish_ci_workflows_to_root.py --apply
 
   - name: coverage
     owner: qa

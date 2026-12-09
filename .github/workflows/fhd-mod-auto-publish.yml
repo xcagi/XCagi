@@ -15,7 +15,7 @@ on:
         required: true
       publish_release: {description: "Publish only with separate release authorization", type: boolean, default: false, required: true}
       mod_id:
-        description: "One Mod id; blank discovers changes at source_sha"
+        description: "One Mod id; blank reconciles all public sources in read-only mode, or discovers changes for an authorized release"
         required: false
         default: ""
 
@@ -67,8 +67,23 @@ jobs:
             --base-sha "$BEFORE_SHA" --public-only --plan-only --output xc/test_reports/modstore_publish/source-plan.json)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "count=$(jq '.include | length' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+      - name: Reconcile existing public sources without publication credentials
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == false
+        env:
+          REQUESTED_MOD_ID: ${{ inputs.mod_id }}
+          MODSTORE_BASE_URL: ${{ vars.MODSTORE_BASE_URL || 'https://xiu-ci.com' }}
+        run: |
+          set -euo pipefail
+          args=(--source-sha "$SOURCE_SHA" --repository "$GITHUB_REPOSITORY"
+                --public-only --plan-only --output xc/test_reports/modstore_publish/source-plan.json)
+          if [[ -n "$REQUESTED_MOD_ID" ]]; then
+            args+=(--mod-id "$REQUESTED_MOD_ID")
+          else
+            args+=(--inventory-only --catalog-base "$MODSTORE_BASE_URL")
+          fi
+          python xc/scripts/dev/mod_publish_plan.py "${args[@]}"
       - name: Resolve exact main sources, version bumps and successful checks
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         id: plan
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PROTECTION_TOKEN }}

@@ -171,14 +171,19 @@ def test_chat_dispatch_stream_forwards_tools_to_openai_branch(monkeypatch):
         max_tokens=None,
         tools=None,
         tool_choice=None,
+        on_reasoning=None,
+        response_format=None,
     ):
         captured["base_url"] = base_url
         captured["tools"] = tools
         captured["tool_choice"] = tool_choice
+        captured["on_reasoning"] = on_reasoning
+        captured["response_format"] = response_format
         if False:
             yield
 
     tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    reasoning = [].append
 
     async def _run():
         async for _ev in llm_chat_proxy.chat_dispatch_stream(
@@ -189,6 +194,7 @@ def test_chat_dispatch_stream_forwards_tools_to_openai_branch(monkeypatch):
             messages=[{"role": "user", "content": "北京天气"}],
             tools=tools,
             tool_choice="auto",
+            on_reasoning=reasoning,
         ):
             pass
 
@@ -201,6 +207,8 @@ def test_chat_dispatch_stream_forwards_tools_to_openai_branch(monkeypatch):
 
     assert captured.get("tools") == tools
     assert captured.get("tool_choice") == "auto"
+    assert captured["on_reasoning"] is reasoning
+    assert captured["response_format"] is None
 
 
 def test_same_stream_reports_processing_without_a_second_call():

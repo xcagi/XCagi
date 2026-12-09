@@ -11,7 +11,7 @@ from fastapi import HTTPException
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location(
-    "wms_test_tasks", ROOT / "mods/xcagi-wms/backend/tasks.py"
+    "wms_test_tasks", ROOT / "mods/system/xcagi-wms/backend/tasks.py"
 )
 tasks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tasks)

@@ -37,7 +37,7 @@ def two_employees(returned_customer_graph, request):
     second = env["employee_id"] + "-second"
     archive = env["archive"].with_name("workflow-csv-second.xcemp")
     if dynamic:
-        root = Path(__file__).resolve().parents[3] / "FHD/mods/_employees/csv-full-read-employee"
+        root = Path(__file__).resolve().parents[3] / "xc/mods/_employees/csv-full-read-employee"
         manifest = json.loads((root / "manifest.json").read_text())
         manifest["id"] = second
         manifest["employee_config_v2"]["workspace_policy"] = {

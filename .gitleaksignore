@@ -1,2 +1,8 @@
 # Historical synthetic CRM request UUID used to exercise replay and rollback.
 4c4fe8a66d118a55863e00d64bdb44cfc5855480:xc/tests/test_application/test_crm_core.py:generic-api-key:267
+
+# Historical synthetic CI-only signing fixture; current jobs generate a fresh masked key.
+# Confirmed in XCMAX af17fe77204986bbc370df22be116a66940c4c99,
+# original backend workflow blob 3a309e4fed3398793d049d2bd76fe5b1ee1650d8.
+d6b80b8b70e700e7418d008b99a86f6ba9055ddc:.github/workflows/modstore-ci-backend-python.yml:generic-api-key:185
+d6b80b8b70e700e7418d008b99a86f6ba9055ddc:成都修茈科技有限公司/MODstore_deploy/.github/workflows/ci-backend-python.yml:generic-api-key:178

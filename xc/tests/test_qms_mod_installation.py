@@ -35,7 +35,7 @@ from app.utils.time import utc_now_naive
 from scripts.dev.mods_ssot import SOURCE_ONLY_MODS
 
 MID = "xcagi-qms"
-SOURCE = Path(__file__).resolve().parents[1] / "mods" / MID
+SOURCE = Path(__file__).resolve().parents[1] / "mods" / "system" / MID
 API = f"/api/mod/{MID}/inspections"
 
 

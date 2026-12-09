@@ -189,7 +189,7 @@ def test_shared_runtime_conversion_routes_are_all_guarded(monkeypatch, tmp_path)
 
     path = (
         Path(__file__).resolve().parents[2]
-        / "mods/attendance-industry/backend/attendance_routes.py"
+        / "mods/system/attendance-industry/backend/attendance_routes.py"
     )
     spec = importlib.util.spec_from_file_location("custom_conversion_routes_test", path)
     module = importlib.util.module_from_spec(spec)
@@ -233,9 +233,9 @@ def test_shared_runtime_conversion_routes_are_all_guarded(monkeypatch, tmp_path)
 @pytest.mark.parametrize(
     "relative_path",
     [
-        "mods/attendance-industry/backend/attendance_routes.py",
-        "mods/industry/taiyangniao-pro/backend/attendance_routes.py",
-        "mods/industry/taiyangniao-pro/backend/attendance_routes.py",
+        "mods/system/attendance-industry/backend/attendance_routes.py",
+        "mods/custom/taiyangniao-pro/backend/attendance_routes.py",
+        "mods/custom/taiyangniao-pro/backend/attendance_routes.py",
     ],
 )
 def test_attendance_download_is_limited_to_current_user_outputs(

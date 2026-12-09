@@ -2,9 +2,7 @@
 
 from contextvars import ContextVar
 
-maintenance_occupied_device: ContextVar[str] = ContextVar(
-    "maintenance_occupied_device", default=""
-)
+maintenance_occupied_device: ContextVar[str] = ContextVar("maintenance_occupied_device", default="")
 
 
 def tool_is_occupied(tool: dict) -> bool:

@@ -1,9 +1,9 @@
 {
   "id": "packaging-printing-industry",
   "name": "包装印刷行业包",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "XCAGI",
-  "description": "印张、损耗、成本报价与设备工时估算。只读证据与业务规划初版，未提供审核放行或生产过账。",
+  "description": "印张、损耗、成本报价与设备工时估算；基于原已完结交接单进行成本差异复核。成本凭证须另行核实，未提供审核放行或生产/财务过账。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",

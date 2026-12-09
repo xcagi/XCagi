@@ -22,6 +22,9 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.hmac import HMAC
+
 from modstore_server.llm_gateway_contract import (
     StreamLimitError,
     StreamReceiptBudget,
@@ -128,8 +131,10 @@ def available() -> bool:
 
 
 def _key_fingerprint(api_key: Any) -> str:
-    raw = str(api_key or "")
-    return hmac.new(_CACHE_FINGERPRINT_KEY, raw.encode("utf-8"), "sha256").hexdigest()
+    """Identify credentials only inside this process's bounded Router cache."""
+    fingerprint = HMAC(_CACHE_FINGERPRINT_KEY, hashes.SHA256())
+    fingerprint.update(str(api_key or "").encode("utf-8"))
+    return fingerprint.finalize().hex()
 
 
 def _extra_headers(provider: str, api_key: Any) -> Dict[str, str]:
@@ -683,7 +688,8 @@ async def chat(
 
 
 def _stream_delta_events(
-    chunk: Any, pending_calls: Dict[int, Dict[str, Any]],
+    chunk: Any,
+    pending_calls: Dict[int, Dict[str, Any]],
     on_reasoning: Callable[[str], None] | None = None,
 ) -> List[Dict[str, Any]]:
     events: List[Dict[str, Any]] = []
@@ -693,8 +699,11 @@ def _stream_delta_events(
     choice0 = choices[0]
     delta = getattr(choice0, "delta", None)
     if on_reasoning and delta is not None:
-        trace = (getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-                 or getattr(delta, "thinking", None))
+        trace = (
+            getattr(delta, "reasoning_content", None)
+            or getattr(delta, "reasoning", None)
+            or getattr(delta, "thinking", None)
+        )
         if isinstance(trace, str) and trace:
             on_reasoning(trace)
     content = getattr(delta, "content", None) if delta is not None else None

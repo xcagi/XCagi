@@ -35,6 +35,62 @@ def test_resolve_taiyangniao_backend_from_env(monkeypatch) -> None:
     assert data["taiyangniao_backend_path"] == "/opt/taiyangniao/backend"
 
 
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "mods/custom",
+        "xc/mods/custom",
+        "FHD/mods/custom",
+        "mods/industry",
+        "mods",
+        "XCAGI/mods",
+    ],
+)
+def test_taiyangniao_backend_resolves_editable_and_installed_roots(tmp_path, monkeypatch, relative):
+    backend = tmp_path / relative / "taiyangniao-pro" / "backend"
+    backend.mkdir(parents=True)
+    monkeypatch.delenv("TAIYANGNIAO_BACKEND_PATH", raising=False)
+    monkeypatch.setenv("MODSTORE_REPO_ROOT", str(tmp_path))
+    data = {}
+    employee_api._resolve_taiyangniao_backend(data)
+    assert data["taiyangniao_backend_path"] == str(backend)
+
+
+@pytest.mark.parametrize("field", ["taiyangniao_backend_path", "source_backend_path"])
+def test_taiyangniao_backend_keeps_explicit_request_path(monkeypatch, field):
+    monkeypatch.setenv("TAIYANGNIAO_BACKEND_PATH", "/another/backend")
+    data = {field: "/selected/backend"}
+    employee_api._resolve_taiyangniao_backend(data)
+    assert data == {field: "/selected/backend"}
+
+
+def test_example_employee_finds_current_and_historical_sources(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "examples/taiyangniao-attendance-employee/backend/employees/taiyangniao_attendance.py"
+    )
+    spec = importlib.util.spec_from_file_location("attendance_example", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv("MODSTORE_REPO_ROOT", str(tmp_path))
+    explicit = tmp_path / "selected/backend"
+    candidates = module._candidate_backend_dirs({}, {"source_backend_path": str(explicit)})
+    assert candidates[:2] == [source.parent.parent / "vendor", explicit]
+    for relative in (
+        "mods/custom",
+        "xc/mods/custom",
+        "FHD/mods/custom",
+        "mods/industry",
+        "mods",
+        "XCAGI/mods",
+    ):
+        assert tmp_path / relative / "taiyangniao-pro/backend" in candidates
+    assert len(candidates) == len(set(candidates))
+
+
 @pytest.mark.asyncio
 async def test_execute_endpoint_offloads_blocking_employee_runtime(monkeypatch) -> None:
     calls: list[dict] = []

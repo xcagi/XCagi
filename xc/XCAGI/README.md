@@ -6,7 +6,7 @@
 |------|----------|
 | `run.py` / `run_fastapi.py` | Electron 开发入口 / PyInstaller 打包入口；调用同一 `app.fastapi_app:create_fastapi_app` 工厂，保留桌面初始化和迁移 |
 | `alembic.ini` | 指向 [`../alembic`](../alembic)，迁移只维护一份 |
-| `mods/attendance-industry` | 考勤引擎与视图的维护正本；其他 Mod 规则见 [`mods_ssot.py`](../scripts/dev/mods_ssot.py) |
+| `mods/system/attendance-industry` | 考勤引擎与视图的维护正本；其他 Mod 规则见 [`mods_ssot.py`](../scripts/dev/mods_ssot.py) |
 | `kb/fixes` / `kb/patterns` | 由现行知识检索器加载的运行知识；Odoo 来源边界材料仍由专用校验器验证 |
 | `rasa/` | 转发 [`../rasa`](../rasa/README.md) 的训练命令，并保留已有模型发现路径 |
 | `package.json` | 委派到真实前端的测试与检查命令，保留工具链版本镜像 |

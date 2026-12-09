@@ -45,7 +45,7 @@ def test_daily_vibe_cron_auto_approves_before_dispatch(monkeypatch) -> None:
     assert result["ok"] is True
     assert result["reason"] == "test-after-auto-gate"
 
-    from app.application.autonomy.audit_log import list_autonomy_audit
+    from app.domain.autonomy.audit_log import list_autonomy_audit
 
     rows = [row for row in list_autonomy_audit(limit=20) if row["action"] == "daily_vibe_dispatch"]
     assert rows and rows[0]["decision"] == "auto_approve"
@@ -67,13 +67,14 @@ def test_delegate_accepts_deployed_fhd_runtime_root(tmp_path, monkeypatch) -> No
     sys.path.remove(str(runtime_fhd))
 
 
+@pytest.mark.parametrize("layout", ["xc", "FHD"])
 def test_delegate_falls_back_to_git_repo_fhd_when_runtime_mirror_lags(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, layout
 ) -> None:
     """Daily env points XCAGI_FHD_ROOT at a stale mirror missing autonomy/."""
     stale_runtime = tmp_path / "stale-runtime-fhd"
     (stale_runtime / "app" / "domain").mkdir(parents=True)
-    source_fhd = tmp_path / "source-checkout" / "FHD"
+    source_fhd = tmp_path / "source-checkout" / layout
     guard_path = source_fhd / "app" / "domain" / "autonomy" / "autonomy_guard.py"
     guard_path.parent.mkdir(parents=True)
     guard_path.write_text("# source guard probe\n", encoding="utf-8")
@@ -93,7 +94,7 @@ def test_delegate_falls_back_to_git_repo_fhd_when_runtime_mirror_lags(
 
 def test_delegate_repairs_an_existing_app_namespace() -> None:
     modstore_root = Path(__file__).resolve().parents[1]
-    fhd_root = Path(__file__).resolve().parents[3] / "FHD"
+    fhd_root = Path(__file__).resolve().parents[3] / "xc"
     script = """
 import sys
 import types

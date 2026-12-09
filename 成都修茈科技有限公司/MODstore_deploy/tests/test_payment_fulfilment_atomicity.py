@@ -147,7 +147,7 @@ def _repeat_worker(url, barrier, results):
     engine.dispose()
 
 
-@pytest.mark.parametrize("preceding_test_root", [None, "FHD"])
+@pytest.mark.parametrize("preceding_test_root", [None, "xc"])
 def test_two_independent_workers_forty_replays_credit_once(
     database, monkeypatch, preceding_test_root
 ):

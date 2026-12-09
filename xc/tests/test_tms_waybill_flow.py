@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.mod_sdk.mods_bus import import_mod_backend_py
 
 MOD = "xcagi-tms"
-ROOT = Path(__file__).resolve().parents[1] / "mods" / MOD
+ROOT = Path(__file__).resolve().parents[1] / "mods" / "system" / MOD
 BASE = f"/api/mod/{MOD}/waybills"
 ORDER = {"waybill_no": "WD-008", "cargo": "冷藏件", "origin": "成都", "destination": "上海"}
 

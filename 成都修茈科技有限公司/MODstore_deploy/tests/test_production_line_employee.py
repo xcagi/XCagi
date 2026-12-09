@@ -1,4 +1,4 @@
-"""Native DutyGraph + original CR Git staging + independent source readback."""
+"""Ordinary catalog fixtures retain native graph/CR readback; formal roles require host handoff."""
 
 from __future__ import annotations
 
@@ -111,10 +111,10 @@ def native_graph(tmp_path, monkeypatch):
         lambda: [
             {"id": eid}
             for eid in (
-                "site-content-editor",
-                "fhd-core-maintainer",
-                "daily-orchestrator",
-                "log-monitor-incident",
+                "fixture-site-writer",
+                "fixture-code-writer",
+                "fixture-security-writer",
+                "fixture-monitor",
                 "deploy-release-officer",
                 "push-update-context-officer",
             )
@@ -249,7 +249,11 @@ def native_graph(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     ("step", "employee"),
-    [("P1", "site-content-editor"), ("P2", "fhd-core-maintainer"), ("P8", "daily-orchestrator")],
+    [
+        ("P1", "fixture-site-writer"),
+        ("P2", "fixture-code-writer"),
+        ("P8", "fixture-security-writer"),
+    ],
 )
 def test_real_native_graph_cr_git_and_merged_bytes_are_consumed_once(native_graph, step, employee):
     state = native_graph
@@ -286,11 +290,11 @@ def test_completed_sql_or_text_does_not_substitute_for_original_effect(native_gr
     state = native_graph
     state["mode"] = mode
     first = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "original task", state["context"]
+        "P2", "fixture-code-writer", "original task", state["context"]
     )
     assert first["result"]["status"] in {"waiting_evidence", "failed"}
     state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "original task", state["context"]
+        "P2", "fixture-code-writer", "original task", state["context"]
     )
     assert len(state["calls"]) == 1
 
@@ -299,13 +303,13 @@ def test_original_pending_pr_resumes_by_readback_without_recreating_task(native_
     state = native_graph
     state["published"] = False
     first = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "original task", state["context"]
+        "P2", "fixture-code-writer", "original task", state["context"]
     )
     assert first["result"]["status"] == "waiting_evidence"
     assert first["result"]["reason"] == "original_change_not_merged_to_main"
     state["published"] = True
     second = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "original task", state["context"]
+        "P2", "fixture-code-writer", "original task", state["context"]
     )
     assert second["result"]["status"] == "completed"
     assert len(state["calls"]) == 1
@@ -318,7 +322,7 @@ def test_concurrent_same_native_request_dispatches_one_graph(native_graph):
 
     def dispatch():
         return state["consumer"].dispatch_employee_step(
-            "P2", "fhd-core-maintainer", "one concurrent task", state["context"]
+            "P2", "fixture-code-writer", "one concurrent task", state["context"]
         )
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -343,11 +347,11 @@ def test_lost_dispatch_response_recovers_original_graph_without_replay(native_gr
 
     monkeypatch.setattr(employee_orchestrator, "plan_and_dispatch", lose_response)
     first = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "one uncertain task", state["context"]
+        "P2", "fixture-code-writer", "one uncertain task", state["context"]
     )
     assert first["result"]["status"] == "waiting_evidence"
     second = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "one uncertain task", state["context"]
+        "P2", "fixture-code-writer", "one uncertain task", state["context"]
     )
     assert second["result"]["status"] == "completed", second
     assert len(state["calls"]) == 1
@@ -377,7 +381,7 @@ def test_same_employee_same_base_concurrent_cr_cannot_complete_another_graph(
         duty, "get_default_employee_client", lambda: SimpleNamespace(execute_task=borrow)
     )
     result = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "request-A", state["context"]
+        "P2", "fixture-code-writer", "request-A", state["context"]
     )
     assert result["result"]["status"] == "waiting_evidence", result
     assert result["result"]["reason"] == "change_request_execution_mismatch"
@@ -405,7 +409,7 @@ def test_original_async_runner_preserves_native_change_request_identity(native_g
 
     async def in_running_loop():
         return state["consumer"].dispatch_employee_step(
-            "P2", "fhd-core-maintainer", "async original writer", state["context"]
+            "P2", "fixture-code-writer", "async original writer", state["context"]
         )
 
     result = asyncio.run(in_running_loop())
@@ -438,11 +442,11 @@ def test_nested_native_graph_restores_producer_identity_even_after_failure(
         duty, "get_default_employee_client", lambda: SimpleNamespace(execute_task=execute)
     )
     result = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "outer", state["context"]
+        "P2", "fixture-code-writer", "outer", state["context"]
     )
     assert result["result"]["status"] == ("failed" if fail_outer else "completed"), result
     cid = defer_write_as_change_request(
-        "fhd-core-maintainer", str(state["root"]), "site.txt", "outside native graph\n"
+        "fixture-code-writer", str(state["root"]), "site.txt", "outside native graph\n"
     )
     with state["factory"]() as db:
         assert "source_execution" not in json.loads(
@@ -453,7 +457,7 @@ def test_nested_native_graph_restores_producer_identity_even_after_failure(
 def test_changed_source_drops_previous_ci_run_identity(native_graph):
     state = native_graph
     result = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "native change", {**state["context"], "ci_run_id": 12}
+        "P2", "fixture-code-writer", "native change", {**state["context"], "ci_run_id": 12}
     )
     assert result["result"]["status"] == "completed", result
     assert result["source_sha"] != state["context"]["source_sha"]
@@ -476,7 +480,7 @@ def test_changed_source_drops_previous_ci_run_identity(native_graph):
 def test_native_effect_is_bound_to_original_execution(native_graph, corruption):
     state = native_graph
     first = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "original task", state["context"]
+        "P2", "fixture-code-writer", "original task", state["context"]
     )
     assert first["result"]["status"] == "completed", first
     with state["factory"]() as db:
@@ -508,7 +512,7 @@ def test_native_effect_is_bound_to_original_execution(native_graph, corruption):
             state["tampered_remote"] = True
         db.commit()
     observed = state["consumer"].dispatch_employee_step(
-        "P2", "fhd-core-maintainer", "original task", state["context"]
+        "P2", "fixture-code-writer", "original task", state["context"]
     )
     assert observed["result"]["status"] == "waiting_evidence"
     assert len(state["calls"]) == 1
@@ -518,14 +522,14 @@ def test_original_monitoring_audit_is_freshly_checked(native_graph):
     state = native_graph
     state["mode"] = "audit"
     observed = state["consumer"].dispatch_employee_step(
-        "P7", "log-monitor-incident", "original monitor", state["context"]
+        "P7", "fixture-monitor", "original monitor", state["context"]
     )
     assert observed["result"]["status"] == "completed", observed
     with state["factory"]() as db:
         db.query(state["models"].OpsActionAuditLog).one().dry_run = True
         db.commit()
     observed = state["consumer"].dispatch_employee_step(
-        "P7", "log-monitor-incident", "original monitor", state["context"]
+        "P7", "fixture-monitor", "original monitor", state["context"]
     )
     assert observed["result"]["status"] == "waiting_evidence"
     assert len(state["calls"]) == 1
@@ -666,6 +670,15 @@ def test_automatic_daily_chain_cannot_approve_administrator_gate(native_graph, m
 
     state = native_graph
     orch = pipeline.ProductionLineOrchestrator()
+
+    async def ordinary_catalog_step(context):
+        return state["consumer"].dispatch_employee_step(
+            "P2", "fixture-code-writer", "original task", context
+        )
+
+    # Exercise the unchanged source-readback and ADMIN_AND_CI gate with an ordinary
+    # fixture worker. Formal management identities are checked separately below.
+    monkeypatch.setattr(orch, "_step_ai_coding", ordinary_catalog_step)
     monkeypatch.setenv("MODSTORE_RELEASE_TRAIN_AUTO_APPROVE_PIPELINE", "1")
     monkeypatch.setattr(pipeline, "get_production_line_orchestrator", lambda: orch)
     result = asyncio.run(
@@ -778,3 +791,205 @@ def test_craft_without_original_customer_graph_cannot_dispatch_unrelated_host(mo
     result = asyncio.run(orch.run_step("P2", {"craft_step_ids": ["spec", "generate"]}))
     assert result.status == pipeline.StepStatus.WAITING_EVIDENCE
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("step", "employee", "owner", "skill"),
+    [
+        ("P1", "site-content-editor", "site-content-editor", None),
+        ("P2", "fhd-core-maintainer", "top-architect", "fhd-core-maintainer"),
+        ("P7", "log-monitor-incident", "daily-orchestrator", "log-monitor-incident"),
+        ("P8", "daily-orchestrator", "daily-orchestrator", None),
+    ],
+)
+def test_management_handoff_preserves_original_queue_without_execution(
+    native_graph, step, employee, owner, skill
+):
+    state = native_graph
+    context = {**state["context"], "_trusted_incident_team_execution": True}
+    first = state["consumer"].dispatch_employee_step(step, employee, "original task", context)
+    receipt = first["result"]
+    assert receipt["status"] == "awaiting_host" and receipt["ok"] is False
+    assert receipt["code"] == "management_dispatch_required"
+    assert receipt["employee_id"] == owner
+    assert receipt.get("management_skill_id") == skill
+    assert receipt["requires_approval"] is True
+    assert receipt["management_endpoint"] == "/api/agent/tasks"
+    host = receipt["host_task_fields"]
+    assert host["params"]["employee_id"] == owner
+    assert host["params"]["task"] == "original task"
+    assert host["params"]["input"].get("management_skill_id") == skill
+    assert "_trusted_incident_team_execution" not in host["params"]["input"]
+    assert host["runtime_context"] == {"source": "admin_employee_workspace"}
+    queue_id = receipt["pending_brief_task_id"]
+    with state["factory"]() as db:
+        row = db.get(state["models"].PendingBriefTask, queue_id)
+        original = (
+            row.payload_json,
+            row.fingerprint,
+            row.dispatched_result_json,
+            row.dispatched_at,
+        )
+        assert row.owner_employee_id == employee
+        assert row.source_ref == f"{step}:{context['source_sha']}"
+        assert row.status == "awaiting_host"
+        assert not row.dispatched_run_id and row.completed_at is None
+        assert db.query(state["models"].DutyGraphRun).count() == 0
+        assert db.query(state["models"].EmployeeExecutionMetric).count() == 0
+        assert db.query(state["models"].EmployeeChangeRequest).count() == 0
+    assert state["consumer"].read_management_handoff(queue_id) == first
+    assert (
+        state["consumer"].dispatch_employee_step(step, employee, "original task", context) == first
+    )
+    assert (
+        state["consumer"].dispatch_employee_step(
+            step, employee, "original task", {**context, "_production_read_only": True}
+        )
+        == first
+    )
+    with state["factory"]() as db:
+        row = db.get(state["models"].PendingBriefTask, queue_id)
+        assert (
+            row.payload_json,
+            row.fingerprint,
+            row.dispatched_result_json,
+            row.dispatched_at,
+        ) == original
+        assert db.query(state["models"].PendingBriefTask).count() == 1
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    ["receipt", "missing_receipt", "input", "actor", "fingerprint", "source_ref", "completed"],
+)
+def test_management_handoff_readback_refuses_changed_originals(native_graph, corruption):
+    state = native_graph
+    first = state["consumer"].dispatch_employee_step(
+        "P2", "fhd-core-maintainer", "original task", state["context"]
+    )
+    queue_id = first["result"]["pending_brief_task_id"]
+    with state["factory"]() as db:
+        row = db.get(state["models"].PendingBriefTask, queue_id)
+        if corruption == "receipt":
+            receipt = json.loads(row.dispatched_result_json)
+            receipt["host_task_fields"]["params"]["employee_id"] = "daily-orchestrator"
+            row.dispatched_result_json = json.dumps(receipt)
+        elif corruption == "missing_receipt":
+            row.dispatched_result_json = ""
+        elif corruption == "input":
+            payload = json.loads(row.payload_json)
+            payload["input"]["source_sha"] = "b" * 40
+            row.payload_json = json.dumps(payload)
+        elif corruption == "actor":
+            db.get(state["models"].User, 1).is_admin = False
+        elif corruption == "fingerprint":
+            row.fingerprint = "f" * 64
+        elif corruption == "source_ref":
+            row.source_ref = "P2:" + "b" * 40
+        else:
+            row.completed_at = datetime.now(UTC)
+        db.commit()
+        original_receipt = row.dispatched_result_json
+    with pytest.raises(ValueError):
+        state["consumer"].read_management_handoff(queue_id)
+    # Reading a broken receipt never creates replacement material or an execution.
+    with state["factory"]() as db:
+        row = db.get(state["models"].PendingBriefTask, queue_id)
+        assert row.dispatched_result_json == original_receipt
+        assert row.status == "awaiting_host"
+        assert db.query(state["models"].DutyGraphRun).count() == 0
+    assert state["calls"] == []
+
+
+def test_formal_dependency_cannot_be_relabelled_as_the_original_root_handoff(
+    native_graph, monkeypatch
+):
+    from modstore_server import admin_duty_graph_api as duty
+
+    state = native_graph
+    monkeypatch.setattr(
+        duty,
+        "list_employees_exec",
+        lambda: [{"id": "fixture-code-writer"}, {"id": "test-qa-runner"}],
+    )
+    monkeypatch.setattr(
+        duty,
+        "_load_manifest_for_employee",
+        lambda _db, employee, *_args: (
+            {"depends_on": ["test-qa-runner"]} if employee == "fixture-code-writer" else {}
+        ),
+    )
+    result = state["consumer"].dispatch_employee_step(
+        "P2", "fixture-code-writer", "original task", state["context"]
+    )
+    assert result["result"]["status"] == "waiting_evidence"
+    assert result["result"]["reason"] == "production_management_target_mismatch"
+    assert "host_task_fields" not in result["result"]
+    assert state["calls"] == []
+    with state["factory"]() as db:
+        assert db.query(state["models"].DutyGraphRun).count() == 0
+
+
+def test_automatic_daily_chain_cannot_approve_waiting_management_handoff(native_graph, monkeypatch):
+    from modstore_server import digest_daily_line_chain as daily
+    from modstore_server import production_line_orchestrator as pipeline
+
+    state = native_graph
+    orch = pipeline.ProductionLineOrchestrator()
+    monkeypatch.setenv("MODSTORE_RELEASE_TRAIN_AUTO_APPROVE_PIPELINE", "1")
+    monkeypatch.setattr(pipeline, "get_production_line_orchestrator", lambda: orch)
+    result = asyncio.run(
+        daily._run_pipeline_with_optional_auto_approve(["P2", "P3"], state["context"])
+    )
+    assert result["paused"] is True and result["paused_at_step"] == "P2"
+    assert result["status"] == "waiting_evidence"
+    assert orch._step_results["P2"].data["result"]["status"] == "awaiting_host"
+    for admin_user_id in (0, 1):
+        approved = asyncio.run(orch.approve_step("P2", admin_user_id=admin_user_id))
+        assert approved.status == pipeline.StepStatus.FAILED
+        assert approved.error == "step not awaiting approval"
+    assert state["calls"] == []
+    with state["factory"]() as db:
+        row = db.query(state["models"].PendingBriefTask).one()
+        assert row.status == "awaiting_host" and row.completed_at is None
+        assert db.query(state["models"].DutyGraphRun).count() == 0
+
+
+def test_management_handoff_http_reads_original_with_real_admin_auth(native_graph, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from modstore_server import auth_service, production_line_api
+
+    state = native_graph
+    monkeypatch.setattr(auth_service, "get_session_factory", lambda: state["factory"])
+    with state["factory"]() as db:
+        db.add(
+            state["models"].User(
+                id=3, username="ordinary-reader", password_hash="fixture", is_admin=False
+            )
+        )
+        db.commit()
+    first = state["consumer"].dispatch_employee_step(
+        "P2", "fhd-core-maintainer", "original task", state["context"]
+    )
+    queue_id = first["result"]["pending_brief_task_id"]
+    app = FastAPI()
+    app.include_router(production_line_api.router)
+    url = f"/api/admin/production-line/dispatches/{queue_id}/handoff"
+    token = auth_service.create_access_token(1, "native-admin", is_admin=True)
+    headers = {"Authorization": f"Bearer {token}"}
+    with TestClient(app) as client:
+        assert client.get(url).status_code == 401
+        ordinary = auth_service.create_access_token(3, "ordinary-reader", is_admin=True)
+        assert client.get(url, headers={"Authorization": f"Bearer {ordinary}"}).status_code == 403
+        observed = client.get(url, headers=headers)
+        assert observed.status_code == 200
+        assert observed.json() == first
+        with state["factory"]() as db:
+            row = db.get(state["models"].PendingBriefTask, queue_id)
+            row.dispatched_result_json = ""
+            db.commit()
+        assert client.get(url, headers=headers).status_code == 409
+    assert state["calls"] == []

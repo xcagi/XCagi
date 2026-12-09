@@ -19,7 +19,7 @@ def _subsystems(manifest_path: Path) -> dict:
 
 
 COATING = _subsystems(FHD / "mods" / "industry" / "coating-industry" / "manifest.json")
-ATTENDANCE = _subsystems(FHD / "mods" / "attendance-industry" / "manifest.json")
+ATTENDANCE = _subsystems(FHD / "mods" / "system" / "attendance-industry" / "manifest.json")
 
 
 # --- 校验：oneOf（考勤班次）------------------------------------------------

@@ -114,7 +114,7 @@ def test_signed_install_sale_optional_service_and_revocation(tmp_path, monkeypat
             ).one().entitled_mod_ids_json = json.dumps(ids)
 
     def install(mid):
-        package = ModPackage(str(ROOT / "mods" / mid)).create_package(
+        package = ModPackage(str(ROOT / "mods" / "system" / mid)).create_package(
             str(tmp_path / "packages"), include_signature=True, private_key=str(key_path)
         )
         # The desktop loader sees the authenticated installer's requested rights.
@@ -223,7 +223,7 @@ def test_crm_requires_host_sdk_and_never_sells_the_api(tmp_path, monkeypatch):
     from app.infrastructure.mods.manifest import parse_manifest, validate_dependencies
     from app.mod_sdk import crm_workspace, industry_baseline
 
-    folder = ROOT / "mods" / CRM
+    folder = ROOT / "mods" / "system" / CRM
     raw = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     metadata = parse_manifest(str(folder))
     assert metadata is not None

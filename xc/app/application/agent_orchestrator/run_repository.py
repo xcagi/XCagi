@@ -87,7 +87,9 @@ class AgentRunRepository(Protocol):
 
     def list_task_runs_for_user(self, *, user_id: str) -> list[AgentRun]: ...
 
-    def list_run_scopes(self, *, user_id: str) -> dict[str, list[tuple[str, str, str]]]: ...
+    def list_run_scopes(
+        self, *, user_id: str, task_ids: set[str] | None = None
+    ) -> dict[str, list[tuple[str, str, str]]]: ...
 
     def storage_identity(self) -> object: ...
 
@@ -439,7 +441,9 @@ class InMemoryAgentRunRepository:
 
     def get_many(self, run_ids: list[str]) -> dict[str, AgentRun]:
         with self._lock:
-            return {key: copy.deepcopy(self._runs[key]) for key in set(run_ids) if key in self._runs}
+            return {
+                key: copy.deepcopy(self._runs[key]) for key in set(run_ids) if key in self._runs
+            }
 
     def list_recent(
         self,
@@ -488,22 +492,27 @@ class InMemoryAgentRunRepository:
         with self._lock:
             return [copy.deepcopy(run) for run in self._runs.values() if run.user_id == wanted_user]
 
-    def list_run_scopes(self, *, user_id: str) -> dict[str, list[tuple[str, str, str]]]:
-        """One pass over the principal's runs for list filtering (no full run hydration)."""
+    def list_run_scopes(
+        self, *, user_id: str, task_ids: set[str] | None = None
+    ) -> dict[str, list[tuple[str, str, str]]]:
+        """One pass over the principal's runs, retaining only requested task scopes."""
+        if task_ids is not None and not task_ids:
+            return {}
         wanted_user = str(user_id or "")
         scopes: dict[str, list[tuple[str, str, str]]] = {}
         with self._lock:
-            runs = [run for run in self._runs.values() if run.user_id == wanted_user]
-        for run in runs:
-            context = run.metadata.get("task_context")
-            if not isinstance(context, dict):
-                continue
-            task_id = str(context.get("task_id") or "")
-            if not task_id:
-                continue
-            scopes.setdefault(task_id, []).append(
-                (run.user_id, tenant_id_of_run(run), mod_id_of_run(run))
-            )
+            for run in self._runs.values():
+                if run.user_id != wanted_user:
+                    continue
+                context = run.metadata.get("task_context")
+                if not isinstance(context, dict):
+                    continue
+                task_id = str(context.get("task_id") or "")
+                if not task_id or (task_ids is not None and task_id not in task_ids):
+                    continue
+                scopes.setdefault(task_id, []).append(
+                    (run.user_id, tenant_id_of_run(run), mod_id_of_run(run))
+                )
         return scopes
 
     def storage_identity(self) -> object:

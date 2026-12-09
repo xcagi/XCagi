@@ -7,8 +7,8 @@ from typing import cast
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from app.application.admin_control.protocols import ErrorPolicy
 from app.application import local_duty_graph_health
+from app.application.admin_control.protocols import ErrorPolicy
 from app.fastapi_routes.admin_control.employees import LocalEmployees
 from app.fastapi_routes.domains.misc import helpers
 
@@ -55,6 +55,7 @@ def test_duty_health_lock_wait_does_not_block_other_requests(monkeypatch):
         ) as client:
             duty = asyncio.create_task(client.get("/duty"))
             try:
+
                 async def wait_for_builder():
                     while not entered.is_set():
                         await asyncio.sleep(0.001)

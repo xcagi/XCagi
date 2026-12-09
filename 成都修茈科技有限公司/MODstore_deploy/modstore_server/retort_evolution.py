@@ -22,8 +22,10 @@ TERMINAL = {"completed", "rejected", "failed", "cancelled", "customer_impact_rej
 
 
 def catalog():
+    from modstore_server.strategy_bets import audit_catalog_path
+
     root = Path(os.environ.get("XCMAX_MONOREPO_ROOT") or Path(__file__).resolve().parents[3])
-    return json.loads((root / "FHD/config/audit_benchmark_ssot.json").read_text())
+    return json.loads(audit_catalog_path(root).read_text())
 
 
 @contextmanager

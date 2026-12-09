@@ -87,7 +87,9 @@ PY
 verify_runtime_mod_compiler() {
   local release_root="$1"
   local node_binary="$2"
-  "$node_binary" --input-type=module - "$release_root/FHD/frontend/package.json" <<'JS'
+  local host_root="$release_root/xc"
+  [[ -d "$host_root" ]] || host_root="$release_root/FHD"
+  "$node_binary" --input-type=module - "$host_root/frontend/package.json" <<'JS'
 import assert from 'node:assert/strict'
 import { readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -422,6 +424,9 @@ else
   [[ -z "$SIGNED_ARTIFACT_SHA256" || "$ARTIFACT_SHA" == "$SIGNED_ARTIFACT_SHA256" ]] \
     || fail "release archive differs from the signed artifact"
   tar -xf "$SOURCE_ARCHIVE" -C "$BUILD_ROOT"
+  if [[ -d "$BUILD_ROOT/xc" && ! -e "$BUILD_ROOT/FHD" && ! -L "$BUILD_ROOT/FHD" ]]; then
+    ln -s xc "$BUILD_ROOT/FHD"
+  fi
   rm -f -- "$SOURCE_ARCHIVE"
   DEPLOY_DIR="$BUILD_ROOT/$MODSTORE_SUBDIR"
   [[ -f "$DEPLOY_DIR/pyproject.toml" ]] || fail "MODstore pyproject missing from release"
@@ -430,12 +435,12 @@ else
   python3 -m venv "$DEPLOY_DIR/.venv"
   "$DEPLOY_DIR/.venv/bin/python" -m pip install -q --upgrade pip
   (cd "$DEPLOY_DIR" && .venv/bin/pip install -q \
-    "$BUILD_ROOT/packages/retort_engine" "$BUILD_ROOT/packages/xcagi_common" \
-    "$BUILD_ROOT/FHD/packages/xcagi_langgraph_core" \
-    "$BUILD_ROOT/FHD/packages/xcagi_langgraph_checkpoint" \
-    "$BUILD_ROOT/FHD/packages/xcagi_langgraph_checkpoint_backends/checkpoint-sqlite" \
-    "$BUILD_ROOT/FHD/packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres" \
-    "$BUILD_ROOT/FHD/packages/xcagi_langgraph_prebuilt" "$BUILD_ROOT/FHD/packages/xcagi_langgraph_sdk" \
+    "$BUILD_ROOT/xc/packages/retort_engine" "$BUILD_ROOT/xc/packages/xcagi_common" \
+    "$BUILD_ROOT/xc/packages/xcagi_langgraph_core" \
+    "$BUILD_ROOT/xc/packages/xcagi_langgraph_checkpoint" \
+    "$BUILD_ROOT/xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-sqlite" \
+    "$BUILD_ROOT/xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres" \
+    "$BUILD_ROOT/xc/packages/xcagi_langgraph_prebuilt" "$BUILD_ROOT/xc/packages/xcagi_langgraph_sdk" \
     -e '.[web,knowledge,evolution-metrics,governance,llm-router]')
   "$DEPLOY_DIR/.venv/bin/python" -c \
     'import langgraph.checkpoint.postgres; from modstore_server.integrations.repository_packages import load_repository_module; load_repository_module("retort_engine.intent_alignment"); load_repository_module("retort_engine.clarification"); load_repository_module("retort_engine.evolution_workflow"); load_repository_module("retort_engine.evolution_optimizer"); load_repository_module("xcagi_common.employee_pack")'
@@ -451,7 +456,7 @@ else
   command -v npm >/dev/null 2>&1 || fail "npm is required by the private Mod compiler"
   (
     export PATH="$(dirname "$RUNTIME_NODE_BIN"):$PATH"
-    npm ci --prefix "$BUILD_ROOT/FHD/frontend" --include=dev --include=optional \
+    npm ci --prefix "$BUILD_ROOT/xc/frontend" --include=dev --include=optional \
       --ignore-scripts --no-audit --no-fund
   )
   # The real native esbuild binary must work without lifecycle downloads.
@@ -478,7 +483,7 @@ else
     [[ -s "$widget/corp-butler.js" && -s "$widget/corp-butler.css" ]] || fail "public advisor bundle missing"
   fi
 
-  "$RUNTIME_NODE_BIN" "$BUILD_ROOT/scripts/dev/materialize_media_assets.mjs" marketing \
+  "$RUNTIME_NODE_BIN" "$BUILD_ROOT/xc/scripts/dev/materialize_media_assets.mjs" marketing \
     || fail "cannot reconstruct checksum-pinned public site media"
 
   if [[ "$PAYMENT_SERVICE_PRESENT" == 1 ]]; then
@@ -495,7 +500,7 @@ else
     || fail "cannot preserve existing public desktop pointers"
 
   TREE_SHA="$(git -C "$SOURCE_ROOT" rev-parse "${TARGET_SHA}^{tree}")"
-  SUNBIRD_TREE_SHA="$(git -C "$SOURCE_ROOT" rev-parse "${TARGET_SHA}:FHD/mods/industry/sunbird-attendance-custom")"
+  SUNBIRD_TREE_SHA="$(git -C "$SOURCE_ROOT" rev-parse "${TARGET_SHA}:xc/mods/custom/sunbird-attendance-custom")"
   python3 - "$BUILD_ROOT/.xcmax-release.json" "$TARGET_SHA" "$TREE_SHA" "$ARTIFACT_SHA" "$PRODUCT_VERSION" "$RELEASE_ID" "$SUNBIRD_TREE_SHA" "$SOURCE_ROOT" <<'PY'
 import datetime
 import hashlib
@@ -507,7 +512,7 @@ from pathlib import Path
 
 path, git_sha, tree_sha, artifact_sha, product_version, release_id, sunbird_tree, source_root = sys.argv[1:]
 root = Path(path).parent
-source_path = "FHD/mods/industry/sunbird-attendance-custom"
+source_path = "xc/mods/custom/sunbird-attendance-custom"
 source_files, source_hash = runpy.run_path(str(root / "成都修茈科技有限公司/MODstore_deploy/modstore_server/customer_delivery_versioned.py"))["source_fingerprints"](root / source_path)
 tree_rows = subprocess.run(
     ["git", "-C", source_root, "ls-tree", "-r", "-z", git_sha, "--", source_path],

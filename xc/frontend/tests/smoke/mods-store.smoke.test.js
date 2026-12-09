@@ -75,7 +75,7 @@ describe('mods store smoke', () => {
         ok: true,
         json: async () => ({
           success: true,
-          data: [{ mod_id: CLIENT_PRIMARY_ERP_MOD_ID, routes_path: 'mods/attendance-industry/frontend/routes' }],
+          data: [{ mod_id: CLIENT_PRIMARY_ERP_MOD_ID, routes_path: 'mods/system/attendance-industry/frontend/routes' }],
         }),
       })
 

@@ -1,4 +1,5 @@
 """Record-level acceptance and archival through the six construction Mod entry points."""
+
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,7 +35,9 @@ def new_record(section, code=None, **overrides):
 def workspace(tmp_path, monkeypatch):
     user = SimpleNamespace(id=17, is_active=True)
     monkeypatch.setattr(dependencies, "resolve_session_user", lambda request: user)
-    monkeypatch.setattr(construction_business, "enterprise_intelligence_scope", lambda actor: ("tenant:17", True))
+    monkeypatch.setattr(
+        construction_business, "enterprise_intelligence_scope", lambda actor: ("tenant:17", True)
+    )
     monkeypatch.setattr(owner_workspace, "workspace_root", lambda: tmp_path)
 
     def open_industry(industry):
@@ -66,12 +69,18 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
         assert client.post(base + "/" + key, json=new_record(sections[key])).status_code == 201
     work_url = f"{base}/{current}"
     receipt_url = f"{base}/{receipts}"
+
     def advance(section, code, revision):
         return client.patch(f"{base}/{section}/{code}/advance", json={"revision": revision})
 
     # A second job and its successfully verified evidence cannot satisfy the first.
     assert client.post(work_url, json=new_record(sections[current], "OTHER")).status_code == 201
-    assert client.post(receipt_url, json=new_record(sections[receipts], "R-OTHER", **{link: "OTHER"})).status_code == 201
+    assert (
+        client.post(
+            receipt_url, json=new_record(sections[receipts], "R-OTHER", **{link: "OTHER"})
+        ).status_code
+        == 201
+    )
     if industry == "建筑工程":
         assert advance(receipts, "R-OTHER", 1).status_code == 409
         assert advance(current, "OTHER", 1).status_code == 200
@@ -82,7 +91,9 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
     receipt = new_record(sections[receipts])
     assert client.post(receipt_url, json=receipt).status_code == 201
     params = {"ref_field": link, "ref_code": current}
-    assert [r["code"] for r in client.get(receipt_url, params=params).json()["records"]] == [receipts]
+    assert [r["code"] for r in client.get(receipt_url, params=params).json()["records"]] == [
+        receipts
+    ]
     assert client.get(receipt_url, params={**params, "after": receipts}).json()["records"] == []
     assert advance(current, current, 2).status_code == 409
     assert advance(receipts, receipts, 1).status_code == 200
@@ -107,7 +118,10 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
         assert client.post(work_url, json=new_record(sections[current], "LATE")).status_code == 409
     if industry == "房地产":
         # Follow-up on a registered contract can include a later collection plan.
-        assert client.post(base + "/collections", json=new_record(sections["collections"])).status_code == 201
+        assert (
+            client.post(base + "/collections", json=new_record(sections["collections"])).status_code
+            == 201
+        )
     reopened, _, _ = workspace(industry)
     rows = reopened.get(work_url).json()["records"]
     assert next(r for r in rows if r["code"] == current)["stage"] == 2
@@ -116,32 +130,53 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
 def test_project_dates_allow_one_day_and_reject_inverted_period(workspace):
     client, base, sections = workspace("建筑工程")
     url = base + "/projects"
-    assert client.post(url, json=new_record(sections["projects"], finish="2027-05-01")).status_code == 422
+    assert (
+        client.post(url, json=new_record(sections["projects"], finish="2027-05-01")).status_code
+        == 422
+    )
     assert client.post(url, json=new_record(sections["projects"])).status_code == 201
     # An empty collection of linked work is insufficient to accept a project.
     end = url + "/projects/advance"
     assert client.patch(end, json={"revision": 1}).status_code == 200
     assert client.patch(end, json={"revision": 2}).status_code == 409
 
+
 def test_construction_evidence_dedup_and_verification_gate(workspace):
     client, base, sections = workspace("建筑工程")
     assert client.post(base + "/projects", json=new_record(sections["projects"])).status_code == 201
     work_url, receipt_url = base + "/construction", base + "/construction_receipts"
     for code in ("W1", "W2"):
-        assert client.post(work_url, json=new_record(sections["construction"], code)).status_code == 201
-    receipt = new_record(sections["construction_receipts"], "R1", work_order="W1", evidence_ref="E1")
+        assert (
+            client.post(work_url, json=new_record(sections["construction"], code)).status_code
+            == 201
+        )
+    receipt = new_record(
+        sections["construction_receipts"], "R1", work_order="W1", evidence_ref="E1"
+    )
     original = client.post(receipt_url, json=receipt)
     assert original.status_code == 201
     assert client.post(receipt_url, json=receipt).json() == original.json()
     assert client.post(receipt_url, json={**receipt, "code": "DUP"}).status_code == 409
     assert client.patch(receipt_url + "/R1/advance", json={"revision": 1}).status_code == 409
     assert client.get(receipt_url).json()["records"][0]["revision"] == 1
-    assert client.post(receipt_url, json=new_record(
-        sections["construction_receipts"], "R2", work_order="W1", evidence_ref="E2"
-    )).status_code == 201
-    assert client.post(receipt_url, json=new_record(
-        sections["construction_receipts"], "R3", work_order="W2", evidence_ref="E1"
-    )).status_code == 201
+    assert (
+        client.post(
+            receipt_url,
+            json=new_record(
+                sections["construction_receipts"], "R2", work_order="W1", evidence_ref="E2"
+            ),
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            receipt_url,
+            json=new_record(
+                sections["construction_receipts"], "R3", work_order="W2", evidence_ref="E1"
+            ),
+        ).status_code
+        == 201
+    )
     assert client.patch(work_url + "/W1/advance", json={"revision": 1}).status_code == 200
     assert client.patch(receipt_url + "/R1/advance", json={"revision": 1}).status_code == 200
     assert client.patch(work_url + "/W1/advance", json={"revision": 2}).status_code == 409

@@ -273,6 +273,28 @@ def print_production_estimate(
     }
 
 
+def review_print_delivery_cost(*, delivery, source_ref, planned_cost, actual_cost, cost_evidence_ref, revision=None):
+    """Review costs against a recorded, fully handled delivery; never post costs."""
+    if _text(source_ref, limit=200) != delivery["source_ref"]:
+        raise ValueError("印刷生产单号与原交接不符")
+    if revision is not None and (type(revision) is not int or revision != delivery["revision"]):
+        raise ValueError("交接版本已变化，请重新核对原单")
+    if _decimal(delivery["outstanding"]) or delivery["unresolved_receipts"]:
+        raise ValueError("尚有未交数量或未处置差异，不能进行完结成本复核")
+    planned, actual = _decimal(planned_cost), _decimal(actual_cost)
+    if planned != planned.quantize(_MONEY) or actual != actual.quantize(_MONEY):
+        raise ValueError("成本金额最多两位小数")
+    return {
+        "handover_code": delivery["code"], "source_ref": delivery["source_ref"],
+        "revision": delivery["revision"], "unit": delivery["unit"],
+        "recorded_accepted": delivery["accepted"], "recorded_rejected": delivery["rejected"],
+        "cost_evidence_ref": _text(cost_evidence_ref, limit=200),
+        "planned_cost": _money(planned), "actual_cost": _money(actual),
+        "cost_variance": _money(actual - planned),
+        "cost_evidence_verified": False, "financial_posted": False,
+    }
+
+
 def furniture_material_estimate(
     *, parts: Sequence[Mapping[str, Any]], allowance_percent: Any = 0
 ) -> dict[str, Any]:

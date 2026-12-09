@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -35,11 +36,38 @@ def test_contact_company_web_search_queries() -> None:
     short = contact_company_web_search_queries("成都修茈科技")
     assert short[0] == "成都修茈科技"
     assert "成都修茈科技 有限公司" in short
-    assert any("aiqicha.baidu.com" in q for q in short)
-    assert any("qcc.com" in q for q in short)
+    assert any(q == "成都修茈科技 site:aiqicha.baidu.com" for q in short)
+    assert any(q == "成都修茈科技 site:qcc.com" for q in short)
     full = contact_company_web_search_queries("成都修茈科技有限公司")
     assert full[0] == "成都修茈科技有限公司"
     assert any("企查查" in q for q in full)
+
+
+@pytest.mark.parametrize(
+    "database_path",
+    [
+        "data/mod_dbs/taiyangniao_pro.db",
+        "mods/custom/taiyangniao-pro/mod_dbs/taiyangniao_pro.db",
+        "xc/mods/custom/taiyangniao-pro/mod_dbs/taiyangniao_pro.db",
+        "mods/industry/taiyangniao-pro/mod_dbs/taiyangniao_pro.db",
+    ],
+)
+def test_contact_company_match_reads_current_and_previous_database_locations(
+    tmp_path, monkeypatch, database_path
+):
+    import sqlite3
+
+    from modstore_server.contact_company_match import _erp_company_names
+
+    database = tmp_path / database_path
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE customers (customer_name TEXT)")
+        connection.execute("INSERT INTO customers VALUES (?)", ("归位验证科技有限公司",))
+    monkeypatch.setenv("MODSTORE_REPO_ROOT", str(tmp_path))
+    monkeypatch.delenv("XCAGI_COMPANY_MATCH_DB_PATHS", raising=False)
+
+    assert _erp_company_names("归位验证", limit=3) == ["归位验证科技有限公司"]
 
 
 def test_contact_company_module_can_import_before_research_tools() -> None:
@@ -181,7 +209,12 @@ def test_format_web_results_combined_groups_by_engine() -> None:
         ]
     )
     assert "Bing" in text
-    assert "https://b.test" in text
+    urls = [
+        urlsplit(line.removeprefix("URL: "))
+        for line in text.splitlines()
+        if line.startswith("URL: ")
+    ]
+    assert urls == [urlsplit("https://b.test")]
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def published_catalog(tmp_path, monkeypatch, sha="a" * 40):
-    source = Path(__file__).resolve().parents[3] / "FHD/config/download_release.json"
+    source = Path(__file__).resolve().parents[3] / "xc/config/download_release.json"
     catalog = json.loads(source.read_text())
     artifact = {
         "product": "xcagi",

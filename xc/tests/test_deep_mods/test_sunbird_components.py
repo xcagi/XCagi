@@ -11,7 +11,7 @@ from openpyxl import Workbook, load_workbook
 @pytest.fixture
 def converter(monkeypatch):
     backend = (
-        Path(__file__).resolve().parents[2] / "mods/industry/sunbird-attendance-custom/backend"
+        Path(__file__).resolve().parents[2] / "mods/custom/sunbird-attendance-custom/backend"
     )
     previous = {
         name: module

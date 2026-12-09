@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 
-_MOD_LAYERS = ("industry", "bridge", "employees", "tools")
+_MOD_LAYERS = ("industry", "bridge", "employees", "tools", "foundation", "system", "custom")
 
 
 def _mod_source_dir(mod_id: str) -> Path:
-    """定位 FHD 编辑源 Mod 目录（兼容分层 industry/bridge/employees/tools 与 XCAGI 平铺）。"""
-    fhd = Path(__file__).resolve().parents[3] / "FHD"
+    """定位仓内编辑源 Mod 目录，兼容分层与旧平铺。"""
+    fhd = Path(__file__).resolve().parents[3] / "xc"
     direct = fhd / "mods" / mod_id
     if (direct / "manifest.json").is_file():
         return direct
@@ -102,7 +102,7 @@ def legacy_delivery_state(tmp_path, monkeypatch):
         }
     )
     (signing_source / "manifest.json").write_text(json.dumps(manifest))
-    fhd = Path(__file__).resolve().parents[3] / "FHD"
+    fhd = Path(__file__).resolve().parents[3] / "xc"
     spec = importlib.util.spec_from_file_location(
         "relocation_fixture_builder", fhd / "scripts/build_mod.py"
     )
@@ -334,8 +334,8 @@ def test_git_bootstrap_requires_no_private_delivery_state(tmp_path, private):
         assert (runtime / "workbench_sessions" / ("a" * 24 + ".json")).read_bytes() == raw
 
 
-@pytest.fixture
-def pinned_source(tmp_path, monkeypatch):
+@pytest.fixture(params=["xc/mods/custom", "FHD/mods/industry", "FHD/mods"])
+def pinned_source(tmp_path, monkeypatch, request):
     from modstore_server import customer_delivery_versioned as versioned
 
     root = tmp_path / "release"
@@ -343,7 +343,7 @@ def pinned_source(tmp_path, monkeypatch):
         root / "成都修茈科技有限公司/MODstore_deploy/modstore_server/customer_delivery_versioned.py"
     )
     monkeypatch.setattr(versioned, "__file__", str(module))
-    source = root / "FHD/mods/industry/sunbird-attendance-custom"
+    source = root / request.param / "sunbird-attendance-custom"
     (source / "backend").mkdir(parents=True)
     (source / "backend/probe.py").write_text(
         "def verify_delivery(request): return {'passed': True}\n"
@@ -399,6 +399,21 @@ def test_probe_runtime_identity_uses_modstore_release_without_git_or_fhd_identit
     from modstore_server import customer_delivery_build, deploy_context
 
     root, _source, provenance = pinned_source
+    probe = (
+        Path(customer_delivery_build.__file__).resolve().parents[3]
+        / "xc/scripts/dev/run_sunbird_delivery_probe.py"
+    )
+    host_root = root / ("xc" if (root / "xc").is_dir() else "FHD")
+    runner = host_root / "scripts/dev/run_sunbird_delivery_probe.py"
+    runner.parent.mkdir(parents=True)
+    runner.write_bytes(probe.read_bytes())
+    monkeypatch.setattr(
+        customer_delivery_build,
+        "__file__",
+        str(
+            root / "成都修茈科技有限公司/MODstore_deploy/modstore_server/customer_delivery_build.py"
+        ),
+    )
     assert not (root / ".git").exists()
     assert not (root / "FHD/.build-identity.json").exists()
     for key in ("FHD_GIT_SHA", "XCAGI_GIT_SHA", "GIT_SHA", "COMMIT_SHA"):
@@ -439,6 +454,42 @@ def test_probe_runtime_identity_rejects_modstore_release_identity_drift(
         versioned_sunbird_probe_runtime_identity(provenance)
 
 
+def test_private_catalog_maps_original_purchase_in_current_and_old_releases(
+    pinned_source, monkeypatch
+):
+    from modstore_server import customer_delivery_catalog as catalog
+
+    root, _, _ = pinned_source
+    host = root / ("xc" if (root / "xc").is_dir() else "FHD")
+    config = host / "config/customer_delivery.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "legacy_mod_id": "taiyangniao-pro",
+                        "runtime_mod_id": "sunbird-attendance-custom",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(
+        catalog,
+        "__file__",
+        str(
+            root
+            / "成都修茈科技有限公司/MODstore_deploy/modstore_server/customer_delivery_catalog.py"
+        ),
+    )
+    monkeypatch.setattr(
+        catalog, "get_user_mod_ids", lambda owner: ["taiyangniao-pro"] if owner == 29 else []
+    )
+    assert catalog.authorized_runtime_ids(29) == {"taiyangniao-pro", "sunbird-attendance-custom"}
+    assert catalog.authorized_runtime_ids(30) == set()
+
+
 def test_release_source_matches_pinned_file_hashes_and_rejects_mutation(pinned_source):
     from modstore_server.customer_delivery_versioned import release_source
 
@@ -462,7 +513,8 @@ def test_only_entitled_owner_can_import_sunbird_source(pinned_source, monkeypatc
     from modstore_server.customer_delivery_versioned import MOD_ID, assert_owner_source
 
     root, _, _ = pinned_source
-    config = root / "FHD/config/customer_delivery.json"
+    host_root = root / ("xc" if (root / "xc").is_dir() else "FHD")
+    config = host_root / "config/customer_delivery.json"
     config.parent.mkdir(parents=True)
     config.write_text(
         json.dumps(
@@ -869,7 +921,7 @@ def test_signed_sunbird_probe_executes_real_probe_and_binds_report(
     from modstore_server import customer_delivery_build, customer_delivery_sources
     from modstore_server.customer_delivery_receipts import canonical_sha256
 
-    fhd = Path(__file__).resolve().parents[3] / "FHD"
+    fhd = Path(__file__).resolve().parents[3] / "xc"
     monkeypatch.syspath_prepend(str(fhd))
     from app.infrastructure.mods import trusted_keys
 

@@ -30,7 +30,7 @@ MAPPER_VENDOR = FHD_ROOT / "mods/_employees/excel-rules-map-employee/backend/ven
 SUNBIRD_DIR = FHD_ROOT / "tests/fixtures/synthetic_attendance"
 SUNBIRD_TEMPLATE = SUNBIRD_DIR / "synthetic-attendance-template.xlsx"
 SUNBIRD_SOURCE = SUNBIRD_DIR / "synthetic-dingtalk-source.xlsx"
-SUNBIRD_VENDOR = FHD_ROOT / "mods/attendance-industry/backend"
+SUNBIRD_VENDOR = FHD_ROOT / "mods/system/attendance-industry/backend"
 
 
 def _load_pkg():

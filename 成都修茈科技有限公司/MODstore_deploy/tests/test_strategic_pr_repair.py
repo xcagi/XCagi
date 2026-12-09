@@ -489,7 +489,7 @@ def test_original_request_budget_grant_measured_call_and_same_candidate_terminal
     final = publish(work)
     assert final["finished"] and final["publication_authorization"]["authorized"] is True
     assert publisher_proof(work, final).authorization["authorized"] is True
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "FHD"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "xc"))
     from scripts.dev import para_issue_dispatch, para_pr_repair
 
     execution = work.client.get(

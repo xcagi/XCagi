@@ -75,35 +75,37 @@ def discover_exams(changed_paths=(), *, source_sha=""):
     paths = tuple(str(path).replace("\\", "/") for path in changed_paths if str(path).strip())
     selected = set() if paths else set(surfaces)
     for path in paths:
+        if path.startswith("FHD/"):
+            path = "xc/" + path[4:]
         if (
             path.startswith(
                 (
-                    "FHD/app/application/agent_runtime/",
-                    "FHD/app/application/agent_orchestrator/",
-                    "FHD/app/infrastructure/xiaox/",
-                    "FHD/app/infrastructure/llm/",
-                    "FHD/app/neuro_bus/",
-                    "FHD/config/",
-                    "FHD/scripts/autonomy/runtime_tools/",
-                    "FHD/.github/workflows/capability-trainer.yml",
+                    "xc/app/application/agent_runtime/",
+                    "xc/app/application/agent_orchestrator/",
+                    "xc/app/infrastructure/xiaox/",
+                    "xc/app/infrastructure/llm/",
+                    "xc/app/neuro_bus/",
+                    "xc/config/",
+                    "xc/scripts/autonomy/runtime_tools/",
+                    "xc/.github/workflows/capability-trainer.yml",
                     ".github/workflows/fhd-capability-trainer.yml",
                 )
             )
             or path
             in {
-                "FHD/app/application/neuro_learning.py",
-                "FHD/app/infrastructure/neuro_learning.py",
+                "xc/app/application/neuro_learning.py",
+                "xc/app/infrastructure/neuro_learning.py",
             }
             or path.endswith("/capability_trainer.py")
         ):
             selected.update(surfaces)
         elif (
-            path.startswith("FHD/app/application/workflow/") or "/modstore_server/workflow_" in path
+            path.startswith("xc/app/application/workflow/") or "/modstore_server/workflow_" in path
         ):
             selected.add("workflow_nl_prompt")
         elif "/modstore_server/rag_" in path:
             selected.add("rag_context_prompt")
-        elif path.startswith("FHD/mods/") or "/catalog_data/" in path:
+        elif path.startswith("xc/mods/") or "/catalog_data/" in path:
             selected.add("employee_prompt")
     model, endpoint = (
         os.environ.get(key, "").strip() for key in ("XCAGI_LLM_MODEL", "XCAGI_LLM_BASE_URL")
@@ -1009,10 +1011,10 @@ def _workflow_validation_hashes(*, business=False):
         )
     hashes = {name: _file_hash(Path(__file__).parent / name) for name in names}
     if business:
-        support = "FHD/app/mod_sdk/file_employee_support.py"
+        support = "xc/app/mod_sdk/file_employee_support.py"
         hashes[support] = _file_hash(Path(__file__).resolve().parents[3] / support)
         for name in ("promptfoo_sandbox.mjs", "opencode_agent.mjs"):
-            wrapper = f"FHD/scripts/autonomy/runtime_tools/{name}"
+            wrapper = f"xc/scripts/autonomy/runtime_tools/{name}"
             hashes[wrapper] = _file_hash(Path(__file__).resolve().parents[3] / wrapper)
     return hashes
 

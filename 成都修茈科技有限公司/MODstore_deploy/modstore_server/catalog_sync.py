@@ -97,9 +97,7 @@ def _historical_candidate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return matches[0]
 
 
-def sync_packages_json_to_catalog_items(
-    session, *, admin_user_id: int
-) -> Dict[str, Any]:
+def sync_packages_json_to_catalog_items(session, *, admin_user_id: int) -> Dict[str, Any]:
     """Backfill missing private SQL rows without rewriting an existing listing."""
     inserted = skipped = 0
     errors: list[str] = []
@@ -121,11 +119,7 @@ def sync_packages_json_to_catalog_items(
             continue
         # Both supported stores implement this as one insert guarded by the
         # pkg_id unique index. Competing publications retain all their fields.
-        factory = (
-            pg_insert
-            if session.get_bind().dialect.name == "postgresql"
-            else sqlite_insert
-        )
+        factory = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
         statement = (
             factory(CatalogItem)
             .values(

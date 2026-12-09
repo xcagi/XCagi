@@ -339,3 +339,30 @@ def test_clear_empty_dataset_still_requires_write_permission(tmp_path) -> None:
     )
     assert result["success"] is False
     assert result["error_code"] == "dataset_permission_denied"
+
+
+def test_portable_capacity_is_shared_by_scoped_export_and_import(tmp_path, monkeypatch) -> None:
+    from app.application.dataset_rag import portable_backup
+
+    service = _service(tmp_path)
+    _seed(service)
+    _seed(service, tenant="t2")
+    archive = service.export_dataset("kb-src", access_context=_ctx())
+    assert archive["success"] and archive["document_count"] == 1
+    chunks = archive["chunk_count"]
+    monkeypatch.setattr(portable_backup, "MAX_PORTABLE_DOCUMENTS", 1)
+    monkeypatch.setattr(portable_backup, "MAX_PORTABLE_CHUNKS", chunks)
+    assert service.export_dataset("kb-src", access_context=_ctx())["success"]
+    assert service.import_dataset("kb-copy", archive, access_context=_ctx())["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    for document_limit, chunk_limit in ((0, chunks), (1, chunks - 1)):
+        monkeypatch.setattr(portable_backup, "MAX_PORTABLE_DOCUMENTS", document_limit)
+        monkeypatch.setattr(portable_backup, "MAX_PORTABLE_CHUNKS", chunk_limit)
+        rejected = service.export_dataset("kb-src", access_context=_ctx())
+        assert rejected["success"] is False
+        assert rejected["error_code"] == "dataset_export_too_large"
+        assert "documents" not in rejected and "chunks" not in rejected
+        restored = service.import_dataset("kb-copy", archive, overwrite=True, access_context=_ctx())
+        assert restored["error_code"] == "dataset_import_invalid"
+        assert restored["message"] == rejected["message"]
+        assert (tmp_path / "datasets.json").read_bytes() == before

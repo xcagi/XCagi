@@ -24,7 +24,7 @@ from app.mod_sdk.product_skus import package_stage_mod_ids
 
 WMS = "xcagi-wms"
 ERP = "xcagi-erp-domain-bridge"
-SOURCE = Path(__file__).resolve().parents[2] / "mods" / WMS
+SOURCE = Path(__file__).resolve().parents[2] / "mods" / "system" / WMS
 
 
 def test_optional_wms_requires_erp_and_host_api(monkeypatch):

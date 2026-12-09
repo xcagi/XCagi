@@ -1,6 +1,6 @@
 """考勤 SDK loader（app.mod_sdk.attendance）单一正本与降级行为门禁。
 
-引擎编辑正本：``xc/mods/attendance-industry/backend/attendance_engine/``。
+引擎编辑正本：``xc/mods/system/attendance-industry/backend/attendance_engine/``。
 本文件守护三件事：
 1. SDK 导出面（convert/paths/parser）全部解析到 mod 正本；
 2. ``ensure_attendance_engine_on_path`` 幂等；
@@ -18,7 +18,7 @@ import pytest
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ENGINE_BACKEND = (REPO_ROOT / "mods" / "attendance-industry" / "backend").resolve()
+ENGINE_BACKEND = (REPO_ROOT / "mods" / "system" / "attendance-industry" / "backend").resolve()
 
 
 def test_engine_exports_resolve_to_mod_copy():
@@ -42,6 +42,22 @@ def test_ensure_attendance_engine_on_path_idempotent():
     assert ensure_attendance_engine_on_path() == backend
     assert sys.path.count(backend) == 1
     assert sys.path.index(backend) == first_index
+
+
+@pytest.mark.parametrize("relative", ["attendance-industry", "system/attendance-industry"])
+def test_engine_loader_resolves_installed_and_layered_roots(tmp_path, monkeypatch, relative):
+    from app.infrastructure.mods import mod_manager
+    from app.mod_sdk.attendance import ensure_attendance_engine_on_path
+
+    source = tmp_path / relative
+    backend = source / "backend"
+    backend.mkdir(parents=True)
+    (source / "manifest.json").write_text('{"id":"attendance-industry"}')
+    monkeypatch.setattr(mod_manager, "_mod_manager", mod_manager.ModManager(str(tmp_path)))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    assert ensure_attendance_engine_on_path() == str(backend)
+    assert ensure_attendance_engine_on_path() == str(backend)
+    assert sys.path.count(str(backend)) == 1
 
 
 def test_missing_mod_falls_back_to_runtime_error(monkeypatch):
@@ -294,8 +310,8 @@ def test_cold_import_order_reads_same_workbook(first):
         import sys
 
         root = Path(sys.argv[1])
-        public = root / "mods/attendance-industry/backend"
-        customer = root / "mods/industry/sunbird-attendance-custom/backend"
+        public = root / "mods/system/attendance-industry/backend"
+        customer = root / "mods/custom/sunbird-attendance-custom/backend"
         sys.path[:0] = [str(root), str(public), str(customer)]
         import_module(sys.argv[2])
 

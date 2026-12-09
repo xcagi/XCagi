@@ -18,7 +18,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, UploadFile
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-BACKEND = Path(__file__).parents[2] / "mods/attendance-industry/backend"
+BACKEND = Path(__file__).parents[2] / "mods/system/attendance-industry/backend"
 
 
 @pytest.fixture

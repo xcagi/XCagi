@@ -104,9 +104,7 @@ class TestMarketCatalogFilesDir:
         assert isinstance(result, Path)
 
 
-def test_admin_backfill_preserves_market_ownership_purchases_and_history(
-    client, monkeypatch
-):
+def test_admin_backfill_preserves_market_ownership_purchases_and_history(client, monkeypatch):
     import copy
     from uuid import uuid4
 
@@ -172,10 +170,7 @@ def test_admin_backfill_preserves_market_ownership_purchases_and_history(
             ) == (creator_id, "第三方商品", "9.0.0", "9" * 64)
             assert original.price == 27 and original.is_public
             assert (
-                session.query(UserMod)
-                .filter_by(user_id=buyer_id, mod_id=existing_id)
-                .count()
-                == 1
+                session.query(UserMod).filter_by(user_id=buyer_id, mod_id=existing_id).count() == 1
             )
             new = session.query(CatalogItem).filter_by(pkg_id=missing_id).one()
             assert (new.name, new.version, new.sha256, new.is_public) == (
@@ -184,7 +179,5 @@ def test_admin_backfill_preserves_market_ownership_purchases_and_history(
                 "2" * 64,
                 False,
             )
-            assert (
-                session.query(CatalogItem).filter_by(pkg_id=conflict_id).first() is None
-            )
+            assert session.query(CatalogItem).filter_by(pkg_id=conflict_id).first() is None
         assert rows == originals

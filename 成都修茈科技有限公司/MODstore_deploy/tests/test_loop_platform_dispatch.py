@@ -6,11 +6,33 @@ bench_llm_override 透传到 cognition → use_platform_dispatch=True → chat_d
 """
 
 import asyncio
-from unittest.mock import MagicMock
+
+import pytest
 
 import modstore_server.maintenance_loop.dispatch as _maintenance_dispatch
 import modstore_server.services.llm as llm_mod
 from modstore_server import digest_line_executor as dle
+from modstore_server import models
+
+
+@pytest.fixture
+def loop_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODSTORE_DB_PATH", str(tmp_path / "loop-platform.sqlite"))
+    monkeypatch.setenv("MODSTORE_PYTEST_USE_SQLITE", "1")
+    models._engine = None
+    models._SessionFactory = None
+    models.init_db()
+    engine = models.get_engine()
+    try:
+        with models.get_session_factory()() as session:
+            session.add(models.User(id=1, username="loop-owner", password_hash="test-fixture"))
+            session.commit()
+            yield session
+    finally:
+        engine.dispose()
+        models._engine = None
+        models._SessionFactory = None
+
 
 # ─────────────── digest 产线 _platform_bench_override ───────────────
 
@@ -113,7 +135,7 @@ def test_run_layer_default_no_override(monkeypatch):
 # ─────────────── 端到端：平台 key 在场时 loop 真能产出（桩底层 HTTP，不联网/不花钱） ───────────────
 
 
-def test_loop_cognition_runs_via_platform_dispatch(monkeypatch):
+def test_loop_cognition_runs_via_platform_dispatch(monkeypatch, loop_session):
     """证明：配了平台 key（env），loop 的员工认知经 bench_llm_override → 平台派发 → 真出内容，
     且**绝不**触碰用户配额/计费路径（碰了就炸）。生产里平台 key 就是这种 env（OPENAI_API_KEY 等）。"""
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-fake-platform")  # 平台 key（生产同形态）
@@ -159,7 +181,7 @@ def test_loop_cognition_runs_via_platform_dispatch(monkeypatch):
             config,
             perceived,
             {},
-            MagicMock(),  # session：本路径(无RAG)不查库
+            loop_session,  # 认知入口照常查询真实实验/账号表；仅外部 HTTP 使用替身。
             1,
             employee_id="researcher",
             task="调研竞品定价",

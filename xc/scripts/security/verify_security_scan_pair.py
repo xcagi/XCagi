@@ -33,13 +33,15 @@ def _approval_verifier() -> ModuleType:
     if configured or digest:
         path = Path(configured)
         if not path.is_absolute() or not re.fullmatch(r"[a-f0-9]{64}", digest):
-            raise ValueError("release approval verifier requires an absolute path and trusted SHA-256")
+            raise ValueError(
+                "release approval verifier requires an absolute path and trusted SHA-256"
+            )
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("release approval verifier SHA-256 mismatch")
     else:
         # Release workflows run this copy from their protected, SHA-checked controller.
-        path = Path(__file__).with_name("verify_modstore_release_approval.py")
+        path = Path(__file__).resolve().parents[1] / "ci/verify_modstore_release_approval.py"
         if not path.is_file():
             raise ValueError(
                 "Install the trusted release approval verifier or configure "
@@ -158,10 +160,17 @@ def main() -> int:
                 subprocess.SubprocessError,
             ) as exc:
                 blockers.append(f"{label}:source_provenance_invalid:{type(exc).__name__}")
-                if not os.environ.get("XCAGI_RELEASE_APPROVAL_VERIFIER") and not Path(
-                    __file__
-                ).with_name("verify_modstore_release_approval.py").is_file():
-                    print("Trusted release approval verifier unavailable; configure its path and SHA-256", file=sys.stderr)
+                if (
+                    not os.environ.get("XCAGI_RELEASE_APPROVAL_VERIFIER")
+                    and not (
+                        Path(__file__).resolve().parents[1]
+                        / "ci/verify_modstore_release_approval.py"
+                    ).is_file()
+                ):
+                    print(
+                        "Trusted release approval verifier unavailable; configure its path and SHA-256",
+                        file=sys.stderr,
+                    )
     try:
         _scan_window(args.current_dir)
     except (KeyError, OSError, TypeError, ValueError) as exc:

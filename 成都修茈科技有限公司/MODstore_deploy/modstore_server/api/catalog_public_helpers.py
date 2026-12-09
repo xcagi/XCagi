@@ -178,7 +178,8 @@ def upsert_market_listing(saved: Dict[str, Any], *, public_listing: bool) -> Non
     with catalog_write_lock():
         rows = load_store().get("packages") or []
         matching = [
-            row for row in rows
+            row
+            for row in rows
             if row.get("id") == saved.get("id") and row.get("version") == saved.get("version")
         ]
         if matching != [saved]:

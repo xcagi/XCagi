@@ -13,6 +13,17 @@ from tests.test_strategic_portfolio import database as database
 from tests.test_strategic_portfolio import limits, opportunity, proposal
 
 
+def test_audit_catalog_prefers_current_layout_without_stale_file_fallback(tmp_path):
+    legacy = tmp_path / "FHD" / "config" / "audit_benchmark_ssot.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("{}", encoding="utf-8")
+    assert strategy_bets.audit_catalog_path(tmp_path) == legacy
+    current = tmp_path / "xc" / "config" / "audit_benchmark_ssot.json"
+    current.parent.mkdir(parents=True)
+    assert strategy_bets.audit_catalog_path(tmp_path) == current
+    assert not current.exists()  # A missing current source cannot select historical evidence.
+
+
 def _historical_bet(**overrides):
     return {
         "bet_id": "bet-onboarding",
@@ -32,6 +43,30 @@ def _historical_bet(**overrides):
 def _hypothesis(**overrides):
     bet = _historical_bet(**overrides)
     return {key: bet[key] for key in strategy_bets.BetHypothesis.model_fields if key in bet}
+
+
+@pytest.mark.parametrize(
+    "directories, expected", [(["xc"], "xc"), (["FHD"], "FHD"), (["FHD", "xc"], "xc")]
+)
+def test_evidence_defaults_resolve_current_and_historical_product_roots(
+    tmp_path, monkeypatch, directories, expected
+):
+    for directory in directories:
+        (tmp_path / directory).mkdir()
+    monkeypatch.setattr(strategy_bets, "repo_root", lambda: tmp_path)
+    monkeypatch.delenv("MODSTORE_INTENT_REPORT_PATH", raising=False)
+    monkeypatch.delenv("MODSTORE_DOMAIN_AUDIT_PATH", raising=False)
+    monkeypatch.setenv("MODSTORE_LEGACY_REPORT_PATH", "explicit-report.json")
+    strategy_bets.apply_evidence_defaults()
+    assert strategy_bets.product_root() == tmp_path / expected
+    assert strategy_bets.product_root(tmp_path) == tmp_path / expected
+    assert strategy_bets.os.environ["MODSTORE_INTENT_REPORT_PATH"] == str(
+        tmp_path / expected / "metrics/intent_benchmark_latest.json"
+    )
+    assert strategy_bets.os.environ["MODSTORE_DOMAIN_AUDIT_PATH"] == str(
+        tmp_path / expected / "config/domain_audit.json"
+    )
+    assert strategy_bets.os.environ["MODSTORE_LEGACY_REPORT_PATH"] == "explicit-report.json"
 
 
 @pytest.fixture(autouse=True)

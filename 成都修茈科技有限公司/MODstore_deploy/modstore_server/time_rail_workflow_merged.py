@@ -35,8 +35,13 @@ def graph_json_path() -> _facade().Path:
     if env:
         return _facade().Path(env).expanduser().resolve()
     candidates = [
+        _facade()._repo_root() / "xc" / "config" / "time_rail_workflow_graph.json",
         _facade()._repo_root() / "FHD" / "config" / "time_rail_workflow_graph.json",
         _facade()._repo_root() / "docs" / "xcagi-dashboard" / "time_rail_workflow_graph.json",
+        _facade().Path(__file__).resolve().parents[3]
+        / "xc"
+        / "config"
+        / "time_rail_workflow_graph.json",
         _facade().Path(__file__).resolve().parents[3]
         / "FHD"
         / "config"

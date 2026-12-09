@@ -79,12 +79,8 @@ class ModCommsRegistry:
         if key in self._handlers and not replace:
             raise ModCommsConflictError(f"Comms channel already registered: {mid}::{ch}")
         self._handlers[key] = handler
-        logger.info(
-            "Mod comms registered: %s::%s -> %s",
-            mid,
-            ch,
-            getattr(handler, "__name__", repr(handler)),
-        )
+        # Customer-scoped identifiers and callable details can contain private data.
+        logger.info("Mod comms channel registered")
 
     def unregister(self, mod_id: str, channel: str) -> bool:
         mid = (mod_id or "").strip()
@@ -99,7 +95,7 @@ class ModCommsRegistry:
         for k in keys:
             del self._handlers[k]
         if keys:
-            logger.info("Mod comms cleared %d channel(s) for mod %s", len(keys), mid)
+            logger.info("Mod comms cleared %d channel(s)", len(keys))
         return len(keys)
 
     def has_handler(self, target_mod_id: str, channel: str) -> bool:
@@ -123,7 +119,7 @@ class ModCommsRegistry:
         fn = self._handlers.get(key)
         if fn is None:
             raise ModCommsNotFoundError(f"No comms handler: {mid}::{ch}")
-        logger.debug("Mod comms call %s -> %s::%s", src, mid, ch)
+        logger.debug("Mod comms channel invoked")
         token = _current_caller.set(src)
         try:
             return fn(*args, **kwargs)

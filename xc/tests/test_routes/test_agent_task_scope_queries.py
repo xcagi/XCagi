@@ -180,11 +180,15 @@ def test_task_scope_still_rejects_runs_bound_to_another_mod() -> None:
     assert not route_support.task_scope_matches(orchestrator, task, _principal("my-mod"))
 
 
-def test_scoped_tasks_scans_runs_once_for_the_whole_page() -> None:
+@pytest.mark.parametrize(
+    "limit, expected",
+    [(0, []), (1, ["task-100"]), (200, [f"task-{i}" for i in range(100, 150)])],
+)
+def test_scoped_tasks_checks_all_attempts_of_each_page(limit, expected) -> None:
     class _PagedOrchestrator(_Orchestrator):
         def __init__(self) -> None:
             super().__init__([_run("r1")])
-            self.scope_calls = 0
+            self.scope_calls: list[set[str]] = []
 
         def list_tasks(self, *, user_id, tenant_id, limit, offset, include_archived):
             tasks = [
@@ -193,18 +197,27 @@ def test_scoped_tasks_scans_runs_once_for_the_whole_page() -> None:
             ]
             return tasks[offset : offset + limit]
 
-        def list_run_scopes(self, *, user_id: str) -> dict[str, list[tuple[str, str, str]]]:
-            self.scope_calls += 1
-            return {"task-0": [("u1", "t1", "")]}
+        def list_run_scopes(
+            self, *, user_id: str, task_ids: set[str]
+        ) -> dict[str, list[tuple[str, str, str]]]:
+            assert user_id == "u1"
+            self.scope_calls.append(task_ids)
+            return {
+                task_id: [("u1", "t1", ""), ("u1", "t1", "other-mod")]
+                for task_id in task_ids
+                if int(task_id.split("-")[1]) < 100
+            }
 
         def list_task_runs(self, *, user_id: str, task_id: str) -> list[Any]:
             raise AssertionError("list_tasks 列表不应逐任务重扫运行")
 
     orchestrator = _PagedOrchestrator()
-    result = route_support.scoped_tasks(orchestrator, principal=_principal(), limit=200)
+    result = route_support.scoped_tasks(orchestrator, principal=_principal(), limit=limit)
 
-    assert len(result) == 150
-    assert orchestrator.scope_calls == 1
+    assert [task.task_id for task in result] == expected
+    assert orchestrator.scope_calls == (
+        [{f"task-{i}" for i in range(100)}, {f"task-{i}" for i in range(100, 150)}] if limit else []
+    )
 
 
 def _cache_principal() -> AgentPrincipal:

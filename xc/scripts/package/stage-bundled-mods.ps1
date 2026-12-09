@@ -32,14 +32,14 @@ foreach ($modId in $ids) {
   $src = Join-Path $modsRoot $modId
   foreach ($layer in $sourceLayers) {
     $layered = Join-Path (Join-Path $modsRoot $layer) $modId
-    if (Test-Path $layered) { $src = $layered; break }
+    if (Test-Path (Join-Path $layered "manifest.json") -PathType Leaf) { $src = $layered; break }
   }
   $runtimeExportSrc = Join-Path (Join-Path $Root "XCAGI\mods") $modId
-  if (-not (Test-Path $src) -and (Test-Path $runtimeExportSrc)) {
+  if (-not (Test-Path (Join-Path $src "manifest.json") -PathType Leaf) -and (Test-Path (Join-Path $runtimeExportSrc "manifest.json") -PathType Leaf)) {
     # 兼容已有的平铺安装目录。
     $src = $runtimeExportSrc
   }
-  if (-not (Test-Path $src)) {
+  if (-not (Test-Path (Join-Path $src "manifest.json") -PathType Leaf)) {
     throw "Required profile mod not found: $modId ($src)"
   }
   $dst = Join-Path $stageDir $modId
@@ -67,7 +67,7 @@ foreach ($packIdRaw in $officePackIds) {
   $packId = [string]$packIdRaw
   if ([string]::IsNullOrWhiteSpace($packId)) { continue }
   $src = Join-Path $employeeSourceRoot $packId
-  if (-not (Test-Path $src)) {
+  if (-not (Test-Path (Join-Path $src "manifest.json") -PathType Leaf)) {
     throw "Missing required Office employee pack: $packId"
   }
   $dst = Join-Path $employeeStageRoot $packId

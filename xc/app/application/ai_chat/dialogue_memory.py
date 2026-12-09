@@ -714,16 +714,20 @@ def _build_summary(turns: list[dict[str, Any]], existing: Any = None) -> dict[st
 
 
 def turn_status(key: str, turn_id: str) -> str:
-    data = _read(key)
-    assistant = _assistant_for(data, turn_id)
-    if assistant:
-        return str(assistant.get("status") or "")
-    if _turn_is_live(key, turn_id):
-        return "processing"
-    prior = _user_turn(data, turn_id)
-    if prior is None:
-        return ""
-    return "interrupted"
+    try:
+        with _lock(key):
+            data = _read(key)
+            live = _turn_is_live(key, turn_id)
+            if not live:
+                _restore_settled_turn(key, data, turn_id)
+            assistant = _assistant_for(data, turn_id)
+            if assistant:
+                return str(assistant.get("status") or "")
+            if live:
+                return "processing"
+            return "interrupted" if _user_turn(data, turn_id) is not None else ""
+    except RECOVERABLE_ERRORS:
+        return "unknown"
 
 
 def _payload(

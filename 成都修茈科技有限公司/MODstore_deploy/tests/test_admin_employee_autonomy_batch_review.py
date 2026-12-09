@@ -28,6 +28,8 @@ def test_batch_review_accepts_current_contract(monkeypatch) -> None:
         "action": "approve",
         "total": 2,
         "success": 2,
+        "pending_count": 0,
+        "handoffs": [],
         "failed": 0,
         "errors": [],
     }

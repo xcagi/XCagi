@@ -439,7 +439,8 @@ def _github_issue_projection(
         normalized = {name.strip().casefold() for name in names}
         is_bug = "bug" in normalized
         owners = [
-            owner["login"] for owner in row.get("assignees") or []
+            owner["login"]
+            for owner in row.get("assignees") or []
             if isinstance(owner, dict) and isinstance(owner.get("login"), str)
         ]
         item = {
@@ -488,8 +489,13 @@ async def _fetch_public_github_issues(client: httpx.AsyncClient) -> List[Dict[st
     for page in range(1, 101):
         response = await client.get(
             _GITHUB_ISSUES_URL,
-            params={"state": "open", "sort": "updated", "direction": "desc",
-                    "per_page": 100, "page": page},
+            params={
+                "state": "open",
+                "sort": "updated",
+                "direction": "desc",
+                "per_page": 100,
+                "page": page,
+            },
         )
         response.raise_for_status()
         batch = response.json()
@@ -506,8 +512,7 @@ async def _fetch_public_github_recent_updates(client: httpx.AsyncClient) -> List
     # This is a bounded activity window, not a total or an execution audit.
     response = await client.get(
         _GITHUB_ISSUES_URL,
-        params={"state": "all", "sort": "updated", "direction": "desc",
-                "per_page": 100, "page": 1},
+        params={"state": "all", "sort": "updated", "direction": "desc", "per_page": 100, "page": 1},
     )
     response.raise_for_status()
     rows = response.json()
@@ -543,14 +548,8 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
         now = time.monotonic()
         if _github_issue_cache is not None and now < _github_issue_expires:
             return _github_issue_cache
-        stale_until = _github_issue_expires + (
-            _GITHUB_ISSUE_MAX_AGE - _GITHUB_ISSUE_CACHE_TTL
-        )
-        if (
-            _github_issue_cache is not None
-            and now < stale_until
-            and now < _github_issue_retry_at
-        ):
+        stale_until = _github_issue_expires + (_GITHUB_ISSUE_MAX_AGE - _GITHUB_ISSUE_CACHE_TTL)
+        if _github_issue_cache is not None and now < stale_until and now < _github_issue_retry_at:
             return {**_github_issue_cache, "stale": True}
         stage = "open_issues"
         try:
@@ -558,9 +557,11 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
                 async with httpx.AsyncClient(
                     timeout=10.0,
                     follow_redirects=False,
-                    headers={"Accept": "application/vnd.github+json",
-                             "User-Agent": "XCAGI-public-issue-board",
-                             "X-GitHub-Api-Version": "2022-11-28"},
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "User-Agent": "XCAGI-public-issue-board",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
                 ) as client:
                     rows = await _fetch_public_github_issues(client)
                     stage = "recent_updates"
@@ -579,8 +580,12 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
             logger.warning(
                 "public GitHub issue board upstream failure request_id=%s stage=%s error=%s "
                 "status=%s rate_limited=%s cache=%s",
-                request_id or "-", stage, type(exc).__name__, status,
-                transient and status in (403, 429), "stale" if stale_cache is not None else "unavailable",
+                request_id or "-",
+                stage,
+                type(exc).__name__,
+                status,
+                transient and status in (403, 429),
+                "stale" if stale_cache is not None else "unavailable",
                 extra={"request_id": request_id or None},
             )
             if stale_cache is not None:

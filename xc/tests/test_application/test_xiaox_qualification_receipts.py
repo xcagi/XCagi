@@ -1,4 +1,4 @@
-"""Original qualification receipt reconciliation; synthetic fixtures only."""
+"""Original qualification receipt reconciliation and queued admission boundaries."""
 
 from __future__ import annotations
 
@@ -8,8 +8,11 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from app.application.agent_runtime import configuration
+from app.application.agent_runtime import configuration, gateway
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_xiaox_account_configuration import account as account
+from tests.test_application.test_xiaox_queued_runtime import create
 
 
 @pytest.fixture
@@ -173,6 +176,35 @@ def test_receipt_read_failure_exposes_only_safe_diagnostic(
     assert projected["receipt_problem"] == reason
     assert "PRIVATE" not in str(projected)
     assert attempt.read_bytes() == original and len(account.attempts) == 1
+
+
+def test_first_queued_setup_receipt_unknown_is_not_business_execution(runtime_entry, monkeypatch):
+    from app.application.agent_runtime.chat import runtime_chat_payload
+    from app.application.agent_runtime.configuration import RuntimeSetupError
+
+    state = runtime_entry
+    run_id = create(state)
+    assert state.repository.get(run_id).metadata["xiaox_runtime"]["generation"] == 0
+
+    def blocked():
+        raise RuntimeSetupError(
+            "runtime_qualification_receipt_unknown", "原模型验收回执尚待核对",
+            receipt_problem="settling",
+        )
+
+    monkeypatch.setattr(gateway, "runtime_settings", blocked)
+    state.drain(run_id)
+    run = state.repository.get(run_id)
+    result = run.final_output["xiaox_result"]
+    assert run.status == "blocked"
+    assert result["error_code"] == "runtime_qualification_receipt_unknown"
+    assert result["execution_started"] is False
+    assert state.calls == state.servers == []
+    payload = runtime_chat_payload(result)
+    assert payload["execution_started"] is False
+    assert payload["requires_reconciliation"] is False
+    assert "本轮未开始" in payload["data"]["thinking_steps"]
+    assert "仍在结算" in payload["data"]["thinking_steps"]
 
 
 def test_explicit_retry_reconciles_and_requalifies_in_one_call(account, unresolved_receipt):

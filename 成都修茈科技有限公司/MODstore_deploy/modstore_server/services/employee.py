@@ -51,9 +51,7 @@ def is_migrated_store_product(employee_id: str) -> bool:
     )
 
     pid = normalize_employee_pack_id(employee_id).replace("_", "-")
-    return pid.startswith("store-") and is_retired_duty_employee_id(
-        pid.removeprefix("store-")
-    )
+    return pid.startswith("store-") and is_retired_duty_employee_id(pid.removeprefix("store-"))
 
 
 def require_store_execution_id(employee_id: str) -> None:
@@ -65,9 +63,7 @@ def require_store_execution_id(employee_id: str) -> None:
 
     pid = normalize_employee_pack_id(employee_id).replace("_", "-")
     if pid in MANAGEMENT_SKILL_OWNERS:
-        raise ManagementDispatchRequired(
-            pid, MANAGEMENT_SKILL_OWNERS[pid], retired=True
-        )
+        raise ManagementDispatchRequired(pid, MANAGEMENT_SKILL_OWNERS[pid], retired=True)
     if is_planned_duty_employee_id(pid):
         raise ManagementDispatchRequired(pid, pid, retired=False)
 

@@ -25,9 +25,8 @@ def build_employee_cron_candidates(
     assignment, while catalog-only employees keep their existing manifest path.
     """
 
-    from modstore_server.duty_workforce_contracts import load_reviewed_duty_manifest
-
     from modstore_server.duty_roster import is_retired_duty_employee_id
+    from modstore_server.duty_workforce_contracts import load_reviewed_duty_manifest
 
     profile_ids = {
         str(profile.get("id") or "").strip()

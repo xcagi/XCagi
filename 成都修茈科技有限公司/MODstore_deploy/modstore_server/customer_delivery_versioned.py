@@ -18,7 +18,7 @@ from modstore_server.operational_errors import BOUNDARY_ERRORS
 
 MOD_ID = "sunbird-attendance-custom"
 LEGACY_ID = "taiyangniao-pro"
-MOD_SOURCE_LAYERS = ("industry", "bridge", "employees", "tools")
+MOD_SOURCE_LAYERS = ("industry", "bridge", "employees", "tools", "foundation", "system", "custom")
 
 
 def select_main_rework_source(evidence: dict[str, Any], user_id: int, action: str) -> None:
@@ -64,7 +64,8 @@ def assert_owner_source(owner_id: int, mod_id: str) -> None:
     from modstore_server.models import User, get_session_factory, get_user_mod_ids
 
     root = Path(__file__).resolve().parents[3]
-    rows = json.loads((root / "FHD/config/customer_delivery.json").read_text(encoding="utf-8"))[
+    host_root = root / ("xc" if (root / "xc").is_dir() else "FHD")
+    rows = json.loads((host_root / "config/customer_delivery.json").read_text(encoding="utf-8"))[
         "deliveries"
     ]
     allowed = any(
@@ -112,8 +113,12 @@ def release_source() -> tuple[Path, dict[str, str]]:
     ):
         raise ValueError("主线发行身份或私有 Mod 源指纹缺失/不匹配")
     candidates = [
-        root / "FHD/mods" / MOD_ID,
-        *(root / "FHD/mods" / layer / MOD_ID for layer in MOD_SOURCE_LAYERS),
+        candidate
+        for host in ("xc", "FHD")
+        for candidate in (
+            root / host / "mods" / MOD_ID,
+            *(root / host / "mods" / layer / MOD_ID for layer in MOD_SOURCE_LAYERS),
+        )
     ]
     for source in candidates:
         if not source.is_dir():

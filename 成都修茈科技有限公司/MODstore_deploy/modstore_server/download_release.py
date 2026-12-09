@@ -57,7 +57,10 @@ def ssot_path() -> Path:
 
     candidates: List[Path] = []
     root = _repo_root()
+    candidates.append(root / "xc" / "config" / "download_release.json")
     candidates.append(root / "FHD" / "config" / "download_release.json")
+    candidates.append(root.parent / "xc" / "config" / "download_release.json")
+    candidates.append(root.parent / "FHD" / "config" / "download_release.json")
     candidates.append(root / "config" / "download_release.json")
     candidates.append(Path(__file__).resolve().parent.parent / "config" / "download_release.json")
     for p in candidates:

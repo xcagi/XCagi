@@ -30,6 +30,9 @@ SCRIPT = (
 GATE_SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "security" / "security_release_gate.py"
 )
+APPROVAL_SCRIPT = (
+    Path(__file__).resolve().parents[2] / "scripts" / "ci" / "verify_modstore_release_approval.py"
+)
 RELEASE_SHA = "a" * 40
 ROOT = Path(__file__).resolve().parents[3]
 SCAN_WORKFLOW = ROOT / "xc/.github/workflows/security-full-scan.yml"
@@ -272,7 +275,9 @@ def test_external_approval_verifier_must_match_the_trusted_digest(tmp_path, monk
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         module._approval_verifier()
     assert not marker.exists()
-    monkeypatch.setenv("XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256", hashlib.sha256(verifier.read_bytes()).hexdigest())
+    monkeypatch.setenv(
+        "XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256", hashlib.sha256(verifier.read_bytes()).hexdigest()
+    )
     module._approval_verifier()
     assert marker.is_file()
 
@@ -283,7 +288,9 @@ def test_source_check_cannot_pass_without_its_approval_verifier(tmp_path, monkey
     monkeypatch.delenv("XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256", raising=False)
     monkeypatch.setattr(module, "__file__", str(tmp_path / "controller.py"))
     with pytest.raises(ValueError, match="trusted release approval verifier"):
-        module.verify_source(directory, repo, "23", RELEASE_SHA, api=api, read_archive=lambda _: files)
+        module.verify_source(
+            directory, repo, "23", RELEASE_SHA, api=api, read_archive=lambda _: files
+        )
 
 
 def test_original_manual_scan_bytes_are_bound_to_current_attempt(tmp_path, monkeypatch):
@@ -343,7 +350,9 @@ def test_new_controller_needs_original_source_and_main_ancestry(tmp_path, monkey
         )
 
 
-@pytest.mark.parametrize("path", [
+@pytest.mark.parametrize(
+    "path",
+    [
         "xc/.github/workflows/release-orchestrator.yml",
         "xc/.github/workflows/release-desktop.yml",
         "xc/.github/workflows/ci-cd.yml",
@@ -351,7 +360,8 @@ def test_new_controller_needs_original_source_and_main_ancestry(tmp_path, monkey
         "xc/.github/workflows/fix-mac-update-feed.yml",
         ".github/workflows/fhd-deploy.yml",
         "market/.github/workflows/prod-deploy.yml",
-    ])
+    ],
+)
 def test_publication_workflows_require_original_security_source(path):
     workflow = yaml.safe_load(contract_workflow(ROOT, path).read_text())
     steps = [
@@ -387,7 +397,7 @@ def _controller_consumer(tmp_path, monkeypatch, path, job_name):
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert checkout["with"]["persist-credentials"] is False
     paths = set(checkout["with"]["sparse-checkout"].splitlines())
-    assert paths == ({"xc/scripts/security", "scripts/ci"} if path.startswith(".github/") else {"xc/scripts/security"})
+    assert paths == {"xc/scripts/security", "xc/scripts/ci"}
     assert checkout.get("if") == step.get("if")  # Other staging/restart paths are unchanged.
     if job_name == "release-preflight":
         assert "github.ref == 'refs/heads/main'" in job["if"]
@@ -444,7 +454,7 @@ def _controller_consumer(tmp_path, monkeypatch, path, job_name):
 
     release_sha = freeze_checkout(product)
     controller = product / "release-controller"
-    for source in (SCRIPT, GATE_SCRIPT):
+    for source in (SCRIPT, GATE_SCRIPT, APPROVAL_SCRIPT):
         destination = controller / source.relative_to(ROOT)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)

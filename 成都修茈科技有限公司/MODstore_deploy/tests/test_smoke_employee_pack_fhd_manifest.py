@@ -11,6 +11,7 @@ import pytest
 
 def _fhd_root() -> Path | None:
     candidates = [
+        Path(__file__).resolve().parents[3] / "xc",
         Path(__file__).resolve().parents[2].parent / "FHD",
         Path("e:/FHD"),
         Path("E:/FHD"),

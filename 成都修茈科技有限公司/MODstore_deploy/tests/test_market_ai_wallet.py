@@ -126,7 +126,9 @@ def test_ai_wallet_refund_settled_hold_is_idempotent(client):
     assert refunded_again.json()["idempotent"] is True
     assert refunded_again.json()["balance"] == "0.10"
 
-    mismatch = client.post("/api/wallet/ai/refund", json={**refund_body, "refund_amount": 0.01}, headers=auth_headers)
+    mismatch = client.post(
+        "/api/wallet/ai/refund", json={**refund_body, "refund_amount": 0.01}, headers=auth_headers
+    )
     assert mismatch.status_code == 409
     assert refunded_again.json()["refund"] == refunded.json()["refund"]
     tx_id = refunded.json()["refund"]["refund_transaction_id"]
@@ -136,17 +138,35 @@ def test_ai_wallet_refund_settled_hold_is_idempotent(client):
     assert len(rows) == 1 and rows[0]["id"] == tx_id and str(hold_no) in rows[0]["description"]
     assert rows[0]["status"] == "completed"
 
-    second = client.post("/api/wallet/ai/preauthorize", headers=auth_headers, json={
-        "amount": 0.03, "provider": "xcauto", "model": "xcauto-account",
-        "request_id": "other", "idempotency_key": "other:preauth",
-    }).json()["hold"]["hold_no"]
-    settled_second = client.post("/api/wallet/ai/settle", headers=auth_headers, json={
-        "hold_no": second, "actual_amount": 0.02, "idempotency_key": "other:settle",
-    })
+    second = client.post(
+        "/api/wallet/ai/preauthorize",
+        headers=auth_headers,
+        json={
+            "amount": 0.03,
+            "provider": "xcauto",
+            "model": "xcauto-account",
+            "request_id": "other",
+            "idempotency_key": "other:preauth",
+        },
+    ).json()["hold"]["hold_no"]
+    settled_second = client.post(
+        "/api/wallet/ai/settle",
+        headers=auth_headers,
+        json={
+            "hold_no": second,
+            "actual_amount": 0.02,
+            "idempotency_key": "other:settle",
+        },
+    )
     assert settled_second.status_code == 200
-    wrong_hold = client.post("/api/wallet/ai/refund", headers=auth_headers, json={
-        **refund_body, "hold_no": second,
-    })
+    wrong_hold = client.post(
+        "/api/wallet/ai/refund",
+        headers=auth_headers,
+        json={
+            **refund_body,
+            "hold_no": second,
+        },
+    )
     assert wrong_hold.status_code == 409
 
     over_refund = client.post(
@@ -192,8 +212,11 @@ def test_settlement_and_readback_bind_the_original_transactions(client):
     sf = get_session_factory()
     base = "/api/wallet/ai"
     preauth = {
-        "amount": "0.07", "request_id": "origin", "model": "test-model",
-        "provider": "test", "idempotency_key": "origin:preauth",
+        "amount": "0.07",
+        "request_id": "origin",
+        "model": "test-model",
+        "provider": "test",
+        "idempotency_key": "origin:preauth",
     }
 
     def post(operation, body, expected=200):
@@ -205,14 +228,28 @@ def test_settlement_and_readback_bind_the_original_transactions(client):
     path = f"{base}/holds/{hold['hold_no']}"
     assert client.get(path, headers=owner).json()["hold"] == hold
     assert client.get(path, headers=other_user).status_code == 404
-    for field, value in (("amount", "0.09"), ("request_id", "foreign"), ("model", "other"), ("provider", "other")):
+    for field, value in (
+        ("amount", "0.09"),
+        ("request_id", "foreign"),
+        ("model", "other"),
+        ("provider", "other"),
+    ):
         post("preauthorize", {**preauth, field: value}, 409)
 
-    second = post("preauthorize", {**preauth, "request_id": "second", "idempotency_key": "second:preauth"})["hold"]
-    settlement = {"hold_no": hold["hold_no"], "actual_amount": "0.07", "idempotency_key": "origin:settle"}
+    second = post(
+        "preauthorize", {**preauth, "request_id": "second", "idempotency_key": "second:preauth"}
+    )["hold"]
+    settlement = {
+        "hold_no": hold["hold_no"],
+        "actual_amount": "0.07",
+        "idempotency_key": "origin:settle",
+    }
     confirmed = post("settle", settlement)["hold"]
     assert confirmed["request_id"] == "origin" and confirmed["status"] == "settled"
-    assert confirmed["settled_amount"] == "0.07" and confirmed["preauth_transaction_id"] == hold["preauth_transaction_id"]
+    assert (
+        confirmed["settled_amount"] == "0.07"
+        and confirmed["preauth_transaction_id"] == hold["preauth_transaction_id"]
+    )
     assert confirmed["settlement_transaction_id"] > 0
     post("settle", {**settlement, "actual_amount": "0.06"}, 409)
     post("settle", {**settlement, "hold_no": second["hold_no"]}, 409)
@@ -223,29 +260,54 @@ def test_settlement_and_readback_bind_the_original_transactions(client):
 
     release = {"hold_no": second["hold_no"], "reason": "test", "idempotency_key": "second:release"}
     assert post("release", release)["hold"]["status"] == "released"
-    post("settle", {**settlement, "hold_no": second["hold_no"], "idempotency_key": "second:settle"}, 409)
-    assert post("release", {**release, "idempotency_key": "repeat:release"})["hold"]["status"] == "released"
-    assert post("release", {**release, "hold_no": hold["hold_no"], "idempotency_key": "first:release"})["hold"] == confirmed
+    post(
+        "settle",
+        {**settlement, "hold_no": second["hold_no"], "idempotency_key": "second:settle"},
+        409,
+    )
+    assert (
+        post("release", {**release, "idempotency_key": "repeat:release"})["hold"]["status"]
+        == "released"
+    )
+    assert (
+        post(
+            "release", {**release, "hold_no": hold["hold_no"], "idempotency_key": "first:release"}
+        )["hold"]
+        == confirmed
+    )
     with sf() as independent:
         original = independent.get(Transaction, confirmed["preauth_transaction_id"])
         actual = independent.get(Transaction, confirmed["settlement_transaction_id"])
         assert (actual.user_id, actual.amount, actual.idempotency_key, actual.status) == (
-            owner_id, Decimal("0.00"), "origin:settle", "completed",
+            owner_id,
+            Decimal("0.00"),
+            "origin:settle",
+            "completed",
         )
         assert original.amount == Decimal("-0.07") and original.idempotency_key == "origin:preauth"
-        assert independent.query(Wallet).filter_by(user_id=owner_id).one().balance == Decimal("0.93")
-        assert independent.query(Transaction).filter_by(user_id=owner_id, txn_type="ai_settle").count() == 1
+        assert independent.query(Wallet).filter_by(user_id=owner_id).one().balance == Decimal(
+            "0.93"
+        )
+        assert (
+            independent.query(Transaction).filter_by(user_id=owner_id, txn_type="ai_settle").count()
+            == 1
+        )
 
         # Old holds must still be recoverable on an active account beyond the last 200 rows.
         from modstore_server.api.market_routes import _ai_wallet_meta
 
         for i in range(205):
             for kind in ("ai_preauth", "ai_settle"):
-                independent.add(Transaction(
-                    user_id=owner_id, amount=0, txn_type=kind, status="completed",
-                    description=_ai_wallet_meta(hold_no=f"AIH-OTHER-{i}"),
-                    idempotency_key=f"history-{kind}-{i}",
-                ))
+                independent.add(
+                    Transaction(
+                        user_id=owner_id,
+                        amount=0,
+                        txn_type=kind,
+                        status="completed",
+                        description=_ai_wallet_meta(hold_no=f"AIH-OTHER-{i}"),
+                        idempotency_key=f"history-{kind}-{i}",
+                    )
+                )
         independent.commit()
 
     assert client.get(path, headers=owner).json()["hold"] == confirmed

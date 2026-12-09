@@ -54,7 +54,7 @@ def sign_in(client, uid):
 
 @pytest.fixture
 def office(mod_accounts, signed_runtime_mod, monkeypatch):
-    source = Path(__file__).resolve().parents[2] / "mods" / MOD
+    source = Path(__file__).resolve().parents[2] / "mods" / "system" / MOD
     assert (source / "manifest.json").is_file()
     installed = signed_runtime_mod.install(mod_id=MOD, source=source, owner="")
     mark_runtime_loaded(MOD, mods_root=str(signed_runtime_mod.root), api_registered=True)

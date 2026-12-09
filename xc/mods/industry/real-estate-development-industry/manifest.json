@@ -1,7 +1,7 @@
 {
   "id": "real-estate-development-industry",
   "name": "房地产开发行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "房地产开发行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
   "primary": false,
@@ -82,6 +82,10 @@
             "field": "unit",
             "optional": true
           }
+        ],
+        "unique_fields": [
+          "development",
+          "building"
         ]
       },
       {
@@ -183,7 +187,13 @@
             "label": "ERP 回款凭证编号",
             "type": "text"
           }
-        ]
+        ],
+        "parent_limit": {
+          "ref": "contract",
+          "maximum": "amount",
+          "quantity": "amount"
+        },
+        "allow_cancel_booking": true
       },
       {
         "id": "filings",
@@ -215,6 +225,10 @@
             "label": "凭据日期",
             "type": "date"
           }
+        ],
+        "unique_fields": [
+          "contract",
+          "evidence_ref"
         ]
       }
     ]

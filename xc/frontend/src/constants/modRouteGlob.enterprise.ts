@@ -2,10 +2,10 @@ type RouteModuleLoader = () => Promise<Record<string, unknown>>
 
 /** 企业版：预打包行业工作区、通用 bridge 与账号定制交付路由。 */
 export const modRouteGlob = {
-  ...import.meta.glob('../../../mods/industry/taiyangniao-pro/frontend/routes.js'),
-  ...import.meta.glob('../../../mods/industry/sz-qsm-pro/frontend/routes.js'),
+  ...import.meta.glob('../../../mods/custom/taiyangniao-pro/frontend/routes.js'),
+  ...import.meta.glob('../../../mods/custom/sz-qsm-pro/frontend/routes.js'),
   ...import.meta.glob('../../../mods/industry/*-industry/frontend/routes.js'),
-  ...import.meta.glob('../../../mods/attendance-industry/frontend/routes.js'),
+  ...import.meta.glob('../../../mods/system/attendance-industry/frontend/routes.js'),
   ...import.meta.glob('../../../mods/bridge/xcagi-planner-bridge/frontend/routes.js'),
   ...import.meta.glob('../../../mods/bridge/xcagi-erp-domain-bridge/frontend/routes.js'),
   ...import.meta.glob('../../../mods/bridge/xcagi-workflow-visualization-bridge/frontend/routes.js'),

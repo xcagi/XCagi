@@ -16,7 +16,7 @@ from app.mod_sdk.mods_bus import import_mod_backend_py
 def workspace(tmp_path, monkeypatch):
     path = tmp_path / "attendance.db"
     monkeypatch.setattr(hrm_workspace, "resolve_mod_private_sqlite_path", lambda _: path)
-    package = Path(__file__).resolve().parents[2] / "mods" / "xcagi-hrm"
+    package = Path(__file__).resolve().parents[2] / "mods" / "system" / "xcagi-hrm"
     service = import_mod_backend_py(str(package), "xcagi-hrm", "personnel")
     actor = hrm_workspace.HrmActor("test-owner", 7, True)
 

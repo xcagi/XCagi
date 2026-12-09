@@ -53,7 +53,7 @@ def test_same_pid_threads_cannot_reenter(factory):
     assert nc.release_incident_claim(42, owner_token=winner["owner_token"])["released"]
 
 
-@pytest.mark.parametrize("preceding_test_root", [None, "FHD"])
+@pytest.mark.parametrize("preceding_test_root", [None, "xc"])
 def test_two_processes_have_one_effective_owner(factory, monkeypatch, preceding_test_root):
     modstore_root = Path(__file__).resolve().parents[1]
     if preceding_test_root:
@@ -163,12 +163,15 @@ def test_merge_upgrades_either_existing_head_without_losing_data(
 ):
     from alembic import command
     from alembic.config import Config
+    from alembic.script import ScriptDirectory
 
     root = Path(__file__).parents[1]
     url = f"sqlite:///{tmp_path / 'merge.sqlite'}"
     monkeypatch.setenv("MODSTORE_DATABASE_URL", url)
     cfg = Config()
     cfg.set_main_option("script_location", str(root / "alembic"))
+    expected_head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert expected_head is not None
     engine = sa.create_engine(url)
     with engine.begin() as conn:
         for table, identity in (
@@ -199,7 +202,7 @@ def test_merge_upgrades_either_existing_head_without_losing_data(
     command.upgrade(cfg, "head")
     with engine.connect() as conn:
         assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalars().all() == [
-            "20261130_membership_contracts"
+            expected_head
         ]
         assert conn.exec_driver_sql(
             "SELECT limit_value, min_limit, max_limit, success_streak "

@@ -52,7 +52,7 @@ def test_installed_scm_submits_one_verified_erp_draft(
         db.add(models.Warehouse(id=2, name="其他企业仓", code="WH02"))
         db.add(models.Supplier(id=2, code="OTHER", name="其他企业", status="active"))
 
-    source = Path(__file__).resolve().parents[2] / "mods" / mod
+    source = Path(__file__).resolve().parents[2] / "mods" / "system" / mod
     installed = signed_runtime_mod.install(mod_id=mod, source=source, owner="")
     mark_runtime_loaded(mod, mods_root=str(signed_runtime_mod.root), api_registered=True)
     app = FastAPI()

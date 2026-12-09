@@ -46,12 +46,15 @@ def _bundled_taiyangniao_pro_exposes_attendance_api() -> bool:
     blueprints.py 拆分后，attendance 标记可能位于同一 backend 目录内的其他模块（如 attendance_routes.py），
     故按该目录下全部 *.py 的拼接文本判定，四个标记齐全才算命中。
     """
+    from app.mod_sdk.mod_source_paths import mod_source_dir
+
     fhd_root = Path(__file__).resolve().parents[3]
-    candidates = (
-        # 编辑源分层：xc/mods/industry/<id>/
-        fhd_root / "mods" / "industry" / "taiyangniao-pro" / "backend" / "blueprints.py",
+    source = mod_source_dir("taiyangniao-pro", repo_root=fhd_root)
+    candidates = [
         fhd_root / "XCAGI" / "mods" / "taiyangniao-pro" / "backend" / "blueprints.py",
-    )
+    ]
+    if source is not None:
+        candidates.insert(0, source / "backend" / "blueprints.py")
     for file_path in candidates:
         try:
             if not file_path.is_file():

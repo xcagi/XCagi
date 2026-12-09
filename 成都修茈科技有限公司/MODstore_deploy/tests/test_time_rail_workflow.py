@@ -21,6 +21,27 @@ def test_load_workflow_graph_has_nodes():
     assert "ASM" in ids
 
 
+@pytest.mark.parametrize("runtime_root", ["xc", "FHD"])
+def test_graph_source_supports_current_and_historical_layouts(tmp_path, monkeypatch, runtime_root):
+    from modstore_server.time_rail_workflow import graph_json_path, load_workflow_graph
+
+    source = tmp_path / runtime_root / "config/time_rail_workflow_graph.json"
+    source.parent.mkdir(parents=True)
+    source.write_text(json.dumps({"schema": "fixture", "layout": runtime_root}))
+    monkeypatch.delenv("MODSTORE_TIME_RAIL_GRAPH_JSON", raising=False)
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(tmp_path))
+
+    assert graph_json_path() == source
+    assert load_workflow_graph() == {"schema": "fixture", "layout": runtime_root}
+
+    override = tmp_path / "explicit.json"
+    monkeypatch.setenv("MODSTORE_TIME_RAIL_GRAPH_JSON", str(override))
+    with pytest.raises(FileNotFoundError):
+        load_workflow_graph()
+    override.write_text(json.dumps({"schema": "explicit"}))
+    assert load_workflow_graph() == {"schema": "explicit"}
+
+
 def test_record_node_run_roundtrip(tmp_path, monkeypatch):
     from modstore_server.time_rail_runtime import get_node_record, record_node_run
 
@@ -173,7 +194,7 @@ def test_sync_script_output_matches_schema():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[3]
-    graph_path = root / "FHD" / "config" / "time_rail_workflow_graph.json"
+    graph_path = root / "xc" / "config" / "time_rail_workflow_graph.json"
     if not graph_path.is_file():
         pytest.skip("time_rail_workflow_graph.json not generated yet")
     doc = json.loads(graph_path.read_text(encoding="utf-8"))

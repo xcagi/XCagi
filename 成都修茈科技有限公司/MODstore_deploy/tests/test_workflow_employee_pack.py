@@ -27,9 +27,9 @@ def test_build_workflow_bundle_importable():
 
 def test_fhd_mod_dirs_exist_when_repo_present():
     repo = Path(__file__).resolve().parents[2]
-    fhd_mods = repo.parent / "FHD" / "mods"
+    fhd_mods = repo.parent / "xc" / "mods" / "_employees"
     if not fhd_mods.is_dir():
         return
     missing = [pid for pid in WORKFLOW_EMPLOYEE_PKG_IDS if not (fhd_mods / pid).is_dir()]
     if missing:
-        pytest.skip(f"workflow employee mods not yet created in FHD/mods: {missing}")
+        pytest.skip(f"workflow employee mods not yet created in xc/mods/_employees: {missing}")

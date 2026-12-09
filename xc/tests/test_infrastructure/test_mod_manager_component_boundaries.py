@@ -87,6 +87,79 @@ def test_discovery_does_not_follow_package_directory_symlinks(isolated_library, 
     assert manager.resolve_mod_directory("linked") is None
 
 
+def test_layered_resolution_does_not_inspect_unrelated_manifests(isolated_library, monkeypatch):
+    from app.infrastructure.mods.management import discovery
+
+    root, manager, _ = isolated_library
+    selected = root / "industry" / "selected"
+    _manifest(selected, "selected")
+    for index in range(40):
+        _manifest(root / "industry" / f"unrelated-{index}", f"unrelated-{index}")
+    inspected = []
+    original = discovery.os.path.isfile
+
+    def observe(path):
+        if Path(path).parent.name.startswith("unrelated-"):
+            inspected.append(path)
+        return original(path)
+
+    monkeypatch.setattr(discovery.os.path, "isfile", observe)
+    assert manager.resolve_mod_directory("selected") == str(selected)
+    assert inspected == []
+
+
+def test_layered_resolution_preserves_root_flat_order_and_live_changes(isolated_library, monkeypatch):
+    root, manager, _ = isolated_library
+    secondary = root.parent / "secondary"
+    flat, first, last, fallback = (root / "selected", root / "a" / "selected",
+                                  root / "z" / "selected", secondary / "selected")
+    flat.mkdir()  # A leftover directory without a manifest must not hide a layer.
+    for directory in (last, first, fallback):
+        _manifest(directory, "selected")
+    monkeypatch.setattr(manager, "all_mods_roots", lambda: [str(root), str(secondary)])
+    assert manager.resolve_mod_directory("selected") == str(first)
+    _manifest(flat, "selected")
+    assert manager.resolve_mod_directory("selected") == str(flat)
+    for removed, expected in ((flat, first), (first, last), (last, fallback)):
+        (removed / "manifest.json").unlink()
+        assert manager.resolve_mod_directory("selected") == str(expected)
+    (fallback / "manifest.json").unlink()
+    assert manager.resolve_mod_directory("selected") is None
+
+
+@pytest.mark.parametrize("layer", ["_hidden", ".hidden", "ordinary-mod"])
+def test_layered_resolution_does_not_enter_hidden_layers_or_packages(isolated_library, layer):
+    root, manager, _ = isolated_library
+    _manifest(root / layer / "selected", "selected")
+    if layer == "ordinary-mod":
+        _manifest(root / layer, layer)
+    assert manager.resolve_mod_directory("selected") is None
+
+
+@pytest.mark.parametrize("identity", ["_hidden", ".hidden"])
+def test_layered_resolution_ignores_hidden_package_names(isolated_library, identity):
+    root, manager, _ = isolated_library
+    _manifest(root / "system" / identity, identity)
+    assert manager.resolve_mod_directory(identity) is None
+
+
+@pytest.mark.parametrize("linked", ["layer", "package", "manifest"])
+def test_layered_resolution_rejects_linked_components(isolated_library, linked):
+    root, manager, _ = isolated_library
+    outside = root.parent / "outside"
+    _manifest(outside / "selected", "selected")
+    layer = root / "system"
+    if linked == "layer":
+        layer.symlink_to(outside, target_is_directory=True)
+    elif linked == "package":
+        layer.mkdir()
+        (layer / "selected").symlink_to(outside / "selected", target_is_directory=True)
+    else:
+        (layer / "selected").mkdir(parents=True)
+        (layer / "selected" / "manifest.json").symlink_to(outside / "selected" / "manifest.json")
+    assert manager.resolve_mod_directory("selected") is None
+
+
 def test_uninstall_does_not_follow_mod_directory_symlink(isolated_library):
     root, manager, registry = isolated_library
     outside = root.parent / "outside"

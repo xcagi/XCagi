@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi import HTTPException, Request
@@ -17,10 +19,25 @@ def test_public_developer_page_links_to_existing_portal_and_describes_current_au
     root = Path(__file__).resolve().parents[1]
     page = (root.parent / "developer.html").read_text(encoding="utf-8")
     routes = (root / "market/src/router/index.ts").read_text(encoding="utf-8")
-    assert page.count('href="/market/dev"') >= 2
+
+    class Links(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.portal_links = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "a":
+                link = urlsplit(dict(attrs).get("href") or "")
+                if not link.scheme and not link.netloc and link.path == "/market/dev":
+                    self.portal_links.append(link)
+
+    links = Links()
+    links.feed(page)
+    assert len(links.portal_links) >= 2
     assert "path: '/dev'" in routes
     assert "/market/developer/docs" not in page
-    assert "模型调用须启用专用计费服务" in page
+    assert "使用登录 JWT" in page
+    assert "<code>llm:use</code> PAT 仅在专用计费服务明确启用时可用。" in page
     assert "OPENAI_API_KEY=pat_" not in page
 
 

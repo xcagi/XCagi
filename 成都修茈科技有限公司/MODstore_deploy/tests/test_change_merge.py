@@ -454,7 +454,7 @@ def test_original_ci_event_still_triggers_existing_qa_contract(changes, monkeypa
 
     catalog = json.loads(
         (
-            Path(__file__).resolve().parents[3] / "FHD/config/duty_employee_work_contracts.json"
+            Path(__file__).resolve().parents[3] / "xc/config/duty_employee_work_contracts.json"
         ).read_text()
     )
     assert "test-qa-runner" in json.dumps(catalog)

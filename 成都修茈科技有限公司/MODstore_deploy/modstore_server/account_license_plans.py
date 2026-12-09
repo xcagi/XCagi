@@ -189,7 +189,8 @@ def public_personal_experience_summary() -> str:
     quota = plan.get("quota_cents")
     quota_note = (
         f"验证邮箱后，如果活动还有预算，您还可以领取 {quota / 100:g} 元 AI 额度。"
-        if type(quota) is int and quota > 0 else ""
+        if type(quota) is int and quota > 0
+        else ""
     )
     return (
         "**个人免费体验**：¥0，您可以先下载 XCAGI，和小C聊聊，体验基础聊天和记忆功能。"
@@ -211,52 +212,62 @@ def public_site_demo_summary() -> str:
     )
 
 
-def public_software_price_summary(*, for_checkout: bool = False) -> str:
-    """Quote the active checkout catalog and published public product entry points."""
+def public_software_checkout_blocks(*, include_headings: bool = True) -> dict[str, str]:
+    """Render complete checkout sections from the current account-license catalog."""
+    blocks: dict[str, str] = {}
+    trial = account_license_plan("saas-trial-30")
+    if trial and all(
+        isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
+    ):
+        heading = f"## {trial['duration_days']} 天全功能体验\n\n" if include_headings else ""
+        blocks["saas-trial-30"] = (
+            heading + f"{trial['duration_days']} 天全功能体验 {trial['amount_cents'] / 100:,g} 元，"
+            f"含 {trial['quota_cents'] / 100:,g} 元 AI 使用额度。"
+            f"[购买 ¥{trial['amount_cents'] / 100:,g} 企业体验]"
+            f"(/market/account-plans?plan={trial['id']}&source=official-site)。"
+        )
     plan = account_license_plan(STANDARD_PLAN_ID)
-    terms = public_commercial_terms()
-    parts = ["可以直接在以下官方购买页开通，无需先填写业务需求表或等待人工回访。"] if for_checkout else []
-    checkout_entries = []
     if plan:
-        standard_entry = (
-            f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，一次付费，永久使用已购标准功能，"
+        heading = "## 标准软件买断\n\n" if include_headings else ""
+        blocks[STANDARD_PLAN_ID] = (
+            heading
+            + f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，一次付费，永久使用已购标准功能，"
             "含客户、商品、订单与出货管理及 AI 入口。"
             f"[购买 ¥{plan['amount_cents'] / 100:,g} 软件买断]"
             f"(/market/account-plans?plan={plan['id']}&source=official-site)。"
         )
-        if for_checkout:
-            checkout_entries.append("## 标准软件买断\n\n" + standard_entry)
-        else:
-            parts.append(standard_entry)
+    return blocks
+
+
+def public_software_price_summary(*, for_checkout: bool = False) -> str:
+    """Quote the active checkout catalog and published public product entry points."""
+    plan = account_license_plan(STANDARD_PLAN_ID)
+    terms = public_commercial_terms()
+    parts = (
+        ["可以直接在以下官方购买页开通，无需先填写业务需求表或等待人工回访。"]
+        if for_checkout
+        else []
+    )
+    checkout = public_software_checkout_blocks(include_headings=for_checkout)
+    if for_checkout:
+        parts.extend(checkout.values())
+    elif STANDARD_PLAN_ID in checkout:
+        parts.append(checkout[STANDARD_PLAN_ID])
+    if plan:
         if "无软件续租费" in plan.get("features", []):
             parts.append("已购标准软件无软件续租费。")
     minimum = terms.get("customization_from_cents")
     if isinstance(minimum, int) and minimum >= 0:
-        parts.append(
-            f"业务定制 {minimum / 100:,g} 元起，确认交付内容、验收方式和总报价后下单。"
-        )
+        parts.append(f"业务定制 {minimum / 100:,g} 元起，确认交付内容、验收方式和总报价后下单。")
     else:
         parts.append("本轮未能读取定制起价，请以官网最新确认的正式条款为准。")
     if terms.get("ai_billing") == "usage":
         parts.append(terms.get("ai_description") or "AI 使用费按实际用量另计。")
     if not for_checkout:
         parts.append(public_personal_experience_summary())
-    trial = account_license_plan("saas-trial-30")
-    if trial and all(
-        isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
-    ):
-        trial_entry = (
-            f"{trial['duration_days']} 天全功能体验 {trial['amount_cents'] / 100:,g} 元，"
-            f"含 {trial['quota_cents'] / 100:,g} 元 AI 使用额度。"
-            f"[购买 ¥{trial['amount_cents'] / 100:,g} 企业体验]"
-            f"(/market/account-plans?plan={trial['id']}&source=official-site)。"
-        )
-        if for_checkout:
-            checkout_entries.insert(0, f"## {trial['duration_days']} 天全功能体验\n\n" + trial_entry)
-        else:
-            parts.append(trial_entry)
+        if "saas-trial-30" in checkout:
+            parts.append(checkout["saas-trial-30"])
     if for_checkout:
-        parts[1:1] = checkout_entries
         parts.append(
             "**付款与开通**：打开对应购买页，确认所选方案；未登录时先登录或注册，"
             "返回该方案后点击购买，按收银台提示完成支付。"
@@ -281,6 +292,7 @@ __all__ = [
     "is_legacy_account_license_plan_id",
     "public_account_license_plans",
     "public_commercial_terms",
+    "public_software_checkout_blocks",
     "public_software_price_summary",
     "public_personal_experience_summary",
     "public_site_demo_summary",
@@ -301,7 +313,8 @@ def reject_conflicting_software_quote(text: str) -> None:
     )
     for label, cents in claims:
         for match in re.finditer(
-            label + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
+            label
+            + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
             text,
         ):
             amount = Decimal(match.group(1).replace(",", "").replace("，", ""))

@@ -31,10 +31,12 @@ class UnifiedTaskPlanMixin:
     def list_task_runs(self, *, user_id: str, task_id: str) -> list[AgentRun]:
         return cast("list[AgentRun]", self._repo.list_task_runs(user_id=user_id, task_id=task_id))
 
-    def list_run_scopes(self, *, user_id: str) -> dict[str, list[tuple[str, str, str]]]:
+    def list_run_scopes(
+        self, *, user_id: str, task_ids: set[str] | None = None
+    ) -> dict[str, list[tuple[str, str, str]]]:
         return cast(
             "dict[str, list[tuple[str, str, str]]]",
-            self._repo.list_run_scopes(user_id=user_id),
+            self._repo.list_run_scopes(user_id=user_id, task_ids=task_ids),
         )
 
     def recent_task_refs(

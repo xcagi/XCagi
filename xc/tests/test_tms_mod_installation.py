@@ -32,7 +32,7 @@ from app.mod_sdk.industry_seed import open_industry_seed_mod_ids
 from app.utils.time import utc_now_naive
 
 MOD = "xcagi-tms"
-SOURCE = Path(__file__).resolve().parents[1] / "mods" / MOD
+SOURCE = Path(__file__).resolve().parents[1] / "mods" / "system" / MOD
 API = f"/api/mod/{MOD}/waybills"
 RUNTIME = f"/api/mods/runtime/{MOD}"
 TENANT = 731

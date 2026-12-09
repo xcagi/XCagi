@@ -1,4 +1,5 @@
 """Exercise the cron entry point against a local Git origin and separate live root."""
+
 import hashlib
 import os
 import shutil
@@ -8,7 +9,6 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
-
 
 SITE = "成都修茈科技有限公司"
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "xcmax-site-auto-update.sh"
@@ -24,10 +24,19 @@ def put(path, data, executable=False):
 
 
 def git(root, *args):
-    return subprocess.check_output([
-        "git", "-C", str(root), "-c", "user.name=fixture",
-        "-c", "user.email=fixture@example.invalid", *args,
-    ], text=True).strip()
+    return subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            *args,
+        ],
+        text=True,
+    ).strip()
 
 
 @pytest.fixture
@@ -40,10 +49,18 @@ def site(tmp_path):
     public = source / SITE
     deploy = public / "MODstore_deploy"
     for name in (
-        "index.html", "partials/navigation.css", "partials/loader.js", "partials/header.html",
-        "partials/footer.html", "assets/xiu-ci-logo.png", "assets/brand-logo.jpg",
-        "assets/screenshots/hero-workforce.png", "main.js", "release-data.js",
-        "corp-butler/corp-butler.css", "corp-butler/corp-butler.js",
+        "index.html",
+        "partials/navigation.css",
+        "partials/loader.js",
+        "partials/header.html",
+        "partials/footer.html",
+        "assets/xiu-ci-logo.png",
+        "assets/brand-logo.jpg",
+        "assets/screenshots/hero-workforce.png",
+        "main.js",
+        "release-data.js",
+        "corp-butler/corp-butler.css",
+        "corp-butler/corp-butler.js",
     ):
         put(public / name, "fixture")
     # Other publishers have their own contracts. Use already-built static assets.
@@ -57,9 +74,12 @@ def site(tmp_path):
     put(deploy / "pyproject.toml", "[project]\n")
     # Exercise Git snapshot selection and activation here. The projection itself has
     # dedicated tests against real public and private manifests.
-    put(deploy / "scripts/package_advisor_source.py", """import shutil, sys
+    put(
+        deploy / "scripts/package_advisor_source.py",
+        """import shutil, sys
 shutil.copytree(sys.argv[1], sys.argv[2])
-""")
+""",
+    )
     put(source / "xc/mods/system/warehouse/manifest.json", '{"id":"warehouse"}')
     for filename in ("industry_baseline.json", "industry_presets.json"):
         put(source / "xc/config" / filename, "{}")
@@ -80,7 +100,9 @@ shutil.copytree(sys.argv[1], sys.argv[2])
     stat = (checkout / api.relative_to(source)).stat()
     os.utime(live / "modstore_server/api.py", ns=(stat.st_atime_ns, stat.st_mtime_ns))
     put(tmp_path / "bin/npm", "#!/bin/sh\nexit 0\n", True)
-    put(tmp_path / "bin/systemctl", """#!/bin/sh
+    put(
+        tmp_path / "bin/systemctl",
+        """#!/bin/sh
 echo "$*" >> "$TEST_CALLS"
 case "$1:$2" in
   cat:modstore-payment.service|cat:fhd-sandbox.service) exit 1 ;;
@@ -89,16 +111,24 @@ case "$1:$2" in
   is-active:--quiet) test "$3:$FAULT" != modstore-scheduler:inactive ;;
   *) exit 0 ;;
 esac
-""", True)
-    put(live / ".venv/bin/pip", """#!/bin/sh
+""",
+        True,
+    )
+    put(
+        live / ".venv/bin/pip",
+        """#!/bin/sh
 echo "pip $*" >> "$TEST_CALLS"
 case "$3" in
   -U) test "$FAULT" != upgrade ;;
   -e) test "$FAULT" != install ;;
   *) exit 9 ;;
 esac
-""", True)
-    put(live / ".venv/bin/python", """#!/bin/sh
+""",
+        True,
+    )
+    put(
+        live / ".venv/bin/python",
+        """#!/bin/sh
 if [ "$1:$2" = "-m:scripts.package_advisor_source" ]; then
     test "$FAULT" != package || exit 4
     test "$FAULT" != empty_package || exit 0
@@ -107,29 +137,47 @@ fi
 test "$1:$2" = "-m:pip" || exit 9
 shift 2
 exec "$(dirname "$0")/pip" "$@"
-""", True)
+""",
+        True,
+    )
     state = tmp_path / "state"
     state.mkdir()
     env = {
-        **os.environ, "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
-        "XCMAX_ROOT": str(checkout), "XCMAX_GIT_BRANCH": "main", "XCMAX_SITE_ROOT": str(live.parent),
-        "XCMAX_MODSTORE_ROOT": str(live), "XCMAX_DEPLOY_LOG": str(tmp_path / "cron.log"),
-        "XCMAX_STATE_DIR": str(state), "XCMAX_AUTO_UPDATE_LOCK": str(tmp_path / "cron.lock"),
-        "XCMAX_PUBLICATION_LOCK": str(tmp_path / "publish.lock"), "MODSTORE_ENV_DIR": str(tmp_path / "env"),
-        "XCMAX_SKIP_JAVA_BUILD": "1", "XCMAX_SKIP_DOCKER": "1", "XCMAX_FORCE_AUTO_UPDATE": "0",
-        "XCMAX_FORCE_SITE_PUBLISH": "0", "NVM_DIR": str(tmp_path / "nvm"),
-        "TEST_CALLS": str(tmp_path / "calls"), "TEST_PYTHON": sys.executable,
+        **os.environ,
+        "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
+        "XCMAX_ROOT": str(checkout),
+        "XCMAX_GIT_BRANCH": "main",
+        "XCMAX_SITE_ROOT": str(live.parent),
+        "XCMAX_MODSTORE_ROOT": str(live),
+        "XCMAX_DEPLOY_LOG": str(tmp_path / "cron.log"),
+        "XCMAX_STATE_DIR": str(state),
+        "XCMAX_AUTO_UPDATE_LOCK": str(tmp_path / "cron.lock"),
+        "XCMAX_PUBLICATION_LOCK": str(tmp_path / "publish.lock"),
+        "MODSTORE_ENV_DIR": str(tmp_path / "env"),
+        "XCMAX_SKIP_JAVA_BUILD": "1",
+        "XCMAX_SKIP_DOCKER": "1",
+        "XCMAX_FORCE_AUTO_UPDATE": "0",
+        "XCMAX_FORCE_SITE_PUBLISH": "0",
+        "NVM_DIR": str(tmp_path / "nvm"),
+        "TEST_CALLS": str(tmp_path / "calls"),
+        "TEST_PYTHON": sys.executable,
     }
 
     def run(fault="", *, skip_java=True):
-        return subprocess.run(["bash", SCRIPT], env={**env, "FAULT": fault,
-                              "XCMAX_SKIP_JAVA_BUILD": "1" if skip_java else "0"}, text=True,
-                              capture_output=True, timeout=25)
+        return subprocess.run(
+            ["bash", SCRIPT],
+            env={**env, "FAULT": fault, "XCMAX_SKIP_JAVA_BUILD": "1" if skip_java else "0"},
+            text=True,
+            capture_output=True,
+            timeout=25,
+        )
 
     return previous, candidate, live, state, run
 
 
-@pytest.mark.parametrize("fault", ["rsync", "manifest", "source", "upgrade", "install", "restart", "missing", "inactive"])
+@pytest.mark.parametrize(
+    "fault", ["rsync", "manifest", "source", "upgrade", "install", "restart", "missing", "inactive"]
+)
 @pytest.mark.parametrize("first_sync", [False, True], ids=["previous", "first"])
 def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
     previous, candidate, live, state, run = site
@@ -154,8 +202,11 @@ def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
             assert (state / name).read_text().strip() == previous
     log = tmp_path / "cron.log"
     failed_stage = {
-        "rsync": "后端源码同步失败", "manifest": "后端源码同步失败", "source": "后端源码同步失败",
-        "upgrade": "后端依赖同步失败", "install": "后端依赖同步失败",
+        "rsync": "后端源码同步失败",
+        "manifest": "后端源码同步失败",
+        "source": "后端源码同步失败",
+        "upgrade": "后端依赖同步失败",
+        "install": "后端依赖同步失败",
         "restart": "modstore 重启或活动状态核验失败",
         "missing": "modstore 重启或活动状态核验失败",
         "inactive": "modstore-scheduler 重启或活动状态核验失败",
@@ -198,6 +249,7 @@ def test_updater_change_repairs_previously_advanced_receipt(tmp_path, site):
     assert (live / "modstore_server/api.py").read_text() == "new-code"
     assert all((state / name).read_text().strip() == target for name in RECEIPTS)
 
+
 def test_chat_engine_change_rebuilds_the_public_widget(tmp_path, site):
     _, previous, live, state, run = site
     source = tmp_path / "origin"
@@ -207,18 +259,26 @@ def test_chat_engine_change_rebuilds_the_public_widget(tmp_path, site):
     put(market / "src/composables/agent/useCorpAgentEngine.ts", "updated")
     git(source, "add", ".")
     git(source, "commit", "-qm", "change the chat engine")
-    put(tmp_path / "bin/npm", """#!/bin/sh
+    put(
+        tmp_path / "bin/npm",
+        """#!/bin/sh
 if [ "$1:$2" = run:build:corp-butler ]; then
     echo rebuilt > ../../corp-butler/corp-butler.js
 fi
-""", True)
+""",
+        True,
+    )
     result = run()
     assert result.returncode == 0, (result.stderr, (tmp_path / "cron.log").read_text())
     assert (live.parent / "corp-butler/corp-butler.js").read_text().strip() == "rebuilt"
-    assert all((state / name).read_text().strip() == git(source, "rev-parse", "HEAD") for name in RECEIPTS)
+    assert all(
+        (state / name).read_text().strip() == git(source, "rev-parse", "HEAD") for name in RECEIPTS
+    )
 
 
-@pytest.mark.parametrize("relative", ["xc/config/industry_presets.json", "xc/mods/system/warehouse/manifest.json"])
+@pytest.mark.parametrize(
+    "relative", ["xc/config/industry_presets.json", "xc/mods/system/warehouse/manifest.json"]
+)
 def test_catalog_only_change_publishes_exact_commit_and_retries(tmp_path, site, relative):
     previous, candidate, live, state, run = site
     for name in RECEIPTS:
@@ -272,6 +332,7 @@ def test_moving_last_manifest_out_of_catalog_removes_published_entry(tmp_path, s
     assert (pointer / "config/industry_baseline.json").is_file()
     assert all((state / name).read_text().strip() == target for name in RECEIPTS)
 
+
 @pytest.mark.parametrize("fault", ["maven", "pom", "no_jar"])
 @pytest.mark.parametrize("first_sync", [False, True], ids=["previous", "first"])
 def test_java_build_failure_preserves_receipts_and_retries(tmp_path, site, fault, first_sync):
@@ -289,7 +350,9 @@ def test_java_build_failure_preserves_receipts_and_retries(tmp_path, site, fault
     put(artifact, "old")
     if fault != "pom":
         put(java / "pom.xml", "<stale-live-project/>")
-    put(tmp_path / "bin/mvn", """#!/bin/sh
+    put(
+        tmp_path / "bin/mvn",
+        """#!/bin/sh
 echo java-build >> "$TEST_CALLS"
 test "$FAULT" != maven || exit 42
 test "$FAULT" != no_jar || exit 0
@@ -299,7 +362,9 @@ from zipfile import ZipFile
 with ZipFile("target/payment-service-1.0.0.jar", "w") as jar:
     jar.write("pom.xml", "META-INF/build-pom.xml")
 PY
-""", True)
+""",
+        True,
+    )
 
     failed = run(fault, skip_java=False)
     assert failed.returncode != 0
@@ -340,4 +405,6 @@ def test_explicit_java_skip_is_not_reported_as_build(tmp_path, site):
     log = (tmp_path / "cron.log").read_text()
     assert "显式跳过 Java 支付构建" in log
     assert "Java payment-service 已构建" not in log
-    assert all((state / name).read_text().strip() == git(source, "rev-parse", "HEAD") for name in RECEIPTS)
+    assert all(
+        (state / name).read_text().strip() == git(source, "rev-parse", "HEAD") for name in RECEIPTS
+    )

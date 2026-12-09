@@ -260,9 +260,7 @@ class TestAcceptanceEndpoint:
 
 @pytest.mark.parametrize("count", [1999, 2000, 3000])
 @pytest.mark.parametrize("failure_status", ["failed", "rolled_back", "revoked"])
-def test_acceptance_keeps_old_device_failure_beyond_global_limit(
-    client, count, failure_status
-):
+def test_acceptance_keeps_old_device_failure_beyond_global_limit(client, count, failure_status):
     from modstore_server.db.delivery_commerce import UpdateInstallationReceipt
     from modstore_server.models import User, get_session_factory
     from modstore_server.update_installation_api import get_release_acceptance
@@ -338,6 +336,7 @@ def test_acceptance_keeps_old_device_failure_beyond_global_limit(
 @pytest.mark.parametrize("actual", ["", "1.0.0.1", "1.0.0.3"])
 def test_wrong_actual_version_rejected_on_write_and_historical_read(actual):
     from fastapi import HTTPException
+
     from modstore_server.update_installation_api import (
         UpdateInstallationReceiptBody,
         record_update_installation_receipt,
@@ -377,6 +376,9 @@ def test_wrong_actual_version_rejected_on_write_and_historical_read(actual):
 def test_historical_invalid_actual_sha_is_not_accepted(actual_sha):
     mac = _receipt("dev-mac", "darwin", "installed")
     mac.installed_build_sha = actual_sha
-    assert judge_release_acceptance(
-        [_receipt("dev-win", "win32", "installed"), mac], version="1.0.0.2"
-    )["verdict"] == "rejected"
+    assert (
+        judge_release_acceptance(
+            [_receipt("dev-win", "win32", "installed"), mac], version="1.0.0.2"
+        )["verdict"]
+        == "rejected"
+    )

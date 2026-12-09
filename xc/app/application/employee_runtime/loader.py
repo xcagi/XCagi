@@ -244,33 +244,48 @@ def _is_within(path: Path, parent: Path) -> bool:
         return False
 
 
-def verify_direct_python_pack_trust(pack_dir: Path | str) -> tuple[bool, str]:
+def verify_direct_python_pack_trust(
+    pack_dir: Path | str, *, allow_bundled: bool = True
+) -> tuple[bool, str]:
     """Trust bundled/source packs, or verify signed-install receipt + current hash."""
     pdir = Path(pack_dir).resolve()
-    source_root = Path(__file__).resolve().parents[3] / "mods" / "_employees"
-    if _is_within(pdir, source_root):
-        return True, "source_bundled"
-    admin_source_root = source_root.parents[1] / "mods_admin" / "_employees"
-    if _is_within(pdir, admin_source_root):
-        from app.mod_sdk.product_plane import is_enterprise_client_plane
+    if allow_bundled:
+        source_root = Path(__file__).resolve().parents[3] / "mods" / "_employees"
+        if _is_within(pdir, source_root):
+            return True, "source_bundled"
+        admin_source_root = source_root.parents[1] / "mods_admin" / "_employees"
+        if _is_within(pdir, admin_source_root):
+            from app.mod_sdk.product_plane import is_enterprise_client_plane
 
-        if is_enterprise_client_plane():
-            return False, "control_plane_employee"
-        return True, "source_bundled"
-    try:
-        from app.mod_sdk.edition_policy import bundled_mods_dir
+            if is_enterprise_client_plane():
+                return False, "control_plane_employee"
+            return True, "source_bundled"
+        try:
+            from app.mod_sdk.edition_policy import bundled_mods_dir
 
-        bundled_root = bundled_mods_dir()
-        if bundled_root is not None and _is_within(pdir, Path(bundled_root) / "_employees"):
-            return True, "application_bundled"
-    except RECOVERABLE_ERRORS:
-        logger.debug("resolve bundled employee trust root failed", exc_info=True)
+            bundled_root = bundled_mods_dir()
+            if bundled_root is not None and _is_within(pdir, Path(bundled_root) / "_employees"):
+                return True, "application_bundled"
+        except RECOVERABLE_ERRORS:
+            logger.debug("resolve bundled employee trust root failed", exc_info=True)
 
     receipt_path = pdir / ".xcagi-install-receipt.json"
     try:
+        if not allow_bundled and receipt_path.is_symlink():
+            return False, "missing_or_invalid_install_receipt"
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         if not isinstance(receipt, dict) or receipt.get("signature_verified") is not True:
             return False, "missing_verified_install_receipt"
+        if not allow_bundled:
+            manifest = json.loads((pdir / "manifest.json").read_text(encoding="utf-8"))
+            if (
+                not isinstance(manifest, dict)
+                or receipt.get("schema_version") != 1
+                or receipt.get("pack_id") != pdir.name
+                or manifest.get("id") != pdir.name
+                or receipt.get("version") != str(manifest.get("version") or "")
+            ):
+                return False, "missing_or_invalid_install_receipt"
         from app.infrastructure.mods.package import compute_directory_hash
 
         expected = str(receipt.get("content_sha256") or "")

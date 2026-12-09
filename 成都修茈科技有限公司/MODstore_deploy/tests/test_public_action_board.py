@@ -158,8 +158,12 @@ def test_recent_trajectory_uses_real_update_times_and_explicit_merge_evidence():
 
     def row(number, updated_at, **extra):
         return {
-            "number": number, "title": f"Work {number}", "state": "open",
-            "updated_at": updated_at, "labels": [], **extra,
+            "number": number,
+            "title": f"Work {number}",
+            "state": "open",
+            "updated_at": updated_at,
+            "labels": [],
+            **extra,
         }
 
     rows = [
@@ -177,7 +181,11 @@ def test_recent_trajectory_uses_real_update_times_and_explicit_merge_evidence():
     assert data["trajectory_source"] == "github_recent_updates"
     assert [item["number"] for item in data["trajectory"]] == [6, 5, 3, 2, 1]
     assert [item["status"] for item in data["trajectory"]] == [
-        "open", "closed", "merged", "closed", "open",
+        "open",
+        "closed",
+        "merged",
+        "closed",
+        "open",
     ]
     assert data["trajectory"][2]["href"].endswith("/pull/3")
     assert data["trajectory"][1]["href"].endswith("/issues/5")
@@ -188,7 +196,9 @@ def test_recent_trajectory_uses_real_update_times_and_explicit_merge_evidence():
 
 def test_recent_github_fetch_is_anonymous_and_bounded():
     import asyncio
+
     import httpx
+
     from modstore_server.public_action_board import _fetch_public_github_recent_updates
 
     calls = []
@@ -196,8 +206,11 @@ def test_recent_github_fetch_is_anonymous_and_bounded():
     def handle(request):
         calls.append(request)
         assert dict(request.url.params) == {
-            "state": "all", "sort": "updated", "direction": "desc",
-            "per_page": "100", "page": "1",
+            "state": "all",
+            "sort": "updated",
+            "direction": "desc",
+            "per_page": "100",
+            "page": "1",
         }
         assert request.headers.get("Authorization") is None
         return httpx.Response(200, json=[{"number": 1, "pull_request": {}}])
@@ -215,20 +228,25 @@ def test_public_github_issue_board_partitions_only_open_issues():
 
     def issue(number, labels, **extra):
         return {
-            "number": number, "title": f"Issue {number}", "state": "open",
-            "labels": [{"name": name} for name in labels], **extra,
+            "number": number,
+            "title": f"Issue {number}",
+            "state": "open",
+            "labels": [{"name": name} for name in labels],
+            **extra,
         }
 
-    data = _github_issue_projection([
-        issue(1, ["bug", "enhancement"]),
-        issue(2, ["enhancement"]),
-        issue(3, []),
-        issue(4, ["BUG"]),
-        issue(5, ["bug"], state_override=True) | {"state": "closed"},
-        issue(6, ["bug"], pull_request={}),
-        issue(7, ["bugfix"], assignees=[{"login": "worker"}]),
-        issue(1, ["bug"]),
-    ])
+    data = _github_issue_projection(
+        [
+            issue(1, ["bug", "enhancement"]),
+            issue(2, ["enhancement"]),
+            issue(3, []),
+            issue(4, ["BUG"]),
+            issue(5, ["bug"], state_override=True) | {"state": "closed"},
+            issue(6, ["bug"], pull_request={}),
+            issue(7, ["bugfix"], assignees=[{"login": "worker"}]),
+            issue(1, ["bug"]),
+        ]
+    )
     assert [item["number"] for item in data["breakpoints"]["items"]] == [1, 4]
     assert [item["number"] for item in data["goals"]["items"]] == [2, 3, 7]
     assert data["breakpoints"]["summary"]["total"] == 2
@@ -239,7 +257,9 @@ def test_public_github_issue_board_partitions_only_open_issues():
 
 def test_public_github_issue_fetch_paginates():
     import asyncio
+
     import httpx
+
     from modstore_server.public_action_board import _fetch_public_github_issues
 
     pages = []
@@ -249,9 +269,9 @@ def test_public_github_issue_fetch_paginates():
         pages.append(page)
         assert request.url.params["state"] == "open"
         assert request.headers.get("Authorization") is None
-        return httpx.Response(200, json=[{"number": n} for n in (
-            range(1, 101) if page == 1 else range(101, 103)
-        )])
+        return httpx.Response(
+            200, json=[{"number": n} for n in (range(1, 101) if page == 1 else range(101, 103))]
+        )
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
@@ -267,7 +287,10 @@ def test_download_issue_pages_do_not_fallback_to_digest():
     assert "/api/public/action-board?source=github" in script
     assert "payload.data.source !== 'github_issues'" in script
     assert "download-action-board.json" not in script
-    for name, board in (("download-goals.html", "goals"), ("download-breakpoints.html", "breakpoints")):
+    for name, board in (
+        ("download-goals.html", "goals"),
+        ("download-breakpoints.html", "breakpoints"),
+    ):
         page = (company_root / name).read_text(encoding="utf-8")
         assert f'data-board="{board}"' in page
         assert "download-action-board.js?v=20261207goals" in page
@@ -276,7 +299,9 @@ def test_download_issue_pages_do_not_fallback_to_digest():
 def test_public_github_board_stale_then_recover(monkeypatch):
     import asyncio
     import time
+
     import httpx
+
     from modstore_server import public_action_board as board
 
     async def run():
@@ -290,12 +315,24 @@ def test_public_github_board_stale_then_recover(monkeypatch):
             calls.append(1)
             if len(calls) == 2:
                 raise httpx.ConnectError("offline")
-            return [{"number": len(calls), "state": "open",
-                     "title": "public issue", "labels": [{"name": "bug"}]}]
+            return [
+                {
+                    "number": len(calls),
+                    "state": "open",
+                    "title": "public issue",
+                    "labels": [{"name": "bug"}],
+                }
+            ]
 
         async def fetch_recent(client):
-            return [{"number": len(calls), "state": "open", "title": "public update",
-                     "updated_at": "2026-12-07T12:00:00Z"}]
+            return [
+                {
+                    "number": len(calls),
+                    "state": "open",
+                    "title": "public update",
+                    "updated_at": "2026-12-07T12:00:00Z",
+                }
+            ]
 
         monkeypatch.setattr(board, "_fetch_public_github_issues", fetch)
         monkeypatch.setattr(board, "_fetch_public_github_recent_updates", fetch_recent)
@@ -322,8 +359,10 @@ def test_public_github_board_stale_then_recover(monkeypatch):
 def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(monkeypatch):
     import asyncio
     import time
+
     import httpx
     import pytest
+
     from modstore_server import public_action_board as board
 
     async def run():
@@ -333,8 +372,7 @@ def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(mon
         monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
 
         async def fetch_ok(client):
-            return [{"number": 1, "state": "open", "title": "public",
-                     "labels": []}]
+            return [{"number": 1, "state": "open", "title": "public", "labels": []}]
 
         async def fetch_recent(client):
             return []
@@ -347,8 +385,9 @@ def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(mon
             monkeypatch.setattr(board, "_github_issue_expires", expiry)
 
             async def fetch_failed(client):
-                response = httpx.Response(status, request=httpx.Request(
-                    "GET", board._GITHUB_ISSUES_URL))
+                response = httpx.Response(
+                    status, request=httpx.Request("GET", board._GITHUB_ISSUES_URL)
+                )
                 response.raise_for_status()
 
             monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_failed)
@@ -359,14 +398,22 @@ def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(mon
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("stage", "failure", "limited", "stale"), [
-    ("open_issues", httpx.ReadTimeout("private input"), False, False),
-    ("recent_updates", 403, True, True),
-    ("open_issues", 403, False, False),
-    ("projection", ValueError("private input"), False, False),
-])
+@pytest.mark.parametrize(
+    ("stage", "failure", "limited", "stale"),
+    [
+        ("open_issues", httpx.ReadTimeout("private input"), False, False),
+        ("recent_updates", 403, True, True),
+        ("open_issues", 403, False, False),
+        ("projection", ValueError("private input"), False, False),
+    ],
+)
 def test_public_github_failure_logs_correlate_with_http_response(
-    monkeypatch, caplog, stage, failure, limited, stale,
+    monkeypatch,
+    caplog,
+    stage,
+    failure,
+    limited,
+    stale,
 ):
     import asyncio
     import time
@@ -383,8 +430,10 @@ def test_public_github_failure_logs_correlate_with_http_response(
         if isinstance(failure, Exception):
             raise failure
         response = httpx.Response(
-            failure, headers={"X-RateLimit-Remaining": "0"} if limited else {},
-            text="private response", request=httpx.Request("GET", "https://example.org/private-query"),
+            failure,
+            headers={"X-RateLimit-Remaining": "0"} if limited else {},
+            text="private response",
+            request=httpx.Request("GET", "https://example.org/private-query"),
         )
         response.raise_for_status()
 
@@ -399,8 +448,12 @@ def test_public_github_failure_logs_correlate_with_http_response(
     monkeypatch.setattr(board, "_github_issue_expires", time.monotonic() - 1)
     cached = {"generated_at": "fixture"} if isinstance(failure, int) else None
     monkeypatch.setattr(board, "_github_issue_cache", cached)
-    monkeypatch.setattr(board, "_fetch_public_github_issues", fail if stage == "open_issues" else ok)
-    monkeypatch.setattr(board, "_fetch_public_github_recent_updates", fail if stage == "recent_updates" else ok)
+    monkeypatch.setattr(
+        board, "_fetch_public_github_issues", fail if stage == "open_issues" else ok
+    )
+    monkeypatch.setattr(
+        board, "_fetch_public_github_recent_updates", fail if stage == "recent_updates" else ok
+    )
     if stage == "projection":
         monkeypatch.setattr(board, "_github_issue_projection", bad_projection)
 

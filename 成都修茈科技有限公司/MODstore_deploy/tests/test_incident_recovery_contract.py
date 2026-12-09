@@ -283,15 +283,16 @@ def test_empty_webhook_200_is_not_execution_success(monkeypatch):
     assert result["requires_reconciliation"]
 
 
-
 @pytest.mark.parametrize(
     ("code", "overrides"),
     [
-        (302, {}), (503, {}),
+        (302, {}),
+        (503, {}),
         (200, {"task_id": "another-task"}),
         (200, {"para_task_id": "another-task"}),
         (200, {"request_id": "another-request"}),
-        (200, {"success": False}), (200, {"ok": False}),
+        (200, {"success": False}),
+        (200, {"ok": False}),
         (200, {"task_id": ["original"]}),
     ],
 )

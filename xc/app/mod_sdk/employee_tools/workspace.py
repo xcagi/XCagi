@@ -331,7 +331,7 @@ async def _patch_locked(
             patch_tmp = Path(stream.name)
             stream.write(patch)
         check = await ports.run(
-            ["git", "apply", "--check", "--numstat", "-z", str(patch_tmp)],
+            [*_patch_git_args(before), "apply", "--check", "--numstat", "-z", str(patch_tmp)],
             cwd=root,
             timeout=15,
             env={"GIT_CEILING_DIRECTORIES": str(root.parent)},
@@ -358,6 +358,13 @@ async def _patch_locked(
     return _ok(f"已应用 patch 到 {rel_path}", path=rel_path, **preview)
 
 
+def _patch_git_args(before: bytes) -> list[str]:
+    # Preserve the original newline policy in both preflight and private apply.
+    crlf = before.count(b"\r\n")
+    only_crlf = crlf > 0 and crlf == before.count(b"\n")
+    return ["git"] if only_crlf else ["git", "-c", "core.autocrlf=false"]
+
+
 async def _apply_private_patch(
     ports: WorkspacePorts,
     root: Path,
@@ -378,9 +385,7 @@ async def _apply_private_patch(
         if os.name == "posix":
             staged.chmod(stat.S_IMODE(original.st_mode))
         # A global autocrlf=true must not change an LF source into CRLF on checkout.
-        crlf = before.count(b"\r\n")
-        only_crlf = crlf > 0 and crlf == before.count(b"\n")
-        git = ["git"] if only_crlf else ["git", "-c", "core.autocrlf=false"]
+        git = _patch_git_args(before)
         result = await ports.run(
             [*git, "apply", str(patch_file)],
             cwd=directory,

@@ -7,6 +7,7 @@ from app.domain.app_pure.manufacturing_industry_rules import (
     lot_evidence_gaps,
     plan_expiry_candidates,
     print_production_estimate,
+    review_print_delivery_cost,
     scale_material_plan,
     textile_variant_plan,
 )
@@ -121,3 +122,23 @@ def test_furniture_dimensions_area_edge_and_allowance():
     assert result["cut_layout_verified"] is False
     with pytest.raises(ValueError):
         furniture_material_estimate(parts=[{**parts[0], "length_edges": 3}])
+
+
+
+def test_print_delivery_cost_review_is_not_financial_posting():
+    delivery = dict(code="H1", source_ref="P1", revision=3, unit="册",
+                    accepted="90", rejected="10", outstanding="0", unresolved_receipts=0)
+    args = dict(source_ref="P1", planned_cost="100.00", actual_cost="110.25", cost_evidence_ref="C1")
+    result = review_print_delivery_cost(delivery=delivery, **args)
+    assert result["cost_variance"] == "10.25"
+    assert result["revision"] == 3
+    assert result["recorded_accepted"] == "90"
+    assert result["cost_evidence_verified"] is result["financial_posted"] is False
+    assert review_print_delivery_cost(delivery=delivery, **{**args, "actual_cost": "90"})["cost_variance"] == "-10.00"
+    for changes in ({"source_ref": "wrong"}, {"revision": 2}, {"revision": True},
+                    {"actual_cost": "-1"}, {"actual_cost": "1.001"}, {"cost_evidence_ref": " "}):
+        with pytest.raises(ValueError):
+            review_print_delivery_cost(delivery=delivery, **{**args, **changes})
+    for changes in ({"outstanding": "1"}, {"unresolved_receipts": 1}):
+        with pytest.raises(ValueError):
+            review_print_delivery_cost(delivery={**delivery, **changes}, **args)
