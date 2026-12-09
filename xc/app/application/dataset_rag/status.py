@@ -9,7 +9,7 @@ from app.application.dataset_rag.access_policy import (
     _coerce_access_context,
     _resolve_tenant_for_access,
 )
-from app.application.dataset_rag.document_acl import document_visible_to
+from app.application.dataset_rag.document_acl import document_read_filter, document_visible_to
 from app.application.dataset_rag.models import (
     DatasetAccessContext,
     _clean_key,
@@ -41,6 +41,7 @@ class DatasetStatus:
         tenant_id: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         include_documents: bool = True,
+        for_cleanup: bool = False,
     ) -> dict[str, Any]:
         tenant_filter, denied = _resolve_tenant_for_access(
             access_context,
@@ -61,6 +62,7 @@ class DatasetStatus:
                     state,
                     tenant_id_filter=tenant_filter,
                     include_documents=include_documents,
+                    for_cleanup=for_cleanup,
                     access_context=context,
                 )
             datasets = {
@@ -69,6 +71,7 @@ class DatasetStatus:
                     state,
                     tenant_id_filter=tenant_filter,
                     include_documents=include_documents,
+                    for_cleanup=for_cleanup,
                     access_context=context,
                 )
                 for key, state in sorted(self._repository.datasets.items())
@@ -90,6 +93,7 @@ class DatasetStatus:
         *,
         tenant_id_filter: str = "",
         include_documents: bool = True,
+        for_cleanup: bool = False,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if state is None:
@@ -121,11 +125,17 @@ class DatasetStatus:
                 "storage_path": str(self._repository.storage_path),
                 "persistent": True,
             }
+        if for_cleanup:
+            # A source withdrawal hides user-facing reads immediately. Physical
+            # cleanup still enumerates its original tenant- and ACL-bound rows.
+            visible = lambda metadata: document_visible_to(metadata, access_context)
+        else:
+            visible = document_read_filter(dataset_id, access_context)
         documents = [
             doc
             for doc in state.documents.values()
             if (not tenant_id_filter or doc.tenant_id == tenant_id_filter)
-            and document_visible_to(doc.metadata, access_context)
+            and visible(doc.metadata)
         ]
         chunks = [
             chunk
@@ -134,7 +144,7 @@ class DatasetStatus:
                 not tenant_id_filter
                 or str((chunk.metadata or {}).get("tenant_id") or "") == tenant_id_filter
             )
-            and document_visible_to(chunk.metadata, access_context)
+            and visible(chunk.metadata)
         ]
         rebuild_job_records = [
             job
