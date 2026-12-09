@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,6 +24,9 @@ from modstore_server.db.llm_chat import LlmClientRequest
 
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{8,128}")
 _STALE_GRACE_S = 60.0
+# A settling row without a saved wallet draft can never be recovered. After this
+# bound it is reported as failed so callers stop waiting on a lost settlement.
+_SETTLING_TIMEOUT_S = float(os.environ.get("MODSTORE_LLM_SETTLING_TIMEOUT_SEC", "3600"))
 
 
 def request_digest(payload: dict[str, Any]) -> str:
@@ -43,6 +47,24 @@ def _stale(row: LlmClientRequest, deadline_s: float) -> bool:
     return datetime.now(UTC) - updated > timedelta(seconds=deadline_s + _STALE_GRACE_S)
 
 
+def _settling_expired(row: LlmClientRequest) -> bool:
+    """An unrecoverable settlement (no saved wallet draft) must not block forever."""
+    if row.done_json:
+        return False
+    updated = row.updated_at
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=UTC)
+    return datetime.now(UTC) - updated > timedelta(seconds=_SETTLING_TIMEOUT_S + _STALE_GRACE_S)
+
+
+def _visible_state(row: LlmClientRequest, deadline_s: float) -> str:
+    if row.state == "processing" and _stale(row, deadline_s):
+        return "failed"
+    if row.state == "settling" and _settling_expired(row):
+        return "failed"
+    return str(row.state)
+
+
 def lookup(db: Session, user_id: int, client_request_id: str, deadline_s: float) -> str:
     row = (
         db.query(LlmClientRequest)
@@ -51,9 +73,7 @@ def lookup(db: Session, user_id: int, client_request_id: str, deadline_s: float)
     )
     if row is None:
         return "not_found"
-    if row.state == "processing" and _stale(row, deadline_s):
-        return "failed"
-    return str(row.state)
+    return _visible_state(row, deadline_s)
 
 
 def completed_receipt(db: Session, user_id: int, client_request_id: str, digest: str):
@@ -80,7 +100,11 @@ def existing_state(db: Session, user_id: int, client_request_id: str, digest: st
     )
     if row is None:
         return "not_found"
-    return str(row.state) if row.request_sha256 == digest else "conflict"
+    if row.request_sha256 != digest:
+        return "conflict"
+    if row.state == "settling" and _settling_expired(row):
+        return "failed"
+    return str(row.state)
 
 
 def begin(

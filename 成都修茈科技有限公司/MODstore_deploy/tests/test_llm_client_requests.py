@@ -838,3 +838,30 @@ async def test_pat_wallet_read_uses_signed_internal_operation(monkeypatch):
         "Bearer pat",
         {"hold_no": "hold-1", "request_id": "attempt-1", "idempotency_key": "attempt-1:read"},
     )
+
+
+def _settling_row(db, *, draft: dict | None):
+    from datetime import UTC, datetime, timedelta
+
+    digest = ledger.request_digest({"operation": "chat", "payload": "synthetic"})
+    state, row = ledger.begin(db, 7, KEY, digest, 90)
+    assert state == "run" and row is not None
+    if draft is None:
+        ledger.mark_settling(db, row)
+    else:
+        ledger.prepare_settlement(db, row, draft)
+    row.updated_at = datetime.now(UTC) - timedelta(hours=2)
+    db.commit()
+    return digest
+
+
+def test_orphan_settling_expires_past_the_recovery_bound(db):
+    digest = _settling_row(db, draft=None)
+    assert ledger.lookup(db, 7, KEY, 90) == "failed"
+    assert ledger.existing_state(db, 7, KEY, digest) == "failed"
+
+
+def test_saved_settlement_draft_is_never_expired(db):
+    digest = _settling_row(db, draft={"operation": "chat", "hold_no": "hold-1"})
+    assert ledger.lookup(db, 7, KEY, 90) == "settling"
+    assert ledger.existing_state(db, 7, KEY, digest) == "settling"

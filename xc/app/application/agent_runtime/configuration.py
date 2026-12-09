@@ -78,6 +78,20 @@ def _check_qualification_receipt(
             diagnostic["reason"] = reason
         return receipt
 
+    def release(reason: str) -> dict:
+        """Past the receipt deadline an explicit terminal can no longer recover."""
+        if diagnostic is not None:
+            diagnostic["reason"] = reason
+        return {
+            **previous,
+            "pending_request_id": None,
+            "error_code": "runtime_qualification_receipt_unavailable",
+            "receipt_timeout_released": True,
+        }
+
+    def terminal_expired() -> bool:
+        return time.time() >= previous.get("pending_receipt_until", float("inf"))
+
     key = previous.get("pending_request_id")
     if (
         route.gateway_kind != "market"
@@ -105,7 +119,7 @@ def _check_qualification_receipt(
         if status in {401, 403}:
             reason = "access_denied"
         elif status == 404:
-            reason = "not_found"
+            return release("not_found") if terminal_expired() else unresolved("not_found", pending)
         elif status >= 500:
             reason = "read_unavailable"
         else:
@@ -123,12 +137,10 @@ def _check_qualification_receipt(
     state = payload.get("state")
     if state != "completed":
         if state in ("processing", "settling"):
-            reason = state
-        elif state == "not_found":
-            reason = "not_found"
-        else:
-            reason = "terminal_unverified"
-        return unresolved(reason, pending)
+            return unresolved(state, pending)
+        reason = "not_found" if state == "not_found" else "terminal_unverified"
+        # Expired end-state receipts stay visible, but must stop blocking the task.
+        return release(reason) if terminal_expired() else unresolved(reason, pending)
     rejection = payload.get("rejection")
     if isinstance(rejection, dict):
         if rejection.get("code") not in (
@@ -355,10 +367,12 @@ def _qualified_settings(
                     _write_private(attempt, json.dumps(current))
                 # Only explicit retry may probe after receipt reconciliation.
                 # The probe must still produce valid qualification evidence.
+                # A receipt released by its own deadline needs no operator retry:
+                # the original settlement is terminal and can never be recovered.
                 if not (
-                    retry
-                    and current.get("pending_request_id") is None
+                    current.get("pending_request_id") is None
                     and current.get("error_code") == "runtime_qualification_receipt_unavailable"
+                    and (retry or current.get("receipt_timeout_released"))
                 ):
                     raise _qualification_failure(
                         current, retry_hint=retry_hint, receipt_problem=diagnostic.get("reason", "")
@@ -367,6 +381,7 @@ def _qualified_settings(
             if (
                 previous
                 and not retry
+                and previous.get("receipt_timeout_released") is not True
                 and previous.get("model_attempted") is not False
                 and not _attempt_binding_changed(previous, settings)
                 and not (

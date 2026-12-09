@@ -231,3 +231,38 @@ def test_explicit_retry_does_not_reprobe_reconciled_quota_exhaustion(account, un
     assert error.value.code == "runtime_model_quota_exhausted"
     assert len(account.attempts) == 1
     assert json.loads(attempt.read_text())["pending_request_id"] is None
+
+
+def _expire_receipt_deadline(attempt):
+    record = json.loads(attempt.read_text())
+    record["pending_receipt_until"] = 1.0
+    attempt.write_text(json.dumps(record))
+
+
+@pytest.mark.parametrize("state", ["failed", "not_found", "receipt_missing"])
+def test_expired_terminal_receipt_releases_the_settlement_without_manual_retry(
+    account, unresolved_receipt, state
+):
+    _, attempt = unresolved_receipt
+    _expire_receipt_deadline(attempt)
+    account.receipt = {"client_request_id": "a" * 32, "state": state}
+    account.succeeds = True
+    account.pending_request_id = None
+
+    settings = configuration.get_account_runtime_settings("41")
+
+    assert settings.require_qualified() == settings.route
+    record = json.loads(attempt.read_text())
+    assert record["pending_request_id"] is None
+    assert record["state"] == "passed"
+    assert len(account.attempts) == 2
+
+
+def test_unexpired_terminal_receipt_keeps_waiting_for_its_deadline(account, unresolved_receipt):
+    _, attempt = unresolved_receipt
+    account.receipt = {"client_request_id": "a" * 32, "state": "failed"}
+    with pytest.raises(configuration.RuntimeSetupError) as error:
+        configuration.get_account_runtime_settings("41")
+    assert error.value.code == "runtime_qualification_receipt_pending"
+    assert len(account.attempts) == 1
+    assert json.loads(attempt.read_text())["pending_request_id"] == "a" * 32
