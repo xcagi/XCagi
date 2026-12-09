@@ -421,7 +421,9 @@ def get_entitlement(plan_id: str) -> dict[str, Any] | None:
 
 def list_orders(*, require_complete: bool = False, require_source: bool = False) -> list[dict[str, Any]]:
     """本地订单记录快照（按创建时间升序）。"""
-    with _lock:
+    # Strict readers must wait for writers that timestamped a transaction before
+    # the reconciliation cutoff but have not yet published the ledger snapshot.
+    with (_write_lock() if require_source else _lock):
         data = _load(require_source=require_source)
     orders = data.get("orders")
     if require_complete and any(
