@@ -32,10 +32,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '8dac3a569c3d031b28323b7bd2bdce263839faea'
+          ref: '50c5e1f1694b7586a1d02ed93593d76b733dc0e2'
           persist-credentials: false
       - name: Verify exact source revision
-        run: test "$(git rev-parse HEAD)" = '8dac3a569c3d031b28323b7bd2bdce263839faea'
+        run: test "$(git rev-parse HEAD)" = '50c5e1f1694b7586a1d02ed93593d76b733dc0e2'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
