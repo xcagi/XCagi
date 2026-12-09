@@ -260,11 +260,37 @@ describe('useCorpAgentEngine', () => {
     vi.mocked(api.agentCorpChat).mockResolvedValue({ success: true, content: '好。' })
     await useCorpAgentEngine().handleInput('当前问题')
     const messages = vi.mocked(api.agentCorpChat).mock.calls[0][0].messages
-    expect(messages.length).toBe(19)
+    expect(messages).toHaveLength(22)
     expect(messages[0].content).toBe('问题 0')
-    expect(messages[2].content).toBe('问题 4')
+    expect(messages.filter(m => m.role === 'user').map(m => m.content)).toEqual([
+      ...Array.from({ length: 12 }, (_, i) => '问题 ' + i), '当前问题',
+    ])
     expect(messages.at(-1)?.content).toBe('当前问题')
     expect(messages.reduce((size, message) => size + String(message.content).length, 0)).toBeLessThanOrEqual(64000)
+  })
+
+  it.each([22000, 20])('preserves a revised budget and its exact user text under history limits', async size => {
+    const store = useAgentStore()
+    const questions = ['帮我设计企业方案，预算1万元。', '预算降到5000元。', '已有财务软件。',
+      ...Array.from({ length: size === 20 ? 31 : 0 }, (_, i) => '补充需求' + i + '。')]
+    for (const [i, content] of questions.entries()) {
+      store.addMessage({ id: 'q'+i, timestamp: i, role: 'user', content })
+      store.addMessage({ id: 'a'+i, timestamp: i, role: 'assistant', content: '答'.repeat(size) })
+    }
+    vi.mocked(api.agentCorpChat).mockResolvedValue({ success: true, content: '完成。' })
+    await useCorpAgentEngine().handleInput('重新设计方案。')
+    const messages = vi.mocked(api.agentCorpChat).mock.calls[0][0].messages
+    expect(messages.length).toBeLessThanOrEqual(30)
+    expect(messages.filter(m => m.role === 'user').flatMap(m => String(m.content).split('\n')))
+      .toEqual([...questions, '重新设计方案。'])
+  })
+
+  it('asks the customer to restate scope when older constraints cannot be recovered', async () => {
+    const store = useAgentStore()
+    store.addMessage({ id: 'q', role: 'user', content: '旧预算1万元', timestamp: 1, publicHistoryIncomplete: true })
+    await useCorpAgentEngine().handleInput('重新设计')
+    expect(api.agentCorpChat).not.toHaveBeenCalled()
+    expect(store.messages.at(-1)).toMatchObject({ isError: true, content: expect.stringContaining('当前预算上限') })
   })
 
   it('keeps an assistant answer up to 24K and skips an unverified legacy turn', async () => {
