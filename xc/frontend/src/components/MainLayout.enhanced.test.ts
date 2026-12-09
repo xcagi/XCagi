@@ -150,8 +150,9 @@ vi.mock('@/api/marketAccount', () => ({
   LS_MARKET_USER_JSON: 'xcagi_market_user_json',
 }))
 
+const adminShell = vi.hoisted(() => ({ enabled: false }))
 vi.mock('@/utils/adminConsoleUrl', () => ({
-  isAdminConsoleSpa: () => false,
+  isAdminConsoleSpa: () => adminShell.enabled,
 }))
 
 vi.mock('@/constants/adminOperatorNav', () => ({
@@ -396,6 +397,31 @@ describe('MainLayout.vue – component structure', () => {
 })
 
 describe('MainLayout.vue – sidebar behavior', () => {
+  it('keeps administrator navigation open across routes and idle periods, and honors explicit collapse', async () => {
+    adminShell.enabled = true
+    const { wrapper, router } = await mountMainLayout()
+    try {
+      wrapper.vm.isSidebarFeatureEnabled = true
+      wrapper.vm.sidebarCollapsed = false
+      wrapper.vm.scheduleSidebarAutoCollapse()
+      expect(wrapper.vm.sidebarCollapseTimer).toBeNull()
+      await router.push('/settings')
+      await router.push('/')
+      expect(wrapper.vm.sidebarCollapsed).toBe(false)
+      wrapper.vm.sidebarCollapsed = true
+      wrapper.vm.scheduleSidebarAutoCollapse()
+      await wrapper.find('.sidebar-hover-trigger').trigger('mouseenter')
+      expect(wrapper.vm.sidebarCollapsed).toBe(true)
+      expect(wrapper.vm.sidebarHoverTimer).toBeNull()
+      await wrapper.find('.sidebar-peek-button').trigger('click')
+      expect(wrapper.vm.sidebarCollapsed).toBe(false)
+      expect(wrapper.vm.sidebarCollapseTimer).toBeNull()
+    } finally {
+      wrapper.unmount()
+      adminShell.enabled = false
+    }
+  })
+
   it('sidebar starts expanded by default', async () => {
     const { wrapper } = await mountMainLayout()
     expect(wrapper.find('.sidebar-shell').classes()).not.toContain('collapsed')
