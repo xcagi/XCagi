@@ -59,6 +59,35 @@ def test_qualification_receipt_only_claims_not_started_when_certain(uncertain):
     assert payload["requires_reconciliation"] is uncertain
 
 
+def test_first_queued_setup_receipt_unknown_is_not_business_execution(runtime_entry, monkeypatch):
+    from app.application.agent_runtime.chat import runtime_chat_payload
+    from app.application.agent_runtime.configuration import RuntimeSetupError
+
+    state = runtime_entry
+    run_id = create(state)
+    assert state.repository.get(run_id).metadata["xiaox_runtime"]["generation"] == 0
+
+    def blocked():
+        raise RuntimeSetupError(
+            "runtime_qualification_receipt_unknown", "原模型验收回执尚待核对",
+            receipt_problem="settling",
+        )
+
+    monkeypatch.setattr(gateway, "runtime_settings", blocked)
+    state.drain(run_id)
+    run = state.repository.get(run_id)
+    result = run.final_output["xiaox_result"]
+    assert run.status == "blocked"
+    assert result["error_code"] == "runtime_qualification_receipt_unknown"
+    assert result["execution_started"] is False
+    assert state.calls == state.servers == []
+    payload = runtime_chat_payload(result)
+    assert payload["execution_started"] is False
+    assert payload["requires_reconciliation"] is False
+    assert "本轮未开始" in payload["data"]["thinking_steps"]
+    assert "仍在结算" in payload["data"]["thinking_steps"]
+
+
 @pytest.mark.parametrize("publication", ["completed", "interrupted", "old_history", "old_dedup"])
 def test_claimed_queue_worker_settles_chat_without_a_view(runtime_entry, monkeypatch, publication):
     from app.application.agent_runtime.chat import runtime_chat_payload

@@ -328,6 +328,31 @@ def drain_original(state, run_id, monkeypatch):
         return state.drain(run_id)
 
 
+def test_new_service_receipt_binds_business_answers_and_keeps_old_task_identity():
+    import runpy
+    from pathlib import Path
+
+    from app.application.admin_control.solution_reception import checked_output, selected_task
+
+    old_form = "【修茈科技 · 客户需求问卷】\n■ 联系方式\n手机：13800000000\n■ 时间与对接\n系统对接：金蝶"
+    case = {"status": "service", "landing_contact_id": 8, "work_order_id": "WO-123456abcdef",
+            "requirements_sha256": "a" * 64, "requirements": old_form}
+    old = selected_task(case)
+    assert old["input"]["ticket"]["issue"] == old_form and "confirmed_questionnaire" not in old["input"]["ticket"]
+    task = selected_task({**case, "service_questionnaire": {"系统对接": "金蝶"}})
+    assert "13800000000" not in str(task) and task["input"]["ticket"]["confirmed_questionnaire"] == {"系统对接": "金蝶"}
+    worker = Path(__file__).resolve().parents[2] / "mods/_employees/user-customer-service-officer/backend/employees/user_customer_service_officer.py"
+    fact = runpy.run_path(str(worker))["run"](task["input"], {})
+    employee = task["employee_id"]
+    output = {"success": True, "employee_id": employee,
+              "data": {"success": True, "employee_id": employee, "result": {
+                  "task": task["task"], "handlers": ["direct_python"], "outputs": [
+                      {"handler": "direct_python", "ok": True, "output": fact}]}}}
+    assert checked_output(task, output) == fact
+    fact["questionnaire_sha256"] = "0" * 64
+    assert checked_output(task, output) is None
+
+
 def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_runtime, monkeypatch):
     from app.application.admin_control.solution_reception import dispatch_or_read, selected_task
 
@@ -338,8 +363,11 @@ def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_ru
                 "requirements_sha256": "a" * 64, "requirements": "试点库存核对"}
     state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
     prior = None
-    for stage in ("service", "partner"):
-        params = selected_task({**original, "status": stage, "customer_service_run_id": prior,
+    for stage in ("partner_intake", "service", "partner"):
+        form = {"流程步骤": "核对库存后登记", "系统对接": "无需对接"}
+        params = selected_task({**original, "status": stage, "known_fields": ["integration"],
+                                "confirmed_questionnaire": form, "brief_questionnaire": form, "service_questionnaire": form,
+                                "customer_service_run_id": prior,
                                 "review": {"scope": "核对库存", "acceptance": "十条相符", "dependencies": "业务数据"}})
         state.receipts.clear()
         state.actions = [{"tool_id": "employee", "action": "execute", "call_id": stage, "params": params}]
@@ -368,7 +396,9 @@ def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_ru
         read = dispatch_or_read(params, context)
         assert read["status"] == "employee_read" and read["child_run_id"] == child.run_id, read
         assert dispatch_or_read(params, context) == read
-        if stage == "service":
+        if stage == "partner_intake":
+            assert read["missing_fields"] == ["schedule"]
+        elif stage == "service":
             prior = child.run_id
         else:
             assert "十条相符" in read["assessment"]

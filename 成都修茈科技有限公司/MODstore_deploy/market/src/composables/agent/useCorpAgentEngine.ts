@@ -5,6 +5,7 @@ import { executeCorpIntakeMatch, matchCorpIntakeIntent, runCorpQuickTask } from 
 import { getCorpPageKnowledge, resolveCorpPageId } from '../../content/siteKnowledge'
 import { api } from '../../api'
 import { ApiError } from '../../infrastructure/http/client'
+import { advisorManualContext } from '../../corp-butler/contactIntakeBridge'
 import { getOrCreateCorpVisitorId } from '../../corp-butler/corpVisitorId'
 import { completedPublicQuestions, isPublicAssistantDraft, MAX_PUBLIC_MESSAGES, MAX_PUBLIC_QUESTION_LENGTH, MAX_PUBLIC_REPLY_LENGTH, MAX_PUBLIC_TEXT_LENGTH } from '../../corp-butler/corpReceptionSession'
 import { intakeFormPlacementHint } from '../../corp-butler/corpViewport'
@@ -79,7 +80,7 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
       const payload = error instanceof ApiError ? error.detail as { detail?: unknown } | null : null
       const incomplete = payload?.detail === INCOMPLETE_REPLY || (error instanceof Error && error.message === INCOMPLETE_REPLY)
       const invalidSolution = error instanceof Error && error.message === INVALID_SOLUTION
-      const content = error instanceof Error && error.message === INCOMPLETE_HISTORY ? INCOMPLETE_HISTORY
+      const content = error instanceof Error && [INCOMPLETE_HISTORY, INTAKE_TOO_LONG].includes(error.message) ? error.message
         : invalidSolution ? INVALID_SOLUTION
         : incomplete ? INCOMPLETE_REPLY
         : status === 429 ? '咨询过于频繁，请稍后重试。'
@@ -141,6 +142,7 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
   return { handleInput, runIntakeTask }
 }
 
+const INTAKE_TOO_LONG = '手填业务说明超过咨询容量，请精简问卷中的长段文字后重试。'
 const INCOMPLETE_HISTORY = '历史需求超出可核对范围。请新开咨询，把当前预算上限、已有系统和实施范围放在同一条消息中。'
 const INCOMPLETE_REPLY = '本轮未收到完整答复，请重试。'
 const INVALID_SOLUTION = '本轮方案的交接清单与原需求不一致，请重新生成方案。'
@@ -195,14 +197,14 @@ function validatedManifestRequirements(res: {
   return source
 }
 
-function recentCorpTurns(history: AgentMessage[], currentSize: number) {
+function recentCorpTurns(history: AgentMessage[], currentSize: number, availableSlots: number) {
   const past = history.slice(0, -2)
   if (past.some(message => message.publicHistoryIncomplete)) throw new Error(INCOMPLETE_HISTORY)
   const turns = completedPublicQuestions(past)
   // Preserve customer text in order, then spend the remaining budget on complete recent replies.
   // Combining adjacent questions with a newline preserves the planner's exact source clauses.
-  if (turns.length >= MAX_PUBLIC_MESSAGES) {
-    const prefix = turns.splice(0, turns.length - MAX_PUBLIC_MESSAGES + 2)
+  if (turns.length > availableSlots) {
+    const prefix = turns.splice(0, turns.length - availableSlots + 1)
     const content = prefix.map(turn => turn.question.content).join('\n')
     if (Array.from(content).length > MAX_PUBLIC_QUESTION_LENGTH) throw new Error(INCOMPLETE_HISTORY)
     turns.unshift({ question: { ...prefix[0].question, content }, reply: undefined })
@@ -210,7 +212,7 @@ function recentCorpTurns(history: AgentMessage[], currentSize: number) {
   let remaining = MAX_PUBLIC_TEXT_LENGTH - currentSize
     - turns.reduce((size, turn) => size + Array.from(turn.question.content).length, 0)
   if (remaining < 0) throw new Error(INCOMPLETE_HISTORY)
-  let slots = MAX_PUBLIC_MESSAGES - 1 - turns.length
+  let slots = availableSlots - turns.length
   const kept = new Set<AgentMessage>()
   for (let i = turns.length - 1; i >= 0 && slots > 0; i--) {
     const reply = turns[i].reply
@@ -240,7 +242,13 @@ async function tryCorpLlmChat(
   if (userSize > MAX_PUBLIC_QUESTION_LENGTH || (imageDataUrl?.length || 0) > 7 * 1024 * 1024) {
     throw new ApiError('咨询内容或附件过长', 413)
   }
-  const historyMsgs = recentCorpTurns(history, userSize)
+  const manual = pageId === 'solutions' ? advisorManualContext() : ''
+  const manualSize = Array.from(manual).length
+  if (manualSize > MAX_PUBLIC_QUESTION_LENGTH) throw new Error(INTAKE_TOO_LONG)
+  const historyMsgs = recentCorpTurns(history, userSize + manualSize, MAX_PUBLIC_MESSAGES - (manual ? 2 : 1))
+  // Keep the visitor's actual question last for intent routing. Use this same
+  // snapshot when checking the server's exact plan sources after the request.
+  if (manual) historyMsgs.push({ role: 'user', content: manual })
 
   const visitorId = getOrCreateCorpVisitorId()
   const userContent = buildUserMultimodalContent(userText, imageDataUrl ? [imageDataUrl] : [])

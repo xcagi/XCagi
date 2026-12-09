@@ -39,6 +39,25 @@ describe('public website conversation continuity', () => {
     expect(sessionStorage.getItem(RECEPTION_SESSION_KEY)).toBeNull()
   })
 
+  it('restores the questionnaire with its conversation and rejects delayed writes after account replacement', () => {
+    const advisor = open('advisor')
+    const original = window.XcAdvisorIntakeSession!
+    const intake = { fields: { industry: { value: '食品制造', source: 'manual' } } }
+    original.write(intake)
+    advisor.addMessage(msg(1, 'user', '帮我整理需求'))
+    open('reception').clearMessages()
+    open('advisor')
+    expect(window.XcAdvisorIntakeSession!.read()).toEqual(intake)
+    stop?.()
+    setAuthTokens({ access_token: 'account-b' })
+    open('advisor')
+    original.write(intake)
+    expect(window.XcAdvisorIntakeSession!.read()).toBeUndefined()
+    window.XcAdvisorIntakeSession!.write(intake)
+    open('advisor').clearMessages()
+    expect(window.XcAdvisorIntakeSession!.read()).toBeUndefined()
+  })
+
   it('drops legacy assistant drafts and preserves complete long replies', () => {
     const store = open('advisor')
     const question = msg(1, 'user', '请解释价格')

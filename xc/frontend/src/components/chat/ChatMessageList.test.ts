@@ -505,6 +505,25 @@ describe('ChatMessageList', () => {
     expect(wrapper.find('.trace-panel').exists()).toBe(false)
   })
 
+  it('opens and closes the original blocked qualification process record', async () => {
+    const message: ChatMessage = {
+      role: 'ai', content: '原模型验收终态待确认。', time: '12:00',
+      streamStatus: 'ready', workflowAction: 'blocked',
+      thinkingSteps: '模型运行资格：原验收回执尚待核对。\n业务执行：本轮未开始。',
+      execution: { idempotencyKey: '', intent: '', committed: false, effect: 'none', outcome: 'not_executed' },
+    }
+    const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [message] } })
+    const trigger = wrapper.get('.message-task-trace__trigger')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    await trigger.trigger('click')
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.message-task-trace__activity').text()).toContain('业务执行：本轮未开始')
+    await trigger.trigger('click')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    await trigger.trigger('click')
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+  })
+
   it('allows an explicit diagnostic surface to show context metadata', async () => {
     const wrapper = mountList(true)
     await wrapper.get('.message-receipt__summary').trigger('click')
