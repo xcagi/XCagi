@@ -18,8 +18,9 @@ const rows = [
 function snapshot(rosterRows = rows, verified = true) {
   return { success: true, data: { remote_verified: verified, deliverable: false, roster_rows: rosterRows } }
 }
-async function openDutyTab() {
+async function openDutyTab(attachTo?: HTMLElement) {
   const wrapper = mount(XCmaxAdminOpsTab, {
+    attachTo,
     global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
   })
   await flushPromises()
@@ -77,7 +78,7 @@ it('never uses an empty registration list or replaces an install target after a 
 })
 
 it('switches from dispatch and jobs back to health with the original roster', async () => {
-  const { wrapper } = await openDutyTab()
+  const { wrapper } = await openDutyTab(document.body)
   const tabs = wrapper.findAll('.admin-section-nav button')
   const cards = wrapper.findAll('.admin-pane > .admin-card')
   expect(cards.map(card => card.isVisible())).toEqual([true, false, false])

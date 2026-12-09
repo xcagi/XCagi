@@ -10,8 +10,16 @@ import importlib
 import re
 from typing import Any, Dict
 
-from modstore_server.account_license_plans import public_software_price_summary
+from modstore_server.account_license_plans import (
+    public_software_price_summary,
+    reject_conflicting_software_quote as _reject_conflicting_software_quote,
+)
 from modstore_server.agent_butler_models import (
+    _looks_like_public_draft,
+    _public_final_answer,
+    _public_reply_looks_cut_off,
+    _public_solution_intent,
+    _require_complete_butler_reply,
     _validate_public_corp_messages,
     AllHandsReportDTO,
     ButlerActionDTO,
@@ -792,7 +800,12 @@ def _build_corp_messages(
             market_context = "已核实的匹配单品：" + _facade().json.dumps(listings, ensure_ascii=False)
         system_content += (
             "\n\n以下市场目录只涵盖员工与 Mod 单品。官网软件价格及权益独立于市场单品查询。"
-            "只推荐实际列出的单品，企业项目总价按实施范围确认。\n" + market_context
+            "只对实际核实的单品提供商品事实和标价；企业业务方案不受此单品检索结果限制。"
+            "企业项目总价按实施范围确认。\n" + market_context
+            + "\n若用户的实际意图是解决企业业务问题、设计、修改或补充实施方案，而不是普通答疑或单品询价，"
+            "即使单品匹配结果为空，也必须进入完整能力规划，不能直接回答找不到商品。"
+            '只返回路由JSON {"intent":"enterprise_plan"}，服务端将转入完整规划和商品核验。'
+            "不要直接输出只有原则性建议的企业方案；普通咨询仍正常回答。"
         )
     msgs: _facade().List[_facade().Dict[str, _facade().Any]] = [
         {"role": "system", "content": system_content}
@@ -874,89 +887,53 @@ async def butler_cs_ssot_retrieve(
     }
 
 
-_PUBLIC_DRAFT_MARKER = re.compile(
-    r"<\s*/?\s*(?:think|thinking|reasoning|analysis)\b|"
-    r"^\s*(?:we need (?:to )?(?:answer|respond|craft|provide)|"
-    r"let['’]s craft (?:a |the )?(?:reply|response|answer)|"
-    r"analysis\s*:|internal (?:reasoning|thoughts?)\s*:)",
-    re.I | re.M,
-)
+async def _semantic_solution_requirements(db, questions: list[str]) -> tuple[str, tuple[int, ...]]:
+    """Reuse public consultation credentials, never give the planner execution tools."""
+    from modstore_server.solution_capabilities import public_capability_context
+    from modstore_server.solution_manifest import parse_semantic_plan, semantic_planning_messages
+
+    messages = semantic_planning_messages(questions, capabilities=public_capability_context(db, questions))
+    try:
+        provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
+        async with asyncio.timeout(90):
+            for budget in (4096, 8192):
+                raw = await _facade().chat_dispatch(
+                    provider, api_key=api_key, base_url=base_url, model=model,
+                    messages=messages, max_tokens=budget,
+                    response_format={"type": "json_object"}, forbid_reasoning_fallback=True,
+                )
+                try:
+                    return parse_semantic_plan(questions, _public_final_answer(raw))
+                except (RuntimeError, ValueError):
+                    # Retry from the same original requirements, never publish a partial draft.
+                    messages = [
+                        {**messages[0], "content": messages[0]["content"] + "\n上一轮未满足结构或需求覆盖校验，请完整重做。"},
+                        *messages[1:],
+                    ]
+    except TimeoutError as exc:
+        raise _facade().HTTPException(504, "企业方案规划超时，请重试。") from exc
+    except RECOVERABLE_ERRORS as exc:
+        raise _facade().HTTPException(503, "本轮未收到完整企业方案，请重试。") from exc
+    raise _facade().HTTPException(503, "本轮企业方案结构或需求覆盖不完整，请重试。")
 
 
-def _looks_like_public_draft(text: str) -> bool:
-    return bool(_PUBLIC_DRAFT_MARKER.search(text))
+def _render_public_solution(
+    db, requirements: str, summary_steps: tuple[int, ...], *, include_terms: bool, question: str,
+) -> dict:
+    from modstore_server.solution_advisor_catalog import build_solution_manifest, public_commercial_answer
+    from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
 
-
-def _public_reply_looks_cut_off(text: Any) -> bool:
-    if not isinstance(text, str):
-        return False
-    # Code examples can contain literal quotes. A Markdown fence closes only
-    # with the same delimiter and at least the opening width.
-    fence = ""
-    tail = ""
-    for line in text.splitlines():
-        match = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
-        if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
-                fence = ""
-                tail = ""
-        elif match and not (match[1][0] == "\x60" and "\x60" in match[2]):
-            fence = match[1]
-        elif line.strip():
-            tail = line
-    if fence:
-        return True
-    tail = re.sub(r"\x60+[^\x60\n]*\x60+", "", tail)
-    if tail.rstrip().endswith(("。", "！", "？", ".", "!", "?")):
-        return False
-    quotes = (("“", "”"), ("「", "」"), ("『", "』"))
-    return any(tail.rfind(left) > tail.rfind(right) for left, right in quotes)
-
-
-def _public_final_answer(response: dict[str, Any]) -> str:
-    """Only a completed, public-facing answer may cross the anonymous API boundary."""
-    if not response.get("ok"):
-        raise RuntimeError("模型未返回可用正文")
-    text = response.get("content")
-    _require_complete_butler_reply(text, [], response.get("finish_reason"))
-    text = text.strip()
-    trace = response.get("reasoning_trace")
-    if (
-        isinstance(trace, str) and trace.strip() and (
-            trace.strip() == text or (len(trace.strip()) >= 24 and trace.strip() in text)
-        )
-    ) or _looks_like_public_draft(text):
-        raise RuntimeError("模型返回非正式答复")
-    if _public_reply_looks_cut_off(text):
-        raise RuntimeError("模型回复在段落中途结束")
-    return text
-
-
-def _reject_conflicting_software_quote(text: str) -> None:
-    """Reject explicit model-generated software prices contradicting active terms.
-
-    This deliberately does not classify arbitrary amounts in a customer's budget.
-    The authoritative server-rendered section remains the source of price facts.
-    """
-    from decimal import Decimal
-    from modstore_server.account_license_plans import (
-        STANDARD_PLAN_ID, account_license_plan, public_commercial_terms,
-    )
-
-    plan = account_license_plan(STANDARD_PLAN_ID) or {}
-    terms = public_commercial_terms()
-    claims = (
-        (r"买断(?:价格|价|费用|收费)?", plan.get("amount_cents")),
-        (r"定制(?:服务)?(?:起价|价格|费用|收费)?", terms.get("customization_from_cents")),
-    )
-    for label, cents in claims:
-        for match in re.finditer(
-            label + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
-            text,
-        ):
-            amount = Decimal(match.group(1).replace(",", "").replace("，", ""))
-            if type(cents) is not int or amount * 100 != cents:
-                raise RuntimeError("模型报价与现售条款不一致")
+    # Public proposals must come from the validated semantic planner. The
+    # legacy delimiter parser remains available for historical/admin handoffs
+    # but must never turn a visitor's prose into a public installation plan.
+    if not requirements.startswith(_PLAN_HEADER + "\n") or "\n" + _PLAN_STEPS + "\n" not in requirements:
+        raise _facade().HTTPException(503, "本轮尚未生成完整业务方案，请重试。")
+    draft = build_solution_manifest(db, requirements)
+    terms = public_commercial_answer("", question) if include_terms else ""
+    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms)
+    return {"success": True, "content": text, "message": text,
+            "manifest_draft": draft, "manifest_requirements": requirements,
+            "answer_source": "semantic_solution"}
 
 
 @_facade().router.post("/corp-chat")
@@ -1005,35 +982,32 @@ async def butler_corp_chat(
             return {"success": True, "content": text, "message": text}
     from modstore_server.xiaoc_cs_ssot import last_user_text
 
-    recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
+    user_turns = [last_user_text([message]) for message in body.messages if message.role == "user"]
+    recent = user_turns[-2:]
     commerce_question = recent[-1] if latest and latest.role == "user" and asks_software_terms(recent) else ""
     include_terms = bool(commerce_question or (recent and re.search(r"试跑|试用|体验|演示|售后|保障|退款", recent[-1])))
     if body.page_id == "solutions":
-        from modstore_server.solution_advisor_catalog import build_solution_manifest
         from modstore_server.solution_manifest import (
-            WorkflowTooLarge, requests_workflow, workflow_actions, workflow_reply,
+            PlanClarification, WorkflowTooLarge, requests_enterprise_plan, requests_workflow,
         )
 
-        if latest and latest.role == "user" and recent and requests_workflow(recent[-1]):
+        # Both explicit enterprise requests and the older workflow/Mod-list
+        # intent signals enter the same semantic planner. Never fall back to
+        # splitting the visitor's raw text into purported implementation steps.
+        planning_requested = bool(recent and (
+            requests_enterprise_plan(recent[-1], user_turns[:-1]) or requests_workflow(recent[-1])
+        ))
+        if latest and latest.role == "user" and planning_requested:
             try:
-                requirements = recent[-1]
-                if not workflow_actions(requirements) and len(recent) > 1:
-                    requirements = recent[-2]
-                elif len(recent) > 1 and re.search(r"^(?:另外|在此基础上|基于(?:刚才|上面)|还(?:需要|要)|再加)", requirements):
-                    requirements = "\n".join(recent)
-                if not workflow_actions(requirements):
-                    text = "请描述客户要完成的业务，按先后写出输入、操作和期望结果。小X会逐步匹配可交付的包并标出待定制项。"
-                    return {"success": True, "content": text, "message": text}
-                draft = build_solution_manifest(db, requirements)
+                requirements, summary = await _semantic_solution_requirements(db, user_turns)
+                return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
+            except PlanClarification as exc:
+                text = str(exc)
+                return {"success": True, "content": text, "message": text}
             except WorkflowTooLarge as exc:
                 raise _facade().HTTPException(422, str(exc)) from exc
             except CatalogLookupUnavailable as exc:
                 raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
-            text = workflow_reply(draft)
-            if include_terms:
-                text = public_commercial_answer(text, recent[-1])
-            return {"success": True, "content": text, "message": text,
-                    "manifest_draft": draft, "manifest_requirements": requirements}
 
         # Compound software/implementation questions must not be hijacked by
         # the employee/Mod-only quote shortcut.
@@ -1117,6 +1091,19 @@ async def butler_corp_chat(
         if commerce_question:
             return public_terms_fallback(commerce_question)
         raise _facade().HTTPException(503, "本轮未收到完整答复，请重试。") from exc
+    if body.page_id == "solutions" and latest and latest.role == "user" and _public_solution_intent(text):
+        from modstore_server.solution_manifest import PlanClarification, WorkflowTooLarge
+
+        try:
+            requirements, summary = await _semantic_solution_requirements(db, user_turns)
+            return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
+        except PlanClarification as exc:
+            text = str(exc)
+            return {"success": True, "content": text, "message": text}
+        except WorkflowTooLarge as exc:
+            raise _facade().HTTPException(422, str(exc)) from exc
+        except CatalogLookupUnavailable as exc:
+            raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
     if include_terms:
         advice = public_business_advice(text, recent[-1])
         try:
@@ -1372,18 +1359,6 @@ async def butler_corp_intake_fill(
             len(text),
         )
     return {"success": True, "reply": reply, "draft": draft}
-
-
-def _require_complete_butler_reply(
-    text: Any, tool_calls: list[dict[str, Any]], finish_reason: Any
-) -> None:
-    completed = {"stop", "end_turn", "stop_sequence"}
-    if tool_calls:
-        completed.update({"tool_calls", "function_call"})
-    if str(finish_reason or "").lower() not in completed:
-        raise RuntimeError("模型回复未完整结束，本轮未完成")
-    if not tool_calls and (not isinstance(text, str) or not text.strip()):
-        raise RuntimeError("模型未返回有效正文，本轮未完成")
 
 
 @_facade().router.post("/chat")

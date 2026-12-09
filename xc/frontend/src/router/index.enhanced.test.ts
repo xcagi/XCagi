@@ -614,14 +614,14 @@ describe('router/index enhanced', () => {
     expect(router.currentRoute.value.query.error).toBeUndefined()
   })
 
-  it('sends an authenticated admin from login root to the operator home', async () => {
+  it('keeps an authenticated admin on the chat home after login', async () => {
     mockIsAdminConsoleSpa.mockReturnValue(true)
     mockAccountProfileStore.isAdminAccount = true
     await router.push('/login')
 
     await router.push('/')
 
-    expect(router.currentRoute.value.name).toBe('admin-home')
+    expect(router.currentRoute.value.name).toBe('chat')
   })
 
   // ── planner chat home redirect ──────────────────────────

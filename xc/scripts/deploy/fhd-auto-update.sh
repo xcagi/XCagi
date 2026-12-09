@@ -84,6 +84,11 @@ from app.domain.autonomy.autonomy_guard import evaluate_risk
 release_id = sys.argv[1]
 action_id = f"release:{release_id}"
 approval = get_action_state(action_id) or {}
+# A rejected/revoked/cancelled candidate must not request approval again.
+# Keep the same release identity and the official main authorization separate.
+if approval.get("state") in {"rejected", "revoked", "cancelled"}:
+    print(json.dumps({"allowed": False, "state": approval["state"]}))
+    raise SystemExit(42)
 context = {
     "trigger": "fhd_auto_update",
     "execution_mode": "automatic",
@@ -99,14 +104,14 @@ if approval.get("state") == "approved" and str(approval.get("approver") or "").s
         }
     )
 decision = evaluate_risk(
-    "apply_release_to_cvm_auto",
+    "apply_release_to_cvm",
     context,
     action_id=action_id,
     source="fhd_auto_update.cron",
 )
 if not decision.allowed and decision.requires_confirmation:
     record_pending_action(
-        action="apply_release_to_cvm_auto",
+        action="apply_release_to_cvm",
         action_id=action_id,
         payload={"release_id": release_id, "channel": "stable"},
         decision=decision,
@@ -151,8 +156,8 @@ if record.get("state") in {"rejected", "revoked", "cancelled"}:
     raise SystemExit("official release explicitly rejected or revoked")
 append_autonomy_audit({
     "action_id": action_id,
-    "action": "apply_release_to_cvm_auto",
-    "risk_level": "MEDIUM",
+    "action": "apply_release_to_cvm",
+    "risk_level": "HIGH",
     "decision": "standing_release_authorization",
     "approver": None,
     "outcome": "decision_recorded",
@@ -196,8 +201,8 @@ if approval.get("state") == "approved" and str(approval.get("approver") or "").s
 append_autonomy_audit(
     {
         "action_id": action_id,
-        "action": "apply_release_to_cvm_auto",
-        "risk_level": "MEDIUM",
+        "action": "apply_release_to_cvm",
+        "risk_level": "HIGH",
         "decision": outcome,
         "approver": None,
         "outcome": outcome,

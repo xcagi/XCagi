@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, NoReturn, cast
@@ -399,11 +398,10 @@ async def finalize_enterprise_login(
                     retry_delivery_receipts_for_session,
                 )
 
-                async with asyncio.timeout(3):
-                    result["mod_delivery_receipts"] = await retry_delivery_receipts_for_session(
-                        str(session_id),
-                        market_token,
-                    )
+                result["mod_delivery_receipts"] = await retry_delivery_receipts_for_session(
+                    str(session_id),
+                    market_token,
+                )
             except _DELIVERY_ERRORS:
                 logger.warning("Mod delivery receipts deferred until the next authenticated retry")
 

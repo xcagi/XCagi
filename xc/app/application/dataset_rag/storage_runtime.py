@@ -130,6 +130,7 @@ class DatasetStorageRuntime:
 
         recovered_jobs = _recover_rebuild_jobs_locked(state)
         if self._rebuild_queue_only:
+            state.chunks_by_document = None
             if recovered_jobs:
                 state.index["_persist_after_load"] = True
             return

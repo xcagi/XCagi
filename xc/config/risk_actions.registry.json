@@ -7,14 +7,7 @@
       "allow_auto_execute": false,
       "rollback_path": "rollback_release",
       "entrypoints": [
-        ".github/workflows/fhd-deploy.yml"
-      ]
-    },
-    "apply_release_to_cvm_auto": {
-      "risk": "MEDIUM",
-      "allow_auto_execute": true,
-      "rollback_path": "rollback_release",
-      "entrypoints": [
+        ".github/workflows/fhd-deploy.yml",
         "scripts/deploy/fhd-auto-update.sh"
       ]
     },

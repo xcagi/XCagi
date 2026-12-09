@@ -113,6 +113,55 @@ def test_identity_survives_new_sessions_and_global_mode_is_shared(database):
         assert session.scalar(select(func.count()).select_from(XiaoCLifeState)) == 1
 
 
+def test_intelligence_control_survives_unavailable_full_state_projection(database, monkeypatch):
+    initial = store.read_intelligence()
+
+    def unavailable():
+        raise RuntimeError("unrelated full state projection unavailable")
+
+    monkeypatch.setattr(store, "read_state", unavailable)
+    monkeypatch.setattr(api, "read_state", unavailable)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/agent/butler")
+    identity = {"user": SimpleNamespace(id=7, is_admin=True)}
+    app.dependency_overrides[get_current_user] = lambda: identity["user"]
+    route = "/api/agent/butler/life/intelligence"
+    with TestClient(app) as client:
+        assert client.get(route).json() == initial
+        for level in range(1, 7):
+            before = client.get(route).json()
+            result = client.put(
+                route, json={"level": level, "expected_revision": before["revision"]}
+            )
+            assert result.status_code == 200
+            assert result.json() == {
+                **initial, "level": level, "revision": before["revision"] + 1
+            }
+            assert client.get(route).json() == result.json()
+        current = client.get(route).json()
+        assert client.put(
+            route, json={"level": 1, "expected_revision": initial["revision"]}
+        ).status_code == 409
+        assert client.put(
+            route, json={"level": 7, "expected_revision": current["revision"]}
+        ).status_code == 422
+        assert client.put(
+            route, json={"level": 2, "expected_revision": current["revision"], "paused": False}
+        ).status_code == 422
+        identity["user"] = SimpleNamespace(id=7, is_admin=False)
+        assert client.get(route).status_code == 403
+        assert client.put(
+            route, json={"level": 1, "expected_revision": current["revision"]}
+        ).status_code == 403
+    assert store.read_intelligence() == current
+    with database() as session:
+        row = session.get(XiaoCLifeState, initial["identity_id"])
+        assert row is not None
+        persisted = json.loads(row.state_json)
+        assert persisted["owner_user_id"] is None
+        assert persisted["policy"]["daily_token_limit"] == 0
+
+
 def test_life_settlement_records_reflection_without_adopting_failed_learning(database):
     configure()
     claim = store.claim_cycle(domain="enterprise", reserve_tokens=200)

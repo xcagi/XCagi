@@ -1,3 +1,4 @@
+import { requiresTurnReconciliation } from '@/composables/chat-orchestration/chatOrchestrationShared'
 import type { UiChatMessage } from '@/types/chat-ui'
 import { asRecord } from '@/utils/typeGuards'
 
@@ -8,9 +9,7 @@ export function readChatExecution(payload: unknown): ChatExecutionRecord | undef
   const data = asRecord(row.data)
   const nested = asRecord(data.data)
   const raw = asRecord(row.execution || data.execution || nested.execution)
-  const uncertain = [row, data, nested, raw].some(value =>
-    value.outcome === 'unknown' || value.execution_state === 'unknown'
-    || value.requires_reconciliation === true || value.reconciliation_required === true)
+  const uncertain = requiresTurnReconciliation(row) || requiresTurnReconciliation(raw) || raw.effect === 'unknown'
   if (!uncertain && typeof raw.committed !== 'boolean') {
     // 模型/规划阶段就失败时，后端会明确标记尚未开始执行：本回合没有任何业务写入。
     const started = row.execution_started ?? data.execution_started ?? nested.execution_started

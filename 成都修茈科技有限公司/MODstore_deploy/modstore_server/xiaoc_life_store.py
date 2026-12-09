@@ -245,6 +245,29 @@ def _audit_admission_denial(data: dict[str, Any], session: Session, reasons: lis
     )
 
 
+def _intelligence_snapshot(data: dict[str, Any]) -> dict[str, Any]:
+    """Project only the persisted identity and configuration, not execution telemetry."""
+    identity, level, revision = data.get("identity_id"), data.get("level"), data.get("revision")
+    if (
+        identity != IDENTITY_ID
+        or type(level) is not int
+        or not 1 <= level <= 6
+        or type(revision) is not int
+        or revision < 1
+    ):
+        raise LifePolicyError("小 X 智能等级状态无效，请核对原生命状态")
+    return {"identity_id": identity, "level": level, "revision": revision}
+
+
+def read_intelligence() -> dict[str, Any]:
+    _ensure()
+    with get_session_factory()() as session:
+        row = session.get(XiaoCLifeState, IDENTITY_ID)
+        if row is None:
+            raise LifePolicyError("小 X 原生命状态不存在")
+        return _intelligence_snapshot(json.loads(row.state_json))
+
+
 def read_state() -> dict[str, Any]:
     _ensure()
     with get_session_factory()() as session:
@@ -468,12 +491,16 @@ def _settled_owner_goals(
     return settled
 
 
-def update_settings(body: LifeUpdate, *, actor_user_id: int) -> dict[str, Any]:
-    def change(data: dict[str, Any], session: Session) -> None:
+def update_settings(
+    body: LifeUpdate, *, actor_user_id: int, intelligence_only: bool = False
+) -> dict[str, Any]:
+    def change(data: dict[str, Any], session: Session) -> dict[str, Any] | None:
         if not _active_principal(session, actor_user_id):
             raise LifePolicyError("需要有效的管理员身份")
         if data["revision"] != body.expected_revision:
             raise LifePolicyError("全企业自主设置已变动，请刷新后重试")
+        if intelligence_only:
+            _intelligence_snapshot(data)
         previous_owner = data.get("owner_user_id")
         if body.policy is not None:
             policy = LifePolicy.model_validate({**data["policy"], **body.policy})
@@ -512,7 +539,7 @@ def update_settings(body: LifeUpdate, *, actor_user_id: int) -> dict[str, Any]:
             and body.mission is None
             and body.policy is None
         ):
-            return
+            return _intelligence_snapshot(data) if intelligence_only else None
         if body.stopped is not None:
             data["stopped"] = stopped
         for name in ("level", "paused", "mission"):
@@ -547,8 +574,10 @@ def update_settings(body: LifeUpdate, *, actor_user_id: int) -> dict[str, Any]:
             },
         )
 
-    _mutate(change)
-    return read_state()
+        return _intelligence_snapshot(data) if intelligence_only else None
+
+    receipt = _mutate(change)
+    return receipt if receipt is not None else read_state()
 
 
 def manage_operating_goal(

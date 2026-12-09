@@ -1119,3 +1119,154 @@ def test_published_actions_bound_discovery_execution_and_revocation(monkeypatch)
     assert not mcp_registry.call_mcp_tool("mcp__demo", "read")["success"]
     assert guard.get_action_spec("mcp__demo", "read") is None
     assert "mcp__demo" not in mcp_registry.merge_mcp_tools({})
+
+@pytest.mark.parametrize("count", [2, 8, 16])
+def test_oauth_same_key_refresh_is_shared_across_loops(
+    monkeypatch, isolated_oauth_client, count
+):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from app.infrastructure.mcp import client
+
+    calls = []
+    barrier = threading.Barrier(count)
+    config = mcp_config.McpServerConfig(
+        name="shared-auth",
+        transport="http",
+        url="https://example.invalid/mcp",
+        auth={"token_url": "https://example.invalid/token", "scope": "read"},
+    )
+
+    async def post(self, url, **kwargs):
+        calls.append(url)
+        await asyncio.sleep(0.05)
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"access_token": "fixture", "expires_in": 300},
+        )
+
+    def run(_):
+        barrier.wait(timeout=5)
+        return asyncio.run(client._oauth_header(config))
+
+    monkeypatch.setattr("httpx.AsyncClient.post", post)
+    client._TOKEN_CACHE.clear()
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        results = list(pool.map(run, range(count)))
+    assert results == [{"Authorization": "Bearer fixture"}] * count
+    assert asyncio.run(client._oauth_header(config)) == results[0]
+    assert len(calls) == 1
+    assert not client._TOKEN_REFRESHES
+    client._TOKEN_CACHE.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_owner", [False, True])
+async def test_oauth_refresh_cancellation_releases_only_own_invocation(
+    monkeypatch, isolated_oauth_client, cancel_owner
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.infrastructure.mcp import client
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+    config = mcp_config.McpServerConfig(
+        name="shared-auth",
+        transport="http",
+        url="https://example.invalid/mcp",
+        auth={"token_url": "https://example.invalid/token", "scope": "read"},
+    )
+
+    async def post(self, url, **kwargs):
+        calls.append(url)
+        started.set()
+        await release.wait()
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"access_token": "fixture", "expires_in": 300},
+        )
+
+    monkeypatch.setattr("httpx.AsyncClient.post", post)
+    client._TOKEN_CACHE.clear()
+    owner = asyncio.create_task(client._oauth_header(config))
+    await started.wait()
+    waiter = asyncio.create_task(client._oauth_header(config))
+    await asyncio.sleep(0)
+    cancelled = owner if cancel_owner else waiter
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    release.set()
+    if cancel_owner:
+        with pytest.raises(client.McpClientError, match="刷新未完成"):
+            await waiter
+        assert await client._oauth_header(config) == {"Authorization": "Bearer fixture"}
+        assert len(calls) == 2
+    else:
+        assert await owner == {"Authorization": "Bearer fixture"}
+        assert len(calls) == 1
+    assert not client._TOKEN_REFRESHES
+    client._TOKEN_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_oauth_refresh_drops_cancelled_and_timed_out_waiters(
+    monkeypatch, isolated_oauth_client
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.infrastructure.mcp import client
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+    config = mcp_config.McpServerConfig(
+        name="waiter-cleanup", transport="http", url="https://example.invalid/mcp",
+        auth={"token_url": "https://example.invalid/token", "scope": "read"},
+    )
+
+    async def post(self, url, **kwargs):
+        calls.append(url)
+        started.set()
+        await release.wait()
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"access_token": "fixture", "expires_in": 300},
+        )
+
+    monkeypatch.setattr("httpx.AsyncClient.post", post)
+    client._TOKEN_CACHE.clear()
+    owner = asyncio.create_task(client._oauth_header(config))
+    try:
+        await started.wait()
+        flight = next(iter(client._TOKEN_REFRESHES.values()))
+        for _ in range(4):
+            waiters = [asyncio.create_task(client._oauth_header(config)) for _ in range(25)]
+            await asyncio.sleep(0)
+            assert len(flight) == 25
+            for waiter in waiters:
+                waiter.cancel()
+            results = await asyncio.gather(*waiters, return_exceptions=True)
+            assert all(isinstance(result, asyncio.CancelledError) for result in results)
+            assert not flight
+        monkeypatch.setattr(client, "remaining_invocation_seconds", lambda _: 0.001)
+        for _ in range(20):
+            with pytest.raises(client.McpClientError, match="等待超时"):
+                await client._oauth_header(config)
+            assert not flight
+        assert not owner.done()
+        release.set()
+        assert await owner == {"Authorization": "Bearer fixture"}
+        assert len(calls) == 1
+        assert not client._TOKEN_REFRESHES
+    finally:
+        release.set()
+        await asyncio.gather(owner, return_exceptions=True)
+        client._TOKEN_CACHE.clear()

@@ -8,7 +8,7 @@ import os
 import time
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -84,6 +84,22 @@ def list_tasks(user: User = Depends(require_admin), db: Session = Depends(get_db
         "tasks": [view(r) for r in rows],
         "source": "mac_control_tasks",
     }
+
+
+@router.get("/task-requests")
+def lookup_task_request(
+    response: Response,
+    request_key: str = Query(min_length=8, max_length=128),
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    task = (
+        db.query(MacControlTask)
+        .filter_by(actor=f"admin:{user.id}", request_key=request_key)
+        .one_or_none()
+    )
+    return {"success": True, "request_key": request_key, "task": view(task) if task else None}
 
 
 @router.get("/tasks/{task_id}")

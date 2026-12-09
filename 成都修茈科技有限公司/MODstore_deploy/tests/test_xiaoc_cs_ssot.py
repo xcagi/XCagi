@@ -349,7 +349,8 @@ class TestButlerUsesSsot:
                     page_id="solutions",
                 )
             )
-        assert "职业顾问小X" in msgs[0]["content"]
+        assert "企业解决方案架构师小X" in msgs[0]["content"]
+        assert "不要求客户判断技术实现" in msgs[0]["content"]
         assert "严禁生成" in msgs[0]["content"]
         assert "需求审核码不是企业邀请码" in msgs[0]["content"]
         knowledge.assert_called_once_with("帮我开通企业", mode="corp")

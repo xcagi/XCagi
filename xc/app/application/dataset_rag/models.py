@@ -115,6 +115,20 @@ class _DatasetState:
     chunks: list[RetrievedChunk] = field(default_factory=list)
     index: dict[str, Any] = field(default_factory=dict)
     rebuild_jobs: dict[str, DatasetRebuildJob] = field(default_factory=dict)
+    # Derived from the current chunk generation. Never persisted or used for authorization.
+    chunks_by_document: dict[str, list[RetrievedChunk]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def group_chunks(self, *, renumber: bool = False) -> None:
+        groups: dict[str, list[RetrievedChunk]] = {}
+        for index, chunk in enumerate(self.chunks):
+            if renumber:
+                chunk.chunk_index = index
+            document_id = str((chunk.metadata or {}).get("document_id") or "")
+            if document_id:
+                groups.setdefault(document_id, []).append(chunk)
+        self.chunks_by_document = groups
 
 
 def _clean_key(value: str, *, default: str) -> str:
@@ -293,8 +307,7 @@ def _source_synced_at(metadata: dict[str, Any] | None) -> datetime | None:
 
 
 def _renumber_chunks(state: _DatasetState) -> None:
-    for index, chunk in enumerate(state.chunks):
-        chunk.chunk_index = index
+    state.group_chunks(renumber=True)
 
 
 def _resolve_document_version(

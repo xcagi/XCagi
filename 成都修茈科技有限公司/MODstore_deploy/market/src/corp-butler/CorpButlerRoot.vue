@@ -38,7 +38,7 @@
             <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
               :disabled="agentStore.isLoading" :aria-label="publicRole === 'x' ? '小X，切换小C客服' : '小C，切换小X咨询'"
               @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
-            <span>{{ publicRole === 'x' ? 'AI 职业顾问 · 企业方案咨询' : 'AI 客服 · 公开产品咨询' }}</span>
+            <span>{{ publicRole === 'x' ? 'AI 企业解决方案架构师' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
           <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">清空咨询</button>
           <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
@@ -50,7 +50,7 @@
             <span class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ publicRole === 'x' ? '小X' : '小C' }}</strong>
-              <p v-if="publicRole === 'x'">你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会帮你梳理适合的模块、AI 员工、实施步骤和费用边界。</p>
+              <p v-if="publicRole === 'x'">你好，我是小X。无论你是从小C转来，还是刚开始了解 XCAGI，都可以告诉我你的行业和最想解决的一项工作。我会为你设计业务方案、匹配模块和 AI 员工、核算费用。技术选型和核验由我负责。</p>
               <p v-else>你好，我是小C。可以直接问产品、使用方法和售后政策。登录后可以查看自己的工单、订单并提交需要跟进的问题。</p>
               <div v-if="!advisorMessages.length" class="career-advisor-quick" aria-label="快捷咨询">
                 <button v-for="prompt in advisorPrompts" :key="prompt" type="button" @click="chooseAdvisorPrompt(prompt)">{{ prompt }} <span aria-hidden="true">↗</span></button>
@@ -63,11 +63,13 @@
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : publicRole === 'x' ? '小X' : '小C' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
               <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
-              <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderMarkdown(msg.content)" />
+              <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
+              <button v-if="publicRole === 'x' && configurationFor(msg)" type="button" class="career-advisor-text-action career-configuration-open"
+                @click="openSystemConfiguration(msg)">查看系统配置</button>
               <button v-if="publicRole === 'x' && msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
-                type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">整理为需求草稿</button>
+                type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">{{ msg.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
               <div v-if="msg.isError && msg.id === failedAdvisorTurn?.reply.id" class="career-advisor-recovery">
                 <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorTurn">重新发送</button>
                 <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="editAdvisorQuestion">编辑问题</button>
@@ -93,25 +95,32 @@
       <aside v-if="publicRole === 'x'" class="career-advisor-solution" aria-labelledby="advisor-solution-title">
         <header class="career-advisor-solution-heading">
           <h2 id="advisor-solution-title">企业解决方案</h2>
-          <span role="status">{{ reviewingPlan ? '草稿待确认' : latestAdvisorReply ? '待整理需求' : '等待咨询' }}</span>
+          <span role="status">{{ reviewingPlan ? '确认业务范围' : latestAdvisorReply?.manifestRequirements ? '方案建议已生成' : latestAdvisorReply ? '咨询建议' : '等待咨询' }}</span>
         </header>
         <form v-if="reviewingPlan" class="career-advisor-plan" @submit.prevent="transferAdvisorPlan">
           <div class="career-advisor-plan-heading">
-            <label for="advisor-plan-summary">核对需求草稿</label>
+            <h3 v-if="reviewingWorkflow">小X设计的方案</h3>
+            <label v-else for="advisor-plan-summary">确认业务需求</label>
             <button type="button" class="career-advisor-text-action" @click="reviewingPlan = false">取消</button>
           </div>
-          <textarea id="advisor-plan-summary" ref="planInput" v-model="planSummary" :maxlength="MAX_PUBLIC_REPLY_LENGTH * 2" rows="7"></textarea>
-          <small>{{ planLength }} / {{ MAX_PUBLIC_REPLY_LENGTH }} 字 · 确认后带入原需求表，不会自动提交。</small>
-          <button type="submit" class="career-advisor-send" :disabled="!planSummary.trim() || planLength > MAX_PUBLIC_REPLY_LENGTH">确认并填写</button>
+          <div v-if="reviewingWorkflow" ref="planView" tabindex="-1" class="career-advisor-markdown career-advisor-suggestion" v-html="renderAdvisorMarkdown(planPresentation, planSummary)" />
+          <textarea v-else id="advisor-plan-summary" ref="planInput" v-model="planSummary" :maxlength="MAX_PUBLIC_REPLY_LENGTH * 2" rows="7"></textarea>
+          <p v-if="reviewingWorkflow" class="career-advisor-note">模块选型、定制判断、费用与技术核验由小X和修茈科技负责。您只需确认业务方向；正式报价及授权另行确认。</p>
+          <button v-if="reviewingWorkflow" type="button" class="career-advisor-text-action" @click="returnToAdvisorChat">调整业务需求</button>
+          <small v-if="!reviewingWorkflow">{{ planLength }} / {{ MAX_PUBLIC_REPLY_LENGTH }} 字 · 确认后带入原需求表，不会自动提交。</small>
+          <small v-else>继续后保留小X生成的原始方案与业务需求，不会自动提交、收费或授权安装。</small>
+          <button type="submit" class="career-advisor-send" :disabled="!planSummary.trim() || planLength > MAX_PUBLIC_REPLY_LENGTH">{{ reviewingWorkflow ? '继续获取正式报价' : '确认并填写' }}</button>
           <p v-if="handoffError" role="alert">{{ handoffError }}</p>
         </form>
         <div v-else class="career-advisor-solution-body">
           <template v-if="latestAdvisorReply">
-            <h3>最近咨询建议</h3>
-            <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderMarkdown(latestAdvisorReply.content)" />
-            <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply)">整理为需求草稿</button>
+            <h3>{{ latestAdvisorReply.manifestRequirements ? '小X设计的企业解决方案' : '最近咨询建议' }}</h3>
+            <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderAdvisorMarkdown(latestAdvisorReply.content, latestAdvisorReply.manifestRequirements)" />
+            <button v-if="configurationFor(latestAdvisorReply)" type="button" class="career-advisor-text-action career-configuration-open"
+              @click="openSystemConfiguration(latestAdvisorReply)">查看系统配置</button>
+            <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply)">{{ latestAdvisorReply.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
           </template>
-          <p v-else>在对话中描述企业现状、希望解决的问题和目标。你可以将咨询建议整理为需求草稿，确认后交给顾问跟进。</p>
+          <p v-else>在对话中描述企业现状、希望解决的问题和目标。小X负责设计业务流程、配置模块和AI员工；您只需确认业务方向和最终报价。</p>
         </div>
         <footer class="career-advisor-solution-footer">
           <a href="#full-inquiry">直接填写企业需求</a>
@@ -128,6 +137,18 @@
         </div>
       </aside>
     </section>
+    <dialog v-if="activeRole === 'x' && publicRole === 'x' && configurationMessage" ref="configurationDialog" class="career-configuration-dialog"
+      aria-labelledby="career-configuration-title" @close="configurationMessage = null">
+      <header class="career-configuration-header">
+        <h2 id="career-configuration-title">企业系统配置方案</h2>
+        <button type="button" aria-label="关闭系统配置" @click="closeSystemConfiguration">关闭</button>
+      </header>
+      <div class="career-configuration-body career-advisor-markdown" v-html="renderMarkdown(configurationFor(configurationMessage))" />
+      <footer class="career-configuration-footer">
+        <button type="button" class="career-advisor-text-action" @click="closeSystemConfiguration">继续咨询</button>
+        <button type="button" class="career-advisor-send" @click="reviewConfigurationQuote">查看方案与报价</button>
+      </footer>
+    </dialog>
     <CustomerServiceWorkspace v-if="supportOpened && hasMarketToken" v-show="activeRole === 'c'" embedded :login-href="loginHref">
       <template #role-switch>
         <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
@@ -213,6 +234,7 @@ const advisorPrompts = computed(() => publicRole.value === 'x'
 function selectRole(next: ConsultationRole) {
   if (!isAdvisorPage || next === activeRole.value || agentStore.isLoading) return
   const nextPublicRole = next === 'c' && !hasMarketToken.value ? 'c' : 'x'
+  closeSystemConfiguration()
   if (nextPublicRole !== publicRole.value) {
     publicHistories[publicRole.value] = agentStore.messages.slice()
     stopPublicBinding?.()
@@ -237,11 +259,14 @@ function invalidateSupportOwner() {
   // Never keep authenticated work orders mounted across identity replacement.
   supportOpened.value = false
   hasMarketToken.value = false
+  closeSystemConfiguration()
   publicHistories.x = null
   publicHistories.c = null
   xDraft.value = ''
   cDraft.value = ''
   planSummary.value = ''
+  planPresentation.value = ''
+  reviewingWorkflow.value = false
   reviewingPlan.value = false
 }
 function supportOwnerStorageChanged(event: StorageEvent) {
@@ -254,6 +279,59 @@ const latestAdvisorReply = computed(() => [...advisorMessages.value].reverse().f
   m.role === 'assistant' && !m.isLoading && !m.isError && !m.publicHistoryUnverified && m.content.trim()
 ))
 const advisorStatus = computed(() => agentStore.isLoading ? '正在回复' : agentStore.mode === 'error' ? '可重试' : '文字咨询')
+
+// Only the structured proposal reply has a terminal appendix. Ordinary Markdown
+// (including the same heading in an ordinary answer) is displayed as received.
+const configurationMessage = ref<AgentMessage | null>(null)
+const configurationDialog = ref<HTMLDialogElement | null>(null)
+const CONFIGURATION_MARKER = '\n## 系统配置清单\n'
+const DETAILS_MARKER = '\n## 实施明细\n'
+
+function configurationFor(message: AgentMessage | null | undefined): string {
+  if (!message?.manifestRequirements || message.role !== 'assistant' || message.isError
+      || message.isLoading || message.publicHistoryUnverified) return ''
+  const start = message.content.indexOf(CONFIGURATION_MARKER)
+  const end = message.content.indexOf(DETAILS_MARKER, start + CONFIGURATION_MARKER.length)
+  return start >= 0 && end > start ? message.content.slice(start + CONFIGURATION_MARKER.length, end).trim() : ''
+}
+
+async function openSystemConfiguration(message: AgentMessage) {
+  if (publicRole.value !== 'x' || !configurationFor(message)) return
+  configurationMessage.value = message
+  await nextTick()
+  const dialog = configurationDialog.value
+  if (!dialog || dialog.open) return
+  if (typeof dialog.showModal === 'function') {
+    try { dialog.showModal(); if (dialog.open) return } catch { /* fall back for embedded browsers */ }
+  }
+  dialog.setAttribute('open', '')
+  dialog.querySelector<HTMLElement>('button')?.focus()
+}
+
+function closeSystemConfiguration() {
+  const dialog = configurationDialog.value
+  if (dialog?.open && typeof dialog.close === 'function') dialog.close()
+  configurationMessage.value = null
+}
+
+function reviewConfigurationQuote() {
+  const message = configurationMessage.value
+  closeSystemConfiguration()
+  if (message) void reviewAdvisorPlan(message)
+}
+
+function renderAdvisorMarkdown(content: string, manifestRequirements?: string): string {
+  const marker = DETAILS_MARKER
+  const start = manifestRequirements ? content.indexOf(marker) : -1
+  if (start < 0) return renderMarkdown(content)
+  const configStart = content.indexOf(CONFIGURATION_MARKER)
+  const summary = content.slice(0, configStart >= 0 && configStart < start ? configStart : start)
+  const detail = content.slice(start + marker.length)
+  if (!summary.trim() || !detail.trim()) return renderMarkdown(content)
+  return renderMarkdown(summary)
+    + '<details class="advisor-plan-details"><summary>实施明细</summary>'
+    + renderMarkdown(detail) + '</details>'
+}
 
 function advisorTime(timestamp: number) {
   return new Date(timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
@@ -320,18 +398,23 @@ watch(
 )
 const reviewingPlan = ref(false)
 const planSummary = ref('')
+const planPresentation = ref('')
 const reviewingWorkflow = ref(false)
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
+const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
 
 function clearAdvisor() {
+  closeSystemConfiguration()
   agentStore.clearMessages()
   editingFailureId.value = ''
   advisorDraft.value = ''
   if (publicRole.value === 'x') {
     reviewingPlan.value = false
     planSummary.value = ''
+    planPresentation.value = ''
+    reviewingWorkflow.value = false
     handoffError.value = ''
   }
 }
@@ -339,19 +422,30 @@ function clearAdvisor() {
 async function reviewAdvisorPlan(message: AgentMessage) {
   reviewingWorkflow.value = Boolean(message.manifestRequirements)
   planSummary.value = message.manifestRequirements || message.content
+  planPresentation.value = reviewingWorkflow.value ? message.content : ''
   reviewingPlan.value = true
   advisorPane.value = 'plan'
   handoffError.value = planLength.value > MAX_PUBLIC_REPLY_LENGTH
-    ? `完整方案已保留。需求表最多接收 ${MAX_PUBLIC_REPLY_LENGTH} 字，请编辑后确认。`
+    ? (reviewingWorkflow.value ? '完整方案已保留，超过需求表容量。请回到对话让小X分阶段设计。' : `完整需求已保留。需求表最多接收 ${MAX_PUBLIC_REPLY_LENGTH} 字，请编辑后确认。`)
     : ''
   await nextTick()
-  planInput.value?.focus()
+  if (reviewingWorkflow.value) planView.value?.focus()
+  else planInput.value?.focus()
+}
+
+async function returnToAdvisorChat() {
+  reviewingPlan.value = false
+  advisorPane.value = 'chat'
+  await nextTick()
+  advisorInput.value?.focus()
 }
 
 function transferAdvisorPlan() {
   const summary = planSummary.value.trim()
   if (!summary || planLength.value > MAX_PUBLIC_REPLY_LENGTH) {
-    handoffError.value = `请将需求草稿调整为 1–${MAX_PUBLIC_REPLY_LENGTH} 字；完整咨询方案仍保留在对话中。`
+    handoffError.value = reviewingWorkflow.value
+      ? '方案无法完整带入需求表，请回到对话让小X分阶段设计。'
+      : `请将业务需求调整为 1–${MAX_PUBLIC_REPLY_LENGTH} 字；完整咨询仍保留在对话中。`
     return
   }
   const form = getBridge()
@@ -363,7 +457,7 @@ function transferAdvisorPlan() {
     ? form.applyAdvisorSummary(summary, 'workflow')
     : form.applyAdvisorSummary(summary)
   if (!applied) {
-    handoffError.value = '请在当前问卷中核对或编辑已有说明。'
+    handoffError.value = '当前需求表已有内容或暂不可用。请保留已有业务说明，返回咨询后再提交；无需修改技术方案。'
     return
   }
   handoffError.value = ''
@@ -386,9 +480,14 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
   }
   editingFailureId.value = ''
   const request = engineHandleInput(message, retry ? { skipUserInsert: true } : undefined)
+  const pendingId = agentStore.messages.at(-1)?.id
   await nextTick()
   scrollAdvisorLog()
   await request
+  const reply = agentStore.messages.at(-1)
+  if (activeRole.value === 'x' && publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
+    await openSystemConfiguration(reply)
+  }
 }
 // Text greets the visitor only when they engage. The public session is restored before mount.
 let greeted = false
@@ -575,6 +674,18 @@ onBeforeUnmount(() => {
 .career-advisor-markdown table { width: 100%; border-collapse: collapse; }
 .career-advisor-markdown th, .career-advisor-markdown td { border: 1px solid #dfe3e8; padding: 6px; text-align: left; }
 .career-advisor-markdown img { max-width: 100%; height: auto; }
+.career-configuration-open { display: block; margin: 8px 0; font-weight: 650; }
+.career-configuration-dialog { box-sizing: border-box; width: min(640px, calc(100% - 24px)); max-height: 85dvh; padding: 0; border: 1px solid #dfe3e8; border-radius: 12px; color: #24334a; background: #fff; }
+.career-configuration-dialog[open] { display: flex; flex-direction: column; position: fixed; inset: 0; margin: auto; z-index: 20001; }
+.career-configuration-dialog::backdrop { background: rgba(20, 32, 48, .45); }
+.career-configuration-header, .career-configuration-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; border-bottom: 1px solid #e0e6ec; }
+.career-configuration-header h2 { margin: 0; font-size: 18px; }
+.career-configuration-header button { font: inherit; cursor: pointer; background: transparent; border: 0; }
+.career-configuration-body { padding: 16px; overflow-y: auto; min-height: 0; overflow-wrap: anywhere; }
+.career-configuration-footer { border-bottom: 0; border-top: 1px solid #e0e6ec; }
+.advisor-plan-details { margin-top: 12px; border-top: 1px solid #e0e6ec; }
+.advisor-plan-details > summary { padding: 9px 0; color: #24558b; font-weight: 600; cursor: pointer; }
+.advisor-plan-details > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .career-advisor-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 15px; }
 .career-advisor-quick button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; text-align: left; font: inherit; font-size: 12px; color: #334e67; background: #f7f9fb; border: 1px solid #e0e6ec; border-radius: 9px; cursor: pointer; }
 .career-advisor-quick button:hover { background: #e9f0f6; }

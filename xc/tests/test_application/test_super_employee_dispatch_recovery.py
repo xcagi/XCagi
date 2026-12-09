@@ -715,3 +715,72 @@ def test_readback_without_ack_only_queries_the_original_request(tmp_path, monkey
     assert len(requests) == before + 1
     assert requests[-1][0:2] == ("GET", "para.test")
     assert requests[-1][2].startswith("/api/tasks/by-request/")
+
+
+@pytest.mark.parametrize("index_mode", ["existing", "rebuild", "unavailable"])
+def test_concurrent_history_readers_recover_old_ack_without_resubmitting(
+    tmp_path, monkeypatch, index_mode
+):
+    acknowledgements = {}
+    visible = set()
+
+    def submit(request):
+        key = json.loads(request.content)["client_request_id"]
+        acknowledgements[key] = _ack(request).json()
+        raise httpx.ReadTimeout("ACK lost after acceptance", request=request)
+
+    def lookup(request):
+        key = request.url.path.rsplit("/", 1)[-1]
+        if key in visible:
+            return httpx.Response(200, json=acknowledgements[key])
+        return httpx.Response(404, json={"error": "request_not_found"})
+
+    create, requests = _service(tmp_path, monkeypatch, submit, receipt_handler=lookup)
+    service = create()
+    keys = []
+    for i in range(10):
+        result = service._invoke_native(
+            user_id=7 if i < 9 else 8,
+            message="检查任务",
+            context={"request_id": f"round-{i}", "mode": "code"},
+        )
+        assert result["dispatch"]["status"] == "dispatch_unknown"
+        keys.append(result["dispatch"]["pending_request_id"])
+    visible.add(keys[0])
+    index = service._messages.history_index.path
+    if index_mode != "existing":
+        index.unlink(missing_ok=True)
+    if index_mode == "unavailable":
+        index.mkdir()
+
+    def read():
+        # Each incoming request constructs a new service for this storage root.
+        return create().list_messages(user_id=7, limit=40)
+
+    before = len(requests)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reads = [pool.submit(read) for _ in range(2)]
+        for future in reads:
+            assert future.result()
+
+    def observed():
+        return [
+            path.rsplit("/", 1)[-1]
+            for _, _, path in requests[before:]
+            if path.startswith("/api/tasks/by-request/")
+        ]
+
+    assert set(observed()) == set(keys[:9])
+    assert len(observed()) <= 16
+    page = read()
+    assert all(method == "GET" for method, _, _ in requests[before:])
+    assert observed().count(keys[0]) == 1
+    assert keys[9] not in observed()
+    assert sum(method == "POST" for method, _, _ in requests) == 10
+    recovered = [
+        row
+        for row in page
+        if row.get("dispatch_request_id") == "round-0" and row.get("task_id") == "task-original"
+    ]
+    assert len(recovered) == 1
+    assert recovered[0]["status"] == "running"

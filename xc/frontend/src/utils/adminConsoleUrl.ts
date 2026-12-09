@@ -59,7 +59,7 @@ export function resolveAdminConsoleLoginUrl(redirectPath?: string): string {
 export function resolveAdminConsoleHomeUrl(): string {
   const base = adminConsoleBasePath()
   if (!base) return ''
-  return `${base}/xcmax-admin`
+  return `${base}/`
 }
 
 /** 桌面壳禁止进管理端时的对外提示（与 SSOT：管理端仅网页） */

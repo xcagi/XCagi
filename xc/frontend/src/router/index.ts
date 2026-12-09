@@ -2,7 +2,6 @@ import { getAppBase } from '@/utils/apiBase'
 import {
   createRouter,
   createWebHistory,
-  START_LOCATION,
   type RouteRecordRaw,
   type RouteLocationRaw,
 } from 'vue-router'
@@ -122,7 +121,7 @@ router.beforeEach(async (to, _from, finish) => {
   }
 
   // 独立管理端对所有非公开页面先做管理员会话校验。失败时必须闭锁到登录页，
-  // 不能继续渲染企业端对话页；登录后回到 `/` 时直接进入运维总览。
+  // 未认证时不得渲染受保护页面；认证后 `/` 保持小X对话首页。
   if (isAdminConsoleSpa() && !to.meta?.publicAccess) {
     try {
       const { useAccountProfileStore } = await import('@/stores/accountProfile')
@@ -134,15 +133,11 @@ router.beforeEach(async (to, _from, finish) => {
         next({
           name: 'login',
           query: {
-            redirect: to.path === '/' && !to.query.taskId ? '/xcmax-admin' : to.fullPath,
+            redirect: to.fullPath,
             notice: 'admin-login-required',
           },
           replace: true,
         })
-        return
-      }
-      if (to.name === 'chat' && to.path === '/' && !to.query.taskId && (_from === START_LOCATION || _from.name === 'login')) {
-        next({ name: ADMIN_OPERATOR_HOME_ROUTE, replace: true })
         return
       }
     } catch {

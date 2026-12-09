@@ -6,7 +6,7 @@ import { getCorpPageKnowledge, resolveCorpPageId } from '../../content/siteKnowl
 import { api } from '../../api'
 import { ApiError } from '../../infrastructure/http/client'
 import { getOrCreateCorpVisitorId } from '../../corp-butler/corpVisitorId'
-import { isPublicAssistantDraft, MAX_PUBLIC_MESSAGES, MAX_PUBLIC_QUESTION_LENGTH, MAX_PUBLIC_REPLY_LENGTH, MAX_PUBLIC_TEXT_LENGTH } from '../../corp-butler/corpReceptionSession'
+import { completedPublicQuestions, isPublicAssistantDraft, MAX_PUBLIC_MESSAGES, MAX_PUBLIC_QUESTION_LENGTH, MAX_PUBLIC_REPLY_LENGTH, MAX_PUBLIC_TEXT_LENGTH } from '../../corp-butler/corpReceptionSession'
 import { intakeFormPlacementHint } from '../../corp-butler/corpViewport'
 import { buildUserMultimodalContent } from '../../utils/visionMultimodal'
 import type { AgentHandleInputFn } from './agentEngineInjection'
@@ -67,7 +67,10 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
       const status = error instanceof ApiError ? error.status : undefined
       const payload = error instanceof ApiError ? error.detail as { detail?: unknown } | null : null
       const incomplete = payload?.detail === INCOMPLETE_REPLY || (error instanceof Error && error.message === INCOMPLETE_REPLY)
-      const content = incomplete ? INCOMPLETE_REPLY
+      const invalidSolution = error instanceof Error && error.message === INVALID_SOLUTION
+      const content = error instanceof Error && error.message === INCOMPLETE_HISTORY ? INCOMPLETE_HISTORY
+        : invalidSolution ? INVALID_SOLUTION
+        : incomplete ? INCOMPLETE_REPLY
         : status === 429 ? '咨询过于频繁，请稍后重试。'
         : status === 408 || status === 504 ? '本轮咨询超时，问题已保留，请重试。'
         : status === 413 || status === 422 ? '本轮问题或会话内容过长、格式不符合要求，请精简后重试。'
@@ -124,36 +127,89 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
   return { handleInput, runIntakeTask }
 }
 
+const INCOMPLETE_HISTORY = '历史需求超出可核对范围。请新开咨询，把当前预算上限、已有系统和实施范围放在同一条消息中。'
 const INCOMPLETE_REPLY = '本轮未收到完整答复，请重试。'
+const INVALID_SOLUTION = '本轮方案的交接清单与原需求不一致，请重新生成方案。'
+const SEMANTIC_PLAN_HEADER = '【小X企业方案草稿 v1】\n'
+const SEMANTIC_PLAN_STEPS = '【待确认实施步骤】\n'
+
+// Mirror the server's str.strip() and planning_sources() for the v1 handoff
+// envelope. Verify the exact questions submitted in this request, including
+// retained earlier turns, rather than requiring the plan to equal raw prose.
+function trimPlanSource(text: string): string {
+  return text.replace(/^[\t\n\v\f\r\x1c-\x1f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, '')
+}
+
+function matchesSemanticPlan(source: string, draft: unknown, userTurns: string[]): boolean {
+  if (Array.from(source).length > MAX_PUBLIC_REPLY_LENGTH || !draft || typeof draft !== 'object') return false
+  const steps = (draft as { steps?: unknown }).steps
+  if (!Array.isArray(steps) || !steps.length || steps.length > 32) return false
+  const actions: string[] = []
+  for (const step of steps) {
+    if (!step || typeof step.action !== 'string' || !step.action.startsWith('能力：')
+        || /[\r\n]/.test(step.action) || Array.from(step.action).length > 500
+        || !Array.isArray(step.items) || !step.items.length) return false
+    actions.push(step.action)
+  }
+  const clauses = userTurns.flatMap(turn => trimPlanSource(turn).split(/(?<=[。！？!?；;])|\r?\n/))
+    .map(trimPlanSource).filter(Boolean)
+  if (!clauses.length || clauses.length > 64) return false
+  const original = clauses.map((clause, index) => `> ${index + 1}. ${clause}`).join('\n')
+  const expected = SEMANTIC_PLAN_HEADER + '客户原始需求（保留供核对）：\n'
+    + original + '\n' + SEMANTIC_PLAN_STEPS + actions.join('\n')
+  return source === expected
+}
+
+function validatedManifestRequirements(res: {
+  manifest_draft?: unknown; manifest_requirements?: unknown; answer_source?: unknown
+}, userTurns: string[]): string {
+  const source = res.manifest_requirements
+  if (typeof source !== 'string' || !source.trim() || !res.manifest_draft
+      || Array.from(source).length > MAX_PUBLIC_REPLY_LENGTH) throw new Error(INVALID_SOLUTION)
+  const semantic = res.answer_source === 'semantic_solution' || source.startsWith(SEMANTIC_PLAN_HEADER)
+  if (semantic) {
+    if ((res.answer_source !== undefined && res.answer_source !== 'semantic_solution')
+        || !matchesSemanticPlan(source, res.manifest_draft, userTurns)) throw new Error(INVALID_SOLUTION)
+    return source
+  }
+  // Retain the original raw-scope check for older responses during a rolling
+  // deployment. A response explicitly marked semantic cannot use this path.
+  const recent = userTurns.slice(-2)
+  if (res.answer_source !== undefined || (!recent.includes(source) && recent.join('\n') !== source)) {
+    throw new Error(INVALID_SOLUTION)
+  }
+  return source
+}
 
 function recentCorpTurns(history: AgentMessage[], currentSize: number) {
-  const turns: Array<{ question: AgentMessage; reply: AgentMessage; size: number }> = []
-  // The last two messages are the current question and its loading indicator.
-  for (let i = 1; i < history.length - 2; i++) {
-    const question = history[i - 1]
-    const reply = history[i]
-    if (question.role !== 'user' || reply.role !== 'assistant' || reply.isLoading || reply.isError ||
-        reply.publicHistoryUnverified || isPublicAssistantDraft(reply.content) ||
-        !question.content.trim() || !reply.content.trim()) continue
-    const userSize = Array.from(question.content).length
-    const replySize = Array.from(reply.content).length
-    if (userSize <= MAX_PUBLIC_QUESTION_LENGTH && replySize <= MAX_PUBLIC_REPLY_LENGTH) {
-      turns.push({ question, reply, size: userSize + replySize })
+  const past = history.slice(0, -2)
+  if (past.some(message => message.publicHistoryIncomplete)) throw new Error(INCOMPLETE_HISTORY)
+  const turns = completedPublicQuestions(past)
+  // Preserve customer text in order, then spend the remaining budget on complete recent replies.
+  // Combining adjacent questions with a newline preserves the planner's exact source clauses.
+  if (turns.length >= MAX_PUBLIC_MESSAGES) {
+    const prefix = turns.splice(0, turns.length - MAX_PUBLIC_MESSAGES + 2)
+    const content = prefix.map(turn => turn.question.content).join('\n')
+    if (Array.from(content).length > MAX_PUBLIC_QUESTION_LENGTH) throw new Error(INCOMPLETE_HISTORY)
+    turns.unshift({ question: { ...prefix[0].question, content }, reply: undefined })
+  }
+  let remaining = MAX_PUBLIC_TEXT_LENGTH - currentSize
+    - turns.reduce((size, turn) => size + Array.from(turn.question.content).length, 0)
+  if (remaining < 0) throw new Error(INCOMPLETE_HISTORY)
+  let slots = MAX_PUBLIC_MESSAGES - 1 - turns.length
+  const kept = new Set<AgentMessage>()
+  for (let i = turns.length - 1; i >= 0 && slots > 0; i--) {
+    const reply = turns[i].reply
+    if (!reply) continue
+    const size = Array.from(reply.content).length
+    if (size <= remaining) {
+      kept.add(reply)
+      remaining -= size
+      slots--
     }
   }
-  const first = turns.shift()
-  if (!first) return []
-  // Reserve the original completed need and the current question. Fill the space
-  // between them with recent complete turns without clipping any message.
-  let remaining = MAX_PUBLIC_TEXT_LENGTH - currentSize - first.size
-  const selected: AgentMessage[] = []
-  for (const turn of turns.reverse()) {
-    if (selected.length + 5 > MAX_PUBLIC_MESSAGES) break
-    if (turn.size > remaining) continue
-    selected.unshift(turn.question, turn.reply)
-    remaining -= turn.size
-  }
-  return [first.question, first.reply, ...selected].map(({ role, content }) => ({ role, content }))
+  return turns.flatMap(({ question, reply }) => reply && kept.has(reply) ? [question, reply] : [question])
+    .map(({ role, content }) => ({ role, content }))
 }
 
 async function tryCorpLlmChat(
@@ -177,18 +233,14 @@ async function tryCorpLlmChat(
     page_id: pageId,
     page_context: pageContext,
     visitor_id: visitorId,
-  })) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown }
+  })) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown; answer_source?: unknown }
 
   const text = (res?.content || res?.message || '').trim()
   if (res?.success === false || !text || isPublicAssistantDraft(text)) throw new Error(INCOMPLETE_REPLY)
-  if (pageId === 'solutions' && res.manifest_draft) {
-    const source = res.manifest_requirements
-    const userTurns = [...historyMsgs.filter(m => m.role === 'user').map(m => m.content), userText].slice(-2)
-    if (typeof source !== 'string' || !source.trim() ||
-        (!userTurns.includes(source) && userTurns.join('\n') !== source)) {
-      throw new Error(INCOMPLETE_REPLY)
-    }
-    return { content: text, manifestRequirements: source }
+  if (pageId === 'solutions' && (res.manifest_draft != null || res.manifest_requirements != null
+      || res.answer_source === 'semantic_solution')) {
+    const userTurns = [...historyMsgs.filter(m => m.role === 'user').map(m => m.content), userText]
+    return { content: text, manifestRequirements: validatedManifestRequirements(res, userTurns) }
   }
   return { content: text }
 }

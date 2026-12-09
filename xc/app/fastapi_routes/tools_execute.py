@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Body, Request
@@ -170,6 +171,7 @@ def run_tools_execute_agent(
     request: Request,
     body: dict[str, Any],
     route_path: str,
+    prepare_params: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], int]:
     from app.application.agent_orchestrator.runtime_context import without_runtime_identity
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
@@ -238,6 +240,7 @@ def run_tools_execute_agent(
                 {"tool_id": tool_id, "action": action, "params": params},
                 runtime_context=context,
                 workspace_root=trusted.get("workspace_root"),
+                **({"prepare_params": prepare_params} if prepare_params is not None else {}),
             )
         )
         if not isinstance(receipt, dict):

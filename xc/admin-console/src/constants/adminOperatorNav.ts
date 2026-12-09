@@ -79,7 +79,7 @@ export const ADMIN_OPERATOR_VISIBLE_CORE_KEYS = new Set([
 /** @deprecated 使用 ADMIN_OPERATOR_VISIBLE_CORE_KEYS */
 export const ADMIN_OPERATOR_CORE_KEYS = ADMIN_OPERATOR_VISIBLE_CORE_KEYS
 
-export const ADMIN_OPERATOR_HOME_ROUTE = 'xcmax-admin'
+export const ADMIN_OPERATOR_HOME_ROUTE = 'chat'
 
 export const ADMIN_OPERATOR_BRAND_TITLE = 'XCAGI 服务器后台'
 export const ADMIN_OPERATOR_BRAND_SUBTITLE = '平台运维 · 系统管理'

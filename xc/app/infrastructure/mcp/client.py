@@ -16,7 +16,7 @@ import math
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
@@ -52,6 +52,9 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mcp-client")
 _LOCK = threading.Lock()
 _TOKEN_LOCK = threading.Lock()
 _TOKEN_CACHE: dict[str, tuple[str, float]] = {}
+_TOKEN_REFRESHES: dict[str, set[Future[tuple[str | None, bool]]]] = {}
+_MAX_TOKEN_REFRESHES = 1024
+_MAX_TOKEN_REFRESH_WAITERS = 1024
 
 RESOURCE_ACTIONS = (
     "mcp_list_resources",
@@ -125,6 +128,61 @@ async def _oauth_header(config: McpServerConfig) -> dict[str, str]:
         cached = _TOKEN_CACHE.get(key)
         if cached and cached[1] > now:
             return {"Authorization": f"Bearer {cached[0]}"}
+        flight = _TOKEN_REFRESHES.get(key)
+        waiter: Future[tuple[str | None, bool]] | None = None
+        if flight is None:
+            if len(_TOKEN_REFRESHES) >= _MAX_TOKEN_REFRESHES:
+                raise McpClientError("MCP 授权刷新并发已达上限", retryable=False)
+            flight = set()
+            _TOKEN_REFRESHES[key] = flight
+        else:
+            if len(flight) >= _MAX_TOKEN_REFRESH_WAITERS:
+                raise McpClientError("MCP 授权刷新等待并发已达上限", retryable=False)
+            # Each invocation owns its own future. A canceled waiter must not
+            # retain a callback on a slow refresh or cancel the owner.
+            waiter = Future()
+            flight.add(waiter)
+    if waiter is not None:
+        try:
+            timeout = remaining_invocation_seconds(config.timeout_seconds)
+            if timeout <= 0 or not math.isfinite(timeout):
+                raise McpClientError("MCP 调用预算已耗尽", retryable=False)
+            try:
+                header, retryable = await asyncio.wait_for(
+                    asyncio.wrap_future(waiter), timeout=timeout
+                )
+            except TimeoutError as exc:
+                raise McpClientError("MCP 授权刷新等待超时", retryable=False) from exc
+            if header is None:
+                raise McpClientError("MCP 授权刷新未完成", retryable=retryable)
+            return {"Authorization": header}
+        finally:
+            with _TOKEN_LOCK:
+                flight.discard(waiter)
+            waiter.cancel()
+    outcome: tuple[str | None, bool] = (None, False)
+    try:
+        headers = await _refresh_oauth_header(config, auth, key, now)
+        outcome = (headers["Authorization"], False)
+        return headers
+    except McpClientError as exc:
+        outcome = (None, exc.retryable)
+        raise
+    finally:
+        # Also release waiters on cancellation or unexpected errors. Never
+        # detach the network request from the invocation that authorized it.
+        with _TOKEN_LOCK:
+            _TOKEN_REFRESHES.pop(key, None)
+            pending = tuple(flight)
+            flight.clear()
+        for registered in pending:
+            if registered.set_running_or_notify_cancel():
+                registered.set_result(outcome)
+
+
+async def _refresh_oauth_header(
+    config: McpServerConfig, auth: dict[str, Any], key: str, now: float
+) -> dict[str, str]:
     try:
         import httpx
 

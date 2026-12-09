@@ -601,6 +601,7 @@
   "/api/xcmax/admin/impersonate/end",
   "/api/xcmax/admin/mac-control/facts",
   "/api/xcmax/admin/mac-control/fleet",
+  "/api/xcmax/admin/mac-control/task-requests",
   "/api/xcmax/admin/mac-control/tasks",
   "/api/xcmax/admin/mac-control/tasks/{task_id}",
   "/api/xcmax/admin/mac-control/tasks/{task_id}/cancel",
