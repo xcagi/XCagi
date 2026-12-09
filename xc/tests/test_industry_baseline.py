@@ -456,6 +456,7 @@ def test_pms_is_optional_system_not_an_industry_or_seed():
         '{"industries": {}, "system_mod_ids": "xcagi-pms"}',
         '{"industries": {}, "system_mod_ids": ["xcagi-pms", 123]}',
         '{"industries": {}, "system_mod_ids": ["xcagi-pms"], "legacy_only_industry_ids": 123}',
+        '{"industries": {"通用": {}}, "system_mod_ids": ["xcagi-pms"], "legacy_only_industry_ids": []}',
     ],
 )
 def test_industry_write_classification_fails_closed_and_recovers(tmp_path, monkeypatch, invalid):
