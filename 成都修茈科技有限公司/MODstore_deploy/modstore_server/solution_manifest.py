@@ -20,7 +20,7 @@ from modstore_server.solution_advisor_catalog import (
     _verified_market_manifest,
 )
 from modstore_server.solution_budget import parse_budget_amount
-from modstore_server.solution_capabilities import _configuration_lines
+from modstore_server.solution_capabilities import _configuration_lines, standard_erp_capability
 
 _PLAN_REQUEST = re.compile(
     r"(?:流程|方案).{0,10}(?:设计|清单|用哪些|配置哪些)|(?:设计|规划|梳理).{0,10}流程|"
@@ -163,6 +163,8 @@ def semantic_planning_messages(questions: list[str], *, capabilities: dict | Non
             "逐步明确输入、动作、产出、验收、前置环节；按需列业务能力和员工岗位检索词，明确哪些能力复用现有系统、哪些需要扩展，而非编造商品。"
             "明确列出本方案实际选用的系统Mod、行业Mod、基础Mod和AI员工，不要只输出业务岗位名称。"
             "search_terms中优先填写候选目录中实际对应的准确id（可同时选择多个同类Mod）或准确名称；"
+            "对照standard_erp_capabilities，普通档案、单据和库存台账使用对应标准能力名称；"
+            "候选模块或员工可覆盖的部分填写对应候选id，仅将剩余业务规则写成待核对的能力短语。"
             "每个未被候选覆盖的必要业务能力仍须用具体短语单独列入search_terms，不要遗漏。"
             "现有轻量ERP能够覆盖的采购、销售、客户、供应商、基础库存不必重复购买；仅为实际业务缺口选专业系统。"
             "不得编造商品id；没有候选时只列真实业务能力短语，在action中说明拟实施方式。"
@@ -377,15 +379,23 @@ def _private_releases(owner_id: int) -> list[dict]:
     return list(private_release_rows(owner_id, library).values())
 
 
-def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dict:
+def build_manifest(db, requirements: str, *, owner_id: int | None = None, candidates: dict | None = None) -> dict:
     actions = _design_actions(requirements)
     if db is None:
         raise CatalogLookupUnavailable("方案目录暂不可用")
     try:
-        from modstore_server.solution_capabilities import public_configuration_aliases, public_system_ids
+        from modstore_server.solution_capabilities import (
+            configuration_term_index, public_configuration_aliases, public_planning_catalog, public_system_ids,
+        )
 
         system_ids = public_system_ids()
-        aliases = public_configuration_aliases()
+        aliases = {}
+        term_index = {}
+        if any(_semantic_terms(action) for action in actions):
+            if candidates is None:
+                candidates, _ = public_planning_catalog(db)
+            aliases = public_configuration_aliases()
+            term_index = configuration_term_index(candidates, aliases, include_tags=False)
         private = _private_releases(owner_id) if owner_id is not None else []
 
         private_ids = {row["id"] for row in private}
@@ -410,17 +420,26 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
         pins = {}
         for action in actions:
             matches = []
-            terms = _semantic_terms(action) or [word for word in _terms(action) if word not in _GENERIC]
+            catalogue_names = {}
+            semantic = _semantic_terms(action)
+            standard = {term: label for term in semantic if (label := standard_erp_capability(term))}
+            terms = [term for term in semantic if term not in standard] if semantic else [
+                word for word in _terms(action) if word not in _GENERIC
+            ]
             if terms:
                 fields = (CatalogItem.pkg_id, CatalogItem.name, CatalogItem.description)
                 # Search each semantic capability independently so a popular product
                 # cannot consume the entire candidate window for unrelated capabilities.
-                term_groups = [[term] for term in terms] if _semantic_terms(action) else [terms]
-                candidates = {}
+                term_groups = [[term] for term in terms] if semantic else [terms]
+                candidate_rows = {}
                 for group in term_groups:
-                    lookup = list(dict.fromkeys([*group, aliases[group[0]]])) if _semantic_terms(action) and group[0] in aliases else group
+                    lookup = list(group)
+                    if semantic:
+                        target_id = term_index.get(group[0])
+                        if target_id is not None and target_id != group[0]:
+                            lookup.append(target_id)
                     query = _matching_catalog_rows(db, lookup, fields)
-                    if _semantic_terms(action):
+                    if semantic:
                         from sqlalchemy import func, or_
 
                         # Exact semantic selections must not be displaced by
@@ -430,11 +449,12 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                             func.lower(CatalogItem.name).in_(lookup),
                         ))
                         for row in exact_query.limit(49):
-                            candidates[row.id] = row
+                            candidate_rows[row.id] = row
+                            catalogue_names.setdefault(row.name.casefold(), set()).add(row.pkg_id)
                     else:
                         for row in query.order_by(CatalogItem.rank_score.desc(), CatalogItem.id).limit(48):
-                            candidates[row.id] = row
-                for row in candidates.values():
+                            candidate_rows[row.id] = row
+                for row in candidate_rows.values():
                     if row.pkg_id in private_ids or not _SAFE_ID.fullmatch(row.pkg_id) or not _SAFE_VERSION.fullmatch(row.version):
                         continue
                     manifest = verified(row)
@@ -443,7 +463,9 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                     kind = _kind(manifest, row.artifact, system_ids=system_ids)
                     name = str(manifest.get("name") or row.name)[:256]
                     score = _score(action, row.pkg_id, name, manifest)
-                    if _semantic_terms(action) and row.pkg_id in {aliases.get(term) for term in terms}:
+                    if semantic and any(
+                        term_index.get(term) == row.pkg_id and aliases.get(term) == row.pkg_id for term in terms
+                    ):
                         score = max(score, 80)
                     if kind and score:
                         matches.append((score, {"kind": kind, "status": "ready", "name": name,
@@ -458,7 +480,6 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                     matches.append((score, {"kind": "custom", "status": "ready", "name": name,
                                             "package_id": row["id"], "version": row["version"], "sha256": row["sha256"]}))
             matches.sort(key=lambda pair: (-pair[0], pair[1]["package_id"]))
-            semantic = _semantic_terms(action)
             chosen = []
             uncovered = []
             if semantic:
@@ -466,12 +487,18 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                 # candidates. Exact ID/name lookup here verifies that selection;
                 # it is not a second lexical planning engine. Keep every chosen
                 # package, including multiple system Mods in the same step.
-                for term in semantic:
+                for term in terms:
                     exact = [item for _, item in matches if item["package_id"].casefold() == term]
                     if not exact:
-                        exact = [item for _, item in matches if item["name"].casefold() == term]
-                    if not exact and term in aliases:
-                        exact = [item for _, item in matches if item["package_id"] == aliases[term]]
+                        target_id = term_index.get(term)
+                        if (term in term_index and target_id is None) or len(catalogue_names.get(term, ())) > 1:
+                            uncovered.append(term)
+                            continue
+                        exact = [item for _, item in matches if item["name"].casefold() == term
+                                 and (target_id is None or item["package_id"] == target_id)]
+                        if not exact and target_id is not None and target_id == aliases.get(term):
+                            exact = [item for _, item in matches if item["kind"] != "custom"
+                                     and item["package_id"] == target_id]
                     if len(exact) != 1:
                         uncovered.append(term)
                         continue
@@ -489,12 +516,16 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                     raise CatalogLookupUnavailable("方案出现相互冲突的包版本，请重新核对目录")
             if len(chosen) > 31:
                 raise WorkflowTooLarge("本环节匹配过多商品，请逐项明确需要的模块或员工。")
-            semantic_gap = bool(semantic and not any(item["kind"] != "employee" for item in chosen))
+            semantic_gap = bool(semantic and not standard and not any(item["kind"] != "employee" for item in chosen))
             special_gap = _SPECIAL_RULE.search(action) and not any(item["kind"] == "custom" for item in chosen)
             if not chosen or uncovered or semantic_gap or special_gap:
                 # Keep the existing pending_custom delivery contract. It is a
                 # proposed capability to validate/configure/extend, never a pin.
                 gap = "、".join(uncovered) if uncovered else action
+                if standard and not chosen and not uncovered and not special_gap:
+                    # A v1 step requires an item. Keep standard work as a
+                    # non-installable note for existing workspace clients.
+                    gap = "复用标准版轻量 ERP（" + "、".join(dict.fromkeys(standard.values())) + "）"
                 if special_gap and uncovered:
                     gap = (gap + "；专属业务规则")[:500]
                 chosen.append({"kind": "custom", "status": "pending_custom", "name": gap[:500]})
@@ -515,7 +546,7 @@ def _yuan(amount: Decimal) -> str:
     return f"{amount:,.2f}".rstrip("0").rstrip(".") + " 元"
 
 
-def _public_manifest_costs(db, manifest: dict, requirements: str) -> tuple[list[str], list[str], list[str]]:
+def _public_manifest_costs(db, manifest: dict, requirements: str, *, candidates=None) -> tuple[list[str], list[str], list[str]]:
     """Use exact verified package pins; never treat an estimate as an offer or install grant."""
     from modstore_server.account_license_plans import STANDARD_PLAN_ID, account_license_plan, public_commercial_terms
 
@@ -582,7 +613,11 @@ def _public_manifest_costs(db, manifest: dict, requirements: str) -> tuple[list[
                      "定制和实施费用按范围评估，AI 使用费另计。")
     else:
         lines.append("- 定制和实施费用按范围评估，AI 使用费另计。")
-    return lines, product_lines, _configuration_lines(manifest, selected, pins)
+    if candidates is None and requirements.startswith(_PLAN_HEADER + "\n"):
+        from modstore_server.solution_capabilities import public_planning_catalog
+
+        candidates, _ = public_planning_catalog(db)
+    return lines, product_lines, _configuration_lines(manifest, selected, pins, candidates=candidates)
 
 
 def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
@@ -679,6 +714,7 @@ def streaming_workflow_intro(questions: list[str], partial: str) -> str:
 
 def workflow_reply(
     manifest: dict, *, db=None, requirements: str = "", summary_steps: tuple[int, ...] = (), commercial_terms: str = "",
+    candidates=None,
 ) -> str:
     steps = manifest["steps"]
     business_steps = [_customer_step(step["action"]) for step in steps]
@@ -688,7 +724,7 @@ def workflow_reply(
     configuration = []
     if db is not None and requirements.startswith(_PLAN_HEADER + "\n"):
         try:
-            costs, products, configuration = _public_manifest_costs(db, manifest, requirements)
+            costs, products, configuration = _public_manifest_costs(db, manifest, requirements, candidates=candidates)
             lines.extend(costs)
         except RECOVERABLE_ERRORS as exc:
             raise CatalogLookupUnavailable("方案商品及预算核对暂不可用") from exc
@@ -708,16 +744,20 @@ def workflow_reply(
             lines.append(f"- {label}：{_customer_text(value)}")
         names = []
         gaps = []
+        standard = list(dict.fromkeys(label for term in _semantic_terms(step["action"])
+                                      if (label := standard_erp_capability(term))))
         for item in step["items"]:
             if item["status"] == "ready":
                 name = item["name"]
                 if name.casefold() == item["package_id"].casefold():
                     name = "候选 AI 员工" if item["kind"] == "employee" else "候选软件"
                 names.append(_customer_text(name))
-            else:
+            elif not (standard and item["name"].startswith("复用标准版轻量 ERP（")):
                 gap, _ = _customer_step(item["name"])
                 gaps.extend(_customer_text(term) for term in re.split(r"[、；]", gap)
                             if term != action and not _SAFE_ID.fullmatch(term))
+        if standard:
+            lines.append("- 标准版基础能力：" + "、".join(standard))
         if names:
             lines.append("- 可供选用：" + "、".join(dict.fromkeys(names)))
         if gaps:

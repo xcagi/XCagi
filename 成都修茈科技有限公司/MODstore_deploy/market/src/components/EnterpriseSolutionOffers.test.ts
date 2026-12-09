@@ -44,10 +44,11 @@ it('discards a late private response when the signed-in account changes', async 
   view.unmount()
 })
 
-it('shows the package version and remaining custom work before accepting the whole offer', async () => {
+it('distinguishes verified custom packages from unconfirmed coverage before accepting the whole offer', async () => {
   const plan = { ...offer, package_access: { receiving: true }, package_install_modes: { receiving: 'market_managed' }, manifest: { steps: [{ action: '核对到货单', items: [
     { kind: 'system', status: 'ready', name: '收货管理', package_id: 'receiving', version: '1.2' },
     { kind: 'custom', status: 'pending_custom', name: '供应商专用标签' },
+    { kind: 'custom', status: 'ready', name: '已核验标签工具', package_id: 'private-label', version: '2.0' },
   ] }] } }
   get.mockResolvedValue({ ok: true, plans: [plan] })
   const view = mount(EnterpriseSolutionOffers)
@@ -56,7 +57,10 @@ it('shows the package version and remaining custom work before accepting the who
   expect(view.text()).toContain('receiving · v1.2')
   expect(view.text()).toContain('请在市场「已购资产」管理')
   expect(view.text()).toContain('供应商专用标签')
-  expect(view.text()).toContain('待定制')
+  expect(view.text()).toContain('实施范围 · 供应商专用标签')
+  expect(view.text()).toContain('配置与交付方式待确认')
+  expect(view.text()).toContain('定制 Mod · 已核验标签工具')
+  expect(view.text()).not.toContain('待定制')
   expect(view.find('output').exists()).toBe(false)
   expect(post).not.toHaveBeenCalled()
   view.unmount()

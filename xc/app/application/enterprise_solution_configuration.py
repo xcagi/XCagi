@@ -315,7 +315,7 @@ async def configure_solution(
     for step_index, step in enumerate(plan["manifest"]["steps"]):
         for item_index, item in enumerate(step["items"]):
             if item["status"] == "pending_custom":
-                status, detail = "pending_custom", "待定制交付签名版本。"
+                status, detail = "pending_custom", "本项未指定可安装制品，配置与交付方式待确认。"
             else:
                 pid = item["package_id"]
                 if pid not in handled:

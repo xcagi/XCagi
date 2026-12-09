@@ -101,7 +101,7 @@ function usePlan(plan: Plan, execute: boolean) {
     ? `原工单已确认报价 · ${plan.pricing_summary}。付款以原工单为准。` : '报价待确认。'
   const acceptance = plan.acceptance_criteria ? `\n验收条件 · ${plan.acceptance_criteria}` : ''
   const steps = plan.manifest?.steps.map((step, i) =>
-    `${i + 1}. ${step.action}（${step.items.map(item => item.status === 'ready' ? `${item.name} ${item.package_id}@${item.version}` : `${item.name} · 待定制`).join('、')}）`
+    `${i + 1}. ${step.action}（${step.items.map(item => item.status === 'ready' ? `${item.name} ${item.package_id}@${item.version}` : `${item.name} · 配置与交付方式待确认`).join('、')}）`
   ).join('\n')
   const workflow = steps ? `\n已确认流程\n${steps}` : ''
   const goal = execute ? '请在当前工作区已授权范围内执行企业方案' : '请梳理企业方案的实施步骤'

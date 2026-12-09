@@ -546,7 +546,7 @@ def record_configuration(sid: int, body: WorkspaceReport, db: MarketDB, user: Cu
     manifest = _stored_evidence(plan).get("manifest")
     parsed_manifest = SolutionManifest.model_validate(manifest) if manifest else None
     if not parsed_manifest or not body.matches(parsed_manifest):
-        raise HTTPException(422, "回执须按方案逐项核对。待定制项不能标记为已配置。")
+        raise HTTPException(422, "回执须按方案逐项核对。尚未指定制品的项目需保留待确认状态。")
     snapshot = body.model_dump(mode="json")
     key = str(body.receipt_id)
     existing = db.scalar(_reports(plan).where(WorkOrderEvent.dedup_key == key))

@@ -94,10 +94,10 @@ def _verified_market_manifest(item, package, *, require_signature=False):
     return manifest
 
 
-def build_solution_manifest(db: Session, requirements: str, *, owner_id: int | None = None) -> dict:
+def build_solution_manifest(db: Session, requirements: str, *, owner_id: int | None = None, candidates=None) -> dict:
     from modstore_server.solution_manifest import build_manifest
 
-    return build_manifest(db, requirements, owner_id=owner_id)
+    return build_manifest(db, requirements, owner_id=owner_id, candidates=candidates)
 
 
 def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[dict[str, str]]:

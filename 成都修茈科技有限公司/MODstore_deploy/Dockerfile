@@ -72,8 +72,10 @@ EXPOSE 8765
 CMD ["python", "-m", "uvicorn", "modstore_server.app:app", "--host", "0.0.0.0", "--port", "8765", "--workers", "4"]
 
 # Compose supplies the checked-out host source as the xc_host build context.
-# Only the canonical verifier and its Python dependencies enter the API image.
+# Include the canonical verifier and public advisor metadata from the same host revision.
 FROM market-runtime AS trusted-market-runtime
+RUN --mount=type=bind,from=xc_host,target=/mnt/xc-host \
+    python -m scripts.package_advisor_source /mnt/xc-host /app/advisor_source
 COPY --from=xc_host ["app/infrastructure/mods/package.py", "app/infrastructure/mods/package_hashing.py", "app/infrastructure/mods/package_signing.py", "app/infrastructure/mods/trusted_keys.py", "/app/app/infrastructure/mods/"]
 COPY --from=xc_host ["app/utils/operational_errors.py", "app/utils/time.py", "/app/app/utils/"]
 RUN python -c "from app.infrastructure.mods.package_signing import verify_signed_package_bytes; from app.infrastructure.mods.trusted_keys import load_trusted_public_keys; assert load_trusted_public_keys()"

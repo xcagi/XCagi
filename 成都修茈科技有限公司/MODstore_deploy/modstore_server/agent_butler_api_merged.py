@@ -891,14 +891,16 @@ async def butler_cs_ssot_retrieve(
 
 async def _semantic_solution_requirements(
     db, questions: list[str], preview: Callable[[str], None] | None = None,
-) -> tuple[str, tuple[int, ...]]:
+) -> tuple[str, tuple[int, ...], dict]:
     """Reuse public consultation credentials, never give the planner execution tools."""
-    from modstore_server.solution_capabilities import public_capability_context
+    from modstore_server.solution_capabilities import public_capability_context, public_planning_catalog
     from modstore_server.solution_manifest import (
         parse_semantic_plan, semantic_planning_messages, streaming_workflow_intro,
     )
 
-    messages = semantic_planning_messages(questions, capabilities=public_capability_context(db, questions))
+    catalog = public_planning_catalog(db)
+    context = public_capability_context(db, questions, catalog=catalog)
+    messages = semantic_planning_messages(questions, capabilities=context)
     if preview is not None:
         messages[0]["content"] += "\n为便于分段核对，方案 JSON 请先列 summary_steps、再列 context_sources，最后列 steps。"
 
@@ -922,7 +924,8 @@ async def _semantic_solution_requirements(
                     on_delta=None, read_plan=read_step if preview is not None else None,
                 )
                 try:
-                    return parse_semantic_plan(questions, _public_final_answer(raw))
+                    requirements, summary = parse_semantic_plan(questions, _public_final_answer(raw))
+                    return requirements, summary, catalog[0]
                 except (RuntimeError, ValueError):
                     if preview is not None:
                         preview("")
@@ -939,7 +942,7 @@ async def _semantic_solution_requirements(
 
 
 def _render_public_solution(
-    db, requirements: str, summary_steps: tuple[int, ...], *, include_terms: bool, question: str,
+    db, requirements: str, summary_steps: tuple[int, ...], candidates: dict, *, include_terms: bool, question: str,
 ) -> dict:
     from modstore_server.solution_advisor_catalog import build_solution_manifest, public_commercial_answer
     from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
@@ -949,9 +952,10 @@ def _render_public_solution(
     # but must never turn a visitor's prose into a public installation plan.
     if not requirements.startswith(_PLAN_HEADER + "\n") or "\n" + _PLAN_STEPS + "\n" not in requirements:
         raise _facade().HTTPException(503, "本轮尚未生成完整业务方案，请重试。")
-    draft = build_solution_manifest(db, requirements)
+    draft = build_solution_manifest(db, requirements, candidates=candidates)
     terms = public_commercial_answer("", question) if include_terms else ""
-    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms)
+    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms,
+                          candidates=candidates)
     return {"success": True, "content": text, "message": text,
             "manifest_draft": draft, "manifest_requirements": requirements,
             "answer_source": "semantic_solution"}
@@ -1024,15 +1028,15 @@ async def _public_planned_answer(db, user_turns, include_terms, progress, on_del
     try:
         progress("planning")
         if on_delta is None:
-            requirements, summary = await _semantic_solution_requirements(db, user_turns)
+            requirements, summary, candidates = await _semantic_solution_requirements(db, user_turns)
         else:
-            requirements, summary = await _semantic_solution_requirements(db, user_turns, preview)
+            requirements, summary, candidates = await _semantic_solution_requirements(db, user_turns, preview)
             preview(reviewed_workflow_intro(requirements, summary))
             # Flush the reviewed business recommendation before the synchronous
             # catalog and pricing queries. No product or price is published here.
             await asyncio.sleep(0)
         progress("matching")
-        return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=user_turns[-1])
+        return _render_public_solution(db, requirements, summary, candidates, include_terms=include_terms, question=user_turns[-1])
     except PlanClarification as exc:
         preview("")
         text = str(exc)

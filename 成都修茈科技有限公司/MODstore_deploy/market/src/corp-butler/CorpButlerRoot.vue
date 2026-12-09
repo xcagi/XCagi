@@ -150,7 +150,13 @@
         <h2 id="career-configuration-title">企业系统配置方案</h2>
         <button type="button" aria-label="关闭系统配置" @click="closeSystemConfiguration">关闭</button>
       </header>
-      <div class="career-configuration-body career-advisor-markdown" v-html="renderMarkdown(configurationFor(configurationMessage))" />
+      <div class="career-configuration-body career-advisor-markdown">
+        <div v-html="renderMarkdown(dialogConfiguration.summary)" />
+        <details v-if="dialogConfiguration.details" class="advisor-plan-details">
+          <summary>查看配置明细</summary>
+          <div v-html="renderMarkdown(dialogConfiguration.details)" />
+        </details>
+      </div>
       <footer class="career-configuration-footer">
         <button type="button" class="career-advisor-text-action" @click="closeSystemConfiguration">继续咨询</button>
         <button type="button" class="career-advisor-send" @click="reviewConfigurationQuote">查看方案与报价</button>
@@ -168,6 +174,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { renderMarkdown } from '../utils/lightMarkdown'
+import { configurationView } from './configurationView'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
@@ -306,6 +313,8 @@ function configurationFor(message: AgentMessage | null | undefined): string {
   const end = message.content.indexOf(DETAILS_MARKER, start + CONFIGURATION_MARKER.length)
   return start >= 0 && end > start ? message.content.slice(start + CONFIGURATION_MARKER.length, end).trim() : ''
 }
+
+const dialogConfiguration = computed(() => configurationView(configurationFor(configurationMessage.value)))
 
 async function openSystemConfiguration(message: AgentMessage) {
   if (publicRole.value !== 'x' || !configurationFor(message)) return
