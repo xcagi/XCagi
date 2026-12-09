@@ -40,7 +40,7 @@
               @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
             <span>{{ publicRole === 'x' ? 'AI 企业解决方案架构师' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
-          <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">清空咨询</button>
+          <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">{{ publicRole === 'x' ? '清空咨询和业务草稿' : '清空咨询' }}</button>
           <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
         </header>
 
@@ -78,6 +78,7 @@
               </div>
             </div>
           </article>
+          <SolutionIntakeFollowup v-if="receiptId && hasMarketToken && publicRole === 'x'" :receipt-id="receiptId" />
         </div>
 
         <div class="career-advisor-composer">
@@ -130,7 +131,7 @@
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。小X负责设计业务流程、配置模块和AI员工；您只需确认业务方向和最终报价。</p>
         </div>
         <footer class="career-advisor-solution-footer">
-          <a href="#full-inquiry">直接填写企业需求</a>
+          <a href="#full-inquiry">查看同步的企业需求向导</a>
         </footer>
       </aside>
       <aside v-else class="career-advisor-solution" aria-labelledby="support-ticket-title">
@@ -187,6 +188,7 @@ import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
 import type { AgentMessage } from '../types/agent'
 import CustomerServiceWorkspace from './CustomerServiceWorkspace.vue'
+import SolutionIntakeFollowup from '../components/SolutionIntakeFollowup.vue'
 import AdvisorSolutionCards from './AdvisorSolutionCards.vue'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
@@ -223,6 +225,7 @@ const supportOpened = ref(activeRole.value === 'c' && hasMarketToken.value)
 const publicRole = ref<ConsultationRole>(activeRole.value === 'c' && !hasMarketToken.value ? 'c' : 'x')
 const loginHref = isAdvisorPage ? supportLoginHref(location.search) : ''
 const publicHistories: Record<ConsultationRole, AgentMessage[] | null> = { x: null, c: null }
+let liveAdvisorEpoch = 0
 let stopPublicBinding = isAdvisorPage
   ? bindCorpReceptionSession(agentStore, publicRole.value === 'x' ? 'advisor' : 'reception')
   : undefined
@@ -252,6 +255,7 @@ const advisorPrompts = computed(() => publicRole.value === 'x'
 
 function selectRole(next: ConsultationRole) {
   if (!isAdvisorPage || next === activeRole.value || agentStore.isLoading) return
+  liveAdvisorEpoch += 1
   const nextPublicRole = next === 'c' && !hasMarketToken.value ? 'c' : 'x'
   closeSystemConfiguration()
   if (nextPublicRole !== publicRole.value) {
@@ -273,8 +277,15 @@ function selectRole(next: ConsultationRole) {
   history.replaceState(history.state, '', url.pathname + url.search + url.hash)
 }
 
+const receiptId = ref(0)
+function onSolutionReceived(event: Event) {
+  const id = (event as CustomEvent<unknown>).detail
+  if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) receiptId.value = id
+}
 function invalidateSupportOwner() {
+  receiptId.value = 0
   if (!isAdvisorPage) return
+  liveAdvisorEpoch += 1
   // Never keep authenticated work orders mounted across identity replacement.
   supportOpened.value = false
   hasMarketToken.value = false
@@ -445,6 +456,8 @@ const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
 
 function clearAdvisor() {
+  receiptId.value = 0
+  liveAdvisorEpoch += 1
   closeSystemConfiguration()
   agentStore.clearMessages()
   editingFailureId.value = ''
@@ -529,6 +542,7 @@ async function submitAdvisor() {
 }
 
 async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
+  const epoch = ++liveAdvisorEpoch
   const failed = failedAdvisorTurn.value
   const retry = failed && (failed.reply.id === replacedFailureId || failed.question.content === message)
   if (failed && retry) {
@@ -542,6 +556,21 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
   scrollAdvisorLog()
   await request
   const reply = agentStore.messages.at(-1)
+  if (isAdvisorPage && activeRole.value === 'x' && publicRole.value === 'x' && epoch === liveAdvisorEpoch
+      && reply?.id === pendingId && reply?.role === 'assistant' && !reply.isLoading && !reply.isError) {
+    const form = getBridge()
+    const context = agentStore.messages.filter(turn => turn.role === 'user' && !turn.isError && !turn.isLoading)
+      .map(turn => turn.content.trim()).filter(Boolean).join('\n\n')
+    if (context && Array.from(context).length <= MAX_PUBLIC_REPLY_LENGTH && form?.prefillLiveAdvisorDraft) {
+      // Do not await extraction in the conversation path or navigate away from chat.
+      void form.prefillLiveAdvisorDraft(async () => {
+        const res = await api.agentCorpIntakeFill({ message: '从客户已提供的信息整理业务问卷', advisor_context: context }) as { success?: boolean; draft?: Partial<ContactIntakeState> }
+        if (epoch !== liveAdvisorEpoch || activeRole.value !== 'x' || publicRole.value !== 'x'
+            || res.success !== true || !res.draft) throw new Error('预填未完成或咨询已变化')
+        return res.draft
+      })
+    }
+  }
   if (activeRole.value === 'x' && publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
     await openSystemConfiguration(reply)
   }
@@ -665,6 +694,7 @@ onMounted(() => {
   if (isAdvisorPage) {
     document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
     callbackMessageField()?.addEventListener('input', markCallbackEdited)
+    window.addEventListener('xc-solution-received', onSolutionReceived)
     window.addEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
     window.addEventListener('storage', supportOwnerStorageChanged)
   }
@@ -677,6 +707,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopHomeDock?.()
   stopPublicBinding?.()
+  window.removeEventListener('xc-solution-received', onSolutionReceived)
   window.removeEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
   window.removeEventListener('storage', supportOwnerStorageChanged)
   document.getElementById('consultation-tab-human')?.removeEventListener('click', prepareCallback)
