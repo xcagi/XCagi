@@ -202,7 +202,51 @@ def read_employee_evolution_handoff(
             extra={"suggestion_id": suggestion_id, "reason_code": reason},
         )
         raise HTTPException(409, reason)
-    return out
+    if (
+        out.get("ok") is not False
+        or out.get("code") != "management_dispatch_required"
+        or type(out.get("suggestion_id")) is not int
+        or out["suggestion_id"] != suggestion_id
+        or out.get("management_endpoint") != "/api/agent/tasks"
+        or out.get("signature_status") != "awaiting_release_signature"
+        or out.get("business_input_status") != "review_source_before_submit"
+        or any(
+            not isinstance(out.get(key), str) or not out[key]
+            for key in (
+                "employee_id",
+                "management_skill_id",
+                "task_id",
+                "candidate_sha256",
+                "artifact_ref",
+            )
+        )
+        or not isinstance(out.get("source_record"), dict)
+        or not out["source_record"]
+        or not isinstance(out.get("host_task_fields"), dict)
+        or not out["host_task_fields"]
+    ):
+        logger.warning(
+            "Employee evolution handoff unavailable",
+            extra={"suggestion_id": suggestion_id, "reason_code": "curator_handoff_unverified"},
+        )
+        raise HTTPException(409, "curator_handoff_unverified")
+    # Keep the verified business evidence intact; private diagnostics are not API fields.
+    return {
+        "ok": False,
+        "status": "awaiting_host",
+        "code": "management_dispatch_required",
+        "suggestion_id": suggestion_id,
+        "management_endpoint": "/api/agent/tasks",
+        "employee_id": out["employee_id"],
+        "management_skill_id": out["management_skill_id"],
+        "task_id": out["task_id"],
+        "source_record": out["source_record"],
+        "candidate_sha256": out["candidate_sha256"],
+        "artifact_ref": out["artifact_ref"],
+        "signature_status": "awaiting_release_signature",
+        "business_input_status": "review_source_before_submit",
+        "host_task_fields": out["host_task_fields"],
+    }
 
 
 @router.post("/suggestions/{suggestion_id}/approve")
