@@ -18,6 +18,7 @@ from modstore_server.solution_advisor_catalog import (
     _terms,
     _verified_market_manifest,
 )
+from modstore_server.solution_capabilities import _configuration_lines
 
 _PLAN_REQUEST = re.compile(
     r"(?:流程|方案).{0,10}(?:设计|清单|用哪些|配置哪些)|(?:设计|规划|梳理).{0,10}流程|"
@@ -158,8 +159,10 @@ def semantic_planning_messages(questions: list[str], *, capabilities: dict | Non
             "客户只确认业务目标、业务规则、预算及最终报价/授权。优先复用已有系统和默认轻量ERP，"
             "不默认安装行业或系统Mod；已被替换的需求保留原文但按最新约束执行，按最新预算、现有系统、优先级分阶段实施，"
             "逐步明确输入、动作、产出、验收、前置环节；按需列业务能力和员工岗位检索词，明确哪些能力复用现有系统、哪些需要扩展，而非编造商品。"
+            "明确列出本方案实际选用的系统Mod、行业Mod、基础Mod和AI员工，不要只输出业务岗位名称。"
             "search_terms中优先填写候选目录中实际对应的准确id（可同时选择多个同类Mod）或准确名称；"
             "每个未被候选覆盖的必要业务能力仍须用具体短语单独列入search_terms，不要遗漏。"
+            "现有轻量ERP能够覆盖的采购、销售、客户、供应商、基础库存不必重复购买；仅为实际业务缺口选专业系统。"
             "不得编造商品id；没有候选时只列真实业务能力短语，在action中说明拟实施方式。"
             "不得输出价格、购买承诺、网址、邀请码或执行结果；服务端独立核验商品制品。"
             "JSON包含steps、context_sources和summary_steps。summary_steps按顺序列1至3个步骤编号："
@@ -377,9 +380,10 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
     if db is None:
         raise CatalogLookupUnavailable("方案目录暂不可用")
     try:
-        from modstore_server.solution_capabilities import public_system_ids
+        from modstore_server.solution_capabilities import public_configuration_aliases, public_system_ids
 
         system_ids = public_system_ids()
+        aliases = public_configuration_aliases()
         private = _private_releases(owner_id) if owner_id is not None else []
 
         private_ids = {row["id"] for row in private}
@@ -412,15 +416,16 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                 term_groups = [[term] for term in terms] if _semantic_terms(action) else [terms]
                 candidates = {}
                 for group in term_groups:
-                    query = _matching_catalog_rows(db, group, fields)
+                    lookup = list(dict.fromkeys([*group, aliases[group[0]]])) if _semantic_terms(action) and group[0] in aliases else group
+                    query = _matching_catalog_rows(db, lookup, fields)
                     if _semantic_terms(action):
                         from sqlalchemy import func, or_
 
                         # Exact semantic selections must not be displaced by
                         # unrelated high-ranked substring matches.
                         exact_query = query.filter(or_(
-                            func.lower(CatalogItem.pkg_id) == group[0],
-                            func.lower(CatalogItem.name) == group[0],
+                            func.lower(CatalogItem.pkg_id).in_(lookup),
+                            func.lower(CatalogItem.name).in_(lookup),
                         ))
                         for row in exact_query.limit(49):
                             candidates[row.id] = row
@@ -436,6 +441,8 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                     kind = _kind(manifest, row.artifact, system_ids=system_ids)
                     name = str(manifest.get("name") or row.name)[:256]
                     score = _score(action, row.pkg_id, name, manifest)
+                    if _semantic_terms(action) and row.pkg_id in {aliases.get(term) for term in terms}:
+                        score = max(score, 80)
                     if kind and score:
                         matches.append((score, {"kind": kind, "status": "ready", "name": name,
                                                "package_id": row.pkg_id, "version": row.version, "sha256": row.sha256}))
@@ -461,6 +468,8 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
                     exact = [item for _, item in matches if item["package_id"].casefold() == term]
                     if not exact:
                         exact = [item for _, item in matches if item["name"].casefold() == term]
+                    if not exact and term in aliases:
+                        exact = [item for _, item in matches if item["package_id"] == aliases[term]]
                     if len(exact) != 1:
                         uncovered.append(term)
                         continue
@@ -511,7 +520,7 @@ def _yuan(amount: Decimal) -> str:
     return f"{amount:,.2f}".rstrip("0").rstrip(".") + " 元"
 
 
-def _public_manifest_costs(db, manifest: dict, requirements: str) -> tuple[list[str], list[str]]:
+def _public_manifest_costs(db, manifest: dict, requirements: str) -> tuple[list[str], list[str], list[str]]:
     """Use exact verified package pins; never treat an estimate as an offer or install grant."""
     from modstore_server.account_license_plans import STANDARD_PLAN_ID, account_license_plan, public_commercial_terms
 
@@ -576,7 +585,7 @@ def _public_manifest_costs(db, manifest: dict, requirements: str) -> tuple[list[
                      "定制和实施费用按范围评估，AI 使用费另计。")
     else:
         lines.append("- 定制和实施费用按范围评估，AI 使用费另计。")
-    return lines, product_lines
+    return lines, product_lines, _configuration_lines(manifest, selected, pins)
 
 
 def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
@@ -625,9 +634,10 @@ def workflow_reply(
             lines.append(f"\n**后续安排**　{_customer_text(later)}")
 
     products = []
+    configuration = []
     if db is not None and requirements.startswith(_PLAN_HEADER + "\n"):
         try:
-            costs, products = _public_manifest_costs(db, manifest, requirements)
+            costs, products, configuration = _public_manifest_costs(db, manifest, requirements)
             lines.extend(costs)
         except RECOVERABLE_ERRORS as exc:
             raise CatalogLookupUnavailable("方案商品及预算核对暂不可用") from exc
@@ -636,6 +646,9 @@ def workflow_reply(
     lines.append("\n**下一步**　如果方向合适，请点「查看方案与报价」。"
                  "小X会核实现有软件能做哪些事，并列清交付范围和费用，供您决定是否授权实施。")
 
+    # The same read-only configuration is displayed in the website's dedicated
+    # dialog and remains readable in plain-text clients. The v1 handoff is unchanged.
+    lines.extend(configuration)
     # The official chat folds this final section. Plain-text clients still receive the complete plan.
     lines.extend(["", "## 实施明细", ""])
     for number, (step, (action, details)) in enumerate(zip(steps, business_steps), 1):

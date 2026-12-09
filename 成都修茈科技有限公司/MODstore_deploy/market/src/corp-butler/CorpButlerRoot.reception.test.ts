@@ -24,7 +24,13 @@ vi.mock('../composables/agent/useCorpAgentEngine', () => ({
         return
       }
       store.addMessage({ id: 'corp-msg-1', role: 'user', content: question, timestamp: 1 })
-      store.addMessage({ id: 'corp-msg-2', role: 'assistant', content: '您可以先了解考勤整理。', timestamp: 2 })
+      if (question === '食品厂方案') {
+        store.addMessage({ id: 'corp-msg-2', role: 'assistant', timestamp: 2,
+          content: '先试生产批次。\n## 系统配置清单\n\n**系统 MOD**\n- MES 生产执行管理 · 待核实\n\n## 实施明细\n\n1. 核对工单',
+          manifestRequirements: question })
+      } else {
+        store.addMessage({ id: 'corp-msg-2', role: 'assistant', content: '您可以先了解考勤整理。', timestamp: 2 })
+      }
     },
     runIntakeTask: vi.fn(),
   }),
@@ -164,6 +170,39 @@ describe('public reception', () => {
       await revise.trigger('click')
       expect(wrapper.find('.career-advisor-plan').exists()).toBe(false)
       expect(applyAdvisorSummary).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      delete window.XcContactIntake
+      history.replaceState({}, '', originalPath)
+      target.remove()
+    }
+  })
+
+  it('automatically opens the configuration dialog for a new plan and preserves the quote handoff', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.append(target)
+    history.replaceState({}, '', '/solutions.html')
+    const { wrapper, store } = visit()
+    const applyAdvisorSummary = vi.fn(() => true)
+    window.XcContactIntake = { applyDraft: vi.fn(), applyAdvisorSummary } as unknown as XcContactIntake
+    try {
+      await wrapper.get('#career-advisor-input').setValue('食品厂方案')
+      await wrapper.get('#career-advisor-input').trigger('keydown', { key: 'Enter' })
+      await vi.waitFor(() => expect(wrapper.get('dialog').attributes('open')).toBeDefined())
+      expect(wrapper.get('dialog').text()).toContain('MES 生产执行管理')
+      expect(wrapper.get('.career-advisor-bubble .career-advisor-markdown').text()).not.toContain('MES 生产执行管理')
+      await wrapper.get('dialog [aria-label="关闭系统配置"]').trigger('click')
+      expect(wrapper.find('dialog').exists()).toBe(false)
+      await wrapper.get('.career-advisor-bubble .career-configuration-open').trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('dialog').attributes('open')).toBeDefined())
+      await wrapper.get('dialog .career-advisor-send').trigger('click')
+      expect(wrapper.find('dialog').exists()).toBe(false)
+      expect(applyAdvisorSummary).not.toHaveBeenCalled()
+      await wrapper.get('.career-advisor-plan').trigger('submit')
+      expect(applyAdvisorSummary).toHaveBeenCalledWith('食品厂方案', 'workflow')
+      expect(store.messages.at(-1)?.manifestRequirements).toBe('食品厂方案')
     } finally {
       wrapper.unmount()
       delete window.XcContactIntake

@@ -66,6 +66,8 @@
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
+              <button v-if="publicRole === 'x' && configurationFor(msg)" type="button" class="career-advisor-text-action career-configuration-open"
+                @click="openSystemConfiguration(msg)">查看系统配置</button>
               <button v-if="publicRole === 'x' && msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
                 type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">{{ msg.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
               <div v-if="msg.isError && msg.id === failedAdvisorTurn?.reply.id" class="career-advisor-recovery">
@@ -114,6 +116,8 @@
           <template v-if="latestAdvisorReply">
             <h3>{{ latestAdvisorReply.manifestRequirements ? '小X设计的企业解决方案' : '最近咨询建议' }}</h3>
             <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderAdvisorMarkdown(latestAdvisorReply.content, latestAdvisorReply.manifestRequirements)" />
+            <button v-if="configurationFor(latestAdvisorReply)" type="button" class="career-advisor-text-action career-configuration-open"
+              @click="openSystemConfiguration(latestAdvisorReply)">查看系统配置</button>
             <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply)">{{ latestAdvisorReply.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
           </template>
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。小X负责设计业务流程、配置模块和AI员工；您只需确认业务方向和最终报价。</p>
@@ -133,6 +137,18 @@
         </div>
       </aside>
     </section>
+    <dialog v-if="activeRole === 'x' && publicRole === 'x' && configurationMessage" ref="configurationDialog" class="career-configuration-dialog"
+      aria-labelledby="career-configuration-title" @close="configurationMessage = null">
+      <header class="career-configuration-header">
+        <h2 id="career-configuration-title">企业系统配置方案</h2>
+        <button type="button" aria-label="关闭系统配置" @click="closeSystemConfiguration">关闭</button>
+      </header>
+      <div class="career-configuration-body career-advisor-markdown" v-html="renderMarkdown(configurationFor(configurationMessage))" />
+      <footer class="career-configuration-footer">
+        <button type="button" class="career-advisor-text-action" @click="closeSystemConfiguration">继续咨询</button>
+        <button type="button" class="career-advisor-send" @click="reviewConfigurationQuote">查看方案与报价</button>
+      </footer>
+    </dialog>
     <CustomerServiceWorkspace v-if="supportOpened && hasMarketToken" v-show="activeRole === 'c'" embedded :login-href="loginHref">
       <template #role-switch>
         <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
@@ -218,6 +234,7 @@ const advisorPrompts = computed(() => publicRole.value === 'x'
 function selectRole(next: ConsultationRole) {
   if (!isAdvisorPage || next === activeRole.value || agentStore.isLoading) return
   const nextPublicRole = next === 'c' && !hasMarketToken.value ? 'c' : 'x'
+  closeSystemConfiguration()
   if (nextPublicRole !== publicRole.value) {
     publicHistories[publicRole.value] = agentStore.messages.slice()
     stopPublicBinding?.()
@@ -242,6 +259,7 @@ function invalidateSupportOwner() {
   // Never keep authenticated work orders mounted across identity replacement.
   supportOpened.value = false
   hasMarketToken.value = false
+  closeSystemConfiguration()
   publicHistories.x = null
   publicHistories.c = null
   xDraft.value = ''
@@ -264,11 +282,50 @@ const advisorStatus = computed(() => agentStore.isLoading ? '正在回复' : age
 
 // Only the structured proposal reply has a terminal appendix. Ordinary Markdown
 // (including the same heading in an ordinary answer) is displayed as received.
+const configurationMessage = ref<AgentMessage | null>(null)
+const configurationDialog = ref<HTMLDialogElement | null>(null)
+const CONFIGURATION_MARKER = '\n## 系统配置清单\n'
+const DETAILS_MARKER = '\n## 实施明细\n'
+
+function configurationFor(message: AgentMessage | null | undefined): string {
+  if (!message?.manifestRequirements || message.role !== 'assistant' || message.isError
+      || message.isLoading || message.publicHistoryUnverified) return ''
+  const start = message.content.indexOf(CONFIGURATION_MARKER)
+  const end = message.content.indexOf(DETAILS_MARKER, start + CONFIGURATION_MARKER.length)
+  return start >= 0 && end > start ? message.content.slice(start + CONFIGURATION_MARKER.length, end).trim() : ''
+}
+
+async function openSystemConfiguration(message: AgentMessage) {
+  if (publicRole.value !== 'x' || !configurationFor(message)) return
+  configurationMessage.value = message
+  await nextTick()
+  const dialog = configurationDialog.value
+  if (!dialog || dialog.open) return
+  if (typeof dialog.showModal === 'function') {
+    try { dialog.showModal(); if (dialog.open) return } catch { /* fall back for embedded browsers */ }
+  }
+  dialog.setAttribute('open', '')
+  dialog.querySelector<HTMLElement>('button')?.focus()
+}
+
+function closeSystemConfiguration() {
+  const dialog = configurationDialog.value
+  if (dialog?.open && typeof dialog.close === 'function') dialog.close()
+  configurationMessage.value = null
+}
+
+function reviewConfigurationQuote() {
+  const message = configurationMessage.value
+  closeSystemConfiguration()
+  if (message) void reviewAdvisorPlan(message)
+}
+
 function renderAdvisorMarkdown(content: string, manifestRequirements?: string): string {
-  const marker = '\n## 实施明细\n'
+  const marker = DETAILS_MARKER
   const start = manifestRequirements ? content.indexOf(marker) : -1
   if (start < 0) return renderMarkdown(content)
-  const summary = content.slice(0, start)
+  const configStart = content.indexOf(CONFIGURATION_MARKER)
+  const summary = content.slice(0, configStart >= 0 && configStart < start ? configStart : start)
   const detail = content.slice(start + marker.length)
   if (!summary.trim() || !detail.trim()) return renderMarkdown(content)
   return renderMarkdown(summary)
@@ -349,6 +406,7 @@ const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
 
 function clearAdvisor() {
+  closeSystemConfiguration()
   agentStore.clearMessages()
   editingFailureId.value = ''
   advisorDraft.value = ''
@@ -422,9 +480,14 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
   }
   editingFailureId.value = ''
   const request = engineHandleInput(message, retry ? { skipUserInsert: true } : undefined)
+  const pendingId = agentStore.messages.at(-1)?.id
   await nextTick()
   scrollAdvisorLog()
   await request
+  const reply = agentStore.messages.at(-1)
+  if (activeRole.value === 'x' && publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
+    await openSystemConfiguration(reply)
+  }
 }
 // Text greets the visitor only when they engage. The public session is restored before mount.
 let greeted = false
@@ -611,6 +674,15 @@ onBeforeUnmount(() => {
 .career-advisor-markdown table { width: 100%; border-collapse: collapse; }
 .career-advisor-markdown th, .career-advisor-markdown td { border: 1px solid #dfe3e8; padding: 6px; text-align: left; }
 .career-advisor-markdown img { max-width: 100%; height: auto; }
+.career-configuration-open { display: block; margin: 8px 0; font-weight: 650; }
+.career-configuration-dialog { box-sizing: border-box; width: min(640px, calc(100% - 24px)); max-height: 85dvh; padding: 0; border: 1px solid #dfe3e8; border-radius: 12px; color: #24334a; background: #fff; }
+.career-configuration-dialog[open] { display: flex; flex-direction: column; position: fixed; inset: 0; margin: auto; z-index: 20001; }
+.career-configuration-dialog::backdrop { background: rgba(20, 32, 48, .45); }
+.career-configuration-header, .career-configuration-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; border-bottom: 1px solid #e0e6ec; }
+.career-configuration-header h2 { margin: 0; font-size: 18px; }
+.career-configuration-header button { font: inherit; cursor: pointer; background: transparent; border: 0; }
+.career-configuration-body { padding: 16px; overflow-y: auto; min-height: 0; overflow-wrap: anywhere; }
+.career-configuration-footer { border-bottom: 0; border-top: 1px solid #e0e6ec; }
 .advisor-plan-details { margin-top: 12px; border-top: 1px solid #e0e6ec; }
 .advisor-plan-details > summary { padding: 9px 0; color: #24558b; font-weight: 600; cursor: pointer; }
 .advisor-plan-details > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
