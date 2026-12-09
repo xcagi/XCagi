@@ -81,7 +81,7 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
         ).status_code
         == 201
     )
-    if industry in ("建筑工程", "装修设计"):
+    if industry in ("建筑工程", "装修设计", "建材"):
         assert advance(receipts, "R-OTHER", 1).status_code == 409
         assert advance(current, "OTHER", 1).status_code == 200
     assert advance(receipts, "R-OTHER", 1).status_code == 200
@@ -111,7 +111,7 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
         parent = chain[-3]
         assert advance(parent, parent, 1).status_code == 200
         assert advance(parent, parent, 2).status_code == 409  # OTHER is still outstanding.
-        if industry != "建筑工程":
+        if industry not in ("建筑工程", "建材"):
             assert advance(current, "OTHER", 1).status_code == 200
         assert advance(current, "OTHER", 2).status_code == 200
         assert advance(parent, parent, 2).status_code == 200
@@ -243,3 +243,58 @@ def test_renovation_revision_and_receipt_constraints(workspace):
         next(row for row in reopened.get(work).json()["records"] if row["code"] == "W1")["stage"]
         == 2
     )
+
+
+def test_building_delivery_receipts_verified_and_replaceable(workspace):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, base, sections = workspace("建材")
+
+    def create(section, code, **data):
+        return client.post(f"{base}/{section}", json=new_record(sections[section], code, **data))
+
+    def transition(section, code, revision=1, action="advance"):
+        return client.patch(f"{base}/{section}/{code}/{action}", json={"revision": revision})
+
+    assert create("projects", "P1").status_code == 201
+    for code in ("D1", "D2"):
+        assert create("delivery", code, project="P1", erp_ref=code).status_code == 201
+
+    def receipt(code, delivery="D1", evidence="E1"):
+        return create("delivery_receipts", code, delivery=delivery, evidence_ref=evidence)
+
+    first = receipt("R1")
+    assert first.status_code == 201
+    assert receipt("R1").json() == first.json()
+    assert receipt("DUP", evidence=" E1 ").status_code == 409
+    assert transition("delivery_receipts", "R1").status_code == 409
+    assert transition("delivery_receipts", "R1", 2, "cancel").status_code == 409
+    cancelled = transition("delivery_receipts", "R1", action="cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["stage"] == -1
+    assert transition("delivery_receipts", "R1", action="cancel").json() == cancelled.json()
+    assert receipt("R1").json() == cancelled.json()
+    assert transition("delivery", "D1").status_code == 200
+    assert transition("delivery", "D1", 2).status_code == 409  # cancelled is not evidence
+    assert receipt("R2").status_code == 201
+    assert receipt("R3", delivery="D2").status_code == 201
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda code: receipt(code, evidence="E2"), ("A", "B")))
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    winner = next(response.json()["code"] for response in responses if response.status_code == 201)
+    assert transition("delivery_receipts", "R2").status_code == 200
+    assert transition("delivery_receipts", "R2", 2, "cancel").status_code == 409
+    assert transition("delivery", "D1", 2).status_code == 409
+    assert transition("delivery_receipts", winner).status_code == 200
+    assert transition("delivery", "D1", 2).status_code == 200
+    assert transition("delivery_receipts", "R3").status_code == 409
+    assert transition("projects", "P1").status_code == 200
+    assert transition("projects", "P1", 2).status_code == 409
+    assert transition("delivery", "D2").status_code == 200
+    assert transition("delivery_receipts", "R3").status_code == 200
+    assert transition("delivery", "D2", 2).status_code == 200
+    assert transition("projects", "P1", 2).status_code == 200
+    reopened, _, _ = workspace("建材")
+    records = reopened.get(base + "/delivery_receipts").json()["records"]
+    assert {r["code"]: r["stage"] for r in records} == {"R1": -1, "R2": 1, "R3": 1, winner: 1}
+    assert reopened.get(base + "/projects").json()["records"][0]["stage"] == 2
