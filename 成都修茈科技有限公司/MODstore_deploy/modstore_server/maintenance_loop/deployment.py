@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -205,24 +203,7 @@ def _emit_deploy_callback(
     payload: Dict[str, Any],
     action_id: Optional[str] = None,
 ) -> None:
-    """Fail-open 调用 FHD autonomy deploy_callback（或等价 ingest HTTP）。"""
-    try:
-        autonomy_scripts = Path(__file__).resolve().parents[4] / "FHD" / "scripts" / "autonomy"
-        candidates = [
-            autonomy_scripts,
-            Path(os.environ.get("XCAGI_FHD_RUNTIME_ROOT", "")) / "scripts" / "autonomy",
-            Path(__file__).resolve().parents[3] / "FHD" / "scripts" / "autonomy",
-        ]
-        for candidate in candidates:
-            if candidate and (candidate / "autonomy_callback.py").is_file():
-                if str(candidate) not in sys.path:
-                    sys.path.insert(0, str(candidate))
-                callback_module = importlib.import_module("autonomy_callback")
-                deploy_callback = callback_module.deploy_callback
-                deploy_callback(phase, payload, source="self_maintenance", action_id=action_id)
-                return
-    except RECOVERABLE_ERRORS:
-        config.logger.debug("deploy_callback import path failed", exc_info=True)
+    """Send deployment receipts only to the configured approval ledger."""
     base_url = (os.environ.get("FHD_API_BASE_URL") or "").strip()
     token = (
         os.environ.get("AUTONOMY_WEBHOOK_TOKEN")
@@ -240,13 +221,15 @@ def _emit_deploy_callback(
         body["action_id"] = action_id
     try:
         with httpx.Client(timeout=10.0) as client:
-            client.post(
+            response = client.post(
                 f"{base_url.rstrip('/')}/api/ops/autonomy/actions/ingest",
                 headers={"X-Autonomy-Token": token, "Content-Type": "application/json"},
                 json=body,
             )
+            if not 200 <= response.status_code < 300:
+                config.logger.warning("deploy_callback rejected: HTTP %s", response.status_code)
     except RECOVERABLE_ERRORS:
-        config.logger.debug("deploy_callback HTTP fallback failed", exc_info=True)
+        config.logger.debug("deploy_callback HTTP failed", exc_info=True)
 
 
 def _record_verified_deploy_employee_metric(
