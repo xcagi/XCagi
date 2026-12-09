@@ -105,4 +105,18 @@ describe('QR polling ownership', () => {
     expect(state.errorMessage.value).toBe('login.errQrExpired')
     expect(state.qrPollTimer.value).toBeNull()
   })
+
+  it('rejects an expired response even before the next timer tick', async () => {
+    const { qr, state, completeLoginSuccess } = fixture()
+    const slow = deferred<{ data: { status: string } }>()
+    poll.mockReturnValueOnce(slow.promise)
+    await qr.startQrLogin()
+    const previous = qr.pollQrStatus()
+    state.qrExpiresAt.value = Math.floor(Date.now() / 1000)
+    slow.resolve({ data: { status: 'confirmed' } })
+    await previous
+    expect(completeLoginSuccess).not.toHaveBeenCalled()
+    expect(state.errorMessage.value).toBe('login.errQrExpired')
+    expect(state.qrPollTimer.value).toBeNull()
+  })
 })

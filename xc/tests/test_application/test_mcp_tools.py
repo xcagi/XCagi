@@ -1213,3 +1213,60 @@ async def test_oauth_refresh_cancellation_releases_only_own_invocation(
         assert len(calls) == 1
     assert not client._TOKEN_REFRESHES
     client._TOKEN_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_oauth_refresh_drops_cancelled_and_timed_out_waiters(
+    monkeypatch, isolated_oauth_client
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.infrastructure.mcp import client
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+    config = mcp_config.McpServerConfig(
+        name="waiter-cleanup", transport="http", url="https://example.invalid/mcp",
+        auth={"token_url": "https://example.invalid/token", "scope": "read"},
+    )
+
+    async def post(self, url, **kwargs):
+        calls.append(url)
+        started.set()
+        await release.wait()
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"access_token": "fixture", "expires_in": 300},
+        )
+
+    monkeypatch.setattr("httpx.AsyncClient.post", post)
+    client._TOKEN_CACHE.clear()
+    owner = asyncio.create_task(client._oauth_header(config))
+    try:
+        await started.wait()
+        flight = next(iter(client._TOKEN_REFRESHES.values()))
+        for _ in range(4):
+            waiters = [asyncio.create_task(client._oauth_header(config)) for _ in range(25)]
+            await asyncio.sleep(0)
+            assert len(flight) == 25
+            for waiter in waiters:
+                waiter.cancel()
+            results = await asyncio.gather(*waiters, return_exceptions=True)
+            assert all(isinstance(result, asyncio.CancelledError) for result in results)
+            assert not flight
+        monkeypatch.setattr(client, "remaining_invocation_seconds", lambda _: 0.001)
+        for _ in range(20):
+            with pytest.raises(client.McpClientError, match="等待超时"):
+                await client._oauth_header(config)
+            assert not flight
+        assert not owner.done()
+        release.set()
+        assert await owner == {"Authorization": "Bearer fixture"}
+        assert len(calls) == 1
+        assert not client._TOKEN_REFRESHES
+    finally:
+        release.set()
+        await asyncio.gather(owner, return_exceptions=True)
+        client._TOKEN_CACHE.clear()

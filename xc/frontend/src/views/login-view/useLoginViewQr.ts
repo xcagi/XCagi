@@ -69,6 +69,11 @@ export function useLoginViewQr(
     try {
       const res = await authApi.pollAuthQr(qrId.value, qrPollSecret.value, { signal: current.controller.signal })
       if (cycle !== current) return
+      if (qrExpiresAt.value <= Math.floor(Date.now() / 1000)) {
+        stopQrPoll()
+        errorMessage.value = t('login.errQrExpired')
+        return
+      }
       const data = (res as { data?: Record<string, unknown> }).data || {}
       if (data.status === 'confirmed') {
         stopQrPoll()
