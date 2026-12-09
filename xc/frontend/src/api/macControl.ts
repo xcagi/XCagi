@@ -38,7 +38,7 @@ async function json<T>(path: string, options: RequestInit = {}): Promise<T> {
 const base = '/api/xcmax/admin/mac-control'
 export const readFleet = (signal?: AbortSignal) => json<Fleet>(`${base}/fleet`, { signal })
 export const readTasks = (signal?: AbortSignal) => json<{ tasks: ControlTask[] }>(`${base}/tasks`, { signal })
-export const readTask = (id: string, after = 0, signal?: AbortSignal, before?: number) => json<{ task: ControlTask; cursor?: number; events: ControlEvent[]; has_previous?: boolean; has_more?: boolean }>(`${base}/tasks/${encodeURIComponent(id)}?${before === undefined ? `after=${after}` : `before=${before}`}`, { signal })
+export const readTask = (id: string, after = 0, signal?: AbortSignal, before?: number, eventLimit?: number) => json<{ task: ControlTask; cursor?: number; events: ControlEvent[]; has_previous?: boolean; has_more?: boolean }>(`${base}/tasks/${encodeURIComponent(id)}?${before === undefined ? `after=${after}` : `before=${before}`}${eventLimit === undefined ? '' : `&event_limit=${eventLimit}`}`, { signal })
 export async function lookupControlRequest(requestKey: string): Promise<ControlTask | null> {
   const query = new URLSearchParams({ request_key: requestKey })
   const receipt = await json<{ success: boolean; request_key: string; task: ControlTask | null }>(`${base}/task-requests?${query}`, { method: 'GET', cache: 'no-store' })

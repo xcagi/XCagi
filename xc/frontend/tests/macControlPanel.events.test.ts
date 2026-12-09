@@ -10,8 +10,8 @@ const task = (id = 'history') => ({ id, state: 'running', request: { message: `�
 const rows = (count: number, start = 1) => Array.from({ length: count }, (_, i) => ({ id: start + i, state: 'running', created_at: start + i, detail: { receipt: `original-${start + i}` } }))
 let history = rows(0)
 let wrapper: VueWrapper | undefined
-function page(id: string, after = 0, _signal?: AbortSignal, before?: number) {
-  const events = before === undefined ? history.filter(e => e.id > after).slice(0, 200) : history.filter(e => e.id < before).slice(-200)
+function page(id: string, after = 0, _signal?: AbortSignal, before?: number, eventLimit = 200) {
+  const events = before === undefined ? history.filter(e => e.id > after).slice(0, eventLimit) : history.filter(e => e.id < before).slice(-eventLimit)
   return { task: task(id), events, cursor: events.at(-1)?.id ?? after,
     has_previous: !!events.length && history.some(e => e.id < events[0].id),
     has_more: !!events.length && history.some(e => e.id > events.at(-1)!.id) }
@@ -137,4 +137,30 @@ it('retires a held history page on KeepAlive deactivation, then isolates the nex
   expect(state(panel).events).toEqual([])
   expect(state(panel).eventHasPrevious).toBe(false); expect(state(panel).eventHasMore).toBe(false)
   expect(panel.find('.detail').exists()).toBe(false)
+})
+
+it.each([1000, 10000])('probes at most one event per full-page refresh for %i records without skipping the next page', async count => {
+  const panel = await open(count)
+  const original = state(panel).events
+  for (let tick = 0; tick < 30; tick++) { vi.advanceTimersByTime(15000); await flushPromises() }
+  expect(api.readTask.mock.calls.slice(1).map(call => [call[1], call[4]])).toEqual(Array.from({ length: 30 }, () => [200, 1]))
+  expect(state(panel).events).toBe(original)
+  expect(state(panel).eventHasMore).toBe(true)
+  await button(panel, '后续事件').trigger('click'); await flushPromises()
+  expect(api.readTask.mock.lastCall?.[4]).toBeUndefined()
+  expect(state(panel).events.map((e: { id: number }) => e.id)).toEqual(rows(200, 201).map(e => e.id))
+})
+
+it('detects later events on a full last page and tolerates an older server ignoring the probe limit', async () => {
+  const panel = await open(200)
+  const original = state(panel).events
+  await panel.get('header button').trigger('click'); await flushPromises()
+  expect(state(panel).eventHasMore).toBe(false)
+  history = rows(401)
+  api.readTask.mockResolvedValueOnce(page('history', 200))
+  await panel.get('header button').trigger('click'); await flushPromises()
+  expect(state(panel).eventHasMore).toBe(true)
+  expect(state(panel).events).toBe(original)
+  await button(panel, '后续事件').trigger('click'); await flushPromises()
+  expect(state(panel).events[0].id).toBe(201)
 })

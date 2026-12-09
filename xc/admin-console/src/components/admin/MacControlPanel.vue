@@ -143,11 +143,20 @@ async function inspect(id: string, direction: 'refresh' | 'previous' | 'next' = 
   const replace = !sameTask || direction !== 'refresh'
   const before = sameTask && direction === 'previous' ? existing[0]?.id : undefined
   const after = sameTask && direction !== 'previous' ? existing.at(-1)?.id || 0 : 0
+  const fullPage = !replace && existing.length >= 200
   eventLoading.value = true
   try {
-    const detail = await readTask(id, after, controller.signal, before)
+    const detail = fullPage
+      ? await readTask(id, after, controller.signal, before, 1)
+      : await readTask(id, after, controller.signal, before)
     if (request !== detailRequest || !observing || controller.signal.aborted) return
     selected.value = detail.task
+    if (fullPage) {
+      // Keep the displayed cursor: the user can still read the entire next page.
+      eventHasMore.value = detail.events.some(event => event.id > after) || detail.has_more === true
+      error.value = ''
+      return
+    }
     const additions: ControlEvent[] = []
     if (detail.events.length) {
       const known = new Set(replace ? [] : existing.map(event => event.id))
