@@ -1,8 +1,10 @@
 <script setup lang="ts">
 // 拆分自 CatalogDetailView.vue 模板（原第 6–59 行）；模板逐字迁移，事件改为 emits，行为不变。
+import { computed } from 'vue'
+import { systemModIconUrl } from '../../../../../../xc/frontend/src/utils/systemModIcon'
 import { getArtifactLabel, complianceStatusLabel, ipRiskLabel, licenseScopeLabel, originTypeLabel, type CatalogItemDetail } from './catalogDetailTypes'
 
-defineProps<{
+const props = defineProps<{
   item: CatalogItemDetail
   productAvatarLetter: string
   qualityVisible: boolean
@@ -12,6 +14,11 @@ defineProps<{
   delisting: boolean
   isAdmin: boolean
 }>()
+
+const iconUrl = computed(() => systemModIconUrl(props.item))
+function hideIcon(event: Event) {
+  if (event.target instanceof HTMLImageElement) event.target.style.display = 'none'
+}
 
 defineEmits<{
   (e: 'download'): void
@@ -23,7 +30,10 @@ defineEmits<{
 <template>
   <header class="detail-hero">
     <div class="detail-hero__main">
-      <div class="detail-hero__avatar" aria-hidden="true">{{ productAvatarLetter }}</div>
+      <div class="detail-hero__avatar" aria-hidden="true">
+        {{ productAvatarLetter }}
+        <img v-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" @error="hideIcon" />
+      </div>
       <div class="detail-hero__body">
         <div class="detail-hero__title-row">
           <h1 class="detail-hero__title">{{ item.name }}</h1>
