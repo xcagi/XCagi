@@ -314,6 +314,23 @@ it('fills an unconfirmed live advisor draft, accepts factual revisions and prote
     expect(industry.value).toBe('仓储')
     expect(role.value).toBe('')
     expect(form.querySelector<HappyInput>('[name="extraNote"]')!.value).toBe('')
+    expect(bridge.getAdvisorManualFacts?.()).toEqual({ roleSummary: '' })
+    for (const [key, value] of Object.entries({
+      industry: '食品仓储', name: '测试员', phone: '12345', email: 'test@example.com', extraNote: '原始方案',
+    })) {
+      const input = form.querySelector<HappyInput>(`[name="${key}"]`)!
+      input.value = value
+      input.dispatchEvent(new browser.Event('input', { bubbles: true }))
+    }
+    const direction = form.querySelector<HappyInput>('[name="direction"]')!
+    direction.checked = true
+    direction.dispatchEvent(new browser.Event('change', { bubbles: true }))
+    const privacy = form.querySelector<HappyInput>('[name="privacyAgreed"]')!
+    privacy.checked = true
+    privacy.dispatchEvent(new browser.Event('change', { bubbles: true }))
+    expect(bridge.getAdvisorManualFacts?.()).toEqual({
+      roleSummary: '', industry: '食品仓储', directions: [direction.value],
+    })
   } finally {
     await browser.happyDOM.close()
   }

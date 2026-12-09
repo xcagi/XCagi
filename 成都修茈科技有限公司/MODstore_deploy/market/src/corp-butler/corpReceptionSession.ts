@@ -11,6 +11,16 @@ type Conversation = {
   advisor: AgentMessage[]
   handoff: string
   greeted: boolean
+  intake?: Record<string, unknown>
+}
+
+declare global {
+  interface Window {
+    XcAdvisorIntakeSession?: {
+      read: () => Record<string, unknown> | undefined
+      write: (draft?: Record<string, unknown>) => void
+    }
+  }
 }
 
 export const MAX_PUBLIC_MESSAGES = 30
@@ -105,6 +115,8 @@ function read(): Conversation {
       if (record?.owner === owner) {
         return {
           owner,
+          ...(record.intake && typeof record.intake === 'object' && !Array.isArray(record.intake)
+            ? { intake: record.intake } : {}),
           reception: restoredMessages(record.reception, record.format, false),
           advisor: restoredMessages(record.advisor, record.format, true),
           greeted: record.greeted === true,
@@ -118,7 +130,7 @@ function read(): Conversation {
 }
 
 function write(conversation: Conversation) {
-  if (conversation.greeted || conversation.reception.length || conversation.advisor.length || conversation.handoff) {
+  if (conversation.greeted || conversation.reception.length || conversation.advisor.length || conversation.handoff || conversation.intake) {
     sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify({ ...conversation, format: 3 }))
   } else {
     sessionStorage.removeItem(RECEPTION_SESSION_KEY)
@@ -178,12 +190,38 @@ export function bindCorpReceptionSession(store: ReturnType<typeof useAgentStore>
     return
   }
 
+  // The static questionnaire shares this tab's existing account-bound conversation.
+  // Capture the owner so a delayed form update cannot write into a new login.
+  const intakeSession: NonNullable<Window['XcAdvisorIntakeSession']> = {
+    read() {
+      try {
+        if (store.canOpenPanel && getOwner() === owner) return read().intake
+      } catch { /* Storage is optional. */ }
+    },
+    write(draft) {
+      try {
+        if (!store.canOpenPanel || getOwner() !== owner) return
+        const record = read()
+        record.intake = draft
+        write(record)
+      } catch { /* The visitor can continue with the in-memory form. */ }
+    },
+  }
+  window.XcAdvisorIntakeSession = intakeSession
+  window.dispatchEvent(new Event('xc-advisor-intake-session-ready'))
+
   const update = (clear: boolean) => {
     try {
       const record = read()
       if (record.owner !== owner || !store.canOpenPanel) return
       record[channel] = clear ? [] : publicMessages(store.messages)
-      if (clear) record.handoff = ''
+      if (clear) {
+        record.handoff = ''
+        if (channel === 'advisor') {
+          delete record.intake
+          window.dispatchEvent(new Event('xc-advisor-intake-clear'))
+        }
+      }
       write(record)
     } catch { /* Continue in-memory when sessionStorage is full or disabled. */ }
   }
@@ -213,6 +251,7 @@ export function bindCorpReceptionSession(store: ReturnType<typeof useAgentStore>
   window.addEventListener('storage', storageChanged)
   window.addEventListener('pageshow', restoreFromBackForwardCache)
   return () => {
+    if (window.XcAdvisorIntakeSession === intakeSession) delete window.XcAdvisorIntakeSession
     stopWatch()
     stopActions()
     window.removeEventListener(RECEPTION_OWNER_KEY, verifyOwner)

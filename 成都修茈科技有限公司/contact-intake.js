@@ -27,18 +27,19 @@ async function solutionContactRequestId(formName, payload) {
   return record.id
 }
 
-function showSolutionContactReceipt(element, data) {
+function showSolutionContactReceipt(element, data, solution = false) {
   if (data?.ok !== true || !Number.isSafeInteger(data.id) || data.id <= 0 ||
       data.audit_code !== 'XC-' + String(data.id).padStart(6, '0')) {
     throw new Error('未能核对需求回执。请保留当前内容并重试。')
   }
   element.textContent = '已收到需求，审核码 ' + data.audit_code + '。请保存此码，方便与客服核对进度。'
   const link = document.createElement('a')
-  link.href = '/market/deliveries'
-  link.textContent = '登录市场查看已获批的企业方案'
+  link.href = solution ? '/market/deliveries?solution=' + data.id : '/market/deliveries'
+  link.textContent = solution ? '登录市场查看需求追问及企业方案' : '登录市场查看已获批的企业方案'
   element.append(' ', link)
   element.hidden = false
   element.classList.add('visible')
+  if (solution) window.dispatchEvent(new CustomEvent('xc-solution-received', { detail: data.id }))
 }
 
 function solutionContactCsrfToken() {
@@ -88,7 +89,7 @@ function initQuickContactForm() {
       })
       const data = await response.json().catch(() => null)
       if (!response.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : '提交失败，请稍后重试。')
-      showSolutionContactReceipt(success, data)
+      showSolutionContactReceipt(success, data, payload.source === 'solutions')
       form.hidden = true
     } catch (cause) {
       error.textContent = cause instanceof Error ? cause.message : '连接中断，请重新提交以核对原需求。'
@@ -140,6 +141,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   let lastAdvisorSummary = null
   let useReviewedWorkflow = false
   let advisorPrefillGeneration = 0
+  const advisorPrefillFields = ['userRole', 'industry', 'roleSummary', 'primaryGoal', 'directions',
+    'manualSteps', 'painGoals', 'sampleDesc', 'company', 'timeline', 'budget',
+    'needIntegration', 'integrationNote']
+  const advisorBusinessFields = [...advisorPrefillFields, 'desktopOs', 'needMobile']
   const liveAdvisorValues = new Map()
   const liveAdvisorTouched = new Set()
   const rememberManualAdvisorEdit = (event) => {
@@ -148,6 +153,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   form.addEventListener('input', rememberManualAdvisorEdit)
   form.addEventListener('change', rememberManualAdvisorEdit)
+  const initialState = { ...state }
+  let intakeSession
+  let draftTimer
+  let lastSavedDraft
   let stepIndex = 0
   const csIntake = { active: false, uid: null, token: '' }
 
@@ -199,6 +208,71 @@ document.addEventListener('DOMContentLoaded', async () => {
     syncFieldsFromState()
   }
 
+  function saveBusinessDraft() {
+    window.clearTimeout(draftTimer)
+    if (!intakeSession || isSubmitted()) return
+    syncStateFromFields()
+    const fields = {}
+    for (const key of advisorBusinessFields) {
+      const value = state[key]
+      const manual = liveAdvisorTouched.has(key)
+      if (!manual && !(Array.isArray(value) ? value.length : value)) continue
+      const live = liveAdvisorValues.get(key) === JSON.stringify(value)
+      fields[key] = { value, source: manual ? 'manual' : live ? 'advisor' : 'form' }
+    }
+    const summary = useReviewedWorkflow || state.extraNote === lastAdvisorSummary ? lastAdvisorSummary : null
+    const draft = Object.keys(fields).length || summary
+      ? { fields, ...(summary ? { summary, workflow: useReviewedWorkflow } : {}) }
+      : undefined
+    const serialized = JSON.stringify(draft)
+    if (serialized !== lastSavedDraft) {
+      intakeSession.write(draft)
+      lastSavedDraft = serialized
+    }
+  }
+
+  function attachBusinessDraft() {
+    if (intakeSession || !window.XcAdvisorIntakeSession) return
+    intakeSession = window.XcAdvisorIntakeSession
+    const draft = intakeSession.read()
+    if (!draft || !draft.fields || typeof draft.fields !== 'object') return
+    // This allowlist excludes contact identity, signed case data and privacy consent.
+    syncStateFromFields()
+    for (const key of advisorBusinessFields) {
+      const entry = draft.fields[key]
+      if (!entry || liveAdvisorTouched.has(key)) continue
+      const value = entry.value
+      if (key === 'directions' ? !Array.isArray(value) || !value.every(v => typeof v === 'string')
+        : typeof value !== typeof initialState[key]) continue
+      state[key] = value
+      if (entry.source === 'manual') liveAdvisorTouched.add(key)
+      else if (entry.source === 'advisor') liveAdvisorValues.set(key, JSON.stringify(value))
+    }
+    if (typeof draft.summary === 'string' && draft.summary.trim() &&
+        Array.from(draft.summary).length <= maxAdvisorNoteCharacters && !liveAdvisorTouched.has('extraNote')) {
+      lastAdvisorSummary = draft.summary
+      useReviewedWorkflow = draft.workflow === true
+      if (!useReviewedWorkflow) state.extraNote = lastAdvisorSummary
+    }
+    syncFieldsFromState()
+    updateUi()
+  }
+
+  function clearBusinessDraft() {
+    window.clearTimeout(draftTimer)
+    advisorPrefillGeneration += 1
+    syncStateFromFields()
+    for (const key of advisorBusinessFields) state[key] = initialState[key]
+    if (state.extraNote === lastAdvisorSummary) state.extraNote = ''
+    lastAdvisorSummary = null
+    useReviewedWorkflow = false
+    liveAdvisorValues.clear()
+    liveAdvisorTouched.clear()
+    lastSavedDraft = undefined
+    syncFieldsFromState()
+    updateUi()
+  }
+
   function applyAdvisorSummary(summary, kind) {
     const text = typeof summary === 'string' ? summary.trim() : ''
     const note = form.elements.extraNote
@@ -215,6 +289,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     lastAdvisorSummary = text
     advisorPrefillGeneration += 1
     useReviewedWorkflow = advisorOwnsPlan
+    saveBusinessDraft()
     revealContactPanel('#full-inquiry')
     const notice = document.getElementById('advisor-intake-notice')
     if (notice) {
@@ -266,15 +341,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       const draft = await loadDraft()
       if (!current()) return
       syncStateFromFields()
-      const allowed = ['userRole', 'industry', 'roleSummary', 'primaryGoal', 'directions',
-        'manualSteps', 'painGoals', 'sampleDesc', 'company', 'timeline', 'budget',
-        'needIntegration', 'integrationNote']
       const patch = {}
       const roleSummary = advisorRoleSummary(draft)
-      for (const key of allowed) {
+      for (const key of advisorPrefillFields) {
         const present = Array.isArray(state[key]) ? state[key].length > 0 : Boolean(state[key])
         const owned = live && liveAdvisorValues.has(key) && liveAdvisorValues.get(key) === JSON.stringify(state[key])
-        if (touched.has(key) || (live && liveAdvisorTouched.has(key)) || (present && !owned)) continue
+        if (touched.has(key) || liveAdvisorTouched.has(key) || (present && !owned)) continue
         const value = key === 'roleSummary' ? roleSummary : draft?.[key]
         if (live && JSON.stringify(value) === JSON.stringify(state[key])) continue
         if (key === 'directions') {
@@ -583,6 +655,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function updateChecklist() {
     syncStateFromFields()
+    if (intakeSession && !isSubmitted()) {
+      window.clearTimeout(draftTimer)
+      draftTimer = window.setTimeout(saveBusinessDraft, 180)
+    }
     const done = {
       profile: !!state.userRole && state.roleSummary.length >= 4,
       problem: !!state.primaryGoal,
@@ -1129,7 +1205,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!el) return
     if (item.kind === 'select') {
       el.value = String(val || '').trim()
-      el.dispatchEvent(new Event('change', { bubbles: true }))
       applyDraftKeyToState(draft, item.key)
       pulseAiField(el)
       await delay(260)
@@ -1602,7 +1677,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       if (res.ok) {
         const data = await res.json().catch(() => null)
-        showSolutionContactReceipt(success, data)
+        showSolutionContactReceipt(success, data, payload.source === 'solutions')
+        window.clearTimeout(draftTimer)
+        intakeSession?.write(undefined)
         form.querySelector('.intake-wizard-body')?.classList.add('is-submitted')
         form.querySelector('.intake-wizard-actions')?.setAttribute('hidden', '')
         syncAiAssistUi()
@@ -1728,6 +1805,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   })
 
+  if (!signedIntake && document.getElementById('xc-career-advisor')) {
+    attachBusinessDraft()
+    window.addEventListener('xc-advisor-intake-session-ready', attachBusinessDraft)
+    window.addEventListener('xc-advisor-intake-clear', clearBusinessDraft)
+    window.addEventListener('pagehide', saveBusinessDraft)
+  }
+
   const csrfOk = await ensureCsrfCookie()
   if (!csrfOk && apiError) {
     apiError.textContent = '会话初始化未完成，提交前请刷新页面（Cmd+Shift+R）。'
@@ -1740,6 +1824,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   form.dataset.intakeReady = 'true'
 
   window.XcContactIntake = {
+    getAdvisorManualFacts: () => {
+      if (signedIntake || csIntake.active || isSubmitted()) return {}
+      syncStateFromFields()
+      return Object.fromEntries(advisorBusinessFields.filter(key => liveAdvisorTouched.has(key))
+        .map(key => [key, key === 'directions' ? [...state.directions] : state[key]]))
+    },
     applyAdvisorSummary,
     prefillAdvisorDraft,
     prefillLiveAdvisorDraft: (loadDraft) => prefillAdvisorDraft(loadDraft, true),

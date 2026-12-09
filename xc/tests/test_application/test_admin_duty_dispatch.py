@@ -338,8 +338,10 @@ def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_ru
                 "requirements_sha256": "a" * 64, "requirements": "试点库存核对"}
     state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
     prior = None
-    for stage in ("service", "partner"):
-        params = selected_task({**original, "status": stage, "customer_service_run_id": prior,
+    for stage in ("partner_intake", "service", "partner"):
+        form = {"流程步骤": "核对库存后登记", "系统对接": "无需对接"}
+        params = selected_task({**original, "status": stage, "known_fields": ["integration"],
+                                "confirmed_questionnaire": form, "brief_questionnaire": form, "customer_service_run_id": prior,
                                 "review": {"scope": "核对库存", "acceptance": "十条相符", "dependencies": "业务数据"}})
         state.receipts.clear()
         state.actions = [{"tool_id": "employee", "action": "execute", "call_id": stage, "params": params}]
@@ -368,7 +370,9 @@ def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_ru
         read = dispatch_or_read(params, context)
         assert read["status"] == "employee_read" and read["child_run_id"] == child.run_id, read
         assert dispatch_or_read(params, context) == read
-        if stage == "service":
+        if stage == "partner_intake":
+            assert read["missing_fields"] == ["schedule"]
+        elif stage == "service":
             prior = child.run_id
         else:
             assert "十条相符" in read["assessment"]

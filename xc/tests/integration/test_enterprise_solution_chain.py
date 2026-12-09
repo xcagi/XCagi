@@ -149,9 +149,11 @@ def test_one_original_order_from_contact_to_desktop(
         request = response.request
         if request.method != "POST" or not request.url.path.endswith("/progress"):
             return
-        employee = json.loads(request.content).get("employee_id")
-        if response.is_success and employee and employee not in dropped_receipts:
-            dropped_receipts.add(employee)
+        receipt = json.loads(request.content)
+        employee = receipt.get("employee_id")
+        key = (employee, "missing_fields" in receipt)
+        if response.is_success and employee and key not in dropped_receipts:
+            dropped_receipts.add(key)
             raise httpx.ReadError("test disconnect after the receipt committed", request=request)
 
     def local_client(**options):
@@ -203,6 +205,7 @@ def test_one_original_order_from_contact_to_desktop(
                     "name": "验收客户",
                     "email": "customer@example.invalid",
                     "message": draft["manifest_requirements"],
+                    "questionnaire": "【修茈科技 · 客户需求问卷】\n■ 时间与对接\n系统对接：需要（金蝶）",
                     "privacy_agreed": True,
                     "source": "solutions",
                     "request_id": str(uuid4()),
@@ -213,39 +216,25 @@ def test_one_original_order_from_contact_to_desktop(
         assert sid > 0 and order.startswith("WO-")
 
         selected_task = host_api.selected_task
+        tasks = {}
 
-        def model_action_for_requested_employee(original):
+        def remember_original_task(original):
             assert original["work_order_id"] == order
             task = selected_task(original)
-            state.actions = [
-                {
-                    "tool_id": "employee",
-                    "action": "execute",
-                    "call_id": original["status"],
-                    "params": task,
-                }
-            ]
+            tasks[original["status"]] = task
             return task
 
-        monkeypatch.setattr(host_api, "selected_task", model_action_for_requested_employee)
-        advance = f"/local/solution-receptions/{sid}/advance"
-        review = {
-            "scope": "查询入库样品的产品型号",
-            "acceptance": "给出样品 LEAD-X17 的产品记录",
-            "dependencies": "库管提供样品编号",
-        }
-        workers = []
-        for body, expected in ((None, "awaiting_review"), (review, "assessed")):
+        def run_parent(parent_id, stage):
             state.receipts.clear()
-            ack = _ok(operator.post(advance, json=body))
-            parent_id = ack["parent_run_id"]
-            assert ack["work_order_id"] == order
+            state.actions = [{"tool_id": "employee", "action": "execute",
+                              "call_id": stage, "params": tasks[stage]}]
             drain_original(state, parent_id, monkeypatch)
             assert state.receipts, state.repository.get(parent_id).final_output
             pending = state.receipts[0]
             assert pending.get("pending_approval")
-            child = state.repository.get(pending["run_id"])
-            waiting = _ok(operator.post(advance))
+            return state.repository.get(pending["run_id"])
+
+        def approve_employee(waiting, child):
             assert waiting["status"] == "awaiting_employee_approval"
             assert waiting["approval_run_id"] == child.run_id
             run_url = f"/api/agent/runs/{child.run_id}"
@@ -256,15 +245,56 @@ def test_one_original_order_from_contact_to_desktop(
             )
             assert decision.status_code in (200, 202), decision.text
             completed = drain_original(state, child.run_id, monkeypatch)
+            assert completed.tool_calls, completed.final_output
             assert completed.tool_calls[0].metadata["verification"]["accepted"]
-            workers.append(child.run_id)
-            interrupted = operator.post(advance)
-            assert interrupted.status_code == 503
-            assert len(dropped_receipts) == len(workers)
-            stage = _ok(operator.post(advance))
-            assert stage["status"] == expected and stage["work_order_id"] == order
-        assert len(set(workers)) == 2
+
+        monkeypatch.setattr(host_api, "selected_task", remember_original_task)
+        advance = f"/local/solution-receptions/{sid}/advance?parallel_intake=true"
         base = "/api/enterprise-solutions"
+        followup = f"{base}/{sid}/followup"
+        assert _ok(market.get(followup, headers=customer))["status"] == "waiting"
+        ack = _ok(operator.post(advance))
+        assert ack["work_order_id"] == ack["intake_review"]["work_order_id"] == order
+        assert ack["parent_run_id"] != ack["intake_review"]["parent_run_id"]
+        assert tasks["partner_intake"]["input"]["confirmed_questionnaire"] == {"系统对接": "需要（金蝶）"}
+        # Both original parents exist before either worker is approved.
+        service = run_parent(ack["parent_run_id"], "service")
+        intake = run_parent(ack["intake_review"]["parent_run_id"], "partner_intake")
+        waiting = _ok(operator.post(advance))
+        assert waiting["approval_run_id"] == service.run_id
+        approve_employee(waiting["intake_review"], intake)
+        assert operator.post(advance).status_code == 503  # receipt committed, transport lost
+        next_state = _ok(operator.post(advance))
+        assert next_state["intake_review"]["child_run_id"] == intake.run_id
+        assert next_state["approval_run_id"] == service.run_id
+
+        answers = {"schedule": "下月试点", "sample": "入库样例 LEAD-X17"}
+        questions = _ok(market.get(followup, headers=customer))
+        assert questions["status"] == "questions" and set(questions["fields"]) == set(answers)
+        answered = _ok(market.post(followup, json={"answers": answers}, headers=customer))
+        assert answered["status"] == "answered" and answered["answers"] == answers
+        assert _ok(market.post(followup, json={"answers": answers}, headers=customer)) == answered
+        approve_employee(next_state, service)
+        assert operator.post(advance).status_code == 503
+        ready = _ok(operator.post(advance))
+        assert ready["status"] == "awaiting_review" and ready["customer_answers"] == answers
+        review = {
+            "scope": "查询入库样品的产品型号",
+            "acceptance": "给出样品 LEAD-X17 的产品记录",
+            "dependencies": "库管提供样品编号",
+        }
+        formal = _ok(operator.post(advance, json=review))
+        assert tasks["partner"]["input"]["customer_answers"] == answers
+        assert tasks["partner"]["input"]["confirmed_questionnaire"] == {"系统对接": "需要（金蝶）"}
+        assert tasks["partner"]["input"]["customer_service_run_id"] == service.run_id
+        partner = run_parent(formal["parent_run_id"], "partner")
+        approve_employee(_ok(operator.post(advance)), partner)
+        assert operator.post(advance).status_code == 503
+        assessed = _ok(operator.post(advance))
+        assert assessed["status"] == "assessed" and assessed["work_order_id"] == order
+        assert len(dropped_receipts) == 3
+        workers = [service.run_id, partner.run_id]
+        assert len(set([*workers, intake.run_id])) == 3
         management = f"{base}/admin/{sid}"
         case = _ok(market.get(management, headers=admin))
         assert case["manifest_draft"] == proposal
@@ -393,4 +423,4 @@ def test_one_original_order_from_contact_to_desktop(
         assert call.metadata["child_verification"]["report_sha256"] == proof["report_sha256"]
         assert str(proof["scope"]["tenant_id"]) == str(tenant)
         assert [(item["model_number"], item["quantity"]) for item in child_call.output["data"]] == [("LEAD-X17", 17)]
-        assert completed.status == "completed", completed.final_output
+        assert completed.status == "completed", json.dumps(completed.final_output, ensure_ascii=False, default=str)

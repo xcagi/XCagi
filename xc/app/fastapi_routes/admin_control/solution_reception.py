@@ -47,7 +47,7 @@ async def _market(sid: int, body: dict) -> dict:
 
 
 @router.post("/local/solution-receptions/{sid}/advance")
-async def advance(sid: int, request: Request, review: ScopeReview | None = None):
+async def advance(sid: int, request: Request, review: ScopeReview | None = None, parallel_intake: bool = False):
     require_execution_host(request)
     context = request_runtime_context(request)
     if not platform_employee_actor(context):
@@ -56,18 +56,52 @@ async def advance(sid: int, request: Request, review: ScopeReview | None = None)
         raise HTTPException(400, "需求单号无效。")
     actor = canonical_digest([desktop_installation_id(), context["user_id"], context.get("tenant_id") or ""])
     body = {"actor": actor}
+    if parallel_intake:
+        body["include_intake"] = True
+
+    async def advance_task(state):
+        if not platform_employee_actor(request_runtime_context(request)):
+            raise HTTPException(403, "当前员工调度权限已变化。")
+        result = await run_in_threadpool(dispatch_or_read, selected_task(state), context)
+        if result["status"] != "employee_read":
+            return result, state
+        if not platform_employee_actor(request_runtime_context(request)):
+            raise HTTPException(403, "当前员工调度权限已变化。")
+        receipt = {k: result[k] for k in ("employee_id", "parent_run_id", "child_run_id", "requirements_sha256", "assessment")}
+        if "missing_fields" in result:
+            receipt["missing_fields"] = result["missing_fields"]
+        return result, await _market(sid, {**body, **receipt})
+
     if review is not None:
-        body["review"] = review.model_dump()
-    state = await _market(sid, body)
-    if state["status"] in {"assessed", "awaiting_review"}:
-        return state
-    if state["status"] not in {"service", "partner"}:
+        state = await _market(sid, {**body, "review": review.model_dump()})
+    else:
+        state = await _market(sid, body)
+    if state["status"] not in {"service", "partner", "assessed", "awaiting_review"}:
         raise HTTPException(409, "待交接状态无法核对。")
-    params = selected_task(state)
-    result = await run_in_threadpool(dispatch_or_read, params, context)
-    if result["status"] != "employee_read":
-        return result
-    if not platform_employee_actor(request_runtime_context(request)):
-        raise HTTPException(403, "当前员工调度权限已变化。")
-    receipt = {k: result[k] for k in ("employee_id", "parent_run_id", "child_run_id", "requirements_sha256", "assessment")}
-    return await _market(sid, {"actor": actor, **receipt})
+    intake = None
+    if parallel_intake:
+        if state.get("intake_receipt"):
+            intake = {"status": "employee_read", **state["intake_receipt"]}
+        elif state["status"] != "assessed":
+            # Queue independent, scoped work immediately. The formal assessment
+            # below still requires a completed customer-service task and brief.
+            intake, refreshed = await advance_task({**state, "status": "partner_intake",
+                                                    "requirements": state["intake_requirements"]})
+            if intake["status"] == "employee_read":
+                state = refreshed
+    if state["status"] in {"service", "partner"}:
+        result, refreshed = await advance_task(state)
+        if result["status"] != "employee_read":
+            response = result
+        else:
+            state = refreshed
+            response = state
+    else:
+        response = state
+    # Keep raw intake analysis on the host bridge. The operator sees the
+    # original application and customer answers via the existing work order.
+    response = {k: v for k, v in response.items() if k not in {"intake_requirements", "known_fields", "intake_receipt", "brief_answers", "brief_questionnaire"}}
+    if parallel_intake:
+        response.update(intake_review=intake, customer_answers=state.get("customer_answers") or {},
+                        confirmed_questionnaire=state.get("confirmed_questionnaire") or {})
+    return response

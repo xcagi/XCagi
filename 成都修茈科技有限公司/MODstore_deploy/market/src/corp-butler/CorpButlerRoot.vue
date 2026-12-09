@@ -40,7 +40,7 @@
               @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
             <span>{{ publicRole === 'x' ? 'AI 企业解决方案架构师' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
-          <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">清空咨询</button>
+          <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">{{ publicRole === 'x' ? '清空咨询和业务草稿' : '清空咨询' }}</button>
           <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
         </header>
 
@@ -78,6 +78,7 @@
               </div>
             </div>
           </article>
+          <SolutionIntakeFollowup v-if="receiptId && hasMarketToken && publicRole === 'x'" :receipt-id="receiptId" />
         </div>
 
         <div class="career-advisor-composer">
@@ -187,6 +188,7 @@ import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
 import type { AgentMessage } from '../types/agent'
 import CustomerServiceWorkspace from './CustomerServiceWorkspace.vue'
+import SolutionIntakeFollowup from '../components/SolutionIntakeFollowup.vue'
 import AdvisorSolutionCards from './AdvisorSolutionCards.vue'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
@@ -275,7 +277,13 @@ function selectRole(next: ConsultationRole) {
   history.replaceState(history.state, '', url.pathname + url.search + url.hash)
 }
 
+const receiptId = ref(0)
+function onSolutionReceived(event: Event) {
+  const id = (event as CustomEvent<unknown>).detail
+  if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) receiptId.value = id
+}
 function invalidateSupportOwner() {
+  receiptId.value = 0
   if (!isAdvisorPage) return
   liveAdvisorEpoch += 1
   // Never keep authenticated work orders mounted across identity replacement.
@@ -448,6 +456,7 @@ const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
 
 function clearAdvisor() {
+  receiptId.value = 0
   liveAdvisorEpoch += 1
   closeSystemConfiguration()
   agentStore.clearMessages()
@@ -685,6 +694,7 @@ onMounted(() => {
   if (isAdvisorPage) {
     document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
     callbackMessageField()?.addEventListener('input', markCallbackEdited)
+    window.addEventListener('xc-solution-received', onSolutionReceived)
     window.addEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
     window.addEventListener('storage', supportOwnerStorageChanged)
   }
@@ -697,6 +707,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopHomeDock?.()
   stopPublicBinding?.()
+  window.removeEventListener('xc-solution-received', onSolutionReceived)
   window.removeEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
   window.removeEventListener('storage', supportOwnerStorageChanged)
   document.getElementById('consultation-tab-human')?.removeEventListener('click', prepareCallback)

@@ -119,7 +119,7 @@ describe('public reception', () => {
       expect(location.search).toContain('role=c')
       expect(wrapper.get('[data-consultation-role-switch]').text()).toContain('小C')
       expect(wrapper.get('#support-ticket-title').text()).toBe('我的工单')
-      expect(wrapper.get('a[href^="/market/login?redirect="]').exists()).toBe(true)
+      expect(wrapper.find('a[href^="/market/login?redirect="]').exists()).toBe(true)
       expect(store.messages).toEqual([])
       store.addMessage({ id: 'corp-msg-c', role: 'user', content: '安装方法', timestamp: 2 })
       await wrapper.get('#career-advisor-input').setValue('小C草稿')
@@ -290,7 +290,7 @@ describe('public reception', () => {
         message: '从客户已提供的信息整理业务问卷', advisor_context: '我们做食品，月底人工核对库存',
       })
       expect(applyAdvisorSummary).not.toHaveBeenCalled()
-      expect(wrapper.get('#career-advisor-input').exists()).toBe(true)
+      expect(wrapper.find('#career-advisor-input').exists()).toBe(true)
     } finally {
       wrapper.unmount()
       delete window.XcContactIntake

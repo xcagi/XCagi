@@ -22,9 +22,20 @@ export type ContactIntakeState = {
   extraNote: string
 }
 
+const advisorFactLabels = {
+  userRole: '岗位角色', industry: '行业', roleSummary: '日常工作', primaryGoal: '最想改善',
+  directions: '期望方向', manualSteps: '现有流程', painGoals: '痛点', sampleDesc: '样例说明',
+  company: '公司', timeline: '上线时间', budget: '预算', needIntegration: '系统对接',
+  integrationNote: '对接说明', desktopOs: '电脑系统', needMobile: '需要手机端',
+} as const
+
+type AdvisorManualFacts = Partial<Pick<ContactIntakeState, Exclude<keyof typeof advisorFactLabels, 'desktopOs' | 'needMobile'>>
+  & { desktopOs: string; needMobile: boolean }>
+
 export type AiAssistFillResult = { ok: boolean; message: string }
 
 export type XcContactIntake = {
+  getAdvisorManualFacts?: () => AdvisorManualFacts
   applyAdvisorSummary?: (summary: string, kind?: 'workflow') => boolean
   prefillAdvisorDraft?: (loadDraft: () => Promise<Partial<ContactIntakeState>>) => Promise<void>
   prefillLiveAdvisorDraft?: (loadDraft: () => Promise<Partial<ContactIntakeState>>) => Promise<void>
@@ -57,6 +68,18 @@ export function getBridge(): XcContactIntake | null {
   if (typeof window === 'undefined') return null
   const b = window.XcContactIntake
   return b && typeof b.applyDraft === 'function' ? b : null
+}
+
+export function advisorManualContext(): string {
+  const facts = getBridge()?.getAdvisorManualFacts?.()
+  if (!facts) return ''
+  const lines = Object.entries(advisorFactLabels).flatMap(([key, label]) => {
+    const value = facts[key as keyof AdvisorManualFacts]
+    if (value === undefined) return []
+    const answer = Array.isArray(value) ? value.join('、') : typeof value === 'boolean' ? (value ? '是' : '否') : value
+    return [`${label}：${answer || '客户已清空，待确认'}`]
+  })
+  return lines.length ? ['【客户当前手填的业务问卷】', ...lines].join('\n') : ''
 }
 
 export function waitForBridge(timeoutMs = 4000): Promise<XcContactIntake | null> {
@@ -146,22 +169,10 @@ export async function runContactAiAssistFill(company: string, system: string): P
 
 export function describeDraftFields(draft: Partial<ContactIntakeState>): string[] {
   const labels: Record<string, string> = {
-    userRole: '岗位角色',
-    industry: '行业',
-    roleSummary: '日常工作',
-    primaryGoal: '最想改善',
-    directions: '期望方向',
-    manualSteps: '现有流程',
-    painGoals: '痛点',
-    sampleDesc: '样例说明',
+    ...advisorFactLabels,
     name: '姓名',
     phone: '手机',
     email: '邮箱',
-    company: '公司',
-    timeline: '上线时间',
-    budget: '预算',
-    needIntegration: '系统对接',
-    integrationNote: '对接说明',
     extraNote: '补充说明',
   }
   const filled: string[] = []
