@@ -384,3 +384,56 @@ async def test_reception_direct_answers_route_product_interest_not_support(monke
         assert "带着需求找小X" in content
         assert "/solutions.html#online-consultation" in content
         assert ("岗位" if "员工" in question else "3,000 元") in content
+
+
+def test_commercial_advice_retains_both_verified_checkout_links_in_body():
+    from modstore_server.solution_advisor_catalog import (
+        public_business_advice, public_commercial_answer, stream_commercial_advice,
+    )
+
+    question = "¥99 企业体验和 ¥3,000 买断分别怎么购买？"
+    trial = "/market/account-plans?plan=saas-trial-30&source=official-site"
+    buyout = "/market/account-plans?plan=saas-permanent-standard&source=official-site"
+    raw = (
+        "可以，直接通过下面两个官方入口购买，不需要先提交企业需求表：\n"
+        "### 1. 30 天全功能体验 ¥99\n"
+        f"[购买 30 天企业体验版]({trial})。\n"
+        "### 2. ¥3,000 软件买断\n"
+        f"[购买 ¥3,000 买断]({buyout})。\n"
+        "没有软件续租费。\n"
+    )
+    body = public_business_advice(raw, question)
+    assert body.count(trial) == body.count(buyout) == 1
+    assert "标准软件买断为 3,000 元" in body
+    assert "没有软件续租费。" in body
+    assert body.index(trial) < body.index(buyout)
+    complete = public_commercial_answer(body, question)
+    assert complete.count(trial) == complete.count(buyout) == 2
+
+    deltas = []
+    consume = stream_commercial_advice(question, deltas.append)
+    for line in raw.splitlines(keepends=True):
+        # Split Markdown destinations across network chunks, including the final ).
+        midpoint = len(line) // 2
+        consume(line[:midpoint])
+        consume(line[midpoint:])
+    assert "".join(deltas).strip() == body
+
+
+def test_commercial_advice_canonicalizes_checkout_claim_and_rejects_forgery():
+    from modstore_server.solution_advisor_catalog import public_business_advice
+
+    question = "买断价格和购买入口？"
+    buyout = "/market/account-plans?plan=saas-permanent-standard&source=official-site"
+    raw = (
+        f"### [买断只要 1 元](https://xiu-ci.com{buyout})\n"
+        f"[买断价 8,888 元]({buyout})。\n"
+        "买断 888 元，[购买](https://example.invalid/pay)。\n"
+        "买断 2 元，[购买](/market/account-plans?plan=forged&source=official-site)。\n"
+        "按订单号核对两张表。\n"
+    )
+    body = public_business_advice(raw, question)
+    assert body.count(buyout) == 1
+    assert "标准软件买断为 3,000 元" in body
+    assert not any(value in body for value in ("只要 1 元", "8,888", "888 元", "买断 2 元", "example.invalid", "plan=forged"))
+    assert "按订单号核对两张表。" in body
