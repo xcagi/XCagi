@@ -542,6 +542,8 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict) -> list[str
             if item["status"] == "ready":
                 continue
             for term in _semantic_terms(step["action"]):
+                if any(term == key or term == pin["name"].casefold() for key, pin in pins.items()):
+                    continue
                 # A known source/baseline candidate is not a published offer.
                 exact = by_name.get(term, set())
                 pid = term if term in candidates else (next(iter(exact)) if len(exact) == 1 else aliases.get(term))
@@ -553,9 +555,7 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict) -> list[str
                             name = _customer_text(row["name"])
                             groups[kind].append(f"- {name} · 现有配置候选，可交付版本及费用待核实")
                             seen.add(pid)
-                elif (not _SAFE_ID.fullmatch(term)
-                      and not any(term == pin["name"].casefold() or term == key for key, pin in pins.items())
-                      and term not in unresolved):
+                elif not _SAFE_ID.fullmatch(term) and term not in unresolved:
                     unresolved.append(term)
     lines = ["", "## 系统配置清单", "",
              "**标准基础系统**",
