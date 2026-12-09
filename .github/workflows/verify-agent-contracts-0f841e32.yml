@@ -1,0 +1,102 @@
+name: Verify exact-source cross-module contracts
+on:
+  push:
+    branches: ['verify/xcagi-cross-module-0f841e32']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ vars.XCAGI_LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [controls-and-routing, injected-contracts]
+    name: ${{ matrix.suite }}
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '0f841e32dc4861b7f2ccf85c17104f4149e1d36d'
+          persist-credentials: false
+      - name: Verify source commit
+        run: test "$(git rev-parse HEAD)" = "0f841e32dc4861b7f2ccf85c17104f4149e1d36d"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            xc/uv.lock
+            xc/pyproject.toml
+            xc/packages/**/pyproject.toml
+      - name: Install frozen test dependencies
+        run: |
+          uv sync --frozen --extra server-api --extra dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install the locked Torch version for original learning contracts
+        run: |
+          torch_version="$(python -c 'import tomllib; from pathlib import Path; print(next(p["version"] for p in tomllib.loads(Path("uv.lock").read_text())["package"] if p["name"] == "torch"))')"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
+          python -c 'import torch; print(torch.__version__); assert hasattr(torch, "Tensor")'
+      - name: Verify evidence rejection controls
+        if: matrix.suite == 'controls-and-routing'
+        run: |
+          python -m pytest tests/test_scripts/test_agent_fault_regression.py -q --no-cov \
+            --junitxml=test_reports/agent-cross-module-contracts/runner-junit.xml
+      - name: Verify reviewed routing and scoped operating decisions
+        if: matrix.suite == 'controls-and-routing'
+        run: |
+          python -m pytest -q --no-cov \
+            tests/test_neuro_bus/test_learning_sql_recovery.py::test_reviewed_routing_release_uses_exact_evidence_and_separate_rollout_grants \
+            tests/test_application/test_plan_selection_verified_history.py \
+            tests/test_application/test_enterprise_cognition_api.py::test_invoice_signal_binds_strategy_and_rechecks_before_original_task \
+            tests/test_application/test_enterprise_cognition_api.py::test_committed_order_signal_requires_live_owner_grant_and_reads_authority \
+            --junitxml=test_reports/agent-cross-module-contracts/operating-decisions.xml
+          python - <<'PYTHON'
+          from xml.etree import ElementTree
+          suite, = ElementTree.parse("test_reports/agent-cross-module-contracts/operating-decisions.xml").findall("./testsuite")
+          assert int(suite.attrib["tests"]) == 4
+          assert all(int(suite.attrib[key]) == 0 for key in ("skipped", "errors", "failures"))
+          PYTHON
+      - name: Verify cross-module contracts and injected faults
+        if: matrix.suite == 'injected-contracts'
+        run: |
+          python scripts/dev/run_agent_fault_regression.py --contracts-only \
+            --output test_reports/agent-cross-module-contracts
+      - name: Verify the full JUnit counts and clean contract identity
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          python - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          output = Path("test_reports/agent-cross-module-contracts")
+          controls = os.environ["SUITE"] == "controls-and-routing"
+          files = {"runner-junit.xml": 74, "operating-decisions.xml": 4} if controls else {"faults-junit.xml": 115}
+          for name, expected in files.items():
+              suites = ElementTree.parse(output / name).findall("./testsuite")
+              assert len(suites) == 1
+              suite = suites[0]
+              assert int(suite.attrib["tests"]) == expected, (name, suite.attrib)
+              assert all(int(suite.attrib[key]) == 0 for key in ("skipped", "errors", "failures")), (name, suite.attrib)
+              print(f"{name}: {expected} passed, 0 skipped, 0 failures, 0 errors")
+          if not controls:
+              evidence = json.loads((output / "wg10.json").read_text())
+              assert evidence["contracts_passed"] is True and evidence["tracked_source_dirty"] is False
+              assert evidence["source_sha"] == "0f841e32dc4861b7f2ccf85c17104f4149e1d36d", evidence["source_sha"]
+          PYTHON
+      - name: Preserve exact-source contract evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-cross-module-contracts-${{ matrix.suite }}-0f841e32-${{ github.run_id }}-${{ github.run_attempt }}
+          path: xc/test_reports/agent-cross-module-contracts/
+          if-no-files-found: error
+          retention-days: 7
