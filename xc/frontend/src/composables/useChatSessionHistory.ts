@@ -399,7 +399,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
         serverHistory = []
         nextHistoryOffset = 0
         historyError.value = ''
-        resetConversationView(readAiSessionIdFromStorage() || generateSessionId())
+        resetConversationView((import.meta.env.VITE_XCMAX_ADMIN_CONSOLE !== '1' && readAiSessionIdFromStorage()) || generateSessionId())
         historySessions.value = mergeHistorySessions([]) as HistorySessionItem[]
         if (showHistory.value) {
           void showHistoryPanelFn()
