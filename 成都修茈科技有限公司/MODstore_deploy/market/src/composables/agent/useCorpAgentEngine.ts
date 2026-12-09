@@ -6,7 +6,7 @@ import { getCorpPageKnowledge, resolveCorpPageId } from '../../content/siteKnowl
 import { api } from '../../api'
 import { ApiError } from '../../infrastructure/http/client'
 import { getOrCreateCorpVisitorId } from '../../corp-butler/corpVisitorId'
-import { isPublicAssistantDraft, MAX_PUBLIC_MESSAGES, MAX_PUBLIC_QUESTION_LENGTH, MAX_PUBLIC_REPLY_LENGTH, MAX_PUBLIC_TEXT_LENGTH } from '../../corp-butler/corpReceptionSession'
+import { completedPublicQuestions, isPublicAssistantDraft, MAX_PUBLIC_MESSAGES, MAX_PUBLIC_QUESTION_LENGTH, MAX_PUBLIC_REPLY_LENGTH, MAX_PUBLIC_TEXT_LENGTH } from '../../corp-butler/corpReceptionSession'
 import { intakeFormPlacementHint } from '../../corp-butler/corpViewport'
 import { buildUserMultimodalContent } from '../../utils/visionMultimodal'
 import type { AgentHandleInputFn } from './agentEngineInjection'
@@ -68,7 +68,8 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
       const payload = error instanceof ApiError ? error.detail as { detail?: unknown } | null : null
       const incomplete = payload?.detail === INCOMPLETE_REPLY || (error instanceof Error && error.message === INCOMPLETE_REPLY)
       const invalidSolution = error instanceof Error && error.message === INVALID_SOLUTION
-      const content = invalidSolution ? INVALID_SOLUTION
+      const content = error instanceof Error && error.message === INCOMPLETE_HISTORY ? INCOMPLETE_HISTORY
+        : invalidSolution ? INVALID_SOLUTION
         : incomplete ? INCOMPLETE_REPLY
         : status === 429 ? '咨询过于频繁，请稍后重试。'
         : status === 408 || status === 504 ? '本轮咨询超时，问题已保留，请重试。'
@@ -126,6 +127,7 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
   return { handleInput, runIntakeTask }
 }
 
+const INCOMPLETE_HISTORY = '历史需求超出可核对范围。请新开咨询，把当前预算上限、已有系统和实施范围放在同一条消息中。'
 const INCOMPLETE_REPLY = '本轮未收到完整答复，请重试。'
 const INVALID_SOLUTION = '本轮方案的交接清单与原需求不一致，请重新生成方案。'
 const SEMANTIC_PLAN_HEADER = '【小X企业方案草稿 v1】\n'
@@ -180,33 +182,34 @@ function validatedManifestRequirements(res: {
 }
 
 function recentCorpTurns(history: AgentMessage[], currentSize: number) {
-  const turns: Array<{ question: AgentMessage; reply: AgentMessage; size: number }> = []
-  // The last two messages are the current question and its loading indicator.
-  for (let i = 1; i < history.length - 2; i++) {
-    const question = history[i - 1]
-    const reply = history[i]
-    if (question.role !== 'user' || reply.role !== 'assistant' || reply.isLoading || reply.isError ||
-        reply.publicHistoryUnverified || isPublicAssistantDraft(reply.content) ||
-        !question.content.trim() || !reply.content.trim()) continue
-    const userSize = Array.from(question.content).length
-    const replySize = Array.from(reply.content).length
-    if (userSize <= MAX_PUBLIC_QUESTION_LENGTH && replySize <= MAX_PUBLIC_REPLY_LENGTH) {
-      turns.push({ question, reply, size: userSize + replySize })
+  const past = history.slice(0, -2)
+  if (past.some(message => message.publicHistoryIncomplete)) throw new Error(INCOMPLETE_HISTORY)
+  const turns = completedPublicQuestions(past)
+  // Preserve customer text in order, then spend the remaining budget on complete recent replies.
+  // Combining adjacent questions with a newline preserves the planner's exact source clauses.
+  if (turns.length >= MAX_PUBLIC_MESSAGES) {
+    const prefix = turns.splice(0, turns.length - MAX_PUBLIC_MESSAGES + 2)
+    const content = prefix.map(turn => turn.question.content).join('\n')
+    if (Array.from(content).length > MAX_PUBLIC_QUESTION_LENGTH) throw new Error(INCOMPLETE_HISTORY)
+    turns.unshift({ question: { ...prefix[0].question, content }, reply: undefined })
+  }
+  let remaining = MAX_PUBLIC_TEXT_LENGTH - currentSize
+    - turns.reduce((size, turn) => size + Array.from(turn.question.content).length, 0)
+  if (remaining < 0) throw new Error(INCOMPLETE_HISTORY)
+  let slots = MAX_PUBLIC_MESSAGES - 1 - turns.length
+  const kept = new Set<AgentMessage>()
+  for (let i = turns.length - 1; i >= 0 && slots > 0; i--) {
+    const reply = turns[i].reply
+    if (!reply) continue
+    const size = Array.from(reply.content).length
+    if (size <= remaining) {
+      kept.add(reply)
+      remaining -= size
+      slots--
     }
   }
-  const first = turns.shift()
-  if (!first) return []
-  // Reserve the original completed need and the current question. Fill the space
-  // between them with recent complete turns without clipping any message.
-  let remaining = MAX_PUBLIC_TEXT_LENGTH - currentSize - first.size
-  const selected: AgentMessage[] = []
-  for (const turn of turns.reverse()) {
-    if (selected.length + 5 > MAX_PUBLIC_MESSAGES) break
-    if (turn.size > remaining) continue
-    selected.unshift(turn.question, turn.reply)
-    remaining -= turn.size
-  }
-  return [first.question, first.reply, ...selected].map(({ role, content }) => ({ role, content }))
+  return turns.flatMap(({ question, reply }) => reply && kept.has(reply) ? [question, reply] : [question])
+    .map(({ role, content }) => ({ role, content }))
 }
 
 async function tryCorpLlmChat(

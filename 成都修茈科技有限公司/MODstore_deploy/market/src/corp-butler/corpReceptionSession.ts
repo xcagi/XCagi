@@ -35,6 +35,20 @@ function getOwner(): string {
   return (account ? 'account:' : 'guest:') + marker
 }
 
+/** Only completed public exchanges may enter a new request or its compacted prefix. */
+export function completedPublicQuestions(messages: AgentMessage[]): Array<{ question: AgentMessage; reply?: AgentMessage }> {
+  return messages.flatMap<{ question: AgentMessage; reply?: AgentMessage }>((question, index) => {
+    if (question.role !== 'user' || !question.content.trim() || question.isLoading || question.isError ||
+        Array.from(question.content).length > MAX_PUBLIC_QUESTION_LENGTH) return []
+    if (question.publicContextOnly) return [{ question }]
+    const reply = messages[index + 1]
+    if (reply?.role !== 'assistant' || reply.isLoading || reply.isError || reply.publicHistoryUnverified ||
+        !reply.content.trim() || isPublicAssistantDraft(reply.content) ||
+        Array.from(reply.content).length > MAX_PUBLIC_REPLY_LENGTH) return []
+    return [{ question, reply }]
+  })
+}
+
 function publicMessages(value: unknown, legacyAdvisor = false): AgentMessage[] {
   if (!Array.isArray(value)) return []
   // Restrict persistence to messages produced by the public chat engine. Page
@@ -45,20 +59,41 @@ function publicMessages(value: unknown, legacyAdvisor = false): AgentMessage[] {
     && typeof m.content === 'string' && m.content.trim() && Number.isFinite(m.timestamp)
     && Array.from(m.content).length <= (m.role === 'user' ? MAX_PUBLIC_QUESTION_LENGTH : MAX_PUBLIC_REPLY_LENGTH)
     && (m.role !== 'assistant' || (!isPublicAssistantDraft(m.content) && ((m.content.match(/^\s*```/gm)?.length ?? 0) % 2 === 0)))
-  )).map(({ id, role, content, timestamp, publicHistoryUnverified, manifestRequirements }) => ({
+  )).map(({ id, role, content, timestamp, publicHistoryUnverified, publicContextOnly, publicHistoryIncomplete, manifestRequirements }) => ({
     id: id.slice(0, 100), role, content, timestamp,
+    ...(role === 'user' && publicContextOnly === true ? { publicContextOnly: true } : {}),
+    ...(role === 'user' && publicHistoryIncomplete === true ? { publicHistoryIncomplete: true } : {}),
     ...(role === 'assistant' && !legacyAdvisor && typeof manifestRequirements === 'string' &&
         manifestRequirements.trim() && Array.from(manifestRequirements).length <= MAX_PUBLIC_TEXT_LENGTH
       ? { manifestRequirements } : {}),
     ...(role === 'assistant' && (legacyAdvisor || publicHistoryUnverified === true) ? { publicHistoryUnverified: true } : {}),
   }))
   if (messages.length <= MAX_PUBLIC_MESSAGES) return messages
-  const first = messages.findIndex((m, i) => m.role === 'user' &&
-    messages[i + 1]?.role === 'assistant' && !messages[i + 1].publicHistoryUnverified)
-  const tail = messages.length - MAX_PUBLIC_MESSAGES + 2
-  return first >= 0 && first + 1 < tail
-    ? [...messages.slice(first, first + 2), ...messages.slice(tail)]
-    : messages.slice(-MAX_PUBLIC_MESSAGES)
+  let tail = messages.length - MAX_PUBLIC_MESSAGES + 1
+  // Do not split an answered user question across the compact prefix and the tail.
+  if (messages[tail]?.role === 'assistant' && messages[tail - 1]?.role === 'user') tail++
+  const older = messages.slice(0, tail)
+  const questions = completedPublicQuestions(older).map(turn => turn.question)
+  const retained = messages.slice(tail)
+  if (!questions.length) return retained
+  const content = questions.map(question => question.content).join('\n')
+  const incomplete = questions.some(question => question.publicHistoryIncomplete)
+    || Array.from(content).length > MAX_PUBLIC_QUESTION_LENGTH
+  const first = questions[0]
+  return [{
+    ...first, content: incomplete ? first.content : content, publicContextOnly: true,
+    ...(incomplete ? { publicHistoryIncomplete: true } : {}),
+  }, ...retained]
+}
+
+function restoredMessages(value: unknown, format: unknown, advisor: boolean) {
+  const messages = publicMessages(value, advisor && format !== 2 && format !== 3)
+  // The old cache could retain only the first pair and the tail with no omission marker.
+  if (format !== 3 && Array.isArray(value) && value.length >= MAX_PUBLIC_MESSAGES) {
+    const first = messages.find(message => message.role === 'user')
+    if (first) first.publicHistoryIncomplete = true
+  }
+  return messages
 }
 
 function read(): Conversation {
@@ -70,8 +105,8 @@ function read(): Conversation {
       if (record?.owner === owner) {
         return {
           owner,
-          reception: publicMessages(record.reception),
-          advisor: publicMessages(record.advisor, record.format !== 2),
+          reception: restoredMessages(record.reception, record.format, false),
+          advisor: restoredMessages(record.advisor, record.format, true),
           greeted: record.greeted === true,
           handoff: typeof record.handoff === 'string' ? record.handoff.slice(0, MAX_ADVISOR_DRAFT) : '',
         }
@@ -84,7 +119,7 @@ function read(): Conversation {
 
 function write(conversation: Conversation) {
   if (conversation.greeted || conversation.reception.length || conversation.advisor.length || conversation.handoff) {
-    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify({ ...conversation, format: 2 }))
+    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify({ ...conversation, format: 3 }))
   } else {
     sessionStorage.removeItem(RECEPTION_SESSION_KEY)
   }
