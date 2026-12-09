@@ -327,7 +327,12 @@ def ensure_postgresql_auth_bootstrap(
     from sqlalchemy import inspect
 
     real_engine = _resolve_auth_bootstrap_engine(engine, database_url=database_url)
-    PostgresAuthBootstrap(inspect, _seed_default_admin_user, logger).ensure(real_engine)
+    PostgresAuthBootstrap(
+        inspect,
+        _seed_default_admin_user,
+        logger,
+        rbac_seed=_seed_sqlite_rbac_defaults,
+    ).ensure(real_engine)
 
 
 def ensure_runtime_auth_bootstrap(

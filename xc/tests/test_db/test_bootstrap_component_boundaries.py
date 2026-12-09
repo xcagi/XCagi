@@ -243,6 +243,53 @@ def test_postgresql_sequence_prepares_existing_profile_columns_before_admin_seed
     underlying.dispose()
 
 
+def test_postgresql_auth_bootstrap_seeds_rbac_and_preserves_custom_roles(monkeypatch, tmp_path):
+    from app.db.db_base import Base
+    from app.db.models import Permission, Role, User, UserSession, role_permissions
+    from app.db.models.permission import DEFAULT_PERMISSIONS, DEFAULT_ROLES
+
+    underlying = create_engine(f"sqlite:///{tmp_path / 'rbac-bootstrap.db'}")
+    Base.metadata.create_all(
+        underlying,
+        tables=[
+            User.__table__,
+            UserSession.__table__,
+            Permission.__table__,
+            Role.__table__,
+            role_permissions,
+        ],
+    )
+    with underlying.begin() as connection:
+        connection.execute(
+            text("INSERT INTO roles (name, description, is_system) VALUES (:name, '', FALSE)"),
+            {"name": "tenant:1:auditor"},
+        )
+    monkeypatch.setattr(init_db, "_resolve_auth_bootstrap_engine", lambda *args, **kwargs: underlying)
+    monkeypatch.setattr(init_db, "_seed_default_admin_user", lambda engine: None)
+    monkeypatch.setattr(underlying.dialect, "name", "postgresql")
+
+    for _ in range(2):
+        init_db.ensure_postgresql_auth_bootstrap(underlying)
+
+    expected = {(role["name"], code) for role in DEFAULT_ROLES for code in role["permissions"]}
+    with underlying.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM permissions")).scalar_one() == len(
+            DEFAULT_PERMISSIONS
+        )
+        assert connection.execute(
+            text("SELECT COUNT(*) FROM roles WHERE name = 'tenant:1:auditor' AND is_system = FALSE")
+        ).scalar_one() == 1
+        grants = connection.execute(
+            text(
+                "SELECT r.name, p.code FROM role_permissions rp "
+                "JOIN roles r ON r.id = rp.role_id JOIN permissions p ON p.id = rp.permission_id"
+            )
+        ).all()
+    assert {(name, code) for name, code in grants} == expected
+    assert len(grants) == len(expected)
+    underlying.dispose()
+
+
 def test_im_migration_step_has_only_its_historical_schema_and_preserves_rows():
     from alembic.migration import MigrationContext
     from alembic.operations import Operations

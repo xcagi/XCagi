@@ -1,5 +1,5 @@
 {
-  "lines": 3011251,
+  "lines": 3011361,
   "updated": "2026-12-09",
-  "note": "官网默认员工 tab 修复新增 1 行注释/语句：登录用户默认 host_foundation 时保持标题、筛选和 collection 一致，避免误显 0（#1863）"
+  "note": "#2014 修复 PostgreSQL 启动引导遗漏 RBAC 种子；新增幂等/自定义角色保留回归与 CHANGELOG，按实际净增行数显式抬升基线。"
 }
