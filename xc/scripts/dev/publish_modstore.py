@@ -229,11 +229,13 @@ def _verify_market_listing(
             params["material_category"] = category
         query = urllib.parse.urlencode(params)
         market = _request_json(f"{base}/api/market/catalog?{query}", opener=opener)
+        items = market.get("items")
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise PublishError("public catalog items must be an array of objects")
         matches = [
             item
-            for item in market.get("items", [])
-            if isinstance(item, dict)
-            and str(item.get("pkg_id")) == pkg_id
+            for item in items
+            if str(item.get("pkg_id")) == pkg_id
             and str(item.get("version")) == version
         ]
         if len(matches) != 1 or matches[0].get("compliance_status") != "approved":
@@ -260,7 +262,8 @@ def _verify_market_listing(
         raise PublishError("public catalog product identity or category is invalid")
     filtered = read(category)
     if (
-        filtered.get("id") != item_id
+        type(filtered.get("id")) is not int
+        or filtered.get("id") != item_id
         or filtered.get("product_type") != product_type
         or filtered.get("material_category") != category
     ):
@@ -332,9 +335,10 @@ def publish_package(
     )
     saved = result.get("package") if isinstance(result.get("package"), dict) else {}
     review = result.get("review") if isinstance(result.get("review"), dict) else {}
-    if not result.get("ok") or saved.get("sha256") != digest:
+    if result.get("ok") is not True or saved.get("sha256") != digest:
         raise PublishError("upload response did not attest the exact package digest")
-    if not (review.get("summary") or {}).get("pass"):
+    summary = review.get("summary")
+    if not isinstance(summary, dict) or summary.get("pass") is not True:
         raise PublishError("upload response did not contain a passing review receipt")
 
     pkg_id = str(metadata["id"])
