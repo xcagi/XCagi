@@ -1884,6 +1884,29 @@ describe('ModStore market discovery presentation', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('shows module discovery in the same storefront and searches real module results', async () => {
+    const { wrapper, router } = await mountModStore({ type: 'module', tab: 'industry_mod' })
+    try {
+      await waitForAsync()
+      expect(wrapper.get('.store-cats__head h2').text()).toBe('业务场景')
+      expect(wrapper.findAll('.store-feature').map(card => card.get('.store-feature__name').text())).toEqual(['库存与出入库', '生产制造', '财务与经营', '人事与考勤'])
+      expect(wrapper.get('.store-feature__meta').text()).toBe('搜索相关模块')
+      expect(wrapper.findAll('.store-hot__item').map(button => button.text())).toContain('进销存')
+      mockFetchMarketCatalog.mockClear()
+      await wrapper.findAll('.store-feature')[0].trigger('click')
+      await waitForAsync()
+      expect((wrapper.get('.store-search__input').element as HTMLInputElement).value).toBe('库存')
+      expect(mockFetchMarketCatalog.mock.calls.some(([options]) => options?.q === '库存')).toBe(true)
+      expect(router.currentRoute.value.query.type).toBe('module')
+      expect(wrapper.findAll('.store-tab').find(button => button.text() === '库存管理')?.attributes('aria-pressed')).toBe('true')
+      await wrapper.findAll('.store-cat').find(button => button.text() === '全部模块')!.trigger('click')
+      await waitForAsync()
+      expect((wrapper.get('.store-search__input').element as HTMLInputElement).value).toBe('')
+      expect(wrapper.findAll('.store-tab').find(button => button.text() === '全部模块')?.attributes('aria-pressed')).toBe('true')
+      expect((wrapper.vm as any).marketType).toBe('module')
+    } finally { wrapper.unmount() }
+  })
+
   it('hides a failed avatar while keeping the employee name and icon visible', async () => {
     const { wrapper } = await mountModStore()
     try {
