@@ -447,4 +447,3 @@ def test_inventory_only_cannot_enter_release_plan(repository):
     assert result.returncode != 0
     assert "inventory-only requires" in result.stderr
     assert not output.exists()
-
