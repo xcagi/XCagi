@@ -64,7 +64,7 @@ def test_generate_monthly_summary_aggregates_all_dimensions() -> None:
     approvals = _AggregateQuery(
         [("approved", 5), ("rejected", 3), ("pending", 4), (None, None)]
     )
-    transactions = _AggregateQuery([("sale", 3, 7.5), (None, None, None)])
+    transactions = _AggregateQuery([("sale", "CNY", 3, 7.5), (None, "CNY", None, None)])
     db = _AggregateDb([inbound, approvals, transactions])
 
     with patch("app.db.session.get_db", return_value=_db_context(db)):
@@ -87,8 +87,19 @@ def test_generate_monthly_summary_aggregates_all_dimensions() -> None:
             "unknown": {"count": 0, "amount": 0.0},
         },
         "by_transaction_type": {
-            "sale": {"count": 3, "amount": 7.5},
-            "unknown": {"count": 0, "amount": 0.0},
+            "sale": {"count": 3, "amount": 7.5, "currency": "CNY"},
+            "unknown": {"count": 0, "amount": 0.0, "currency": "CNY"},
+        },
+        "transaction_currency": "CNY",
+        "by_transaction_currency": {
+            "CNY": {
+                "count": 3,
+                "amount": 7.5,
+                "by_transaction_type": {
+                    "sale": {"count": 3, "amount": 7.5},
+                    "unknown": {"count": 0, "amount": 0.0},
+                },
+            },
         },
     }
     assert inbound.filter_calls == approvals.filter_calls == transactions.filter_calls == 2
@@ -151,3 +162,43 @@ def test_schedule_monthly_job_merges_existing_schedule() -> None:
     scheduled = app.conf.beat_schedule["monthly-report-finance-summary"]
     assert scheduled["task"] == "monthly_report.generate_finance_summary"
     assert scheduled["kwargs"] == {"tenant_id": 9}
+
+
+def test_monthly_summary_keeps_mixed_currencies_separate() -> None:
+    transactions = _AggregateQuery(
+        [("receipt", "CNY", 1, 100), ("receipt", "USD", 1, 100), ("payment", "USD", 1, 5)]
+    )
+    db = _AggregateDb([_AggregateQuery([]), _AggregateQuery([]), transactions])
+    with patch("app.db.session.get_db", return_value=_db_context(db)):
+        result = monthly_report_scheduler.generate_monthly_finance_summary(7, 2026, 12)
+
+    assert result["success"] is True
+    summary = result["summary"]
+    assert summary["total_transaction_count"] == 3
+    assert summary["total_transaction_amount"] is None
+    assert summary["transaction_currency"] is None
+    assert summary["by_transaction_type"] == {
+        "receipt": {"count": 2, "amount": None, "currency": None},
+        "payment": {"count": 1, "amount": 5.0, "currency": "USD"},
+    }
+    assert summary["by_transaction_currency"] == {
+        "CNY": {"count": 1, "amount": 100.0, "by_transaction_type": {
+            "receipt": {"count": 1, "amount": 100.0},
+        }},
+        "USD": {"count": 2, "amount": 105.0, "by_transaction_type": {
+            "receipt": {"count": 1, "amount": 100.0},
+            "payment": {"count": 1, "amount": 5.0},
+        }},
+    }
+
+
+@pytest.mark.parametrize("currency", [None, "", " "])
+def test_monthly_summary_rejects_missing_currency(currency: str | None) -> None:
+    transactions = _AggregateQuery([("receipt", currency, 1, 100)])
+    db = _AggregateDb([_AggregateQuery([]), _AggregateQuery([]), transactions])
+    with patch("app.db.session.get_db", return_value=_db_context(db)):
+        result = monthly_report_scheduler.generate_monthly_finance_summary(7, 2026, 12)
+
+    assert result["success"] is False
+    assert "缺少币种" in result["error"]
+    assert result["summary"]["by_transaction_currency"] == {}

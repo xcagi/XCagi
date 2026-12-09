@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any
 
 from app.extensions import celery_app
@@ -49,7 +50,7 @@ def generate_monthly_finance_summary(
     汇总维度：
     - 入库单：当月入库总数、总金额、按状态分组的数量
     - 审批：当月审批记录数、通过/拒绝数
-    - 财务交易：当月交易总数、按 transaction_type 分组的金额合计
+    - 财务交易：当月交易总数、按原币种及 transaction_type 分组的金额合计
 
     Args:
         tenant_id: 租户 ID（None 表示不分租户）
@@ -71,6 +72,8 @@ def generate_monthly_finance_summary(
         "total_transaction_count": 0,
         "by_inbound_status": {},
         "by_transaction_type": {},
+        "by_transaction_currency": {},
+        "transaction_currency": None,
     }
 
     try:
@@ -135,6 +138,7 @@ def generate_monthly_finance_summary(
             # 财务交易汇总
             tx_query = db.query(
                 FinancialTransaction.transaction_type,
+                FinancialTransaction.currency,
                 func.count(FinancialTransaction.id).label("count"),
                 func.coalesce(func.sum(FinancialTransaction.amount), 0).label("amount"),
             ).filter(
@@ -143,17 +147,50 @@ def generate_monthly_finance_summary(
             )
             if tenant_id is not None:
                 tx_query = tx_query.filter(FinancialTransaction.tenant_id == tenant_id)
-            for tx_type, count, amount in tx_query.group_by(
-                FinancialTransaction.transaction_type
+            by_currency: dict[str, dict[str, tuple[int, Decimal]]] = {}
+            by_type: dict[str, dict[str, tuple[int, Decimal]]] = {}
+            for tx_type, currency, count, amount in tx_query.group_by(
+                FinancialTransaction.transaction_type, FinancialTransaction.currency
             ).all():
+                if not currency or not currency.strip():
+                    raise ValueError("所选期间有财务交易缺少币种，无法汇总。")
                 count = int(count or 0)
-                amount = float(amount or 0)
-                summary["by_transaction_type"][tx_type or "unknown"] = {
+                amount = Decimal(str(amount or 0))
+                kind = tx_type or "unknown"
+                currency_totals = by_currency.setdefault(currency, {})
+                type_totals = by_type.setdefault(kind, {})
+                for totals, key in ((currency_totals, kind), (type_totals, currency)):
+                    old_count, old_amount = totals.get(key, (0, Decimal(0)))
+                    totals[key] = (old_count + count, old_amount + amount)
+
+            for currency, groups in by_currency.items():
+                count = sum(row[0] for row in groups.values())
+                amount = sum((row[1] for row in groups.values()), Decimal(0))
+                summary["by_transaction_currency"][currency] = {
                     "count": count,
-                    "amount": amount,
+                    "amount": float(amount),
+                    "by_transaction_type": {
+                        kind: {"count": n, "amount": float(value)}
+                        for kind, (n, value) in groups.items()
+                    },
+                }
+            for kind, groups in by_type.items():
+                count = sum(row[0] for row in groups.values())
+                currency = next(iter(groups)) if len(groups) == 1 else None
+                summary["by_transaction_type"][kind] = {
+                    "count": count,
+                    "amount": float(groups[currency][1]) if currency is not None else None,
+                    "currency": currency,
                 }
                 summary["total_transaction_count"] += count
-                summary["total_transaction_amount"] += amount
+            if len(by_currency) == 1:
+                currency = next(iter(by_currency))
+                summary["transaction_currency"] = currency
+                summary["total_transaction_amount"] = summary["by_transaction_currency"][
+                    currency
+                ]["amount"]
+            elif by_currency:
+                summary["total_transaction_amount"] = None
 
     except RECOVERABLE_ERRORS as exc:
         logger.exception("[MonthlyReport] 查询失败: %s", exc)
