@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, NoReturn, cast
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.application.tenant_rbac_policy import (
     TENANT_PERMISSION_CODES,
@@ -56,6 +56,15 @@ def _role_data(role: Role) -> dict[str, Any]:
             for permission in sorted(role.permissions, key=lambda item: item.code)
         ],
     }
+
+
+def _lock_role_write(db: Any, predicate: Any) -> None:
+    # SQLite ignores FOR UPDATE; acquire its writer reservation before any read.
+    # On PostgreSQL lock only the role row, not the joined permission collection.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(text("BEGIN IMMEDIATE"))
+    elif db.execute(select(Role.id).where(predicate).with_for_update()).scalar_one_or_none() is None:
+        _fail("角色不存在", 404)
 
 
 def _visible_role(db, role_id: int, tenant_id: int | None) -> Role:
@@ -163,11 +172,11 @@ class RbacAppService:
 
     def delete_role(self, role_id: int, *, tenant_id: int | None = None) -> None:
         with get_host_db() as db:
+            _lock_role_write(db, Role.id == role_id)
             role = _visible_role(db, role_id, tenant_id)
             if role.is_system:
                 _fail("系统角色不可删除", 409)
-            with get_host_db() as host_db:
-                assigned = host_db.query(User.id).filter(User.role == role.name).first()
+            assigned = db.query(User.id).filter(User.role == role.name).first()
             if assigned:
                 _fail("角色仍分配给用户，不能删除", 409)
             db.delete(role)
@@ -266,6 +275,7 @@ class RbacAppService:
         with get_host_db() as db:
             # Validate the target role, user scope and session invalidation
             # under one transaction, not two independent authorization reads.
+            _lock_role_write(db, Role.name == user_role)
             role_obj = db.query(Role).filter(Role.name == user_role).first()
             if role_obj is None or not _tenant_role(role_obj, tenant_id):
                 _fail("角色不存在", 404)
