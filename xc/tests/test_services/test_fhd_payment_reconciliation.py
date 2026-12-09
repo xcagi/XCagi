@@ -381,10 +381,11 @@ def test_first_cycle_requires_an_observed_ledger_even_if_empty(tmp_path, monkeyp
     assert checkpoint.is_file()
 
 
-def _publish_reconciliation_event(kind, ready, release):
+def _publish_reconciliation_event(kind, ready, release, observed_at):
     """Separate process: pause the real writer after timestamping, before replace."""
     from app.infrastructure.payment import order_store
 
+    order_store._utc_iso = lambda: observed_at
     original = order_store._atomic_write
 
     def pause(path, payload):
@@ -415,6 +416,7 @@ def test_strict_reconciliation_waits_for_unpublished_event(tmp_path, monkeypatch
     import multiprocessing
     import threading
     from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
 
     from app.infrastructure.payment import order_store
 
@@ -438,11 +440,21 @@ def test_strict_reconciliation_waits_for_unpublished_event(tmp_path, monkeypatch
             )[0]
             == "refund_reserved"
         )
+    # Make the writer strictly precede the cutoff; equal wall-clock ticks
+    # belong to the next half-open interval and do not exercise this race.
+    cutoff = datetime.now(UTC) + timedelta(seconds=1)
+    monkeypatch.setattr(
+        scheduler, "datetime", SimpleNamespace(now=lambda tz: cutoff.astimezone(tz))
+    )
     assert scheduler.run_reconciliation_full_cycle()["success"]
+    observed_at = cutoff + timedelta(seconds=1)
+    cutoff += timedelta(seconds=2)
 
     ctx = multiprocessing.get_context("spawn")
     ready, release = ctx.Event(), ctx.Event()
-    process = ctx.Process(target=_publish_reconciliation_event, args=(kind, ready, release))
+    process = ctx.Process(
+        target=_publish_reconciliation_event, args=(kind, ready, release, observed_at.isoformat())
+    )
     attempted = threading.Event()
     real_lock = order_store.exclusive_file_lock
 
@@ -463,9 +475,11 @@ def test_strict_reconciliation_waits_for_unpublished_event(tmp_path, monkeypatch
                 release.set()
             first = future.result(timeout=10)
         assert first["success"]
+        assert _parse_dt(first["period_start"]) < observed_at < _parse_dt(first["period_end"])
         assert first["activity_totals"] == {kind: {"count": 1, "amount_cents": amount}}
         process.join(10)
         assert process.exitcode == 0
+        cutoff += timedelta(seconds=1)
         assert scheduler.run_reconciliation_full_cycle()["activity_totals"] == {}
     finally:
         release.set()
