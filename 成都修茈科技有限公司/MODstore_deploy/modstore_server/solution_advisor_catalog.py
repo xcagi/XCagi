@@ -237,7 +237,7 @@ _BUDGET_AMOUNT = r"(?:\d{1,3}(?:[,，]\d{3})+|\d{1,9})(?:\.\d{1,2})?"
 _BUSINESS_BUDGET = re.compile(
     rf"(?:预算\s*(?:约|大概|为|是|上限)?\s*[:：]?\s*[¥￥]?\s*(?P<after>{_BUDGET_AMOUNT})"
     rf"(?![\d.]|[,，]\d)\s*(?:元|人民币)?"
-    rf"|(?<![\d.,，])[¥￥]?\s*(?P<before>{_BUDGET_AMOUNT})\s*(?:元|人民币)?\s*(?:的)?预算)"
+    rf"|(?<![\d.])(?<![\d.,，][,，])[¥￥]?\s*(?P<before>{_BUDGET_AMOUNT})\s*(?:元|人民币)?\s*(?:的)?预算)"
 )
 _BUDGET_RANGE = re.compile(r"\d\s*(?:元)?\s*[-~～至到]\s*[¥￥]?\s*\d")
 _BUSINESS_WORK = (

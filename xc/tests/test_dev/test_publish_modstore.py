@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -404,3 +405,35 @@ def test_catalog_category_readback_rejects_incomplete_or_conflicting_receipts(ca
         publisher._verify_market_listing(
             "https://store.example", "pair", "1.0.0", "employee_pack", opener=opener
         )
+
+
+@pytest.mark.parametrize("reader", [publisher._request_json, publisher._download_sha256])
+@pytest.mark.parametrize("phase", ["open", "read"])
+def test_publication_transport_failure_is_normalized(reader, phase):
+    class BrokenResponse(_Response):
+        def read(self):
+            raise http.client.IncompleteRead(b"private response bytes", 8)
+
+    def opener(request, timeout=0):
+        if phase == "open":
+            raise http.client.BadStatusLine("private response bytes")
+        return BrokenResponse(b"")
+
+    with pytest.raises(publisher.PublishError) as exc:
+        reader("https://store.example/catalog", opener=opener)
+    assert "private response bytes" not in str(exc.value)
+    assert isinstance(exc.value.__cause__, http.client.HTTPException)
+
+
+def test_unreadable_http_error_body_preserves_http_status():
+    class BrokenBody(io.BytesIO):
+        def read(self, *args):
+            raise http.client.IncompleteRead(b"private response bytes", 8)
+
+    def opener(request, timeout=0):
+        raise HTTPError(request.full_url, 502, "bad gateway", {}, BrokenBody())
+
+    with pytest.raises(publisher.PublishError, match="HTTP 502") as exc:
+        publisher._request_json("https://store.example/catalog", opener=opener)
+    assert "error response body unavailable" in str(exc.value)
+    assert "private response bytes" not in str(exc.value)

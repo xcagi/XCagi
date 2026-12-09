@@ -105,22 +105,32 @@ def lookup_task_request(
 @router.get("/tasks/{task_id}")
 def task_detail(
     task_id: str,
-    after: int = Query(0, ge=0),
+    after: int | None = Query(None, ge=0),
+    before: int | None = Query(None, ge=1),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    if after is not None and before is not None:
+        raise HTTPException(422, "after 与 before 不能同时指定")
     task = db.get(MacControlTask, task_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
-    events = (
-        db.query(MacControlEvent)
-        .filter(
-            MacControlEvent.task_id == task_id,
-            MacControlEvent.id > after,
-        )
-        .order_by(MacControlEvent.id)
-        .limit(200)
-        .all()
+    history = db.query(MacControlEvent).filter(MacControlEvent.task_id == task_id)
+    window = (
+        history.filter(MacControlEvent.id < before).order_by(MacControlEvent.id.desc())
+        if before is not None
+        else history.filter(MacControlEvent.id > (after or 0)).order_by(MacControlEvent.id)
+    )
+    events = window.limit(200).all()
+    if before is not None:
+        events.reverse()
+    has_previous = (
+        bool(events)
+        and db.query(history.filter(MacControlEvent.id < events[0].id).exists()).scalar()
+    )
+    has_more = (
+        bool(events)
+        and db.query(history.filter(MacControlEvent.id > events[-1].id).exists()).scalar()
     )
     payload = view(task)
     if (
@@ -169,7 +179,9 @@ def task_detail(
             }
             for e in events
         ],
-        "cursor": events[-1].id if events else after,
+        "cursor": events[-1].id if events else (after or 0),
+        "has_previous": has_previous,
+        "has_more": has_more,
     }
 
 

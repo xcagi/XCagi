@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+if TYPE_CHECKING:
+    from app.application.agent_runtime.configuration import RuntimeSetupError
 
 _QUALIFICATION_ERRORS = {
     "runtime_qualification_required": "当前路由的运行验收尚未完成。",
@@ -47,6 +49,38 @@ _RECEIPT_PROBLEMS = {
     "terminal_unverified": "原验收请求缺少已核实终态。",
     "proof_unverified": "原验收回执缺少有效的模型、用量或计费证据。",
 }
+
+
+def _qualification_failure(
+    result: dict, *, retry_hint: str | None = None, receipt_problem: str = ""
+) -> RuntimeSetupError:
+    from app.application.agent_runtime.configuration import RuntimeSetupError
+    from app.infrastructure.xiaox.policy import QUALIFICATION_CHECKS
+
+    code = result.get("error_code")
+    if not isinstance(code, str) or code not in _QUALIFICATION_ERRORS:
+        code = "runtime_qualification_required"
+    raw_checks = result.get("checks") or {}
+    checks = {
+        name: raw_checks[name]
+        for name in QUALIFICATION_CHECKS
+        if isinstance(raw_checks, dict) and raw_checks.get(name) in ("PASS", "FAIL")
+    }
+    hint = (
+        ""
+        if code
+        in {"runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"}
+        else (
+            retry_hint
+            or "修复后可在模型设置中重新运行验收，或使用 xcagi-brain --timeout 600 runtime-check --retry。"
+        )
+    )
+    return RuntimeSetupError(
+        code,
+        _QUALIFICATION_ERRORS[code] + _RECEIPT_PROBLEMS.get(receipt_problem, "") + hint,
+        checks=checks,
+        receipt_problem=receipt_problem,
+    )
 
 
 # Database-driver diagnostics are private, including statements and bound values.
@@ -111,7 +145,8 @@ def public_runtime_failure(error: Exception) -> dict[str, Any]:
     note = (
         _RECEIPT_PROBLEMS.get(receipt_problem, "")
         if isinstance(receipt_problem, str)
-        and code in {"runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"}
+        and code
+        in {"runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"}
         else ""
     )
     return {
@@ -160,9 +195,7 @@ _GENERIC_EXECUTION_TEXT = frozenset(
 )
 
 
-def actionable_execution_failure(
-    result: dict[str, Any], *, state: str, text: str
-) -> str:
+def actionable_execution_failure(result: dict[str, Any], *, state: str, text: str) -> str:
     """Improve only generic terminal failure copy, without changing the receipt."""
     text = redact_chat_database_errors(text)
     if (

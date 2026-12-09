@@ -289,3 +289,51 @@ def test_original_control_request_lookup_uses_only_the_bound_market_admin(platfo
     else:
         bound.assert_not_awaited()
         upstream.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "params,suffix,status",
+    [
+        ({}, "after=0", 200),
+        ({"after": 200}, "after=200", 200),
+        ({"before": 201, "ignored": "not-forwarded"}, "before=201", 200),
+        ({"after": 0, "before": 201}, "", 422),
+        ({"after": 200, "before": 201}, "", 422),
+        ({"before": 0}, "", 422),
+        ({"after": -1}, "", 422),
+    ],
+)
+def test_mac_event_cursor_proxy_forwards_only_one_valid_cursor(
+    platform_client, params, suffix, status
+):
+    client, upstream, _, _, transport = platform_client
+    upstream.return_value = {"events": [{"id": 17}], "cursor": 17}
+    response = client.get(
+        "/api/xcmax/admin/mac-control/tasks/task%20%26%20id",
+        params=params,
+        headers={"Cookie": "session_id=admin"},
+    )
+    assert response.status_code == status
+    if status == 200:
+        assert response.json() == {"events": [{"id": 17}], "cursor": 17}
+        assert upstream.call_args.args == (
+            "GET",
+            "/api/admin/mac-control/tasks/task%20%26%20id?" + suffix,
+        )
+        assert upstream.call_args.kwargs["json_body"] is None
+    else:
+        transport.assert_not_called()
+        upstream.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "session,status",
+    [(None, 401), ("enterprise", 403), ("expired", 403), ("disabled", 403), ("demoted", 403)],
+)
+def test_mac_event_cursor_keeps_original_host_admin_gate(platform_client, session, status):
+    client, upstream, _, _, transport = platform_client
+    headers = {} if session is None else {"Cookie": f"session_id={session}"}
+    response = client.get("/api/xcmax/admin/mac-control/tasks/original?before=201", headers=headers)
+    assert response.status_code == status
+    transport.assert_not_called()
+    upstream.assert_not_awaited()

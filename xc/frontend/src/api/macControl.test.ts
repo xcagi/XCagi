@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { lookupControlRequest, readFleet, submitControlTask } from './macControl'
+import { lookupControlRequest, readFleet, readTask, submitControlTask } from './macControl'
 
 const fetchMock = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/apiBase', () => ({ apiFetch: fetchMock }))
@@ -39,5 +39,15 @@ describe('Mac control management contract', () => {
   it('does not show an authentication failure as an empty healthy fleet', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 401, json: async () => ({ detail: 'login required' }) })
     await expect(readFleet()).rejects.toThrow('login required')
+  })
+  it('reads either cursor through the original endpoint and keeps the observation abort signal', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ task: {}, events: [] }) })
+    const controller = new AbortController()
+    await readTask('task / id', 200, controller.signal)
+    await readTask('task / id', 0, controller.signal, 201)
+    expect(fetchMock.mock.calls).toEqual([
+      ['/api/xcmax/admin/mac-control/tasks/task%20%2F%20id?after=200', { signal: controller.signal }],
+      ['/api/xcmax/admin/mac-control/tasks/task%20%2F%20id?before=201', { signal: controller.signal }],
+    ])
   })
 })

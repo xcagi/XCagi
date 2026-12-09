@@ -327,6 +327,88 @@ def test_cancel_and_events(factory):
     )
 
 
+@pytest.mark.parametrize("count", [0, 1, 200, 201, 1000, 10000])
+def test_event_cursor_pages_preserve_all_history_without_other_task_rows(factory, count):
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_admin] = lambda: User(id=1, is_admin=True)
+
+    def database():
+        with factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = database
+    with factory() as db:
+        target = accept(db, actor="admin:1", key="paged-target", request=request()).id
+        foreign = accept(db, actor="admin:2", key="paged-foreign", request=request()).id
+        db.query(MacControlEvent).delete()
+        for index in range(count):
+            for task_id in (target, foreign):
+                db.add(
+                    MacControlEvent(
+                        task_id=task_id,
+                        event_key=f"{task_id}-{index}",
+                        state="running",
+                        payload_json=json.dumps({"receipt": f"original-{index}"}),
+                        created_at=index,
+                    )
+                )
+        db.commit()
+        expected = [
+            e.id
+            for e in db.query(MacControlEvent)
+            .filter_by(task_id=target)
+            .order_by(MacControlEvent.id)
+        ]
+    with TestClient(app) as client:
+        url = f"/api/admin/mac-control/tasks/{target}"
+        current = client.get(url).json()
+        seen = []
+        while True:
+            events = current["events"]
+            assert len(events) <= 200
+            seen.extend(e["id"] for e in events)
+            if not current["has_more"]:
+                break
+            assert current["cursor"] == events[-1]["id"]
+            current = client.get(url, params={"after": current["cursor"]}).json()
+        assert seen == expected
+        if expected:
+            assert current["events"][-1]["detail"] == {"receipt": f"original-{count - 1}"}
+            assert client.get(url, params={"after": expected[-1]}).json()["events"] == []
+        backwards = [e["id"] for e in current["events"]]
+        while current["has_previous"]:
+            current = client.get(url, params={"before": current["events"][0]["id"]}).json()
+            assert 0 < len(current["events"]) <= 200
+            backwards[:0] = [e["id"] for e in current["events"]]
+        assert backwards == expected
+        assert client.get(url, params={"after": 0, "before": 1}).status_code == 422
+        assert client.get(url, params={"before": 0}).status_code == 422
+        assert (
+            client.get("/api/admin/mac-control/tasks/missing", params={"before": 1}).status_code
+            == 404
+        )
+    with factory() as db:
+        assert db.query(MacControlEvent).count() == count * 2
+
+
+def test_event_cursor_keeps_the_original_admin_dependency(factory):
+    from modstore_server.api.deps import get_current_user
+
+    app = FastAPI()
+    app.include_router(router)
+
+    def database():
+        with factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = database
+    with TestClient(app) as client:
+        assert client.get("/api/admin/mac-control/tasks/missing?before=1").status_code == 401
+        app.dependency_overrides[get_current_user] = lambda: User(id=1, is_admin=False)
+        assert client.get("/api/admin/mac-control/tasks/missing?before=1").status_code == 403
+
+
 def test_device_receipts_are_bound_and_never_complete_delivery(factory, monkeypatch):
     from modstore_server.mac_control_receipts import router as receipts_router
     from modstore_server.mac_control_store import digest
