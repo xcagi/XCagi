@@ -16,5 +16,6 @@
   "config": {
     "host_foundation_pack": true,
     "edition": "generic"
-  }
+  },
+  "public_listing": true
 }

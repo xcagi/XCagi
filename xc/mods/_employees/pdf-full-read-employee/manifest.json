@@ -1,7 +1,7 @@
 {
   "id": "pdf-full-read-employee",
   "name": "PDF 全量读取员",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "XCAGI",
   "description": "PDF 全量读取：原生文字写入 outputs/document_full.txt；内嵌图片本地导出至 outputs/images/，结构与来源写入 outputs/document_meta.json。读取不隐式调用模型；缺少逐文件内容外发授权时图片语义描述标记 blocked，原生读取结果仍保留。",
   "artifact": "employee_pack",
@@ -120,5 +120,6 @@
       "default_template_relpath": "",
       "default_use_personnel_roster": false
     }
-  }
+  },
+  "public_listing": true
 }

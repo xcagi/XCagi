@@ -32,5 +32,6 @@
       "panel_summary": "对话开单 → 确认执行 → 开始打印 → 出货记录审计建议。",
       "api_base_path": "employees/shipment_mgmt"
     }
-  ]
+  ],
+  "public_listing": true
 }
