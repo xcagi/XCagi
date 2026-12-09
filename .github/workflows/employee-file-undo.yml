@@ -10,6 +10,8 @@ on:
       - xc/app/mod_sdk/employee_tools/policy.py
       - xc/tests/test_application/test_write_preview.py
       - xc/tests/test_application/test_write_approval_flow.py
+      - 成都修茈科技有限公司/MODstore_deploy/modstore_server/workbench/sessions.py
+      - 成都修茈科技有限公司/MODstore_deploy/tests/test_workbench_snapshot_cas.py
 
 permissions:
   contents: read
@@ -38,9 +40,17 @@ jobs:
           uv run --no-sync pytest -q --showlocals tests/test_application/test_write_preview.py
           tests/test_application/test_write_approval_flow.py
           --junitxml=employee-file-undo.xml
+      - name: Check workbench snapshot CAS on native filesystem
+        working-directory: 成都修茈科技有限公司/MODstore_deploy
+        run: >-
+          uv run --project ../../xc --no-sync python -m pytest -q
+          tests/test_workbench_snapshot_cas.py
+          --junitxml=workbench-snapshot-cas.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: employee-file-undo-${{ matrix.os }}-${{ github.sha }}
-          path: xc/employee-file-undo.xml
+          path: |
+            xc/employee-file-undo.xml
+            成都修茈科技有限公司/MODstore_deploy/workbench-snapshot-cas.xml
           if-no-files-found: error

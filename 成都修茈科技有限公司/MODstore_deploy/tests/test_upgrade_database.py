@@ -12,6 +12,7 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from scripts.upgrade_database import (
     LEGACY_BASELINE_COLUMNS,
     legacy_baseline_gaps,
@@ -110,7 +111,12 @@ def membership_database(request, tmp_path, monkeypatch):
     cfg.set_main_option("script_location", str(root / "alembic"))
     monkeypatch.setenv("MODSTORE_DATABASE_URL", url.render_as_string(hide_password=False))
     try:
-        yield SimpleNamespace(engine=engine, cfg=cfg, config_path=root / "alembic.ini")
+        yield SimpleNamespace(
+            engine=engine,
+            cfg=cfg,
+            config_path=root / "alembic.ini",
+            heads=tuple(sorted(ScriptDirectory.from_config(cfg).get_heads())),
+        )
     finally:
         engine.dispose()
         if admin is not None:
@@ -135,6 +141,18 @@ def _seed_membership_legacy(database, *, stamp=True):
             "plan_id VARCHAR(64), auto_renew BOOLEAN NOT NULL DEFAULT TRUE)",
             "CREATE TABLE payment_fulfilment_receipts (order_no VARCHAR(128) PRIMARY KEY, "
             "payload_sha256 VARCHAR(64), completed_at TIMESTAMP)",
+            # This contact schema already existed before the membership revision.
+            # Later migrations bind enterprise confirmations to its original rows.
+            "CREATE TABLE landing_contact_submissions (id INTEGER PRIMARY KEY, "
+            "name VARCHAR(128) NOT NULL, email VARCHAR(256) NOT NULL, phone VARCHAR(64), "
+            "company VARCHAR(256), message TEXT, source VARCHAR(64), meta_json TEXT, "
+            "created_at TIMESTAMP)",
+            "CREATE INDEX ix_landing_contact_submissions_email "
+            "ON landing_contact_submissions (email)",
+            "CREATE INDEX ix_landing_contact_submissions_source "
+            "ON landing_contact_submissions (source)",
+            "CREATE INDEX ix_landing_contact_submissions_created_at "
+            "ON landing_contact_submissions (created_at)",
             "INSERT INTO users VALUES (7, 25.50, 'kept-preferences')",
             "INSERT INTO transactions VALUES (9, 7, 19.50, 'charge', 'kept-idempotency')",
             "INSERT INTO plan_templates VALUES ('original', 'Original plan', 99.95, "
@@ -142,6 +160,9 @@ def _seed_membership_legacy(database, *, stamp=True):
             "INSERT INTO user_plans VALUES (11, 7, 'original', TRUE)",
             "INSERT INTO payment_fulfilment_receipts VALUES "
             "('original-order', 'kept-contract-digest', '2026-11-20 12:00:00')",
+            "INSERT INTO landing_contact_submissions VALUES "
+            "(13, 'Original contact', 'original@example.invalid', '', 'Original company', "
+            "'kept-request', 'home', '{\"original\":true}', '2026-11-20 12:00:00')",
         ):
             connection.exec_driver_sql(statement)
     if stamp:
@@ -155,6 +176,9 @@ def _original_membership_rows(engine):
         "plan_templates": "id, name, price, features_json, quotas_json",
         "user_plans": "id, user_id, plan_id, auto_renew",
         "payment_fulfilment_receipts": "order_no, payload_sha256, completed_at",
+        "landing_contact_submissions": (
+            "id, name, email, phone, company, message, source, meta_json, created_at"
+        ),
     }
     with engine.connect() as connection:
         return {
@@ -170,8 +194,8 @@ def test_membership_upgrade_preserves_legacy_financial_rows_and_replays(membersh
     _seed_membership_legacy(database)
     before = _original_membership_rows(database.engine)
 
-    assert upgrade_database(database.config_path) == ("20261130_membership_contracts",)
-    assert upgrade_database(database.config_path) == ("20261130_membership_contracts",)
+    assert upgrade_database(database.config_path) == database.heads
+    assert upgrade_database(database.config_path) == database.heads
 
     assert _original_membership_rows(database.engine) == before
     with database.engine.connect() as connection:
@@ -190,6 +214,12 @@ def test_membership_upgrade_preserves_legacy_financial_rows_and_replays(membersh
         assert "ix_user_plans_source_order_id" in {
             index["name"] for index in sa.inspect(connection).get_indexes("user_plans")
         }
+        assert any(
+            foreign_key["constrained_columns"] == ["landing_contact_id"]
+            and foreign_key["referred_table"] == "landing_contact_submissions"
+            and foreign_key["referred_columns"] == ["id"]
+            for foreign_key in sa.inspect(connection).get_foreign_keys("enterprise_solutions")
+        )
 
 
 def test_membership_upgrade_retains_already_present_contracts(membership_database):
@@ -211,7 +241,7 @@ def test_membership_upgrade_retains_already_present_contracts(membership_databas
         )
     before = _original_membership_rows(database.engine)
 
-    assert upgrade_database(database.config_path) == ("20261130_membership_contracts",)
+    assert upgrade_database(database.config_path) == database.heads
     assert _original_membership_rows(database.engine) == before
     with database.engine.connect() as connection:
         assert (
@@ -286,14 +316,15 @@ def test_membership_migration_failure_keeps_original_rows_and_can_retry(membersh
         assert "credit_source" not in {
             column["name"] for column in sa.inspect(database.engine).get_columns("transactions")
         }
-    assert upgrade_database(database.config_path) == ("20261130_membership_contracts",)
+    assert upgrade_database(database.config_path) == database.heads
     assert _original_membership_rows(database.engine) == before
 
 
 def test_membership_downgrade_cannot_drop_financial_evidence(membership_database):
     database = membership_database
     _seed_membership_legacy(database)
-    upgrade_database(database.config_path)
+    # Exercise this revision's guard independently of later downgrade guards.
+    command.upgrade(database.cfg, "20261130_membership_contracts")
     before = _original_membership_rows(database.engine)
 
     with pytest.raises(RuntimeError, match="would_remove_financial_evidence"):
@@ -308,3 +339,45 @@ def test_membership_downgrade_cannot_drop_financial_evidence(membership_database
         assert "remaining_amount" in {
             column["name"] for column in sa.inspect(connection).get_columns("transactions")
         }
+
+
+def test_current_head_downgrade_cannot_drop_customer_evidence(membership_database):
+    database = membership_database
+    _seed_membership_legacy(database)
+    assert upgrade_database(database.config_path) == database.heads
+    with database.engine.begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT INTO enterprise_solutions "
+            "(landing_contact_id, work_order_no, market_user_id, enterprise_subject_id, "
+            "summary, delivery_scope, reception_evidence, approval_digest, approved_by, "
+            "approved_at, accepted_at, code_hash, redeemed_at, workspace_life_id) VALUES "
+            "(13, 'original-work-order', 7, 'original-enterprise', 'kept-summary', "
+            "'kept-scope', 'kept-reception', 'kept-approval-digest', 7, "
+            "'2026-11-20 12:00:00', '2026-11-20 13:00:00', 'kept-code-hash', "
+            "'2026-11-20 14:00:00', 'original-workspace')"
+        )
+        original_solution = tuple(
+            connection.exec_driver_sql("SELECT * FROM enterprise_solutions").one()
+        )
+    before = _original_membership_rows(database.engine)
+
+    with pytest.raises(
+        RuntimeError,
+        match="downgrade would remove recorded customer confirmations and redemptions",
+    ):
+        command.downgrade(database.cfg, "20261130_membership_contracts")
+
+    assert _original_membership_rows(database.engine) == before
+    with database.engine.connect() as connection:
+        assert (
+            tuple(connection.exec_driver_sql("SELECT * FROM enterprise_solutions").one())
+            == original_solution
+        )
+        assert (
+            tuple(
+                sorted(
+                    connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalars()
+                )
+            )
+            == database.heads
+        )

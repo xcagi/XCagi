@@ -1,7 +1,7 @@
 {
   "id": "property-management-industry",
   "name": "物业管理行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "物业管理行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
   "primary": false,
@@ -87,6 +87,10 @@
             "field": "property",
             "optional": true
           }
+        ],
+        "unique_fields": [
+          "community",
+          "building"
         ]
       },
       {
@@ -122,6 +126,11 @@
             "field": "owner",
             "optional": true
           }
+        ],
+        "unique_fields": [
+          "property",
+          "customer_ref",
+          "start"
         ]
       },
       {
@@ -155,7 +164,12 @@
             "label": "ERP 应收单编号",
             "type": "text"
           }
-        ]
+        ],
+        "unique_fields": [
+          "owner",
+          "period"
+        ],
+        "allow_cancel_booking": true
       },
       {
         "id": "repairs",
@@ -226,6 +240,10 @@
             "label": "凭据日期",
             "type": "date"
           }
+        ],
+        "unique_fields": [
+          "repair",
+          "evidence_ref"
         ]
       }
     ]

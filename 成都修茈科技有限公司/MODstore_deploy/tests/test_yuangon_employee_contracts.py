@@ -4,26 +4,42 @@ import json
 import zipfile
 from pathlib import Path
 
-import yaml
+import pytest
 
+from modstore_server.duty_workforce_contracts import workforce_contract_map
 from modstore_server.employee_ai_scaffold import _normalize_action_handlers
 from modstore_server.employee_runtime import employee_pack_runtime_issues
 from modstore_server.integrations.doc_sync_handler import _match_glob
 from modstore_server.scripts.onboard_yuangon_employees import (
     _manifest_from_employee_yaml,
 )
+from tests.duty_contract_fixtures import DutyFixtureSource, duty_fixture_source
 
-COMPANY_ROOT = Path(__file__).resolve().parents[2]
-YUANGON_ROOT = COMPANY_ROOT / "yuangon"
+HOST_ROOT = Path(__file__).resolve().parents[3] / "xc"
 
 
-def _employees() -> dict[str, tuple[Path, dict]]:
-    rows: dict[str, tuple[Path, dict]] = {}
-    for path in sorted(YUANGON_ROOT.rglob("employee.yaml")):
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        employee_id = str(data.get("id") or "").strip()
-        assert employee_id and employee_id not in rows
-        rows[employee_id] = (path, data)
+def _employees() -> dict[str, DutyFixtureSource]:
+    roster = json.loads((HOST_ROOT / "config/duty_roster.json").read_text(encoding="utf-8"))
+    contracts = workforce_contract_map(HOST_ROOT / "config/duty_employee_work_contracts.json")
+    owners = roster["management_skill_owners"]
+    assert len(contracts) == 12
+    assert len(owners) == 43
+    assert not set(contracts).intersection(owners)
+    assert {
+        skill: employee_id
+        for employee_id, contract in contracts.items()
+        for skill in contract["skills"]
+    } == owners
+    rows = {}
+    for employee_id in sorted(set(contracts) | set(owners)):
+        source = duty_fixture_source(employee_id)
+        assert source.owner_id == owners.get(employee_id, employee_id)
+        assert source.root in {
+            HOST_ROOT / layer / "_employees" / source.owner_id for layer in ("mods", "mods_admin")
+        }
+        rows[employee_id] = source
+    # Every contract test must visit the full roster, even when run independently.
+    assert len(rows) == 55
     return rows
 
 
@@ -54,27 +70,117 @@ def test_all_yuangon_employees_are_explicit_and_complete():
     assert len(rows) == 55
     assert "mobile-harmony-release-officer" not in rows
     known = set(rows)
-    for employee_id, (path, data) in rows.items():
-        base = path.parent
-        assert (base / "README.md").is_file(), employee_id
-        assert (base / "runbook.md").is_file(), employee_id
-        assert (base / "prompts" / "system.md").is_file(), employee_id
-        assert data.get("capabilities"), employee_id
-        assert data.get("skills"), employee_id
-        assert data.get("actions", {}).get("handlers"), employee_id
-        assert data.get("examples"), employee_id
-        assert set(data.get("depends_on") or []).issubset(known), employee_id
-        for relpath in data["skills"]:
-            assert (base / str(relpath)).is_file(), f"{employee_id}: {relpath}"
+    for employee_id, source in rows.items():
+        data = source.manifest
+        contract = source.work_contract()
+        config = data["employee_config_v2"]
+        assert data["id"] == source.owner_id, employee_id
+        assert contract["employee_id"] == source.owner_id, employee_id
+        assert contract.get("management_skill_id", "") == source.skill_id, employee_id
+        # The retired YAML's prose and skills now live in the owner's manifest
+        # or delegated contract; acceptance and triggers are in the work SSOT.
+        assert data["description"].strip(), employee_id
+        assert contract["mission"].strip(), employee_id
+        assert contract["acceptance"] and all(contract["acceptance"]), employee_id
+        assert contract["trigger"].get("cron") or contract["trigger"].get("events"), employee_id
+        assert config["cognition"]["agent"]["system_prompt"].strip(), employee_id
+        assert data["employee"]["capabilities"], employee_id
+        skills = config["cognition"]["skills"]
+        assert skills and all(skill["name"] and skill["brief"] for skill in skills), employee_id
+        assert config["actions"]["handlers"], employee_id
+        assert set(data["management_skill_dependencies"]).issubset(known), employee_id
+        if source.skill_id:
+            assert (source.root / "management_skills" / source.skill_id / "contract.json").is_file()
+            assert source.skill_id not in {
+                p.name
+                for layer in ("mods", "mods_admin")
+                for p in (HOST_ROOT / layer / "_employees").iterdir()
+            }
 
 
-def test_yuangon_dependency_graph_is_acyclic():
+def test_yuangon_dependency_graph_is_acyclic(monkeypatch):
+    monkeypatch.syspath_prepend(str(HOST_ROOT))
+    from app.application.employee_runtime import orchestrator
+    from app.domain.employee.collaboration_graph import CollaborationGraph
+
+    assert Path(orchestrator.__file__).resolve().is_relative_to(HOST_ROOT)
     rows = _employees()
-    graph = {
-        employee_id: [str(dep) for dep in data.get("depends_on") or []]
-        for employee_id, (_path, data) in rows.items()
+    monkeypatch.setattr(
+        orchestrator,
+        "list_installed_pack_records",
+        lambda: [
+            {"pack_id": source.owner_id, "pack_dir": source.root, "manifest": source.manifest}
+            for source in rows.values()
+            if not source.skill_id
+        ],
+    )
+    graph = orchestrator.build_global_collaboration_graph()
+    expected = {
+        "skill:" + source.skill_id if source.skill_id else source.owner_id
+        for source in rows.values()
     }
-    assert not _cycle_nodes(graph)
+    assert set(graph.edges) == expected
+    runner = orchestrator.EmployeeOrchestrator(graph)
+    for source in rows.values():
+        root = "skill:" + source.skill_id if source.skill_id else source.owner_id
+        reachable = graph.execution_order(root)
+        plan = runner.build_plan(
+            source.owner_id,
+            "只读职责合同核验",
+            runtime_context={"_management_skill_id": source.skill_id} if source.skill_id else {},
+        )
+        if len(reachable) == 1:
+            assert plan is None
+            continue
+        assert plan is not None
+        assert set(plan.metadata["employee_task_ids"]) == set(reachable)
+        assert len(plan.nodes) == len(reachable)
+        execution = {node.node_id: node.depends_on for node in plan.nodes}
+        assert len(execution) == len(plan.nodes)
+        assert all(set(deps).issubset(execution) for deps in execution.values())
+        assert not _cycle_nodes(execution)
+        assert all((node.tool_id, node.action) == ("employee", "context") for node in plan.nodes)
+        if graph.execution_cycle(root):
+            assert all(
+                node.params["input"]["management_context_source"] == "declared_duties"
+                for node in plan.nodes
+            )
+
+    # Reciprocal official declarations may only become read-only context DAGs.
+    # A cycle through a non-roster employee must still be rejected before work.
+    invalid = CollaborationGraph({"top-architect": ["unreviewed"], "unreviewed": ["top-architect"]})
+    with pytest.raises(orchestrator.CollaborationPlanError) as rejected:
+        orchestrator.EmployeeOrchestrator(invalid).build_plan("top-architect", "禁止执行")
+    assert rejected.value.code == "employee_dependency_cycle"
+
+
+def test_duty_context_rejects_an_untrusted_owner(monkeypatch):
+    monkeypatch.syspath_prepend(str(HOST_ROOT))
+    from app.application.employee_runtime import management_skills
+
+    source = _employees()["top-architect"]
+    checked = []
+
+    def untrusted(root):
+        checked.append(root)
+        return False, "fixture: source trust denied"
+
+    monkeypatch.setattr(management_skills, "verify_direct_python_pack_trust", untrusted)
+    result = management_skills.management_role_context(
+        source.owner_id,
+        None,
+        source.root,
+        source.manifest,
+        {
+            "invoke_mode": "collaboration_context",
+            "source": "employee_collaboration",
+            "client_surface": "employee_runtime",
+            "management_context_source": "declared_duties",
+        },
+        {"employee_collaboration_run": True},
+    )
+    assert checked == [source.root]
+    assert result == {"success": False, "error_code": "management_context_untrusted"}
 
 
 def test_handler_normalizer_keeps_executor_supported_handlers():
@@ -92,14 +198,26 @@ def test_handler_normalizer_keeps_executor_supported_handlers():
 
 def test_yuangon_manifest_generation_preserves_declared_handlers():
     rows = _employees()
-    for employee_id, (path, data) in rows.items():
-        manifest, error = _manifest_from_employee_yaml(data, pack_dir=path.parent)
+    for employee_id, source in rows.items():
+        data = source.manifest
+        config = data["employee_config_v2"]
+        # Keep the legacy import boundary covered with all current declarations,
+        # bound to their formal owner rather than reviving retired identities.
+        manifest, error = _manifest_from_employee_yaml(
+            {
+                "id": source.owner_id,
+                "name": data["name"],
+                "version": data["version"],
+                "domain": data["description"],
+                "capabilities": data["employee"]["capabilities"],
+                "skills": [skill["name"] for skill in config["cognition"]["skills"]],
+                "actions": config["actions"],
+            }
+        )
         assert error == "", employee_id
         assert manifest is not None, employee_id
-        actions = data.get("actions") if isinstance(data.get("actions"), dict) else {}
-        yaml_handlers = [str(h).strip() for h in actions.get("handlers", []) if str(h).strip()]
-        manifest_handlers = manifest["employee_config_v2"]["actions"]["handlers"]
-        assert manifest_handlers == yaml_handlers, employee_id
+        assert manifest["id"] == source.owner_id, employee_id
+        assert manifest["employee_config_v2"]["actions"] == config["actions"], employee_id
 
 
 def test_root_anchored_scope_glob_does_not_match_nested_file():

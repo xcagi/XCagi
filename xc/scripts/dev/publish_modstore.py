@@ -94,7 +94,9 @@ def _metadata(
         industry_value = industry_value.get("id") or industry_value.get("name")
     industry = str(industry_value or "通用").strip()
     if not industry or len(industry) > 64:
-        raise PublishError("manifest.industry must be a string or an object with an id/name up to 64 characters")
+        raise PublishError(
+            "manifest.industry must be a string or an object with an id/name up to 64 characters"
+        )
     record: dict[str, Any] = {
         "id": pkg_id,
         "version": version,
@@ -220,13 +222,16 @@ def _verify_market_listing(
         query = urllib.parse.urlencode(params)
         market = _request_json(f"{base}/api/market/catalog?{query}", opener=opener)
         matches = [
-            item for item in market.get("items", [])
+            item
+            for item in market.get("items", [])
             if isinstance(item, dict)
             and str(item.get("pkg_id")) == pkg_id
             and str(item.get("version")) == version
         ]
         if len(matches) != 1 or matches[0].get("compliance_status") != "approved":
-            raise PublishError("package is not uniquely visible and approved in the public MODstore catalog")
+            raise PublishError(
+                "package is not uniquely visible and approved in the public MODstore catalog"
+            )
         return matches[0]
 
     item = read()

@@ -954,6 +954,7 @@ def test_recovery_candidate_stat_fault_preserves_fallback(tmp_path, monkeypatch,
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert conn.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
-                ("alice",), ("bob",)
+                ("alice",),
+                ("bob",),
             ]
         assert not marker.exists()

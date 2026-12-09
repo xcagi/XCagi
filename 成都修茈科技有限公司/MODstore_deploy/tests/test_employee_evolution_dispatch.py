@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from modstore_server import employee_autonomy_service
+from modstore_server import employee_autonomy_service, models
 from modstore_server.admin_employee_autonomy_api import router
 from modstore_server.api.deps import get_current_user, require_admin
 from modstore_server.duty_workforce_contracts import load_reviewed_duty_manifest
@@ -79,7 +79,11 @@ def _evolution_case(tmp_path, monkeypatch, structured=False, legacy=False):
     monkeypatch.setattr(
         "modstore_server.employee_executor.execute_employee_task", forbidden_execution
     )
+    # A previous test may have injected a compatibility engine; own this case's ledger.
+    models._engine = None
+    models._SessionFactory = None
     init_db()
+    assert get_session_factory().kw["bind"].url.database == str(tmp_path / "curator.db")
     employee_id = "doc-knowledge-curator"
     manifest = load_reviewed_duty_manifest(employee_id)
     agent = manifest["employee_config_v2"]["cognition"]["agent"]
@@ -527,6 +531,127 @@ def test_handoff_read_exposes_only_controlled_errors(
     with get_session_factory()() as db:
         assert db.get(EmployeeSuggestion, state.suggestion_id).status == "pending"
         assert db.query(EmployeeExecutionMetric).count() == 0
+
+
+def test_verified_handoff_read_keeps_original_business_fields_without_private_diagnostics(
+    tmp_path, monkeypatch, caplog
+):
+    state = _evolution_case(tmp_path, monkeypatch)
+    receipt = employee_autonomy_service.approve_suggestion(
+        state.suggestion_id, approved_by_user_id=state.admin_id
+    )
+
+    def with_diagnostics(suggestion_id, *, prepare):
+        assert suggestion_id == state.suggestion_id and prepare is False
+        verified = execute_approved_evolution(suggestion_id, prepare=prepare)
+        return {
+            **verified,
+            "error": "PRIVATE original exception",
+            "traceback": "PRIVATE internal stack",
+            "debug": {"detail": "PRIVATE diagnostic context"},
+        }
+
+    monkeypatch.setattr(
+        "modstore_server.employee_evolution_dispatch.execute_approved_evolution", with_diagnostics
+    )
+    with TestClient(state.app) as client:
+        response = client.get(state.route + "/handoff")
+    assert response.status_code == 200 and response.json() == receipt
+    assert "PRIVATE" not in response.text + caplog.text
+    assert execute_approved_evolution(state.suggestion_id, prepare=False) == receipt
+    with get_session_factory()() as db:
+        row = db.get(EmployeeSuggestion, state.suggestion_id)
+        assert row.status == "awaiting_host" and row.approved_by_user_id == state.admin_id
+        assert row.approved_at.isoformat() == receipt["source_record"]["approved_at"]
+        assert db.query(EmployeeExecutionMetric).count() == 0
+    assert state.artifact.read_bytes() == state.original
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "source_record",
+        "host_task_fields",
+        "artifact_ref",
+        "signature_status",
+        "completed",
+        "signed",
+        "different_suggestion",
+        "different_endpoint",
+        "unreviewed_source",
+    ],
+)
+def test_handoff_read_rejects_incomplete_or_changed_public_contract(
+    tmp_path, monkeypatch, caplog, defect
+):
+    state = _evolution_case(tmp_path, monkeypatch)
+    receipt = employee_autonomy_service.approve_suggestion(
+        state.suggestion_id, approved_by_user_id=state.admin_id
+    )
+    changed = dict(receipt)
+    if defect in {"source_record", "host_task_fields", "artifact_ref", "signature_status"}:
+        del changed[defect]
+    elif defect == "completed":
+        changed.update(status="done", ok=True)
+    elif defect == "signed":
+        changed["signature_status"] = "signed"
+    elif defect == "different_suggestion":
+        changed["suggestion_id"] += 1
+    elif defect == "different_endpoint":
+        changed["management_endpoint"] = "/other/internal/endpoint"
+    else:
+        changed["business_input_status"] = "approved"
+    changed["debug"] = "PRIVATE original diagnostic"
+
+    def changed_contract(suggestion_id, *, prepare):
+        assert suggestion_id == state.suggestion_id and prepare is False
+        return changed
+
+    monkeypatch.setattr(
+        "modstore_server.employee_evolution_dispatch.execute_approved_evolution", changed_contract
+    )
+    with TestClient(state.app) as client:
+        response = client.get(state.route + "/handoff")
+    assert response.status_code == 409
+    assert response.json() == {"detail": "curator_handoff_unverified"}
+    assert "PRIVATE" not in response.text + caplog.text
+    assert execute_approved_evolution(state.suggestion_id, prepare=False) == receipt
+    with get_session_factory()() as db:
+        row = db.get(EmployeeSuggestion, state.suggestion_id)
+        assert row.status == "awaiting_host" and row.approved_by_user_id == state.admin_id
+        assert row.approved_at.isoformat() == receipt["source_record"]["approved_at"]
+        assert db.query(EmployeeExecutionMetric).count() == 0
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("employee_pack_source_integrity_failed", "employee_pack_source_integrity_failed"),
+        ("invalid_candidate_manifest", "invalid_candidate_manifest"),
+        ("PRIVATE new rejection with internal details", "curator_candidate_not_verified"),
+    ],
+)
+def test_candidate_rejection_preserves_known_codes_and_hides_unknown_details(
+    tmp_path, monkeypatch, caplog, reason, expected
+):
+    state = _evolution_case(tmp_path, monkeypatch)
+
+    def denied_candidate(*args):
+        raise CuratorCandidateDenied(reason)
+
+    monkeypatch.setattr(
+        "modstore_server.employee_evolution_dispatch._candidate_archive", denied_candidate
+    )
+    with TestClient(state.app) as client:
+        response = client.post(state.route + "/approve", json={"dispatch_now": True})
+    assert response.status_code == 400 and response.json() == {"detail": expected}
+    assert "PRIVATE" not in response.text + caplog.text
+    with get_session_factory()() as db:
+        row = db.get(EmployeeSuggestion, state.suggestion_id)
+        assert row.status == "approved" and row.approved_by_user_id == state.admin_id
+        assert row.approved_at is not None and "curator_handoff" not in json.loads(row.payload_json)
+        assert db.query(EmployeeExecutionMetric).count() == 0
+    assert state.artifact.read_bytes() == state.original
 
 
 @pytest.mark.parametrize(
