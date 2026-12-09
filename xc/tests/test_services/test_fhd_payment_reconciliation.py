@@ -131,6 +131,7 @@ def test_unreadable_checkpoint_preserves_original(store, tmp_path, monkeypatch):
 
 def test_late_payments_and_refunds_across_persisted_cycles(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
+
     from app.infrastructure.payment import order_store
 
     checkpoint = tmp_path / "reconciliation_state.json"
@@ -181,6 +182,7 @@ def test_late_payments_and_refunds_across_persisted_cycles(tmp_path, monkeypatch
     Clock.instant = start + timedelta(hours=25)
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from app.fastapi_routes.operations_line_api import router
 
     app = FastAPI()
@@ -270,7 +272,6 @@ def test_old_checkpoint_and_failed_write_do_not_rebook_older_evidence(tmp_path, 
     )
     assert scheduler.run_reconciliation_full_cycle()["error"] == "reconciliation_source_unreadable"
     assert checkpoint.read_bytes() == saved
-
 
 
 @pytest.mark.parametrize(
@@ -386,13 +387,19 @@ def _publish_reconciliation_event(kind, ready, release):
 
     order_store._atomic_write = pause
     if kind == "payment_observed":
-        assert order_store.apply_notify_paid(
-            out_trade_no="late", trade_no="T-late", total_amount="9.90"
-        )[0] == "marked_paid"
+        assert (
+            order_store.apply_notify_paid(
+                out_trade_no="late", trade_no="T-late", total_amount="9.90"
+            )[0]
+            == "marked_paid"
+        )
     else:
-        assert order_store.confirm_refund_from_provider_query(
-            out_trade_no="late", out_request_no="R-late", amount_cents=400
-        )[0] == "refund_confirmed"
+        assert (
+            order_store.confirm_refund_from_provider_query(
+                out_trade_no="late", out_request_no="R-late", amount_cents=400
+            )[0]
+            == "refund_confirmed"
+        )
 
 
 @pytest.mark.parametrize("kind, amount", [("payment_observed", 990), ("refund_confirmed", 400)])
@@ -411,12 +418,18 @@ def test_strict_reconciliation_waits_for_unpublished_event(tmp_path, monkeypatch
         out_trade_no="late", plan_id="", amount_cents=990, amount_yuan="9.90"
     )
     if kind == "refund_confirmed":
-        assert order_store.apply_notify_paid(
-            out_trade_no="late", trade_no="T-late", total_amount="9.90"
-        )[0] == "marked_paid"
-        assert order_store.reserve_refund_attempt(
-            out_trade_no="late", out_request_no="R-late", amount_cents=400
-        )[0] == "refund_reserved"
+        assert (
+            order_store.apply_notify_paid(
+                out_trade_no="late", trade_no="T-late", total_amount="9.90"
+            )[0]
+            == "marked_paid"
+        )
+        assert (
+            order_store.reserve_refund_attempt(
+                out_trade_no="late", out_request_no="R-late", amount_cents=400
+            )[0]
+            == "refund_reserved"
+        )
     assert scheduler.run_reconciliation_full_cycle()["success"]
 
     ctx = multiprocessing.get_context("spawn")
@@ -472,7 +485,10 @@ def test_strict_order_lock_timeout_does_not_advance_cursor(tmp_path, monkeypatch
     monkeypatch.setattr(order_store, "exclusive_file_lock", timeout)
     # Ordinary non-strict reads retain their previous behavior.
     assert order_store.list_orders() == []
-    for run in (scheduler.run_reconciliation_preview_cycle, scheduler.run_reconciliation_full_cycle):
+    for run in (
+        scheduler.run_reconciliation_preview_cycle,
+        scheduler.run_reconciliation_full_cycle,
+    ):
         result = run()
         assert result["success"] is False
         assert result["error"] == "reconciliation_source_unreadable"
