@@ -104,7 +104,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ steps.target.outputs.sha }}
         run: >-
-          python FHD/scripts/security/verify_security_scan_pair.py
+          python xc/scripts/security/verify_security_scan_pair.py
           --current-dir "${RUNNER_TEMP}/security-reports/current"
           --repository "${{ github.repository }}"
           --current-run-id "${{ inputs.security_scan_run_id }}"

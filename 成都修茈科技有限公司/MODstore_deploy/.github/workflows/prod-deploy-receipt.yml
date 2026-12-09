@@ -284,7 +284,7 @@ jobs:
               echo "::error::deployed employee pack differs from exact package source SHA"
               exit 1
             }
-            python FHD/scripts/dev/publish_modstore.py "$source_archive" \
+            python xc/scripts/dev/publish_modstore.py "$source_archive" \
               --base-url "$MODSTORE_BASE_URL" \
               --token "$MODSTORE_AUTO_PUBLISH_TOKEN" \
               --source-repository "$GITHUB_REPOSITORY" \

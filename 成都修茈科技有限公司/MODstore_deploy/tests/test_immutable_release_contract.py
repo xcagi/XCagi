@@ -563,7 +563,7 @@ def test_receipt_source_attestation_executes_strict_identity_checks(
         ".recorded == true or .idempotent == true",
         "/api/ops/self-maintenance/evolution-deployment-receipt",
         'cmp --silent "$source_archive" "$archive"',
-        "FHD/scripts/dev/publish_modstore.py",
+        "xc/scripts/dev/publish_modstore.py",
     ):
         assert marker in rendered
     script = next(s["run"] for s in workflow["jobs"]["receipt"]["steps"] if s.get("id") == "source")

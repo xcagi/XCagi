@@ -148,7 +148,7 @@ jobs:
             git diff --exit-code -- "xc/mods/system/$id/frontend/runtime"
           done
           npm --prefix xc/frontend test -- tests/crmAfterSalesPage.test.js tests/crmSalesPlanningPage.test.js tests/oaWorkspace.test.js
-      - name: Verify signed CRM and OA installation, browser journeys and tenant access
+      - name: Verify signed CRM, OA and HRM installation, browser journeys and tenant access
         run: |
           CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome || command -v chromium)"
           export CHROMIUM_EXECUTABLE_PATH
@@ -157,7 +157,8 @@ jobs:
           uv run --no-sync pytest -q tests/test_crm_mod_installation.py \
             tests/test_application/test_crm_core.py tests/test_deep_mods/test_crm_workspace.py \
             tests/test_deep_mods/test_crm_after_sales.py tests/test_deep_mods/test_oa_installation.py \
-            tests/test_deep_mods/test_oa_workspace.py tests/test_deep_mods/test_oa_browser.py
+            tests/test_deep_mods/test_oa_workspace.py tests/test_deep_mods/test_oa_browser.py \
+            tests/test_deep_mods/test_hrm_workspace.py
       - name: Verify Mod store and rollback controls
         run: >-
           npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
