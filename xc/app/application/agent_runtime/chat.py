@@ -189,6 +189,18 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         and not result.get("business_receipts")
         and not result.get("tool_calls")
     )
+    explicitly_not_started = (
+        result.get("execution_started") is False
+        and result.get("ok") is False
+        and state in {"failed", "blocked"}
+        and not reconciling
+        and not result.get("business_completed")
+        and not result.get("verified_operations")
+        and not result.get("pending_approval")
+        and not result.get("needs_user_input")
+        and not result.get("business_receipts")
+        and not result.get("tool_calls")
+    )
     if qualification_blocked:
         text = "当前模型未通过运行验收，请在模型服务中查看。"
     if result.get("pending_approval"):
@@ -225,7 +237,7 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         "agent_run_id": result.get("run_id"),
         "execution_state": state,
         "state_dimensions": dimensions,
-        **({"execution_started": False} if qualification_blocked else {}),
+        **({"execution_started": False} if qualification_blocked or explicitly_not_started else {}),
         "business_completed": result.get("business_completed") is True,
         "verified_operations": result.get("verified_operations") is True,
         "retryable": result.get("retryable") is True,

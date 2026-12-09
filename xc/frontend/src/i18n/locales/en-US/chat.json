@@ -105,7 +105,7 @@
     "approvalAuto": "Auto",
     "approvalFull": "Full auto",
     "approvalFullCancel": "Cancel",
-    "approvalFullConfirm": "All approvals, including high-risk writes (documents, batch writes, deletions), will pass automatically without per-step confirmation. The authorization applies to the current account and can be revoked by switching modes. Enable full auto approval?",
+    "approvalFullConfirm": "Eligible actions in the current conversation may proceed automatically within server-verified authorization, risk and budget rules. Critical high-risk actions or actions without valid authorization remain blocked or require human approval. Select this mode again after changing accounts or conversations, leaving the page or turning approval mode off. Enable full auto approval?",
     "taskTab": "Tasks",
     "conversationTab": "Chats",
     "newConversation": "New chat",

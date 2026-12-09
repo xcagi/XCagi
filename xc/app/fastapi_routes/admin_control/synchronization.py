@@ -66,7 +66,10 @@ class Synchronization:
                 "local_cursor",
                 "remote_cursor",
                 "outbox_count",
+                "outbox_failed_count",
+                "inbox_pending_count",
                 "last_sync_at",
+                "last_received_at",
                 "conflict_count",
             )
             return {
@@ -112,10 +115,13 @@ class Synchronization:
                     "healthy": False,
                     "local_cursor": None,
                     "remote_cursor": None,
-                    "outbox_count": 0,
+                    "outbox_count": None,
+                    "outbox_failed_count": None,
+                    "inbox_pending_count": None,
                     "last_sync_at": None,
-                    "conflict_count": 0,
-                    "note": "同步数据库尚未初始化，请先完成 sync-foundation 阶段。",
+                    "last_received_at": None,
+                    "conflict_count": None,
+                    "note": "未能读取同步数据库，队列状态待核实。",
                 },
             }
 

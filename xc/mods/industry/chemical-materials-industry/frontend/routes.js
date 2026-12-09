@@ -6,4 +6,6 @@ const modMenu = [{"id":"chemical-materials-industry-planning","label":"化工与
 const handover = industryHandoverRoute('chemical-materials-industry', '成品包装批次移交')
 modRoutes.push(handover.route)
 modMenu.push(handover.menu)
+modRoutes.push({ path: '/mod/chemical-materials-industry/packaging-receipt', name: 'chemical-materials-industry-packaging-receipt', component: modView('chemical-materials-industry', 'PackagingReceipt.vue'), meta: { title: '成品包装批次点收', mod: 'chemical-materials-industry' } })
+modMenu.push({"id":"chemical-materials-industry-packaging-receipt","label":"成品包装批次点收","icon":"fa-briefcase","path":"/mod/chemical-materials-industry/packaging-receipt"})
 export { modRoutes, modMenu }

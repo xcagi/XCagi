@@ -32,6 +32,7 @@ async function submit() {
       quantity: String(props.product.net_quantity), unit_price: unitPrice.value.trim(),
     }
   }
+  const recovering = state.value === 'unknown'
   submitting.value = true
   receipt.value = ''
   try {
@@ -41,6 +42,12 @@ async function submit() {
     // HTTP 202 is also response.ok. Only a verified ERP draft and its number count as created.
     if (!active || props.sdk.signal.aborted) return
     if ([400, 401, 403, 404, 409, 422].includes(response.status)) {
+      if (recovering && [404, 409].includes(response.status)) {
+        state.value = 'reconcile'
+        receipt.value = '未能确认原采购回执。请在采购管理中按原请求核对。'
+        emit('refresh')
+        return
+      }
       state.value = 'rejected'
       if (response.status === 409) {
         receipt.value = '申请与当前计划或已有请求不一致，请核对采购记录及最新补货量。'
@@ -54,7 +61,9 @@ async function submit() {
     if (!active || props.sdk.signal.aborted) return
     if (response.ok && response.status !== 202 && body.success === true && body.data?.status === 'draft' && body.data?.id && body.data?.order_no) {
       state.value = 'created'
-      receipt.value = 'ERP 采购草稿已创建：' + body.data.order_no + '。审核后计入在途采购。'
+      receipt.value = body.deduplicated === true
+        ? '已找回原采购申请的创建回执，采购单号 ' + body.data.order_no + '。可在采购管理中查看当前状态。'
+        : 'ERP 采购草稿已创建：' + body.data.order_no + '。审核后计入在途采购。'
       emit('refresh')
     } else if (response.status === 202 && (body.pending_approval === true || body.execution_state === 'waiting_approval')) {
       state.value = 'pending'

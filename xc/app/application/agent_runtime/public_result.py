@@ -43,3 +43,21 @@ def _failure(code: str, message: str, *, run_id: str = "") -> dict[str, Any]:
     result.pop("runtime_completed")
     result.update(error_code=code, exit_status=code, error=message)
     return result
+
+
+def request_persistence_uncertain(result: dict[str, Any]) -> dict[str, Any]:
+    message = "原请求收尾尚待核对，请读取原任务回执，不要重新提交业务操作"
+    return {
+        **{key: value for key, value in result.items() if key != "execution_started"},
+        "ok": False,
+        "business_completed": False,
+        "reply_completed": False,
+        "retryable": False,
+        "failure_stage": "runtime_persistence",
+        "error_code": "runtime_persistence_uncertain",
+        "exit_status": "unknown",
+        "execution_state": "unknown",
+        "reconciliation_required": True,
+        "error": message,
+        "output": message,
+    }

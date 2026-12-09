@@ -401,3 +401,36 @@ def test_roster_comparison_preserves_unknown_schemas_and_requires_paired_inputs(
         with pytest.raises(SystemExit) as error:
             main()
         assert error.value.code == 2
+
+
+def test_status_accounts_for_unapplied_inbox_and_terminal_outbox(db_path):
+    db = xcmax_sync.SyncDb()
+    assert db.get_status()["healthy"] is True
+    db.enqueue_inbox([{"entity_type": "ecosystem_config", "entity_id": "probe", "payload": {}}])
+    inbox_id = db.get_pending_inbox()[0]["id"]
+    status = db.get_status()
+    assert status["healthy"] is False
+    assert status["inbox_pending_count"] == 1
+    db.mark_inbox_applied(inbox_id)
+    assert db.get_status()["healthy"] is True
+
+    db.append_change("sample", "id", "update", {})
+    outbox_id = db.get_pending_outbox()[0]["id"]
+    db.mark_outbox_failed(outbox_id, "permanent rejection", retry=False)
+    status = xcmax_sync.SyncDb().get_status()
+    assert status["outbox_count"] == 0
+    assert status["outbox_failed_count"] == 1
+    assert status["conflict_count"] == 0
+    assert status["healthy"] is False
+
+
+def test_last_receipt_uses_the_inbox_without_advancing_the_pull_cursor(db_path):
+    db = xcmax_sync.SyncDb()
+    db.update_remote_cursor(12)
+    assert db.get_status()["last_received_at"] is None
+    db.enqueue_inbox([{"entity_type": "sample", "entity_id": "received", "payload": {}}])
+    with closing(sqlite3.connect(db_path)) as conn:
+        (received_at,) = conn.execute("SELECT received_at FROM sync_inbox").fetchone()
+    status = xcmax_sync.SyncDb().get_status()
+    assert status["remote_cursor"] == 12
+    assert status["last_received_at"] == received_at

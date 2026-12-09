@@ -6,4 +6,6 @@ const modMenu = [{"id":"food-beverage-industry-planning","label":"食品饮料�
 const handover = industryHandoverRoute('food-beverage-industry', '成品批次冷链交接')
 modRoutes.push(handover.route)
 modMenu.push(handover.menu)
+modRoutes.push({ path: '/mod/food-beverage-industry/cold-chain-receipt', name: 'food-beverage-industry-cold-chain-receipt', component: modView('food-beverage-industry', 'ColdChainReceipt.vue'), meta: { title: '冷链批次到仓点收', mod: 'food-beverage-industry' } })
+modMenu.push({"id":"food-beverage-industry-cold-chain-receipt","label":"冷链批次到仓点收","icon":"fa-briefcase","path":"/mod/food-beverage-industry/cold-chain-receipt"})
 export { modRoutes, modMenu }

@@ -1,7 +1,8 @@
-"""Request model and progress-step schema for Butler orchestration."""
+"""Butler request models, progress steps, and conversation reply validation."""
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Dict, List, Optional
 
@@ -188,3 +189,81 @@ def _validate_public_corp_messages(body: CorpChatDTO) -> None:
                 raise HTTPException(422, "咨询消息格式不正确")
     if text_size > 64000 or image_size > 7 * 1024 * 1024 or image_count > 1:
         raise HTTPException(413, "本轮咨询内容过大，请精简问题或图片")
+
+
+def _require_complete_butler_reply(
+    text: Any, tool_calls: list[dict[str, Any]], finish_reason: Any
+) -> None:
+    completed = {"stop", "end_turn", "stop_sequence"}
+    if tool_calls:
+        completed.update({"tool_calls", "function_call"})
+    if str(finish_reason or "").lower() not in completed:
+        raise RuntimeError("模型回复未完整结束，本轮未完成")
+    if not tool_calls and (not isinstance(text, str) or not text.strip()):
+        raise RuntimeError("模型未返回有效正文，本轮未完成")
+
+
+_PUBLIC_DRAFT_MARKER = re.compile(
+    r"<\s*/?\s*(?:think|thinking|reasoning|analysis)\b|"
+    r"^\s*(?:we need (?:to )?(?:answer|respond|craft|provide)|"
+    r"let['’]s craft (?:a |the )?(?:reply|response|answer)|"
+    r"analysis\s*:|internal (?:reasoning|thoughts?)\s*:)",
+    re.I | re.M,
+)
+
+
+def _public_solution_intent(text: str) -> bool:
+    """A model may recognize planning language missed by the fast lexical route."""
+    try:
+        return json.loads(text) == {"intent": "enterprise_plan"}
+    except ValueError:
+        return False
+
+
+def _looks_like_public_draft(text: str) -> bool:
+    return bool(_PUBLIC_DRAFT_MARKER.search(text))
+
+
+def _public_reply_looks_cut_off(text: Any) -> bool:
+    if not isinstance(text, str):
+        return False
+    # Code examples can contain literal quotes. A Markdown fence closes only
+    # with the same delimiter and at least the opening width.
+    fence = ""
+    tail = ""
+    for line in text.splitlines():
+        match = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
+        if fence:
+            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+                fence = ""
+                tail = ""
+        elif match and not (match[1][0] == "\x60" and "\x60" in match[2]):
+            fence = match[1]
+        elif line.strip():
+            tail = line
+    if fence:
+        return True
+    tail = re.sub(r"\x60+[^\x60\n]*\x60+", "", tail)
+    if tail.rstrip().endswith(("。", "！", "？", ".", "!", "?")):
+        return False
+    quotes = (("“", "”"), ("「", "」"), ("『", "』"))
+    return any(tail.rfind(left) > tail.rfind(right) for left, right in quotes)
+
+
+def _public_final_answer(response: dict[str, Any]) -> str:
+    """Only a completed, public-facing answer may cross the anonymous API boundary."""
+    if not response.get("ok"):
+        raise RuntimeError("模型未返回可用正文")
+    text = response.get("content")
+    _require_complete_butler_reply(text, [], response.get("finish_reason"))
+    text = text.strip()
+    trace = response.get("reasoning_trace")
+    if (
+        isinstance(trace, str) and trace.strip() and (
+            trace.strip() == text or (len(trace.strip()) >= 24 and trace.strip() in text)
+        )
+    ) or _looks_like_public_draft(text):
+        raise RuntimeError("模型返回非正式答复")
+    if _public_reply_looks_cut_off(text):
+        raise RuntimeError("模型回复在段落中途结束")
+    return text

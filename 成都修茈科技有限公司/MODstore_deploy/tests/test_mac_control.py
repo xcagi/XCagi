@@ -257,6 +257,44 @@ def test_api_requires_admin(factory):
     assert client.get("/api/admin/mac-control/fleet").status_code == 401
 
 
+def test_lookup_original_admin_request_is_scoped_and_read_only(factory):
+    app = FastAPI()
+    app.include_router(router)
+
+    def database():
+        with factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = database
+    client = TestClient(app)
+    route = "/api/admin/mac-control/task-requests"
+    params = {"request_key": "stable-key"}
+    assert client.get(route, params=params).status_code == 401
+    with factory() as db:
+        first = accept(db, actor="admin:1", key=params["request_key"], request=request())
+        first_id = first.id
+        second = accept(db, actor="admin:2", key=params["request_key"], request=request())
+        second_id = second.id
+        events = db.query(MacControlEvent).count()
+
+    def actor(user_id):
+        def authenticated():
+            return User(id=user_id, is_admin=True)
+        return authenticated
+
+    for actor_id, original_id in ((1, first_id), (2, second_id), (3, None)):
+        app.dependency_overrides[require_admin] = actor(actor_id)
+        response = client.get(route, params=params)
+        assert response.status_code == 200
+        assert "no-store" in response.headers["cache-control"]
+        receipt = response.json()
+        assert receipt["success"] is True and receipt["request_key"] == params["request_key"]
+        assert (receipt["task"]["id"] if receipt["task"] else None) == original_id
+    with factory() as db:
+        assert db.query(MacControlTask).count() == 2
+        assert db.query(MacControlEvent).count() == events
+
+
 def test_cancel_and_events(factory):
     app = FastAPI()
     app.include_router(router)

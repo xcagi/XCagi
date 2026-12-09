@@ -1121,3 +1121,50 @@ class TestQueryTransactions:
         filter_call.assert_called()
         assert result["success"] is True
         assert result["total"] == 1
+
+
+@pytest.mark.parametrize("operation", ["in", "out", "transfer_source", "transfer_target"])
+@pytest.mark.parametrize("large", [False, True])
+def test_fractional_movement_preserves_exact_ledger_and_receipt(test_session, operation, large):
+    db = test_session
+    product = Product(name="精度测试", model_number="PRECISION")
+    source = Warehouse(code="PREC-S", name="源仓", status="active")
+    target = Warehouse(code="PREC-T", name="目标仓", status="active")
+    db.add_all([product, source, target])
+    db.flush()
+    source_balance = Decimal(
+        "10000000000000" if large and operation != "transfer_target" else "100"
+    )
+    target_balance = Decimal(
+        "10000000000000" if large and operation == "transfer_target" else "100"
+    )
+    for warehouse, balance in ((source, source_balance), (target, target_balance)):
+        db.add(
+            InventoryLedger(
+                product_id=product.id, warehouse_id=warehouse.id, quantity=balance,
+                available_quantity=balance, reserved_quantity=0, unit="个",
+            )
+        )
+    db.commit()
+    service = InventoryService()
+    with patch("app.domain.shared_services.inventory_service.get_db", _mock_get_db(db)):
+        if operation == "in":
+            result = service.inventory_in(product.id, source.id, 0.0001)
+        elif operation == "out":
+            result = service.inventory_out(product.id, source.id, 0.0001)
+        else:
+            result = service.inventory_transfer(product.id, source.id, target.id, 0.0001)
+    assert result["success"] is not large
+    db.commit()
+    db.expire_all()
+    movements = db.query(InventoryTransaction).all()
+    rows = {row.warehouse_id: row for row in db.query(InventoryLedger).all()}
+    delta = Decimal("0.0001")
+    expected_source = source_balance if large else source_balance + (delta if operation == "in" else -delta)
+    expected_target = target_balance + (delta if not large and operation.startswith("transfer") else Decimal(0))
+    for warehouse, expected in ((source, expected_source), (target, expected_target)):
+        assert rows[warehouse.id].quantity == expected
+        assert rows[warehouse.id].available_quantity == expected
+    assert len(movements) == (0 if large else 2 if operation.startswith("transfer") else 1)
+    for movement in movements:
+        assert movement.after_quantity - movement.before_quantity == movement.quantity

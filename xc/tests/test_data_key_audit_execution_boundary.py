@@ -25,7 +25,9 @@ def load(path, name):
 def boundary(monkeypatch, tmp_path):
     payload = {"csv_text": "id\n1\n1\n \n", "key_columns": ["id"]}
     actor = {"tenant_id": "A", "_actor_authorization": {"mod_id": "", "session_row_id": 1}}
-    control = SimpleNamespace(owner="tenant:A", allowed=True, ready=True, imports=0, reads=0)
+    control = SimpleNamespace(
+        owner="tenant:A", allowed=True, ready=True, imports=0, reads=0, receipt_override=None
+    )
     directory = tmp_path / "receipt"
     directory.mkdir()
     audit = load("mods/tools/xcagi-data-key-audit/backend/audit.py", "audit_boundary")
@@ -62,6 +64,8 @@ def boundary(monkeypatch, tmp_path):
         with pytest.raises(BlockingIOError):
             with state_lock(directory):
                 pytest.fail("installation writer entered during audit")
+        if control.receipt_override is not None:
+            return SimpleNamespace(audit=control.receipt_override)
         return audit
 
     stub("app.db", HostSessionLocal=lambda: nullcontext(SimpleNamespace(get=lambda *_: object())))
@@ -82,7 +86,7 @@ def boundary(monkeypatch, tmp_path):
     stub("app.mod_sdk.mods_bus", import_mod_backend_py=import_backend)
     stub("app.fastapi_routes.domains.agent.route_support", request_runtime_context=lambda _: actor)
     return SimpleNamespace(
-        payload=payload, actor=actor, control=control, directory=directory, worker=worker
+        payload=payload, actor=actor, control=control, directory=directory, worker=worker, audit=audit
     )
 
 
@@ -149,3 +153,77 @@ def test_employee_admission_rejects_specialized_dispatch(boundary, handler):
     assert bridge.employee_admission_denial(
         "another-employee", boundary.actor, payload={"handler": "specialized"}
     ) is None
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "stale",
+        "wrong_keys",
+        "overlap",
+        "bool_count",
+        "false_pass",
+        "missing_count",
+        "modified",
+        "mutation",
+        "raw_csv",
+        "debug_values",
+        "raw_rows",
+    ],
+)
+def test_receipt_rejects_stale_or_malformed_result_then_recovers(boundary, kind):
+    payload = {"csv_text": "id,site\n001,A\n001,A\n,B", "key_columns": [" id ", "site"]}
+
+    # The actual audit implementation creates both the valid and stale receipts.
+    def corrupt(current):
+        result = boundary.audit.audit(current)
+        other_csv = "id,site\n001,A\n002,A\n003,B"
+        if kind == "stale":
+            return boundary.audit.audit({**current, "csv_text": other_csv})
+        if kind == "mutation":
+            current["csv_text"] = other_csv
+            return boundary.audit.audit(current)
+        if kind == "missing_count":
+            del result["record_count"]
+            return result
+        patches = {
+            "wrong_keys": {"key_columns": ["site", "id"]},
+            "overlap": {"missing_key_records": [2]},
+            "bool_count": {"record_count": True},
+            "false_pass": {"verdict": "pass"},
+            "modified": {"source_modified": True},
+            "raw_csv": {"raw_csv": current["csv_text"]},
+            "debug_values": {"debug": {"duplicate_values": ["001"]}},
+            "raw_rows": {"rows": ["001,A"]},
+        }
+        return {**result, **patches[kind]}
+
+    boundary.control.receipt_override = corrupt
+    with pytest.raises(bridge.HTTPException) as exc:
+        bridge.audit_request(None, dict(payload))
+    assert exc.value.status_code == 502
+    assert "回执" in exc.value.detail
+    run = bridge.employee_audit_runner(boundary.actor)
+    failed = boundary.worker.run(dict(payload), {"run_data_key_audit": run})
+    assert failed["ok"] is False and failed["items"] == []
+    assert "回执" in failed["error"]
+    boundary.control.receipt_override = None
+    expected = boundary.audit.audit(payload)
+    assert bridge.audit_request(None, dict(payload)) == expected
+    assert boundary.worker.run(dict(payload), {"run_data_key_audit": run})["items"] == [expected]
+
+
+@pytest.mark.parametrize(
+    "raw,keys",
+    [
+        ("id,site\n001,A\n001,A\n,B", [" id ", "site"]),
+        ('\ufeff编号,备注\r\n甲,"a\nb"\r\n乙,正常\r\n', ["编号"]),
+        ("id\n1\n2", ["id"]),
+    ],
+)
+def test_receipt_preserves_exact_valid_module_result(boundary, raw, keys):
+    payload = {"csv_text": raw, "key_columns": keys}
+    expected = boundary.audit.audit(payload)
+    assert bridge.audit_request(None, payload) == expected
+    run = bridge.employee_audit_runner(boundary.actor)
+    assert boundary.worker.run(payload, {"run_data_key_audit": run})["items"] == [expected]
