@@ -63,7 +63,7 @@
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : publicRole === 'x' ? '小X' : '小C' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
               <p v-if="msg.isLoading" class="career-advisor-typing">正在思考<span aria-hidden="true"> •••</span></p>
-              <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderMarkdown(msg.content)" />
+              <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
               <button v-if="publicRole === 'x' && msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
@@ -101,7 +101,7 @@
             <label v-else for="advisor-plan-summary">确认业务需求</label>
             <button type="button" class="career-advisor-text-action" @click="reviewingPlan = false">取消</button>
           </div>
-          <div v-if="reviewingWorkflow" ref="planView" tabindex="-1" class="career-advisor-markdown career-advisor-suggestion" v-html="renderMarkdown(planPresentation)" />
+          <div v-if="reviewingWorkflow" ref="planView" tabindex="-1" class="career-advisor-markdown career-advisor-suggestion" v-html="renderAdvisorMarkdown(planPresentation, planSummary)" />
           <textarea v-else id="advisor-plan-summary" ref="planInput" v-model="planSummary" :maxlength="MAX_PUBLIC_REPLY_LENGTH * 2" rows="7"></textarea>
           <p v-if="reviewingWorkflow" class="career-advisor-note">模块选型、定制判断、费用与技术核验由小X和修茈科技负责。您只需确认业务方向；正式报价及授权另行确认。</p>
           <button v-if="reviewingWorkflow" type="button" class="career-advisor-text-action" @click="returnToAdvisorChat">调整业务需求</button>
@@ -113,7 +113,7 @@
         <div v-else class="career-advisor-solution-body">
           <template v-if="latestAdvisorReply">
             <h3>{{ latestAdvisorReply.manifestRequirements ? '小X设计的企业解决方案' : '最近咨询建议' }}</h3>
-            <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderMarkdown(latestAdvisorReply.content)" />
+            <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderAdvisorMarkdown(latestAdvisorReply.content, latestAdvisorReply.manifestRequirements)" />
             <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply)">{{ latestAdvisorReply.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
           </template>
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。小X负责设计业务流程、配置模块和AI员工；您只需确认业务方向和最终报价。</p>
@@ -261,6 +261,20 @@ const latestAdvisorReply = computed(() => [...advisorMessages.value].reverse().f
   m.role === 'assistant' && !m.isLoading && !m.isError && !m.publicHistoryUnverified && m.content.trim()
 ))
 const advisorStatus = computed(() => agentStore.isLoading ? '正在回复' : agentStore.mode === 'error' ? '可重试' : '文字咨询')
+
+// Only the structured proposal reply has a terminal appendix. Ordinary Markdown
+// (including the same heading in an ordinary answer) is displayed as received.
+function renderAdvisorMarkdown(content: string, manifestRequirements?: string): string {
+  const marker = '\n## 实施明细\n'
+  const start = manifestRequirements ? content.indexOf(marker) : -1
+  if (start < 0) return renderMarkdown(content)
+  const summary = content.slice(0, start)
+  const detail = content.slice(start + marker.length)
+  if (!summary.trim() || !detail.trim()) return renderMarkdown(content)
+  return renderMarkdown(summary)
+    + '<details class="advisor-plan-details"><summary>实施明细</summary>'
+    + renderMarkdown(detail) + '</details>'
+}
 
 function advisorTime(timestamp: number) {
   return new Date(timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
@@ -597,6 +611,9 @@ onBeforeUnmount(() => {
 .career-advisor-markdown table { width: 100%; border-collapse: collapse; }
 .career-advisor-markdown th, .career-advisor-markdown td { border: 1px solid #dfe3e8; padding: 6px; text-align: left; }
 .career-advisor-markdown img { max-width: 100%; height: auto; }
+.advisor-plan-details { margin-top: 12px; border-top: 1px solid #e0e6ec; }
+.advisor-plan-details > summary { padding: 9px 0; color: #24558b; font-weight: 600; cursor: pointer; }
+.advisor-plan-details > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .career-advisor-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 15px; }
 .career-advisor-quick button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; text-align: left; font: inherit; font-size: 12px; color: #334e67; background: #f7f9fb; border: 1px solid #e0e6ec; border-radius: 9px; cursor: pointer; }
 .career-advisor-quick button:hover { background: #e9f0f6; }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Dict, List, Optional
 
@@ -209,6 +210,14 @@ _PUBLIC_DRAFT_MARKER = re.compile(
     r"analysis\s*:|internal (?:reasoning|thoughts?)\s*:)",
     re.I | re.M,
 )
+
+
+def _public_solution_intent(text: str) -> bool:
+    """A model may recognize planning language missed by the fast lexical route."""
+    try:
+        return json.loads(text) == {"intent": "enterprise_plan"}
+    except ValueError:
+        return False
 
 
 def _looks_like_public_draft(text: str) -> bool:

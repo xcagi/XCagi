@@ -18,6 +18,7 @@ from modstore_server.agent_butler_models import (
     _looks_like_public_draft,
     _public_final_answer,
     _public_reply_looks_cut_off,
+    _public_solution_intent,
     _require_complete_butler_reply,
     _validate_public_corp_messages,
     AllHandsReportDTO,
@@ -799,8 +800,10 @@ def _build_corp_messages(
             market_context = "已核实的匹配单品：" + _facade().json.dumps(listings, ensure_ascii=False)
         system_content += (
             "\n\n以下市场目录只涵盖员工与 Mod 单品。官网软件价格及权益独立于市场单品查询。"
-            "只推荐实际列出的单品，企业项目总价按实施范围确认。\n" + market_context
-            + "\n若用户的实际意图是设计、修改或补充完整企业实施方案，而不是普通答疑或单品询价，"
+            "只对实际核实的单品提供商品事实和标价；企业业务方案不受此单品检索结果限制。"
+            "企业项目总价按实施范围确认。\n" + market_context
+            + "\n若用户的实际意图是解决企业业务问题、设计、修改或补充实施方案，而不是普通答疑或单品询价，"
+            "即使单品匹配结果为空，也必须进入完整能力规划，不能直接回答找不到商品。"
             '只返回路由JSON {"intent":"enterprise_plan"}，服务端将转入完整规划和商品核验。'
             "不要直接输出只有原则性建议的企业方案；普通咨询仍正常回答。"
         )
@@ -884,11 +887,12 @@ async def butler_cs_ssot_retrieve(
     }
 
 
-async def _semantic_solution_requirements(db, questions: list[str]) -> str:
+async def _semantic_solution_requirements(db, questions: list[str]) -> tuple[str, tuple[int, ...]]:
     """Reuse public consultation credentials, never give the planner execution tools."""
-    from modstore_server.solution_manifest import semantic_planning_messages, semantic_requirements
+    from modstore_server.solution_capabilities import public_capability_context
+    from modstore_server.solution_manifest import parse_semantic_plan, semantic_planning_messages
 
-    messages = semantic_planning_messages(questions)
+    messages = semantic_planning_messages(questions, capabilities=public_capability_context(db, questions))
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
         async with asyncio.timeout(90):
@@ -899,7 +903,7 @@ async def _semantic_solution_requirements(db, questions: list[str]) -> str:
                     response_format={"type": "json_object"}, forbid_reasoning_fallback=True,
                 )
                 try:
-                    return semantic_requirements(questions, _public_final_answer(raw))
+                    return parse_semantic_plan(questions, _public_final_answer(raw))
                 except (RuntimeError, ValueError):
                     # Retry from the same original requirements, never publish a partial draft.
                     messages = [
@@ -913,15 +917,9 @@ async def _semantic_solution_requirements(db, questions: list[str]) -> str:
     raise _facade().HTTPException(503, "本轮企业方案结构或需求覆盖不完整，请重试。")
 
 
-def _public_solution_intent(text: str) -> bool:
-    """A model may recognize planning language missed by the fast lexical route."""
-    try:
-        return _facade().json.loads(text) == {"intent": "enterprise_plan"}
-    except ValueError:
-        return False
-
-
-def _render_public_solution(db, requirements: str, *, include_terms: bool, question: str) -> dict:
+def _render_public_solution(
+    db, requirements: str, summary_steps: tuple[int, ...], *, include_terms: bool, question: str,
+) -> dict:
     from modstore_server.solution_advisor_catalog import build_solution_manifest, public_commercial_answer
     from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
 
@@ -931,9 +929,8 @@ def _render_public_solution(db, requirements: str, *, include_terms: bool, quest
     if not requirements.startswith(_PLAN_HEADER + "\n") or "\n" + _PLAN_STEPS + "\n" not in requirements:
         raise _facade().HTTPException(503, "本轮尚未生成完整业务方案，请重试。")
     draft = build_solution_manifest(db, requirements)
-    text = workflow_reply(draft, db=db, requirements=requirements)
-    if include_terms:
-        text = public_commercial_answer(text, question)
+    terms = public_commercial_answer("", question) if include_terms else ""
+    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms)
     return {"success": True, "content": text, "message": text,
             "manifest_draft": draft, "manifest_requirements": requirements,
             "answer_source": "semantic_solution"}
@@ -1002,8 +999,8 @@ async def butler_corp_chat(
         ))
         if latest and latest.role == "user" and planning_requested:
             try:
-                requirements = await _semantic_solution_requirements(db, user_turns)
-                return _render_public_solution(db, requirements, include_terms=include_terms, question=recent[-1])
+                requirements, summary = await _semantic_solution_requirements(db, user_turns)
+                return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
             except PlanClarification as exc:
                 text = str(exc)
                 return {"success": True, "content": text, "message": text}
@@ -1098,8 +1095,8 @@ async def butler_corp_chat(
         from modstore_server.solution_manifest import PlanClarification, WorkflowTooLarge
 
         try:
-            requirements = await _semantic_solution_requirements(db, user_turns)
-            return _render_public_solution(db, requirements, include_terms=include_terms, question=recent[-1])
+            requirements, summary = await _semantic_solution_requirements(db, user_turns)
+            return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
         except PlanClarification as exc:
             text = str(exc)
             return {"success": True, "content": text, "message": text}
