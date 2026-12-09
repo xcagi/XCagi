@@ -119,6 +119,57 @@ def test_channel_weights_rebalance_rrf() -> None:
     assert ranked(vector_weight=-1.0)[0] == 0  # 非法权重回落默认 1.0
 
 
+@pytest.mark.parametrize("persisted", [False, True])
+@pytest.mark.parametrize(
+    ("vector_weight", "keyword_weight", "expected"),
+    [
+        (1.0, 1.0, [(0, "vector"), (1, "bm25")]),
+        (0.0, 1.0, [(1, "bm25")]),
+        (1.0, 0.0, [(0, "vector")]),
+        (0.0, 0.0, []),
+    ],
+)
+def test_hybrid_disabled_channels_are_not_evidence(
+    persisted, vector_weight, keyword_weight, expected
+) -> None:
+    semantic = RetrievedChunk(text="alpha passage", score=0.9, chunk_index=0)
+    lexical = RetrievedChunk(text="target token", score=0.0, chunk_index=1)
+    calls: list[str] = []
+
+    def embedder(text: str) -> list[float]:
+        calls.append(text)
+        return [1.0, 0.0] if "alpha" in text or text == "target" else [0.0, 1.0]
+
+    retriever = HybridRetriever(
+        embedder=embedder,
+        top_k=2,
+        vector_weight=vector_weight,
+        keyword_weight=keyword_weight,
+        vector_candidates=[semantic] if persisted else None,
+    )
+    retriever.index([semantic, lexical])
+    hits = retriever.retrieve("target")
+    assert [(hit.chunk_index, hit.source) for hit in hits] == expected
+    assert all(hit.score > 0 for hit in hits)
+    assert bool(calls) == (not persisted and vector_weight > 0)
+
+
+@pytest.mark.parametrize(
+    ("vector_weight", "keyword_weight", "source"),
+    [(1.0, 1.0, "hybrid"), (0.0, 1.0, "bm25"), (1.0, 0.0, "vector")],
+)
+def test_hybrid_source_reports_only_enabled_channels(vector_weight, keyword_weight, source) -> None:
+    chunk = RetrievedChunk(text="target token", score=0.9)
+    retriever = HybridRetriever(
+        vector_weight=vector_weight, keyword_weight=keyword_weight, vector_candidates=[chunk]
+    )
+    retriever.index([chunk])
+    hits = retriever.retrieve("target")
+    assert len(hits) == 1
+    assert hits[0].source == source
+    assert hits[0].score == pytest.approx((vector_weight + keyword_weight) / 61)
+
+
 def test_schema_bounds_channel_weights() -> None:
     assert DatasetQueryRequest(query="退款", keyword_weight=2.5).keyword_weight == 2.5
     with pytest.raises(ValidationError):

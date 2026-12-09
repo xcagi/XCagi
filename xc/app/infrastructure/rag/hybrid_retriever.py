@@ -185,6 +185,9 @@ class HybridRetriever:
         self._mode = normalized_mode if normalized_mode in self.MODES else self.DEFAULT_MODE
         self._vector_weight = _non_negative(vector_weight, self.DEFAULT_VECTOR_WEIGHT)
         self._keyword_weight = _non_negative(keyword_weight, self.DEFAULT_KEYWORD_WEIGHT)
+        # Explicit single-channel modes retain their existing weight contract.
+        self._keyword_enabled = self._mode == "keyword" or (self._mode == "hybrid" and self._keyword_weight > 0)
+        self._vector_enabled = self._mode == "vector" or (self._mode == "hybrid" and self._vector_weight > 0)
         self._chunks: list[RetrievedChunk] = []
         self._bm25 = BM25()
         self._embeddings: list[list[float]] = []
@@ -195,7 +198,7 @@ class HybridRetriever:
         keyword_cache: BM25IndexCache | None = None, scope: tuple = (),
     ) -> None:
         self._chunks = list(chunks)
-        if self._mode != "vector":
+        if self._keyword_enabled:
             texts = [_index_text(chunk) for chunk in chunks]
             if keyword_cache is None:
                 self._bm25 = BM25()
@@ -203,7 +206,7 @@ class HybridRetriever:
             else:
                 self._bm25 = keyword_cache.get(scope, texts)
         self._embeddings = []
-        if self._mode == "keyword" or self._vector_candidates is not None:
+        if not self._vector_enabled or self._vector_candidates is not None:
             return
         fingerprint = embedding_fingerprint(self._embedder)
         try:
@@ -237,28 +240,28 @@ class HybridRetriever:
         limit = max(1, int(top_k or self._top_k))
 
         # 1) BM25
-        bm25_scores = self._bm25.score(query)
+        bm25_scores = self._bm25.score(query) if self._keyword_enabled else []
         bm25_ranked = (
             sorted(
                 (i for i in range(len(self._chunks)) if bm25_scores[i] > 0),
                 key=lambda i: bm25_scores[i],
                 reverse=True,
             )[: self._top_k_bm25]
-            if self._mode in {"hybrid", "keyword"}
+            if self._keyword_enabled
             else []
         )
 
         # 2) Vector
         vector_ranked: list[int] = []
         floor = max(0.0, float(min_vector_score))
-        if self._mode in {"hybrid", "vector"} and self._vector_candidates is not None:
+        if self._vector_enabled and self._vector_candidates is not None:
             positions = {self._chunk_key(chunk): i for i, chunk in enumerate(self._chunks)}
             for candidate in self._vector_candidates:
                 idx = positions.get(self._chunk_key(candidate))
                 if idx is not None and candidate.score > floor and idx not in vector_ranked:
                     vector_ranked.append(idx)
             vector_ranked = vector_ranked[: self._top_k_vector]
-        elif self._mode in {"hybrid", "vector"} and self._embedder is not None and self._embeddings:
+        elif self._vector_enabled and self._embedder is not None and self._embeddings:
             try:
                 q_vec = self._embedder(query)
                 sims = [cosine_similarity(q_vec, e) for e in self._embeddings]
