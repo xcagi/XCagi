@@ -199,11 +199,11 @@ jobs:
           pip install mypy==2.4.1 types-redis types-requests types-pyyaml types-paramiko types-passlib types-psutil types-pytz
           mypy --no-error-summary
 
-      - name: Verify original catalog storage and download regressions
+      - name: Verify original catalog storage and deployment receipt regressions
         env:
           MODSTORE_DATABASE_URL: "sqlite+pysqlite:///:memory:"
           MODSTORE_EMAIL_DEBUG: '1'
-        run: python -m pytest -v --tb=short tests/test_market_catalog_storage.py
+        run: python -m pytest -v --tb=short tests/test_market_catalog_storage.py tests/test_self_maintenance_deploy_receipts.py
 
       - name: Run tests with coverage (global floor — ratchet)
         env:

@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
+import idna
+
 
 def canonical_origin(url: str, *, configured: bool = False) -> str:
     """Normalize one exact HTTP(S) origin without accepting ambiguous authorities."""
@@ -24,11 +26,17 @@ def canonical_origin(url: str, *, configured: bool = False) -> str:
         raise ValueError("http_origin_without_credentials_required")
     if configured and (parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
         raise ValueError("configure_exact_browser_origins")
-    host = parsed.hostname.encode("idna").decode("ascii").lower()
+    host = parsed.hostname
     if "*" in host or "%" in host:
         raise ValueError("invalid_browser_host")
     if ":" in host:
         host = f"[{ipaddress.IPv6Address(host).compressed}]"
+    elif not host.isascii() or any(label.startswith("xn--") for label in host.split(".")):
+        # Chromium uses non-transitional UTS #46, not Python's legacy IDNA codec.
+        # Reject names outside the strict IDNA subset rather than broaden a grant.
+        host = idna.encode(host, uts46=True, transitional=False, std3_rules=True).decode("ascii")
+    else:
+        host = host.encode("idna").decode("ascii").lower()
     port = parsed.port
     default = {"http": 80, "https": 443}[parsed.scheme]
     return f"{parsed.scheme}://{host}" + (

@@ -463,6 +463,8 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
     for target in (
         "tests/test_ci/test_security_daily_evidence.py",
         "tests/test_application/test_xiaox_knowledge_authority.py",
+        "tests/test_application/test_document_acl.py",
+        "tests/test_application/test_knowledge_retrieval_mode.py",
     ):
         matches = [step for step in runtime if target in step.get("run", "")]
         assert len(matches) == 1 and not matches[0].get("continue-on-error")
