@@ -200,6 +200,35 @@ afterEach(() => {
 })
 
 describe('AI store view coverage', () => {
+  it('completes short catalog pages and distinguishes an unavailable catalog from a verified empty one', async () => {
+    const wrapper = mount(AiStoreView, globalMount)
+    await flushPromises()
+    const vm = wrapper.vm as UnsafeTestValue
+    const first = storeItem()
+    const second = storeItem({ id: 11 })
+    apiMock.catalog.mockResolvedValueOnce({ items: [first], total: 2 })
+      .mockResolvedValueOnce({ items: [second], total: 2 })
+    await vm.loadItems()
+    expect(vm.items.map((item: { id: number }) => item.id)).toEqual([first.id, second.id])
+    expect(apiMock.catalog.mock.lastCall?.[3]).toBe(1)
+
+    for (const reply of [{ ok: false }, { items: [{}], total: 1 }, { items: [], total: 1 }, { items: [], total: -1 }]) {
+      apiMock.catalog.mockResolvedValueOnce(reply)
+      await vm.loadItems()
+      expect(vm.err).toContain('商品目录')
+      expect(vm.items).toEqual([])
+    }
+    apiMock.catalog.mockResolvedValueOnce({ items: [first], total: 2 })
+      .mockResolvedValueOnce({ items: [first], total: 2 })
+    await vm.loadItems()
+    expect(vm.err).toContain('商品目录')
+    apiMock.catalog.mockResolvedValueOnce({ items: [], total: 0 })
+    await vm.loadItems()
+    expect(vm.err).toBe('')
+    expect(vm.total).toBe(0)
+    wrapper.unmount()
+  })
+
   it('covers labels, filters, nav themes, saved state, like, download and attach flows', async () => {
     vi.useFakeTimers()
     routeMock.query = { attachModId: 'mod_1' }
