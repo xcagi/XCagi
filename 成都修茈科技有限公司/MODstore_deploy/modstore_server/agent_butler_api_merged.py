@@ -888,12 +888,14 @@ async def butler_cs_ssot_retrieve(
     }
 
 
-async def _semantic_solution_requirements(db, questions: list[str]) -> tuple[str, tuple[int, ...]]:
+async def _semantic_solution_requirements(db, questions: list[str]) -> tuple[str, tuple[int, ...], dict]:
     """Reuse public consultation credentials, never give the planner execution tools."""
-    from modstore_server.solution_capabilities import public_capability_context
+    from modstore_server.solution_capabilities import public_capability_context, public_planning_catalog
     from modstore_server.solution_manifest import parse_semantic_plan, semantic_planning_messages
 
-    messages = semantic_planning_messages(questions, capabilities=public_capability_context(db, questions))
+    catalog = public_planning_catalog(db)
+    context = public_capability_context(db, questions, catalog=catalog)
+    messages = semantic_planning_messages(questions, capabilities=context)
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
         async with asyncio.timeout(90):
@@ -904,7 +906,8 @@ async def _semantic_solution_requirements(db, questions: list[str]) -> tuple[str
                     response_format={"type": "json_object"}, forbid_reasoning_fallback=True,
                 )
                 try:
-                    return parse_semantic_plan(questions, _public_final_answer(raw))
+                    requirements, summary = parse_semantic_plan(questions, _public_final_answer(raw))
+                    return requirements, summary, catalog[0]
                 except (RuntimeError, ValueError):
                     # Retry from the same original requirements, never publish a partial draft.
                     messages = [
@@ -919,7 +922,7 @@ async def _semantic_solution_requirements(db, questions: list[str]) -> tuple[str
 
 
 def _render_public_solution(
-    db, requirements: str, summary_steps: tuple[int, ...], *, include_terms: bool, question: str,
+    db, requirements: str, summary_steps: tuple[int, ...], candidates: dict, *, include_terms: bool, question: str,
 ) -> dict:
     from modstore_server.solution_advisor_catalog import build_solution_manifest, public_commercial_answer
     from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
@@ -929,9 +932,10 @@ def _render_public_solution(
     # but must never turn a visitor's prose into a public installation plan.
     if not requirements.startswith(_PLAN_HEADER + "\n") or "\n" + _PLAN_STEPS + "\n" not in requirements:
         raise _facade().HTTPException(503, "本轮尚未生成完整业务方案，请重试。")
-    draft = build_solution_manifest(db, requirements)
+    draft = build_solution_manifest(db, requirements, candidates=candidates)
     terms = public_commercial_answer("", question) if include_terms else ""
-    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms)
+    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms,
+                          candidates=candidates)
     return {"success": True, "content": text, "message": text,
             "manifest_draft": draft, "manifest_requirements": requirements,
             "answer_source": "semantic_solution"}
@@ -1009,9 +1013,9 @@ async def _run_public_corp_chat(
         if latest and latest.role == "user" and planning_requested:
             try:
                 progress("planning")
-                requirements, summary = await _semantic_solution_requirements(db, user_turns)
+                requirements, summary, candidates = await _semantic_solution_requirements(db, user_turns)
                 progress("matching")
-                return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
+                return _render_public_solution(db, requirements, summary, candidates, include_terms=include_terms, question=recent[-1])
             except PlanClarification as exc:
                 text = str(exc)
                 return {"success": True, "content": text, "message": text}
@@ -1111,9 +1115,9 @@ async def _run_public_corp_chat(
 
         try:
             progress("planning")
-            requirements, summary = await _semantic_solution_requirements(db, user_turns)
+            requirements, summary, candidates = await _semantic_solution_requirements(db, user_turns)
             progress("matching")
-            return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
+            return _render_public_solution(db, requirements, summary, candidates, include_terms=include_terms, question=recent[-1])
         except PlanClarification as exc:
             text = str(exc)
             return {"success": True, "content": text, "message": text}

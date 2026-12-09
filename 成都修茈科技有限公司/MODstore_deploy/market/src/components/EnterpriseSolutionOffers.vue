@@ -16,11 +16,11 @@
           <li v-for="(step, si) in plan.manifest.steps" :key="si">
             <strong>{{ step.action }}</strong>
             <ul><li v-for="(item, ii) in step.items" :key="ii">
-              {{ kinds[item.kind] }} · {{ item.name }}
+              {{ item.status === 'ready' ? kinds[item.kind] : '实施范围' }} · {{ item.name }}
               <template v-if="item.status === 'ready' && item.package_id">
                 （{{ item.package_id }} · v{{ item.version }}） · {{ deliveryMethod(plan, item.package_id) }}
               </template>
-              <span v-else> · 待定制</span>
+              <span v-else> · 配置与交付方式待确认</span>
               <span v-if="plan.configuration_receipt"> · {{ configStatus(plan, si, ii) }}</span>
             </li></ul>
           </li>
@@ -47,7 +47,7 @@ import { get, post } from '../api/http'
 import { useAuthStore } from '../stores/auth'
 
 const kinds = { foundation: '基础 Mod', system: '系统 Mod', industry: '行业 Mod', custom: '定制 Mod', employee: 'AI 员工' }
-const configLabels: Record<string, string> = { verified: '桌面已核验配置', failed: '配置失败', pending: '待配置', pending_custom: '待定制交付' }
+const configLabels: Record<string, string> = { verified: '桌面已核验配置', failed: '配置失败', pending: '待配置', pending_custom: '覆盖方式待确认' }
 type Plan = {
   package_access?: Record<string, boolean>
   package_install_modes?: Record<string, string>
@@ -73,7 +73,10 @@ function deliveryMethod(plan: Plan, id: string) {
 
 function configStatus(plan: Plan, step: number, item: number) {
   const row = plan.configuration_receipt?.items.find(entry => entry.step_index === step && entry.item_index === item)
-  return row ? [configLabels[row.status] || '待核对', row.detail].filter(Boolean).join(' · ') : '待回执'
+  if (!row) return '待回执'
+  // Old pending receipts contain a stock sentence claiming custom development is required.
+  if (row.status === 'pending_custom' && row.detail === '待定制交付签名版本。') return configLabels.pending_custom
+  return [configLabels[row.status] || '待核对', row.detail].filter(Boolean).join(' · ')
 }
 
 function expiry(value?: string) { return value ? new Date(value).toLocaleString('zh-CN') : '请以服务端回执为准' }
