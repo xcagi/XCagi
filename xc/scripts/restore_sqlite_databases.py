@@ -12,7 +12,7 @@
   .venv\\Scripts\\python scripts/restore_sqlite_databases.py --from "D:\\old\\products.db" --as products.db
   .venv\\Scripts\\python scripts/restore_sqlite_databases.py --from-appdata   # 从本机打包版目录拉取到当前开发目录
 
-恢复前会把当前目标目录下将被覆盖的同名库复制到 <数据目录>/db_backup_before_restore_<时间戳>/。
+恢复前请停止目标后端及其他写入进程。普通 .db 库先创建可恢复的 SQLite 快照，\n现有目标保存到 <数据目录>/db_backup_before_restore_<时间戳>/。
 """
 
 from __future__ import annotations
@@ -20,17 +20,20 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import sqlite3
 import sys
 import time
+from contextlib import ExitStack, closing
 from pathlib import Path
-
-from app.utils.operational_errors import BOUNDARY_ERRORS
+from tempfile import TemporaryDirectory
 
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from app.db.init_db import DEFAULT_DB_FILES, get_db_path
+from app.desktop_runtime.db import valid_backup_snapshot
+from app.utils.operational_errors import BOUNDARY_ERRORS
 from app.utils.path_io.path_utils import get_app_data_dir, get_base_dir
 
 # 与业务相关的常见库（DEFAULT_DB_FILES + users）
@@ -41,39 +44,69 @@ def _timestamp() -> str:
     return time.strftime("%Y%m%d_%H%M%S")
 
 
-def _safe_copy(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
+def _snapshot(src: Path, dst: Path) -> None:
+    with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as source:
+        with closing(sqlite3.connect(dst)) as target:
+            source.backup(target)
+    if not valid_backup_snapshot(dst, full_check=True):
+        raise ValueError(f"SQLite 快照不可恢复: {src}")
 
 
-def _backup_if_exists(path: Path, backup_root: Path) -> None:
-    if not path.is_file():
-        return
-    rel = path.name
-    _safe_copy(path, backup_root / rel)
+def _require_offline_target(path: Path) -> None:
+    if path.is_symlink() or any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+        raise ValueError(f"目标库仍有活动日志或为链接，请停止后端并完成 checkpoint: {path}")
+
+
+def _restore_files(pairs: list[tuple[Path, Path]], backup_root: Path) -> list[str]:
+    # Validate every incoming snapshot before touching any destination.
+    with ExitStack() as stack:
+        staged = []
+        for source, dest in pairs:
+            _require_offline_target(dest)
+            if source.resolve() == dest.resolve():
+                raise ValueError(f"恢复源与目标相同: {source}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            work = Path(stack.enter_context(TemporaryDirectory(dir=dest.parent)))
+            candidate = work / "restore.db"
+            _snapshot(source, candidate)
+            staged.append((source, dest, candidate))
+        for _, dest, _ in staged:
+            _require_offline_target(dest)
+            if dest.is_file():
+                backup_root.mkdir(parents=True, exist_ok=True)
+                backup = backup_root / dest.name
+                if backup.exists():
+                    raise FileExistsError(f"预备份已存在: {backup}")
+                with TemporaryDirectory(dir=backup_root) as work:
+                    candidate = Path(work) / "backup.db"
+                    _snapshot(dest, candidate)
+                    os.replace(candidate, backup)
+        for _, dest, _ in staged:
+            _require_offline_target(dest)
+        for _, dest, candidate in staged:
+            _require_offline_target(dest)
+            os.replace(candidate, dest)
+    return [f"{source} -> {dest}" for source, dest in pairs]
 
 
 def restore_from_file(source: Path, dest_name: str, backup_root: Path) -> list[str]:
     if not source.is_file():
         raise FileNotFoundError(f"不是文件或不存在: {source}")
     dest = Path(get_db_path(dest_name))
-    _backup_if_exists(dest, backup_root)
-    _safe_copy(source, dest)
-    return [f"{source} -> {dest}"]
+    return _restore_files([(source, dest)], backup_root)
 
 
 def restore_from_directory(source_dir: Path, backup_root: Path, include_units: bool) -> list[str]:
     if not source_dir.is_dir():
         raise FileNotFoundError(f"不是目录或不存在: {source_dir}")
-    log: list[str] = []
+    pairs: list[tuple[Path, Path]] = []
     names = list(dict.fromkeys(list(DEFAULT_DB_FILES) + list(_EXTRA_DB)))
     for name in names:
         cand = source_dir / name
         if cand.is_file():
             dest = Path(get_db_path(name))
-            _backup_if_exists(dest, backup_root)
-            _safe_copy(cand, dest)
-            log.append(f"{cand} -> {dest}")
+            pairs.append((cand, dest))
+    log = _restore_files(pairs, backup_root)
 
     if include_units:
         src_units = source_dir / "unit_databases"
@@ -103,7 +136,7 @@ def restore_from_appdata(backup_root: Path, include_units: bool) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="从备份恢复 XCAGI SQLite 数据库")
+    parser = argparse.ArgumentParser(description="从备份恢复 XCAGI SQLite 数据库（先停止目标后端及其他写入进程）")
     parser.add_argument(
         "--from",
         dest="source",
