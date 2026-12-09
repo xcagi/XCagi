@@ -1,9 +1,9 @@
 {
   "id": "home-furniture-industry",
   "name": "家居家具制造行业包",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "XCAGI",
-  "description": "尺寸、板材面积、封边和损耗估算。只读证据与业务规划初版，未提供审核放行或生产过账。",
+  "description": "尺寸、板材面积、封边和损耗估算，定制安装件到场实物分项点收；不提供竣工验收、审核放行或生产过账。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",

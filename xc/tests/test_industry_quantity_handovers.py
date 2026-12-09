@@ -75,7 +75,9 @@ def test_registered_partial_and_final_receipt_survive_restart(accounts, mid):
             assert opened.status_code == 201, opened.text
             assert opened.json()["revision"] == 1
         assert client.post(path, headers=owner, json={**payload, "expected": "12"}).status_code == 409
-        received = receipt("R1", "4.015", "0", 1)
+        def reason(note=""):
+            return "MD1|" + json.dumps(["P42", "2099-12-31", "Q", "A", "T", note]) if mid == "pharma-medical-industry" else note
+        received = receipt("R1", "4.015", "0", 1, reason())
         target = item + "/receipts"
         assert client.post(target, headers=other, json=received).status_code == 404
         assert client.post(target, headers=owner, json={**received, "tenant_id": 71}).status_code == 422
@@ -83,9 +85,9 @@ def test_registered_partial_and_final_receipt_survive_restart(accounts, mid):
             partial = client.post(target, headers=owner, json=received).json()
             assert (partial["status"], partial["outstanding"], partial["revision"]) == ("partial", "6", 2)
         assert client.post(target, headers=owner, json={**received, "code": "duplicate-proof"}).status_code == 409
-        assert client.post(target, headers=owner, json=receipt("R2", "6.001", "0", 2)).status_code == 409
+        assert client.post(target, headers=owner, json=receipt("R2", "6.001", "0", 2, reason())).status_code == 409
         assert client.post(target, headers=owner, json=receipt("R2", "5", "1", 2)).status_code == 422
-        final = receipt("R2", "5", "1", 2, "包装破损，单独复核")
+        final = receipt("R2", "5", "1", 2, reason("包装破损，单独复核"))
         assert client.post(target, headers=owner, json=final).json()["status"] == "closed_with_discrepancy"
     with client_for(mid) as new_client:
         detail = new_client.get(item, headers=owner).json()
@@ -251,3 +253,30 @@ def test_wholesale_source_and_receiver_filters_keep_scope_across_pages(accounts)
         assert client.get(path, headers=other, params=filters).json()["records"] == []
         assert client.get(path, headers=employee, params=filters).status_code == 403
         assert client.get(path, headers=owner, params={"source_ref": "x" * 201}).status_code == 422
+
+
+def test_medical_positive_receipt_requires_matching_batch_current_expiry_and_references(accounts):
+    owner, other, employee = accounts
+    path = "/api/mod/pharma-medical-industry/handovers"
+    item = path + "/LOT-42"
+    target = item + "/receipts"
+    fields = ["P42", "2099-12-31", "Q", "A", "T", ""]
+    with client_for("pharma-medical-industry") as client:
+        assert client.post(path, headers=owner, json={**dispatch("盒"), "expected": "10"}).status_code == 201
+        for invalid in ("", "MD1|{}", "MD1|[1]", *(
+            "MD1|" + json.dumps([*fields[:i], value, *fields[i+1:]])
+            for i, value in ((0, "wrong"), (1, "2000-01-01"), (1, "2099-02-30"),
+                             (1, "20991231"), (2, ""), (3, ""), (4, ""), (4, 7))
+        )):
+            assert client.post(target, headers=owner, json=receipt("R", "1", "0", 1, invalid)).status_code == 422
+        body = receipt("R", "1", "0", 1, "MD1|" + json.dumps(fields))
+        assert client.post(target, headers=other, json=body).status_code == 404
+        assert client.post(target, headers=employee, json=body).status_code == 403
+        for _ in range(2):
+            assert client.post(target, headers=owner, json=body).status_code == 201
+        assert client.post(target, headers=owner, json=receipt("D", "0", "1", 2, "标签不符")).status_code == 201
+    with client_for("pharma-medical-industry") as client:
+        result = client.get(item, headers=owner).json()
+        assert (result["accepted"], result["rejected"], result["outstanding"]) == ("1", "1", "8")
+        assert result["receipts"][0]["reason"] == body["reason"]
+        assert result["revision"] == 3

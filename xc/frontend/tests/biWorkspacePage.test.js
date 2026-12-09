@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mount } from '../../mods/xcagi-bi/frontend/runtime/index.js'
+import { mount } from '../../mods/system/xcagi-bi/frontend/runtime/index.js'
 
 const totals = {order_count: 26, order_amount: '101.20', paid_amount: '79.00'}
 function report(filters, options = {}) {

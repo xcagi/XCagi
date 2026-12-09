@@ -144,6 +144,8 @@ export const admin = {
       method: 'POST',
       body: JSON.stringify({ dispatch_now: dispatchNow }),
     }),
+  adminEmployeeSuggestionHandoff: (id: number | string) =>
+    req(`/api/admin/employee-autonomy/suggestions/${encodeURIComponent(String(id))}/handoff`),
   adminEmployeeSuggestionReject: (id: number | string, reason = '') =>
     req(`/api/admin/employee-autonomy/suggestions/${encodeURIComponent(String(id))}/reject`, {
       method: 'POST',

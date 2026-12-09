@@ -22,7 +22,7 @@ MOD = "xcagi-hrm"
 API = f"/api/mod/{MOD}"
 EMPLOYEES = API + "/employees"
 ATTENDANCE = "/api/mods/attendance-industry/employees"
-MODS = Path(__file__).resolve().parents[2] / "mods"
+MODS = Path(__file__).resolve().parents[2] / "mods" / "system"
 
 
 def grant(accounts, uid, ids):

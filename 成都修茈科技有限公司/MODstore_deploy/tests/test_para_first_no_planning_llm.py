@@ -1,4 +1,4 @@
-"""Para 优先岗：Para 可派单时不调服务端规划 LLM，工单修复不绕开 Para（llm_tokens=0）。"""
+"""正式岗位先交接主机；普通事故团队的 Para 派单不另做规划或产生 LLM token。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import pytest
 
 import modstore_server.models as models
 from modstore_server import employee_executor as ee
+from modstore_server.services.employee import ManagementDispatchRequired
 
 
 @pytest.fixture
@@ -22,12 +23,12 @@ def fresh_db(tmp_path, monkeypatch):
     models._SessionFactory = None
 
 
-def _pack(handlers):
+def _pack(handlers, employee_id):
     return {
-        "pack_id": "vibe-coding-maintainer",
+        "pack_id": employee_id,
         "version": "1.0.0",
         "manifest": {
-            "id": "vibe-coding-maintainer",
+            "id": employee_id,
             "employee_config_v2": {
                 "cognition": {"agent": {"system_prompt": "x", "model": {"provider": "auto"}}},
                 "actions": {"handlers": list(handlers)},
@@ -45,7 +46,9 @@ def guarded_executor(monkeypatch, fresh_db):
     import socket
 
     monkeypatch.setattr(socket.socket, "connect", _llm_must_not_run)
-    monkeypatch.setattr(ee, "load_employee_pack_resolved", lambda _s, _e, **_kw: _pack(["agent"]))
+    monkeypatch.setattr(
+        ee, "load_employee_pack_resolved", lambda _s, employee, **_kw: _pack(["agent"], employee)
+    )
     for name in (
         "chat_dispatch_via_session",
         "_cognition_sync",
@@ -88,31 +91,40 @@ def _metrics():
 
 
 @pytest.mark.parametrize(
-    "employee,handlers",
+    "employee,owner,status_code,handlers",
     [
-        ("vibe-coding-maintainer", ["agent"]),
-        ("change-request-auditor", ["llm_md", "echo", "agent"]),
-        ("test-qa-runner", ["llm_md", "echo"]),
+        ("vibe-coding-maintainer", "top-architect", 410, ["agent"]),
+        ("change-request-auditor", "test-qa-runner", 410, ["llm_md", "echo", "agent"]),
+        ("test-qa-runner", "test-qa-runner", 409, ["llm_md", "echo"]),
     ],
 )
-def test_para_first_skips_llm_and_records_zero_tokens(para_ready, monkeypatch, employee, handlers):
-    monkeypatch.setattr(ee, "load_employee_pack_resolved", lambda _s, _e, **_kw: _pack(handlers))
-    out = ee.execute_employee_task(
-        employee,
-        "处理原工单",
-        {
-            "_trusted_incident_team_execution": True,
-            "suppress_lifecycle_events": True,
-            "allow_high_risk_real_run": True,
-        },
-        0,
-        bench_llm_override=("deepseek", "deepseek-chat"),
+def test_formal_roles_require_host_handoff_before_any_planning(
+    para_ready, monkeypatch, employee, owner, status_code, handlers
+):
+    monkeypatch.setattr(
+        ee, "load_employee_pack_resolved", lambda _s, _e, **_kw: _pack(handlers, employee)
     )
-    assert out["llm_tokens"] == 0 and not out.get("handler_failed")
-    assert para_ready == {"para": 1, "agent": 0}
-    assert [o["handler"] for o in out["result"]["outputs"]] == ["para_delegate"]
-    metrics = _metrics()
-    assert metrics and all(int(m.llm_tokens or 0) == 0 for m in metrics)
+    with pytest.raises(ManagementDispatchRequired) as exc:
+        ee.execute_employee_task(
+            employee,
+            "处理原工单",
+            {
+                "_trusted_incident_team_execution": True,
+                "suppress_lifecycle_events": True,
+                "allow_high_risk_real_run": True,
+            },
+            0,
+            bench_llm_override=("deepseek", "deepseek-chat"),
+        )
+    assert exc.value.status_code == status_code
+    assert exc.value.detail["employee_id"] == owner
+    assert exc.value.detail["management_endpoint"] == "/api/agent/tasks"
+    if status_code == 410:
+        assert exc.value.detail["management_skill_id"] == employee
+    else:
+        assert "management_skill_id" not in exc.value.detail
+    assert para_ready == {"para": 0, "agent": 0}
+    assert _metrics() == []
 
 
 def test_skip_can_be_disabled_and_ignores_non_para_roles(monkeypatch):
@@ -137,8 +149,12 @@ def test_skip_can_be_disabled_and_ignores_non_para_roles(monkeypatch):
 
 
 @pytest.mark.parametrize("role", ["scout", "fix", "verify"])
-def test_dynamic_team_member_uses_the_existing_plan(para_ready, role):
+@pytest.mark.parametrize("handlers", [["agent"], ["llm_md", "echo", "agent"], ["llm_md", "echo"]])
+def test_dynamic_team_member_uses_the_existing_plan(para_ready, monkeypatch, role, handlers):
     employee = "dynamic-code-owner"
+    monkeypatch.setattr(
+        ee, "load_employee_pack_resolved", lambda _s, _e, **_kw: _pack(handlers, employee)
+    )
     result = ee.execute_employee_task(
         employee,
         "沿用事故处理计划",
@@ -150,9 +166,41 @@ def test_dynamic_team_member_uses_the_existing_plan(para_ready, role):
             "allow_high_risk_real_run": True,
         },
         0,
+        bench_llm_override=("deepseek", "deepseek-chat"),
     )
-    assert result["llm_tokens"] == 0
+    assert result["llm_tokens"] == 0 and not result.get("handler_failed")
     assert para_ready == {"para": 1, "agent": 0}
+    assert [o["handler"] for o in result["result"]["outputs"]] == ["para_delegate"]
+    metrics = _metrics()
+    assert metrics and all(int(m.llm_tokens or 0) == 0 for m in metrics)
+
+
+@pytest.mark.parametrize("identity_field", ["pack_id", "manifest_id"])
+def test_dynamic_alias_cannot_execute_retired_pack(para_ready, monkeypatch, identity_field):
+    employee = "dynamic-code-owner"
+    pack = _pack(["agent"], employee)
+    if identity_field == "pack_id":
+        pack["pack_id"] = "vibe-coding-maintainer"
+    else:
+        pack["manifest"]["id"] = "vibe-coding-maintainer"
+    monkeypatch.setattr(ee, "load_employee_pack_resolved", lambda *_a, **_kw: pack)
+
+    with pytest.raises(ManagementDispatchRequired) as exc:
+        ee.execute_employee_task(
+            employee,
+            "沿用事故处理计划",
+            {
+                "role": "fix",
+                "incident_team": {"team": [{"employee_id": employee, "role": "fix"}]},
+                "_trusted_incident_team_execution": True,
+            },
+            0,
+        )
+    assert exc.value.status_code == 410
+    assert exc.value.detail["employee_id"] == "top-architect"
+    assert exc.value.detail["management_skill_id"] == "vibe-coding-maintainer"
+    assert para_ready == {"para": 0, "agent": 0}
+    assert _metrics() == []
 
 
 @pytest.mark.parametrize(
@@ -199,11 +247,13 @@ def test_trusted_incident_para_outage_never_plans_locally(para_ready, monkeypatc
     monkeypatch.setattr(
         "modstore_server.para_delegate_handler.dispatch_para_delegate", failed_dispatch
     )
+    employee = "dynamic-code-owner"
     out = ee.execute_employee_task(
-        "vibe-coding-maintainer",
+        employee,
         "处理合成原工单 TEST-OUTAGE-1",
         {
             "role": "fix",
+            "incident_team": {"team": [{"employee_id": employee, "role": "fix"}]},
             "_trusted_incident_team_execution": True,
             "suppress_lifecycle_events": True,
             "allow_high_risk_real_run": preflight != "ready_failure",
@@ -223,11 +273,13 @@ def test_trusted_incident_disabled_para_uses_real_failure_dispatch(
 ):
     monkeypatch.setenv("MODSTORE_PARA_FIRST_SKIP_COGNITION", skip_flag)
     monkeypatch.setenv("MODSTORE_PARA_DELEGATE_ENABLED", "0")
+    employee = "dynamic-code-owner"
     out = ee.execute_employee_task(
-        "vibe-coding-maintainer",
+        employee,
         "Synthetic original incident TEST-DISABLED-1",
         {
             "role": "fix",
+            "incident_team": {"team": [{"employee_id": employee, "role": "fix"}]},
             "_trusted_incident_team_execution": True,
             "suppress_lifecycle_events": True,
             "ticket_id": 1,

@@ -354,6 +354,7 @@ def test_sync_delivery_replay_uses_persisted_identity_and_rolls_back_conflicting
 ):
     import sqlite3
     from uuid import uuid4
+
     from modstore_server import xcmax_admin_api as api
 
     path = tmp_path / "peer.db"
@@ -385,23 +386,14 @@ def test_sync_delivery_replay_uses_persisted_identity_and_rolls_back_conflicting
             json=[{**event, "delivery_id": str(uuid4())}, mismatched],
             headers=headers,
         )
+        assert response.status_code == 409 and "收件记录 1" in response.json()["message"]
         assert (
-            response.status_code == 409 and "收件记录 1" in response.json()["message"]
-        )
-        assert (
-            client.post(
-                url, json={**event, "delivery_id": False}, headers=headers
-            ).status_code
+            client.post(url, json={**event, "delivery_id": False}, headers=headers).status_code
             == 400
         )
         legacy = {k: v for k, v in event.items() if k != "delivery_id"}
-        assert (
-            client.post(url, json=[legacy, legacy], headers=headers).json()["received"]
-            == 2
-        )
+        assert client.post(url, json=[legacy, legacy], headers=headers).json()["received"] == 2
     with sqlite3.connect(path) as conn:
-        assert (
-            conn.execute("SELECT count(*) FROM xcmax_push_receipts").fetchone()[0] == 2
-        )
+        assert conn.execute("SELECT count(*) FROM xcmax_push_receipts").fetchone()[0] == 2
         assert conn.execute("SELECT count(*) FROM xcmax_changes").fetchone()[0] == 4
         assert conn.execute("SELECT count(*) FROM xcmax_inbox").fetchone()[0] == 4

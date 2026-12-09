@@ -151,7 +151,7 @@ def test_signed_routes_read_original_po_and_honor_account_and_role_revocation(
     with owned_tenant_scope(1), mod_accounts.sessions.begin() as db:
         item = product(db, "Under order")
         src = order(db, supplier(db, "Original supplier"), item, "original-PO", "partial", 5, 2)
-    package = Path(__file__).resolve().parents[2] / "mods" / mod
+    package = Path(__file__).resolve().parents[2] / "mods" / "system" / mod
     installed = signed_runtime_mod.install(mod_id=mod, source=package, owner="")
     mark_runtime_loaded(mod, mods_root=str(signed_runtime_mod.root), api_registered=True)
     entry = import_mod_backend_py(str(installed), mod, "blueprints")

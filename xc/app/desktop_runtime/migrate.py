@@ -22,7 +22,7 @@ from app.utils.time import utc_now_naive
 from .backup_retention import cleanup_local_backups
 from .db import has_recoverable_tables
 from .db import integrity_check_ok as _integrity_check_ok
-from .db import quick_check_ok as _quick_check_ok
+from .db import quick_check_for_recovery as _quick_check_ok
 from .desktop_runtime_paths import (
     clear_database_recovery_marker,
     configure_desktop_environment,
@@ -56,7 +56,9 @@ def migration_lock(data_dir: str | os.PathLike[str] | None = None) -> Iterator[N
 
 
 def backup_database(
-    data_dir: str | os.PathLike[str] | None = None, version: str = "unknown", *,
+    data_dir: str | os.PathLike[str] | None = None,
+    version: str = "unknown",
+    *,
     preserve_empty_schema: bool = False,
 ) -> Path | None:
     """使用 sqlite3.backup() API 做在线热备份，业务在跑也能备份。
@@ -125,7 +127,7 @@ def recover_if_corrupt(
     2. 对主库 xcagi.db 跑 PRAGMA quick_check。
     3. 如果损坏：把坏库改名为 .corrupt-{timestamp} 留证据；
        扫描 backups/ 按时间倒序找第一个通过 integrity_check 的备份恢复。
-    4. 返回 {"action": "ok"|"restored"|"corrupt_no_backup"|"skipped",
+    4. 返回 {"action": "ok"|"restored"|"corrupt_no_backup"|"check_unavailable"|"skipped",
             "detail": str}
 
     库正常时返回 action=ok，不做任何操作。
@@ -135,10 +137,22 @@ def recover_if_corrupt(
     """
     # Startup self-check runs before Alembic; share its existing reentrant lock
     # so another startup/migration cannot replace the image being inspected.
+    entered = False
+    result: dict[str, str] | None = None
     try:
         with migration_lock(data_dir):
-            return _recover_if_corrupt_locked(data_dir)
+            entered = True
+            result = _recover_if_corrupt_locked(data_dir)
+            return result
     except (OSError, sqlite3.Error) as exc:
+        # Lock cleanup can fail after a definitive check or a successful restore.
+        # Do not persist a new corruption marker for an unavailable lock.
+        if not entered or (
+            result is not None
+            and result["action"] in {"ok", "skipped", "restored", "check_unavailable"}
+        ):
+            logger.warning("database recovery lock unavailable; preserving original: %s", exc)
+            return {"action": "check_unavailable", "detail": str(exc)}
         logger.error("database recovery could not complete safely: %s", exc)
         return {"action": "corrupt_no_backup", "detail": f"recovery failed: {exc}"}
 
@@ -161,12 +175,19 @@ def _recover_if_corrupt_locked(data_dir: str | os.PathLike[str] | None) -> dict[
         logger.warning("disk_usage check failed: %s", exc)
 
     # 2) 主库不存在（首启）—— 跳过自检
-    if not db.exists():
+    try:
+        db.stat()
+    except FileNotFoundError:
         return {"action": "skipped", "detail": "database does not exist yet"}
+    except OSError as exc:
+        return {"action": "check_unavailable", "detail": str(exc)}
 
-    # 3) quick_check 通过 = 库健康，直接返回
-    if _quick_check_ok(db):
-        return {"action": "ok", "detail": ""}
+    try:
+        if _quick_check_ok(db):
+            return {"action": "ok", "detail": ""}
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("database health check unavailable; preserving original: %s", exc)
+        return {"action": "check_unavailable", "detail": str(exc)}
 
     # 4) 库损坏：改名留证据
     logger.error("database corrupt: %s, attempting recovery from backups", db)
@@ -383,7 +404,9 @@ def _restamp_direct(db_path: Path, expected: str, target: str) -> None:
                 (target, expected),
             ).rowcount
             if changed != 1:
-                raise RuntimeError("database revision changed after backup; refusing automatic restamp")
+                raise RuntimeError(
+                    "database revision changed after backup; refusing automatic restamp"
+                )
     logger.warning("alembic version table rewritten to %s", target)
 
 
@@ -475,7 +498,9 @@ def run_alembic_upgrade(
             )
         _run_alembic_cli("upgrade", version)
         if version in {"head", "heads"} and not is_schema_current(data_dir):
-            raise RuntimeError("database does not contain all packaged migration heads after upgrade")
+            raise RuntimeError(
+                "database does not contain all packaged migration heads after upgrade"
+            )
 
 
 def _known_alembic_heads() -> list[str]:

@@ -150,11 +150,7 @@ def _domain_status() -> Dict[str, Any]:
     domains = data.get("domains") if isinstance(data, dict) else None
     if not isinstance(domains, list):
         return {"status": "unknown", "reason": "audit_schema_invalid", "domains": []}
-    catalog = json.loads(
-        (strategy_bets.repo_root() / "FHD/config/audit_benchmark_ssot.json").read_text(
-            encoding="utf-8"
-        )
-    )
+    catalog = json.loads(strategy_bets.audit_catalog_path().read_text(encoding="utf-8"))
     canonical = {row["id"] for row in catalog["domains"]}
     normalized = []
     for row in domains:

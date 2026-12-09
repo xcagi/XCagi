@@ -6,11 +6,11 @@ import json
 
 
 def _contact_client(tmp_path, monkeypatch):
-    from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from modstore_server import market_auth_api as ma
     from modstore_server import models
+    from modstore_server.api.app_factory import AppConfig, create_app
 
     db_path = tmp_path / "public_contact.sqlite"
     monkeypatch.setenv("MODSTORE_DB_PATH", str(db_path))
@@ -19,8 +19,7 @@ def _contact_client(tmp_path, monkeypatch):
     models._SessionFactory = None
     models.init_db()
 
-    app = FastAPI()
-    app.include_router(ma.router, prefix="/api")
+    app = create_app(AppConfig(profile="full"))
     return TestClient(app), ma
 
 
@@ -99,14 +98,20 @@ def test_public_contact_keeps_reviewed_advisor_plan_through_receipt(tmp_path, mo
     assert result.status_code == 200, result.text
     with get_session_factory()() as session:
         assert session.get(LandingContactSubmission, result.json()["id"]).message == message
-    assert client.post("/api/public/contact", json={**data, "message": "字" * 32001}).status_code == 422
+    assert (
+        client.post("/api/public/contact", json={**data, "message": "字" * 32001}).status_code
+        == 422
+    )
 
 
-def test_solution_reception_requires_both_scoped_receipts_and_idempotent_original(tmp_path, monkeypatch):
+def test_solution_reception_requires_both_scoped_receipts_and_idempotent_original(
+    tmp_path, monkeypatch
+):
     from uuid import uuid4
 
     import pytest
     from fastapi import HTTPException
+
     from modstore_server.models import get_session_factory
     from modstore_server.solution_reception import CUSTOMER, PARTNER, verified_solution_reception
 
@@ -120,7 +125,9 @@ def test_solution_reception_requires_both_scoped_receipts_and_idempotent_origina
     source = first.json()
     assert client.post("/api/public/contact", json=data).json() == source
     assert len(notifications) == 1
-    assert client.post("/api/public/contact", json={**data, "message": "不同需求"}).status_code == 409
+    assert (
+        client.post("/api/public/contact", json={**data, "message": "不同需求"}).status_code == 409
+    )
     uid = source["id"]
     url = f"/api/internal/solution-receptions/{uid}/progress"
     headers = {"X-Internal-Api-Key": "isolated-internal-bridge"}
@@ -129,14 +136,22 @@ def test_solution_reception_requires_both_scoped_receipts_and_idempotent_origina
     def submit(**fields):
         return client.post(url, headers=headers, json={"actor": actor, **fields})
 
-    review = {"scope": "核对库存", "acceptance": "指定十条库存相符", "dependencies": "客户提交试点数据"}
+    review = {
+        "scope": "核对库存",
+        "acceptance": "指定十条库存相符",
+        "dependencies": "客户提交试点数据",
+    }
     assert client.post(url, json={"actor": actor}).status_code == 403
     opened = submit().json()
     assert opened["status"] == "service" and opened["work_order_id"] == source["work_order_id"]
     assert submit(actor="b" * 64).status_code == 409
     assert submit(review=review).status_code == 409
-    receipt = {"employee_id": CUSTOMER, "parent_run_id": "parent-cs", "child_run_id": "child-cs",
-               "requirements_sha256": opened["requirements_sha256"]}
+    receipt = {
+        "employee_id": CUSTOMER,
+        "parent_run_id": "parent-cs",
+        "child_run_id": "child-cs",
+        "requirements_sha256": opened["requirements_sha256"],
+    }
     assert submit(**{**receipt, "requirements_sha256": "c" * 64}).status_code == 409
     assert submit(**receipt).json()["status"] == "awaiting_review"
     assert submit(**receipt).json()["status"] == "awaiting_review"
@@ -145,8 +160,13 @@ def test_solution_reception_requires_both_scoped_receipts_and_idempotent_origina
             verified_solution_reception(db, uid)
     assert submit(review=review).json()["status"] == "partner"
     assert submit(review={**review, "scope": "different"}).status_code == 409
-    second = {**receipt, "employee_id": PARTNER, "parent_run_id": "parent-partner",
-              "child_run_id": "child-partner", "assessment": "已核对指定十条库存的试点范围"}
+    second = {
+        **receipt,
+        "employee_id": PARTNER,
+        "parent_run_id": "parent-partner",
+        "child_run_id": "child-partner",
+        "assessment": "已核对指定十条库存的试点范围",
+    }
     assessed = submit(**second)
     assert assessed.status_code == 200, assessed.text
     assert assessed.json()["status"] == "assessed"
@@ -163,22 +183,33 @@ def test_solution_replay_is_atomic_and_plain_email_never_binds_customer(tmp_path
     from threading import Barrier
     from uuid import uuid4
 
+    from fastapi.dependencies import utils as dependency_utils
+
     from modstore_server.db.work_orders import WorkOrderEvent
     from modstore_server.models import LandingContactSubmission, get_session_factory
 
     client, ma = _contact_client(tmp_path, monkeypatch)
     notifications = []
     monkeypatch.setattr(ma, "_notify_cs_intake_webhook", notifications.append)
+
     def forbid_email_binding(email):
         raise AssertionError("public email must not identify a solutions customer")
+
     monkeypatch.setattr(ma, "_resolve_market_user_id_by_email", forbid_email_binding)
+
+    def forbid_request_model_build(*args, **kwargs):
+        raise AssertionError("request model fields must be prepared by create_app")
+
+    monkeypatch.setattr(dependency_utils, "create_model_field", forbid_request_model_build)
     body = _contact_payload(privacy_agreed=True, source="solutions", request_id=str(uuid4()))
     barrier = Barrier(2)
+
     def submit():
         barrier.wait(timeout=5)
         result = client.post("/api/public/contact", json=body)
         assert result.status_code == 200, result.text
         return result.json()
+
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(submit) for _ in range(2)]
         first, second = (f.result(timeout=10) for f in futures)
@@ -205,7 +236,11 @@ def test_signed_solution_keeps_source_and_requires_configured_customer_link(tmp_
     monkeypatch.setenv("XCAGI_CS_INTAKE_LINK_SECRET", key)
     monkeypatch.setattr(cs_intake_link, "_LINK_SECRET", key)
     payload = f"11:{int(time.time()) + 300}"
-    signature = base64.urlsafe_b64encode(hmac.digest(key.encode(), payload.encode(), hashlib.sha256)).decode().rstrip("=")
+    signature = (
+        base64.urlsafe_b64encode(hmac.digest(key.encode(), payload.encode(), hashlib.sha256))
+        .decode()
+        .rstrip("=")
+    )
     token = base64.urlsafe_b64encode(f"{payload}:{signature}".encode()).decode().rstrip("=")
     data = _contact_payload(privacy_agreed=True, source="solutions", cs_uid=11, cs_t=token)
     accepted = client.post("/api/public/contact", json={**data, "request_id": str(uuid4())})
@@ -222,7 +257,9 @@ def test_signed_solution_keeps_source_and_requires_configured_customer_link(tmp_
         assert plain.source == "solutions" and "market_user_id" not in json.loads(plain.meta_json)
 
 
-def test_reviewed_workflow_is_the_original_work_order_input_and_retains_questionnaire(tmp_path, monkeypatch):
+def test_reviewed_workflow_is_the_original_work_order_input_and_retains_questionnaire(
+    tmp_path, monkeypatch
+):
     from uuid import uuid4
 
     from modstore_server.models import LandingContactSubmission, get_session_factory
@@ -234,19 +271,28 @@ def test_reviewed_workflow_is_the_original_work_order_input_and_retains_question
     monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "source-receipt-test")
     source = "核对销售订单与回款，有差额通知会计"
     questionnaire = "【修茈科技 · 客户需求问卷】\n岗位角色：财务\n姓名：张三\n■ 补充\n" + source
-    data = _contact_payload(source="solutions", message=source, questionnaire=questionnaire,
-                            privacy_agreed=True, request_id=str(uuid4()))
+    data = _contact_payload(
+        source="solutions",
+        message=source,
+        questionnaire=questionnaire,
+        privacy_agreed=True,
+        request_id=str(uuid4()),
+    )
     result = client.post("/api/public/contact", json=data)
     assert result.status_code == 200, result.text
     sid = result.json()["id"]
     assert client.post("/api/public/contact", json=data).json() == result.json()
-    assert client.post("/api/public/contact", json={**data, "questionnaire": "更改答案"}).status_code == 409
+    assert (
+        client.post("/api/public/contact", json={**data, "questionnaire": "更改答案"}).status_code
+        == 409
+    )
     with get_session_factory()() as db:
         lead = db.get(LandingContactSubmission, sid)
         assert lead.message == source
         assert landing_submission_payload(lead)["questionnaire"] == questionnaire
     opened = client.post(
         f"/api/internal/solution-receptions/{sid}/progress",
-        headers={"X-Internal-Api-Key": "source-receipt-test"}, json={"actor": "c" * 64}
+        headers={"X-Internal-Api-Key": "source-receipt-test"},
+        json={"actor": "c" * 64},
     )
     assert opened.json()["requirements"] == source

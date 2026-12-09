@@ -101,7 +101,9 @@ def _optional_current_user(
 
 
 def market_product_type(
-    artifact: str | None, pkg_id: str | None = None, material_category: str | None = None,
+    artifact: str | None,
+    pkg_id: str | None = None,
+    material_category: str | None = None,
 ) -> str | None:
     """Commercial type, independent of historical artifact/metadata storage format."""
     if not is_market_product_artifact(artifact):
@@ -117,14 +119,19 @@ def market_product_type(
         or pid in {"lan-gate-ai-employee", "xcagi-host-foundation-employee"}
         or pid.startswith("xcagi-workflow-employee-")
         or re.search(r"-(?:generate|full-read)-employee$", pid)
-        or (pid.startswith(("csv-", "excel-", "pdf-", "ppt-", "word-")) and pid.endswith("-employee"))
+        or (
+            pid.startswith(("csv-", "excel-", "pdf-", "ppt-", "word-"))
+            and pid.endswith("-employee")
+        )
     ):
         return "employee"
     return "module"
 
 
 def _normalize_material_category(
-    raw: str | None, artifact: str | None = None, pkg_id: str | None = None,
+    raw: str | None,
+    artifact: str | None = None,
+    pkg_id: str | None = None,
 ) -> str:
     kind = market_product_type(artifact, pkg_id, raw)
     if kind == "employee":

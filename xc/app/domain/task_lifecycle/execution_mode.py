@@ -89,7 +89,7 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
         if any(_EXECUTE_ACTION.search(quote) for quote in _QUOTED_TEXT.findall(body))
         else None
     )
-    unquoted = _MODE_TRANSITION.sub("，", _QUOTED_TEXT.sub("\uFFFC", body))
+    unquoted = _MODE_TRANSITION.sub("，", _QUOTED_TEXT.sub("\ufffc", body))
     waiting = False
     conditional = False
     wait_end = 0
@@ -117,9 +117,8 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
                 and _EXECUTE_SUFFIX.fullmatch(suffix)
             )
             # A new sentence can authorize after a wait; a comma/transition cannot.
-            after_wait = (
-                _CURRENT_AUTHORIZATION.search(prefix)
-                and re.search(r"[。！？!?]", unquoted[wait_end : part.start()])
+            after_wait = _CURRENT_AUTHORIZATION.search(prefix) and re.search(
+                r"[。！？!?]", unquoted[wait_end : part.start()]
             )
             if imperative and not conditional and (not waiting or after_wait):
                 mode, waiting = "execute", False

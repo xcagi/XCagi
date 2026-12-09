@@ -99,8 +99,34 @@ def _compiler_probe(release: Path, node: str) -> subprocess.CompletedProcess[str
     )
 
 
-@pytest.fixture
-def compiler_release(tmp_path: Path) -> tuple[Path, str, Path]:
+def _apply_release_host_alias(release: Path) -> None:
+    source = RELEASE_SCRIPT.read_text()
+    start = source.index('  if [[ -d "$BUILD_ROOT/xc"')
+    end = source.index("\n  fi", start) + len("\n  fi")
+    subprocess.run(
+        ["bash", "-euc", 'BUILD_ROOT="$1"\n' + source[start:end], "release-layout", str(release)],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("existing_host", [False, True])
+def test_release_host_alias_preserves_existing_distribution(tmp_path, existing_host):
+    (tmp_path / "xc").mkdir()
+    (tmp_path / "xc/source.py").write_text("current source")
+    legacy = tmp_path / "FHD"
+    if existing_host:
+        legacy.mkdir()
+        (legacy / "source.py").write_text("previous distribution")
+    _apply_release_host_alias(tmp_path)
+    _apply_release_host_alias(tmp_path)
+    assert legacy.is_symlink() is (not existing_host)
+    assert (legacy / "source.py").read_text() == (
+        "previous distribution" if existing_host else "current source"
+    )
+
+
+@pytest.fixture(params=["FHD", "xc"])
+def compiler_release(tmp_path: Path, request) -> tuple[Path, str, Path]:
     node = shutil.which("node")
     assert node, "the release contract requires Node.js and locked frontend dependencies"
     node = str(Path(node).resolve())
@@ -110,8 +136,8 @@ def compiler_release(tmp_path: Path) -> tuple[Path, str, Path]:
         text=True,
         check=True,
     ).stdout.strip()
-    source = REPO_ROOT / "FHD/frontend"
-    frontend = tmp_path / "release/FHD/frontend"
+    source = REPO_ROOT / "xc/frontend"
+    frontend = tmp_path / "release" / request.param / "frontend"
     frontend.mkdir(parents=True)
     for name in ("package.json", "package-lock.json"):
         shutil.copy2(source / name, frontend / name)
@@ -119,6 +145,7 @@ def compiler_release(tmp_path: Path) -> tuple[Path, str, Path]:
     # stubs, writes to shared node_modules, or execution of deployment actions.
     for name in ("esbuild", f"@esbuild/{platform}"):
         shutil.copytree(source / "node_modules" / name, frontend / "node_modules" / name)
+    _apply_release_host_alias(tmp_path / "release")
     return tmp_path / "release", node, frontend / "node_modules/@esbuild" / platform
 
 
@@ -165,7 +192,7 @@ def test_runtime_mod_compiler_rejects_unusable_release(
 
 def test_private_mod_compiler_is_retained_and_verified_before_release_promotion() -> None:
     script = release_source()
-    install = script.index('npm ci --prefix "$BUILD_ROOT/FHD/frontend"')
+    install = script.index('npm ci --prefix "$BUILD_ROOT/xc/frontend"')
     prepared_probe = script.index('verify_runtime_mod_compiler "$BUILD_ROOT"')
     promoted_probe = script.index('verify_runtime_mod_compiler "$FINAL_ROOT"')
     assert "--include=dev --include=optional" in script[install:prepared_probe]
@@ -226,14 +253,14 @@ def test_immutable_release_is_exact_sha_atomic_and_rolls_back() -> None:
     assert 'MODSTORE_RUNTIME_DIR="$BUILD_ROOT/.runtime-build"' in script
     assert "MODSTORE_INSECURE_EMPTY_JWT" not in script
     assert ".[web,knowledge,evolution-metrics,governance,llm-router]" in script
-    assert '"$BUILD_ROOT/packages/retort_engine"' in script
-    assert '"$BUILD_ROOT/packages/xcagi_common"' in script
+    assert '"$BUILD_ROOT/xc/packages/retort_engine"' in script
+    assert '"$BUILD_ROOT/xc/packages/xcagi_common"' in script
     assert (
         "retort-engine[evolution]>=0.4.0,<0.5"
         in pyproject["project"]["optional-dependencies"]["governance"]
     )
     assert (
-        '"$BUILD_ROOT/FHD/packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres"'
+        '"$BUILD_ROOT/xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres"'
         in script
     )
     assert 'load_repository_module("retort_engine.evolution_workflow")' in script
@@ -245,7 +272,7 @@ def test_immutable_release_is_exact_sha_atomic_and_rolls_back() -> None:
     assert "node scripts/install-native-bindings.mjs" in script
     assert script.index("--ignore-scripts") < script.index("npm run build")
     media = script.index(
-        '"$RUNTIME_NODE_BIN" "$BUILD_ROOT/scripts/dev/materialize_media_assets.mjs" marketing'
+        '"$RUNTIME_NODE_BIN" "$BUILD_ROOT/xc/scripts/dev/materialize_media_assets.mjs" marketing'
     )
     assert script.index("npm run build") < media < script.index('chmod -R a-w "$BUILD_ROOT"')
     assert '|| fail "cannot reconstruct checksum-pinned public site media"' in script
@@ -535,8 +562,8 @@ def test_receipt_source_attestation_executes_strict_identity_checks(
         "/api/ops/self-maintenance/deployment-receipt",
         ".recorded == true or .idempotent == true",
         "/api/ops/self-maintenance/evolution-deployment-receipt",
-        'cmp --silent "$source_archive" "$archive"',
-        "FHD/scripts/dev/publish_modstore.py",
+        'cmp --silent "$source_archive" "$deployed_archive"',
+        "xc/scripts/dev/publish_modstore.py",
     ):
         assert marker in rendered
     script = next(s["run"] for s in workflow["jobs"]["receipt"]["steps"] if s.get("id") == "source")
@@ -634,6 +661,100 @@ def test_receipt_source_attestation_executes_strict_identity_checks(
         )
         if result.returncode == 0:
             assert f"merge_sha={product}\n" in output.read_text()
+
+
+def test_receipt_keeps_controller_code_separate_from_attested_package_bytes(tmp_path):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/prod-deploy-receipt.yml").read_text())
+    receipt_job = workflow["jobs"]["receipt"]
+    assert "github.ref == 'refs/heads/main' &&" in receipt_job["if"]
+    assert workflow["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "pull-requests": "read",
+    }
+    checkouts = [
+        s for s in receipt_job["steps"] if s.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert len(checkouts) == 1
+    assert checkouts[0]["with"] == {
+        "ref": "${{ github.sha }}",
+        "fetch-depth": 0,
+        "persist-credentials": False,
+    }
+    steps = {s.get("name"): s for s in receipt_job["steps"]}
+    publication = steps["Publish changed employee packs to public MODstore"]
+    assert publication["env"]["MERGE_SHA"] == "${{ steps.source.outputs.merge_sha }}"
+    checkout = tmp_path / "controller"
+    checkout.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "receipt-test@example.invalid")
+    git("config", "user.name", "Receipt test")
+    catalog = checkout / "成都修茈科技有限公司/MODstore_deploy/modstore_server/catalog_data"
+    (catalog / "files").mkdir(parents=True)
+    (catalog / "packages.json").write_text('{"packages": []}')
+    publisher = checkout / "xc/scripts/dev/publish_modstore.py"
+    publisher.parent.mkdir(parents=True)
+    publisher.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "Path(sys.argv[sys.argv.index('--receipt') + 1]).write_bytes(Path(sys.argv[1]).read_bytes())\n"
+    )
+    git("add", ".")
+    git("commit", "-qm", "trusted publication controller")
+    package = {
+        "id": "fixture-employee",
+        "version": "1.0.0",
+        "stored_filename": "fixture.xcemp",
+        "artifact": "employee_pack",
+    }
+    (catalog / "packages.json").write_text(json.dumps({"packages": [package]}))
+    archive = catalog / "files/fixture.xcemp"
+    archive.write_bytes(b"reviewed package bytes")
+    git("add", ".")
+    git("commit", "-qm", "reviewed employee package")
+    source_sha = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "successful deployment")
+    deployed_sha = git("rev-parse", "HEAD")
+    archive.write_bytes(b"newer controller package bytes")
+    git("add", ".")
+    git("commit", "-qm", "later controller revision")
+    controller_sha = git("rev-parse", "HEAD")
+    environment = {
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "PACKAGE_SOURCE_SHA": source_sha,
+        "SOURCE_WORKFLOW_ID": "34",
+        "GITHUB_REPOSITORY": "owner/repo",
+        "MODSTORE_AUTO_PUBLISH_TOKEN": "test-only",
+        "MODSTORE_BASE_URL": "https://example.invalid",
+    }
+    subprocess.run(
+        ["bash", "-c", steps["Derive changed employee-pack identities"]["run"]],
+        cwd=checkout,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    recorded = tmp_path / "evolution-publication-receipts/fixture-employee-1.0.0.receipt.json"
+    for merge_sha, allowed in [(deployed_sha, True), (controller_sha, False), ("invalid", False)]:
+        recorded.unlink(missing_ok=True)
+        result = subprocess.run(
+            ["bash", "-c", publication["run"]],
+            cwd=checkout,
+            env={**environment, "MERGE_SHA": merge_sha},
+            capture_output=True,
+            text=True,
+        )
+        assert (result.returncode == 0) is allowed, result.stderr
+        assert recorded.exists() is allowed
+        if allowed:
+            assert recorded.read_bytes() == b"reviewed package bytes"
+        assert archive.read_bytes() == b"newer controller package bytes"
+        assert git("rev-parse", "HEAD") == controller_sha
 
 
 def test_corp_site_deploy_uses_canonical_vhost_and_fails_closed_on_public_smoke() -> None:
@@ -759,6 +880,7 @@ def test_fixed_release_guard_rejects_production_advance(tmp_path: Path) -> None:
             text=True,
         )
         assert (result.returncode == 0) == (expected == 0), result.stderr
+
 
 def test_release_builds_the_public_advisor():
     script = (ROOT / "scripts/xcmax-immutable-release.sh").read_text(encoding="utf-8")

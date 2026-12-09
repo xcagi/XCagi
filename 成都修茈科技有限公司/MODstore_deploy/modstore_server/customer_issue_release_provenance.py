@@ -39,11 +39,16 @@ _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 def _archive_path(host_sha: str) -> Path:
     from modstore_server.mod_scaffold_runner import modstore_library_path
 
-    return (
-        Path(modstore_library_path()).resolve().parent
-        / "verified-host-releases"
-        / (host_sha + ".yml")
-    )
+    if not isinstance(host_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", host_sha):
+        raise ValueError("A complete lowercase Git revision is required")
+    filename = bytes.fromhex(host_sha).hex() + ".yml"
+    root = Path(modstore_library_path()).resolve().parent / "verified-host-releases"
+    if root.is_symlink():
+        raise OSError("The verified release archive must be a local directory")
+    path = root / filename
+    if path.is_symlink() or path.resolve().parent != root.resolve():
+        raise OSError("The verified release archive entry must stay in its directory")
+    return path
 
 
 def _remember_feed(host_sha: str, text: str) -> None:

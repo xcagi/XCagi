@@ -84,7 +84,8 @@ def test_dispatch_preserves_approved_business_input_and_tenant_workspace(databas
 def test_real_executor_rejects_drift_before_perception_or_model(database, monkeypatch, drift):
     from modstore_server import employee_executor, employee_runtime, employee_runtime_policy
 
-    _decision, task = claim_proposal(database)
+    # This binding fixture represents a customer catalog contract, not a platform duty.
+    _decision, task = claim_proposal(database, rows=[opportunity(employee_id="approved-script")])
     with database() as session:
         pack = employee_runtime.load_employee_pack_resolved(session, task["employee_id"])
     if drift == "package":
@@ -301,12 +302,33 @@ def test_catalog_archive_changed_after_approval_blocks_real_executor(
         }
 
     monkeypatch.setattr(employee_runtime, "load_employee_pack_resolved", archived_pack)
-    _decision, task = claim_proposal(database)
+    _decision, task = claim_proposal(database, rows=[opportunity(employee_id="approved-script")])
     archive.write_bytes(b"different code with the same advertised version")
     monkeypatch.setattr(employee_executor, "load_employee_pack_resolved", archived_pack)
     monkeypatch.setattr(employee_executor, "get_session_factory", lambda: database)
     with pytest.raises(portfolio.PortfolioError, match="archive integrity"):
         runtime._execute(task)
+
+
+def test_portfolio_approval_cannot_replace_formal_qa_management_dispatch(database, monkeypatch):
+    from modstore_server import employee_executor
+    from modstore_server.services.employee import ManagementDispatchRequired
+
+    _decision, task = claim_proposal(database)
+    monkeypatch.setattr(
+        employee_executor,
+        "load_employee_pack_resolved",
+        lambda *_a, **_k: pytest.fail("formal duty requires host dispatch before catalog IO"),
+    )
+    monkeypatch.setattr(
+        employee_executor,
+        "_perception_real",
+        lambda *_a, **_k: pytest.fail("unapproved perception"),
+    )
+    with pytest.raises(ManagementDispatchRequired) as denied:
+        runtime._execute(task)
+    assert denied.value.detail["employee_id"] == "test-qa-runner"
+    assert denied.value.detail["management_endpoint"] == "/api/agent/tasks"
 
 
 @pytest.fixture
@@ -437,7 +459,7 @@ def csv_employee(database, monkeypatch, tmp_path):
     from modstore_server.db.catalog import CatalogItem
 
     employee = "csv-generate-employee"
-    root = Path(__file__).resolve().parents[3] / "FHD" / "mods" / "_employees" / employee
+    root = Path(__file__).resolve().parents[3] / "xc" / "mods" / "_employees" / employee
     manifest = json.loads((root / "manifest.json").read_text())
     # The existing entrypoint/vendor are unchanged. The approved package adds
     # an explicit workspace policy, required by the strategic execution contract.
@@ -495,7 +517,7 @@ def csv_employee(database, monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "path", list(sys.path))
     # Direct action tests skip the production risk phase that initializes the
     # real FHD SDK host before loading the approved employee archive.
-    monkeypatch.setenv("XCAGI_FHD_RUNTIME_ROOT", str(Path(__file__).resolve().parents[3] / "FHD"))
+    monkeypatch.setenv("XCAGI_FHD_RUNTIME_ROOT", str(Path(__file__).resolve().parents[3] / "xc"))
     monkeypatch.setenv("XCAGI_AUTONOMY_DATA_DIR", str(tmp_path / "autonomy"))
     ensure_fhd_on_path()
     vendor_names = {name for name in sys.modules if name.startswith("csv_generate")}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { modMenu, modRoutes } from '../../../mods/attendance-industry/frontend/routes.js'
+import { modMenu, modRoutes } from '../../../mods/system/attendance-industry/frontend/routes.js'
 
 describe('attendance-industry workspace routes', () => {
   it('exposes one attendance workspace instead of six top-level menus', () => {

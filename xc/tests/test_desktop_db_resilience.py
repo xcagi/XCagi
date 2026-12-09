@@ -135,6 +135,211 @@ def test_recover_if_corrupt_returns_ok_for_healthy_db(tmp_path, monkeypatch):
     assert db_path.stat().st_mtime == mtime_before
 
 
+@pytest.mark.parametrize("with_backup", [False, True])
+def test_locked_live_database_is_not_replaced(tmp_path, monkeypatch, with_backup):
+    _reset_desktop_env(monkeypatch)
+    dirs = ensure_desktop_dirs(tmp_path)
+    db = dirs["data"] / "xcagi.db"
+    _create_test_db(db)
+    if with_backup:
+        assert backup_database(tmp_path, version="before-lock") is not None
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("INSERT INTO orders (customer) VALUES ('carol')")
+        conn.commit()
+    original = db.read_bytes()
+    connect = sqlite3.connect
+
+    def fast_connect(*args, **kwargs):
+        kwargs.setdefault("timeout", 0.05)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", fast_connect)
+    with closing(connect(db)) as locker:
+        locker.execute("BEGIN EXCLUSIVE")
+        try:
+            assert recover_if_corrupt(tmp_path)["action"] == "check_unavailable"
+            with pytest.raises(RuntimeError, match="database health check unavailable"):
+                configure_desktop_environment(tmp_path)
+        finally:
+            locker.rollback()
+
+    assert db.read_bytes() == original
+    assert not list(dirs["data"].glob("xcagi.db.corrupt-*"))
+    assert not (tmp_path / "config" / "database-recovery-required").exists()
+    with closing(connect(db)) as verified:
+        assert verified.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
+            ("alice",),
+            ("bob",),
+            ("carol",),
+        ]
+    assert recover_if_corrupt(tmp_path)["action"] == "ok"
+
+
+def test_unavailable_health_check_preserves_database(tmp_path, monkeypatch):
+    from app.desktop_runtime import migrate
+
+    _reset_desktop_env(monkeypatch)
+    db = ensure_desktop_dirs(tmp_path)["data"] / "xcagi.db"
+    _create_test_db(db)
+    original = db.read_bytes()
+    journal = Path(f"{db}-journal")
+    journal.write_bytes(b"original journal evidence")
+
+    def unavailable(_path):
+        raise PermissionError("cannot read database")
+
+    monkeypatch.setattr(migrate, "_quick_check_ok", unavailable)
+    assert recover_if_corrupt(tmp_path)["action"] == "check_unavailable"
+    assert db.read_bytes() == original
+    assert journal.read_bytes() == b"original journal evidence"
+    assert not list(db.parent.glob("xcagi.db.corrupt-*"))
+    assert not (tmp_path / "config" / "database-recovery-required").exists()
+
+
+def test_readonly_journal_check_preserves_original_evidence(tmp_path, monkeypatch):
+    from app.desktop_runtime.db import quick_check_for_recovery
+
+    _reset_desktop_env(monkeypatch)
+    db = ensure_desktop_dirs(tmp_path)["data"] / "xcagi.db"
+    db.write_bytes(b"corrupt original")
+    journal = Path(f"{db}-journal")
+    journal.write_bytes(b"original journal evidence")
+    # Real SQLite needs a writable journal recovery before it can inspect this
+    # image. A failed read-only check is not evidence authorizing quarantine.
+    with pytest.raises(sqlite3.OperationalError) as problem:
+        quick_check_for_recovery(db)
+    assert problem.value.sqlite_errorcode & 0xFF == sqlite3.SQLITE_READONLY
+    assert recover_if_corrupt(tmp_path)["action"] == "check_unavailable"
+    assert db.read_bytes() == b"corrupt original"
+    assert journal.read_bytes() == b"original journal evidence"
+    assert not list(db.parent.glob("xcagi.db.corrupt-*"))
+    assert not (tmp_path / "config" / "database-recovery-required").exists()
+
+
+@pytest.mark.parametrize("error_type", [TimeoutError, PermissionError])
+def test_migration_lock_unavailable_does_not_mark_database_corrupt(
+    tmp_path, monkeypatch, error_type
+):
+    from contextlib import contextmanager
+
+    from app.desktop_runtime import migrate
+
+    _reset_desktop_env(monkeypatch)
+    db = ensure_desktop_dirs(tmp_path)["data"] / "xcagi.db"
+    _create_test_db(db)
+    original = db.read_bytes()
+    lock = migrate.migration_lock
+
+    @contextmanager
+    def unavailable(_data_dir):
+        raise error_type("migration lock unavailable")
+        yield
+
+    monkeypatch.setattr(migrate, "migration_lock", unavailable)
+    assert recover_if_corrupt(tmp_path)["action"] == "check_unavailable"
+    with pytest.raises(RuntimeError, match="database health check unavailable"):
+        configure_desktop_environment(tmp_path)
+    assert not (tmp_path / "config" / "database-recovery-required").exists()
+    assert db.read_bytes() == original
+    assert not list(db.parent.glob("xcagi.db.corrupt-*"))
+
+    monkeypatch.setattr(migrate, "migration_lock", lock)
+    configure_desktop_environment(tmp_path)
+    assert "XCAGI_DESKTOP_DB_RECOVERY" not in os.environ
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
+            ("alice",),
+            ("bob",),
+        ]
+
+
+def test_recovery_failure_after_lock_acquisition_keeps_original_failure(tmp_path, monkeypatch):
+    from app.desktop_runtime import migrate
+
+    _reset_desktop_env(monkeypatch)
+    db = ensure_desktop_dirs(tmp_path)["data"] / "xcagi.db"
+    _create_test_db(db)
+
+    def fail(_data_dir):
+        raise OSError("recovery failed after acquiring lock")
+
+    monkeypatch.setattr(migrate, "_recover_if_corrupt_locked", fail)
+    assert recover_if_corrupt(tmp_path)["action"] == "corrupt_no_backup"
+
+
+@pytest.mark.parametrize(
+    "stage", ["ok", "skipped", "restored", "check_unavailable", "corrupt_no_backup"]
+)
+def test_migration_unlock_error_preserves_recovery_outcome(tmp_path, monkeypatch, stage):
+    from app.desktop_runtime import migrate
+    from app.utils import process_lock
+
+    _reset_desktop_env(monkeypatch)
+    dirs = ensure_desktop_dirs(tmp_path)
+    db = dirs["data"] / "xcagi.db"
+    marker = tmp_path / "config" / "database-recovery-required"
+    corrupt = b"not a sqlite database file !!! corruption"
+
+    if stage in {"ok", "check_unavailable"}:
+        _create_test_db(db)
+        original = db.read_bytes()
+    elif stage in {"restored", "corrupt_no_backup"}:
+        db.write_bytes(corrupt)
+        if stage == "restored":
+            _create_test_db(dirs["backups"] / "xcagi-verified.db")
+
+    unlock = process_lock._unlock
+
+    def fail_migration_unlock(handle):
+        if Path(handle.name).name == migrate._MIGRATION_LOCK_NAME:
+            raise OSError("migration lock release unavailable")
+        unlock(handle)
+
+    def unavailable(_path):
+        raise PermissionError("health check unavailable")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(process_lock, "_unlock", fail_migration_unlock)
+        if stage == "check_unavailable":
+            fault.setattr(migrate, "_quick_check_ok", unavailable)
+        if stage == "corrupt_no_backup":
+            assert recover_if_corrupt(tmp_path)["action"] == "corrupt_no_backup"
+        else:
+            with pytest.raises(RuntimeError, match="database health check unavailable"):
+                configure_desktop_environment(tmp_path)
+            assert os.environ["XCAGI_DESKTOP_DB_RECOVERY"] == "check_unavailable"
+
+    evidence = list(dirs["data"].glob("xcagi.db.corrupt-*"))
+    if stage in {"restored", "corrupt_no_backup"}:
+        assert len(evidence) == 1
+        assert evidence[0].read_bytes() == corrupt
+    else:
+        assert not evidence
+
+    if stage == "corrupt_no_backup":
+        assert not db.exists()
+        assert marker.exists()
+        return
+
+    assert not marker.exists()
+    if stage == "skipped":
+        assert not db.exists()
+        assert recover_if_corrupt(tmp_path)["action"] == "skipped"
+    else:
+        if stage in {"ok", "check_unavailable"}:
+            assert db.read_bytes() == original
+        with closing(sqlite3.connect(db)) as verified:
+            assert verified.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
+                ("alice",),
+                ("bob",),
+            ]
+            assert verified.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert recover_if_corrupt(tmp_path)["action"] == "ok"
+    configure_desktop_environment(tmp_path)
+    assert not marker.exists()
+    assert "XCAGI_DESKTOP_DB_RECOVERY" not in os.environ
+
+
 def test_recover_if_corrupt_recovers_from_backup(tmp_path, monkeypatch):
     """库损坏时能从最近的备份恢复。"""
     _reset_desktop_env(monkeypatch)
@@ -223,6 +428,8 @@ def test_recovery_quarantines_crashed_wal_before_restoring_backup(tmp_path, monk
 
 @pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
 def test_recovery_stops_when_corrupt_sidecar_cannot_be_quarantined(tmp_path, monkeypatch, suffix):
+    from app.desktop_runtime import migrate
+
     _reset_desktop_env(monkeypatch)
     dirs = ensure_desktop_dirs(tmp_path)
     db = dirs["data"] / "xcagi.db"
@@ -240,6 +447,9 @@ def test_recovery_stops_when_corrupt_sidecar_cannot_be_quarantined(tmp_path, mon
         return original_rename(path, target)
 
     monkeypatch.setattr(Path, "rename", fail_sidecar_rename)
+    # Exercise quarantine after confirmed corruption. A synthetic hot journal
+    # can instead make the real read-only check unavailable before this boundary.
+    monkeypatch.setattr(migrate, "_quick_check_ok", lambda _path: False)
     result = recover_if_corrupt(tmp_path)
 
     assert result["action"] == "corrupt_no_backup"
@@ -261,6 +471,8 @@ def test_recovery_preserves_previous_sidecar_evidence(tmp_path, monkeypatch, suf
     monkeypatch.setattr(migrate, "utc_now_naive", lambda: datetime(2026, 11, 24, 0, 0, 0))
     earlier = db.with_name(f"xcagi.db.corrupt-20261124000000{suffix}")
     earlier.write_bytes(b"previous journal")
+    # This case tests collision handling after the health check confirms damage.
+    monkeypatch.setattr(migrate, "_quick_check_ok", lambda _path: False)
 
     assert recover_if_corrupt(tmp_path)["action"] == "corrupt_no_backup"
 

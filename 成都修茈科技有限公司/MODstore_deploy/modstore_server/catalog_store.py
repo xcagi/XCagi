@@ -441,11 +441,7 @@ def append_package(record: Dict[str, Any], src_file: Path | None) -> Dict[str, A
 
 def _removal_index() -> dict:
     path = packages_path()
-    data = (
-        json.loads(path.read_text(encoding="utf-8"))
-        if path.exists()
-        else {"packages": []}
-    )
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"packages": []}
     if not isinstance(data, dict) or not isinstance(data.get("packages"), list):
         raise ValueError("Catalog 格式损坏，拒绝覆盖已有发布记录")
     return data
@@ -454,6 +450,7 @@ def _removal_index() -> dict:
 def _retained_market_archives(removed: list[dict], retained: list[dict]) -> set[str]:
     """A sale identifies a catalog item, not the exact version originally delivered."""
     from sqlalchemy import func, or_
+
     from modstore_server.models import CatalogItem, get_session_factory
 
     kept = {str(row.get("stored_filename") or "").strip() for row in retained}
@@ -462,9 +459,9 @@ def _retained_market_archives(removed: list[dict], retained: list[dict]) -> set[
         filename = str(row.get("stored_filename") or "").strip()
         if not filename:
             continue
-        filenames_by_id.setdefault(
-            norm_pkg_id(row.get("id") or row.get("pkg_id")), set()
-        ).add(filename)
+        filenames_by_id.setdefault(norm_pkg_id(row.get("id") or row.get("pkg_id")), set()).add(
+            filename
+        )
         if row.get("public_listing") is True:
             # Published links can outlive the JSON index, including while SQL is being synchronized.
             kept.add(filename)
@@ -492,7 +489,8 @@ def _retained_market_archives(removed: list[dict], retained: list[dict]) -> set[
 def _remove_index_rows(
     data: dict, matches: Callable[[dict], bool], *, remove_files: bool
 ) -> tuple[int, int]:
-    removed, retained = [], []
+    removed: list[dict] = []
+    retained: list[dict] = []
     for row in data["packages"]:
         (removed if matches(row) else retained).append(row)
     if not removed:
@@ -509,12 +507,7 @@ def _remove_index_rows(
             return len(removed), 0
         candidates = {str(row.get("stored_filename") or "").strip() for row in removed}
         for name in candidates - keep:
-            if (
-                not name
-                or Path(name).name != name
-                or name in {".", ".."}
-                or "\\" in name
-            ):
+            if not name or Path(name).name != name or name in {".", ".."} or "\\" in name:
                 continue
             path = root / name
             try:
@@ -526,9 +519,7 @@ def _remove_index_rows(
     return len(removed), removed_files
 
 
-def remove_package(
-    pkg_id: str, version: str | None = None, *, remove_files: bool = True
-) -> int:
+def remove_package(pkg_id: str, version: str | None = None, *, remove_files: bool = True) -> int:
     """Remove catalog versions, preserving SQL, published and remaining file references."""
     pid = norm_pkg_id(pkg_id)
     if not pid:
@@ -541,15 +532,14 @@ def remove_package(
         )
 
     with catalog_write_lock():
-        removed, _ = _remove_index_rows(
-            _removal_index(), matches, remove_files=remove_files
-        )
+        removed, _ = _remove_index_rows(_removal_index(), matches, remove_files=remove_files)
     return removed
 
 
 def delist_employee_packages(pkg_id: str | None = None) -> dict:
     """Delist registered products without severing existing sales, grants or installation history."""
     from sqlalchemy import func
+
     from modstore_server.duty_roster import is_restricted_market_package
     from modstore_server.models import CatalogItem, get_session_factory
 
@@ -564,8 +554,7 @@ def delist_employee_packages(pkg_id: str | None = None) -> dict:
         protected = {
             pid
             for row in data["packages"]
-            if (pid := employee_id(row))
-            and is_restricted_market_package(pid, "employee_pack")
+            if (pid := employee_id(row)) and is_restricted_market_package(pid, "employee_pack")
         }
         preserved_json = sum(employee_id(row) in protected for row in data["packages"])
 
@@ -575,9 +564,7 @@ def delist_employee_packages(pkg_id: str | None = None) -> dict:
 
         preserved_db = delisted = 0
         with get_session_factory()() as db:
-            query = db.query(CatalogItem).filter(
-                CatalogItem.artifact == "employee_pack"
-            )
+            query = db.query(CatalogItem).filter(CatalogItem.artifact == "employee_pack")
             if pkg_id is not None:
                 query = query.filter(func.trim(CatalogItem.pkg_id) == pkg_id)
             for item in query.with_for_update():

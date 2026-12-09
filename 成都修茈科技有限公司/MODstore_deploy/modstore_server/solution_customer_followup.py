@@ -1,4 +1,5 @@
 """Verified customers answer staff questions on the original solution work order."""
+
 from __future__ import annotations
 
 import json
@@ -32,10 +33,13 @@ class FollowupReply(BaseModel):
 
 
 def _answer_record(db, sid):
-    return db.scalar(select(WorkOrderEvent).where(
-        WorkOrderEvent.wo_id == derive_wo_id(f"landing-contact:{sid}"),
-        WorkOrderEvent.source == "solution_customer", WorkOrderEvent.event == "followup_answer",
-    ))
+    return db.scalar(
+        select(WorkOrderEvent).where(
+            WorkOrderEvent.wo_id == derive_wo_id(f"landing-contact:{sid}"),
+            WorkOrderEvent.source == "solution_customer",
+            WorkOrderEvent.event == "followup_answer",
+        )
+    )
 
 
 def solution_customer_followup_answer(db, sid) -> dict[str, str]:
@@ -52,17 +56,28 @@ def _customer_case(db, sid, user, *, writing=False):
         begin_immediate_write(db)
         query = query.with_for_update()
     lead = db.scalar(query)
-    if not lead or user.is_admin or user.deleted_at or user.account_state in {"deleted", "disabled", "suspended", "blocked"}:
+    if (
+        not lead
+        or user.is_admin
+        or user.deleted_at
+        or user.account_state in {"deleted", "disabled", "suspended", "blocked"}
+    ):
         raise hidden
     try:
         meta = json.loads(lead.meta_json or "{}")
-        if not isinstance(meta, dict) or (meta.get("market_user_id") is not None and meta["market_user_id"] != user.id):
+        if not isinstance(meta, dict) or (
+            meta.get("market_user_id") is not None and meta["market_user_id"] != user.id
+        ):
             raise hidden
         bind_prospect_to_customer(db, user, sid)
         if meta.get("market_user_id") is None:
-            candidates = db.scalars(select(User.id).where(
-                User.verified_email_sha256 == user.verified_email_sha256,
-            ).limit(2)).all()
+            candidates = db.scalars(
+                select(User.id)
+                .where(
+                    User.verified_email_sha256 == user.verified_email_sha256,
+                )
+                .limit(2)
+            ).all()
             if candidates != [user.id]:
                 raise hidden
         _, source, events = _original(db, sid)
@@ -70,14 +85,21 @@ def _customer_case(db, sid, user, *, writing=False):
         raise hidden from None
     plan = db.get(EnterpriseSolution, sid)
     record = _answer_record(db, sid)
-    if ((plan is not None and plan.market_user_id != user.id)
-            or (record is not None and json.loads(record.ref)["customer_user_id"] != user.id)):
+    if (plan is not None and plan.market_user_id != user.id) or (
+        record is not None and json.loads(record.ref)["customer_user_id"] != user.id
+    ):
         raise hidden
     fields = solution_followup_fields(db, sid)
     answered = json.loads(record.ref)["answers"] if record is not None else {}
     closed = plan is not None or "partner_brief" in events or "partner_read" in events
-    status = "answered" if answered else "closed" if closed else "questions" if fields else "waiting"
-    return source, {"status": status, "fields": fields if status == "questions" else [], "answers": answered}
+    status = (
+        "answered" if answered else "closed" if closed else "questions" if fields else "waiting"
+    )
+    return source, {
+        "status": status,
+        "fields": fields if status == "questions" else [],
+        "answers": answered,
+    }
 
 
 @router.get("/{sid}/followup")
@@ -92,10 +114,19 @@ def reply_to_followup(sid: int, body: FollowupReply, db: MarketDB, user: Custome
         return state
     if state["status"] != "questions" or set(body.answers) != set(state["fields"]):
         raise HTTPException(409, "原需求的待核对事项已更新，请刷新进度。")
-    _append_event(db, commit=False, event={
-        "wo_id": source["work_order_id"], "event": "followup_answer", "source": "solution_customer",
-        "ref": {"customer_user_id": user.id, "requirements_sha256": source["requirements_sha256"],
-                "answers": body.answers},
-    })
+    _append_event(
+        db,
+        commit=False,
+        event={
+            "wo_id": source["work_order_id"],
+            "event": "followup_answer",
+            "source": "solution_customer",
+            "ref": {
+                "customer_user_id": user.id,
+                "requirements_sha256": source["requirements_sha256"],
+                "answers": body.answers,
+            },
+        },
+    )
     db.commit()
     return {"status": "answered", "fields": [], "answers": body.answers}

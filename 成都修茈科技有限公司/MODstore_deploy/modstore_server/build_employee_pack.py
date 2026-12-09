@@ -28,9 +28,7 @@ except ImportError:  # pragma: no cover - Task 10 未实现时
     evaluate_employee_pack = None
 
 VALID_DEPARTMENTS = {"engineering", "quality", "ops", "growth", "support", "security"}
-PACK_FILES_PREFIX = (
-    "成都修茈科技有限公司/MODstore_deploy/modstore_server/catalog_data/files/"
-)
+PACK_FILES_PREFIX = "成都修茈科技有限公司/MODstore_deploy/modstore_server/catalog_data/files/"
 _PACK_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$")
 _PACK_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40,64}$")
@@ -100,9 +98,7 @@ def validate_pack_schema(manifest: Dict[str, Any]) -> None:
         raise PackSchemaError(
             f"department must be one of {VALID_DEPARTMENTS}, got {manifest['department']}"
         )
-    if not isinstance(manifest["skills"], list) or not isinstance(
-        manifest["tools"], list
-    ):
+    if not isinstance(manifest["skills"], list) or not isinstance(manifest["tools"], list):
         raise PackSchemaError("skills and tools must be lists")
     if not isinstance(manifest["acceptance_criteria"], list):
         raise PackSchemaError("acceptance_criteria must be list")
@@ -117,9 +113,7 @@ def build_xcemp_archive(manifest: Dict[str, Any], *, files_dir: Path) -> Path:
     if not files_dir.is_dir():
         raise PackSchemaError(f"pack source directory not found: {files_dir}")
     source_files = sorted(
-        path
-        for path in files_dir.rglob("*")
-        if path.is_file() and not path.is_symlink()
+        path for path in files_dir.rglob("*") if path.is_file() and not path.is_symlink()
     )
     if not source_files:
         raise PackSchemaError("pack source directory is empty")
@@ -142,10 +136,7 @@ def build_xcemp_archive(manifest: Dict[str, Any], *, files_dir: Path) -> Path:
         try:
             os.link(tmp, archive)
         except FileExistsError:
-            if (
-                verified_archive(archive.name, sha256_file(tmp), (archive.parent,))
-                is None
-            ):
+            if verified_archive(archive.name, sha256_file(tmp), (archive.parent,)) is None:
                 raise catalog_store.PackageConflictError(
                     "同一岗位版本已有其他制品，请提升版本"
                 ) from None
@@ -233,16 +224,12 @@ def register_in_packages_json(
                     or stored is None
                     or existing.get("artifact", "employee_pack") != "employee_pack"
                 ):
-                    raise catalog_store.PackageConflictError(
-                        "已有发布记录与制品不符，保留原记录"
-                    )
+                    raise catalog_store.PackageConflictError("已有发布记录与制品不符，保留原记录")
                 if existing.get("id") == package_id:
                     return pack_key
             # Older build jobs reserved an unversioned name@version marker. Preserve
             # its business fields, including commercial terms, when adding its identity.
-            original_fields = {
-                k: v for k, v in existing.items() if k not in {"id", "version"}
-            }
+            original_fields = {k: v for k, v in existing.items() if k not in {"id", "version"}}
             existing.update({**package_record, **original_fields})
         else:
             rows.append(package_record)

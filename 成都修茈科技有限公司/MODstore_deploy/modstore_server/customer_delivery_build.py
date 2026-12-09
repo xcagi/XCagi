@@ -18,6 +18,11 @@ from modstore_server.customer_delivery_package import verify_delivery_package
 from modstore_server.customer_delivery_receipts import canonical_sha256
 
 
+def _host_source_root() -> Path:
+    root = Path(__file__).resolve().parents[3]
+    return root / ("xc" if (root / "xc").is_dir() else "FHD")
+
+
 def versioned_sunbird_probe_runtime_identity(
     source_provenance: dict[str, Any],
 ) -> dict[str, Any]:
@@ -51,8 +56,7 @@ def versioned_sunbird_probe_runtime_identity(
         or os.environ.get("MODSTORE_RELEASE_ARTIFACT_SHA256", "").strip().lower() != artifact_sha
     ):
         raise ValueError("隔离探针缺少当前 MODstore 发行版本或制品摘要")
-    root = Path(__file__).resolve().parents[3]
-    runner = root / "FHD/scripts/dev/run_sunbird_delivery_probe.py"
+    runner = _host_source_root() / "scripts/dev/run_sunbird_delivery_probe.py"
     if not runner.is_file() or runner.is_symlink():
         raise ValueError("隔离探针运行器缺失或路径无效")
     host = {
@@ -84,8 +88,8 @@ def run_versioned_sunbird_probe(
     package_sha = hashlib.sha256(raw).hexdigest()
     if package_sha != signed["package_sha256"]:
         raise ValueError("业务探针输入与正式签名包摘要不一致")
-    root = Path(__file__).resolve().parents[3]
-    script = root / "FHD/scripts/dev/run_sunbird_delivery_probe.py"
+    host_root = _host_source_root()
+    script = host_root / "scripts/dev/run_sunbird_delivery_probe.py"
     with tempfile.TemporaryDirectory(prefix="sunbird-signed-probe-") as temporary:
         workspace = Path(temporary)
         package = workspace / "candidate.xcmod"
@@ -103,7 +107,7 @@ def run_versioned_sunbird_probe(
         config_path.write_text(
             json.dumps(
                 {
-                    "fhd_root": str(root / "FHD"),
+                    "fhd_root": str(host_root),
                     "package": str(package),
                     "package_sha256": package_sha,
                     "mod_id": record["id"],
@@ -125,7 +129,7 @@ def run_versioned_sunbird_probe(
             "TEMP": str(workspace),
             "TMP": str(workspace),
             "XDG_CACHE_HOME": str(cache_root),
-            "PYTHONPATH": str(root / "FHD"),
+            "PYTHONPATH": str(host_root),
             "PYTHONDONTWRITEBYTECODE": "1",
             "DATABASE_URL": f"sqlite:///{data_root / 'probe.db'}",
             "DATABASE_PATH": str(data_root),
@@ -408,13 +412,13 @@ def _build_private_source(
     key_text = os.environ.get("MODSTORE_SIGNING_PRIVATE_KEY_PATH", "").strip()
     if not key_text or not Path(key_text).is_file():
         raise ValueError("服务器未配置受信 Mod 签名私钥，等待正式签包")
-    root = Path(__file__).resolve().parents[3]
+    host_root = _host_source_root()
     node = os.environ.get("MODSTORE_NODE_EXECUTABLE", "node")
     if runtime:
         subprocess.run(
             [
                 node,
-                str(root / "FHD/scripts/dev/build-runtime-mod-frontend.mjs"),
+                str(host_root / "scripts/dev/build-runtime-mod-frontend.mjs"),
                 str(source),
             ],
             check=True,
@@ -460,7 +464,7 @@ def _build_private_source(
         subprocess.run(
             [
                 sys.executable,
-                str(root / "FHD/scripts/build_mod.py"),
+                str(host_root / "scripts/build_mod.py"),
                 "--src",
                 str(source),
                 "--out",

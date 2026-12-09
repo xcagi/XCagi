@@ -6,6 +6,8 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from modstore_server.xiaoc_self_metrics import (
     accrual_projection,
     audit_projection,
@@ -118,10 +120,11 @@ def test_conflicting_receipt_does_not_inflate_completion_or_hide_risk():
     assert result["groups"][0]["status"] == "insufficient_evidence"
 
 
-def test_audit_catalog_requires_exact_18_domains_and_108_anchors(monkeypatch, tmp_path):
+@pytest.mark.parametrize("layout", ["xc", "FHD"])
+def test_audit_catalog_requires_exact_18_domains_and_108_anchors(monkeypatch, tmp_path, layout):
     from modstore_server import strategy_bets, strategy_planner
 
-    catalog_dir = tmp_path / "FHD" / "config"
+    catalog_dir = tmp_path / layout / "config"
     catalog_dir.mkdir(parents=True)
     catalog_path = catalog_dir / "audit_benchmark_ssot.json"
     domains = [
@@ -172,6 +175,27 @@ def test_audit_catalog_requires_exact_18_domains_and_108_anchors(monkeypatch, tm
         "status": "unknown",
         "reason": "audit_source_unavailable",
     }
+
+
+@pytest.mark.parametrize("current_bytes", [None, b"{invalid json"])
+def test_current_audit_source_never_falls_back_to_valid_legacy(
+    monkeypatch, tmp_path, current_bytes
+):
+    from modstore_server import strategy_bets, strategy_planner
+
+    original = strategy_bets.audit_catalog_path().read_bytes()
+    legacy = tmp_path / "FHD" / "config" / "audit_benchmark_ssot.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(original)
+    monkeypatch.setattr(strategy_bets, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(strategy_planner, "_domain_status", lambda: {"domains": []})
+    assert audit_projection()["status"] == "catalog_only"
+
+    current = tmp_path / "xc" / "config" / "audit_benchmark_ssot.json"
+    current.parent.mkdir(parents=True)
+    if current_bytes is not None:
+        current.write_bytes(current_bytes)
+    assert audit_projection() == {"status": "unknown", "reason": "audit_source_unavailable"}
 
 
 def test_conflicting_cost_journal_is_never_selected_by_order():

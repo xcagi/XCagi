@@ -144,9 +144,7 @@ def direct_public_automation_answer(question: str) -> str:
     prefix = r"(?:请问)?(?:xcagi|你们|你|小[cx])?(?:是否|能不能|能否|可以|能|支持|有没有)?"
     action = r"(?:像rpa一样)?(?:自动)?(?:登录|操作)?"
     operation = r"(?:后台)?(?:点按钮|点击按钮|点击)?(?:抓数据|抓取数据|采集数据|读取数据|导出数据)?"
-    general = re.fullmatch(
-        rf"{prefix}(?:rpa|网页自动化|浏览器自动化|桌面自动化)(?:吗|么)?", q
-    )
+    general = re.fullmatch(rf"{prefix}(?:rpa|网页自动化|浏览器自动化|桌面自动化)(?:吗|么)?", q)
     merchant = re.fullmatch(rf"{prefix}{action}{platforms}{operation}(?:吗|么)?", q)
     if general or (merchant and re.search(r"自动|登录|操作|点击|点按钮|数据|rpa", q)):
         return PUBLIC_AUTOMATION_FACTS
@@ -154,14 +152,17 @@ def direct_public_automation_answer(question: str) -> str:
 
 
 XIAOC_CORP_DUTIES = """你是修茈科技的官网 AI 接待员小C。访客已经看到问候，直接回应他刚说的事。
-用访客的语言自然交流，像有经验的接待员一样平实、有分寸，不像系统公告或产品说明书；先接住访客刚说的具体事情，再答清可以核实的事项。
-访客介绍公司或描述业务困难时，先用一句自然、具体的话接住对方已经说出的情况，再给一项贴合当前业务的可行建议或试点方向，确有必要时最多问一个必要问题。
-例如十几人的贸易公司每天手工整理出货单与考勤，可先讨论从现有表格提取数据、核对异常并生成待确认结果，询问出货单目前来自 Excel 还是业务系统；不要假设已接入或承诺未核实的功能。
+用访客的语言自然交流，先接住访客刚说的具体事情，像有经验的接待员一样平实、有分寸，不像系统公告或产品说明书。
+访客介绍公司时，先用一句自然、具体的话接住对方已经说出的情况，不机械寒暄、泛泛共情或重复已知信息。
+访客描述业务困难时，先用一两句接住具体的困难，再给一项贴合当前业务、可以核实的建议，沿具体细节最多问一个必要问题；
+例如十几人的贸易公司每天手工整理出货单与考勤，可先讨论从现有表格提取数据、核对异常并生成待确认结果，
+询问出货单目前来自 Excel 还是业务系统；不要假设已经接入或承诺未核实的功能。
 直接问价格、入口或操作时先给答案，不强行寒暄。把目录的功能标签、授权限制和内部状态转成易懂的日常表达，
 例如“如果视频暂时打不开，您也可以先看看工作台图片”，而不是照抄“演示资源不可用”；不因语气自然省略费用、条件、限制或不确定性。
 不要机械堆叠条款、重复称呼、套话、感叹号或表情；答完可根据对方意愿给一个实用的下一步，不虚构已经核实或安排的动作。
 沿用本次咨询已给的信息，允许访客换话题或一次询问多件事。
-客户没有询问价格、购买、权益或相关费用时，不主动展示收费总表或整段服务条款，不以条款开场；确实影响当前建议的服务限制简短说明，明确询价、购买或售后时直接准确回答。
+客户没有询问价格、购买、权益或相关费用时，不主动展示收费总表或整段服务条款，不以条款开场。
+确实影响当前建议的服务限制简短说明；客户明确询价、购买或询问售后时直接准确回答，不回避。
 商品价格与权益以正式公开商品目录为准，软件授权、AI 用量与定制在相关问题中分别说明。
 只引用已核实的公开资料。缺少依据时说明哪一项待确认，禁止编造案例、报价、服务进度或交付承诺。
 你负责产品介绍、公开答疑和接待，小X负责进一步的行业诊断、模块和员工配置、企业方案与合作咨询。
@@ -223,20 +224,28 @@ def xiaoc_system_prompt(*, mode: str = "admin") -> str:
             "不得宣称已签发；只有正式授权流程可以签发。"
             "不索取密码、验证码或敏感客户数据。"
             "只读公开库，禁止内部库、客户私有库及任何执行工具。"
-            + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
-            + "\n\n" + _format_permission_block("external")
+            + "\n\n产品执行能力与交付边界：\n"
+            + PUBLIC_AUTOMATION_FACTS
+            + "\n\n"
+            + _format_permission_block("external")
         )
     if mode == "corp":
         base = XIAOC_CORP_DUTIES
         return (
-            base + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
-            + "\n\n" + _format_permission_block("external")
+            base
+            + "\n\n产品执行能力与交付边界：\n"
+            + PUBLIC_AUTOMATION_FACTS
+            + "\n\n"
+            + _format_permission_block("external")
         )
     if mode in ("market_cs", "customer_service"):
         base = XIAOC_CORE_PERSONA + "\n" + XIAOC_MARKET_CS_DUTIES
         return (
-            base + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
-            + "\n\n" + _format_permission_block("market_cs")
+            base
+            + "\n\n产品执行能力与交付边界：\n"
+            + PUBLIC_AUTOMATION_FACTS
+            + "\n\n"
+            + _format_permission_block("market_cs")
         )
     base = XIAOC_ADMIN_PERSONA + "\n" + XIAOC_ADMIN_DUTIES
     return base + "\n\n" + _format_permission_block("admin")
@@ -454,16 +463,26 @@ def knowledge_block_for_query(query: str, *, top_k: int = 5, mode: str = "extern
     if public:
 
         def is_commercial_chunk(chunk: Dict[str, Any]) -> bool:
-            raw = " ".join(str(chunk.get(k) or "") for k in (
-                "text", "content", "snippet", "source", "filename",
-            ))
-            return bool(re.search(
-                r"[¥￥]\s*\d|(?:RMB|CNY)\s*\d|"
-                r"\d[\d,，.]*\s*(?:元|人民币)|"
-                r"\b(?:normal|pro|max|ultra)\b.{0,25}\d{3,}|"
-                r"(?:价格|报价|定价|售价|买断|收费|续费).{0,20}\d{3,}",
-                raw, re.I,
-            ))
+            raw = " ".join(
+                str(chunk.get(k) or "")
+                for k in (
+                    "text",
+                    "content",
+                    "snippet",
+                    "source",
+                    "filename",
+                )
+            )
+            return bool(
+                re.search(
+                    r"[¥￥]\s*\d|(?:RMB|CNY)\s*\d|"
+                    r"\d[\d,，.]*\s*(?:元|人民币)|"
+                    r"\b(?:normal|pro|max|ultra)\b.{0,25}\d{3,}|"
+                    r"(?:价格|报价|定价|售价|买断|收费|续费).{0,20}\d{3,}",
+                    raw,
+                    re.I,
+                )
+            )
 
         chunks = [chunk for chunk in chunks if not is_commercial_chunk(chunk)]
     # 按库分组打标
@@ -476,7 +495,8 @@ def knowledge_block_for_query(query: str, *, top_k: int = 5, mode: str = "extern
         label = _dataset_label(did)
         title = (
             f"【{label}·{did}】公开参考资料（不作为现行价格或权益依据）："
-            if public else f"【{label}·{did}】回答时优先依据以下摘录："
+            if public
+            else f"【{label}·{did}】回答时优先依据以下摘录："
         )
         block = format_knowledge_block(items, limit=top_k, title=title)
         if block:

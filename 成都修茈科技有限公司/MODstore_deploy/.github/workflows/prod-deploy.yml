@@ -79,7 +79,7 @@ jobs:
           SECURITY_SCAN_RUN_ID: ${{ inputs.security_scan_run_id }}
           PRODUCT_VERSION: ${{ inputs.product_version }}
           SELF_MAINTENANCE_RUN_ID: ${{ inputs.self_maintenance_run_id }}
-        run: python scripts/ci/verify_modstore_release_approval.py
+        run: python xc/scripts/ci/verify_modstore_release_approval.py
 
       - name: Validate security scan run id
         env:
@@ -104,7 +104,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ steps.target.outputs.sha }}
         run: >-
-          python FHD/scripts/security/verify_security_scan_pair.py
+          python xc/scripts/security/verify_security_scan_pair.py
           --current-dir "${RUNNER_TEMP}/security-reports/current"
           --repository "${{ github.repository }}"
           --current-run-id "${{ inputs.security_scan_run_id }}"
@@ -226,7 +226,7 @@ jobs:
             --header 'Cache-Control: no-cache' \
             "https://xiu-ci.com/api/health?release_acceptance=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --output "${RUNNER_TEMP}/modstore-release-health.json"
-          python scripts/ci/verify_modstore_release_approval.py --finalize
+          python xc/scripts/ci/verify_modstore_release_approval.py --finalize
 
       - name: Upload formal deployment acceptance
         uses: actions/upload-artifact@v4

@@ -280,6 +280,7 @@ def test_lookup_original_admin_request_is_scoped_and_read_only(factory):
     def actor(user_id):
         def authenticated():
             return User(id=user_id, is_admin=True)
+
         return authenticated
 
     for actor_id, original_id in ((1, first_id), (2, second_id), (3, None)):

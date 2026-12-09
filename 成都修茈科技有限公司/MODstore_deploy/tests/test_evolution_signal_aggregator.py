@@ -128,7 +128,7 @@ def test_aggregate_legacy_high_ratio_triggers_signal(tmp_reports, monkeypatch):
 
 
 def test_historical_report_is_evidence_gap_not_seventy_percent_errors(tmp_reports):
-    historical = Path(__file__).resolve().parents[3] / "FHD/metrics/slo-measured-20260903.json"
+    historical = Path(__file__).resolve().parents[3] / "xc/metrics/slo-measured-20260903.json"
     report = json.loads(historical.read_text(encoding="utf-8"))
     signal = _slo_signal(tmp_reports, report)
     assert signal["report"] == report
@@ -145,7 +145,7 @@ def test_historical_report_is_evidence_gap_not_seventy_percent_errors(tmp_report
 def test_current_production_report_retains_partial_observed_failures(tmp_reports):
     fixture = (
         Path(__file__).resolve().parents[3]
-        / "FHD/metrics/slo-production/20261118T165951Z-44353504218-1.json"
+        / "xc/metrics/slo-production/20261118T165951Z-44353504218-1.json"
     )
     report = json.loads(fixture.read_text(encoding="utf-8"))
     signal = _slo_signal(tmp_reports, report)

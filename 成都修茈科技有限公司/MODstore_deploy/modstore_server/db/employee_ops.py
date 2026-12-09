@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.orm import Mapped, mapped_column
 
 from modstore_server.db.db_base import Base
 
@@ -106,7 +107,7 @@ class IncidentEvent(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     event_type = Column(String(64), nullable=False, index=True)
     source = Column(String(64), nullable=False, index=True)
-    payload_json = Column(Text, default="{}")
+    payload_json: Mapped[str | None] = mapped_column(Text, default="{}", nullable=True)
     fingerprint = Column(String(128), default="", index=True)
     dispatched_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC), index=True)
@@ -320,12 +321,14 @@ class EmployeeSuggestion(Base):
     kind = Column(String(64), default="general", index=True)
     summary = Column(Text, default="")
     detail = Column(Text, default="")
-    payload_json = Column(Text, default="{}")
+    payload_json: Mapped[str | None] = mapped_column(Text, default="{}", nullable=True)
     risk_level = Column(String(16), default="medium", index=True)
-    status = Column(String(32), default="pending", index=True)
+    status: Mapped[str | None] = mapped_column(
+        String(32), default="pending", nullable=True, index=True
+    )
     thread_id = Column(Integer, ForeignKey("employee_collab_threads.id"), nullable=True, index=True)
     created_change_request_ids_json = Column(Text, default="[]")
-    created_task_ids_json = Column(Text, default="[]")
+    created_task_ids_json: Mapped[str | None] = mapped_column(Text, default="[]", nullable=True)
     approved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     approved_at = Column(DateTime, nullable=True)
     rejected_reason = Column(Text, default="")
@@ -368,7 +371,7 @@ class EmployeeEvolutionRecord(Base):
     __tablename__ = "employee_evolution_records"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    employee_id = Column(String(128), nullable=False, index=True)
+    employee_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     failure_count = Column(Integer, default=0)
     lookback_hours = Column(Integer, default=24)
     status = Column(String(32), default="suggested", index=True)

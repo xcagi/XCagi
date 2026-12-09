@@ -3,15 +3,16 @@
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 
 import yaml
 
-from tests.test_catalog_auto_publish import _package, signing_key as signing_key
+from tests.test_catalog_auto_publish import _package
+from tests.test_catalog_auto_publish import signing_key as signing_key
 
 
 def test_market_image_sdk_loads_without_host_checkout(tmp_path, signing_key):
@@ -37,12 +38,18 @@ def test_market_image_sdk_loads_without_host_checkout(tmp_path, signing_key):
                 shutil.copyfile(host / source, out / Path(source).name)
     server = runtime / "modstore_server"
     server.mkdir()
-    shutil.copyfile(market / "modstore_server/customer_delivery_package.py", server / "customer_delivery_package.py")
+    shutil.copyfile(
+        market / "modstore_server/customer_delivery_package.py",
+        server / "customer_delivery_package.py",
+    )
 
     signed = runtime / "signed.zip"
     signed.write_bytes(_package("runtime-proof", signing_key=signing_key))
     unsigned = runtime / "unsigned.zip"
-    with zipfile.ZipFile(io.BytesIO(signed.read_bytes())) as old, zipfile.ZipFile(unsigned, "w") as new:
+    with (
+        zipfile.ZipFile(io.BytesIO(signed.read_bytes())) as old,
+        zipfile.ZipFile(unsigned, "w") as new,
+    ):
         for name in old.namelist():
             if name != "META-INF/signature.json":
                 new.writestr(name, old.read(name))
@@ -61,5 +68,9 @@ except ValueError:
 else:
     raise AssertionError("unsigned package accepted")
 """
-    subprocess.run([sys.executable, "-I", "-c", script], cwd=runtime,
-                   env={**os.environ, "XCAGI_MOD_PUBLIC_KEY": str(public)}, check=True)
+    subprocess.run(
+        [sys.executable, "-I", "-c", script],
+        cwd=runtime,
+        env={**os.environ, "XCAGI_MOD_PUBLIC_KEY": str(public)},
+        check=True,
+    )

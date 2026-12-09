@@ -706,7 +706,9 @@ def test_push_transient_http_status_keeps_original_outbox_pending(status):
     db.mark_outbox_sent.assert_not_called()
 
 
-@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize(
+    "status", [401, 403, 408, 429, 502, 503, 504, "url", "timeout", "connection"]
+)
 def test_peer_authorization_failure_preserves_batch_until_recovery(status, tmp_path, monkeypatch):
     import urllib.error
 
@@ -719,15 +721,25 @@ def test_peer_authorization_failure_preserves_batch_until_recovery(status, tmp_p
     original_ids = {row["id"] for row in db.get_pending_outbox(limit=10)}
     assert len(original_ids) == 2
 
-    rejected = _mock_http_opener(
-        side_effect=urllib.error.HTTPError("url", status, "unauthorized", {}, None)
-    )
+    if isinstance(status, int):
+        error = urllib.error.HTTPError("url", status, "peer unavailable", {}, None)
+    else:
+        error = {
+            "url": urllib.error.URLError("peer unavailable"),
+            "timeout": TimeoutError("peer timeout"),
+            "connection": ConnectionError("peer disconnected"),
+        }[status]
+    rejected = _mock_http_opener(side_effect=error)
     with _shared_scope_push_0(rejected, db):
         result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
     assert result == {"sent": 0, "failed": 1, "total_pending": 2}
     assert rejected.open.call_count == 1
     assert {row["id"] for row in db.get_pending_outbox(limit=10)} == original_ids
     assert db.get_status()["outbox_count"] == 2
+    with contextlib.closing(sqlite3.connect(str(tmp_path / "sync.db"))) as conn:
+        assert conn.execute(
+            "SELECT status, retry_count FROM sync_outbox ORDER BY id"
+        ).fetchall() == [("pending", 1), ("pending", 0)]
 
     response = MagicMock()
     response.read.return_value = b'{"success": true, "received": 1}'
@@ -739,6 +751,28 @@ def test_peer_authorization_failure_preserves_batch_until_recovery(status, tmp_p
     assert accepted.open.call_count == 2
     assert db.get_pending_outbox(limit=10) == []
     assert db.get_status()["outbox_count"] == 0
+
+
+def test_record_specific_rejection_does_not_stop_other_entities():
+    import urllib.error
+
+    db = MagicMock()
+    db.get_pending_outbox.return_value = [
+        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert"},
+        {"id": 2, "entity_type": "department", "entity_id": "2", "operation": "insert"},
+    ]
+    response = MagicMock()
+    response.read.return_value = b'{"success": true, "received": 1}'
+    response.__enter__.return_value = response
+    opener = _mock_http_opener(side_effect=[
+        urllib.error.HTTPError("url", 409, "record conflict", {}, None),
+        response,
+    ])
+    with _shared_scope_push_0(opener, db):
+        result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
+    assert result == {"sent": 1, "failed": 1, "total_pending": 2}
+    db.mark_outbox_failed.assert_called_once_with(1, "HTTP 409: record conflict", retry=False)
+    db.mark_outbox_sent.assert_called_once_with(2)
 
 
 @pytest.mark.parametrize("body", [b'{"success": false, "received": 1}', b'{"success": true, "received": 0}', b"not json"])

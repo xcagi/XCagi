@@ -135,6 +135,7 @@ class __ProductionLineOrchestratorPart01MixinPart01Mixin:
         if not isinstance(result, dict):
             result = {}
         waiting = result.get("skipped") is True or result.get("status") in {
+            "awaiting_host",
             "waiting_evidence",
             "pending",
             "unknown",

@@ -95,6 +95,23 @@ describe('immediate customer profile facts', () => {
     expect(advisorProfileFromContext('我每天核对库存。我不再核对库存。')).toEqual({ roleSummary: '' })
   })
 
+  it.each<[string, ReturnType<typeof advisorProfileFromContext>]>([
+    ["我每天核对库存，整理订单。\n\n我不再核对库存。", {"roleSummary":"整理订单"}],
+    ["我每天核对库存，整理订单。\n\n我不再核对库存，是整理考勤。", {"roleSummary":"整理订单，是整理考勤"}],
+    ["我每天核对库存，整理订单。\n\n我不再处理采购。", {"roleSummary":"我每天核对库存，整理订单"}],
+    ["我每天核对库存和整理订单。\n\n我不再核对库存。", {}],
+    ["我每天核对库存和整理订单。\n\n我不再核对库存。\n\n日常工作：待补充", {"roleSummary":""}],
+    ["我每天核对库存，整理订单。\n\n我每天不再核对库存。", {"roleSummary":"整理订单"}],
+    ["我每天核对库存，整理库存。\n\n我不再核对库存。", {"roleSummary":"整理库存"}],
+    ["我不再核对库存。", {}],
+    ["我不再核对库存。\n\n我每天整理订单。", {"roleSummary":"我每天整理订单"}],
+    ["我不再处理采购。\n\n日常工作：整理考勤", {"roleSummary":"整理考勤"}],
+    ["我每天核对库存，整理订单。\n\n不是核对库存，是整理考勤。", {"roleSummary":"整理订单，是整理考勤"}],
+    ["我们每天核对库存，整理订单。\n\n我们不再核对库存。", {"roleSummary":"整理订单"}],
+  ])('preserves independent work facts or defers ambiguous retractions: %s', (context, expected) => {
+    expect(advisorProfileFromContext(context)).toEqual(expected)
+  })
+
   it('bounds raw context and the two text fields without splitting emoji', () => {
     expect(advisorProfileFromContext('我是老板\n' + '字'.repeat(24000))).toEqual({})
     const profile = advisorProfileFromContext('公司业务：' + '电'.repeat(127) + '🔧配件\n日常工作：' + '单'.repeat(1999) + '📋录入')

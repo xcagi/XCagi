@@ -274,9 +274,10 @@ def api_payment_query(out_trade_no: str, user: User = Depends(_get_current_user)
                                 buyer_id=raw.get("buyer_id"),
                                 paid_at=datetime.now(UTC).isoformat(),
                             )
-                            order = payment_orders.find(out_trade_no)
-                            if not order:
+                            refreshed_order = payment_orders.find(out_trade_no)
+                            if not refreshed_order:
                                 raise HTTPException(404, "订单不存在")
+                            order = refreshed_order
                             if not committed:
                                 return order
             except RECOVERABLE_ERRORS as e:

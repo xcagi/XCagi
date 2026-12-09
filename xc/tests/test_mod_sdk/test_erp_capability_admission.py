@@ -117,7 +117,7 @@ def test_private_sqlite_mod_retired_mutations_never_open_another_store(monkeypat
     import sys
     from types import SimpleNamespace
 
-    backend = MOD_DIR.parents[1] / "industry" / "taiyangniao-pro" / "backend"
+    backend = MOD_DIR.parents[1] / "custom" / "taiyangniao-pro" / "backend"
     open_store = Mock(side_effect=AssertionError("Retired Mod mutations must not open any store"))
     monkeypatch.setitem(sys.modules, "database", SimpleNamespace(get_database_path=open_store))
     spec = importlib.util.spec_from_file_location(

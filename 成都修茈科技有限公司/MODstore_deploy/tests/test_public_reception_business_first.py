@@ -19,19 +19,26 @@ ANSWER = (
 def price_summary(monkeypatch):
     summary = Mock(return_value="CURRENT_OFFICIAL_PRICE_SUMMARY")
     monkeypatch.setattr(implementation, "public_software_price_summary", summary)
-    monkeypatch.setattr("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", lambda *a, **kw: "")
+    monkeypatch.setattr(
+        "modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", lambda *a, **kw: ""
+    )
     return summary
 
 
-@pytest.mark.parametrize("messages", [
-    [{"role": "user", "content": PAIN}],
+@pytest.mark.parametrize(
+    "messages",
     [
-        {"role": "user", "content": "软件多少钱？"},
-        {"role": "assistant", "content": "前一轮已经介绍价格。"},
-        {"role": "user", "content": PAIN},
+        [{"role": "user", "content": PAIN}],
+        [
+            {"role": "user", "content": "软件多少钱？"},
+            {"role": "assistant", "content": "前一轮已经介绍价格。"},
+            {"role": "user", "content": PAIN},
+        ],
     ],
-])
-def test_reception_does_not_inject_price_summary_into_unpriced_business_turn(price_summary, messages):
+)
+def test_reception_does_not_inject_price_summary_into_unpriced_business_turn(
+    price_summary, messages
+):
     body = implementation.CorpChatDTO(page_id="home", messages=messages)
     prompt = implementation._build_corp_messages(body)[0]["content"]
     price_summary.assert_not_called()
@@ -40,15 +47,18 @@ def test_reception_does_not_inject_price_summary_into_unpriced_business_turn(pri
     assert "不主动报价、列收费总表" in prompt
 
 
-@pytest.mark.parametrize("messages", [
-    [{"role": "user", "content": "我们每天手工整理出货单，XCAGI 多少钱？"}],
-    [{"role": "user", "content": "我想购买企业软件，哪里付款？"}],
+@pytest.mark.parametrize(
+    "messages",
     [
-        {"role": "user", "content": "了解软件买断"},
-        {"role": "assistant", "content": "可以介绍软件。"},
-        {"role": "user", "content": "怎么收费？"},
+        [{"role": "user", "content": "我们每天手工整理出货单，XCAGI 多少钱？"}],
+        [{"role": "user", "content": "我想购买企业软件，哪里付款？"}],
+        [
+            {"role": "user", "content": "了解软件买断"},
+            {"role": "assistant", "content": "可以介绍软件。"},
+            {"role": "user", "content": "怎么收费？"},
+        ],
     ],
-])
+)
 def test_reception_keeps_verified_facts_for_commercial_questions(price_summary, messages):
     body = implementation.CorpChatDTO(page_id="home", messages=messages)
     prompt = implementation._build_corp_messages(body)[0]["content"]
@@ -59,10 +69,12 @@ def test_reception_keeps_verified_facts_for_commercial_questions(price_summary, 
 
 def test_solution_planner_retains_catalog_context(price_summary, monkeypatch):
     monkeypatch.setattr(
-        "modstore_server.solution_advisor_catalog.advisor_catalog_items", lambda *a, **kw: [],
+        "modstore_server.solution_advisor_catalog.advisor_catalog_items",
+        lambda *a, **kw: [],
     )
     body = implementation.CorpChatDTO(
-        page_id="solutions", messages=[{"role": "user", "content": PAIN}],
+        page_id="solutions",
+        messages=[{"role": "user", "content": PAIN}],
     )
     prompt = implementation._build_corp_messages(body)[0]["content"]
     price_summary.assert_called_once_with()
@@ -72,14 +84,18 @@ def test_solution_planner_retains_catalog_context(price_summary, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
 async def test_opening_business_conversation_has_no_server_price_preface(
-    price_summary, monkeypatch, stream,
+    price_summary,
+    monkeypatch,
+    stream,
 ):
     from fastapi import Request
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(butler, "_public_contact_client_key", lambda *_: "test")
     monkeypatch.setattr(
-        butler, "_resolve_corp_credentials", lambda *_: ("openai", "test", "test-key", None),
+        butler,
+        "_resolve_corp_credentials",
+        lambda *_: ("openai", "test", "test-key", None),
     )
 
     async def upstream(*args, **kwargs):
@@ -92,14 +108,20 @@ async def test_opening_business_conversation_has_no_server_price_preface(
     monkeypatch.setattr(butler, "chat_dispatch_stream", upstream)
     request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
     body = implementation.CorpChatDTO(
-        page_id="home", messages=[{"role": "user", "content": PAIN}],
+        page_id="home",
+        messages=[{"role": "user", "content": PAIN}],
     )
 
     if stream:
         response = await implementation.butler_corp_chat_stream(
-            request, body, db=None, authorization=None,
+            request,
+            body,
+            db=None,
+            authorization=None,
         )
-        events = [json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator]
+        events = [
+            json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator
+        ]
         assert not any(event["type"] in ("error", "reset") for event in events)
         assert "".join(event["text"] for event in events if event["type"] == "delta") == ANSWER
         assert events[-1]["type"] == "result"
@@ -107,7 +129,10 @@ async def test_opening_business_conversation_has_no_server_price_preface(
         completion.assert_not_awaited()
     else:
         result = await implementation.butler_corp_chat(request, body, db=None, authorization=None)
-        assert "CURRENT_OFFICIAL_PRICE_SUMMARY" not in completion.await_args.kwargs["messages"][0]["content"]
+        assert (
+            "CURRENT_OFFICIAL_PRICE_SUMMARY"
+            not in completion.await_args.kwargs["messages"][0]["content"]
+        )
 
     price_summary.assert_not_called()
     assert result["content"] == result["message"] == ANSWER

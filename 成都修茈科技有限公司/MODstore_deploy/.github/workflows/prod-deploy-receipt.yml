@@ -24,9 +24,10 @@ jobs:
   receipt:
     if: >-
       ${{
-        (github.event_name == 'workflow_run' &&
+        github.ref == 'refs/heads/main' &&
+        ((github.event_name == 'workflow_run' &&
           github.event.workflow_run.conclusion == 'success') ||
-        github.event_name == 'workflow_dispatch'
+        github.event_name == 'workflow_dispatch')
       }}
     runs-on: ubuntu-latest
     steps:
@@ -124,11 +125,12 @@ jobs:
             echo "workflow_url=$(jq -r '.html_url // ""' <<<"$source_run")"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Checkout exact deployed source
+      - name: Checkout trusted receipt controller
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.source.outputs.merge_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Record authenticated production receipt
         env:
@@ -242,6 +244,7 @@ jobs:
           MODSTORE_AUTO_PUBLISH_TOKEN: ${{ secrets.MODSTORE_AUTO_PUBLISH_TOKEN }}
           MODSTORE_BASE_URL: ${{ vars.MODSTORE_BASE_URL || 'https://xiu-ci.com' }}
           PACKAGE_SOURCE_SHA: ${{ steps.source.outputs.package_source_sha }}
+          MERGE_SHA: ${{ steps.source.outputs.merge_sha }}
           SOURCE_WORKFLOW_ID: ${{ steps.source.outputs.workflow_id }}
         run: |
           set -euo pipefail
@@ -260,13 +263,18 @@ jobs:
             echo "::error::exact package source SHA is required"
             exit 1
           }
+          [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::exact deployed SHA is required"
+            exit 1
+          }
           [[ "$SOURCE_WORKFLOW_ID" =~ ^[1-9][0-9]*$ ]] || {
             echo "::error::exact source deployment workflow id is required"
             exit 1
           }
           mkdir -p "$receipts"
           source_archives="${RUNNER_TEMP}/evolution-source-archives"
-          mkdir -p "$source_archives"
+          deployed_archives="${RUNNER_TEMP}/evolution-deployed-archives"
+          mkdir -p "$source_archives" "$deployed_archives"
           while IFS= read -r package; do
             package_id="$(jq -r '.id // ""' <<<"$package")"
             version="$(jq -r '.version // ""' <<<"$package")"
@@ -277,14 +285,16 @@ jobs:
               exit 1
             }
             archive="成都修茈科技有限公司/MODstore_deploy/modstore_server/catalog_data/files/${stored_filename}"
-            test -f "$archive"
             source_archive="${source_archives}/${stored_filename}"
+            deployed_archive="${deployed_archives}/${stored_filename}"
+            # Read both approved versions as data; execute only the trusted controller.
             git show "${PACKAGE_SOURCE_SHA}:${archive}" > "$source_archive"
-            cmp --silent "$source_archive" "$archive" || {
+            git show "${MERGE_SHA}:${archive}" > "$deployed_archive"
+            cmp --silent "$source_archive" "$deployed_archive" || {
               echo "::error::deployed employee pack differs from exact package source SHA"
               exit 1
             }
-            python FHD/scripts/dev/publish_modstore.py "$source_archive" \
+            python xc/scripts/dev/publish_modstore.py "$source_archive" \
               --base-url "$MODSTORE_BASE_URL" \
               --token "$MODSTORE_AUTO_PUBLISH_TOKEN" \
               --source-repository "$GITHUB_REPOSITORY" \

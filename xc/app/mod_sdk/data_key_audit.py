@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from contextlib import ExitStack
 
 from fastapi import HTTPException, Request
 
@@ -24,6 +25,17 @@ def _verified_module(owner: str, *, mods_root: str | None = None) -> dict:
     ):
         raise PermissionError("数据主键审计模块未完成当前账号的签名安装及启用")
     return install
+
+
+def _verified_employee(mods_root: str | None) -> None:
+    from app.application.employee_runtime.loader import verify_direct_python_pack_trust
+    from app.infrastructure.mods.install_receipts import _root
+    from app.infrastructure.mods.management.paths import trusted_child_path
+
+    employee_root = trusted_child_path(str(_root(mods_root)), "_employees", directory=True)
+    pack = trusted_child_path(employee_root, EMPLOYEE_ID, directory=True) if employee_root else None
+    if not pack or not verify_direct_python_pack_trust(pack, allow_bundled=False)[0]:
+        raise PermissionError("数据主键质检员未完成签名安装")
 
 
 def _authorize(context: dict, *, employee: bool, mods_root: str | None = None) -> dict:
@@ -48,6 +60,8 @@ def _authorize(context: dict, *, employee: bool, mods_root: str | None = None) -
             row = db.get(UserSession, binding["session_row_id"])
             for product_id in (MODULE_ID, EMPLOYEE_ID) if employee else (MODULE_ID,):
                 _check_row(db, row, user_id=str(actor.id), mod_id=product_id)
+            if employee:
+                _verified_employee(mods_root)
             return _verified_module(f"tenant:{tenant}", mods_root=mods_root)
     except AgentModAuthorizationError as exc:
         raise PermissionError("当前企业账号缺少有效商品授权") from exc
@@ -69,7 +83,7 @@ def employee_admission_denial(
         return {
             "success": False,
             "error_code": "data_key_audit_entitlement_required",
-            "error": "请核对当前企业账号的模块与员工授权，以及已验证的模块安装状态",
+            "error": "请核对当前企业账号的模块与员工授权，以及已验证的模块和员工安装状态",
             "retryable": False,
         }
     # This SKU has only a deterministic audit handler. Do not let a caller
@@ -172,7 +186,10 @@ def run_installed(payload: dict, *, context: dict, employee: bool) -> dict:
     # execution, consume that exact verified receipt, and keep the package
     # stable through the bounded read-only audit. Never fall back to source.
     root = _root(None)
-    with state_lock(_state_dir(root, MODULE_ID)):
+    with ExitStack() as locks:
+        # Same sorted member lock order as the bundle installer.
+        for mod_id in sorted((MODULE_ID, EMPLOYEE_ID) if employee else (MODULE_ID,)):
+            locks.enter_context(state_lock(_state_dir(root, mod_id)))
         install = _authorize(context, employee=employee, mods_root=str(root))
         module = import_mod_backend_py(install["installed_root"], MODULE_ID, "audit")
         if module is None or not callable(getattr(module, "audit", None)):

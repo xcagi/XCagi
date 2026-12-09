@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-BACKEND = Path(__file__).resolve().parents[2] / "mods/attendance-industry/backend"
+BACKEND = Path(__file__).resolve().parents[2] / "mods/system/attendance-industry/backend"
 
 
 @pytest.fixture

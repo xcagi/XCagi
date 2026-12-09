@@ -48,7 +48,9 @@ def test_revision_extends_only_the_existing_head():
     config = Config()
     config.set_main_option("script_location", str(ROOT / "alembic"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == [REVISION]
+    head = scripts.get_current_head()
+    assert head is not None
+    assert REVISION in {revision.revision for revision in scripts.iterate_revisions(head, "base")}
     assert scripts.get_revision(REVISION).down_revision == "20261124_model_concurrency"
 
 
@@ -182,6 +184,8 @@ def test_original_alembic_cli_persists_revision_and_preserves_rows(tmp_path, mon
     config = Config()
     config.set_main_option("script_location", str(ROOT / "alembic"))
     config.set_main_option("sqlalchemy.url", url)
+    expected_head = ScriptDirectory.from_config(config).get_current_head()
+    assert expected_head is not None
     engine = sa.create_engine(url)
     if legacy:
         with engine.begin() as connection:
@@ -190,7 +194,9 @@ def test_original_alembic_cli_persists_revision_and_preserves_rows(tmp_path, mon
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with engine.connect() as connection:
-        assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == REVISION
+        assert connection.execute(
+            sa.text("SELECT version_num FROM alembic_version")
+        ).scalars().all() == [expected_head]
         assert {
             column["name"] for column in sa.inspect(connection).get_columns("transactions")
         } >= {"credit_source", "expires_at", "remaining_amount", "allocation_json"}

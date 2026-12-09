@@ -370,9 +370,8 @@ def _qualified_settings(
                 current = _check_qualification_receipt(route, previous, diagnostic=diagnostic)
                 if current != previous:
                     _write_private(attempt, json.dumps(current))
-                # A verified terminal receipt is not itself qualification.
-                # An explicit retry may run one independent probe in this call,
-                # only after the old request has been safely reconciled.
+                # Only explicit retry may probe after receipt reconciliation.
+                # The probe must still produce valid qualification evidence.
                 if not (
                     retry
                     and current.get("pending_request_id") is None

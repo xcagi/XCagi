@@ -20,7 +20,7 @@ from app.infrastructure.mods.registry import ModRegistry
 from app.infrastructure.tenant_scope import owned_tenant_scope
 
 MOD_ID = "xcagi-bi"
-SOURCE = Path(__file__).resolve().parents[2] / "mods" / MOD_ID
+SOURCE = Path(__file__).resolve().parents[2] / "mods" / "system" / MOD_ID
 PREFIX = f"/api/mod/{MOD_ID}"
 PERIOD = {"start_date": "2026-11-01", "end_date": "2026-11-03", "currency": "CNY"}
 SUMMARY, DETAIL, EXPORT = "tool.reports.sales_summary", "tool.sales.query", "tool.reports.export"

@@ -131,25 +131,23 @@ def api_market_catalog(
         ).all()
         from modstore_server.host_foundation_pack import is_infrastructure_pkg
 
-        available_rows = [
-            row for row in available_rows
-            if not is_infrastructure_pkg(row.pkg_id)
-        ]
+        available_rows = [row for row in available_rows if not is_infrastructure_pkg(row.pkg_id)]
         if material_category:
             category = {"employee": "ai_employee", "module": "mod_asset"}.get(
                 material_category, material_category
             )
             available_rows = [
-                row for row in available_rows
+                row
+                for row in available_rows
                 if category in _facade().MATERIAL_CATEGORY_LABELS
                 and _facade()._normalize_material_category(
                     row.material_category, row.artifact, row.pkg_id
-                ) == category
+                )
+                == category
             ]
         # Filter categories before archive I/O; reuse stable digests only for browse.
         available_rows = [
-            row for row in available_rows
-            if market_item_available(row, reuse_browse_digest=True)
+            row for row in available_rows if market_item_available(row, reuse_browse_digest=True)
         ]
         total = len(available_rows)
         rows = available_rows[offset : offset + limit]

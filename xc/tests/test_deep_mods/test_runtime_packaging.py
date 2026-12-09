@@ -18,7 +18,7 @@ def test_host_requires_explicit_staging_and_rejects_private_manifest(tmp_path):
     private = tmp_path / "sunbird-attendance-custom"
     private.mkdir()
     actual = json.loads(
-        (ROOT / "mods/industry/sunbird-attendance-custom/manifest.json").read_text()
+        (ROOT / "mods/custom/sunbird-attendance-custom/manifest.json").read_text()
     )
     (private / "manifest.json").write_text(json.dumps(actual))
     with pytest.raises(ValueError, match="private Mod cannot be bundled"):

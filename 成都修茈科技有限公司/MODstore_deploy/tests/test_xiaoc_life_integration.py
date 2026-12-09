@@ -55,7 +55,7 @@ def csv_management(request, monkeypatch, tmp_path):
     """Use the reference contract test's actual CSV archive and SQL catalog resolver."""
     database = request.getfixturevalue(getattr(request, "param", "database"))
     employee_id = "csv-generate-employee"
-    source_root = Path(__file__).resolve().parents[3] / "FHD/mods/_employees" / employee_id
+    source_root = Path(__file__).resolve().parents[3] / "xc/mods/_employees" / employee_id
     manifest = json.loads((source_root / "manifest.json").read_text())
     manifest["employee_config_v2"]["workspace_policy"] = {
         "scope_globs": ["inputs/**", "outputs/**"],

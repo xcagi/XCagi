@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing, contextmanager
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
@@ -191,6 +192,32 @@ def _validate_textile_cut(current: dict, body: Receipt, accepted: int, rejected:
         raise HTTPException(422, "错款不得记合格，质量差异分类须与差异量一致")
 
 
+def _validate_medical_receipt(current: dict, body: Receipt, accepted: int, rejected: int):
+    """Physical receipt only; document identifiers do not prove quality release."""
+    if not accepted:
+        return
+    if not body.reason.startswith("MD1|"):
+        raise HTTPException(422, "药械正向点收须登记原单标签、效期与质量追溯资料编号")
+    try:
+        fields = json.loads(body.reason[4:])
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, "药械点收资料格式无效") from exc
+    if not isinstance(fields, list) or len(fields) != 6:
+        raise HTTPException(422, "药械点收资料格式无效")
+    label, expiry, quality, review, trace, note = fields
+    if any(not isinstance(v, str) or v != v.strip()
+           or any(ord(c) < 32 or ord(c) == 127 for c in v) for v in fields):
+        raise HTTPException(422, "药械点收资料格式无效")
+    if label != current["subject"] or not all((quality, review, trace)) or (rejected and not note):
+        raise HTTPException(422, "标签不符、资料缺项或差异无说明，不得登记正向点收")
+    try:
+        expires = date.fromisoformat(expiry)
+    except ValueError as exc:
+        raise HTTPException(422, "药械效期须为有效日期") from exc
+    if expires.isoformat() != expiry or expires <= date.today():
+        raise HTTPException(422, "效期已到或格式无效，不得登记正向点收")
+
+
 def register_handover(app, mod_id: str, manifest_path: Path):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["id"] != mod_id:
@@ -278,6 +305,8 @@ def register_handover(app, mod_id: str, manifest_path: Path):
                 _validate_automotive_label(current, body, accepted, rejected)
             if mod_id == "textile-apparel-industry":
                 _validate_textile_cut(current, body, accepted, rejected)
+            if mod_id == "pharma-medical-industry":
+                _validate_medical_receipt(current, body, accepted, rejected)
             if current["revision"] != body.revision or accepted + rejected > units(current["outstanding"]):
                 raise HTTPException(409, "单据已变更或本次确认量超过未交接量")
             conn.execute("INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES(?,?,?,?,?,?)",

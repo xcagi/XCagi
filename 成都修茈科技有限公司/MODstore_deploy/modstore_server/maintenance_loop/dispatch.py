@@ -57,9 +57,7 @@ def _execute_employee_task_with_retries(
     result: Dict[str, Any] = {}
     for attempt in range(1, attempts + 1):
         device_wait = (
-            {"online": True}
-            if existing_task
-            else para_client._wait_for_para_device_online()
+            {"online": True} if existing_task else para_client._wait_for_para_device_online()
         )
         if not device_wait.get("online"):
             config.logger.warning(

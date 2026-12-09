@@ -4,9 +4,7 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import json
-import pprint
 import re
 import sys
 from pathlib import Path
@@ -24,18 +22,9 @@ TARGETS = {
     "market": MODSTORE_ROOT / "market" / "src" / "domain" / "yuangonDutyRoster.ts",
     "modstore": MODSTORE_ROOT / "modstore_server" / "duty_roster.py",
     # 企业端四层 + 员工层归属/上架状态（marker 区块；前端解析器优先查此表）
-    "enterprise": ROOT
-    / "frontend"
-    / "src"
-    / "constants"
-    / "enterpriseWorkflowEstablishment.ts",
+    "enterprise": ROOT / "frontend" / "src" / "constants" / "enterpriseWorkflowEstablishment.ts",
     "public_hall": MODSTORE_ROOT.parent / "world-will.js",
-    "flutter_poc": ROOT
-    / "mobile-flutter-poc"
-    / "lib"
-    / "src"
-    / "data"
-    / "duty_roster_ssot.dart",
+    "flutter_poc": ROOT / "mobile-flutter-poc" / "lib" / "src" / "data" / "duty_roster_ssot.dart",
 }
 
 # CI SSOT 标识
@@ -102,7 +91,9 @@ def validate_retired_employees(doc: dict[str, Any], manifests: dict) -> None:
             raise ValueError("each management profession must have one formal employee")
         formal = {ids[0] for ids in professions.values()}
         if len(formal) != len(professions) or formal.difference(manifests):
-            raise ValueError("formal management employees must be distinct installed-source packages")
+            raise ValueError(
+                "formal management employees must be distinct installed-source packages"
+            )
         if set(owners).difference(retired) or set(owners.values()).difference(formal):
             raise ValueError("delegated skills must have a retired identity and a formal owner")
     overlap = active.intersection(retired)
@@ -138,10 +129,7 @@ def _ts_quote(s: str) -> str:
     """TS 字符串引号（单引号，转义内部单引号和换行符）。"""
     return (
         "'"
-        + s.replace("\\", "\\\\")
-        .replace("'", "\\'")
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
+        + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
         + "'"
     )
 
@@ -200,9 +188,7 @@ def gen_ts_areas(doc: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def gen_ts_role_labels(
-    manifests: dict[str, dict[str, str]], planned_ids: set[str]
-) -> str:
+def gen_ts_role_labels(manifests: dict[str, dict[str, str]], planned_ids: set[str]) -> str:
     """生成 YUANGON_PKG_ROLE_LABELS（只含编制内员工）。"""
     lines = [
         "/**",
@@ -217,9 +203,7 @@ def gen_ts_role_labels(
     return "\n".join(lines)
 
 
-def gen_ts_descriptions(
-    manifests: dict[str, dict[str, str]], planned_ids: set[str]
-) -> str:
+def gen_ts_descriptions(manifests: dict[str, dict[str, str]], planned_ids: set[str]) -> str:
     """生成 YUANGON_PKG_DESCRIPTIONS（只含编制内员工）。"""
     lines = [
         "/**",
@@ -432,11 +416,7 @@ def gen_flutter_poc_duty_roster_dart(
     for eid in planned_ids:
         meta = manifests.get(eid, {})
         label = MOBILE_EMPLOYEE_LABEL_OVERRIDES.get(eid) or meta.get("name") or eid
-        summary = (
-            MOBILE_EMPLOYEE_DESCRIPTION_OVERRIDES.get(eid)
-            or meta.get("description")
-            or ""
-        )
+        summary = MOBILE_EMPLOYEE_DESCRIPTION_OVERRIDES.get(eid) or meta.get("description") or ""
         lines.extend(
             [
                 "  DutyRosterEmployee(",
@@ -483,9 +463,7 @@ def gen_enterprise_block(doc: dict[str, Any]) -> str:
             f"color: {_ts_quote(layer.get('color', ''))} }},"
         )
     lines.append("] as const")
-    lines.append(
-        "export const ENTERPRISE_EMPLOYEES: Record<string, EnterpriseEmployeeMeta> = {"
-    )
+    lines.append("export const ENTERPRISE_EMPLOYEES: Record<string, EnterpriseEmployeeMeta> = {")
     for eid, meta in emps.items():
         lines.append(
             f"  {_ts_quote(eid)}: {{ id: {_ts_quote(eid)}, label: {_ts_quote(meta.get('label', eid))}, "
@@ -499,9 +477,7 @@ def gen_enterprise_block(doc: dict[str, Any]) -> str:
 
 
 # ── marker 区块替换工具 ──────────────────────────────────────────────────
-def replace_marker_block(
-    content: str, begin_marker: str, end_marker: str, new_block: str
-) -> str:
+def replace_marker_block(content: str, begin_marker: str, end_marker: str, new_block: str) -> str:
     """替换文件中 marker 区块之间的内容。"""
     pattern = re.compile(
         re.escape(begin_marker) + r".*?" + re.escape(end_marker),
@@ -513,8 +489,32 @@ def replace_marker_block(
 
 
 # ── 主逻辑 ───────────────────────────────────────────────────────────────
+def _python_roster_literal(value: Any, indent: int = 0) -> str:
+    """Render JSON values as Python with the store's stable multiline formatting."""
+    pad = " " * (indent + 4)
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        lines = [
+            f"{pad}{_python_roster_literal(key)}: {_python_roster_literal(child, indent + 4)},"
+            for key, child in value.items()
+        ]
+        return "{\n" + "\n".join(lines) + "\n" + " " * indent + "}"
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        lines = [f"{pad}{_python_roster_literal(child, indent + 4)}," for child in value]
+        return "[\n" + "\n".join(lines) + "\n" + " " * indent + "]"
+    if isinstance(value, str):
+        quoted = json.dumps(value, ensure_ascii=False)
+        if value.count('"') > value.count("'"):
+            quoted = "'" + quoted[1:-1].replace('\\"', '"').replace("'", "\\'") + "'"
+        return quoted
+    return repr(value)
+
+
 def generate_modstore_duty_roster_py(content: str, doc: dict[str, Any]) -> str:
-    """Update the two existing generated Python assignments, preserving the consumer API."""
+    """Update all generated Python assignments, preserving the consumer API."""
     blocks = list(re.finditer(r"# CI SSOT BEGIN\n(.*?)\n# CI SSOT END", content, re.DOTALL))
     expected = (
         ("YUANGON_AREAS", doc["areas"]),
@@ -526,36 +526,18 @@ def generate_modstore_duty_roster_py(content: str, doc: dict[str, Any]) -> str:
         raise ValueError("MODstore duty roster must have all generated blocks")
     # Work backwards so the original match offsets remain valid.
     for match, (name, value) in reversed(list(zip(blocks, expected, strict=True))):
-        try:
-            nodes = ast.parse(match.group(1)).body
-            node = nodes[0] if len(nodes) == 1 else None
-            unchanged = (
-                isinstance(node, ast.AnnAssign)
-                and isinstance(node.target, ast.Name)
-                and node.target.id == name
-                and node.value is not None
-                and ast.literal_eval(node.value) == value
-            )
-        except (SyntaxError, ValueError, TypeError):
-            unchanged = False
-        if unchanged:
-            continue
-        literal = pprint.pformat(value, width=88, sort_dicts=False)
-        annotation = "List[str]" if name == "RETIRED_DUTY_EMPLOYEE_IDS" else "Dict[str, Dict[str, object]]"
+        literal = _python_roster_literal(value)
+        annotation = (
+            "List[str]" if name == "RETIRED_DUTY_EMPLOYEE_IDS" else "Dict[str, Dict[str, object]]"
+        )
         if name == "MANAGEMENT_SKILL_OWNERS":
             annotation = "Dict[str, str]"
-        block = (
-            "# CI SSOT BEGIN\n"
-            f"{name}: {annotation} = {literal}\n"
-            "# CI SSOT END"
-        )
+        block = f"# CI SSOT BEGIN\n{name}: {annotation} = {literal}\n# CI SSOT END"
         content = content[: match.start()] + block + content[match.end() :]
     return content
 
 
-def generate_target(
-    target: str, doc: dict[str, Any], manifests: dict[str, dict[str, str]]
-) -> str:
+def generate_target(target: str, doc: dict[str, Any], manifests: dict[str, dict[str, str]]) -> str:
     """生成指定目标的文件内容。"""
     if target in {"frontend", "market"}:
         return generate_frontend_yuangon_duty_roster_ts(doc, manifests)
@@ -582,21 +564,30 @@ def generate_target(
                         continue
                     seen.add(eid)
                     employees.append({"employee_id": eid, "name": manifests[eid]["name"]})
-            departments.append({"id": dept_id, "label": dept["label"],
-                                "color": DEPARTMENT_COLORS[dept_id], "employees": employees})
-        block = (MARKER_BEGIN_TS + "\nvar PUBLIC_HALL_ROSTER = "
-                 + json.dumps(departments, ensure_ascii=False, separators=(",", ":"))
-                 + "\n" + MARKER_END_TS)
-        return replace_marker_block(TARGETS[target].read_text(encoding="utf-8"),
-                                    MARKER_BEGIN_TS, MARKER_END_TS, block)
+            departments.append(
+                {
+                    "id": dept_id,
+                    "label": dept["label"],
+                    "color": DEPARTMENT_COLORS[dept_id],
+                    "employees": employees,
+                }
+            )
+        block = (
+            MARKER_BEGIN_TS
+            + "\nvar PUBLIC_HALL_ROSTER = "
+            + json.dumps(departments, ensure_ascii=False, separators=(",", ":"))
+            + "\n"
+            + MARKER_END_TS
+        )
+        return replace_marker_block(
+            TARGETS[target].read_text(encoding="utf-8"), MARKER_BEGIN_TS, MARKER_END_TS, block
+        )
     if target == "flutter_poc":
         return gen_flutter_poc_duty_roster_dart(doc, manifests)
     raise ValueError(f"未知目标: {target}")
 
 
-def check_target(
-    target: str, doc: dict[str, Any], manifests: dict[str, dict[str, str]]
-) -> bool:
+def check_target(target: str, doc: dict[str, Any], manifests: dict[str, dict[str, str]]) -> bool:
     """校验目标文件是否与 SSOT 一致。"""
     path = TARGETS[target]
     if not path.is_file():
@@ -623,9 +614,7 @@ def check_target(
 def main() -> int:
     parser = argparse.ArgumentParser(description="从 SSOT 生成编制派生文件")
     parser.add_argument("--generate", action="store_true", help="生成派生文件")
-    parser.add_argument(
-        "--check", action="store_true", help="CI 校验（不一致则 exit 1）"
-    )
+    parser.add_argument("--check", action="store_true", help="CI 校验（不一致则 exit 1）")
     parser.add_argument("--target", choices=list(TARGETS.keys()), help="只处理指定目标")
     args = parser.parse_args()
 

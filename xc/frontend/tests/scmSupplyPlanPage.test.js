@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mount } from '../../mods/xcagi-scm/frontend/runtime/index.js'
+import { mount } from '../../mods/system/xcagi-scm/frontend/runtime/index.js'
 
 const row = {
   product_id: 18, name: '纸箱', product_code: 'BX-18', unit: '个',

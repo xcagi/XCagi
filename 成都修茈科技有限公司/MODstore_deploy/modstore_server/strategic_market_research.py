@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from modstore_server.strategic_customer_outcomes import load_customer_goal_bindings
 from modstore_server.strategic_portfolio import PortfolioError, digest
-from modstore_server.strategy_bets import CUSTOMER_ACCEPTANCE_METRIC, repo_root
+from modstore_server.strategy_bets import CUSTOMER_ACCEPTANCE_METRIC, audit_catalog_path, repo_root
 
 
 class MarketQuery(BaseModel):
@@ -87,9 +87,7 @@ async def discover_market(
             or actor.account_state in {"deleted", "disabled", "suspended", "blocked"}
         ):
             raise PortfolioError("market discovery requires an active strategy administrator")
-    catalog = json.loads(
-        (repo_root() / "FHD/config/audit_benchmark_ssot.json").read_text(encoding="utf-8")
-    )
+    catalog = json.loads(audit_catalog_path(repo_root()).read_text(encoding="utf-8"))
     domains = {row["id"]: row for row in catalog["domains"]}
     queries = []
     for configured_query in settings.queries:

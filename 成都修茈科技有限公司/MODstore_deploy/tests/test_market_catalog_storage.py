@@ -131,7 +131,9 @@ def test_legacy_template_hidden_but_historical_purchase_still_installs(client, a
     assert client.get("/api/market/catalog", params={"q": pkg_id}).json()["total"] == 0
     assert client.get(f"/api/market/catalog/{item_id}").status_code == 404
     assert client.get(f"/api/templates/{item_id}").status_code == 404
-    assert client.post(f"/api/market/catalog/{item_id}/buy", headers=auth_headers).status_code == 404
+    assert (
+        client.post(f"/api/market/catalog/{item_id}/buy", headers=auth_headers).status_code == 404
+    )
     assert client.post(f"/api/templates/{item_id}/install", headers=auth_headers).status_code == 404
     with get_session_factory()() as db:
         db.add(Purchase(user_id=user_id, catalog_id=item_id, amount=0))

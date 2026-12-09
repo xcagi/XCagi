@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '../../mods/xcagi-tms/frontend/runtime/index.js'
+import { mount } from '../../mods/system/xcagi-tms/frontend/runtime/index.js'
 
 const bill = {
   id: 3, waybill_no: 'T-001', cargo: '冷藏样品', origin: '成都', destination: '德阳',

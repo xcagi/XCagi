@@ -25,7 +25,7 @@ from tests.test_deep_mods.test_mod_uninstall_authorization import (
 
 MOD = "xcagi-oa"
 XC = Path(__file__).resolve().parents[2]
-SOURCE = XC / "mods" / MOD
+SOURCE = XC / "mods" / "system" / MOD
 
 
 def test_optional_office_system_requires_compatible_host(monkeypatch):

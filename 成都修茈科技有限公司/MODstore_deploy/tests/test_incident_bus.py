@@ -279,10 +279,7 @@ def test_change_request_submission_preserves_auditor_skill_for_xiaox(
             and item["employee_id"] == "test-qa-runner"
             for item in handoffs
         )
-        assert (
-            session.get(models.IncidentClaim, event.id).dispatch_state
-            == "awaiting_host"
-        )
+        assert session.get(models.IncidentClaim, event.id).dispatch_state == "awaiting_host"
         assert event.dispatched_count == 0
 
 
@@ -387,14 +384,10 @@ def test_reviewed_duties_await_xiaox_while_separate_subscriber_runs_once(admin_u
     )
     assert [call[0] for call in employee_calls] == ["fixture-subscriber"]
     with sf() as session:
-        event = (
-            session.query(models.IncidentEvent).filter_by(event_type="on_error").one()
-        )
+        event = session.query(models.IncidentEvent).filter_by(event_type="on_error").one()
         event_id = event.id
         items = json.loads(event.payload_json)["_management_handoffs"]
-        assert any(
-            i.get("management_skill_id") == "log-monitor-incident" for i in items
-        )
+        assert any(i.get("management_skill_id") == "log-monitor-incident" for i in items)
         assert all(i["status"] == "awaiting_host" and "run_id" not in i for i in items)
         assert len({i["task_id"] for i in items}) == len(items)
         assert event.dispatched_count == 1

@@ -441,6 +441,108 @@ def _persist_original_result(monkeypatch, context, message, payload):
     )
 
 
+@pytest.mark.parametrize("sql_saved", [True, False])
+def test_turn_status_restores_only_the_original_durable_result(
+    memory_dir, monkeypatch, sql_saved
+):
+    context = _context("status-settlement-" + str(sql_saved), "original")
+    message = "原任务"
+    payload = {
+        "success": True,
+        "run_id": "status-original-run",
+        "response": "已保存原结果",
+    }
+    assert prepare_chat_turn(message, context) is None
+    if sql_saved:
+        assert (
+            _persist_original_result(monkeypatch, context, message, payload)["status"]
+            == "saved"
+        )
+    key = conversation_key(context)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            memory,
+            "_write",
+            lambda *_: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")),
+        )
+        with pytest.raises(OSError):
+            settle_chat_turn(message, context, payload, "completed")
+    assert not memory._turn_is_live(key, "original")
+    assert turn_status(key, "original") == ("completed" if sql_saved else "interrupted")
+    replay = prepare_chat_turn(message, dict(context))
+    assert replay["data"]["replay"] is True
+    if sql_saved:
+        assert replay["run_id"] == "status-original-run"
+        assert replay["response"] == "已保存原结果"
+    else:
+        assert not replay["success"]
+
+
+def test_turn_status_defers_original_sql_recovery_while_storage_is_unavailable(
+    memory_dir, monkeypatch
+):
+    import sqlite3
+
+    context = _context("status-unavailable", "original")
+    message = "原任务"
+    payload = {
+        "success": True,
+        "run_id": "status-original-run",
+        "response": "已保存原结果",
+    }
+    assert prepare_chat_turn(message, context) is None
+    assert (
+        _persist_original_result(monkeypatch, context, message, payload)["status"]
+        == "saved"
+    )
+    key = conversation_key(context)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            memory, "_write", lambda *_: (_ for _ in ()).throw(OSError(errno.EIO, "io"))
+        )
+        with pytest.raises(OSError):
+            settle_chat_turn(message, context, payload, "completed")
+    projection = memory._path(key)
+    original_bytes = projection.read_bytes()
+    snapshot = memory.task_conversation_store.memory_snapshot
+
+    def unavailable(**kwargs):
+        if kwargs.get("include_messages"):
+            raise sqlite3.OperationalError("database is locked")
+        return snapshot(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory.task_conversation_store, "memory_snapshot", unavailable)
+        for _ in range(2):
+            assert turn_status(key, "original") == "unknown"
+        assert projection.read_bytes() == original_bytes
+    assert turn_status(key, "original") == "completed"
+    assert (
+        memory.stored_turn_receipt(context, "original")["payload"]["run_id"]
+        == "status-original-run"
+    )
+
+
+def test_turn_status_keeps_a_live_admission_processing(memory_dir, monkeypatch):
+    context = _context("status-live", "original")
+    message = "原任务"
+    assert prepare_chat_turn(message, context) is None
+    payload = {
+        "success": True,
+        "run_id": "status-original-run",
+        "response": "已保存原结果",
+    }
+    assert (
+        _persist_original_result(monkeypatch, context, message, payload)["status"]
+        == "saved"
+    )
+    key = conversation_key(context)
+    original_bytes = memory._path(key).read_bytes()
+    assert turn_status(key, "original") == "processing"
+    assert memory._turn_is_live(key, "original")
+    assert memory._path(key).read_bytes() == original_bytes
+
+
 @pytest.mark.parametrize("failure", ["enospc", "eio", "sql_busy", "after_replace", "read"])
 def test_failed_settlement_recovers_only_original_sql_receipt(memory_dir, monkeypatch, failure):
     import sqlite3

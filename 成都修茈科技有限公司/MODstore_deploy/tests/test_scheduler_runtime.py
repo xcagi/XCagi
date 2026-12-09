@@ -711,7 +711,9 @@ def test_runtime_status_policy_holds_do_not_degrade_health(monkeypatch):
 
 
 @pytest.mark.parametrize("driver_field", ["sqlstate", "pgcode"])
-def test_runtime_read_logs_only_reviewed_sqlstate_and_fixed_stage(monkeypatch, caplog, driver_field):
+def test_runtime_read_logs_only_reviewed_sqlstate_and_fixed_stage(
+    monkeypatch, caplog, driver_field
+):
     from sqlalchemy.exc import ProgrammingError
 
     from modstore_server import models, scheduler_runtime
@@ -723,7 +725,11 @@ def test_runtime_read_logs_only_reviewed_sqlstate_and_fixed_stage(monkeypatch, c
         raise ProgrammingError("SELECT secret_query", {"token": "private_parameters"}, driver_error)
 
     monkeypatch.setattr(models, "get_session_factory", fail)
-    for value, expected in [("42501", "42501"), ("FAKE1", "unknown"), ("42501\\nsecret", "unknown")]:
+    for value, expected in [
+        ("42501", "42501"),
+        ("FAKE1", "unknown"),
+        ("42501\\nsecret", "unknown"),
+    ]:
         caplog.clear()
         setattr(driver_error, driver_field, value)
         body = scheduler_runtime.get_runtime_status()

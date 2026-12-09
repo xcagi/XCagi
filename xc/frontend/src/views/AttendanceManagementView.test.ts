@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import AttendanceManagementView from '../../../mods/attendance-industry/frontend/views/AttendanceManagementView.vue'
+import AttendanceManagementView from '../../../mods/system/attendance-industry/frontend/views/AttendanceManagementView.vue'
 
 const apiFetch = vi.fn()
 

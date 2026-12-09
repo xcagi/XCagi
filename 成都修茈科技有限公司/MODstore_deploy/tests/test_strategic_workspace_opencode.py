@@ -83,7 +83,7 @@ def _run_workspace_wire(
     server = uvicorn.Server(uvicorn.Config(state.app, log_level="error", lifespan="off", ws="none"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
-    if deadline_mode:
+    if deadline_mode or not executor_exists:
         modules = tmp_path / "modules"
         (modules / "ws").mkdir(parents=True)
         (modules / "ws/index.js").write_text("module.exports = class { static OPEN = 1 };\n")
@@ -135,6 +135,11 @@ def _run_workspace_wire(
             "auto_merge",
         )
     }
+    task["tool_name"] = next(
+        subtask["tool_name"]
+        for subtask in state.tasks[identity["task_id"]]["subTasks"]
+        if subtask["id"] == identity["subtask_id"]
+    )
     config = tmp_path / "controller.json"
     config.write_text(json.dumps({"env": child_env, "task": task, "deadlineMode": deadline_mode}))
     root = Path(__file__).resolve().parents[3]
@@ -149,7 +154,7 @@ def _run_workspace_wire(
             env={
                 "PATH": os.environ["PATH"],
                 "WORKSPACE_LOOPBACK": f"http://127.0.0.1:{sock.getsockname()[1]}",
-                "WORKSPACE_RUNTIME_TOOLS": str(root / "FHD/scripts/autonomy/runtime_tools"),
+                "WORKSPACE_RUNTIME_TOOLS": str(root / "xc/scripts/autonomy/runtime_tools"),
                 "NODE_PATH": str(modules),
             },
             capture_output=True,
@@ -160,7 +165,7 @@ def _run_workspace_wire(
             assert result.returncode == 0, result.stdout + result.stderr
         else:
             assert result.returncode != 0
-            assert "requested_executor_unavailable" in result.stderr
+            assert "control_executor_unavailable" in result.stderr
     finally:
         server.should_exit = True
         thread.join(timeout=5)
@@ -171,7 +176,7 @@ def _run_workspace_wire(
         assert not (candidate / "manifest.json").exists()
         assert not p.portfolio_status(state.decision_id)["tasks"]["a"]["calls"]
         workspace_file = tmp_path / "workspaces/task-fix-sub-fix/docs/delivery.txt"
-        assert workspace_file.read_text() == "ordinary export before repair\n"
+        assert not workspace_file.parent.parent.exists()
         return
     if deadline_mode:
         assert not seen
@@ -216,11 +221,20 @@ def _run_workspace_wire(
     assert json.loads((evidence / "execution.json").read_text())["finished"] is False
 
 
-@pytest.mark.skipif(
-    not os.environ.get("PARA_TEST_OPENCODE_BINARY"),
-    reason="requires the pinned OpenCode 1.19.6 and ws lock",
+@pytest.mark.parametrize(
+    "executor_exists",
+    [
+        pytest.param(
+            True,
+            id="real_sdk",
+            marks=pytest.mark.skipif(
+                not os.environ.get("PARA_TEST_OPENCODE_BINARY"),
+                reason="requires the pinned OpenCode 1.19.6 and ws lock",
+            ),
+        ),
+        pytest.param(False, id="missing_executor"),
+    ],
 )
-@pytest.mark.parametrize("executor_exists", [True, False], ids=["real_sdk", "missing_executor"])
 def test_existing_actions_real_para_task_opencode_sdk_sql_and_candidate(
     wire_workspace, monkeypatch, tmp_path, executor_exists
 ):

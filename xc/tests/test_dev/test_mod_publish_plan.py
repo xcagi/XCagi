@@ -168,12 +168,32 @@ def test_workflow_binds_main_source_and_does_not_cancel_other_mods(tmp_path):
         assert checkout["with"]["ref"] == "${{ env.SOURCE_SHA }}"
     assert '--src "$MOD_SOURCE"' in text
     assert "--wait-seconds 1800 --public-only" in text
-    candidate = next(row for row in workflow["jobs"]["prepare"]["steps"] if row.get("id") == "candidate")
+    candidate = next(
+        row for row in workflow["jobs"]["prepare"]["steps"] if row.get("id") == "candidate"
+    )
     assert candidate["if"] == "github.event_name == 'push'"
     assert "secrets." not in json.dumps(candidate)
     assert '--base-sha "$BEFORE_SHA" --public-only --plan-only' in candidate["run"]
     assert candidate["env"]["BEFORE_SHA"] == "${{ github.event.before }}"
     assert event["workflow_dispatch"]["inputs"]["publish_release"]["default"] is False
+    inventory_step = next(
+        row
+        for row in workflow["jobs"]["prepare"]["steps"]
+        if row.get("name") == "Reconcile existing public sources without publication credentials"
+    )
+    assert (
+        inventory_step["if"]
+        == "github.event_name == 'workflow_dispatch' && inputs.publish_release == false"
+    )
+    assert "secrets." not in json.dumps(inventory_step)
+    assert "--public-only --plan-only" in inventory_step["run"]
+    assert "--inventory-only --catalog-base" in inventory_step["run"]
+    release_step = next(
+        row for row in workflow["jobs"]["prepare"]["steps"] if row.get("id") == "plan"
+    )
+    assert (
+        release_step["if"] == "github.event_name == 'workflow_dispatch' && inputs.publish_release"
+    )
     steps = workflow["jobs"]["package-and-publish"]["steps"]
     guard = next(
         row for row in steps if row.get("name") == "Require signing configuration before building"
@@ -222,7 +242,9 @@ def test_public_source_plan_covers_entire_push_without_authorizing_publication(r
     before = git(repository, "rev-parse", "HEAD")
     roster = repository / "xc/config/duty_roster.json"
     roster.parent.mkdir(parents=True, exist_ok=True)
-    roster.write_text(json.dumps({"areas": [{"ids": ["duty-one"]}], "retired_employee_ids": ["retired-one"]}))
+    roster.write_text(
+        json.dumps({"areas": [{"ids": ["duty-one"]}], "retired_employee_ids": ["retired-one"]})
+    )
 
     def add(source, **fields):
         write_mod(repository, source)
@@ -244,16 +266,46 @@ def test_public_source_plan_covers_entire_push_without_authorizing_publication(r
     write_mod(repository, "xc/mods/tools/no-explicit-consent")
     sha = commit_main(repository, "last push commit")
     output = repository / "plan.json"
-    args = [sys.executable, str(SCRIPT), "--source-sha", sha, "--repository", "test/repo", "--public-only", "--output", str(output)]
-    run = subprocess.run(args + ["--base-sha", before, "--plan-only"], cwd=repository, capture_output=True, text=True, check=True)
+    args = [
+        sys.executable,
+        str(SCRIPT),
+        "--source-sha",
+        sha,
+        "--repository",
+        "test/repo",
+        "--public-only",
+        "--output",
+        str(output),
+    ]
+    run = subprocess.run(
+        args + ["--base-sha", before, "--plan-only"],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     result = json.loads(output.read_text())
     assert result["plan_only"] is True
     assert result["source_sha"] == sha
     assert {row["id"] for row in result["include"]} == {"public-mod", "public-employee"}
     assert json.loads(run.stdout)["include"] == result["include"]
     output.unlink()
-    for forbidden in ("customer-path", "Retired-One", "duty-one", "customer-one", "internal-one", "mirror-one", "private-one", "no-explicit-consent"):
-        result = subprocess.run(args + ["--mod-id", forbidden, "--plan-only"], cwd=repository, capture_output=True, text=True)
+    for forbidden in (
+        "customer-path",
+        "Retired-One",
+        "duty-one",
+        "customer-one",
+        "internal-one",
+        "mirror-one",
+        "private-one",
+        "no-explicit-consent",
+    ):
+        result = subprocess.run(
+            args + ["--mod-id", forbidden, "--plan-only"],
+            cwd=repository,
+            capture_output=True,
+            text=True,
+        )
         assert result.returncode != 0
         assert "no eligible public canonical release" in result.stderr
         assert not output.exists()
@@ -299,19 +351,177 @@ def test_public_mirror_cannot_override_canonical_eligibility(
     output = repository / "plan.json"
     result = subprocess.run(
         [
-            sys.executable, str(SCRIPT), "--source-sha", sha,
-            "--repository", "test/repo", "--public-only", "--plan-only",
-            "--output", str(output), *extra,
+            sys.executable,
+            str(SCRIPT),
+            "--source-sha",
+            sha,
+            "--repository",
+            "test/repo",
+            "--public-only",
+            "--plan-only",
+            "--output",
+            str(output),
+            *extra,
         ],
-        cwd=repository, capture_output=True, text=True,
+        cwd=repository,
+        capture_output=True,
+        text=True,
     )
     if allowed:
         assert result.returncode == 0, result.stderr
-        assert json.loads(output.read_text())["include"] == [{
-            "id": "paired", "source": canonical,
-            "version": "1.0.1" if mode == "push" else "1.0.0",
-        }]
+        assert json.loads(output.read_text())["include"] == [
+            {
+                "id": "paired",
+                "source": canonical,
+                "version": "1.0.1" if mode == "push" else "1.0.0",
+            }
+        ]
     else:
         assert result.returncode != 0
         assert "canonical source is not eligible for publication" in result.stderr
         assert not output.exists()
+
+
+def test_inventory_reads_unchanged_canonical_sources_only(repository):
+    roster = repository / "xc/config/duty_roster.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text("{}")
+
+    def add(source, **fields):
+        write_mod(repository, source)
+        path = repository / source / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest.update(fields)
+        path.write_text(json.dumps(manifest))
+
+    add("xc/mods/system/public-crm", public_listing=True)
+    add("xc/mods/employees/public-worker", public_listing=True, artifact="employee_pack")
+    add("xc/mods/custom/private-customer", public_listing=True, tenant_id="customer")
+    add("xc/mods/_employees/hidden-mirror", public_listing=False)
+    add("xc/mods/tools/hidden-mirror", public_listing=True)
+    add("xc/mods_admin/_employees/internal", public_listing=True)
+    add("xc/mods/tools/internal", public_listing=True)
+    commit_main(repository, "existing official sources")
+    git(repository, "commit", "--allow-empty", "-qm", "unrelated")
+    git(repository, "update-ref", "refs/remotes/origin/main", "HEAD")
+    sha = git(repository, "rev-parse", "HEAD")
+    assert plan.discover(repository, sha) == []
+    rows = plan.public_inventory(repository, sha)
+    assert [(row["id"], row["artifact"]) for row in rows] == [
+        ("public-crm", "mod"),
+        ("public-worker", "employee_pack"),
+    ]
+
+
+def _catalog_row(pkg, item_id, version="1.0.0", category="mod_asset"):
+    return {
+        "pkg_id": pkg,
+        "id": item_id,
+        "version": version,
+        "material_category": category,
+        "product_type": "module" if category == "mod_asset" else "employee",
+        "compliance_status": "approved",
+    }
+
+
+def test_inventory_reconciles_short_pages_and_real_empty_category():
+    from urllib.parse import parse_qs, urlsplit
+
+    source = [
+        {"id": pkg, "artifact": artifact, "source": f"xc/mods/{pkg}", "version": "1.0.0"}
+        for pkg, artifact in (
+            ("crm", "mod"),
+            ("wms", "mod"),
+            ("missing", "mod"),
+            ("employee", "employee_pack"),
+        )
+    ]
+    offsets = []
+
+    def read(url):
+        params = parse_qs(urlsplit(url).query)
+        category, offset = params["material_category"][0], int(params["offset"][0])
+        offsets.append((category, offset))
+        if category == "ai_employee":
+            return {"total": 0, "items": []}
+        return {
+            "total": 2,
+            "items": [[_catalog_row("crm", 1), _catalog_row("wms", 2, "0.9.0")][offset]],
+        }
+
+    report = plan.reconcile_public_inventory(source, "https://example.invalid", read)
+    assert report["complete"] is True
+    assert report["categories"]["ai_employee"] == {"state": "read", "count": 0}
+    assert offsets == [("mod_asset", 0), ("mod_asset", 1), ("ai_employee", 0)]
+    assert {row["id"]: row["status"] for row in report["inventory"]} == {
+        "crm": "listed_exact",
+        "wms": "different_version",
+        "missing": "not_visible",
+        "employee": "not_visible",
+    }
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"ok": False, "total": 0, "items": []},
+        {"total": 1, "items": []},
+        {"total": 0},
+        {"total": True, "items": []},
+        {"total": 2, "items": [_catalog_row("crm", 1), _catalog_row("crm", 2)]},
+        {"total": 1, "items": [_catalog_row("crm", 1, category="ai_employee")]},
+    ],
+)
+def test_inventory_invalid_category_never_reports_missing(bad):
+    from scripts.dev.publish_modstore import PublishError
+
+    sources = [{"id": "crm", "artifact": "mod", "source": "xc/mods/crm", "version": "1.0.0"}]
+
+    def read(url):
+        if "material_category=mod_asset" in url:
+            return bad
+        raise PublishError("simulated 502")
+
+    report = plan.reconcile_public_inventory(sources, "https://example.invalid", read)
+    assert report["complete"] is False
+    assert report["categories"]["mod_asset"] == {"state": "unknown"}
+    assert report["inventory"][0]["status"] == "unknown"
+
+
+def test_inventory_cross_category_duplicate_is_unknown():
+    def read(url):
+        category = "ai_employee" if "material_category=ai_employee" in url else "mod_asset"
+        return {"total": 1, "items": [_catalog_row("crm", 1, category=category)]}
+
+    source = [{"id": "crm", "artifact": "mod", "source": "xc/mods/crm", "version": "1.0.0"}]
+    report = plan.reconcile_public_inventory(source, "https://example.invalid", read)
+    assert report["complete"] is False
+    assert report["inventory"][0]["status"] == "unknown"
+
+
+def test_inventory_only_cannot_enter_release_plan(repository):
+    git(repository, "update-ref", "refs/remotes/origin/main", "HEAD")
+    sha = git(repository, "rev-parse", "HEAD")
+    output = repository / "inventory.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--source-sha",
+            sha,
+            "--repository",
+            "test/repo",
+            "--inventory-only",
+            "--public-only",
+            "--catalog-base",
+            "https://example.invalid",
+            "--output",
+            str(output),
+        ],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "inventory-only requires" in result.stderr
+    assert not output.exists()

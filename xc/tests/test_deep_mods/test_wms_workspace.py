@@ -26,7 +26,7 @@ from app.mod_sdk.mods_bus import import_mod_backend_py
 
 MOD = "xcagi-wms"
 URL = "/api/mod/" + MOD
-SOURCE = Path(__file__).resolve().parents[2] / "mods" / MOD
+SOURCE = Path(__file__).resolve().parents[2] / "mods" / "system" / MOD
 
 
 @pytest.fixture

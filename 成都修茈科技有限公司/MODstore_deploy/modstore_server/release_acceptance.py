@@ -114,7 +114,8 @@ def judge_release_acceptance(
                     "status": "invalid_installation_receipt" if invalid_install else status,
                     "error": (
                         "installed identity does not match target"
-                        if invalid_install else str(row.error or "")[:300]
+                        if invalid_install
+                        else str(row.error or "")[:300]
                     ),
                 }
             )

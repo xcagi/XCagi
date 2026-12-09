@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy import Column, DateTime, Float, Index, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
 
 from modstore_server.db.db_base import Base
 
@@ -31,7 +32,7 @@ class JobRun(Base):
     started_at = Column(DateTime, nullable=False)
     finished_at = Column(DateTime, nullable=True)
     duration_ms = Column(Float, nullable=False, default=0.0)
-    error = Column(Text, nullable=False, default="")
+    error: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # 集群下记录是哪个节点跑的（来自 node_coordinator）；单机留空。
     node_id = Column(String(64), nullable=False, default="")
     created_at = Column(DateTime, default=lambda: datetime.now(UTC), index=True)

@@ -173,7 +173,7 @@ def test_legacy_flat_exports_regenerate_and_detect_drift(tmp_path):
     assert run("check").returncode == 1
     assert run("sync", "--mod", "attendance-industry").returncode == 0
     assert run("check").returncode == 0
-    shutil.rmtree(tmp_path / "mods/attendance-industry")
+    shutil.rmtree(tmp_path / "mods/system/attendance-industry")
     assert run("check").returncode == 1
 
 
@@ -280,3 +280,23 @@ def test_mes_requires_a_compatible_host_and_explicit_installation(monkeypatch):
     assert not validate_dependencies(metadata, ["host:mes-workspace"])
     monkeypatch.delattr(mes_workspace, "MES_WORKSPACE_API_VERSION")
     assert not validate_dependencies(metadata, ["host:mes-workspace"])
+
+
+def test_business_mod_sources_have_one_classified_editable_directory():
+    from pathlib import Path
+
+    from app.mod_sdk.client_private_mods import CUSTOMER_PRIVATE_MOD_IDS
+    from scripts.dev.mods_ssot import find_source_dir, list_mod_ids
+
+    root = Path(__file__).resolve().parents[1] / "mods"
+    systems = {
+        "attendance-industry", "xcagi-bi", "xcagi-crm", "xcagi-crm-after-sales",
+        "xcagi-crm-sales-planning", "xcagi-fms", "xcagi-hrm", "xcagi-mes",
+        "xcagi-oa", "xcagi-pms", "xcagi-qms", "xcagi-scm", "xcagi-tms", "xcagi-wms",
+    }
+    ids = list_mod_ids(root)
+    assert len(ids) == len(set(ids))
+    for layer, members in (("system", systems), ("custom", CUSTOMER_PRIVATE_MOD_IDS)):
+        for mod_id in members:
+            assert find_source_dir(mod_id) == root / layer / mod_id
+            assert not (root / mod_id / "manifest.json").exists()

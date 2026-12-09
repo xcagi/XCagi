@@ -508,7 +508,7 @@ class GhActionsDeploymentGateway:
         if not matches:
             raise DeploymentReceiptError("release_security_scan_unavailable")
         scan_id = str(max(matches, key=lambda row: row["id"])["id"])
-        verifier = self.repo_root / "FHD/scripts/security/verify_security_scan_pair.py"
+        verifier = self.repo_root / "xc/scripts/security/verify_security_scan_pair.py"
         if not verifier.is_file():
             raise DeploymentReceiptError("release_security_verifier_unavailable")
         with tempfile.TemporaryDirectory(prefix="maintenance-release-scan-") as directory:

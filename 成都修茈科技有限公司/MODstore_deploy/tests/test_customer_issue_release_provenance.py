@@ -8,6 +8,19 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from modstore_server import customer_issue_release_provenance as provenance
 
 
+def test_archive_name_uses_exact_revision_and_trusted_directory(monkeypatch, tmp_path):
+    from modstore_server import mod_scaffold_runner
+
+    monkeypatch.setattr(mod_scaffold_runner, "modstore_library_path", lambda: tmp_path / "mods")
+    assert provenance._archive_path("a" * 40) == (
+        tmp_path / "verified-host-releases" / ("a" * 40 + ".yml")
+    )
+    for invalid in ("", "a" * 39, "a" * 41, "A" * 40, "g" * 40, "a " * 20):
+        with pytest.raises(ValueError):
+            provenance._archive_path(invalid)
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.fixture
 def feed(monkeypatch, tmp_path):
     key = Ed25519PrivateKey.generate()

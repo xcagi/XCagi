@@ -20,7 +20,9 @@ from modstore_server.llm_chat_providers import (
 )
 from modstore_server.llm_chat_providers import chat_google as chat_google
 from modstore_server.llm_chat_providers import chat_openai_compatible as chat_openai_compatible
-from modstore_server.llm_chat_providers import stream_native_consultation
+from modstore_server.llm_chat_providers import (
+    stream_native_consultation,
+)
 from modstore_server.llm_chat_providers import stream_openai_compatible as stream_openai_compatible
 from modstore_server.llm_gateway_contract import gateway_body
 from modstore_server.llm_key_resolver import (
@@ -197,7 +199,11 @@ def _strategic_budgeted_stream(invoke):
             provider not in OAI_COMPAT_OPENAI_STYLE_PROVIDERS
             or (provider == "minimax" and is_minimax_token_plan_key(kwargs["api_key"]))
         ):
-            yield {"type": "error", "status": 422, "error": "当前供应商协议不支持原生 response_format"}
+            yield {
+                "type": "error",
+                "status": 422,
+                "error": "当前供应商协议不支持原生 response_format",
+            }
             return
         if scope_active() and (
             provider not in OAI_COMPAT_OPENAI_STYLE_PROVIDERS

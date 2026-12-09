@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
-import { mount } from '../../mods/xcagi-pms/frontend/runtime/index.js'
-import contract from '../../mods/xcagi-pms/config/business.json'
+import { mount } from '../../mods/system/xcagi-pms/frontend/runtime/index.js'
+import contract from '../../mods/system/xcagi-pms/config/business.json'
 
 const project = {
   code: 'P1', stage: 1, status: 'active', revision: 2,

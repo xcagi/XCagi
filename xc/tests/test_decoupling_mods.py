@@ -15,7 +15,7 @@ MODS_ROOT = REPO / "mods"
 
 
 def _mod_dir(mod_id: str) -> Path:
-    """编辑源按 industry/bridge/employees/tools 分层，兼容平铺。"""
+    """按共享编辑源布局定位，兼容平铺安装。"""
     return mod_source_dir(mod_id) or (MODS_ROOT / mod_id)
 
 
@@ -52,7 +52,7 @@ def test_platform_mod_inventory_after_sync() -> None:
     """xc/mods 应含核心包与中性考勤行业包（核心 workflow 包为可选物理产物）。"""
     skip_if_bridge_mod_absent("xcagi-core-workflow-employees")
     assert _mod_dir("xcagi-core-workflow-employees").is_dir()
-    attendance_dir = MODS_ROOT / "attendance-industry"
+    attendance_dir = _mod_dir("attendance-industry")
     if not attendance_dir.is_dir():
         pytest.skip("physical 'attendance-industry' mod not present in this repo checkout")
     assert (attendance_dir / "manifest.json").is_file()

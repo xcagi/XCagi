@@ -119,7 +119,15 @@ def main() -> int:
 
     _invalidate_market_catalog_caches()
     ok = all(r.get("ok") for r in results)
-    print(json.dumps({"ok": ok, "published": results}, ensure_ascii=False, indent=2))
+    summary = [
+        {
+            "pkg_id": meta["pkg_id"],
+            "ok": bool(result.get("ok")),
+            "error_count": len(result.get("errors") or []),
+        }
+        for meta, result in zip(CHART_EMPLOYEES, results)
+    ]
+    print(json.dumps({"ok": ok, "published": summary}, ensure_ascii=False, indent=2))
     return 0 if ok else 1
 
 

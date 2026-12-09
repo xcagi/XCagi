@@ -2,7 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
-import AttendanceManagementView from '../../../mods/attendance-industry/frontend/views/AttendanceManagementView.vue'
+import AttendanceManagementView from '../../../mods/system/attendance-industry/frontend/views/AttendanceManagementView.vue'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 const apiFetch = vi.fn()

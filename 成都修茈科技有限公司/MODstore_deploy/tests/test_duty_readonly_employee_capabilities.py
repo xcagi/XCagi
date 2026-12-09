@@ -1,27 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
-import json
-from pathlib import Path
 from types import ModuleType
 
 import pytest
 
 from modstore_server.duty_workforce_burnin import assess_burn_in_eligibility
-from modstore_server.duty_workforce_contracts import workforce_contract_map
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-EMPLOYEE_ROOT = REPO_ROOT / "FHD" / "mods" / "_employees"
-ADMIN_EMPLOYEE_ROOT = REPO_ROOT / "FHD" / "mods_admin" / "_employees"
-
-
-def _employee_dir(employee_id: str) -> Path:
-    for root in (EMPLOYEE_ROOT, ADMIN_EMPLOYEE_ROOT):
-        candidate = root / employee_id
-        if candidate.is_dir():
-            return candidate
-    return EMPLOYEE_ROOT / employee_id
-
+from modstore_server.duty_workforce_burnin_policy import required_management_dispatch
+from tests.duty_contract_fixtures import duty_fixture_source
 
 EMPLOYEES = {
     "code-validator": "code_validator",
@@ -42,12 +28,12 @@ EMPLOYEES = {
 
 
 def _manifest(employee_id: str) -> dict:
-    return json.loads((_employee_dir(employee_id) / "manifest.json").read_text(encoding="utf-8"))
+    return duty_fixture_source(employee_id).manifest
 
 
 def _module(employee_id: str) -> ModuleType:
     module_name = EMPLOYEES.get(employee_id) or employee_id.replace("-", "_")
-    path = _employee_dir(employee_id) / "backend" / "employees" / f"{module_name}.py"
+    path = duty_fixture_source(employee_id).module_path(module_name)
     spec = importlib.util.spec_from_file_location(f"test_{module_name}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -78,14 +64,27 @@ def test_reviewed_fixture_executes_real_read_only_capability(employee_id: str) -
     assert output["side_effects"] == []
     assert set(direct["output_schema"]["required"]).issubset(output)
 
-    contract = workforce_contract_map()[employee_id]
-    eligibility = assess_burn_in_eligibility(employee_id, contract, manifest)
-    assert eligibility["eligible"] is True
-    assert eligibility["reason"] == (
-        "eligible_medium_read_only_direct_python"
-        if employee_id == "top-architect"
-        else "eligible_read_only_direct_python"
-    )
+    source = duty_fixture_source(employee_id)
+    contract = source.work_contract()
+    handoff = required_management_dispatch(employee_id)
+    assert handoff["employee_id"] == source.owner_id
+    if source.skill_id:
+        assert handoff["management_skill_id"] == source.skill_id
+    eligibility = assess_burn_in_eligibility(source.owner_id, contract, manifest)
+    restricted_owners = {
+        "deploy-release-officer": "prohibited_semantics:deploy",
+        "user-customer-service-officer": "prohibited_semantics:customer-service",
+    }
+    if source.owner_id in restricted_owners:
+        assert eligibility["eligible"] is False
+        assert eligibility["reason"] == restricted_owners[source.owner_id]
+    else:
+        assert eligibility["eligible"] is True
+        assert eligibility["reason"] == (
+            "eligible_medium_read_only_direct_python"
+            if employee_id == "top-architect"
+            else "eligible_read_only_direct_python"
+        )
 
 
 def test_code_validator_blocks_dangerous_source_without_executing_it() -> None:
@@ -165,15 +164,9 @@ def test_authoritative_empty_input_is_no_effect_not_handler_failure(
 
 
 def test_empty_payment_ledger_is_no_effect_not_reconciled() -> None:
-    manifest = json.loads(
-        (_employee_dir("payment-billing-reconciler") / "manifest.json").read_text()
-    )
-    path = (
-        _employee_dir("payment-billing-reconciler")
-        / "backend"
-        / "employees"
-        / "payment_billing_reconciler.py"
-    )
+    source = duty_fixture_source("payment-billing-reconciler")
+    manifest = source.manifest
+    path = source.module_path("payment_billing_reconciler")
     spec = importlib.util.spec_from_file_location("test_payment_billing_reconciler", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

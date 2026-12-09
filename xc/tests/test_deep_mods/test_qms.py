@@ -16,7 +16,7 @@ from app.infrastructure.mods.install_receipts import mark_runtime_loaded
 from app.mod_sdk.mods_bus import import_mod_backend_py
 
 MOD_ID = "xcagi-qms"
-SOURCE = Path(__file__).resolve().parents[2] / "mods" / MOD_ID
+SOURCE = Path(__file__).resolve().parents[2] / "mods" / "system" / MOD_ID
 INSPECTIONS = f"/api/mod/{MOD_ID}/inspections"
 
 

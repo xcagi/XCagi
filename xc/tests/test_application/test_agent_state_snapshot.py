@@ -97,6 +97,98 @@ def test_task_run_queue_and_command_share_one_snapshot(state_book):
         assert reader.latest_task_control(run.run_id).command_id == "cancel-after-read"
 
 
+def test_requested_scope_batches_preserve_all_attempts_in_http_and_sse(
+    admission_sessions, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.fastapi_routes.domains.agent import task_routes
+    from app.infrastructure.auth.agent_principal import AgentPrincipal
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+
+    def save(db, task, *, attempt=1, user="owner", tenant="tenant", mod="allowed"):
+        run = AgentRun(user_id=user, message=task)
+        run.metadata = {
+            "task_context": {"task_id": task, "attempt": attempt},
+            "runtime_context": {"tenant_id": tenant, "_mod_authorization": {"mod_id": mod}},
+        }
+        runs.save_in_session(db, run)
+        return run
+
+    with runs.transaction() as db:
+        for attempt in range(1, 103):
+            current = save(
+                db, "restricted", attempt=attempt, mod="denied" if attempt == 1 else "allowed"
+            )
+        save(db, "visible")
+        save(db, "visible", user="other", mod="denied")
+        save(db, "visible", tenant="other", mod="denied")
+        save(db, "unrelated", mod="denied")
+    scopes = runs.list_run_scopes(user_id="owner", task_ids={"restricted", "visible"})
+    assert set(scopes) == {"restricted", "visible"}
+    assert len(scopes["restricted"]) == 102
+    assert ("owner", "tenant", "denied") in scopes["restricted"]
+    task = runs.get_task(user_id="owner", tenant_id="tenant", task_id="restricted")
+    assert task is not None and task.active_run_id == current.run_id
+
+    monkeypatch.setattr(task_routes, "get_agent_run_repository", lambda: runs)
+    monkeypatch.setattr(task_routes, "get_task_execution_repository", lambda: queue)
+    monkeypatch.setattr(task_routes, "_BACKFILL_DONE", task_routes._TaskViewCache(60))
+    monkeypatch.setattr(task_routes, "_SNAPSHOTS", task_routes._TaskViewCache(1))
+    principal = AgentPrincipal(
+        user_id="owner", tenant_id="tenant", mod_authorization={"mod_id": "allowed"}
+    )
+
+    async def authorize():
+        return True
+
+    app = FastAPI()
+    app.include_router(task_routes.router)
+    app.dependency_overrides[task_routes.require_agent_principal] = lambda: principal
+    app.dependency_overrides[task_routes.require_stream_authorizer] = lambda: authorize
+    with TestClient(app) as client:
+        listing = client.get("/api/agent/tasks?limit=1")
+        assert listing.status_code == 200
+        assert [task["task_id"] for task in listing.json()["data"]] == ["visible"]
+        stream = client.get("/api/agent/tasks/events/stream?once=true")
+        assert stream.status_code == 200
+        assert '"task_id": "visible"' in stream.text
+        assert "restricted" not in stream.text and "unrelated" not in stream.text
+
+
+def test_candidate_page_and_scopes_share_snapshot_across_new_attempt(state_book):
+    from app.application.agent_orchestrator.unified_task import task_scope_matches
+    from app.infrastructure.auth.agent_principal import AgentPrincipal
+
+    runs, queue, original = state_book
+    principal = AgentPrincipal(user_id="owner", tenant_id="tenant")
+    with task_state_snapshot(runs, queue) as (reader, _):
+        page = reader.list_tasks(user_id="owner", tenant_id="tenant", limit=100)
+        assert [task.task_id for task in page] == ["task"]
+        denied = AgentRun(user_id="owner", message="new restricted attempt")
+        denied.metadata = {
+            "task_context": {"task_id": "task", "attempt": 2},
+            "runtime_context": {
+                "tenant_id": "tenant",
+                "_mod_authorization": {"mod_id": "other"},
+            },
+        }
+        runs.save(denied)
+        scopes = reader.list_run_scopes(user_id="owner", task_ids={"task"})
+        assert scopes == {"task": [("owner", "tenant", "")]}
+        assert task_scope_matches(reader, page[0], principal, scopes)
+        assert page[0].active_run_id == original.run_id
+    with task_state_snapshot(runs, queue) as (reader, _):
+        page = reader.list_tasks(user_id="owner", tenant_id="tenant", limit=100)
+        scopes = reader.list_run_scopes(user_id="owner", task_ids={"task"})
+        assert len(scopes["task"]) == 2
+        assert not task_scope_matches(reader, page[0], principal, scopes)
+        assert page[0].active_run_id == denied.run_id
+
+
 def test_snapshot_cannot_become_another_state_writer(state_book):
     runs, queue, run = state_book
     with pytest.raises(DBAPIError):
@@ -225,7 +317,6 @@ def _stored_task_facts(factory):
             ]
             for model in (AgentTaskRecord, AgentRunRecord, AgentTaskExecutionRecord)
         }
-
 
 
 @pytest.mark.parametrize(
@@ -604,13 +695,17 @@ def test_task_archive_applies_only_to_the_observed_attempt(
         assert fresh["data"]["archived_at"] == runs.get_task(**scope).archived_at
         assert fresh["data"]["archived_at"]
 
+
 def test_one_run_lookup_for_a_full_mobile_page(state_book, admission_sessions):
     runs, queue, run = state_book
     statements = []
     engine = admission_sessions.kw["bind"]
 
     def trace(_conn, _cursor, statement, _parameters, _context, _many):
-        if AgentRunRecord.__tablename__.lower() in statement.lower() and statement.lstrip().upper().startswith("SELECT"):
+        if (
+            AgentRunRecord.__tablename__.lower() in statement.lower()
+            and statement.lstrip().upper().startswith("SELECT")
+        ):
             statements.append(statement)
 
     with task_state_snapshot(runs, queue) as (reader, _):

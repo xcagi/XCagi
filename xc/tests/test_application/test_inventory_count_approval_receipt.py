@@ -74,7 +74,7 @@ def test_confirmed_inventory_count_is_approved_posted_verified_and_replayed(
     app = FastAPI()
     # This test exercises the installed route under an already verified install.
     # The signed-package suite tests installation, entitlement and asset revocation.
-    source = Path(__file__).resolve().parents[2] / "mods/xcagi-wms"
+    source = Path(__file__).resolve().parents[2] / "mods/system/xcagi-wms"
     import_mod_backend_py(str(source), "xcagi-wms", "blueprints").register_fastapi_routes(
         app, "xcagi-wms"
     )

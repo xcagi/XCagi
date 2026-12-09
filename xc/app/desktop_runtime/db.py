@@ -30,7 +30,10 @@ def has_recoverable_tables(connection: sqlite3.Connection) -> bool:
     ).fetchone() is not None
 
 
-def _pragma_ok(db_path: Path, pragma: str, *, require_tables: bool = False) -> bool:
+def _pragma_ok(
+    db_path: Path, pragma: str, *, require_tables: bool = False,
+    raise_on_unavailable: bool = False,
+) -> bool:
     """跑指定 PRAGMA 校验，结果恰为 'ok' 时返回 True。"""
     conn = None
     try:
@@ -38,8 +41,17 @@ def _pragma_ok(db_path: Path, pragma: str, *, require_tables: bool = False) -> b
         if require_tables and not has_recoverable_tables(conn):
             return False
         result = conn.execute(pragma).fetchone()
+        if raise_on_unavailable and not result:
+            raise sqlite3.OperationalError("database check returned no result")
         return bool(result) and result[0] == "ok"
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        # Only native corruption codes authorize quarantining the live database.
+        code = getattr(exc, "sqlite_errorcode", None)
+        if raise_on_unavailable and (
+            not isinstance(code, int)
+            or code & 0xFF not in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+        ):
+            raise
         return False
     finally:
         if conn is not None:
@@ -54,6 +66,11 @@ def integrity_check_ok(db_path: Path) -> bool:
 def quick_check_ok(db_path: Path) -> bool:
     """跑 PRAGMA quick_check（启动时用，比 integrity_check 快）。"""
     return _pragma_ok(db_path, "PRAGMA quick_check")
+
+
+def quick_check_for_recovery(db_path: Path) -> bool:
+    """False means confirmed corruption; unavailable checks raise instead."""
+    return _pragma_ok(db_path, "PRAGMA quick_check", raise_on_unavailable=True)
 
 
 def valid_backup_snapshot(path: Path, *, full_check: bool = False) -> bool:

@@ -41,7 +41,7 @@ def signed_artifact(
     mod_id="contract-review-private",
     generation="fixture-generation",
 ):
-    fhd = Path(__file__).resolve().parents[3] / "FHD"
+    fhd = Path(__file__).resolve().parents[3] / "xc"
     monkeypatch.syspath_prepend(str(fhd))
     from app.infrastructure.mods import trusted_keys
 

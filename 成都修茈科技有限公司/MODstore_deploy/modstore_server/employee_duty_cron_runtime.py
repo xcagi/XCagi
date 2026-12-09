@@ -83,6 +83,7 @@ def _management_cron_handoff(
     from datetime import datetime, timedelta
 
     from apscheduler.triggers.cron import CronTrigger
+
     from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
     from modstore_server.services.employee import (
         ManagementDispatchRequired,
@@ -96,9 +97,7 @@ def _management_cron_handoff(
     else:
         return None
     owner = detail["employee_id"]
-    skill = str(
-        contract.get("management_skill_id") or detail.get("management_skill_id") or ""
-    )
+    skill = str(contract.get("management_skill_id") or detail.get("management_skill_id") or "")
     if skill and MANAGEMENT_SKILL_OWNERS.get(skill) != owner:
         raise ValueError("管理技能与正式员工不匹配")
     if skill:
@@ -122,7 +121,6 @@ def _management_cron_handoff(
     from zoneinfo import ZoneInfo
 
     from modstore_server.duty_workforce_contracts import load_workforce_contracts
-
     from modstore_server.services.employee import handoff_digest
 
     timezone_name = str(contract.get("timezone") or load_workforce_contracts()["timezone"])
@@ -137,9 +135,7 @@ def _management_cron_handoff(
         if lookback >= timedelta(days=366 * 8):
             raise ValueError("定时合同没有已到期的时段")
         lookback *= 2
-    while (
-        following := trigger.get_next_fire_time(candidate, now)
-    ) and following <= now:
+    while (following := trigger.get_next_fire_time(candidate, now)) and following <= now:
         candidate = following
     return {
         **detail,

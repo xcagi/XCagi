@@ -98,8 +98,7 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
     scopes = {item["job_id"]: "current" for item in actionable_jobs}
     scopes.update({observed[key]["job_id"]: "policy_held" for key in deferred_observed})
     runtime["jobs"] = [
-        {**item, "diagnostic_scope": scopes.get(item["job_id"], "historical")}
-        for item in jobs
+        {**item, "diagnostic_scope": scopes.get(item["job_id"], "historical")} for item in jobs
     ]
 
     def _actionable_count(state: str) -> int:

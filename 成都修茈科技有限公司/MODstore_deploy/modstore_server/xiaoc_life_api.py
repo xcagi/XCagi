@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, ParamSpec, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -40,6 +40,8 @@ from modstore_server.xiaoc_life_store import (
 )
 
 router = APIRouter(prefix="/life", tags=["xiaoc-life"])
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
 
 
 class RevisionBody(BaseModel):
@@ -77,7 +79,9 @@ class PromoteGoal(RevisionBody):
         return validate_input(value)
 
 
-def _call(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+def _call(
+    function: Callable[_Params, _Result], *args: _Params.args, **kwargs: _Params.kwargs
+) -> _Result:
     try:
         return function(*args, **kwargs)
     except ValidationError as exc:
@@ -305,7 +309,7 @@ def promote_goal(
         risk="medium",
         source_refs=goal["evidence_refs"][:32],
     )
-    step_bindings = {}
+    step_bindings: dict[str, str] = {}
     opportunities = [opportunity.model_dump()]
     if body.step_allocations:
         profiles = {item.get("id") for item in _load_all_employee_profiles()}
