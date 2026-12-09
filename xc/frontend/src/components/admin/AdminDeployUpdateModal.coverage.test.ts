@@ -501,6 +501,41 @@ describe('AdminDeployUpdateModal - coverage ramp', () => {
   // ── pollJob ──────────────────────────────────────────────────────
 
   describe('pollJob', () => {
+    it('慢请求不重叠，卸载停止轮询并忽略迟到完成回执', async () => {
+      vi.mocked(xcmaxAdminApi.startDeployPush).mockResolvedValue({ data: makeJobData() } as never)
+      let finish!: (value: never) => void
+      vi.mocked(xcmaxAdminApi.getDeployJob).mockReturnValue(new Promise(resolve => { finish = resolve }) as never)
+      const wrapper = mountModal(true)
+      await wrapper.findAll('button')[2].trigger('click')
+      await flushPromises()
+      const tick = lastInterval()!
+      void tick()
+      await tick()
+      expect(xcmaxAdminApi.getDeployJob).toHaveBeenCalledTimes(1)
+      const signal = vi.mocked(xcmaxAdminApi.getDeployJob).mock.calls[0][1]
+      wrapper.unmount()
+      expect(signal?.aborted).toBe(true)
+      expect(clearIntervalMock).toHaveBeenCalled()
+      finish({ data: makeJobData({ status: 'done' }) } as never)
+      await flushPromises()
+      await tick()
+      expect(xcmaxAdminApi.getDeployJob).toHaveBeenCalledTimes(1)
+      expect(wrapper.emitted('done')).toBeFalsy()
+    })
+
+    it('关闭时仍在途的创建回执不得重启轮询', async () => {
+      let finish!: (value: never) => void
+      vi.mocked(xcmaxAdminApi.startDeployPush).mockReturnValue(new Promise(resolve => { finish = resolve }) as never)
+      const wrapper = mountModal(true)
+      await wrapper.findAll('button')[2].trigger('click')
+      await wrapper.setProps({ modelValue: false })
+      finish({ data: makeJobData() } as never)
+      await flushPromises()
+      expect(lastInterval()).toBeNull()
+      expect(xcmaxAdminApi.getDeployJob).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
     it('job status=done 时停止推送并触发 done 事件', async () => {
       vi.mocked(xcmaxAdminApi.startDeployPush).mockResolvedValue({
         data: makeJobData({ status: 'running' }),
