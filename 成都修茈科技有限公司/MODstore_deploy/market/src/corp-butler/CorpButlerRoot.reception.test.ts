@@ -43,7 +43,7 @@ function visit() {
   store.enablePublicReception()
   if (!document.getElementById('xc-career-advisor')) bindCorpReceptionSession(store, 'reception')
   const wrapper = shallowMount(CorpButlerRoot, {
-    props: { reception: true }, global: { plugins: [pinia], stubs: { Teleport: true } },
+    props: { reception: true }, global: { plugins: [pinia], stubs: { Teleport: true, AdvisorSolutionCards: false } },
   })
   return { store, wrapper }
 }
@@ -110,8 +110,10 @@ describe('public reception', () => {
       expect(body.findAll('li')).toHaveLength(2)
       expect(body.get('a').attributes('href')).toBe('/pricing.html')
       expect(body.find('script').exists()).toBe(false)
-      expect(wrapper.get('.career-advisor-suggestion').findAll('h3')).toHaveLength(3)
-      expect(wrapper.get('.career-advisor-suggestion').get('strong').text()).toBe('买断')
+      const panel = wrapper.get('.career-advisor-solution-body')
+      expect(panel.text()).toContain('尚未生成企业方案')
+      expect(panel.text()).not.toContain('避免出现')
+      expect(panel.find('.career-advisor-markdown').exists()).toBe(false)
       wrapper.unmount()
     } finally {
       history.replaceState({}, '', originalPath)
@@ -146,20 +148,33 @@ describe('public reception', () => {
       expect(applyAdvisorSummary).toHaveBeenCalledWith(fullPlan)
 
       const source = '每天按订单号核对回款'
-      store.updateLastMessage({ content: '先试一张订单。\n\n预算 2 万元，具体费用待报价。\n\n## 实施明细\n\n1. 核对回款\n2. 记录差额\n\n<em>待复核</em>', manifestRequirements: source })
+      store.updateLastMessage({
+        content: '## 小X给您的方案建议\n\n**建议做什么**　先试一张订单。\n\n**您可以这样验收**　订单与回款一致。\n\n**费用与预算（初步估算）**\n\n- 预算 2 万元，具体费用待报价。\n\n**下一步**　这段聊天说明不应在右侧重复。\n\n## 实施明细\n\n**1. 核对回款**\n- 输入：详细订单数据\n**2. 记录差额**\n- 验收标准：留存记录\n**3. 核对客户**\n**4. 汇总月报**\n\n<em>待复核</em>',
+        manifestRequirements: source,
+      })
       await nextTick()
-      for (const selector of ['.career-advisor-bubble .career-advisor-markdown', '.career-advisor-suggestion']) {
-        const body = wrapper.get(selector)
-        expect(body.findAll(':scope > p').map(p => p.text())).toEqual(['先试一张订单。', '预算 2 万元，具体费用待报价。'])
-        const appendix = body.get<HTMLDetailsElement>('details')
-        expect(appendix.element.open).toBe(false)
-        expect(appendix.get('summary').text()).toBe('实施明细')
-        expect(appendix.findAll('li').map(li => li.text())).toEqual(['核对回款', '记录差额'])
-        expect(appendix.find('em').exists()).toBe(false)
-      }
+      const chat = wrapper.get('.career-advisor-bubble .career-advisor-markdown')
+      const appendix = chat.get<HTMLDetailsElement>('details')
+      expect(appendix.element.open).toBe(false)
+      expect(appendix.get('summary').text()).toBe('实施明细')
+      expect(appendix.text()).toContain('详细订单数据')
+      expect(appendix.find('em').exists()).toBe(false)
+      const cards = wrapper.get('.career-advisor-solution-body .advisor-solution-cards')
+      expect(cards.text()).toContain('方案摘要')
+      expect(cards.text()).toContain('先试一张订单。')
+      expect(cards.text()).toContain('订单与回款一致。')
+      expect(cards.text()).toContain('预算 2 万元，具体费用待报价。')
+      expect(cards.text()).toContain('共 4 项')
+      expect(cards.text()).toContain('另有 1 项')
+      expect(cards.text()).not.toContain('详细订单数据')
+      expect(cards.text()).not.toContain('这段聊天说明')
+      expect(cards.find('details').exists()).toBe(false)
+      const cardText = cards.text()
       await wrapper.get('.career-advisor-solution-body button').trigger('click')
       expect(wrapper.find('#advisor-plan-summary').exists()).toBe(false)
-      expect(wrapper.get<HTMLDetailsElement>('.career-advisor-plan details').element.open).toBe(false)
+      const review = wrapper.get('.career-advisor-plan .advisor-solution-cards')
+      expect(review.text()).toBe(cardText)
+      expect(review.find('details').exists()).toBe(false)
       expect(wrapper.get('.career-advisor-plan button[type="submit"]').text()).toBe('继续获取正式报价')
       expect(applyAdvisorSummary).toHaveBeenCalledTimes(1)
       await wrapper.get('.career-advisor-plan').trigger('submit')
@@ -193,6 +208,12 @@ describe('public reception', () => {
       await vi.waitFor(() => expect(wrapper.get('dialog').attributes('open')).toBeDefined())
       expect(wrapper.get('dialog').text()).toContain('MES 生产执行管理')
       expect(wrapper.get('.career-advisor-bubble .career-advisor-markdown').text()).not.toContain('MES 生产执行管理')
+      const panel = wrapper.get('.career-advisor-solution-body .advisor-solution-cards')
+      expect(panel.text()).toContain('系统配置清单')
+      expect(panel.text()).toContain('系统 MOD')
+      expect(panel.text()).toContain('MES 生产执行管理 · 待核实')
+      expect(panel.text()).toContain('核对工单')
+      expect(panel.text()).not.toContain('先试生产批次。')
       await wrapper.get('dialog [aria-label="关闭系统配置"]').trigger('click')
       expect(wrapper.find('dialog').exists()).toBe(false)
       const actions = wrapper.get('.career-advisor-bubble .career-advisor-message-actions')
@@ -202,6 +223,7 @@ describe('public reception', () => {
       await wrapper.get('dialog .career-advisor-send').trigger('click')
       expect(wrapper.find('dialog').exists()).toBe(false)
       expect(applyAdvisorSummary).not.toHaveBeenCalled()
+      expect(wrapper.get('.career-advisor-plan .advisor-solution-cards').text()).toContain('MES 生产执行管理 · 待核实')
       await wrapper.get('.career-advisor-plan').trigger('submit')
       expect(applyAdvisorSummary).toHaveBeenCalledWith('食品厂方案', 'workflow')
       expect(store.messages.at(-1)?.manifestRequirements).toBe('食品厂方案')
