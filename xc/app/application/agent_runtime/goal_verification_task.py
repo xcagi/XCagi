@@ -11,6 +11,7 @@ import math
 import time
 from typing import Any
 
+from app.application.agent_runtime.conversation_attachments import live_goal_file_evidence
 from app.application.agent_runtime.goal_admission import (
     review_input_identity as review_input_identity,
 )
@@ -609,6 +610,16 @@ def finish_verification(
             raise XiaoxBindingError(
                 "goal_verification_report_invalid", "核验报告遗漏了选优前冻结的原始义务"
             )
+        if review.get("accepted"):
+            contract = run.metadata["runtime_goal_contract"]
+            snapshot = goal_evidence_snapshot(
+                contract, _current_rows(metadata), job["output"], goal_answers(run)
+            )
+            file_evidence, _ = live_goal_file_evidence(
+                run, copy.deepcopy(run.metadata.get("runtime_context") or {}), contract, snapshot
+            )
+        else:
+            file_evidence = None
         if (
             review.get("accepted")
             and not goal_report_coverage(
@@ -617,6 +628,7 @@ def finish_verification(
                 job["output"],
                 goal_answers(run),
                 review,
+                file_evidence=file_evidence,
             )["completed"]
         ):
             raise XiaoxBindingError(
