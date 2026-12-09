@@ -1447,3 +1447,40 @@ async def test_public_stream_semantic_intent_only_sends_customer_facing_plan(mon
     assert "{" not in deltas and "enterprise_plan" not in deltas
     assert deltas == text
     assert frames[-1]["type"] == "result" and frames[-1]["result"]["manifest_draft"] == checked["manifest_draft"]
+
+
+@pytest.mark.asyncio
+async def test_public_chat_deadline_is_shared_and_cancels_late_work(monkeypatch, mock_db):
+    from fastapi import HTTPException
+    from modstore_server import agent_butler_api_merged as implementation
+
+    stopped = asyncio.Event()
+    monkeypatch.setattr(implementation, "_PUBLIC_CHAT_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(implementation, "_PUBLIC_CHAT_FINISH_RESERVE_SECONDS", 0.01)
+
+    async def pending(*args):
+        assert 0 < implementation._public_model_seconds() <= 0.1
+        try:
+            await asyncio.sleep(2)
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat_impl", pending)
+    with pytest.raises(HTTPException) as error:
+        await implementation._run_public_corp_chat(None, None, mock_db, None)
+    assert error.value.status_code == 504
+    assert stopped.is_set()
+    assert implementation._PUBLIC_CHAT_DEADLINE.get() is None
+
+
+@pytest.mark.asyncio
+async def test_public_model_budget_does_not_restart_on_planner_transfer():
+    from modstore_server import agent_butler_api_merged as implementation
+
+    deadline = asyncio.get_running_loop().time() + 11
+    token = implementation._PUBLIC_CHAT_DEADLINE.set(deadline)
+    try:
+        assert 0 < implementation._public_model_seconds() <= 1
+        assert implementation._public_model_seconds() < implementation._PUBLIC_CHAT_RETRY_MIN_SECONDS
+    finally:
+        implementation._PUBLIC_CHAT_DEADLINE.reset(token)

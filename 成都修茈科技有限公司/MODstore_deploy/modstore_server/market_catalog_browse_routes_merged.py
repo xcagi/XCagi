@@ -26,8 +26,7 @@ def api_market_facets():
         rows = [
             row
             for row in session.query(_facade().CatalogItem).filter(*pub_filters).all()
-            if not is_infrastructure_pkg(row.pkg_id)
-            and market_item_available(row, reuse_browse_digest=True)
+            if market_item_available(row) and not is_infrastructure_pkg(row.pkg_id)
         ]
         industries = sorted({r.industry for r in rows if r.industry})
         artifacts = sorted({r.artifact for r in rows if r.artifact})
@@ -133,7 +132,7 @@ def api_market_catalog(
 
         available_rows = [
             row for row in available_rows
-            if not is_infrastructure_pkg(row.pkg_id)
+            if market_item_available(row) and not is_infrastructure_pkg(row.pkg_id)
         ]
         if material_category:
             category = {"employee": "ai_employee", "module": "mod_asset"}.get(
@@ -146,11 +145,6 @@ def api_market_catalog(
                     row.material_category, row.artifact, row.pkg_id
                 ) == category
             ]
-        # Filter categories before archive I/O; reuse stable digests only for browse.
-        available_rows = [
-            row for row in available_rows
-            if market_item_available(row, reuse_browse_digest=True)
-        ]
         total = len(available_rows)
         rows = available_rows[offset : offset + limit]
         purchased_ids = set()

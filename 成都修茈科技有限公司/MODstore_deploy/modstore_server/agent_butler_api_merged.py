@@ -9,6 +9,7 @@ import asyncio
 import importlib
 import re
 from contextlib import aclosing, suppress
+from contextvars import ContextVar
 from typing import Any, Callable, Dict
 
 from modstore_server.account_license_plans import (
@@ -899,6 +900,29 @@ async def butler_cs_ssot_retrieve(
     }
 
 
+# One budget for the entire public consultation, including a late transfer
+# from ordinary chat to the semantic planner. Reserve time for checked results.
+_PUBLIC_CHAT_TIMEOUT_SECONDS = 95.0
+_PUBLIC_CHAT_FINISH_RESERVE_SECONDS = 10.0
+_PUBLIC_CHAT_RETRY_MIN_SECONDS = 20.0
+_PUBLIC_CHAT_DEADLINE: ContextVar[float | None] = ContextVar(
+    "public_chat_deadline", default=None
+)
+
+
+def _public_model_seconds() -> float:
+    deadline = _PUBLIC_CHAT_DEADLINE.get()
+    if deadline is None:
+        return 90.0
+    return max(
+        0.0,
+        min(
+            90.0,
+            deadline - asyncio.get_running_loop().time() - _PUBLIC_CHAT_FINISH_RESERVE_SECONDS,
+        ),
+    )
+
+
 async def _semantic_solution_requirements(
     db, questions: list[str], preview: Callable[[str], None] | None = None,
 ) -> tuple[str, tuple[int, ...], dict]:
@@ -926,8 +950,13 @@ async def _semantic_solution_requirements(
 
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
-        async with asyncio.timeout(90):
+        seconds = _public_model_seconds()
+        if seconds <= 0:
+            raise TimeoutError("public planning budget exhausted")
+        async with asyncio.timeout(seconds):
             for budget in (4096, 8192):
+                if budget == 8192 and _public_model_seconds() < _PUBLIC_CHAT_RETRY_MIN_SECONDS:
+                    raise TimeoutError("insufficient public planning retry budget")
                 raw = await _public_model_attempt(
                     provider, api_key=api_key, base_url=base_url, model=model,
                     messages=messages, max_tokens=budget, response_format={"type": "json_object"},
@@ -1074,6 +1103,31 @@ async def _run_public_corp_chat(
     on_delta: Callable[[str], None] | None = None,
     on_reset: Callable[[], None] | None = None,
 ):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PUBLIC_CHAT_TIMEOUT_SECONDS
+    token = _PUBLIC_CHAT_DEADLINE.set(deadline)
+    try:
+        async with asyncio.timeout_at(deadline):
+            result = await _run_public_corp_chat_impl(
+                request, body, db, authorization, progress, on_delta, on_reset
+            )
+            # Synchronous catalog work cannot be interrupted by asyncio. Do not
+            # present a late result as a successful within-budget consultation.
+            if loop.time() >= deadline:
+                raise TimeoutError("public consultation budget exhausted")
+            return result
+    except TimeoutError as exc:
+        raise _facade().HTTPException(504, "本轮咨询超时，请重试。") from exc
+    finally:
+        _PUBLIC_CHAT_DEADLINE.reset(token)
+
+
+async def _run_public_corp_chat_impl(
+    request, body: CorpChatDTO, db, authorization: str | None,
+    progress: Callable[[str], None],
+    on_delta: Callable[[str], None] | None,
+    on_reset: Callable[[], None] | None,
+):
     _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
     _validate_public_corp_messages(body)
     progress("received")
@@ -1099,7 +1153,11 @@ async def _run_public_corp_chat(
         question = re.sub(r"[\s？?。！!]+", "", latest.content).casefold()
         from modstore_server.xiaoc_cs_ssot import direct_public_automation_answer
 
-        text = direct_software_answer(question) or direct_public_automation_answer(latest.content)
+        previous = body.messages[-2] if len(body.messages) >= 2 else None
+        previous_answer = previous.content if (
+            previous and previous.role == "assistant" and isinstance(previous.content, str)
+        ) else ""
+        text = direct_software_answer(question, previous_answer=previous_answer) or direct_public_automation_answer(latest.content)
         if not text and body.page_id != "solutions" and question == "售后与技术支持":
             text = "您遇到的是安装、账号还是使用问题？可以先说一下卡在哪一步。要查询已有订单或工单，请登录[市场客服](/market/customer-service)。"
         elif not text and body.page_id != "solutions" and question == "了解ai员工":
@@ -1189,7 +1247,10 @@ async def _run_public_corp_chat(
 
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
-        async with asyncio.timeout(90):
+        seconds = _public_model_seconds()
+        if seconds <= 0:
+            raise TimeoutError("public answer budget exhausted")
+        async with asyncio.timeout(seconds):
             advisor = body.page_id == "solutions"
             token_budget = max(3072 if advisor else 2048, body.max_tokens or 2048)
             retry_budget = 8192 if advisor else 4096
@@ -1210,6 +1271,8 @@ async def _run_public_corp_chat(
             )
             if cut_off and token_budget < retry_budget:
                 reset_preview()
+                if _public_model_seconds() < _PUBLIC_CHAT_RETRY_MIN_SECONDS:
+                    raise TimeoutError("insufficient public answer retry budget")
                 progress("retrying")
                 # Restart from the question and trusted inputs. Omit the partial text and trace.
                 retry_messages = [

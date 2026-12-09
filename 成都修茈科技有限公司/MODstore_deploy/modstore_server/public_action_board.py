@@ -21,7 +21,6 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from modstore_server.eventing.request_trace import current_trace_ids
 from modstore_server.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from modstore_server.public_strategic_goals import verified_strategic_goal_items
 
@@ -552,7 +551,6 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
             and now < _github_issue_retry_at
         ):
             return {**_github_issue_cache, "stale": True}
-        stage = "open_issues"
         try:
             async with asyncio.timeout(15.0):
                 async with httpx.AsyncClient(
@@ -563,29 +561,16 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
                              "X-GitHub-Api-Version": "2022-11-28"},
                 ) as client:
                     rows = await _fetch_public_github_issues(client)
-                    stage = "recent_updates"
                     recent_rows = await _fetch_public_github_recent_updates(client)
-                stage = "projection"
                 data = _github_issue_projection(rows, recent_rows=recent_rows)
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
             now = time.monotonic()
-            transient = _github_issue_transient(exc)
-            stale_cache = _github_issue_cache if transient and now < stale_until else None
-            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-            request_id, _ = current_trace_ids()
-            # The HTTP middleware also accepts client-supplied correlation IDs.
-            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", request_id):
-                request_id = ""
-            logger.warning(
-                "public GitHub issue board upstream failure request_id=%s stage=%s error=%s "
-                "status=%s rate_limited=%s cache=%s",
-                request_id or "-", stage, type(exc).__name__, status,
-                transient and status in (403, 429), "stale" if stale_cache is not None else "unavailable",
-                extra={"request_id": request_id or None},
-            )
-            if stale_cache is not None:
-                _github_issue_retry_at = now + _GITHUB_ISSUE_RETRY_DELAY
-                return {**stale_cache, "stale": True}
+            if _github_issue_transient(exc):
+                if _github_issue_cache is not None and now < stale_until:
+                    _github_issue_retry_at = now + _GITHUB_ISSUE_RETRY_DELAY
+                    logger.warning("public GitHub issue board using bounded stale cache: %s",
+                                   type(exc).__name__)
+                    return {**_github_issue_cache, "stale": True}
             # Fail closed on authorization/visibility changes, invalid data,
             # or expired snapshots. Never read the private engineering token.
             _github_issue_cache = None
