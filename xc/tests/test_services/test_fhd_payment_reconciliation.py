@@ -370,3 +370,110 @@ def test_first_cycle_requires_an_observed_ledger_even_if_empty(tmp_path, monkeyp
     ledger.write_text('{"orders":{}}', encoding="utf-8")
     assert scheduler.run_reconciliation_full_cycle()["success"] is True
     assert checkpoint.is_file()
+
+
+def _publish_reconciliation_event(kind, ready, release):
+    """Separate process: pause the real writer after timestamping, before replace."""
+    from app.infrastructure.payment import order_store
+
+    original = order_store._atomic_write
+
+    def pause(path, payload):
+        ready.set()
+        if not release.wait(15):
+            raise TimeoutError("test writer was not released")
+        original(path, payload)
+
+    order_store._atomic_write = pause
+    if kind == "payment_observed":
+        assert order_store.apply_notify_paid(
+            out_trade_no="late", trade_no="T-late", total_amount="9.90"
+        )[0] == "marked_paid"
+    else:
+        assert order_store.confirm_refund_from_provider_query(
+            out_trade_no="late", out_request_no="R-late", amount_cents=400
+        )[0] == "refund_confirmed"
+
+
+@pytest.mark.parametrize("kind, amount", [("payment_observed", 990), ("refund_confirmed", 400)])
+def test_strict_reconciliation_waits_for_unpublished_event(tmp_path, monkeypatch, kind, amount):
+    import multiprocessing
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.infrastructure.payment import order_store
+
+    checkpoint = tmp_path / "state.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: checkpoint)
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(tmp_path / "orders.json"))
+    monkeypatch.setenv("MODEL_PAYMENT_BACKEND", "json")
+    order_store.record_checkout_pending(
+        out_trade_no="late", plan_id="", amount_cents=990, amount_yuan="9.90"
+    )
+    if kind == "refund_confirmed":
+        assert order_store.apply_notify_paid(
+            out_trade_no="late", trade_no="T-late", total_amount="9.90"
+        )[0] == "marked_paid"
+        assert order_store.reserve_refund_attempt(
+            out_trade_no="late", out_request_no="R-late", amount_cents=400
+        )[0] == "refund_reserved"
+    assert scheduler.run_reconciliation_full_cycle()["success"]
+
+    ctx = multiprocessing.get_context("spawn")
+    ready, release = ctx.Event(), ctx.Event()
+    process = ctx.Process(target=_publish_reconciliation_event, args=(kind, ready, release))
+    attempted = threading.Event()
+    real_lock = order_store.exclusive_file_lock
+
+    def observe_lock(*args, **kwargs):
+        attempted.set()
+        return real_lock(*args, **kwargs)
+
+    monkeypatch.setattr(order_store, "exclusive_file_lock", observe_lock)
+    process.start()
+    try:
+        assert ready.wait(10)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(scheduler.run_reconciliation_full_cycle)
+            try:
+                assert attempted.wait(5), "strict reconciliation skipped the writer sidecar"
+                assert not future.done()
+            finally:
+                release.set()
+            first = future.result(timeout=10)
+        assert first["success"]
+        assert first["activity_totals"] == {kind: {"count": 1, "amount_cents": amount}}
+        process.join(10)
+        assert process.exitcode == 0
+        assert scheduler.run_reconciliation_full_cycle()["activity_totals"] == {}
+    finally:
+        release.set()
+        process.join(10)
+        if process.is_alive():
+            process.terminate()
+            process.join(5)
+
+
+def test_strict_order_lock_timeout_does_not_advance_cursor(tmp_path, monkeypatch):
+    from app.infrastructure.payment import order_store
+
+    checkpoint = tmp_path / "state.json"
+    ledger = tmp_path / "orders.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: checkpoint)
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(ledger))
+    monkeypatch.setenv("MODEL_PAYMENT_BACKEND", "json")
+    ledger.write_text('{"orders":{}}', encoding="utf-8")
+    assert scheduler.run_reconciliation_full_cycle()["success"]
+    original = checkpoint.read_bytes()
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("isolated ledger lock contention")
+
+    monkeypatch.setattr(order_store, "exclusive_file_lock", timeout)
+    # Ordinary non-strict reads retain their previous behavior.
+    assert order_store.list_orders() == []
+    for run in (scheduler.run_reconciliation_preview_cycle, scheduler.run_reconciliation_full_cycle):
+        result = run()
+        assert result["success"] is False
+        assert result["error"] == "reconciliation_source_unreadable"
+        assert checkpoint.read_bytes() == original

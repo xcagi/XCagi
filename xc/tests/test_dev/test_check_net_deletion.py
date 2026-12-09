@@ -15,9 +15,7 @@ from scripts.dev import check_net_deletion as gate
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-C", str(root), *args], check=True, capture_output=True
-    )
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
 
 
 @pytest.fixture
@@ -28,8 +26,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (tmp_path / sub / "f.py").write_text("pass\n" * count, encoding="utf-8")
     _git(tmp_path, "add", ".")
     _git(
-        tmp_path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-        "commit", "-qm", "fixture",
+        tmp_path,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
     )
     monkeypatch.setattr(gate, "REPO_ROOT", tmp_path)
     return tmp_path

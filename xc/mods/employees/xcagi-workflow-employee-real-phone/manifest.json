@@ -34,5 +34,6 @@
       "workflow_placeholder": true,
       "phone_channel": "adb"
     }
-  ]
+  ],
+  "public_listing": true
 }

@@ -1605,8 +1605,33 @@ class SQLAlchemyAgentRunRepository:
                     if task_id and (task_ids is None or task_id in task_ids):
                         scopes.setdefault(task_id, []).append(scope)
                 return scopes
-            # Preserve the non-SQLite mapper, but avoid hydrating all rows at once.
+            # Keep the original mapper for PostgreSQL, but reject definite task
+            # mismatches before transferring and hydrating unrelated history.
             records = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == user_id)
+            if task_ids is not None and db.get_bind().dialect.name == "postgresql":
+                column = AgentRunRecord.payload_json
+                valid = func.pg_input_is_valid(column, "jsonb")
+                # Keep casts within the guarded CASE, not separate WHERE
+                # conditions that a planner may reorder. JSONB validity also
+                # leaves unsupported Unicode/numbers to the original mapper.
+                document = sql_cast(column, JSON)
+                path = ("metadata", "task_context", "task_id")
+                value = func.json_extract_path_text(document, *path)
+                kind = func.json_typeof(func.json_extract_path(document, *path))
+                # PostgreSQL text parameters cannot encode these identities.
+                # Such JSON strings fail JSONB validity and use the fallback.
+                text_ids = [
+                    task_id
+                    for task_id in sorted(task_ids)
+                    if "\x00" not in task_id
+                    and not any("\ud800" <= character <= "\udfff" for character in task_id)
+                ]
+                records = records.filter(
+                    case(
+                        (valid, or_(value.in_(text_ids), kind.not_in(("string", "null")))),
+                        else_=True,
+                    )
+                )
             for record in records.yield_per(100):
                 run = self._record_to_run(record)
                 if run is None or not (task_id := _explicit_task_id(run)):

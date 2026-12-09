@@ -638,6 +638,48 @@ def test_config_component_recovers_corrupt_primary_from_backup(tmp_path, corrupt
     assert json.loads(backup.read_text()) == original
 
 
+@pytest.mark.parametrize("corrupt", [b"\xff", b'{"label":"\xe4\xb8', b'{"label":"\x80"}'])
+def test_config_component_recovers_invalid_utf8_primary(tmp_path, corrupt):
+    from app.application.desktop_relay.protocols import RelayBinding
+
+    path, store = _private_config_store(tmp_path)
+    original = {"relay_id": "r", "desktop_token": "synthetic"}
+    backup = path.with_name(path.name + ".bak")
+    backup.write_text(json.dumps(original), encoding="utf-8")
+    path.write_bytes(corrupt)
+    assert store.read() == original
+    assert json.loads(path.read_text(encoding="utf-8")) == original
+    assert json.loads(backup.read_text(encoding="utf-8")) == original
+    assert store.update_if_current(
+        RelayBinding("other", "synthetic", "https://relay.invalid/"), {"relay_id": "other"}
+    ) is None
+    assert store.read() == original
+
+
+@pytest.mark.parametrize("primary", [b"{broken", b"\xff"])
+def test_config_component_invalid_utf8_backup_is_unreadable(tmp_path, primary):
+    path, store = _private_config_store(tmp_path)
+    backup = path.with_name(path.name + ".bak")
+    backup.write_bytes(b"\xff")
+    path.write_bytes(primary)
+    assert store.read() == {}
+    assert path.read_bytes() == primary
+    assert backup.read_bytes() == b"\xff"
+
+
+@pytest.mark.parametrize("primary_exists", [False, True])
+def test_config_component_invalid_utf8_backup_does_not_override_primary(tmp_path, primary_exists):
+    path, store = _private_config_store(tmp_path)
+    backup = path.with_name(path.name + ".bak")
+    backup.write_bytes(b"\xff")
+    original = {"relay_id": "r", "desktop_token": "synthetic"}
+    if primary_exists:
+        path.write_text(json.dumps(original), encoding="utf-8")
+    assert store.read() == (original if primary_exists else {})
+    assert path.exists() == primary_exists
+    assert backup.read_bytes() == b"\xff"
+
+
 def test_config_component_recovers_from_backup_when_primary_is_empty(tmp_path):
     path, store = _private_config_store(tmp_path)
     original = {"relay_id": "r", "desktop_token": "private"}
