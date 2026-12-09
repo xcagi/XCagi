@@ -353,3 +353,52 @@ def test_legacy_utc_timestamp_expires_at_exact_boundary():
     started = "2026-01-02T03:04:05"
     assert not approval_deadline_elapsed(started, "2026-01-02T11:04:05.999999+08:00", 1)
     assert approval_deadline_elapsed(started, "2026-01-02T11:04:06+08:00", 1)
+
+
+def test_idle_sweep_reads_waiting_clocks_together_without_sqlite_writer_lock(tmp_path):
+    from sqlalchemy import event
+
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        expire_sql_approvals,
+    )
+    from app.db.models.agent import AgentTaskExecutionRecord as Queue
+    from app.db.models.task_lifecycle import TaskLifecycleRecord as Lifecycle
+    from app.domain.task_lifecycle.control import SessionBook
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'waiting.db'}")
+    factory = sessionmaker(bind=engine)
+    try:
+        Queue.__table__.create(engine)
+        Lifecycle.__table__.create(engine)
+        with factory.begin() as db:
+            for i in range(60):
+                db.add(
+                    Queue(
+                        run_id=str(i),
+                        task_id=str(i),
+                        user_id="owner",
+                        tenant_id=str(i % 2),
+                        state="waiting_approval",
+                        available_at="2020-01-01",
+                        created_at="2020-01-01",
+                        updated_at="2020-01-01",
+                    )
+                )
+                SessionBook(db).put(
+                    "agent", str(i % 2), str(i), {"approval_requested_at": "2026-12-09"}
+                )
+
+        statements = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def observe(_conn, _cursor, statement, _params, _context, _many):
+            statements.append(statement.strip().upper())
+
+        with factory.begin() as db:
+            assert not expire_sql_approvals(
+                db, SessionBook(db), "2026-12-09T00:01:00Z", timeout_seconds=3600
+            )
+        assert sum(s.startswith("SELECT") for s in statements) == 1
+        assert "BEGIN IMMEDIATE" not in statements
+    finally:
+        engine.dispose()

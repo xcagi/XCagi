@@ -130,9 +130,13 @@ class SessionBook:
             ),
             {"m": module, "t": tenant, "id": task_id},
         ).first()
-        if row is None:
+        return self.decode_body(row[0] if row is not None else None)
+
+    @staticmethod
+    def decode_body(payload: str | None) -> dict[str, Any]:
+        if payload is None:
             return empty_body()
-        loaded = json.loads(row[0])
+        loaded = json.loads(payload)
         return loaded if isinstance(loaded, dict) else empty_body()
 
     def put(self, module: str, tenant: str, task_id: str, body: dict[str, Any]) -> None:
