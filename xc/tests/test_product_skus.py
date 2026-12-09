@@ -68,6 +68,8 @@ def test_staged_kellai_contains_the_physical_route_and_view(tmp_path, shell):
         target = fixture_mods / layer / mod_id
         target.parent.mkdir(exist_ok=True)
         (tmp_path / source.relative_to(root)).rename(target)
+    # The old editable directory can survive a move with untracked bytecode.
+    (fixture_mods / "industry/kellai/__pycache__").mkdir(parents=True)
     profile = tmp_path / "config/host_profiles/enterprise.json"
     config = json.loads(profile.read_text())
     configured = set(config["package_stage_ids"])

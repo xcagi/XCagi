@@ -75,6 +75,7 @@ def test_package_is_reproducible_across_mtime_and_output_directory(tmp_path: Pat
 def test_resolves_employee_package_in_original_or_management_root(tmp_path, monkeypatch, directory):
     pack = tmp_path / directory / "_employees" / "worker"
     pack.mkdir(parents=True)
+    (pack / "manifest.json").write_text('{"id":"worker"}')
     monkeypatch.setattr(builder, "REPO_ROOT", tmp_path)
     assert builder._resolve_src("worker", None) == pack
     explicit = tmp_path / "explicit"
@@ -129,6 +130,7 @@ def test_sdk_and_builder_resolve_the_same_package_in_each_business_layer(
     (source / "manifest.json").write_text(
         json.dumps({"id": "example", "name": "Example", "version": "1.0.0"})
     )
+    (tmp_path / "mods/example/__pycache__").mkdir(parents=True)
     assert mod_source_dir("example", repo_root=tmp_path) == source
     selected = builder._resolve_src("example", None)
     assert selected == source

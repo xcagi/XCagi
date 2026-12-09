@@ -47,16 +47,16 @@ for mod_id in "${IDS[@]}"; do
   [[ "${skip}" -eq 1 ]] && continue
   src="${MODS_ROOT}/${mod_id}"
   while IFS= read -r layer; do
-    if [[ -d "${MODS_ROOT}/${layer}/${mod_id}" ]]; then
+    if [[ -f "${MODS_ROOT}/${layer}/${mod_id}/manifest.json" ]]; then
       src="${MODS_ROOT}/${layer}/${mod_id}"
       break
     fi
   done <<< "${SOURCE_LAYERS}"
-  if [[ ! -d "${src}" && -d "${ROOT}/XCAGI/mods/${mod_id}" ]]; then
+  if [[ ! -f "${src}/manifest.json" && -f "${ROOT}/XCAGI/mods/${mod_id}/manifest.json" ]]; then
     # 兼容已有的平铺安装目录。
     src="${ROOT}/XCAGI/mods/${mod_id}"
   fi
-  if [[ ! -d "${src}" ]]; then
+  if [[ ! -f "${src}/manifest.json" ]]; then
     echo "Required profile mod not found: ${mod_id}" >&2
     exit 1
   fi
@@ -80,7 +80,7 @@ mkdir -p "${EMPLOYEE_STAGE_ROOT}"
 while IFS= read -r pack_id; do
   [[ -n "${pack_id}" ]] || continue
   src="${EMPLOYEE_SOURCE_ROOT}/${pack_id}"
-  if [[ ! -d "${src}" ]]; then
+  if [[ ! -f "${src}/manifest.json" ]]; then
     echo "Missing required Office employee pack: ${pack_id}" >&2
     exit 1
   fi
