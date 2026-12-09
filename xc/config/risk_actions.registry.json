@@ -11,6 +11,14 @@
         "scripts/deploy/fhd-auto-update.sh"
       ]
     },
+    "apply_stable_release_auto": {
+      "risk": "MEDIUM",
+      "allow_auto_execute": true,
+      "rollback_path": "rollback_release",
+      "entrypoints": [
+        "scripts/deploy/fhd-auto-update.sh"
+      ]
+    },
     "rollback_release": {
       "risk": "MEDIUM",
       "allow_auto_execute": true,
