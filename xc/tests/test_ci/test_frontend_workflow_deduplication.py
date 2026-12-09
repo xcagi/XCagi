@@ -66,6 +66,8 @@ WEB_COMMANDS = [
         "src/coverage.store-script-extra.test.ts",
         "src/views/AdminEmployeeAutonomyView.handoff.test.ts",
         "src/corp-butler/advisorProfileFromContext.test.ts",
+        "src/api/employees.test.ts",
+        "src/components/admin/AdminDutyEmployeeGraph.refresh.test.ts",
     ],
     [
         MARKET,
@@ -102,6 +104,7 @@ WEB_COMMANDS = [
         "--",
         "tests/macControlPanel.test.ts",
         "tests/macControlPanel.keepAlive.test.ts",
+        "tests/macControlPanel.events.test.ts",
         "src/api/macControl.test.ts",
         "src/composables/useAppBoot.test.ts",
         "src/utils/sidebarNavigation.test.ts",
@@ -110,6 +113,8 @@ WEB_COMMANDS = [
         "src/views/login-view/loginIndustryBootstrap.test.ts",
         "src/api/auth.test.ts",
         "src/api/core.accountSwitch.test.ts",
+        "src/api/xcmaxMarketProxy.admin-console.test.ts",
+        "src/components/DutyRosterRefresh.admin-console.test.ts",
         "--maxWorkers=2",
     ],
     [

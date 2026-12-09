@@ -37,7 +37,7 @@ export function useAdminDutyWatches(deps: AdminDutyWatchesDeps): void {
     execItems, execTotal, execError, dispatchConfirmHighRisk,
   } = state
   const { buildAreaGraph, buildHubGraph, buildDepartmentGraph, buildClientWorkshopGraph } = layout
-  const { load, startAutoRefresh, stopAutoRefresh } = data
+  const { load, stopAutoRefresh } = data
   const { stopRunPolling } = run
   const { stopAllHandsPolling, resetAllHandsProgress } = allhands
   const { fetchExecMetrics } = exec
@@ -73,10 +73,6 @@ export function useAdminDutyWatches(deps: AdminDutyWatchesDeps): void {
     () => route.query.employee,
     () => { void applyEmployeeQueryFromRoute() },
   )
-
-  watch(autoRefresh, (v) => {
-    if (v) startAutoRefresh(); else stopAutoRefresh()
-  })
 
   watch(
     () => [props.open, props.variant] as const,

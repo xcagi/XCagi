@@ -3,8 +3,10 @@
  *
  * 由 AdminDutyEmployeeGraph.vue 原文机械迁出。
  */
-import { nextTick } from 'vue'
+import { nextTick, onScopeDispose, watch } from 'vue'
 import { api } from '../../../api'
+import { useAuthStore } from '../../../stores/auth'
+import { getAccessToken } from '../../../infrastructure/storage/tokenStore'
 import { BUTLER_PROFILE, butlerCapabilityView, extractEmployeeCapabilityView } from '../../../domain/butlerEmployeeProfile'
 import { YUANGON_PKG_ROLE_LABELS } from '../../../domain/yuangonDutyRoster'
 import type { LlmProviderStatus } from '../../../domain/llm/types'
@@ -22,6 +24,51 @@ export function useAdminDutyData(s: AdminDutyState, ctx: { applyEmployeeQueryFro
   } = s
   let countdownTimer = 0
   let refreshTimer = 0
+type ReadScope = { generation: number; account: string }
+const auth = useAuthStore()
+let generation = 0
+let observing = true
+let disposed = false
+let capabilityRequest = 0
+let phase2Promise: Promise<void> | undefined
+let phase2Controller: AbortController | undefined
+let pendingPhase2: { emps: EmpRow[]; scope: ReadScope } | undefined
+
+function accountScope() {
+  return JSON.stringify([auth.user?.id, auth.user?.is_admin, getAccessToken()])
+}
+function readScope(): ReadScope { return { generation, account: accountScope() } }
+function ownsRead(scope: ReadScope) {
+  return !disposed && observing && scope.generation === generation && scope.account === accountScope()
+}
+function invalidateReads() {
+  generation++
+  pendingPhase2 = undefined
+  phase2Controller?.abort()
+  loading.value = false
+  capLoading.value = false
+}
+function clearReadProjection() {
+  employees.value = []
+  healthMap.value = {}
+  depsMap.value = {}
+  empLlmMap.value = {}
+  capabilityMap.value = {}
+  empCapabilityViewMap.value = {}
+  llmStatusMap.value = {}
+  llmFernetConfigured.value = false
+  llmStatusFailed.value = false
+}
+watch(accountScope, () => {
+  stopAutoRefresh(false)
+  invalidateReads()
+  s.autoRefresh.value = false
+  clearReadProjection()
+  s.selectedEmp.value = null
+  s.selectedWorkshop.value = null
+  if (observing && auth.user?.id && getAccessToken()) void load()
+}, { flush: 'sync' })
+onScopeDispose(() => { disposed = true; stopAutoRefresh() })
 
 function buildRosterEmployeeRows(missingIds: Set<string>): EmpRow[] {
   const ids = [...ALL_PLANNED_IDS].sort((a, b) =>
@@ -36,17 +83,16 @@ function buildRosterEmployeeRows(missingIds: Set<string>): EmpRow[] {
 
 
 async function load() {
+  if (disposed) return
+  observing = true
+  invalidateReads()
+  const current = readScope()
   error.value = ''
   loading.value = true
-  employees.value = []
-  healthMap.value = {}
-  depsMap.value = {}
-  empLlmMap.value = {}
-  capabilityMap.value = {}
-  empCapabilityViewMap.value = {}
-  llmStatusFailed.value = false
+  clearReadProjection()
   // Phase 4: fetch LLM provider key status once (runs in parallel with staffing)
   const llmStatusPromise = api.llmStatus().then((res: unknown) => {
+    if (!ownsRead(current)) return
     const r = res as Record<string, unknown>
     llmStatusFailed.value = false
     llmFernetConfigured.value = Boolean(r?.fernet_configured)
@@ -63,6 +109,7 @@ async function load() {
     }
     llmStatusMap.value = m
   }).catch(() => {
+    if (!ownsRead(current)) return
     llmStatusFailed.value = true
     llmFernetConfigured.value = false
     llmStatusMap.value = {}
@@ -70,6 +117,7 @@ async function load() {
 
   try {
     const health = (await api.adminDutyGraphHealth()) as Record<string, unknown>
+    if (!ownsRead(current)) return
     const staffing = health?.staffing as Record<string, unknown> | undefined
     const errStaff = typeof staffing?.error === 'string' ? staffing.error : ''
     if (errStaff) throw new Error(errStaff)
@@ -79,20 +127,22 @@ async function load() {
     )
     employees.value = [...buildRosterEmployeeRows(missingIds), butlerEmployeeRow()]
   } catch (e: unknown) {
+    if (!ownsRead(current)) return
     error.value = e instanceof Error ? e.message : String(e)
     // 仍展示编制矩阵，缺岗状态未知时按「已上架」乐观渲染，避免空白页
     employees.value = [...buildRosterEmployeeRows(new Set()), butlerEmployeeRow()]
   } finally {
-    loading.value = false
+    if (ownsRead(current)) loading.value = false
   }
   seedVirtualEmployees()
   await llmStatusPromise
+  if (!ownsRead(current)) return
   if (!runTargetId.value && employees.value.length) runTargetId.value = employees.value[0].id
   const backendEmps = employees.value.filter(isDeployedDutyRosterRow)
   void loadPhase2(backendEmps)
   void loadCapabilities(backendEmps)
   await nextTick()
-  void applyEmployeeQueryFromRoute()
+  if (ownsRead(current)) void applyEmployeeQueryFromRoute()
 }
 
 
@@ -171,20 +221,51 @@ function seedVirtualEmployees() {
 }
 
 
-async function loadPhase2(emps: EmpRow[]) {
-  if (!emps.length) return
+function loadPhase2(emps: EmpRow[], automatic = false): Promise<void> {
+  if (!emps.length || !observing || disposed) return Promise.resolve()
+  // Timer ticks do not accumulate work; explicit refreshes retain the latest rows.
+  if (automatic && phase2Promise) return phase2Promise
+  const prior = pendingPhase2 && ownsRead(pendingPhase2.scope) ? pendingPhase2.emps : []
+  pendingPhase2 = { emps: [...new Map([...prior, ...emps].map(emp => [emp.id, emp])).values()], scope: readScope() }
+  if (phase2Promise) {
+    phase2Controller?.abort()
+    return phase2Promise
+  }
   loadingP2.value = true
+  // Keep this owner until the original GETs actually settle, including cancellation.
+  phase2Promise = Promise.resolve().then(async () => {
+    try {
+      while (pendingPhase2) {
+        const pending = pendingPhase2
+        pendingPhase2 = undefined
+        if (!ownsRead(pending.scope)) continue
+        phase2Controller = new AbortController()
+        await readPhase2(pending.emps, pending.scope, phase2Controller.signal)
+      }
+    } finally {
+      phase2Controller = undefined
+      phase2Promise = undefined
+      loadingP2.value = false
+    }
+  })
+  return phase2Promise
+}
+
+async function readPhase2(emps: EmpRow[], scope: ReadScope, signal: AbortSignal) {
+  const current = () => ownsRead(scope) && !signal.aborted
   const CONCUR = 6
 
   async function pool<T>(items: EmpRow[], fn: (e: EmpRow) => Promise<T>) {
     for (let i = 0; i < items.length; i += CONCUR) {
+      if (!current()) return
       await Promise.allSettled(items.slice(i, i + CONCUR).map(fn))
     }
   }
 
   await pool(emps, async (e) => {
     try {
-      const s = await api.getEmployeeStatus(e.id) as Record<string, unknown>
+      const s = await api.getEmployeeStatus(e.id, { signal }) as Record<string, unknown>
+      if (!current()) return
       const st = (s?.execution_stats ?? {}) as Record<string, unknown>
       healthMap.value = {
         ...healthMap.value,
@@ -200,7 +281,8 @@ async function loadPhase2(emps: EmpRow[]) {
 
   await pool(emps, async (e) => {
     try {
-      const pack = await api.getEmployeeManifest(e.id) as Record<string, unknown>
+      const pack = await api.getEmployeeManifest(e.id, { signal }) as Record<string, unknown>
+      if (!current()) return
       const mf = (pack?.manifest ?? pack) as Record<string, unknown>
 
       // ── depends_on ──────────────────────────────────────────────────────
@@ -212,7 +294,7 @@ async function loadPhase2(emps: EmpRow[]) {
         const raw = (v2d?.collaboration as Record<string, unknown> | undefined)?.depends_on
         if (Array.isArray(raw)) deps = (raw as unknown[]).map((d) => (typeof d === 'string' ? d.trim() : '')).filter(Boolean)
       }
-      if (deps.length) depsMap.value = { ...depsMap.value, [e.id]: deps }
+      depsMap.value = { ...depsMap.value, [e.id]: deps }
 
       // ── Phase 4: extract LLM config from manifest ──────────────────────
       const v2 = mf?.employee_config_v2 as Record<string, unknown> | undefined
@@ -261,13 +343,16 @@ async function loadPhase2(emps: EmpRow[]) {
     } catch { /* silent */ }
   })
 
-  loadingP2.value = false
 }
 
 
 async function loadCapabilities(emps: EmpRow[]) {
+  const current = readScope()
+  const request = ++capabilityRequest
+  if (!ownsRead(current)) return
   if (!emps.length) {
     capabilityMap.value = {}
+    capLoading.value = false
     return
   }
   capLoading.value = true
@@ -275,6 +360,7 @@ async function loadCapabilities(emps: EmpRow[]) {
     const payload = (await api.adminEmployeeExecutionCapabilities(
       emps.map((e) => e.id),
     )) as { items?: EmpCapability[] }
+    if (!ownsRead(current) || request !== capabilityRequest) return
     const rows = Array.isArray(payload?.items) ? payload.items : []
     const next: Record<string, EmpCapability> = {}
     for (const row of rows) {
@@ -338,32 +424,38 @@ async function loadCapabilities(emps: EmpRow[]) {
     }
     capabilityMap.value = next
   } catch {
-    capabilityMap.value = {}
+    if (ownsRead(current) && request === capabilityRequest) capabilityMap.value = {}
   } finally {
-    capLoading.value = false
+    if (ownsRead(current) && request === capabilityRequest) capLoading.value = false
   }
 }
 
 
 function startAutoRefresh() {
-  stopAutoRefresh()
+  if (disposed) return
+  stopAutoRefresh(false)
+  observing = true
   countdown.value = 30
   countdownTimer = window.setInterval(() => {
     countdown.value--
     if (countdown.value <= 0) {
       countdown.value = 30
-      void loadPhase2(employees.value.filter(isDeployedDutyRosterRow))
+      void loadPhase2(employees.value.filter(isDeployedDutyRosterRow), true)
     }
   }, 1000)
   refreshTimer = 0 // not used separately; countdown drives refresh
 }
 
 
-function stopAutoRefresh() {
+function stopAutoRefresh(cancelReads = true) {
   if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = 0 }
   if (refreshTimer)   { clearInterval(refreshTimer);   refreshTimer   = 0 }
+  if (cancelReads) { observing = false; invalidateReads() }
 }
 
+watch(s.autoRefresh, value => {
+  if (value) startAutoRefresh(); else stopAutoRefresh(false)
+})
 
   return { buildRosterEmployeeRows, load, butlerEmployeeRow, seedVirtualEmployees, loadPhase2, loadCapabilities, startAutoRefresh, stopAutoRefresh }
 }

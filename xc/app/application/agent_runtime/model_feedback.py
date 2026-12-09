@@ -469,7 +469,6 @@ def account_task_routes(
     from app.application.agent_runtime.configuration import (
         RuntimeSetupError,
         _account_runtime_inputs,
-        _qualification_failure,
         httpx_sync_client,
     )
 
@@ -535,17 +534,15 @@ def account_task_routes(
         fallbacks.append(candidate)
         if len(fallbacks) == 2:
             break
+    if not fallbacks:
+        return settings
     attempt = read_qualification_attempt(
         settings.qualification_file.with_name("setup-attempt.json"), settings.qualification_file
     )
     if _route_setup_unavailable(settings, attempt):
-        if not fallbacks:
-            raise _qualification_failure(attempt)
         # Even a previous PASS cannot make a currently unsettled setup healthy.
         # Only the candidate list for this independent new task changes.
         candidates = fallbacks
-    elif not fallbacks:
-        return settings
     else:
         try:
             settings.require_qualified()

@@ -2,7 +2,7 @@
 
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 router = APIRouter()
 
@@ -36,12 +36,18 @@ async def lookup_task_request(
 
 
 @router.get("/admin/mac-control/tasks/{task_id}")
-async def detail(request: Request, task_id: str, after: int = Query(0, ge=0)):
+async def detail(
+    request: Request,
+    task_id: str,
+    after: int | None = Query(None, ge=0),
+    before: int | None = Query(None, ge=1),
+):
     from urllib.parse import quote
 
-    return await proxy(
-        request, "GET", "tasks/" + quote(task_id, safe="") + "?" + urlencode({"after": after})
-    )
+    if after is not None and before is not None:
+        raise HTTPException(422, "after 与 before 不能同时指定")
+    cursor = {"before": before} if before is not None else {"after": after or 0}
+    return await proxy(request, "GET", "tasks/" + quote(task_id, safe="") + "?" + urlencode(cursor))
 
 
 @router.post("/admin/mac-control/tasks/{task_id}/cancel")

@@ -492,10 +492,12 @@ def test_unsettled_primary_without_eligible_backup_blocks_new_task(
             state="failed",
             error_code="runtime_qualification_receipt_pending",
             pending_request_id=("a" if index == 0 else "b") * 32,
+            pending_receipt_until=10_000_000_000,
             qualified_at=None,
         )
         journal.write_text(json.dumps(attempt))
         settings.require_qualified()  # The original PASS still exists.
+    account.receipt = {"client_request_id": "a" * 32, "state": "settling"}
     originals = {
         path: path.read_bytes()
         for settings in (primary, alternate)
@@ -513,7 +515,11 @@ def test_unsettled_primary_without_eligible_backup_blocks_new_task(
     assert blocked.value.code == "runtime_qualification_receipt_pending"
     assert {path: path.read_bytes() for path in originals} == originals
     assert len(account.attempts) == 2
-    assert not any("/chat/requests/" in call.url.path for call in account.calls[calls:])
+    assert all(call.method == "GET" for call in account.calls[calls:])
+    receipt_calls = [call for call in account.calls[calls:] if "/chat/requests/" in call.url.path]
+    assert [(call.method, call.url.path) for call in receipt_calls] == (
+        [("GET", "/api/llm/chat/requests/" + "a" * 32)] if qualify else []
+    )
 
 
 def test_unsettled_primary_does_not_authorize_an_unaffordable_backup(account, monkeypatch):
@@ -710,3 +716,164 @@ def test_unaffordable_pinned_model_refuses_before_paid_qualification(account, mo
             "41", task_routing=True, routing_request=RoutingRequest("hello", cost_budget_units=0)
         )
     assert not account.attempts
+
+
+def _unsettled_old_certificate(account, monkeypatch, expired):
+    primary, alternate, discovery = qualified_routes(account, monkeypatch)
+    journal = primary.qualification_file.with_name("setup-attempt.json")
+    pending_key = "a" * 32
+    code = (
+        "runtime_qualification_receipt_unknown"
+        if expired
+        else "runtime_qualification_receipt_pending"
+    )
+    attempt = json.loads(journal.read_text())
+    attempt.update(
+        state="failed",
+        error_code=code,
+        pending_request_id=pending_key,
+        pending_receipt_until=0 if expired else 10_000_000_000,
+        qualified_at=None,
+    )
+    journal.write_text(json.dumps(attempt))
+    account.receipt = {"client_request_id": pending_key, "state": "settling"}
+    return primary, alternate, discovery, journal, code
+
+
+@pytest.mark.parametrize("restriction", ["missing", "unqualified", "pinned", "disabled"])
+@pytest.mark.parametrize("max_age", ["86400", "0"])
+@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize("qualify", [False, True])
+def test_unsettled_old_pass_cannot_freeze_when_no_backup_is_authorized(
+    account, monkeypatch, restriction, max_age, expired, qualify
+):
+    _, alternate, discovery, journal, code = _unsettled_old_certificate(
+        account, monkeypatch, expired
+    )
+    if restriction == "missing":
+        discovery.return_value = [("litellm", "team-model")]
+    elif restriction == "unqualified":
+        alternate.qualification_file.write_text("{}")
+    elif restriction == "pinned":
+        monkeypatch.setattr(
+            configuration,
+            "enterprise_model_for_actor",
+            lambda _owner: ("litellm", "team-model", "platform"),
+        )
+    else:
+        monkeypatch.setenv("FHD_MODEL_ROUTING_ENABLED", "0")
+        reset_model_router()
+    monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", max_age)
+    original = journal.read_bytes()
+    calls = len(account.calls)
+    with pytest.raises(configuration.RuntimeSetupError) as blocked:
+        configuration.get_account_runtime_settings(
+            "41", qualify=qualify, task_routing=True, routing_request=RoutingRequest("你好")
+        )
+    assert blocked.value.code == code
+    assert journal.read_bytes() == original
+    assert len(account.attempts) == 2
+    assert all(call.method == "GET" for call in account.calls[calls:])
+    assert {
+        call.url.path for call in account.calls[calls:] if "/chat/requests/" in call.url.path
+    } <= {"/api/llm/chat/requests/" + "a" * 32}
+
+
+@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize("max_age", ["86400", "0"])
+def test_frozen_old_pass_still_checks_its_original_unsettled_receipt(
+    account, monkeypatch, expired, max_age
+):
+    primary, _, discovery, journal, code = _unsettled_old_certificate(account, monkeypatch, expired)
+    monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", max_age)
+    discovery.side_effect = AssertionError("Frozen tasks must not discover replacement models")
+    original = journal.read_bytes()
+    calls = len(account.calls)
+    with pytest.raises(configuration.RuntimeSetupError) as blocked:
+        configuration.get_account_runtime_settings(
+            "41", previous=primary.route.runtime_identity(), task_routing=True
+        )
+    assert blocked.value.code == code
+    assert journal.read_bytes() == original
+    assert len(account.attempts) == 2
+    receipt_calls = [call for call in account.calls[calls:] if "/chat/requests/" in call.url.path]
+    assert len(receipt_calls) == 1
+    assert receipt_calls[0].method == "GET"
+    assert receipt_calls[0].url.path == "/api/llm/chat/requests/" + "a" * 32
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "runtime_model_quota_exhausted",
+        "runtime_model_request_conflict",
+        "runtime_model_rate_limited",
+        "runtime_model_gateway_unavailable",
+    ],
+)
+@pytest.mark.parametrize("retry", [False, True])
+def test_current_failed_setup_cannot_reuse_old_pass_but_explicit_retry_can_requalify(
+    account, monkeypatch, code, retry
+):
+    _, _, discovery, journal, _ = _unsettled_old_certificate(account, monkeypatch, False)
+    discovery.return_value = [("litellm", "team-model")]
+    attempt = json.loads(journal.read_text())
+    attempt.update(error_code=code, pending_request_id=None)
+    journal.write_text(json.dumps(attempt))
+    original = journal.read_bytes()
+    monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
+    if retry:
+        settings = configuration.get_account_runtime_settings("41", task_routing=True, retry=True)
+        assert settings.require_qualified() == settings.route
+        assert len(account.attempts) == 3
+        assert json.loads(journal.read_text())["state"] == "passed"
+    else:
+        with pytest.raises(configuration.RuntimeSetupError) as blocked:
+            configuration.get_account_runtime_settings("41", task_routing=True)
+        assert blocked.value.code == (
+            code if code == "runtime_model_quota_exhausted" else "runtime_qualification_required"
+        )
+        assert len(account.attempts) == 2
+        assert journal.read_bytes() == original
+
+
+@pytest.mark.parametrize("foreign_binding", ["route_identity", "host_identity"])
+def test_foreign_setup_journal_cannot_deny_current_exact_qualified_route(
+    account, monkeypatch, foreign_binding
+):
+    primary, _, discovery, journal, _ = _unsettled_old_certificate(account, monkeypatch, False)
+    discovery.return_value = [("litellm", "team-model")]
+    attempt = json.loads(journal.read_text())
+    attempt[foreign_binding] = (
+        "b" * 64
+        if foreign_binding == "route_identity"
+        else {**attempt["host_identity"], "git_sha": "b" * 40}
+    )
+    journal.write_text(json.dumps(attempt))
+    original = journal.read_bytes()
+    monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
+    for qualify in (False, True):
+        selected = configuration.get_account_runtime_settings(
+            "41", task_routing=True, qualify=qualify
+        )
+        assert selected.route.identity == primary.route.identity
+    assert journal.read_bytes() == original
+    assert len(account.attempts) == 2
+
+
+@pytest.mark.parametrize("invalid_binding", ["route_identity", "host_identity"])
+def test_unidentified_pending_setup_does_not_allow_old_certificate_to_run(
+    account, monkeypatch, invalid_binding
+):
+    _, _, discovery, journal, code = _unsettled_old_certificate(account, monkeypatch, False)
+    discovery.return_value = [("litellm", "team-model")]
+    attempt = json.loads(journal.read_text())
+    attempt[invalid_binding] = "unidentified-history"
+    journal.write_text(json.dumps(attempt))
+    original = journal.read_bytes()
+    monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
+    with pytest.raises(configuration.RuntimeSetupError) as blocked:
+        configuration.get_account_runtime_settings("41", task_routing=True)
+    assert blocked.value.code == code
+    assert journal.read_bytes() == original
+    assert len(account.attempts) == 2

@@ -156,12 +156,13 @@ const xcmaxMarketProxy = {
       `admin/employees/${encodeURIComponent(employeeId)}/execution-metrics${q ? `?${q}` : ''}`,
     )
   },
-  getEmployeeStatus: async (employeeId: string) => {
+  getEmployeeStatus: async (employeeId: string, options?: Pick<RequestInit, 'signal'>) => {
     if (!(await isLocalDutyApiAvailable())) {
       throw dutyRuntimeUnavailable(`员工 ${employeeId} 的运行状态`)
     }
     try {
-      return await api.get(`${LOCAL_PREFIX}/employees/${encodeURIComponent(employeeId)}/status`)
+      const path = `${LOCAL_PREFIX}/employees/${encodeURIComponent(employeeId)}/status`
+      return await (options ? api.get(path, {}, options) : api.get(path))
     } catch (e: unknown) {
       const err = e as { status?: number }
       if (err?.status === 404) {
@@ -170,12 +171,13 @@ const xcmaxMarketProxy = {
       throw e
     }
   },
-  getEmployeeManifest: async (employeeId: string) => {
+  getEmployeeManifest: async (employeeId: string, options?: Pick<RequestInit, 'signal'>) => {
     if (!(await isLocalDutyApiAvailable())) {
       throw dutyRuntimeUnavailable(`员工 ${employeeId} 的 manifest`)
     }
     try {
-      return await api.get(`${LOCAL_PREFIX}/employees/${encodeURIComponent(employeeId)}/manifest`)
+      const path = `${LOCAL_PREFIX}/employees/${encodeURIComponent(employeeId)}/manifest`
+      return await (options ? api.get(path, {}, options) : api.get(path))
     } catch (e: unknown) {
       const err = e as { status?: number; message?: string }
       if (

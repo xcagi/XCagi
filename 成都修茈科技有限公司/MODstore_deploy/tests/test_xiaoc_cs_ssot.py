@@ -4,6 +4,42 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
+
+@pytest.fixture
+def sqlite_identity_sessions(tmp_path, monkeypatch):
+    import importlib
+    from pathlib import Path
+
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.orm import sessionmaker
+
+    from modstore_server.models import PlanTemplate, User, UserPlan
+
+    # Load the real host SAVEPOINT owner used when both applications coexist.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "xc"))
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
+    host_db = importlib.import_module("app.db")
+    assert event.contains(Engine, "savepoint", host_db._begin_sqlite_transaction_before_savepoint)
+    engine = create_engine(f"sqlite:///{tmp_path / 'identity.db'}", connect_args={"timeout": 30})
+    sessions = sessionmaker(bind=engine)
+    for model in (User, PlanTemplate, UserPlan):
+        model.__table__.create(engine)
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "delete"
+        assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 30000
+    with sessions.begin() as db:
+        db.add(User(id=1, username="identity-owner", password_hash="test-only"))
+        db.add(PlanTemplate(id="identity-plan", name="Identity fixture"))
+        db.flush()
+        db.add(UserPlan(user_id=1, plan_id="identity-plan", is_active=True))
+    try:
+        yield sessions
+    finally:
+        engine.dispose()
+
 
 class TestXiaocPersona:
     def test_admin_prompt_is_xiaoc(self):
@@ -298,6 +334,106 @@ class TestVisitorIdentity:
         assert active_plan_id_for_user(db, 61) == ""
         nested.rollback.assert_called_once()
         nested.commit.assert_not_called()
+
+    def test_sqlite_identity_read_allows_concurrent_commit_then_request_write(
+        self, sqlite_identity_sessions
+    ):
+        from threading import Event, Thread, current_thread
+
+        from sqlalchemy import event
+
+        from modstore_server.models import User
+        from modstore_server.xiaoc_cs_ssot import active_plan_id_for_user
+
+        sessions = sqlite_identity_sessions
+        committing = Event()
+        errors = []
+        worker_name = "identity-background-writer"
+
+        def before_commit(_connection):
+            if current_thread().name == worker_name:
+                committing.set()
+
+        def write_background():
+            try:
+                with sessions.begin() as db:
+                    db.add(User(username="identity-background", password_hash="test-only"))
+                    db.flush()
+            except Exception as exc:
+                errors.append(exc)
+
+        engine = sessions.kw["bind"]
+        event.listen(engine, "commit", before_commit)
+        worker = Thread(target=write_background, name=worker_name)
+        try:
+            with sessions() as db:
+                # The real chat path resolves identity before both message and session handling.
+                assert active_plan_id_for_user(db, 1) == "identity-plan"
+                assert active_plan_id_for_user(db, 1) == "identity-plan"
+                worker.start()
+                try:
+                    assert committing.wait(5), errors
+                    db.add(User(username="identity-foreground", password_hash="test-only"))
+                    db.flush()
+                    db.commit()
+                finally:
+                    db.rollback()
+                    worker.join(5)
+        finally:
+            event.remove(engine, "commit", before_commit)
+        assert not worker.is_alive()
+        assert errors == []
+        with sessions() as db:
+            assert {row.username for row in db.query(User).all()} == {
+                "identity-owner",
+                "identity-background",
+                "identity-foreground",
+            }
+
+    @pytest.mark.parametrize("missing_table", [False, True])
+    def test_sqlite_identity_read_preserves_callers_uncommitted_write(
+        self, sqlite_identity_sessions, missing_table
+    ):
+        from modstore_server.models import User, UserPlan
+        from modstore_server.xiaoc_cs_ssot import active_plan_id_for_user
+
+        sessions = sqlite_identity_sessions
+        if missing_table:
+            UserPlan.__table__.drop(sessions.kw["bind"])
+        with sessions() as db:
+            pending = User(username="identity-uncommitted", password_hash="test-only")
+            db.add(pending)
+            db.flush()
+            user_id = pending.id
+            assert active_plan_id_for_user(db, 1) == ("" if missing_table else "identity-plan")
+            assert db.in_transaction()
+            assert db.get(User, user_id) is pending
+            with sessions() as observer:
+                assert observer.get(User, user_id) is None
+            db.rollback()
+        with sessions() as observer:
+            assert observer.get(User, user_id) is None
+
+    def test_sqlite_identity_read_flushes_staged_plan_without_committing(
+        self, sqlite_identity_sessions
+    ):
+        from modstore_server.models import PlanTemplate, UserPlan
+        from modstore_server.xiaoc_cs_ssot import active_plan_id_for_user
+
+        sessions = sqlite_identity_sessions
+        with sessions.begin() as db:
+            db.add(PlanTemplate(id="identity-staged", name="Staged identity fixture"))
+        with sessions(autoflush=False) as db:
+            pending = UserPlan(user_id=1, plan_id="identity-staged", is_active=True)
+            db.add(pending)
+            assert pending.id is None
+            assert active_plan_id_for_user(db, 1) == "identity-staged"
+            assert pending.id is not None
+            with sessions() as observer:
+                assert observer.query(UserPlan).filter_by(plan_id="identity-staged").count() == 0
+            db.rollback()
+        with sessions() as observer:
+            assert observer.query(UserPlan).filter_by(plan_id="identity-staged").count() == 0
 
 
 class TestButlerUsesSsot:

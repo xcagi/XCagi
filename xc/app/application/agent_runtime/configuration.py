@@ -23,7 +23,14 @@ if TYPE_CHECKING:
 
 from app.application.agent_runtime.runtime_error_surface import (
     _QUALIFICATION_ERRORS as _QUALIFICATION_ERRORS,
+)
+from app.application.agent_runtime.runtime_error_surface import (
     _RECEIPT_PROBLEMS as _RECEIPT_PROBLEMS,
+)
+from app.application.agent_runtime.runtime_error_surface import (
+    _qualification_failure as _qualification_failure,
+)
+from app.application.agent_runtime.runtime_error_surface import (
     public_runtime_failure as public_runtime_failure,
 )
 from app.application.market_llm.authentication import validate_demo_destination
@@ -49,6 +56,7 @@ from app.utils.path_io.path_utils import get_desktop_state_dir
 
 _ROUTE_READ_ATTEMPTS = 3
 
+
 class RuntimeSetupError(RuntimePolicyError):
     def __init__(
         self, code: str, message: str, *, checks: dict | None = None, receipt_problem: str = ""
@@ -58,35 +66,6 @@ class RuntimeSetupError(RuntimePolicyError):
         self.receipt_problem = receipt_problem if receipt_problem in _RECEIPT_PROBLEMS else ""
         self.public_message = message
         super().__init__(message)
-
-
-def _qualification_failure(
-    result: dict, *, retry_hint: str | None = None, receipt_problem: str = ""
-) -> RuntimeSetupError:
-    code = result.get("error_code")
-    if not isinstance(code, str) or code not in _QUALIFICATION_ERRORS:
-        code = "runtime_qualification_required"
-    raw_checks = result.get("checks") or {}
-    checks = {
-        name: raw_checks[name]
-        for name in QUALIFICATION_CHECKS
-        if isinstance(raw_checks, dict) and raw_checks.get(name) in ("PASS", "FAIL")
-    }
-    hint = (
-        ""
-        if code
-        in {"runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"}
-        else (
-            retry_hint
-            or "修复后可在模型设置中重新运行验收，或使用 xcagi-brain --timeout 600 runtime-check --retry。"
-        )
-    )
-    return RuntimeSetupError(
-        code,
-        _QUALIFICATION_ERRORS[code] + _RECEIPT_PROBLEMS.get(receipt_problem, "") + hint,
-        checks=checks,
-        receipt_problem=receipt_problem,
-    )
 
 
 def _check_qualification_receipt(
@@ -346,6 +325,10 @@ def _qualified_settings(
             try:
                 require_qualified()
                 previous = read_qualification_attempt(attempt, qualification)
+                if (
+                    previous.get("pending_request_id") or previous.get("state") == "failed"
+                ) and not _attempt_binding_changed(previous, settings):
+                    raise RuntimePolicyError("Current qualification receipt is not successful")
                 if journal_settings.qualification_ack_recoverable(previous):
                     previous.update(state="passed", qualified_at=time.time(), recovered_ack=True)
                     _write_private(attempt, json.dumps(previous))
@@ -707,6 +690,14 @@ def get_account_runtime_settings(
     _private_directory(root.parent)
     _validate_storage(settings, create=True)
     if not qualify:
+        if task_routing and previous is None:
+            from app.application.agent_runtime.model_feedback import _route_setup_unavailable
+
+            attempt = read_qualification_attempt(
+                destination.with_name("setup-attempt.json"), destination
+            )
+            if _route_setup_unavailable(settings, attempt):
+                raise _qualification_failure(attempt)
         return settings  # Staging freezes the route without paid model calls.
     settings, fresh = _qualified_settings(
         settings,

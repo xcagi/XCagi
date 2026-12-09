@@ -887,6 +887,10 @@ def test_budget_fallback_uses_business_facts_and_catalog_prices(separator, amoun
         "库存 12，34预算",
         "库存 5000.123预算",
         "库存 5000,000预算",
+        "库存 1,,234 元预算",
+        "库存 1，，234 元预算",
+        "库存 1,，234 元预算",
+        "库存 1.,234 元预算",
     ],
 )
 def test_budget_fallback_does_not_guess_ambiguous_or_nonbusiness_amounts(question):
