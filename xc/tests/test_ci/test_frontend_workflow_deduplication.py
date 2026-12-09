@@ -62,6 +62,9 @@ WEB_COMMANDS = [
         "src/router/index.test.ts",
         "src/router/guards.test.ts",
         "src/api/catalog.test.ts",
+        "src/App.test.ts",
+        "src/views/AdminEmployeeAutonomyView.handoff.test.ts",
+        "src/corp-butler/advisorProfileFromContext.test.ts",
     ],
     [
         MARKET,
@@ -73,6 +76,9 @@ WEB_COMMANDS = [
         "src/corp-butler/corpReceptionSession.test.ts",
         "src/composables/agent/useCorpAgentEngine.test.ts",
         "src/utils/lightMarkdown.test.ts",
+        "src/utils/butlerBubbleText.test.ts",
+        "src/components/floating-agent/AgentMessageBubble.test.ts",
+        "src/components/floating-agent/AgentChatHistory.test.ts",
     ],
     [MARKET, "npm", "run", "build:corp-butler"],
     [
@@ -87,7 +93,37 @@ WEB_COMMANDS = [
         "--reporter=list",
     ],
     ["xc/frontend", "npm", "run", "test:product-entries"],
+    [
+        "xc/frontend",
+        "npm",
+        "test",
+        "--",
+        "src/components/industry/FurnitureInstallationReceipt.test.js",
+        "src/components/industry/FurnitureInstallationReceipt.lifecycle.test.js",
+        "--maxWorkers=2",
+    ],
     ["xc/admin-console", "npm", "run", "build"],
+    [
+        "xc",
+        "uv",
+        "sync",
+        "--locked",
+        "--python",
+        "3.12",
+        "--extra",
+        "server-api",
+        "--extra",
+        "dev",
+    ],
+    [
+        "xc",
+        "uv",
+        "run",
+        "--no-sync",
+        "pytest",
+        "-q",
+        "tests/release_gate/test_installed_admin_candidate.py",
+    ],
     ["xc/frontend", "npm", "run", "tokens:check"],
     ["xc/frontend", "npm", "run", "build:strict"],
     ["xc/sunbird-console", "npm", "run", "build"],
@@ -106,7 +142,7 @@ def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fai
     assert setup["with"]["cache-dependency-path"] == "xc/frontend/package-lock.json"
     assert (ROOT / setup["with"]["cache-dependency-path"]).is_file()
     calls = tmp_path / "calls"
-    # Keep every subprocess in the isolated contract probe, including node and npx.
+    # Keep every workflow command in the isolated probe, including dependency setup.
     stub = (
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
@@ -118,7 +154,7 @@ def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fai
         "with calls.open('a') as log: log.write(json.dumps(entry) + '\\n')\n"
         "sys.exit(index == int(os.environ['FAIL_INDEX']))\n"
     )
-    for executable in ("npm", "node", "npx"):
+    for executable in ("npm", "node", "npx", "uv"):
         shim = tmp_path / executable
         shim.write_text(stub)
         shim.chmod(0o755)

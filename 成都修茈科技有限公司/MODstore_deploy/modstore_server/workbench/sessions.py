@@ -7,7 +7,8 @@ import json
 import logging
 import os
 import tempfile
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Iterator, MutableMapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,6 +40,21 @@ def session_filename(sid: str) -> str:
     return f"{normalized}.json"
 
 
+@contextmanager
+def _snapshot_lock(path: Path) -> Iterator[None]:
+    """Serialize native snapshot commits in the private shared runtime directory."""
+    from filelock import FileLock, SoftFileLock
+
+    if not path.parent.is_dir():
+        raise OSError("workbench snapshot directory is unavailable")
+    lock = FileLock(path.parent / ".snapshot.lock", timeout=30, mode=0o600)
+    if isinstance(lock, SoftFileLock):
+        raise OSError("a native workbench snapshot lock is required")
+    # Keep the coordination file: unlinking it can split concurrent native locks.
+    with lock:
+        yield
+
+
 @dataclass
 class SessionStore:
     data: MutableMapping[str, Payload]
@@ -65,25 +81,50 @@ class SessionStore:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def persist(self, sid: str, *, required: bool = False) -> None:
-        """Persist a snapshot; admission callers can require a durable write."""
+    def persist(self, sid: str, *, required: bool = False) -> bool:
+        """Commit only the snapshot revision actually observed by this worker."""
         session = self.data.get(sid)
         if not session:
             if required:
                 raise ValueError("workbench snapshot is unavailable")
-            return
+            return False
         try:
             path = self.path_for(sid)
         except ValueError:
             if required:
                 raise
-            return
+            return False
         try:
-            self._write(path, session)
+            with _snapshot_lock(path):
+                expected = session.get("_snapshot_revision", 0)
+                if type(expected) is not int or expected < 0 or path.is_symlink():
+                    raise OSError("invalid workbench snapshot revision or path")
+                if path.exists():
+                    current = json.loads(path.read_text(encoding="utf-8"))
+                    if (
+                        not isinstance(current, dict)
+                        or current.get("id") != session.get("id")
+                        or current.get("user_id") != session.get("user_id")
+                        or type(current.get("_snapshot_revision", 0)) is not int
+                        or current.get("_snapshot_revision", 0) != expected
+                    ):
+                        _LOG.warning("workbench snapshot revision conflict")
+                        raise OSError("workbench snapshot revision conflict")
+                elif expected != 0:
+                    raise OSError("workbench snapshot is missing")
+                revision = expected + 1
+                self._write(path, {**session, "_snapshot_revision": revision})
+                session["_snapshot_revision"] = revision
+                return True
+        except (ImportError, json.JSONDecodeError, UnicodeError) as exc:
+            _LOG.debug("workbench snapshot write failed (%s)", type(exc).__name__)
+            if required:
+                raise OSError("workbench snapshot unavailable") from exc
         except OSError as exc:
             _LOG.debug("workbench snapshot write failed (%s)", type(exc).__name__)
             if required:
                 raise
+        return False
 
     def load(self, sid: str) -> Payload | None:
         try:
@@ -97,7 +138,7 @@ class SessionStore:
             return None
         try:
             raw = json.loads(source.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeError):
             return None
         if not isinstance(raw, dict):
             return None
@@ -105,8 +146,14 @@ class SessionStore:
             if str(raw.get("id") or "") != str(sid):
                 return None
             try:
-                self._write(path, raw)
-            except OSError as exc:
+                with _snapshot_lock(path):
+                    if path.is_symlink():
+                        return None
+                    if path.exists():
+                        current = json.loads(path.read_text(encoding="utf-8"))
+                        return current if isinstance(current, dict) else None
+                    self._write(path, raw)
+            except (OSError, ImportError, json.JSONDecodeError, UnicodeError) as exc:
                 _LOG.debug("workbench snapshot migration failed (%s)", type(exc).__name__)
         return raw
 
@@ -197,7 +244,8 @@ class SessionProgress:
                 elif status in ("done", "error", "skipped"):
                     step.pop("started_at", None)
                 break
-            self.store.persist(sid)
+            if not self.store.persist(sid):
+                return
         if status in ("done", "error", "skipped"):
             self.record_skip(step_id, status, session)
 

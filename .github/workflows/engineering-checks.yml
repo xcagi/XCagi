@@ -111,6 +111,7 @@ jobs:
           uv run --no-sync pytest -q
           scripts/ci/test_modstore_release_approval.py
           tests/test_dev/test_publish_ci_workflows_to_root.py
+          tests/test_dev/test_check_net_deletion.py
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
@@ -183,10 +184,11 @@ jobs:
           tests/test_consumer_service_bookings.py
           tests/test_business_services_industries.py
           tests/test_construction_industry_closeouts.py
-          tests/test_real_estate_collection_limits.py
           tests/test_installation_maintenance_receipts.py
+          tests/test_real_estate_collection_limits.py
           tests/test_civic_service_workflows.py
           tests/test_deep_mods/test_technology_workspace.py
+          tests/test_deep_mods/test_research_history_correction.py
           tests/test_industry_seed_business_lifecycle.py
           --junitxml="${{ runner.temp }}/industry-business.xml"
       - uses: actions/upload-artifact@v4
@@ -439,6 +441,14 @@ jobs:
           tests/test_application/test_dialogue_memory.py
           tests/test_application/test_dialogue_memory_lock_cleanup.py
           tests/test_application/test_dialogue_settlement_routes.py
+      - name: Verify original approved Para request recovery
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_para_original_request_recovery.py
+          tests/test_application/test_super_employee_dispatch_recovery.py
+          tests/test_application/test_super_employee_canonical_para.py
+          tests/test_application/test_super_employee_canonical.py
+          tests/test_application/test_para_lost_ack_verification.py
       - name: Verify compatibility chat timeout contracts
         run: >-
           uv run --no-sync pytest -q
@@ -715,6 +725,7 @@ jobs:
           tests/test_application/test_xiaox_account_configuration.py
           tests/test_application/test_xiaox_qualification_receipts.py
           tests/test_duty_graph_health_offload.py
+          tests/application/test_local_duty_graph_health.py
           tests/test_application/test_write_preview.py
           tests/test_application/test_xiaox_model_routing.py
           tests/test_services/test_conversation_api.py
@@ -948,6 +959,7 @@ jobs:
           tests/test_employee_script_logging.py tests/test_employee_evolution_dispatch.py
           tests/test_workbench_retry_intent_boundary.py
           tests/test_workbench_components.py tests/test_workbench_session_logging.py
+          tests/test_workbench_snapshot_cas.py
   web-builds:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -971,7 +983,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           node --check ../../contact-intake.js
-          npx --no-install vitest run src/components/EnterpriseSolutionOffers.test.ts src/coverage.contact-intake-bridge.test.ts src/router/index.test.ts src/router/guards.test.ts src/api/catalog.test.ts src/views/AdminEmployeeAutonomyView.handoff.test.ts src/corp-butler/advisorProfileFromContext.test.ts
+          npx --no-install vitest run src/components/EnterpriseSolutionOffers.test.ts src/coverage.contact-intake-bridge.test.ts src/router/index.test.ts src/router/guards.test.ts src/api/catalog.test.ts src/App.test.ts src/views/AdminEmployeeAutonomyView.handoff.test.ts src/corp-butler/advisorProfileFromContext.test.ts
           npx --no-install vitest run src/corp-butler/CorpButlerRoot.reception.test.ts src/corp-butler/corpReceptionSession.test.ts src/composables/agent/useCorpAgentEngine.test.ts src/utils/lightMarkdown.test.ts src/utils/butlerBubbleText.test.ts src/components/floating-agent/AgentMessageBubble.test.ts src/components/floating-agent/AgentChatHistory.test.ts
           npm run build:corp-butler
       - name: Verify the public website and guest storefront in Chrome
