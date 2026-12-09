@@ -525,8 +525,10 @@ async def test_food_factory_summary_keeps_quote_and_all_steps(catalogue, monkeyp
     monkeypatch.setattr(facade, "chat_dispatch", dispatch)
     request = CorpChatDTO(page_id="solutions", messages=[ButlerMessageDTO(role="user", content=question)])
     result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
-    summary, details = result["content"].split("\n## 实施明细\n")
+    summary, appendix = result["content"].split("\n## 系统配置清单\n")
+    configuration, details = appendix.split("\n## 实施明细\n")
     assert len(summary) < 500
+    assert "标准基础系统" in configuration and "系统 MOD" in configuration and "AI 员工" in configuration
     for expected in (actions[11], actions[13], steps[11]["acceptance"], "20,000 元", "3,000 元",
                      "999 元起", "商品费用待核实", "正式报价", "AI 使用费另计", "查看方案与报价"):
         assert expected in summary
@@ -560,7 +562,9 @@ def test_real_zero_price_is_distinct_from_empty_match(catalogue):
     requirements, summary_steps = parse_semantic_plan([question], json.dumps(plan, ensure_ascii=False))
     draft = build_solution_manifest(catalogue, requirements)
     text = workflow_reply(draft, db=catalogue, requirements=requirements, summary_steps=summary_steps)
-    summary, details = text.split("\n## 实施明细\n")
+    summary, appendix = text.split("\n## 系统配置清单\n")
+    configuration, details = appendix.split("\n## 实施明细\n")
+    assert "对账专员" in configuration and "0 元" in configuration
     assert "商品标价合计 0 元，共 1 件" in summary and "商品费用待核实" not in summary
     assert "您的预算" not in summary and "/market/catalog/" not in summary
     assert details.count("/market/catalog/") == 1
@@ -581,3 +585,48 @@ def test_customer_view_preserves_batch_codes_and_service_terms(catalogue):
     summary, details = reply.split("\n## 实施明细\n")
     assert "autonomy-gap-analyst" not in reply and "LOT-010" in summary
     assert "查看官方收费和服务条款" in summary and "试用服务的具体条款" in details
+
+
+
+def test_configuration_selects_real_system_and_separates_unpublished_candidates(catalogue, monkeypatch, tmp_path):
+    from modstore_server import solution_capabilities as caps
+    from modstore_server.solution_manifest import semantic_requirements, workflow_reply
+
+    root = tmp_path / "configuration-source"
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "industry_baseline.json").write_text(json.dumps({
+        "system_mod_ids": ["xcagi-wms", "xcagi-mes", "xcagi-qms"],
+        "onboarding_open_industry_ids": ["食品制造"],
+        "industry_packages": {"食品制造": {"mod_id": "food-beverage-industry", "product_name": "食品饮料制造行业包"}},
+    }), encoding="utf-8")
+    (root / "config" / "industry_presets.json").write_text(json.dumps({
+        "company_industry_catalog": {"options": [{"id": "食品制造", "name": "食品与饮料制造", "aliases": ["食品加工"]}]},
+    }), encoding="utf-8")
+    for pid, name, visible in (("xcagi-mes", "MES 生产执行管理", True), ("xcagi-qms", "QMS 质量管理", False)):
+        path = root / "mods" / pid
+        path.mkdir(parents=True)
+        (path / "manifest.json").write_text(json.dumps({
+            "id": pid, "name": name, "artifact": "mod", "scope": "global",
+            "public_listing": visible, "version": "1.0.0",
+        }), encoding="utf-8")
+    monkeypatch.setattr(caps, "_host_source_root", lambda: root)
+    question = "食品厂的生产仓储和批次追溯方案"
+    plan = {"context_sources": [], "steps": [{
+        "action": "登记生产批次并核对库存", "input": "工单和库存", "output": "批次记录",
+        "acceptance": "批次与库存一致",
+        "search_terms": ["仓储管理", "生产管理", "食品加工", "自有配方规则"],
+        "sources": [1], "requires": [],
+    }]}
+    requirements = semantic_requirements([question], json.dumps(plan))
+    manifest = build_solution_manifest(catalogue, requirements)
+    ready = [item for item in manifest["steps"][0]["items"] if item["status"] == "ready"]
+    assert [item["package_id"] for item in ready] == ["xcagi-wms"]
+    text = workflow_reply(manifest, db=catalogue, requirements=requirements)
+    config = text.split("\n## 系统配置清单\n")[1].split("\n## 实施明细\n")[0]
+    assert "WMS 仓储管理" in config and "1,000 元" in config
+    assert "MES 生产执行管理 · 现有配置候选" in config
+    assert "食品饮料制造行业包 · 现有配置候选" in config
+    assert "QMS 质量管理" not in config
+    assert "自有配方规则" in config
+    assert config.count("/market/catalog/") == 1
+    assert build_solution_manifest(catalogue, requirements) == manifest

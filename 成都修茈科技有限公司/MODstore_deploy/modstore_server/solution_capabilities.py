@@ -54,6 +54,99 @@ def public_system_ids() -> frozenset[str]:
     return frozenset(v for v in values if isinstance(v, str)) if isinstance(values, list) else frozenset()
 
 
+def public_configuration_aliases() -> dict[str, str]:
+    """Resolve precise business names against the existing system/industry IDs.
+
+    Aliases are search hints only; the signed catalogue remains the sole
+    source for install pins, availability and prices. Ambiguous aliases fail closed.
+    """
+    root = _host_source_root()
+    if root is None:
+        return {}
+    baseline = _read_manifest(root / "config" / "industry_baseline.json")
+    matches: dict[str, set[str]] = {}
+    def add(alias, pid):
+        if isinstance(alias, str) and isinstance(pid, str) and len(alias.strip()) >= 2:
+            matches.setdefault(alias.strip().casefold(), set()).add(pid)
+
+    # Conventional business names are not separate catalogue entries.
+    names = {
+        "xcagi-mes": ("MES", "生产管理", "生产执行管理", "生产计划", "生产工单"),
+        "xcagi-qms": ("QMS", "质量管理", "质检管理", "食品质检", "质量检验", "来料检验", "成品检验"),
+        "xcagi-wms": ("WMS", "仓储管理", "仓库管理", "仓储作业", "库存盘点", "批次库存"),
+        "xcagi-scm": ("SCM", "供应链管理", "供应链协同", "净补货", "补货计划"),
+        "xcagi-crm": ("CRM", "客户管理", "客户关系管理"),
+        "xcagi-fms": ("FMS", "财务管理", "财务核算"),
+        "xcagi-hrm": ("HRM", "人力资源管理"),
+        "xcagi-bi": ("BI", "商业智能分析"),
+        "xcagi-tms": ("TMS", "运输管理"),
+        "xcagi-oa": ("OA", "办公自动化"),
+        "xcagi-eam": ("EAM", "设备资产管理"),
+        "xcagi-pms": ("PMS", "项目管理"),
+    }
+    allowed = baseline.get("system_mod_ids") or []
+    for pid in allowed:
+        if not isinstance(pid, str):
+            continue
+        for name in names.get(pid, ()):
+            add(name, pid)
+        add(pid, pid)
+    industries = baseline.get("industry_packages") or {}
+    opened = set(baseline.get("onboarding_open_industry_ids") or [])
+    presets = _read_manifest(root / "config" / "industry_presets.json")
+    options = presets.get("company_industry_catalog", {}).get("options", [])
+    for option in options:
+        if not isinstance(option, dict) or option.get("id") not in opened:
+            continue
+        row = industries.get(option["id"]) or {}
+        pid = row.get("mod_id")
+        if not isinstance(pid, str) or is_infrastructure_pkg(pid.lower()):
+            continue
+        aliases = [option["id"], option.get("name"), row.get("product_name"), *(option.get("aliases") or [])]
+        for alias in aliases:
+            if isinstance(alias, str):
+                add(alias, pid)
+                add(alias + "行业", pid)
+                add(alias + "行业MOD", pid)
+    return {alias: next(iter(ids)) for alias, ids in matches.items() if len(ids) == 1}
+
+
+def public_configuration_candidates() -> dict[str, dict]:
+    """Read public source capabilities and the existing onboarding baseline.
+
+    An industry known to onboarding may lack a market publication. It remains
+    a candidate, not a product that can be bought or installed.
+    """
+    from modstore_server.solution_manifest import _kind, _SAFE_ID
+
+    system_ids = public_system_ids()
+    result = {}
+    for pid, record in _source_manifests().items():
+        kind = _kind(record, record.get("artifact") or "mod", system_ids=system_ids)
+        if kind and _SAFE_ID.fullmatch(pid):
+            result[pid] = _summary(record, kind, "公开源码候选，尚未核实可交付")
+    root = _host_source_root()
+    if root is None:
+        return result
+    baseline = _read_manifest(root / "config" / "industry_baseline.json")
+    industries = baseline.get("industry_packages") or {}
+    for industry in baseline.get("onboarding_open_industry_ids") or []:
+        record = industries.get(industry) or {}
+        pid = record.get("mod_id")
+        name = record.get("product_name")
+        if (not isinstance(pid, str) or not _SAFE_ID.fullmatch(pid)
+                or not isinstance(name, str) or pid in result
+                or pid in system_ids or is_infrastructure_pkg(pid.lower())
+                or is_restricted_market_package(pid, "mod")):
+            continue
+        # Do not expose the contents of non-public manifests. The public
+        # onboarding identity and name are sufficient to propose the industry.
+        result[pid] = {"id": pid, "name": name[:80], "type": "industry",
+                       "description": str(record.get("note") or "")[:100],
+                       "tags": [], "source": "行业配置候选，尚未核实可交付"}
+    return result
+
+
 def _visible(record: dict) -> bool:
     pid = record.get("id")
     artifact = record.get("artifact") or "mod"
@@ -122,7 +215,7 @@ def public_capability_context(db, questions: list[str]) -> dict:
         raise CatalogLookupUnavailable("方案目录暂不可用")
     try:
         system_ids = public_system_ids()
-        source = _source_manifests()
+        source = public_configuration_candidates()
         rows = db.query(CatalogItem).filter(
             *_market_catalog_visibility_filters(),
             CatalogItem.artifact.in_(("mod", "employee_pack")),
@@ -139,14 +232,7 @@ def public_capability_context(db, questions: list[str]) -> dict:
             if key in packages and packages[key] != row:
                 conflicts.add(key)
             packages[key] = row
-        candidates = {}
-        for pid, manifest in source.items():
-            if not _SAFE_ID.fullmatch(pid):
-                continue
-            candidates[pid] = _summary(
-                manifest, _kind(manifest, manifest.get("artifact") or "mod", system_ids=system_ids),
-                "公开源码候选，尚未核实可交付",
-            )
+        candidates = dict(source)
         for row in rows[:_MAX_ROWS]:
             key = (row.pkg_id, row.version)
             record = packages.get(key)
@@ -159,8 +245,14 @@ def public_capability_context(db, questions: list[str]) -> dict:
             metadata = {**record, "name": row.name, "description": record.get("description") or row.description}
             kind = _kind(metadata, row.artifact, system_ids=system_ids)
             candidates[row.pkg_id] = _summary(metadata, kind, "公开商品候选，待核验制品与权益")
-        words = _terms(" ".join(questions[-3:]))
+        # Keep business-specific candidates near the front even when the
+        # first customer sentence contains company size and other background.
+        words = set(word for turn in questions[-3:] for word in _terms(turn))
+        requested_text = " ".join(questions[-3:]).casefold()
+        direct = {pid for alias, pid in public_configuration_aliases().items()
+                  if len(alias) >= 3 and alias in requested_text}
         ordered = sorted(candidates.values(), key=lambda v: (
+            v["id"] not in direct,
             -sum(word in (" ".join((v["id"], v["name"], v["description"], *v["tags"]))).lower()
                  for word in words), v["id"],
         ))
