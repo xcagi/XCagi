@@ -159,11 +159,11 @@ class TestLocalDutyGraphRoutes:
     def test_employee_execute_ok(self, client: TestClient, admin_employee) -> None:
         entry = admin_employee
         resp = client.post(
-            "/api/xcmax/local/employees/seo-sitemap-curator/execute",
+            "/api/xcmax/local/employees/word-generate-employee/execute",
             json={
-                "task": "生成 sitemap",
+                "task": "生成项目说明",
                 "input_data": {"site": "https://example.com"},
-                "idempotency_key": "sitemap-original",
+                "idempotency_key": "document-original",
             },
             headers=entry.actor.headers,
         )
@@ -171,8 +171,22 @@ class TestLocalDutyGraphRoutes:
         assert resp.json()["success"] is False and resp.json()["execution_state"] == "unknown"
         assert resp.json()["source"] == "local"
         entry.invocation.assert_called_once()
-        assert entry.invocation.call_args.args[:2] == ("seo-sitemap-curator", "生成 sitemap")
+        assert entry.invocation.call_args.args[:2] == ("word-generate-employee", "生成项目说明")
         assert entry.repository.get(resp.json()["run_id"]).user_id == str(entry.actor.user_id)
+
+    def test_retired_employee_execute_is_rejected(self, client: TestClient, admin_employee) -> None:
+        resp = client.post(
+            "/api/xcmax/local/employees/seo-sitemap-curator/execute",
+            json={"task": "生成 sitemap", "idempotency_key": "retired-sitemap"},
+            headers=admin_employee.actor.headers,
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "success": False,
+            "error_code": "employee_retired",
+            "execution_state": "not_started",
+        }
+        admin_employee.invocation.assert_not_called()
 
     def test_employee_manifest_404_when_missing(self, client: TestClient) -> None:
         with (

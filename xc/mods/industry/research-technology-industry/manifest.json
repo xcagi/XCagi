@@ -1,7 +1,7 @@
 {
   "id": "research-technology-industry",
   "name": "科研与技术服务行业包",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "成都修茈科技有限公司",
   "description": "课题、实验、成果、知识资产的业务登记与状态核验。",
   "primary": false,

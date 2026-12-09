@@ -37,6 +37,23 @@
                 <button v-if="entity.statuses[row.stage + 1]" :disabled="busy" @click="advance(row)">转为{{ label(entity.statuses[row.stage + 1]) }}</button>
                 <DeliverySupersessionForm v-if="entity.supersede_failed_drafts && row.status === 'prepared'"
                   :key="row.code + ':' + row.revision" :busy="busy" @submit="(replacement, reason) => supersede(row, replacement, reason)" />
+                <template v-if="entity.correct_premature_closure && row.can_correct_closure">
+                  <button :disabled="busy" @click="prepareClosureCorrection(row)">纠正提前结题</button>
+                  <form v-if="closureDraft?.code === row.code" class="closure-correction-form" @submit.prevent="correctClosure(row)">
+                    <p>仅恢复课题 {{ row.code }} 的已批准阶段。原结题记录与实验原件保留，实验仍须按原流程执行和验证。</p>
+                    <label>纠正理由<textarea v-model.trim="closureDraft.reason" required minlength="4" maxlength="1000" :disabled="busy" /></label>
+                    <label><input v-model="closureDraft.confirmed" type="checkbox" :disabled="busy" />我以当前企业主身份批准此次纠正，知悉本操作不代表实验已验证。</label>
+                    <button :disabled="busy || !closureDraft.confirmed || closureDraft.reason.length < 4">批准纠正并恢复已批准阶段</button>
+                    <button type="button" :disabled="busy" @click="closureDraft = null">取消</button>
+                  </form>
+                </template>
+                <details v-if="row.closure_correction" class="closure-correction-receipt">
+                  <summary>提前结题纠正凭据</summary>
+                  <p>{{ row.closure_correction.command.reason }}</p>
+                  <p>批准人 {{ row.closure_correction.approved_by }} · {{ row.closure_correction.approved_at }}</p>
+                  <p>原结题版本 {{ row.closure_correction.original_record.revision }}；纠正后版本 {{ row.closure_correction.restored_revision }}。原课题与实验原件已保全。</p>
+                  <p>旧工作区未记录原结题批准人及时间。本凭据仅记录本次纠正批准，实验是否完成以实际验证状态为准。</p>
+                </details>
               </template>
             </td>
           </tr></tbody>
@@ -56,9 +73,10 @@ import IndustryReferenceFilter from './IndustryReferenceFilter.vue'
 import DeliverySupersessionForm from './DeliverySupersessionForm.vue'
 
 type Field = { key: string; label: string; type: string; choices?: string[]; target?: string }
-type Entity = { supersede_failed_drafts?: boolean; id: string; label: string; statuses: string[]; fields: Field[]; metrics: Record<string, unknown> }
+type Entity = { correct_premature_closure?: boolean; supersede_failed_drafts?: boolean; id: string; label: string; statuses: string[]; fields: Field[]; metrics: Record<string, unknown> }
 type Supersession = { replacement_code: string; reason: string; actor_id: number; recorded_at: string }
-type Row = { supersession?: Supersession; code: string; stage: number; status: string; revision: number; data: Record<string, string>; metrics: Record<string, string | null> }
+type ClosureCorrection = { command: { reason: string }; approved_by: number; approved_at: string; original_record: { revision: number }; restored_revision: number }
+type Row = { closure_correction?: ClosureCorrection; can_correct_closure?: boolean; supersession?: Supersession; code: string; stage: number; status: string; revision: number; data: Record<string, string>; metrics: Record<string, string | null> }
 const labels: Record<string, string> = {
   planned: '已计划', active: '进行中', accepted: '已验收', draft: '草稿', approved: '已批准', implemented: '已实施', in_progress: '研发中',
   reviewed: '已审核', executed: '已执行', verified: '已核验', prepared: '待提交', submitted: '已提交', registered: '已登记',
@@ -82,6 +100,7 @@ const code = ref('')
 const values = ref<Record<string, string>>({})
 const busy = ref(false)
 const error = ref('')
+const closureDraft = ref<{ code: string; revision: number; reason: string; confirmed: boolean } | null>(null)
 let generation = 0
 let controller = new AbortController()
 
@@ -112,9 +131,11 @@ async function load(current: number, more = false) {
 }
 function resetForm() {
   code.value = ''
+  closureDraft.value = null
   values.value = Object.fromEntries((entity.value?.fields ?? []).map(field => [field.key, '']))
 }
 function filterRecords(params: Record<string, string>) {
+  closureDraft.value = null
   filter.value = params
   rows.value = []
   next.value = null
@@ -152,6 +173,23 @@ function supersede(row: Row, replacement: string, reason: string) {
     if (current === generation) await load(current)
   })
 }
+function prepareClosureCorrection(row: Row) {
+  if (busy.value || !entity.value?.correct_premature_closure || !row.can_correct_closure) return
+  closureDraft.value = { code: row.code, revision: row.revision, reason: '', confirmed: false }
+}
+function correctClosure(row: Row) {
+  const draft = closureDraft.value
+  if (busy.value || !draft || draft.code !== row.code || !draft.confirmed || draft.reason.trim().length < 4) return
+  const command = { revision: draft.revision, reason: draft.reason.trim(), confirmed: draft.confirmed }
+  void perform(async current => {
+    await request('/subjects/' + encodeURIComponent(row.code) + '/correct-closure', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command),
+    })
+    if (current !== generation) return
+    closureDraft.value = null
+    await load(current)
+  })
+}
 watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
   generation++
   controller.abort()
@@ -179,6 +217,8 @@ watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
 .technology-workspace { padding: 20px; min-width: 0; }
 nav, form { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; align-items: end; }
 label { display: grid; gap: 4px; }
+.closure-correction-form { min-width: 280px; align-items: start; }
+.closure-correction-form label { width: 100%; }
 button, input, select { padding: 8px; }
 .records { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
