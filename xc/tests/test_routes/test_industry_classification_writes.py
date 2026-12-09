@@ -19,9 +19,17 @@ from tests.test_routes.test_xcmax_admin_component_boundaries import (
 )
 
 
-@pytest.mark.parametrize("invalid", [None, "[", "[]", {}, [], "xcagi-pms", [None], [" "]])
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [(None, value) for value in (None, "[", "[]")]
+    + [
+        (field, value)
+        for field in ("system_mod_ids", "legacy_only_industry_ids")
+        for value in (None, [], "xcagi-pms", [None], [" "])
+    ],
+)
 def test_classification_failure_and_recovery_across_writes(
-    profiles_client, monkeypatch, tmp_path, invalid
+    profiles_client, monkeypatch, tmp_path, field, invalid
 ):
     client, sessions = profiles_client
     authority = Path(baseline.resolve_fhd_config_dir()) / "industry_baseline.json"
@@ -32,16 +40,17 @@ def test_classification_failure_and_recovery_across_writes(
     assert baseline.is_new_industry_choice_allowed("制造业", None)
 
     # The previously valid document cannot authorize writes after it is lost.
-    if invalid is None:
-        path.unlink()
-    elif isinstance(invalid, str) and invalid in ("[", "[]"):
-        path.write_text(invalid)
+    if field is None:
+        if invalid is None:
+            path.unlink()
+        else:
+            path.write_text(invalid)
     else:
         broken = dict(good)
-        if invalid == {}:
-            del broken["system_mod_ids"]
+        if invalid is None:
+            del broken[field]
         else:
-            broken["system_mod_ids"] = invalid
+            broken[field] = invalid
         path.write_text(json.dumps(broken))
 
     for system_id in good["system_mod_ids"]:
@@ -75,22 +84,19 @@ def test_classification_failure_and_recovery_across_writes(
             )
         )
 
-    mid = "xcagi-pms"
+    mid = "考勤" if field == "legacy_only_industry_ids" else "xcagi-pms"
     profile = {"username": "original", "tier": "enterprise", "industry_id": mid}
-    responses = [
-        client.put("/api/xcmax/admin/users/123/profile", json=profile),
-        client.post(
-            "/api/xcmax/admin/market/users/123/entitlements/push",
-            json={"user": {"username": "original"}, "profile": profile, "mod_ids": [mid]},
-        ),
-        client.patch("/api/workspace/prefs", json={"selected_industry_id": mid}),
-        client.post("/api/mobile/v1/onboarding/select-industry", json={"industry_id": mid}),
-        client.post(
-            "/api/auth/register",
-            json={"username": "new-enterprise", "password": "sample-pass", "industry_id": mid},
-        ),
+    writes = [
+        ("PUT", "/api/xcmax/admin/users/123/profile", profile),
+        ("POST", "/api/xcmax/admin/market/users/123/entitlements/push",
+         {"user": {"username": "original"}, "profile": profile, "mod_ids": ["xcagi-pms"]}),
+        ("PATCH", "/api/workspace/prefs", {"selected_industry_id": mid}),
+        ("POST", "/api/mobile/v1/onboarding/select-industry", {"industry_id": mid}),
+        ("POST", "/api/auth/register",
+         {"username": "new-enterprise", "password": "sample-pass", "industry_id": mid}),
     ]
-    for response in responses:
+    for method, url, payload in writes:
+        response = client.request(method, url, json=payload)
         assert response.status_code == 422, response.text
         assert "行业分类配置不可用" in response.text
     for effect in (market, select, write, enqueue):
@@ -116,6 +122,7 @@ def test_classification_failure_and_recovery_across_writes(
     assert all(
         not baseline.is_new_industry_choice_allowed(mid, user) for mid in good["system_mod_ids"]
     )
+    assert not baseline.is_new_industry_choice_allowed("考勤", None)
     assert baseline.is_new_industry_choice_allowed("考勤", user)
     response = client.put(
         "/api/xcmax/admin/users/123/profile", json={**profile, "industry_id": "制造业"}
