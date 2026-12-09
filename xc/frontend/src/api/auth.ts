@@ -154,6 +154,7 @@ export const authApi = {
   async issueAuthQr(
     clientHint = '',
     accountKind = 'enterprise',
+    options: AuthOperationOptions = {},
   ): Promise<
     ApiResponse<{
       qr_id?: string
@@ -162,15 +163,15 @@ export const authApi = {
       account_kind?: string
     }>
   > {
-    await primeCsrfCookie()
-    return api.post('/api/auth/qr/issue', { client_hint: clientHint, account_kind: accountKind })
+    await primeCsrfCookie({ signal: options.signal })
+    return api.post('/api/auth/qr/issue', { client_hint: clientHint, account_kind: accountKind }, { signal: options.signal, timeoutMs: 15_000, retry: false })
   },
 
-  async pollAuthQr(qrId: string, pollSecret: string): Promise<ApiResponse<{ status?: string; session_id?: string }>> {
+  async pollAuthQr(qrId: string, pollSecret: string, options: AuthOperationOptions = {}): Promise<ApiResponse<{ status?: string; session_id?: string }>> {
     return api.get('/api/auth/qr/status', {
       qr_id: qrId,
       poll_secret: pollSecret,
-    })
+    }, { signal: options.signal, timeoutMs: 15_000, retry: false })
   },
 
   async getSubscriptionStatus(): Promise<ApiResponse<Record<string, unknown>>> {
