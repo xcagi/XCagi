@@ -49,3 +49,51 @@ describe('已安装的售后工单页面', () => {
     expect(root.querySelector('form')).toBeNull()
   })
 })
+
+it('分层源码重建保留原签名产物的 JS/CSS 字节和源码字符串', async () => {
+  const { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, symlinkSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { resolve, join } = await import('node:path')
+  const { execFileSync } = await import('node:child_process')
+  const xc = resolve(process.cwd(), '..')
+  const repo = mkdtempSync(join(tmpdir(), 'runtime-mod-layout-'))
+  try {
+    const script = join(repo, 'xc/scripts/dev/build-runtime-mod-frontend.mjs')
+    mkdirSync(join(repo, 'xc/scripts/dev'), { recursive: true })
+    mkdirSync(join(repo, 'xc/frontend'))
+    cpSync(join(xc, 'scripts/dev/build-runtime-mod-frontend.mjs'), script)
+    cpSync(join(xc, 'frontend/package.json'), join(repo, 'xc/frontend/package.json'))
+    symlinkSync(resolve(xc, 'frontend/node_modules'), join(repo, 'xc/frontend/node_modules'), 'junction')
+    const flat = join(repo, 'xc/mods/source-comments')
+    mkdirSync(join(flat, 'frontend/src/nested'), { recursive: true })
+    writeFileSync(join(flat, 'manifest.json'), JSON.stringify({
+      id: 'source-comments', frontend: { runtime: { sdk_version: 1, source: 'frontend/src/index.js', entry: 'frontend/runtime/index.js' } },
+    }))
+    const literal = '\n// xc/mods/system/source-comments/frontend/src/index.js\n/* xc/mods/system/source-comments/frontend/src/style.css */\n'
+    writeFileSync(join(flat, 'frontend/src/index.js'), `import './style.css'; import { value } from './nested/value.js'; export { value }; export const literal = ${JSON.stringify(literal)};`)
+    writeFileSync(join(flat, 'frontend/src/nested/value.js'), 'export const value = 7;')
+    writeFileSync(join(flat, 'frontend/src/style.css'), '.sample::before { content: "xc/mods/system/source-comments/frontend/src/style.css"; }')
+    const build = (mod, cwd = repo) => {
+      execFileSync(process.execPath, [script, mod], { cwd, stdio: 'pipe' })
+      return ['js', 'css'].map(ext => readFileSync(join(mod, `frontend/runtime/index.${ext}`), 'utf8'))
+    }
+    const original = build(flat)
+    expect(original[0]).toContain('// xc/mods/source-comments/frontend/src/nested/value.js')
+    expect(original[1]).toContain('/* xc/mods/source-comments/frontend/src/style.css */')
+    for (const layer of ['foundation', 'system', 'industry', 'custom']) {
+      const layered = join(repo, 'xc/mods', layer, 'source-comments')
+      cpSync(flat, layered, { recursive: true })
+      const rebuilt = build(layered, join(repo, 'xc'))
+      expect(rebuilt).toEqual(original)
+    }
+    const tools = join(repo, 'xc/mods/tools/source-comments')
+    cpSync(flat, tools, { recursive: true })
+    const toolOutput = build(tools)
+    expect(toolOutput[0]).toContain('// xc/mods/tools/source-comments/frontend/src/nested/value.js')
+    expect(toolOutput[1]).toContain('/* xc/mods/tools/source-comments/frontend/src/style.css */')
+    expect(toolOutput[0]).toContain('// xc/mods/system/source-comments/frontend/src/index.js')
+    expect(toolOutput[1]).toContain('content: "xc/mods/system/source-comments/frontend/src/style.css"')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+}, 20000)

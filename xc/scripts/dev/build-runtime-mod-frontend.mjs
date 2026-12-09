@@ -2,7 +2,7 @@
 /** Compile a self-contained Mod entry before packaging/signing it. */
 import { createRequire } from 'node:module'
 import { readFile, mkdir } from 'node:fs/promises'
-import { dirname, resolve, relative, isAbsolute } from 'node:path'
+import { dirname, resolve, relative, isAbsolute, extname, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const fhd = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -23,6 +23,39 @@ function localPath(value, prefix) {
 const source = localPath(runtime.source, 'frontend/src/')
 const output = localPath(runtime.entry, 'frontend/runtime/')
 await mkdir(dirname(output), { recursive: true })
+const layerPath = relative(resolve(fhd, 'mods'), modRoot).split(sep)
+const layered = layerPath.length === 2 && ['foundation', 'system', 'industry', 'custom'].includes(layerPath[0]) && layerPath[1] === manifest.id
+// Keep esbuild's JS/CSS source labels stable when the management directory moves.
+// Resolve imports against real files; never replace paths inside emitted source text.
+const stableSourcePaths = {
+  name: 'runtime-mod-source-paths',
+  setup(build) {
+    const files = new Map()
+    function logicalPath(path) {
+      const inside = relative(modRoot, path)
+      if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return path
+      const logical = resolve(fhd, 'mods', manifest.id, inside)
+      files.set(logical, path)
+      return logical
+    }
+    build.onResolve({ filter: /.*/ }, async (args) => {
+      if (args.pluginData?.runtimeModResolved) return
+      if (args.kind === 'entry-point') return { path: logicalPath(source) }
+      const importer = files.get(args.importer)
+      if (!importer) return
+      const resolved = await build.resolve(args.path, {
+        kind: args.kind, importer, resolveDir: dirname(importer), pluginData: { runtimeModResolved: true },
+      })
+      return { ...resolved, path: resolved.external || resolved.errors.length ? resolved.path : logicalPath(resolved.path) }
+    })
+    build.onLoad({ filter: /.*/ }, async ({ path }) => {
+      const actual = files.get(path)
+      if (!actual) return
+      const loader = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', '.ts': 'ts', '.tsx': 'tsx', '.css': 'css', '.json': 'json' }[extname(actual)]
+      if (loader) return { contents: await readFile(actual), loader, resolveDir: dirname(actual) }
+    })
+  },
+}
 // Vue workspace pages use the same signed, self-contained entry as plain JS Mods.
 const vueSfc = {
   name: 'runtime-mod-vue',
@@ -46,6 +79,7 @@ const vueSfc = {
 const result = await build({
   entryPoints: [source], outfile: output, bundle: true, format: 'esm',
   platform: 'browser', target: 'es2022', metafile: true, write: false,
+  ...(layered && runtime.compiler !== 'vue' && { plugins: [stableSourcePaths], absWorkingDir: dirname(fhd) }),
   ...(runtime.compiler === 'vue' && {
     plugins: [vueSfc],
     absWorkingDir: modRoot,
