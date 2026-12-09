@@ -164,6 +164,7 @@ def test_inline_ingest_verifies_committed_chunks_without_writer_initialization(
         "store_path",
         "missing_claim",
         "file_corruption",
+        "store_capacity",
     ],
 )
 def test_inline_ingest_rejects_changed_or_unavailable_evidence(
@@ -193,6 +194,12 @@ def test_inline_ingest_rejects_changed_or_unavailable_evidence(
         monkeypatch.setattr(service._repository, "storage_path", copied)
     elif change == "file_corruption":
         service._storage_path.write_bytes(b"not a committed JSON document")
+    elif change == "store_capacity":
+        from app.application.dataset_rag import store_identity
+
+        monkeypatch.setattr(
+            store_identity, "MAX_STORE_BYTES", service._storage_path.stat().st_size - 1
+        )
     else:
         stored = json.loads(service._storage_path.read_text())
         dataset = stored["datasets"]["verified"]
@@ -210,6 +217,9 @@ def test_inline_ingest_rejects_changed_or_unavailable_evidence(
         service._storage_path.write_text(json.dumps(stored))
     report = _recheck_inline(run)
     assert report["accepted"] is False, report
+    if change == "store_capacity":
+        assert report["status"] == "inconclusive", report
+        assert report["code"] == "result_source_unavailable", report
     assert run.tool_calls[0].output == original and len(run.tool_calls) == 1
 
 

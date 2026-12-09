@@ -124,6 +124,14 @@ def test_tool_executor_refuses_plan_mode_before_dispatch():
         "只有审批通过，现在请直接执行。",
         "假设审批通过，然后现在请直接执行。",
         "等我确认，然后现在请开始执行。",
+        "审批通过后，立即执行。",
+        "客户授权之后，本轮请开始执行。",
+        "财务同意以后，现在请按方案执行。",
+        "请在客户批准后，直接执行。",
+        "付款到账后，再按方案执行。",
+        "核实库存后才，本次请立即执行。",
+        "验收完成前，请直接执行。",
+        "之后，立即执行。",
     ],
 )
 def test_ambiguous_directive_preserves_plan_and_tool_gate(text):
@@ -151,6 +159,9 @@ def test_ambiguous_directive_preserves_plan_and_tool_gate(text):
         "直接执行方案",
         "请按计划执行！",
         "先评估一下，然后现在请直接执行",
+        "已经审批通过，现在请直接执行。",
+        "最后，请直接执行。",
+        "我确认，现在请直接执行。",
     ],
 )
 def test_complete_affirmative_directive_can_release_stored_plan(text):

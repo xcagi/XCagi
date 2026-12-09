@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,25 @@ _SYSTEM = (
     "只使用当前会话内容，不得把模型生成的旧回复当作已核实的业务执行结果。"
 )
 
-_INFLIGHT: dict[tuple[str, str], FileLock] = {}
+
+@dataclass(frozen=True)
+class _TurnLease:
+    lock: FileLock
+    binding: tuple[Any, Any, str]
+
+    @property
+    def is_locked(self) -> bool:
+        return self.lock.is_locked
+
+    @property
+    def lock_file(self) -> str:
+        return self.lock.lock_file
+
+    def release(self) -> None:
+        self.lock.release()
+
+
+_INFLIGHT: dict[tuple[str, str], _TurnLease] = {}
 _REVISION_KEY = "_conversation_revision"
 _INPUT_FINGERPRINT_KEY = "_conversation_input_fingerprint"
 _MEMORY_TTL_SECONDS = 90 * 24 * 60 * 60
@@ -203,6 +222,14 @@ def prepare_chat_turn(
             context[_INPUT_FINGERPRINT_KEY] = prior["input_fingerprint"]
         if turn_id and _turn_is_live(key, turn_id):
             return _payload("这一轮正在处理，不会重复执行。", "processing", replay=True)
+        try:
+            _restore_settled_turn(key, data, turn_id)
+        except RECOVERABLE_ERRORS:
+            return {
+                **_payload("本轮原始回执暂时无法读取，请稍后核对原任务。", "unknown", replay=True),
+                "requires_reconciliation": True,
+                "retryable": False,
+            }
         _close_abandoned(key, data)
         data = _read(key, context)
         data[CONVERSATION_KEY] = mode
@@ -235,7 +262,7 @@ def prepare_chat_turn(
         if turn_id:
             lease = _turn_lock(key, turn_id)
             lease.acquire(timeout=0)
-            _INFLIGHT[key, turn_id] = lease
+            _INFLIGHT[key, turn_id] = _TurnLease(lease, _lease_binding(text, context))
         persisted = False
         try:
             _write(key, data)
@@ -268,12 +295,16 @@ def settle_chat_turn(
     reply = ""
     if isinstance(payload, Mapping):
         reply = str(payload.get("response") or payload.get("message") or "")
-    release_lease = False
+    lease = _INFLIGHT.get((key, turn_id))
+    # The admitted request owns its execution lease even when SQL/readback is
+    # unavailable. A different input or recalled revision may not unlock it.
+    release_lease = lease is not None and lease.binding == _lease_binding(text, context or {})
     try:
         with _lock(key):
             data = _read(key, context)
             prior = _user_turn(data, turn_id)
             if prior is not None and not _same_input(prior, text, context or {}):
+                release_lease = False
                 logger.warning("dialogue settle skipped: turn already bound to another input")
                 return
             previous = _assistant_for(data, turn_id)
@@ -287,6 +318,7 @@ def settle_chat_turn(
                 )
                 current_run = payload.get("run_id") or payload.get("agent_run_id")
                 if previous_run and previous_run != current_run:
+                    release_lease = False
                     logger.warning("dialogue settle skipped: turn already bound to another run")
                     return
             receipt = {
@@ -326,8 +358,13 @@ def settle_chat_turn(
                 }
             _write(key, data)
             release_lease = True
-    except ConversationRevisionError:
-        release_lease = True
+    except RECOVERABLE_ERRORS:
+        if release_lease and isinstance(payload, MutableMapping):
+            payload["turn_persistence"] = {
+                "status": "failed",
+                "retry": "read_only",
+                "turn_id": turn_id,
+            }
         raise
     finally:
         if release_lease:
@@ -344,6 +381,8 @@ def stored_turn_receipt(
         return None
     with _lock(key):
         data = _read(key, context)
+        if not _turn_is_live(key, turn_id):
+            _restore_settled_turn(key, data, turn_id)
         user = _user_turn(data, turn_id)
         assistant = _assistant_for(data, turn_id)
         if user is None or assistant is None or not isinstance(assistant.get("payload"), dict):
@@ -675,16 +714,20 @@ def _build_summary(turns: list[dict[str, Any]], existing: Any = None) -> dict[st
 
 
 def turn_status(key: str, turn_id: str) -> str:
-    data = _read(key)
-    assistant = _assistant_for(data, turn_id)
-    if assistant:
-        return str(assistant.get("status") or "")
-    if _turn_is_live(key, turn_id):
-        return "processing"
-    prior = _user_turn(data, turn_id)
-    if prior is None:
-        return ""
-    return "interrupted"
+    try:
+        with _lock(key):
+            data = _read(key)
+            live = _turn_is_live(key, turn_id)
+            if not live:
+                _restore_settled_turn(key, data, turn_id)
+            assistant = _assistant_for(data, turn_id)
+            if assistant:
+                return str(assistant.get("status") or "")
+            if live:
+                return "processing"
+            return "interrupted" if _user_turn(data, turn_id) is not None else ""
+    except RECOVERABLE_ERRORS:
+        return "unknown"
 
 
 def _payload(
@@ -753,6 +796,52 @@ def _append_user(
             "attachments": attachments,
         }
     )
+
+
+def _restore_settled_turn(key: str, data: dict[str, Any], turn_id: str) -> None:
+    """Repair only this admission from its original SQL receipt; never dispatch."""
+    prior = _user_turn(data, turn_id)
+    previous = _assistant_for(data, turn_id)
+    if prior is None or (
+        previous is not None
+        and (
+            previous.get("status") != "interrupted" or (previous.get("payload") or {}).get("run_id")
+        )
+    ):
+        return
+    fingerprint = prior.get("input_fingerprint")
+    if not isinstance(fingerprint, str) or not fingerprint:
+        return
+    snapshot = task_conversation_store.memory_snapshot(**data["scope"], include_messages=True)
+    if snapshot is None or snapshot["revision"] != data["revision"]:
+        raise ConversationRevisionError("conversation changed while restoring receipt")
+    restored = _restore_snapshot(snapshot, key=key)
+    original_user = _user_turn(restored, turn_id)
+    receipt = _assistant_for(restored, turn_id)
+    original_fingerprint = (original_user or {}).get("input_fingerprint")
+    if (
+        receipt is None
+        or receipt.get("scope_key") != key
+        or not isinstance(original_fingerprint, str)
+        or not hmac.compare_digest(fingerprint, original_fingerprint)
+    ):
+        return
+    data["turns"] = [
+        row
+        for row in data["turns"]
+        if not (row.get("role") == "assistant" and row.get("turn_id") == turn_id)
+    ]
+    user_index = next(
+        (i for i, row in enumerate(data["turns"]) if row.get("turn_id") == turn_id),
+        len(data["turns"]) - 1,
+    )
+    data["turns"].insert(user_index + 1, receipt)
+    data.setdefault("receipts", {})[turn_id] = {
+        **receipt,
+        "message": prior.get("content") or "",
+        "input_fingerprint": fingerprint,
+    }
+    _write(key, data)
 
 
 def _close_abandoned(key: str, data: dict[str, Any]) -> None:
@@ -897,16 +986,20 @@ def _read(key: str, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
     empty = {"active": False, "turns": [], "receipts": {}}
     path = _path(key)
     data: dict[str, Any] = {}
-    if path.is_file():
-        try:
-            stored = path.read_bytes()
-            if stored.startswith(b"fernet:"):
-                stored = _cipher().decrypt(stored[len(b"fernet:") :])
-            loaded = json.loads(stored)
-            if isinstance(loaded, dict):
-                data = loaded
-        except RECOVERABLE_ERRORS:
-            pass
+    stored: bytes | None
+    try:
+        stored = path.read_bytes()
+    except FileNotFoundError:
+        stored = None
+    if stored is not None:
+        # An unreadable admission is not an absent admission. In particular,
+        # an empty SQL transcript cannot authorize replay after both saves fail.
+        if stored.startswith(b"fernet:"):
+            stored = _cipher().decrypt(stored[len(b"fernet:") :])
+        loaded = json.loads(stored)
+        if not isinstance(loaded, dict):
+            raise ValueError("invalid conversation projection")
+        data = loaded
     scope = _scope(context) if context else data.get("scope")
     if not isinstance(scope, dict) or not scope.get("session_id") or not scope.get("user_id"):
         return empty
@@ -1129,6 +1222,14 @@ def _lock(key: str) -> FileLock:
 def _turn_lock(key: str, turn_id: str) -> FileLock:
     digest = hashlib.sha256(turn_id.encode()).hexdigest()
     return _lock(f"{key}.{digest}.turn")
+
+
+def _lease_binding(text: str, context: Mapping[str, Any]) -> tuple[Any, Any, str]:
+    return (
+        context.get(_REVISION_KEY),
+        context.get(_INPUT_FINGERPRINT_KEY),
+        hashlib.sha256(text.encode()).hexdigest(),
+    )
 
 
 def _turn_is_live(key: str, turn_id: str) -> bool:

@@ -91,14 +91,16 @@ def send_to_user_devices(
     data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, bool]:
     """devices: rows with push_provider, push_token (or legacy fcm_token)."""
+    from app.domain.shared_services.mobile_push_binding import normalize_push_provider
+
     fcm_tokens: List[str] = []
     for d in devices:
         tok = (d.get("push_token") or d.get("fcm_token") or "").strip()
         if not tok:
             continue
         # 极光已移除；非 FCM 设备走自建推送（见 notify_user 的离线队列入账），不在此处发。
-        provider = (d.get("push_provider") or "fcm").strip().lower()
-        if provider in ("fcm", ""):
+        provider = normalize_push_provider(d.get("push_provider"))
+        if provider == "fcm":
             fcm_tokens.append(tok)
     return {
         "fcm": send_fcm(fcm_tokens, title, body, data),

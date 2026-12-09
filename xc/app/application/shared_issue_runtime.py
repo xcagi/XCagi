@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from app.application.desktop_delivery_receipt import desktop_installation_id
 from app.application.private_mod_delivery_artifacts import (
@@ -72,7 +73,7 @@ async def _send_saved(request: Request, path: Path, row: dict[str, Any]) -> dict
         method="POST",
         payload=row["payload"],
     )
-    _save(path, dict(row, reported=True))
+    await run_in_threadpool(_save, path, dict(row, reported=True))
     return result
 
 
@@ -241,6 +242,16 @@ def _ticket_commit(
     return response
 
 
+def _read_record(path: Path, owner: str) -> dict[str, Any] | None:
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(row, dict) and row.get("owner") == owner:
+        return row
+    return None
+
+
 async def report_issue(
     request: Request,
     ticket_id: int,
@@ -251,14 +262,31 @@ async def report_issue(
     if confirmed and len(note.strip()) < 4:
         raise HTTPException(400, "请说明原问题现在的使用结果（至少4个字）")
     owner = _owner(request)
-    for saved_path, saved in _records(owner):
-        payload = saved.get("payload") or {}
+    records = await run_in_threadpool(lambda: list(_records(owner)))
+    return await _report_issue(request, ticket_id, owner, records, confirmed=confirmed, note=note)
+
+
+async def _report_issue(
+    request: Request,
+    ticket_id: int,
+    owner: str,
+    records: list[tuple[Path, dict[str, Any]]],
+    *,
+    confirmed: bool = False,
+    note: str = "",
+) -> dict[str, Any]:
+    for saved_path, candidate in records:
+        payload = candidate.get("payload") or {}
         if (
-            saved.get("ticket_id") == ticket_id
+            candidate.get("ticket_id") == ticket_id
             and payload.get("customer_confirmed") == confirmed
             and payload.get("confirmation_note") == (note.strip() if confirmed else "")
         ):
-            return await _send_saved(request, saved_path, saved)
+            # A batch snapshot only locates a receipt. Re-read the original file
+            # so another sync's acknowledgement or owner change is not overwritten.
+            saved = await run_in_threadpool(_read_record, saved_path, owner)
+            if saved is not None and saved == candidate:
+                return await _send_saved(request, saved_path, saved)
     pending = await pending_issues(request)
     issue = next((row for row in pending.get("items", []) if row.get("id") == ticket_id), None)
     if not issue or not issue.get("ready"):
@@ -300,21 +328,31 @@ async def report_issue(
         "payload": payload,
         "reported": False,
     }
-    _save(path, row)
+    # Another caller may have persisted this exact identity after our scan.
+    # Reuse that original receipt rather than replacing its durable payload.
+    saved = await run_in_threadpool(_read_record, path, owner)
+    if saved is not None:
+        if dict(saved, reported=False) != row:
+            raise HTTPException(409, "已有工单回执与当前交付身份不一致")
+        return await _send_saved(request, path, saved)
+    await run_in_threadpool(_save, path, row)
     return await _send_saved(request, path, row)
 
 
 async def report_ready_issue_identities(request: Request) -> dict[str, int]:
-
-    for path, row in list(_records(_owner(request)))[:20]:
+    owner = _owner(request)
+    records = await run_in_threadpool(lambda: list(_records(owner)))
+    for path, candidate in records[:20]:
         try:
-            await _send_saved(request, path, row)
+            row = await run_in_threadpool(_read_record, path, owner)
+            if row is not None and row == candidate:
+                await _send_saved(request, path, row)
         except _DELIVERY_ERRORS:
             continue
     pending = await pending_issues(request)
     reported = 0
     for row in pending.get("items", [])[:20]:
         if row.get("ready"):
-            await report_issue(request, int(row["id"]), confirmed=False)
+            await _report_issue(request, int(row["id"]), owner, records)
             reported += 1
     return {"reported": reported}

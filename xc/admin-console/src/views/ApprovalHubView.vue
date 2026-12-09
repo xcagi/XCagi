@@ -10,7 +10,7 @@
     <p v-if="error" class="banner-error">工单刷新失败：{{ error }}</p>
     <section v-if="!orders.length && !error" class="panel admin-card empty">{{ loading ? '正在读取共享工单…' : '当前没有共享工单' }}</section>
     <div class="admin-pane" tabindex="0" aria-label="待审批工单">
-    <details v-for="item in orders" :key="item.wo_id" class="panel admin-card work-order">
+    <details v-for="item in orders" :key="item.wo_id" class="panel admin-card work-order" @toggle="onToggleOrder(item, $event)">
       <summary class="panel-head"><strong>{{ item.wo_id }}</strong><span>{{ item.context?.actual || item.reason || '待查看' }}</span><span class="risk">{{ workOrderLabel(item.status) }}</span></summary>
       <dl class="facts">
         <dt>客户 / 租户</dt><dd>{{ item.context?.customer_user_id || item.context?.tenant_id || '—' }}</dd>
@@ -68,11 +68,15 @@ const AUDIT_LABELS: Record<string, string> = {
 }
 const orders = ref<OwnerWorkOrder[]>([])
 const trails = ref<Record<string, Trail>>({})
+const expandedOrders = new Set<string>()
+const trailVersions = new Map<string, number>()
+const MAX_TRAIL_CONCURRENCY = 3
 const loading = ref(false)
 const acting = ref(false)
 const error = ref('')
 const updatedAt = ref('')
 let refreshVersion = 0
+let unmounted = false
 let timer: ReturnType<typeof setInterval> | undefined
 
 function obj(value: unknown): Record<string, unknown> {
@@ -112,18 +116,59 @@ function timelineOf(item: OwnerWorkOrder) {
   return rows.sort((a, b) => (a.at || 0) - (b.at || 0))
 }
 
+function onToggleOrder(item: OwnerWorkOrder, event: Event) {
+  const el = event.currentTarget as HTMLDetailsElement | null
+  if (!el) return
+  if (el.open) {
+    expandedOrders.add(item.wo_id)
+    if (trails.value[item.wo_id] && ticketIdOf(item)) {
+      void loadTrail(item, false)
+    }
+  } else {
+    expandedOrders.delete(item.wo_id)
+  }
+}
+
+async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
+  if (!items.length) return
+  let nextIndex = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const current = items[nextIndex++]
+      await worker(current)
+    }
+  })
+  await Promise.all(workers)
+}
+
 async function loadTrail(item: OwnerWorkOrder, force = false) {
+  if (unmounted) return
   if (!force && trails.value[item.wo_id]?.loading) return
-  trails.value[item.wo_id] = { loading: true, error: '', audits: [], overview: null }
+  const reqVersion = (trailVersions.get(item.wo_id) || 0) + 1
+  trailVersions.set(item.wo_id, reqVersion)
+  const existing = trails.value[item.wo_id]
+  trails.value[item.wo_id] = {
+    loading: true,
+    error: '',
+    ticket: existing?.ticket,
+    audits: existing?.audits || [],
+    overview: existing?.overview ?? null,
+  }
   const trail = trails.value[item.wo_id]
   try {
     const result = await xcmaxAdminApi.fetchCustomerTicket(ticketIdOf(item))
+    if (unmounted || trailVersions.get(item.wo_id) !== reqVersion) return
     trail.ticket = obj(result.ticket)
     trail.overview = executionOverview(result.execution_overview)
     trail.audits = Array.isArray(result.audit_logs) ? result.audit_logs : []
   } catch (cause: unknown) {
+    if (unmounted || trailVersions.get(item.wo_id) !== reqVersion) return
     trail.error = cause instanceof Error ? cause.message : String(cause)
-  } finally { trail.loading = false }
+  } finally {
+    if (!unmounted && trailVersions.get(item.wo_id) === reqVersion) {
+      trail.loading = false
+    }
+  }
 }
 
 async function downloadBundle(item: OwnerWorkOrder) {
@@ -153,23 +198,30 @@ function formatTime(value: unknown) {
 }
 
 async function refresh(force = false) {
-  if (loading.value && !force) return
+  if (unmounted || (loading.value && !force)) return
   const version = ++refreshVersion
   loading.value = true
   try {
     const result = await xcmaxAdminApi.fetchOwnerWorkOrders()
-    if (version !== refreshVersion) return
+    if (unmounted || version !== refreshVersion) return
     if (!Array.isArray(result?.items)) throw new Error('共享工单响应不完整')
     orders.value = result.items
-    await Promise.all(orders.value.filter(item => trails.value[item.wo_id]).map(item => loadTrail(item, force)))
-    if (version !== refreshVersion) return
+    const activeOrderIds = new Set(orders.value.map(item => item.wo_id))
+    for (const id of Array.from(expandedOrders)) {
+      if (!activeOrderIds.has(id)) expandedOrders.delete(id)
+    }
+    const expandedToRefresh = orders.value.filter(
+      item => expandedOrders.has(item.wo_id) && Boolean(trails.value[item.wo_id]) && ticketIdOf(item) > 0,
+    )
+    await runWithConcurrency(expandedToRefresh, MAX_TRAIL_CONCURRENCY, item => loadTrail(item, force))
+    if (unmounted || version !== refreshVersion) return
     error.value = ''
     updatedAt.value = new Date().toISOString()
   } catch (cause: unknown) {
-    if (version !== refreshVersion) return
+    if (unmounted || version !== refreshVersion) return
     orders.value = []
     error.value = cause instanceof Error ? cause.message : String(cause)
-  } finally { if (version === refreshVersion) loading.value = false }
+  } finally { if (!unmounted && version === refreshVersion) loading.value = false }
 }
 
 async function decide(item: OwnerWorkOrder, decision: 'approved' | 'rejected' | 'held') {
@@ -189,7 +241,7 @@ async function decide(item: OwnerWorkOrder, decision: 'approved' | 'rejected' | 
 }
 
 onMounted(() => { void refresh(); timer = setInterval(() => { if (document.visibilityState === 'visible') void refresh() }, 30_000) })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
+onBeforeUnmount(() => { unmounted = true; refreshVersion += 1; if (timer) clearInterval(timer) })
 </script>
 
 <style scoped src="./ApprovalHubView.css"></style>

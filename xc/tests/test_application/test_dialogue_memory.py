@@ -403,7 +403,9 @@ def test_failed_transcript_write_does_not_leave_turn_in_flight(
     assert prepare_chat_turn("private message", context) is None
 
 
-def test_failed_settlement_keeps_the_turn_lock_until_receipt_is_durable(memory_dir, monkeypatch):
+def test_failed_settlement_releases_execution_but_retains_durable_replay_fence(
+    memory_dir, monkeypatch
+):
     from app.application.ai_chat import dialogue_memory as memory
 
     context = _context("settle-failure", "first")
@@ -413,10 +415,270 @@ def test_failed_settlement_keeps_the_turn_lock_until_receipt_is_durable(memory_d
         patch.setattr(memory, "_write", lambda *_: (_ for _ in ()).throw(OSError("disk")))
         with pytest.raises(OSError):
             settle_chat_turn("task", context, {"response": "done"}, "completed")
-    assert turn_status(key, "first") == "processing"
+    assert not memory._turn_is_live(key, "first")
+    replay = prepare_chat_turn("task", context)
+    assert replay["execution_state"] == "interrupted"
+    assert replay["data"]["replay"] is True
+    assert not replay["success"]
     settle_chat_turn("task", context, {"response": "done"}, "completed")
     assert turn_status(key, "first") == "completed"
     assert not memory._turn_is_live(key, "first")
+
+
+def _persist_original_result(monkeypatch, context, message, payload):
+    from app.application import task_conversation_store as history
+    from app.application.ai_chat.conversation_history import persist_chat_turn
+    from app.domain.shared_services import conversation_service
+
+    monkeypatch.setattr(conversation_service, "get_db", history.get_db)
+    monkeypatch.setattr(conversation_service, "notify_user", lambda **_: None)
+    return persist_chat_turn(
+        str(context["local_user_id"]),
+        message,
+        context,
+        payload,
+        store=conversation_service.ConversationService(),
+    )
+
+
+@pytest.mark.parametrize("sql_saved", [True, False])
+def test_turn_status_restores_only_the_original_durable_result(
+    memory_dir, monkeypatch, sql_saved
+):
+    context = _context("status-settlement-" + str(sql_saved), "original")
+    message = "原任务"
+    payload = {
+        "success": True,
+        "run_id": "status-original-run",
+        "response": "已保存原结果",
+    }
+    assert prepare_chat_turn(message, context) is None
+    if sql_saved:
+        assert (
+            _persist_original_result(monkeypatch, context, message, payload)["status"]
+            == "saved"
+        )
+    key = conversation_key(context)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            memory,
+            "_write",
+            lambda *_: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")),
+        )
+        with pytest.raises(OSError):
+            settle_chat_turn(message, context, payload, "completed")
+    assert not memory._turn_is_live(key, "original")
+    assert turn_status(key, "original") == ("completed" if sql_saved else "interrupted")
+    replay = prepare_chat_turn(message, dict(context))
+    assert replay["data"]["replay"] is True
+    if sql_saved:
+        assert replay["run_id"] == "status-original-run"
+        assert replay["response"] == "已保存原结果"
+    else:
+        assert not replay["success"]
+
+
+def test_turn_status_defers_original_sql_recovery_while_storage_is_unavailable(
+    memory_dir, monkeypatch
+):
+    import sqlite3
+
+    context = _context("status-unavailable", "original")
+    message = "原任务"
+    payload = {
+        "success": True,
+        "run_id": "status-original-run",
+        "response": "已保存原结果",
+    }
+    assert prepare_chat_turn(message, context) is None
+    assert (
+        _persist_original_result(monkeypatch, context, message, payload)["status"]
+        == "saved"
+    )
+    key = conversation_key(context)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            memory, "_write", lambda *_: (_ for _ in ()).throw(OSError(errno.EIO, "io"))
+        )
+        with pytest.raises(OSError):
+            settle_chat_turn(message, context, payload, "completed")
+    projection = memory._path(key)
+    original_bytes = projection.read_bytes()
+    snapshot = memory.task_conversation_store.memory_snapshot
+
+    def unavailable(**kwargs):
+        if kwargs.get("include_messages"):
+            raise sqlite3.OperationalError("database is locked")
+        return snapshot(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory.task_conversation_store, "memory_snapshot", unavailable)
+        for _ in range(2):
+            assert turn_status(key, "original") == "unknown"
+        assert projection.read_bytes() == original_bytes
+    assert turn_status(key, "original") == "completed"
+    assert (
+        memory.stored_turn_receipt(context, "original")["payload"]["run_id"]
+        == "status-original-run"
+    )
+
+
+def test_turn_status_keeps_a_live_admission_processing(memory_dir, monkeypatch):
+    context = _context("status-live", "original")
+    message = "原任务"
+    assert prepare_chat_turn(message, context) is None
+    payload = {
+        "success": True,
+        "run_id": "status-original-run",
+        "response": "已保存原结果",
+    }
+    assert (
+        _persist_original_result(monkeypatch, context, message, payload)["status"]
+        == "saved"
+    )
+    key = conversation_key(context)
+    original_bytes = memory._path(key).read_bytes()
+    assert turn_status(key, "original") == "processing"
+    assert memory._turn_is_live(key, "original")
+    assert memory._path(key).read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize("failure", ["enospc", "eio", "sql_busy", "after_replace", "read"])
+def test_failed_settlement_recovers_only_original_sql_receipt(memory_dir, monkeypatch, failure):
+    import sqlite3
+
+    from filelock import FileLock
+
+    context = _context("settle-sql-" + failure, "original")
+    message = "处理原任务"
+    assert prepare_chat_turn(message, context) is None
+    key = conversation_key(context)
+    payload = {"success": True, "run_id": "original-run", "response": "原结果已完成"}
+    assert _persist_original_result(monkeypatch, context, message, payload)["status"] == "saved"
+    original_write = memory._write
+
+    def fail_write(*args, **kwargs):
+        if failure == "after_replace":
+            original_write(*args)
+        if failure == "sql_busy":
+            raise sqlite3.OperationalError("database is locked")
+        raise OSError(errno.ENOSPC if failure == "enospc" else errno.EIO, "injected")
+
+    with monkeypatch.context() as patch:
+        if failure == "read":
+            patch.setattr(memory.task_conversation_store, "memory_snapshot", fail_write)
+        else:
+            patch.setattr(memory, "_write", fail_write)
+        with pytest.raises((OSError, sqlite3.OperationalError)):
+            settle_chat_turn(message, context, payload, "completed")
+    assert not memory._turn_is_live(key, "original")
+    assert payload["turn_persistence"]["retry"] == "read_only"
+    with FileLock(memory._turn_lock(key, "original").lock_file).acquire(timeout=0):
+        pass
+    if failure == "enospc":
+        fresh = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json,sys; from app.application.ai_chat.dialogue_memory import prepare_chat_turn; "
+                "print(json.dumps(prepare_chat_turn(sys.argv[1],json.loads(sys.argv[2]))))",
+                message,
+                json.dumps(context),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        assert json.loads(fresh.stdout)["run_id"] == "original-run"
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(prepare_chat_turn, message, dict(context))
+        second = executor.submit(prepare_chat_turn, message, dict(context))
+        for future in (first, second):
+            replay = future.result(timeout=10)
+            assert replay["data"]["replay"] is True
+            assert replay["execution_state"] == "completed"
+            assert replay["run_id"] == "original-run"
+            assert replay["response"] == "原结果已完成"
+    assert prepare_chat_turn("不同输入", dict(context))["error_code"] == "TURN_INPUT_CONFLICT"
+    assert memory.stored_turn_receipt(context, "original")["payload"]["run_id"] == "original-run"
+    assert turn_status(key, "original") == "completed"
+
+
+def test_failed_settlement_recovery_remains_unknown_while_sql_unavailable(memory_dir, monkeypatch):
+    import sqlite3
+
+    context = _context("settle-unavailable", "original")
+    message = "原任务"
+    assert prepare_chat_turn(message, context) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "_write", lambda *_: (_ for _ in ()).throw(OSError(errno.EIO, "io")))
+        with pytest.raises(OSError):
+            settle_chat_turn(message, context, {"response": "done"}, "completed")
+    snapshot = memory.task_conversation_store.memory_snapshot
+
+    def unavailable(**kwargs):
+        if kwargs.get("include_messages"):
+            raise sqlite3.OperationalError("database is locked")
+        return snapshot(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory.task_conversation_store, "memory_snapshot", unavailable)
+        for _ in range(3):
+            replay = prepare_chat_turn(message, dict(context))
+            assert replay["execution_state"] == "unknown"
+            assert replay["requires_reconciliation"]
+            assert replay["retryable"] is False
+    assert prepare_chat_turn(message, context)["execution_state"] == "interrupted"
+
+
+def test_other_input_cannot_release_original_lease_during_read_failure(memory_dir, monkeypatch):
+    context = _context("settle-other", "original")
+    assert prepare_chat_turn("原消息", context) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "_read", lambda *_: (_ for _ in ()).throw(OSError(errno.EIO, "io")))
+        with pytest.raises(OSError):
+            settle_chat_turn("其他消息", context, {"response": "wrong"}, "completed")
+    assert memory._turn_is_live(conversation_key(context), "original")
+
+
+@pytest.mark.parametrize("changed", [{"tenant_id": 2}, {"mod_id": "other"}])
+def test_sql_settlement_recovery_does_not_cross_scope(memory_dir, monkeypatch, changed):
+    context = _context("settle-scope", "original", mod_id="erp")
+    message = "原消息"
+    assert prepare_chat_turn(message, context) is None
+    other = {**context, **changed}
+    memory.bind_chat_turn_context(message, other)
+    _persist_original_result(
+        monkeypatch, other, message, {"success": True, "response": "其他作用域"}
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "_write", lambda *_: (_ for _ in ()).throw(OSError(errno.EIO, "io")))
+        with pytest.raises(OSError):
+            settle_chat_turn(message, context, {"response": "原结果"}, "completed")
+    replay = prepare_chat_turn(message, context)
+    assert replay["execution_state"] == "interrupted"
+    assert "其他作用域" not in replay["response"]
+
+
+def test_deleted_conversation_cannot_restore_failed_settlement(memory_dir, monkeypatch):
+    from app.domain.shared_services.conversation_service import ConversationRevisionError
+
+    context = _context("settle-deleted", "original")
+    assert prepare_chat_turn("原消息", context) is None
+    _persist_original_result(
+        monkeypatch, context, "原消息", {"success": True, "response": "旧结果"}
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "_write", lambda *_: (_ for _ in ()).throw(OSError(errno.EIO, "io")))
+        with pytest.raises(OSError):
+            settle_chat_turn("原消息", context, {"response": "旧结果"}, "completed")
+    assert memory.task_conversation_store.delete_session(session_id="settle-deleted", user_id=1)
+    with pytest.raises(ConversationRevisionError):
+        prepare_chat_turn("原消息", context)
+    with pytest.raises(ConversationRevisionError):
+        memory.stored_turn_receipt(context, "original")
+    assert not memory._turn_is_live(conversation_key(context), "original")
 
 
 def test_two_live_processes_replay_processing_then_the_durable_receipt(memory_dir):
