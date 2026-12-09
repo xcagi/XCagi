@@ -1747,6 +1747,10 @@ body.page-contact .contact-channels-section {
   gap: 32px;
   align-items: start;
 }
+/* 首页页脚为固定回顶按钮留出安全区；宽屏已有的外侧留白可抵扣。 */
+body[data-page="index"] .footer-inner {
+  padding-right: max(var(--container-gutter), calc(max(86px, env(safe-area-inset-right, 0px) + 72px) - max(0px, (100% - var(--container-max)) / 2)));
+}
 .footer-copy,
 .footer-meta {
   color: rgba(255, 255, 255, 0.66);
