@@ -513,11 +513,12 @@ const ensureSidebarExpandedForTutorial = () => {
 
 const scheduleSidebarAutoCollapse = () => {
   clearSidebarCollapseTimer()
-  if (document.documentElement.classList.contains('xcagi-electron')) return
+  // The administrator needs a stable navigation surface across routes and idle periods.
+  if (adminConsoleSpa || document.documentElement.classList.contains('xcagi-electron')) return
   if (isAnyTutorialActive.value) return
   if (!isSidebarFeatureEnabled.value || sidebarCollapsed.value) return
   sidebarCollapseTimer = window.setTimeout(() => {
-    if (document.documentElement.classList.contains('xcagi-electron') || isAnyTutorialActive.value) return
+    if (adminConsoleSpa || document.documentElement.classList.contains('xcagi-electron') || isAnyTutorialActive.value) return
     sidebarCollapsed.value = true
   }, SIDEBAR_INACTIVITY_MS)
 }
@@ -542,7 +543,7 @@ const onSidebarMouseEnter = () => {
 }
 
 const onHoverTriggerEnter = () => {
-  if (!isSidebarFeatureEnabled.value || !sidebarCollapsed.value) return
+  if (adminConsoleSpa || !isSidebarFeatureEnabled.value || !sidebarCollapsed.value) return
   clearSidebarHoverTimer()
   sidebarHoverTimer = window.setTimeout(() => {
     sidebarCollapsed.value = false
@@ -557,6 +558,13 @@ const onHoverTriggerLeave = () => {
 const onHoverTriggerClick = () => {
   clearSidebarHoverTimer()
   sidebarCollapsed.value = false
+  if (adminConsoleSpa) {
+    const key = workspaceCommandStorageKey()
+    if (key) {
+      const prefs = readWorkspaceCommandPreferences(key)
+      writeWorkspaceCommandPreferences(key, { ...prefs, sidebarCollapsed: false })
+    }
+  }
   scheduleSidebarAutoCollapse()
 }
 
@@ -572,6 +580,7 @@ const onViewportChange = (event) => {
     stopSidebarResize()
     return
   }
+  if (adminConsoleSpa) restoreWorkspaceSidebarPreference()
   scheduleSidebarAutoCollapse()
 }
 

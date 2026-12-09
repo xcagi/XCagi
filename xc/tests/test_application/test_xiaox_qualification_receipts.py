@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import httpx
 import pytest
 
 from app.application.agent_runtime import configuration
@@ -137,3 +138,38 @@ def test_generated_terminal_requires_original_settled_proof(account, unresolved_
         assert status["qualification"] == "failed" and status["retry_required"] is True
         assert json.loads(attempt.read_text())["pending_request_id"] is None
     assert len(account.attempts) == 1  # A terminal receipt never substitutes for qualification.
+
+
+
+@pytest.mark.parametrize(
+    ("http_status", "reason"),
+    [(401, "access_denied"), (403, "access_denied"), (404, "not_found"), (502, "read_unavailable")],
+)
+def test_receipt_read_failure_exposes_only_safe_diagnostic(
+    account, unresolved_receipt, monkeypatch, http_status, reason
+):
+    from app.application.agent_runtime.runtime_error_surface import public_runtime_failure
+
+    settings, attempt = unresolved_receipt
+    previous = json.loads(attempt.read_text())
+    original = attempt.read_bytes()
+
+    def respond(request):
+        assert request.method == "GET"
+        return httpx.Response(http_status, json={"detail": "PRIVATE provider detail"})
+
+    monkeypatch.setattr(
+        configuration, "httpx_sync_client",
+        lambda **kwargs: httpx.Client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    diagnostic = {}
+    assert configuration._check_qualification_receipt(
+        settings.route, previous, diagnostic=diagnostic
+    ) == previous
+    assert diagnostic == {"reason": reason}
+    failure = configuration._qualification_failure(previous, receipt_problem=reason)
+    assert failure.receipt_problem == reason
+    projected = public_runtime_failure(failure)
+    assert projected["receipt_problem"] == reason
+    assert "PRIVATE" not in str(projected)
+    assert attempt.read_bytes() == original and len(account.attempts) == 1

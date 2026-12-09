@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { deferred, installStartupReadinessMocks } from './startup-readiness-fixture'
 import { isFullStack } from './helpers'
 
@@ -155,4 +156,53 @@ test.describe('Sidebar handoff real layout', () => {
     await test.info().attach('web-settings-final', { body: await page.screenshot(), contentType: 'image/png' })
   })
 
+})
+
+test('sidebar footer keeps complete version badges within narrow widths', async ({ page }) => {
+  // Isolate the layout from login and release services, using the production CSS.
+  const css = [
+    '../src/styles/css/base.css',
+    '../src/styles/css/components/sidebar.css',
+    '../src/components/Sidebar.css',
+  ].map(path => readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n')
+  await page.setContent(`<style>${css}</style>
+    <div class="sidebar" style="height:500px">
+      <nav class="sidebar-menu"></nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-status-mods-row">
+          <div class="status-indicator">
+            <button class="runtime-health-button"><span class="status-dot"></span>
+              <span class="runtime-health-labels"><span>系统正常</span><time>最近检测 12:00</time></span>
+            </button>
+            <span class="sidebar-update-chip is-info">新版本 v1.0.1.1 已推送</span>
+            <span class="sidebar-update-chip is-warn">授权同步待确认</span>
+          </div>
+          <div class="sidebar-footer-meta"><span class="sidebar-version-chip">v1.0.1.0</span></div>
+        </div>
+      </div>
+    </div>`)
+  const sidebar = page.locator('.sidebar')
+  const badges = sidebar.locator('.sidebar-update-chip')
+  await expect(badges.first()).toHaveText('新版本 v1.0.1.1 已推送')
+  for (const width of [156, 180, 236, 280]) {
+    await sidebar.evaluate((el, value) => el.style.setProperty('--sidebar-width', value + 'px'), width)
+    const result = await badges.evaluateAll(nodes => nodes.map(node => {
+      const footer = node.closest('.sidebar-footer')!.getBoundingClientRect()
+      const box = node.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const rects = Array.from(range.getClientRects())
+      return {
+        withinFooter: box.left >= footer.left - 1 && box.right <= footer.right + 1,
+        completeText: rects.length > 0 && rects.every(rect =>
+          rect.left >= box.left - 1 && rect.right <= box.right + 1 &&
+          rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1),
+        noHorizontalOverflow: node.scrollWidth <= node.clientWidth + 1,
+      }
+    }))
+    expect(result, `sidebar width ${width}px`).toEqual([
+      { withinFooter: true, completeText: true, noHorizontalOverflow: true },
+      { withinFooter: true, completeText: true, noHorizontalOverflow: true },
+    ])
+  }
 })

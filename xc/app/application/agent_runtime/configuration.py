@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from app.application.agent_runtime.model_feedback import RoutingScope
 
 from app.application.agent_runtime.runtime_error_surface import (
+    _QUALIFICATION_ERRORS as _QUALIFICATION_ERRORS,
+    _RECEIPT_PROBLEMS as _RECEIPT_PROBLEMS,
     public_runtime_failure as public_runtime_failure,
 )
 from app.application.market_llm.authentication import validate_demo_destination
@@ -47,43 +49,20 @@ from app.utils.path_io.path_utils import get_desktop_state_dir
 
 _ROUTE_READ_ATTEMPTS = 3
 
-_QUALIFICATION_ERRORS = {
-    "runtime_qualification_required": "当前路由的运行验收尚未完成。",
-    "runtime_qualification_failed": "当前模型尚未通过独立运行验收。",
-    "runtime_qualification_unavailable": "本机 Xiaox 运行组件不可用，请检查安装。",
-    "runtime_qualification_evidence_missing": "模型的流式、工具、压缩或恢复检查尚未全部通过。",
-    "runtime_qualification_config_invalid": "本机运行验收目录无效，请检查私有数据目录。",
-    "runtime_qualification_limit": "运行验收已达到调用或响应上限。",
-    "runtime_qualification_interrupted": "上次运行验收已中断，调用结果尚未核清，请确认后重新验收。",
-    "runtime_host_changed": "验收期间本机版本已变化，请重启应用后重新验收。",
-    "runtime_billing_evidence_missing": "无法核对模型计费回执，请检查平台模型计费配置。",
-    "runtime_usage_evidence_missing": "模型未返回有效用量，请检查网关的用量回执。",
-    "runtime_network_denial_unverified": "模型出口访问限制未通过检查，请检查本机运行组件。",
-    "runtime_upstream_attempts_unverified": "无法核实固定上游且关闭备用路由，请检查模型网关配置。",
-    "runtime_stream_evidence_missing": "模型未通过 Responses 流式协议检查。",
-    "runtime_model_identity_mismatch": "模型响应标识与已保存的上游配置不一致。",
-    "runtime_model_response_failed": "模型响应失败，请检查已保存的模型配置。",
-    "runtime_model_probe_failed": "模型验收请求未完成，请检查模型网关连接。",
-    "runtime_model_quota_exhausted": "当前模型供应商的用量额度已用尽。",
-    "runtime_qualification_receipt_pending": "后台正在核对原模型验收请求，保留原请求及用量记录。",
-    "runtime_qualification_receipt_unknown": "原模型验收到达对账时限，终态仍待确认，原请求已保留。",
-    "runtime_qualification_receipt_unavailable": "原验收请求已结束，缺少可用于验收的完整执行证据。",
-    "runtime_probe_turn_failed": "固定执行器未完成工具调用或原任务恢复检查。",
-    "runtime_vision_probe_failed": "当前模型未完成图片验收请求。",
-    "runtime_vision_evidence_missing": "当前模型未通过图片识别验收。",
-    "runtime_probe_receipt_missing": "无法核验隔离测试的实际操作回执。",
-}
-
-
 class RuntimeSetupError(RuntimePolicyError):
-    def __init__(self, code: str, message: str, *, checks: dict | None = None):
+    def __init__(
+        self, code: str, message: str, *, checks: dict | None = None, receipt_problem: str = ""
+    ):
         self.code = code
         self.checks = checks or {}
+        self.receipt_problem = receipt_problem if receipt_problem in _RECEIPT_PROBLEMS else ""
         self.public_message = message
         super().__init__(message)
 
 
-def _qualification_failure(result: dict, *, retry_hint: str | None = None) -> RuntimeSetupError:
+def _qualification_failure(
+    result: dict, *, retry_hint: str | None = None, receipt_problem: str = ""
+) -> RuntimeSetupError:
     code = result.get("error_code")
     if not isinstance(code, str) or code not in _QUALIFICATION_ERRORS:
         code = "runtime_qualification_required"
@@ -104,20 +83,29 @@ def _qualification_failure(result: dict, *, retry_hint: str | None = None) -> Ru
     )
     return RuntimeSetupError(
         code,
-        _QUALIFICATION_ERRORS[code] + hint,
+        _QUALIFICATION_ERRORS[code] + _RECEIPT_PROBLEMS.get(receipt_problem, "") + hint,
         checks=checks,
+        receipt_problem=receipt_problem,
     )
 
 
-def _check_qualification_receipt(route: ModelRoute, previous: dict) -> dict:
+def _check_qualification_receipt(
+    route: ModelRoute, previous: dict, *, diagnostic: dict | None = None
+) -> dict:
     """Refresh an unresolved setup attempt only through its original receipt key."""
+
+    def unresolved(reason: str, receipt: dict) -> dict:
+        if diagnostic is not None:
+            diagnostic["reason"] = reason
+        return receipt
+
     key = previous.get("pending_request_id")
     if (
         route.gateway_kind != "market"
         or not isinstance(key, str)
         or not re.fullmatch(r"[a-f0-9]{32}", key)
     ):
-        return previous
+        return unresolved("invalid_binding", previous)
     url = httpx.URL(route.base_url)
     prefix = url.raw_path.rstrip(b"/").removesuffix(b"/v1")
     url = url.copy_with(raw_path=prefix + f"/api/llm/chat/requests/{key}".encode())
@@ -131,13 +119,37 @@ def _check_qualification_receipt(route: ModelRoute, previous: dict) -> dict:
             response = client.get(url, headers={"Authorization": f"Bearer {route.token()}"})
             response.raise_for_status()
             payload = response.json()
-    except (httpx.HTTPError, ValueError):
-        return pending
-    if not isinstance(payload, dict) or payload.get("client_request_id") != key:
-        return pending
+    except httpx.TimeoutException:
+        return unresolved("read_timeout", pending)
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in {401, 403}:
+            reason = "access_denied"
+        elif status == 404:
+            reason = "not_found"
+        elif status >= 500:
+            reason = "read_unavailable"
+        else:
+            reason = "invalid_response"
+        return unresolved(reason, pending)
+    except httpx.HTTPError:
+        return unresolved("read_unavailable", pending)
+    except ValueError:
+        return unresolved("invalid_response", pending)
+    if not isinstance(payload, dict):
+        return unresolved("invalid_response", pending)
+    if payload.get("client_request_id") != key:
+        return unresolved("identity_mismatch", pending)
     # A status label alone (including a legacy age-derived failure) is not a receipt.
-    if payload.get("state") != "completed":
-        return pending
+    state = payload.get("state")
+    if state != "completed":
+        if state in ("processing", "settling"):
+            reason = state
+        elif state == "not_found":
+            reason = "not_found"
+        else:
+            reason = "terminal_unverified"
+        return unresolved(reason, pending)
     rejection = payload.get("rejection")
     if isinstance(rejection, dict):
         if rejection.get("code") not in (
@@ -154,7 +166,7 @@ def _check_qualification_receipt(route: ModelRoute, previous: dict) -> dict:
                 "billing_status": "byok" if route.key_source == "user_override" else "released",
             }.items()
         ):
-            return pending
+            return unresolved("proof_unverified", pending)
     else:
         from app.infrastructure.xiaox.model_gateway import response_usage
         from app.infrastructure.xiaox.qualification import _market_receipt, _QualificationError
@@ -166,11 +178,11 @@ def _check_qualification_receipt(route: ModelRoute, previous: dict) -> dict:
             or terminal.get("model") != route.response_model
             or response_usage(terminal) is None
         ):
-            return pending
+            return unresolved("proof_unverified", pending)
         try:
             _market_receipt(terminal, route, key)
         except _QualificationError:
-            return pending
+            return unresolved("proof_unverified", pending)
     quota = isinstance(rejection, dict) and rejection["code"] == "CODEX_UPSTREAM_QUOTA_EXHAUSTED"
     return {
         **previous,
@@ -354,10 +366,13 @@ def _qualified_settings(
             if previous.get("pending_request_id") and not _attempt_binding_changed(
                 previous, settings
             ):
-                current = _check_qualification_receipt(route, previous)
+                diagnostic: dict[str, str] = {}
+                current = _check_qualification_receipt(route, previous, diagnostic=diagnostic)
                 if current != previous:
                     _write_private(attempt, json.dumps(current))
-                raise _qualification_failure(current, retry_hint=retry_hint)
+                raise _qualification_failure(
+                    current, retry_hint=retry_hint, receipt_problem=diagnostic.get("reason", "")
+                )
             if (
                 previous
                 and not retry
@@ -812,12 +827,19 @@ def _runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
             ):
                 return status
             if previous:
+                diagnostic: dict[str, str] = {}
                 if previous.get("pending_request_id") and settings.route is not None:
-                    current = _check_qualification_receipt(settings.route, previous)
+                    current = _check_qualification_receipt(
+                        settings.route, previous, diagnostic=diagnostic
+                    )
                     if current != previous:
                         _write_private(attempt, json.dumps(current))
                     previous = current
-                failure = _qualification_failure(previous)
+                failure = _qualification_failure(
+                    previous, receipt_problem=diagnostic.get("reason", "")
+                )
+                if failure.receipt_problem:
+                    status["receipt_problem"] = failure.receipt_problem
                 state = "interrupted" if previous.get("state") == "interrupted" else "failed"
                 if previous.get("pending_request_id"):
                     state = (
