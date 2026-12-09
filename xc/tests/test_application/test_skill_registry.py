@@ -12,6 +12,7 @@ from app.application.skills.skill_registry import (
     load_skills,
     match_skills,
     skill_rules,
+    skill_rule_selection,
 )
 
 
@@ -183,3 +184,31 @@ def test_oversized_explicit_skill_does_not_fall_back_to_automatic_match(monkeypa
     skills = [Skill("long", "", (), "字" * 1501), Skill("short", "", ("inventory",), "guidance")]
     with pytest.raises(SkillSelectionError, match="不能完整加载"):
         skill_rules("/skill long inventory", skills)
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_registered_manual_skill_with_spaces_is_reachable_without_matching_other_triggers(tmp_path, quote):
+    write_skill(tmp_path, "manual", "name: inventory check\nmanual_only: true\ntriggers: stock", "manual")
+    write_skill(tmp_path, "short", "name: inventory\ntriggers: stock", "automatic")
+    skills = load_skills([tmp_path])
+    assert skill_rules(f"/skill {quote}Inventory Check{quote} stock user's question", skills) == [
+        "技能「inventory check」：manual"
+    ]
+    assert skill_rules("/skill inventory check", skills) == ["技能「inventory」：automatic"]
+    assert skill_rules("stock", skills) == ["技能「inventory」：automatic"]
+    with pytest.raises(SkillSelectionError):
+        skill_rules(f"/skill {quote}inventory check stock", skills)
+
+
+def test_selection_reports_each_complete_truncated_and_omitted_rule_at_its_actual_budget():
+    skills = [Skill(f"s{i}", "", ("库存",), "甲" * 1499 + "终") for i in range(5)]
+    rules, selection = skill_rule_selection("库存", skills)
+    assert sum(map(len, rules)) == 6000
+    assert [row["status"] for row in selection] == ["complete"] * 3 + ["truncated", "omitted"]
+    assert [row["included_chars"] for row in selection] == [1500, 1500, 1500, 1472, 0]
+    assert rules[-1].endswith("甲") and "终" not in rules[-1]
+
+
+def test_literal_quoted_registered_name_keeps_its_previous_meaning():
+    skills = [Skill("x", "", (), "plain"), Skill("'x'", "", (), "literal")]
+    assert skill_rules("/skill 'x'", skills) == ["技能「'x'」：literal"]
