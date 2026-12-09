@@ -91,7 +91,9 @@ def record_runtime_request_result(
             run.error = str(result.get("error") or "运行未能启动")
             run.final_output["xiaox_result"] = copy.deepcopy(result)
             run.add_event(
-                "runtime.execution.uncertain" if uncertain_execution else "runtime.admission.failed",
+                "runtime.execution.uncertain"
+                if uncertain_execution
+                else "runtime.admission.failed",
                 run.error,
                 {"error_code": result.get("error_code")},
             )
@@ -116,7 +118,9 @@ def record_runtime_request_result(
     # Observe the final SQL payload after the request acknowledgement, not an
     # earlier terminal snapshot whose digest the acknowledgement would change.
     if isinstance(store.repository, SQLAlchemyAgentRunRepository):
-        from app.application.agent_orchestrator.run_knowledge import record_terminal_learning_feedback
+        from app.application.agent_orchestrator.run_knowledge import (
+            record_terminal_learning_feedback,
+        )
 
         record_terminal_learning_feedback(committed)
 

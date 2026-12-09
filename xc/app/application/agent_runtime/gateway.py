@@ -70,9 +70,7 @@ logger = logging.getLogger(__name__)
 _GATEWAY_OPERATIONAL_ERRORS = RECOVERABLE_ERRORS + (SQLAlchemyTimeoutError,)
 
 
-def _log_gateway_failure(
-    stage: str, error: Exception, *, run_id: str, admitted: bool
-) -> str:
+def _log_gateway_failure(stage: str, error: Exception, *, run_id: str, admitted: bool) -> str:
     # Never log exception messages, SQL parameters, model credentials or user goals.
     kind = (
         "database_pool_timeout"
@@ -88,6 +86,7 @@ def _log_gateway_failure(
         run_id,
     )
     return kind
+
 
 _CONTEXT_COMPARISON = (
     "user_id",
