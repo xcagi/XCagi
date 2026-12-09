@@ -177,3 +177,68 @@ def test_snapshot_uses_native_safe_loader_when_available(monkeypatch):
     redact_snapshot('- text: "public"', [])
     redact_snapshot('- text: "with\ttab"', [])
     assert used == [native_loader, yaml.SafeLoader]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ['row "订单 000123 供应商 ACCT-042-X 商品编号 SKU-1"', "text true", "button OK"],
+        ["yes", "no", "true", "null", "on", "off", 'textbox "[redacted]"', 'button "确认"'],
+        ['text "😀 Café"', 'row "quoted: detail"', "row " + "x" * 78],
+    ],
+)
+def test_native_flat_role_emitter_matches_historical_bytes(monkeypatch, rows):
+    snapshot = yaml.safe_dump(rows, allow_unicode=True)
+    output = redact_snapshot(snapshot, ["ACCT-042-X", "OK"])
+    monkeypatch.delattr(yaml, "CSafeDumper", raising=False)
+    assert redact_snapshot(snapshot, ["ACCT-042-X", "OK"]) == output
+
+
+@pytest.mark.asyncio
+async def test_large_redaction_cancellation_keeps_cpu_slots_until_work_finishes(monkeypatch):
+    import asyncio
+    import threading
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.infrastructure.browser import snapshot as mod
+
+    body = "- row public\n" * 1000
+    page = MagicMock()
+    page.frames = []
+    page.locator.return_value.aria_snapshot = AsyncMock(return_value=body)
+    release = threading.Event()
+    running = 0
+    peak = 0
+    both_started = threading.Event()
+    lock = threading.Lock()
+
+    def slow(value, _):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+            if running == 2:
+                both_started.set()
+        try:
+            assert release.wait(5)
+            return "sanitized"
+        finally:
+            with lock:
+                running -= 1
+
+    monkeypatch.setattr(mod, "redact_snapshot", slow)
+    first = [asyncio.create_task(mod.redacted_page_snapshot(page, timeout=5000)) for _ in range(2)]
+    try:
+        assert await asyncio.to_thread(both_started.wait, 2)
+        for task in first:
+            task.cancel()
+        assert all(
+            isinstance(v, asyncio.CancelledError)
+            for v in await asyncio.gather(*first, return_exceptions=True)
+        )
+        with pytest.raises(TimeoutError):
+            await mod.redacted_page_snapshot(page, timeout=30)
+        assert peak == 2
+    finally:
+        release.set()
+    assert await mod.redacted_page_snapshot(page, timeout=1000) == "sanitized"

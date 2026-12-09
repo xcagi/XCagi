@@ -6,8 +6,11 @@ Arbitrary page text is still untrusted and may contain other sensitive informati
 
 from __future__ import annotations
 
+import asyncio
 import re
+import threading
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import yaml
@@ -16,6 +19,12 @@ from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 _MAX_RAW_CHARS = 120_000
 _MAX_VALUE_CHARS = 131_072
 _MAX_VALUES = 2_000
+# Large pages share two CPU slots across worker event loops. The executor never
+# receives more work than it can run, even after a caller times out or disconnects.
+_REDACTION_SLOTS = threading.BoundedSemaphore(2)
+_REDACTION_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="xcagi-snapshot")
+_FLAT_ROLE = re.compile(r'[a-z][a-z0-9]*(?: [A-Za-z0-9 "\[\]_.()\-\u4e00-\u9fff]+)?')
+_INLINE_REDACTION_CHARS = 8_192
 EDITABLE_SELECTOR = "input, select, textarea, [contenteditable]"
 SCREENSHOT_MASK_SELECTOR = EDITABLE_SELECTOR + ", iframe, frame, object, embed"
 _EDITABLE_ROLE = re.compile(r"^(?:textbox|searchbox|combobox|spinbutton|slider)(?:\s|$)")
@@ -116,14 +125,32 @@ def redact_snapshot(snapshot: str, values: list[str]) -> str:
     try:
         # LibYAML accelerates node composition without constructing page objects.
         # The Python parser rejects some unquoted tabs that LibYAML accepts;
-        # preserve that validation, and keep the existing serializer unchanged.
+        # preserve that validation regardless of emitter selection.
         loader = (
             yaml.SafeLoader if "\t" in snapshot else getattr(yaml, "CSafeLoader", yaml.SafeLoader)
         )
         tree = yaml.compose(snapshot, Loader=loader)
-        return (
-            yaml.safe_dump(scrub(tree), allow_unicode=True, sort_keys=False).strip() if tree else ""
-        )
+        if tree is None:
+            return ""
+        clean = scrub(tree)
+        dumper = yaml.SafeDumper
+        native = getattr(yaml, "CSafeDumper", None)
+        # Short plain role rows have identical block-scalar spelling in both
+        # emitters. Keep the historical emitter for wrapping, exotic Unicode,
+        # mappings, multiline text and other shapes that affect line filtering.
+        if (
+            native
+            and isinstance(clean, list)
+            and all(
+                isinstance(row, str)
+                and len(row) <= 72
+                and not row.endswith(" ")
+                and _FLAT_ROLE.fullmatch(row)
+                for row in clean
+            )
+        ):
+            dumper = native
+        return yaml.dump(clean, Dumper=dumper, allow_unicode=True, sort_keys=False).strip()
     except yaml.YAMLError:
         raise ValueError("browser_snapshot_privacy_invalid") from None
 
@@ -195,7 +222,21 @@ async def redacted_page_snapshot(page: Any, *, timeout: float) -> str:
                 values, await frame.locator(EDITABLE_SELECTOR).evaluate_all(_FORM_VALUES)
             )
 
-    await collect()
-    snapshot = await page.locator("body").aria_snapshot(timeout=timeout)
-    await collect()
-    return redact_snapshot(snapshot, list(values))
+    async with asyncio.timeout(timeout / 1000 if timeout > 0 else None):
+        await collect()
+        snapshot = await page.locator("body").aria_snapshot(timeout=timeout)
+        await collect()
+        if len(snapshot) > _MAX_RAW_CHARS:
+            raise ValueError("browser_snapshot_privacy_limit")
+        if len(snapshot) + sum(map(len, values)) < _INLINE_REDACTION_CHARS:
+            return redact_snapshot(snapshot, list(values))
+        while not _REDACTION_SLOTS.acquire(blocking=False):
+            await asyncio.sleep(0.01)
+        try:
+            job = _REDACTION_EXECUTOR.submit(redact_snapshot, snapshot, list(values))
+        except BaseException:
+            _REDACTION_SLOTS.release()
+            raise
+        # Use the actual worker's completion, never the cancelled asyncio waiter.
+        job.add_done_callback(lambda _: _REDACTION_SLOTS.release())
+        return await asyncio.wrap_future(job)
