@@ -350,8 +350,9 @@ def test_public_solution_distinguishes_verified_items_from_company_owned_gaps():
     assert "**1. 同步网店库存**" in reply
     assert "输入：订单" in reply and "验收标准：库存差额为零" in reply
     assert "需求依据：" not in reply and "能力：库存管理" not in reply
-    assert "正式报价前由小X和修茈科技技术团队评估" in reply
-    assert "暂不列入已核实安装清单" in reply
+    assert "拟补充能力：三店库存同步" in reply
+    assert "不足部分按本环节的工作、产出及验收标准定制" in reply
+    assert "未核实的能力不列入安装清单" in reply
     assert "您只需确认最终范围、报价与授权" in reply
     assert "请核对是否可用现有配置" not in reply
 
@@ -440,3 +441,60 @@ def test_budget_shorthand_and_revision(requirement, expected):
     from modstore_server.solution_manifest import _budget_amount
 
     assert _budget_amount(requirement) == Decimal(expected)
+
+
+def test_semantic_composition_keeps_multiple_system_mods_and_explicit_gap(catalogue):
+    from modstore_server.solution_manifest import semantic_requirements, workflow_reply
+
+    questions = ["打通仓库、采购和财务，再按公司规则生成利润分析。"]
+    plan = {"context_sources": [], "steps": [{
+        "action": "关联入库、采购和财务记录，按利润规则汇总",
+        "input": "采购单、库存流水及财务明细", "output": "利润分析表",
+        "acceptance": "每笔记录可追溯，合计金额一致",
+        "search_terms": ["xcagi-wms", "procurement-test", "finance-test", "客户利润计算规则"],
+        "sources": [1], "requires": [],
+    }]}
+    requirements = semantic_requirements(questions, json.dumps(plan, ensure_ascii=False))
+    draft = build_solution_manifest(catalogue, requirements)
+    items = draft["steps"][0]["items"]
+    assert [item["package_id"] for item in items if item["status"] == "ready"] == [
+        "xcagi-wms", "procurement-test", "finance-test",
+    ]
+    assert items[-1] == {"kind": "custom", "status": "pending_custom", "name": "客户利润计算规则"}
+    reply = workflow_reply(draft, db=catalogue, requirements=requirements)
+    assert "组合实现候选" in reply and "拟补充能力：客户利润计算规则" in reply
+    assert "¥3000.00" in reply
+    assert "MXE1-" not in reply
+
+
+def test_public_capability_projection_does_not_offer_private_or_source_only_install(catalogue, monkeypatch, tmp_path):
+    from modstore_server import solution_capabilities as caps
+    from modstore_server.solution_manifest import semantic_requirements
+
+    root = tmp_path / "xc"
+    for mid, scope, public in (
+        ("source-only", "global", True),
+        ("account-secret", "account", True),
+        ("unpublished-secret", "global", False),
+    ):
+        directory = root / "mods" / "system" / mid
+        directory.mkdir(parents=True)
+        (directory / "manifest.json").write_text(json.dumps({
+            "id": mid, "artifact": "mod", "name": mid, "version": "1.0.0",
+            "scope": scope, "public_listing": public, "mod_category": "system",
+        }), encoding="utf-8")
+    monkeypatch.setattr(caps, "_host_source_root", lambda: root)
+    question = "请设计库存采购财务方案"
+    context = caps.public_capability_context(catalogue, [question])
+    candidates = {item["id"]: item for item in context["candidates"]}
+    assert {"xcagi-wms", "finance-test", "procurement-test", "source-only"} <= candidates.keys()
+    assert not {"private-hide", "account-secret", "unpublished-secret"} & candidates.keys()
+    assert "尚未核实可交付" in candidates["source-only"]["source"]
+    plan = {"context_sources": [], "steps": [{
+        "action": "同步订单与库存", "input": "订单", "output": "库存表",
+        "acceptance": "记录一致", "search_terms": ["source-only"],
+        "sources": [1], "requires": [],
+    }]}
+    requirements = semantic_requirements([question], json.dumps(plan, ensure_ascii=False))
+    items = build_solution_manifest(catalogue, requirements)["steps"][0]["items"]
+    assert items == [{"kind": "custom", "status": "pending_custom", "name": "source-only"}]
