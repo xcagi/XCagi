@@ -55,7 +55,7 @@ from app.application.dataset_rag.retrieval_policy import (
 from app.application.dataset_rag.vector_index import VectorIndexService
 from app.domain.app_pure.dataset_synonyms import expand_query, normalize_synonyms
 from app.infrastructure.rag import HybridRetriever, RetrievedChunk
-from app.infrastructure.rag.hybrid_retriever import BM25IndexCache
+from app.infrastructure.rag.hybrid_retriever import BM25IndexCache, _non_negative
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -354,6 +354,10 @@ class DatasetRetrieval:
         retrieval_query = expand_query(query_text, index_snapshot.get("synonyms"))
         mode = str(retrieval_mode or "hybrid").strip().lower()
         mode = mode if mode in {"hybrid", "vector", "keyword"} else "hybrid"
+        vector_enabled = mode == "vector" or (
+            mode == "hybrid"
+            and _non_negative(vector_weight, HybridRetriever.DEFAULT_VECTOR_WEIGHT) > 0
+        )
         # 向量库只能先取候选再按 ACL 过滤；有受限文档时扩大候选池，避免
         # 受限结果占满名额导致本来可见的文档被挤出。
         context = _coerce_access_context(access_context)
@@ -368,7 +372,7 @@ class DatasetRetrieval:
         local_condition = CONDITION in (metadata_filter or {}) and (
             self._vector._vector_index_backend_name() not in {"sqlite_vector", "none"}
         )
-        if local_condition and len(scope_chunks) > 10000 and mode != "keyword":
+        if local_condition and len(scope_chunks) > 10000 and vector_enabled:
             return {"success": False, "dataset_id": dataset_key, "chunks": [],
                     "message": "metadata condition exceeds local vector fallback limit of 10000 chunks"}
         vector_candidates = None
@@ -376,7 +380,7 @@ class DatasetRetrieval:
         # Keyword recall always uses the complete scoped corpus, independently
         # of the dense backend's top-k, availability, or embedding model.
         if (
-            mode != "keyword"
+            vector_enabled
             and not local_condition
             and not qa_pairs
             and index_snapshot.get("vector_backend_sync_status") == "synced"
@@ -389,6 +393,9 @@ class DatasetRetrieval:
                 version=version,
                 metadata_filter=metadata_filter or {},
             )
+        candidate_window_full = (
+            vector_candidates is not None and len(vector_candidates) >= candidate_k
+        )
         used_vector_backend = vector_candidates is not None
         if vector_candidates is not None:
             vector_candidates = _current_hits(vector_candidates, scope_chunks, dense=True)
@@ -422,6 +429,25 @@ class DatasetRetrieval:
         retrieve_k = max(final_k * 4, 20) if effective_rerank else final_k
         if lambda_value > 0:
             retrieve_k = max(retrieve_k, final_k * 3, 20)
+        # A saturated backend window may lose its best hits to current ACL/source
+        # checks. Reuse local ranking over the already authorized corpus instead
+        # of mistaking an incomplete candidate window for an empty knowledge base.
+        if (
+            candidate_window_full
+            and vector_candidates is not None
+            and len(vector_candidates)
+            < min(len(scope_chunks), max(HybridRetriever.DEFAULT_TOP_K_VECTOR, retrieve_k))
+        ):
+            if len(scope_chunks) > 10000:
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "chunks": [],
+                    "message": "authorized vector fallback exceeds 10000 chunks",
+                }
+            vector_candidates = None
+            used_vector_backend = False
+            public_index["query_backend"] = "in_memory_hybrid"
         factory_kwargs: dict[str, Any] = {"embedder": self._vector.embedder, "top_k": retrieve_k}
         # A bigger fusion pool cannot recover hits already clipped by either lane.
         # This also applies to per-dataset pools queried by multi_query.
