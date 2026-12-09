@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
+import sys
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 import modstore_server.maintenance_loop.deployment as _maintenance_deployment
@@ -540,3 +544,63 @@ def test_retry_repairs_missing_terminal_merge_row_after_verified_receipt() -> No
 
     assert result["idempotent"] is True
     assert [row["event"] for row in events] == ["merge_completed"]
+
+
+@pytest.mark.parametrize("phase,status", [("dispatch_failed", 200), ("freeze_manifest", 503)])
+def test_deploy_callback_uses_only_configured_ledger(monkeypatch, tmp_path, caplog, phase, status):
+    calls = []
+    callback_root = tmp_path / "scripts" / "autonomy"
+    callback_root.mkdir(parents=True)
+    (callback_root / "autonomy_callback.py").write_text(
+        "raise AssertionError('unexpected callback import')\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("XCAGI_FHD_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setenv("FHD_API_BASE_URL", "http://ledger.test/")
+    monkeypatch.delenv("AUTONOMY_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.setenv("MODSTORE_OPS_INGEST_TOKEN", "synthetic-token")
+
+    def unexpected_callback(*args, **kwargs):
+        pytest.fail("cached callback must not run")
+
+    monkeypatch.setitem(
+        sys.modules, "autonomy_callback", SimpleNamespace(deploy_callback=unexpected_callback)
+    )
+    original_path = list(sys.path)
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(status, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(_maintenance_deployment.httpx, "Client", lambda **kwargs: client)
+    payload = {"ok": False}
+    _maintenance_deployment._emit_deploy_callback(
+        phase=phase, payload=payload, action_id="loop:r:deploy:staging"
+    )
+    assert len(calls) == 1
+    assert str(calls[0].url) == "http://ledger.test/api/ops/autonomy/actions/ingest"
+    assert calls[0].headers["X-Autonomy-Token"] == "synthetic-token"
+    assert json.loads(calls[0].content) == {
+        "action": f"deploy:{phase}",
+        "payload": {"ok": False, "callback_event": f"deploy:{phase}"},
+        "source": "self_maintenance",
+        "action_id": "loop:r:deploy:staging",
+    }
+    assert payload == {"ok": False}
+    assert sys.path == original_path
+    if status == 503:
+        assert "HTTP 503" in caplog.text
+
+
+@pytest.mark.parametrize("missing", ["FHD_API_BASE_URL", "AUTONOMY_WEBHOOK_TOKEN"])
+def test_deploy_callback_without_ledger_configuration_does_not_send(monkeypatch, missing):
+    monkeypatch.setenv("FHD_API_BASE_URL", "http://ledger.test")
+    monkeypatch.setenv("AUTONOMY_WEBHOOK_TOKEN", "synthetic-token")
+    monkeypatch.delenv("MODSTORE_OPS_INGEST_TOKEN", raising=False)
+    monkeypatch.delenv(missing)
+
+    def unexpected_client(**kwargs):
+        pytest.fail("unconfigured callback must not send")
+
+    monkeypatch.setattr(_maintenance_deployment.httpx, "Client", unexpected_client)
+    _maintenance_deployment._emit_deploy_callback(phase="freeze_manifest", payload={})

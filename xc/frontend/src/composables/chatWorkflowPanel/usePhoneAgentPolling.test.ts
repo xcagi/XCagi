@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 import { mount } from '@vue/test-utils'
+import { invalidateEnterpriseSessionCache, markEnterpriseSessionValid } from '@/utils/authSessionCache'
+import { updateProductReadAccountScope } from '@/utils/productReadAccountScope'
 import { usePhoneAgentPolling, type PhoneAgentPollingDeps } from './usePhoneAgentPolling'
 
 const fetchMock = vi.fn()
@@ -148,6 +150,55 @@ describe('phone agent polling and recovery', () => {
       expect(deps.onStatusUpdate).toHaveBeenCalledTimes(1)
     }
     poll.stopPhoneAgentStatusPoll()
+  })
+
+
+  it.each([
+    ['account', 'status'], ['round-trip', 'status'], ['relogin', 'status'],
+    ['account', 'start'], ['round-trip', 'start'], ['relogin', 'start'],
+  ])('retires %s identity while %s is in flight at the same endpoint', async (change, phase) => {
+    updateProductReadAccountScope({ tenantId: 1, localUserId: 11 })
+    const { deps, poll } = setup()
+    let release!: (response: Response) => void
+    if (phase === 'start') reply({ success: true, data: { running: false } })
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve }))
+    try {
+      poll.startPhoneAgentStatusPoll()
+      await vi.advanceTimersByTimeAsync(0)
+      const sent = phase === 'status' ? 1 : 2
+      expect(fetchMock).toHaveBeenCalledTimes(sent)
+      expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain(
+        phase === 'status' ? '/status?channel=adb' : '/start?channel=adb',
+      )
+      if (change === 'relogin') {
+        invalidateEnterpriseSessionCache()
+        markEnterpriseSessionValid()
+      } else {
+        updateProductReadAccountScope({ tenantId: 1, localUserId: 22 })
+        if (change === 'round-trip') {
+          updateProductReadAccountScope({ tenantId: 1, localUserId: 11 })
+        }
+      }
+      release(new Response(JSON.stringify(
+        phase === 'status' ? { success: true, data: { running: false } } : { success: true },
+      )))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(sent)
+      expect(deps.onStatusUpdate).not.toHaveBeenCalled()
+
+      reply({ success: true, data: { running: true } })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(fetchMock).toHaveBeenCalledTimes(sent + 1)
+      expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain('/status?channel=adb')
+      expect(deps.onStatusUpdate).toHaveBeenCalledTimes(1)
+      expect(deps.onStatusUpdate).toHaveBeenCalledWith(
+        'enabled', { running: true, lastPolledAt: 3000 },
+      )
+    } finally {
+      poll.stopPhoneAgentStatusPoll()
+      updateProductReadAccountScope()
+      invalidateEnterpriseSessionCache()
+    }
   })
 
   it('stops the two-second phone poll when the cached chat page is left', async () => {

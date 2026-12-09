@@ -3,6 +3,7 @@
  */
 import { getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
+import { captureAuthSession } from '@/utils/authSessionCache'
 import { listPhoneAgentEmployeeIds } from '@/utils/modWorkflowEmployees'
 import type { useModsStore } from '@/stores/mods'
 import type { PhoneAgentStatusPayload } from './phoneAgentStatus'
@@ -118,6 +119,7 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
     if (pollInFlight || phoneAgentPollTimer == null) return
     pollInFlight = true
     const round = generation
+    const isSessionCurrent = captureAuthSession()
     try {
       const ids = getEnabledPhoneEmployeeIds()
       if (ids.length === 0) {
@@ -128,6 +130,7 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
         const base = getPhoneAgentApiBase(empId).replace(/\/+$/, '')
         const ch = resolvePhoneChannelByEmployee(empId)
         const isCurrent = () => round === generation && phoneAgentPollTimer != null &&
+          isSessionCurrent() &&
           getEnabledPhoneEmployeeIds().includes(empId) &&
           getPhoneAgentApiBase(empId).replace(/\/+$/, '') === base &&
           resolvePhoneChannelByEmployee(empId) === ch
