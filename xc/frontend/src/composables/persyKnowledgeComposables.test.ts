@@ -132,6 +132,33 @@ describe('Persy knowledge composables', () => {
     expect(recall.resultChunks.value).toEqual([])
   })
 
+  it('places repeated verified references at code-point boundaries from the terminal answer', async () => {
+    const verified = { index: 2, document_id: 'doc', dataset_id: 'other' }
+    const answer = '甲😀。'
+    mocks.queryStream.mockImplementation(async (_payload, handlers) => {
+      handlers.onMeta({ success: true, chunks: [] })
+      handlers.onDelta('unverified[9]')
+      handlers.onDone({ answer, citations: [verified], answer_citation_occurrences: [
+        { index: 2, offset: 2 }, { index: 9, offset: 2 }, { index: 2, offset: 2 },
+      ] })
+    })
+    const recall = usePersyRecallQuery({
+      activeDatasetId: ref('kb'), adminOmniscient: computed(() => false),
+      omniscientQueryEnabled: ref(false), refreshMemories: vi.fn(), refreshGraph: vi.fn(),
+      onRecallCommitted: vi.fn(),
+    })
+    recall.queryText.value = '来源'
+    await recall.queryKnowledge()
+    expect(recall.answerSegments.value).toEqual([
+      { text: '甲😀', citation: verified }, { text: '', citation: verified }, { text: '。' },
+    ])
+    recall.streaming.value = false
+    mocks.query.mockResolvedValueOnce({ success: true, chunks: [], answer, citations: [verified] })
+    await recall.queryKnowledge()
+    expect(recall.answerSegments.value).toEqual([])
+    expect(recall.answerText.value).toBe(answer)
+  })
+
   it('passes retrieval options to the knowledge query', async () => {
     mocks.queryStream.mockImplementation(
       async (_payload, handlers: { onMeta?: (d: unknown) => void; onDelta?: (t: string) => void; onDone?: (d: unknown) => void }) => {

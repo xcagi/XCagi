@@ -47,29 +47,51 @@ class CitationTracker:
         返回 (clean_text, citations)。
         clean_text 移除 [1][2] 标记；citations 列出每条被引用的 chunk。
         """
-        if not llm_output:
-            return llm_output or "", []
+        text, citations, _ = self.attach_with_occurrences(llm_output)
+        return text, citations
 
-        cited_indexes = sorted({int(m.group(1)) for m in self.CITE_PATTERN.finditer(llm_output)})
+    def attach_with_occurrences(
+        self, llm_output: str
+    ) -> tuple[str, list[Citation], list[dict[str, int]]]:
+        """Offsets are insertion points in the final stripped answer, in Unicode code points."""
+        raw = llm_output or ""
+        parts: list[str] = []
+        occurrences: list[dict[str, int]] = []
+        end = offset = 0
+        for match in self.CITE_PATTERN.finditer(raw):
+            parts.append(raw[end:match.start()])
+            offset += match.start() - end
+            end = match.end()
+            try:
+                index = int(match.group(1))
+            except ValueError:
+                continue
+            if 1 <= index <= len(self._chunks):
+                occurrences.append({"index": index, "offset": offset})
+        parts.append(raw[end:])
+        marked_text = "".join(parts)
+        leading = len(marked_text) - len(marked_text.lstrip())
+        clean_text = marked_text.strip()
+        for occurrence in occurrences:
+            occurrence["offset"] = max(0, min(len(clean_text), occurrence["offset"] - leading))
+        cited_indexes = sorted({item["index"] for item in occurrences})
         citations: list[Citation] = []
         for idx in cited_indexes:
-            if 1 <= idx <= len(self._chunks):
-                c = self._chunks[idx - 1]
-                citations.append(
-                    Citation(
-                        index=idx,
-                        text=c.text,
-                        source=c.source,
-                        chunk_index=c.chunk_index,
-                        char_range=(c.char_start, c.char_end),
-                        source_url=c.source_url,
-                        page=c.page,
-                        document_id=str((c.metadata or {}).get("document_id") or ""),
-                    )
+            c = self._chunks[idx - 1]
+            citations.append(
+                Citation(
+                    index=idx,
+                    text=c.text,
+                    source=c.source,
+                    chunk_index=c.chunk_index,
+                    char_range=(c.char_start, c.char_end),
+                    source_url=c.source_url,
+                    page=c.page,
+                    document_id=str((c.metadata or {}).get("document_id") or ""),
                 )
+            )
 
-        clean_text = self.CITE_PATTERN.sub("", llm_output).strip()
-        return clean_text, citations
+        return clean_text, citations, occurrences
 
     def format_for_prompt(self, *, max_chars: int = 3000) -> str:
         """给 LLM 注入引用索引提示，受固定字符预算约束。"""

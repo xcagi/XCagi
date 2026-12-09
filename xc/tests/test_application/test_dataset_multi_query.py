@@ -162,6 +162,8 @@ def test_multi_answer_synthesizes_citations_across_datasets(tmp_path) -> None:
     assert result["success"] is True
     assert "退款" in result["answer"]
     assert result["citations"] and result["citations"][0]["index"] == 1
+    assert result["citations"][0]["dataset_id"] == result["chunks"][0]["dataset_id"]
+    assert result["answer_citation_occurrences"] == [{"index": 1, "offset": result["answer"].index("。")}]
 
 
 def test_multi_query_route_validates_and_dispatches() -> None:

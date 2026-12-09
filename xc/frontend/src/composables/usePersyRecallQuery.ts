@@ -1,7 +1,25 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
-import { PERSY_KNOWLEDGE_DATASET_ID, knowledgeBaseApi, type KnowledgeBaseChunk, type KnowledgeBaseQueryResponse } from '@/api/knowledgeBase'
+import { PERSY_KNOWLEDGE_DATASET_ID, knowledgeBaseApi, type KnowledgeBaseChunk, type KnowledgeBaseCitation, type KnowledgeBaseQueryResponse } from '@/api/knowledgeBase'
 import type { PersyGraphRecall } from '@/components/persy/PersyKnowledgeGraph.vue'
 import { errorText, isMemoryChunk, normalizeAnswer } from '@/composables/persyKnowledgeFormatters'
+
+type AnswerSegment = { text: string; citation?: KnowledgeBaseCitation }
+
+function citedSegments(response: KnowledgeBaseQueryResponse): AnswerSegment[] {
+  if (!response.answer || !Array.isArray(response.answer_citation_occurrences)) return []
+  const characters = Array.from(response.answer)
+  const sources = new Map((response.citations || []).map(source => [source.index, source]))
+  const segments: AnswerSegment[] = []
+  let start = 0
+  for (const { index, offset } of response.answer_citation_occurrences) {
+    const citation = sources.get(index)
+    if (!citation || !Number.isInteger(offset) || offset < start || offset > characters.length) continue
+    segments.push({ text: characters.slice(start, offset).join(''), citation })
+    start = offset
+  }
+  if (segments.length) segments.push({ text: characters.slice(start).join('') })
+  return segments
+}
 
 export function usePersyRecallQuery(options: {
   activeDatasetId: Ref<string>
@@ -26,6 +44,7 @@ export function usePersyRecallQuery(options: {
   const queryMessage = ref('')
   const queryError = ref('')
   const answerText = ref('')
+  const answerSegments = ref<AnswerSegment[]>([])
   const lastQuery = ref('')
   const resultChunks = ref<KnowledgeBaseChunk[]>([])
   const grounding = ref<number | null>(null)
@@ -45,6 +64,7 @@ export function usePersyRecallQuery(options: {
 
   function resetRecall(): void {
     answerText.value = ''
+    answerSegments.value = []
     lastQuery.value = ''
     resultChunks.value = []
     queryMessage.value = ''
@@ -171,7 +191,10 @@ export function usePersyRecallQuery(options: {
       lastQuery.value = query
       resultChunks.value = mergedChunks
       const successfulKnowledge = knowledge?.success ? knowledge : null
-      answerText.value = normalizeAnswer(successfulKnowledge?.answer, resultChunks.value.length)
+      answerSegments.value = successfulKnowledge ? citedSegments(successfulKnowledge) : []
+      answerText.value = answerSegments.value.length && successfulKnowledge?.answer
+        ? successfulKnowledge.answer
+        : normalizeAnswer(successfulKnowledge?.answer, resultChunks.value.length)
       grounding.value = typeof successfulKnowledge?.grounding === 'number' ? successfulKnowledge.grounding : null
       answerGrounded.value =
         typeof successfulKnowledge?.answer_grounded === 'boolean' ? successfulKnowledge.answer_grounded : null
@@ -190,6 +213,7 @@ export function usePersyRecallQuery(options: {
     } catch (error) {
       answerText.value = ''
       resultChunks.value = []
+      answerSegments.value = []
       queryError.value = `知识检索失败：${errorText(error)}。请再次发送当前问题重试。`
     } finally {
       querying.value = false
@@ -235,6 +259,7 @@ export function usePersyRecallQuery(options: {
     queryMessage,
     queryError,
     answerText,
+    answerSegments,
     lastQuery,
     resultChunks,
     grounding,

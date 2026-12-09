@@ -34,24 +34,24 @@ export function usePersySourceChunks(options: { activeDatasetId: Ref<string> }) 
     error.value = ''
   }
 
-  async function open(doc: KnowledgeBaseDocument): Promise<void> {
+  async function open(doc: KnowledgeBaseDocument, sourceDataset = options.activeDatasetId.value): Promise<void> {
     const id = String(doc.document_id || '')
     reset()
     if (!id) {
       error.value = '该资料缺少文档 ID，无法预览分块'
       return
     }
-    openedDataset = options.activeDatasetId.value
+    openedDataset = sourceDataset
     documentId.value = id
     documentLabel.value = String(doc.source || id)
     loading.value = true
     const request = generation
     try {
-      const result = await knowledgeBaseApi.documentChunks(options.activeDatasetId.value, id, {
+      const result = await knowledgeBaseApi.documentChunks(openedDataset, id, {
         limit: PAGE_SIZE,
       })
       if (generation !== request) return
-      canManage.value = result.can_manage_chunks === true
+      canManage.value = openedDataset === options.activeDatasetId.value && result.can_manage_chunks === true
       if (!result.success) throw new Error(result.message || '加载分块失败')
       chunks.value = Array.isArray(result.chunks) ? result.chunks : []
       total.value = Number(result.total || chunks.value.length)
@@ -70,7 +70,7 @@ export function usePersySourceChunks(options: { activeDatasetId: Ref<string> }) 
     const request = generation
     try {
       const result = await knowledgeBaseApi.documentChunks(
-        options.activeDatasetId.value,
+        openedDataset,
         documentId.value,
         { offset: chunks.value.length, limit: PAGE_SIZE },
       )

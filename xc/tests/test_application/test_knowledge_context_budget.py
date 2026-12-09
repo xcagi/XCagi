@@ -205,6 +205,7 @@ async def test_citations_only_bind_emitted_evidence(
         assert len(visible) == chunk_count
     assert result["context_truncated"] is truncated
     assert [item["index"] for item in result["citations"]] == visible
+    assert [item["index"] for item in result["answer_citation_occurrences"]] == visible
     for citation, index in zip(result["citations"], visible, strict=True):
         original = source["chunks"][index - 1]
         assert citation["text"] == original["text"]
@@ -216,6 +217,8 @@ async def test_citations_only_bind_emitted_evidence(
 async def test_empty_model_preserves_deterministic_evidence(tmp_path, monkeypatch) -> None:
     service = _service(tmp_path)
     source = _citation_budget_result(2)
+    source["query"] = "证据[1][2]"
+    source["chunks"][0]["text"] = "[1][2]" + source["chunks"][0]["text"]
     result = service._synthesize_answer(source, llm_call=lambda *_: "", max_context_chars=500)
     assert [item["index"] for item in result["citations"]] == [1]
     assert result["citations"][0]["text"] == source["chunks"][0]["text"]
@@ -231,5 +234,7 @@ async def test_empty_model_preserves_deterministic_evidence(tmp_path, monkeypatc
             dataset_id="kb", query="证据", max_context_chars=500, llm_stream=empty_stream
         )
     ]
+    assert result["answer_citation_occurrences"] == [{"index": 1, "offset": len(result["answer"])}]
+    assert events[-1]["data"]["answer_citation_occurrences"] == result["answer_citation_occurrences"]
     assert [item["index"] for item in events[-1]["data"]["citations"]] == [1]
     assert events[-1]["data"]["citations"][0]["text"] == source["chunks"][0]["text"]

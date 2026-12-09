@@ -158,6 +158,7 @@ export interface KnowledgeBaseChunk {
 }
 
 export interface KnowledgeBaseCitation {
+  dataset_id?: string
   index?: number
   source?: string
   text?: string
@@ -313,6 +314,8 @@ export interface KnowledgeBaseQueryResponse {
   answer?: string
   raw?: string
   chunks: KnowledgeBaseChunk[]
+  /** Repeated references in answer order. Offset counts Unicode code points in answer. */
+  answer_citation_occurrences?: { index: number; offset: number }[]
   citations?: KnowledgeBaseCitation[]
   tenant_id?: string
   version?: string
