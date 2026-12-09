@@ -8,7 +8,8 @@ from __future__ import annotations
 import asyncio
 import importlib
 import re
-from typing import Any, Dict
+from contextlib import suppress
+from typing import Any, Callable, Dict
 
 from modstore_server.account_license_plans import (
     public_software_price_summary,
@@ -944,8 +945,16 @@ async def butler_corp_chat(
     authorization: str | None = _facade().Header(default=None),
 ):
     """官网公开咨询（无登录、无钱包扣费、无工具调用）。"""
+    return await _run_public_corp_chat(request, body, db, authorization)
+
+
+async def _run_public_corp_chat(
+    request, body: CorpChatDTO, db, authorization: str | None,
+    progress: Callable[[str], None] = lambda _phase: None,
+):
     _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
     _validate_public_corp_messages(body)
+    progress("received")
     from modstore_server.solution_advisor_catalog import (
         CatalogLookupUnavailable,
         advisor_catalog_items,
@@ -999,7 +1008,9 @@ async def butler_corp_chat(
         ))
         if latest and latest.role == "user" and planning_requested:
             try:
+                progress("planning")
                 requirements, summary = await _semantic_solution_requirements(db, user_turns)
+                progress("matching")
                 return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
             except PlanClarification as exc:
                 text = str(exc)
@@ -1034,6 +1045,7 @@ async def butler_corp_chat(
         optional_user = get_optional_user(authorization)
     except RECOVERABLE_ERRORS:
         optional_user = None
+    progress("context")
     msgs = _facade()._build_corp_messages(body, user=optional_user, db=db)
     if not any((m.get("role") == "user" for m in msgs)):
         raise _facade().HTTPException(400, "messages 须包含至少一条 user 消息")
@@ -1045,6 +1057,7 @@ async def butler_corp_chat(
             advisor = body.page_id == "solutions"
             token_budget = max(3072 if advisor else 2048, body.max_tokens or 2048)
             retry_budget = 8192 if advisor else 4096
+            progress("answering")
             raw_response = await _facade().chat_dispatch(
                 provider,
                 api_key=api_key,
@@ -1060,6 +1073,7 @@ async def butler_corp_chat(
                 and _public_reply_looks_cut_off(raw_response.get("content"))
             )
             if cut_off and token_budget < retry_budget:
+                progress("retrying")
                 # Restart from the question and trusted inputs. Omit the partial text and trace.
                 retry_messages = [
                     {**msgs[0], "content": msgs[0]["content"] + "\n请精简篇幅，一次完整答完本轮所有问题。"},
@@ -1076,6 +1090,7 @@ async def butler_corp_chat(
                 )
             if not raw_response.get("ok") and not raw_response.get("finish_reason") and not raw_response.get("reasoning_trace"):
                 raise _facade().HTTPException(503, "官网咨询助手暂不可用，请稍后重试。")
+            progress("validating")
             text = _public_final_answer(raw_response)
     except _facade().HTTPException as exc:
         if exc.status_code == 503 and commerce_question:
@@ -1095,7 +1110,9 @@ async def butler_corp_chat(
         from modstore_server.solution_manifest import PlanClarification, WorkflowTooLarge
 
         try:
+            progress("planning")
             requirements, summary = await _semantic_solution_requirements(db, user_turns)
+            progress("matching")
             return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
         except PlanClarification as exc:
             text = str(exc)
@@ -1120,6 +1137,67 @@ async def butler_corp_chat(
                 verified_quote = "本轮市场目录暂不可用，员工或 Mod 的实时单品标价请稍后重试。"
             text += "\n\n" + verified_quote
     return {"success": True, "content": text, "message": text}
+
+
+
+@_facade().router.post("/corp-chat/stream")
+async def butler_corp_chat_stream(
+    request: _facade().Request,
+    body: CorpChatDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    authorization: str | None = _facade().Header(default=None),
+):
+    """Stream actual processing stages and heartbeats, not unchecked model drafts."""
+    api = _facade()
+
+    def frame(event: dict) -> str:
+        return f"data: {api.json.dumps(event, ensure_ascii=False)}\n\n"
+
+    async def events():
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        started = asyncio.get_running_loop().time()
+        phase = "connected"
+        # A connection event is not a claim that the request passed validation.
+        yield frame({"type": "progress", "phase": phase, "elapsed_seconds": 0})
+        task = asyncio.create_task(asyncio.wait_for(
+            _run_public_corp_chat(request, body, db, authorization, queue.put_nowait),
+            timeout=100,
+        ))
+        task.add_done_callback(lambda _: queue.put_nowait(None))
+        try:
+            while True:
+                try:
+                    next_phase = await asyncio.wait_for(queue.get(), timeout=4)
+                except TimeoutError:
+                    next_phase = phase
+                if next_phase is None:
+                    break
+                phase = next_phase
+                yield frame({
+                    "type": "progress", "phase": phase,
+                    "elapsed_seconds": int(asyncio.get_running_loop().time() - started),
+                })
+            result = await task
+            # The same authoritative JSON result is released exactly once after validation.
+            yield frame({"type": "result", "result": result})
+        except api.HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, str) else "本轮咨询未完成，请重试。"
+            yield frame({"type": "error", "status": exc.status_code, "detail": detail})
+        except TimeoutError:
+            yield frame({"type": "error", "status": 504, "detail": "本轮咨询超时，请重试。"})
+        except Exception as exc:
+            api.logger.warning("corp-chat stream failed (%s)", type(exc).__name__)
+            yield frame({"type": "error", "status": 503, "detail": "本轮未收到完整答复，请重试。"})
+        finally:
+            if not task.done():
+                task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+
+    return api.StreamingResponse(
+        events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @_facade().router.post("/corp-translate")
