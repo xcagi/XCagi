@@ -1,4 +1,5 @@
 """Association attendance correction through the installed industry entry."""
+
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,19 +41,27 @@ def test_attendance_correction_preserves_capacity_and_archival(tmp_path, monkeyp
     def transition(section, code, revision, action="advance"):
         return client.patch(f"{base}/{section}/{code}/{action}", json={"revision": revision})
 
-    assert create(
-        "events", "E1", organizer="ORG", venue="V", capacity="1", scheduled="2027-05-02"
-    ).status_code == 201
+    assert (
+        create(
+            "events", "E1", organizer="ORG", venue="V", capacity="1", scheduled="2027-05-02"
+        ).status_code
+        == 201
+    )
     assert transition("events", "E1", 1).status_code == 200
-    assert create(
-        "enrollments", "B1", event="E1", participant="P1", consent_ref="C1"
-    ).status_code == 201
+    assert (
+        create("enrollments", "B1", event="E1", participant="P1", consent_ref="C1").status_code
+        == 201
+    )
     assert transition("enrollments", "B1", 1).status_code == 200
 
     def attendance(code, outcome):
         return create(
-            "attendance", code, enrollment="B1", outcome=outcome,
-            evidence_ref=code, recorded="2027-05-02"
+            "attendance",
+            code,
+            enrollment="B1",
+            outcome=outcome,
+            evidence_ref=code,
+            recorded="2027-05-02",
         )
 
     assert attendance("BAD", "未到场").status_code == 201
@@ -62,9 +71,10 @@ def test_attendance_correction_preserves_capacity_and_archival(tmp_path, monkeyp
     assert cancelled.status_code == 200
     assert cancelled.json()["stage"] == -1
     assert transition("attendance", "BAD", 1, "cancel").json() == cancelled.json()
-    assert create(
-        "enrollments", "B2", event="E1", participant="P2", consent_ref="C2"
-    ).status_code == 409
+    assert (
+        create("enrollments", "B2", event="E1", participant="P2", consent_ref="C2").status_code
+        == 409
+    )
     assert transition("enrollments", "B1", 2).status_code == 409
     assert attendance("GOOD", "已到场").status_code == 201
     assert transition("enrollments", "B1", 2).status_code == 409

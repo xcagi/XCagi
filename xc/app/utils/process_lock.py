@@ -81,10 +81,9 @@ def exclusive_file_lock(
         raise OSError(f"Invalid lock path: {lock_path}")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as handle:
-        handle.seek(0)
-        if not handle.read(1):
-            handle.write(b"0")
-            handle.flush()
+        # Windows byte-range locks also cover bytes beyond EOF. Reading or
+        # initializing byte zero before acquiring it fails while another
+        # handle owns that byte, before the bounded wait can run.
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             try:

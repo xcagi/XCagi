@@ -18,8 +18,14 @@ class TestIndustryNormalization:
     def test_object_falls_back_to_name(self):
         assert normalize_industry({"id": "", "name": "制造"}) == "制造"
 
-    def test_legacy_python_object_repr_is_parsed_as_data(self):
-        legacy = "{'id': '考勤', 'name': '通用考勤能力', 'units': {'primary': '天'}}"
+    @pytest.mark.parametrize(
+        "legacy",
+        [
+            "{'id': '考勤', 'name': '通用考勤能力', 'units': {'primary': '天'}}",
+            str({"id": "考勤", "name": "通用考勤能力", "description": "历史" * 1600}),
+        ],
+    )
+    def test_legacy_python_object_repr_is_parsed_as_data(self, legacy):
         assert normalize_industry(legacy) == "考勤"
 
     def test_json_object_string_is_parsed(self):
@@ -206,3 +212,76 @@ def test_admin_backfill_preserves_market_ownership_purchases_and_history(client,
             )
             assert session.query(CatalogItem).filter_by(pkg_id=conflict_id).first() is None
         assert rows == originals
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_upsert_rejects_industry_before_orm_mutation(client, exists):
+    from uuid import uuid4
+
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"industry-validation-{uuid4().hex}"
+    with get_session_factory()() as session:
+        original = CatalogItem(
+            pkg_id=pkg_id, version="1.0.0", name="Original", industry="制造", sha256="a" * 64
+        )
+        if exists:
+            session.add(original)
+            session.commit()
+        with pytest.raises(ValueError, match="at most 64"):
+            upsert_catalog_item_from_xc_package_dict(
+                session,
+                {"id": pkg_id, "version": "2.0.0", "industry": "行" * 65},
+                author_id=42,
+            )
+        assert not session.new
+        assert not session.dirty
+        if exists:
+            assert (original.version, original.industry, original.sha256, original.author_id) == (
+                "1.0.0",
+                "制造",
+                "a" * 64,
+                None,
+            )
+        assert session.query(CatalogItem).filter_by(pkg_id=pkg_id).count() == int(exists)
+
+
+def test_admin_backfill_reports_invalid_industry_without_losing_valid_rows(client, monkeypatch):
+    from copy import deepcopy
+    from uuid import uuid4
+
+    from modstore_server import catalog_sync
+    from modstore_server.auth_service import create_access_token
+    from modstore_server.models import CatalogItem, User, get_session_factory
+
+    key = uuid4().hex
+    valid_id, invalid_id = f"{key}-a-valid", f"{key}-z-invalid"
+    rows = [
+        {"id": valid_id, "version": "1.0.0", "industry": {"id": "考勤", "description": "x" * 3205}},
+        {"id": invalid_id, "version": "1.0.0", "industry": {"name": "行" * 65}},
+    ]
+    original = deepcopy(rows)
+    monkeypatch.setattr(catalog_sync, "load_store", lambda: {"packages": rows})
+    with get_session_factory()() as session:
+        admin = User(username=f"industry-admin-{key}", password_hash="fixture", is_admin=True)
+        session.add(admin)
+        session.commit()
+        token = create_access_token(admin.id, admin.username, is_admin=True)
+    response = client.post(
+        "/api/admin/catalog/sync-from-xc-packages",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "ok": False,
+        "inserted": 1,
+        "skipped_existing": 0,
+        "errors": [
+            f"{invalid_id}: industry must be a string or object id/name of at most 64 characters"
+        ],
+    }
+    with get_session_factory()() as session:
+        valid = session.query(CatalogItem).filter_by(pkg_id=valid_id).one()
+        assert valid.industry == "考勤" and not valid.is_public
+        assert session.query(CatalogItem).filter_by(pkg_id=invalid_id).first() is None
+    assert rows == original

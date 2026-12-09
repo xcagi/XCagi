@@ -1,4 +1,5 @@
 """Cross-process checkout regression using isolated synthetic orders."""
+
 from __future__ import annotations
 
 import json
@@ -86,10 +87,9 @@ def test_checkout_writers_serialize_read_modify_write(tmp_path, same_order):
         state = json.loads((tmp_path / "orders.json").read_text(encoding="utf-8"))
         assert (tmp_path / "A.result").read_text(encoding="utf-8") == "ok"
         if same_order:
-            assert (
-                (tmp_path / "B.result").read_text(encoding="utf-8")
-                == "payment_order_requires_manual_identity_reconciliation"
-            )
+            assert (tmp_path / "B.result").read_text(
+                encoding="utf-8"
+            ) == "payment_order_requires_manual_identity_reconciliation"
             assert set(state["orders"]) == {"first"}
         else:
             assert (tmp_path / "B.result").read_text(encoding="utf-8") == "ok"
@@ -126,7 +126,12 @@ def test_corrupt_ledger_preserved_after_lock_acquisition(tmp_path, monkeypatch):
     assert path.read_bytes() == b"{invalid"
 
 
-def test_strict_list_orders_waits_for_in_flight_cross_process_write(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("require_complete", "require_source"), [(True, True), (True, False), (False, True)]
+)
+def test_strict_list_orders_waits_for_in_flight_cross_process_write(
+    tmp_path, monkeypatch, require_complete, require_source
+):
     """Issue #2017: strict reconciliation read must wait for an in-flight cross-process write."""
     import threading
 
@@ -142,7 +147,11 @@ def test_strict_list_orders_waits_for_in_flight_cross_process_write(tmp_path, mo
         assert _wait_for(tmp_path / "A.loaded")
 
         def _strict_read() -> None:
-            observed.append(order_store.list_orders(require_complete=True, require_source=True))
+            observed.append(
+                order_store.list_orders(
+                    require_complete=require_complete, require_source=require_source
+                )
+            )
             reader_done.set()
 
         reader = threading.Thread(target=_strict_read, daemon=True)
@@ -155,4 +164,3 @@ def test_strict_list_orders_waits_for_in_flight_cross_process_write(tmp_path, mo
         assert {row["out_trade_no"] for row in observed[0]} == {"seed", "in-flight"}
     finally:
         _stop(a)
-

@@ -199,7 +199,10 @@ def upsert_market_listing(saved: Dict[str, Any], *, public_listing: bool) -> Non
                     return
         sf = get_session_factory()
         with sf() as db:
-            upsert_catalog_item_from_xc_package_dict(db, saved, author_id=None)
+            try:
+                upsert_catalog_item_from_xc_package_dict(db, saved, author_id=None)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
             row = db.query(CatalogItem).filter(CatalogItem.pkg_id == str(saved.get("id"))).first()
             if row and public_listing:
                 row.is_public = True

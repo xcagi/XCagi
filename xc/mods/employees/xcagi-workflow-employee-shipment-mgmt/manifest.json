@@ -1,7 +1,7 @@
 {
   "id": "xcagi-workflow-employee-shipment-mgmt",
   "name": "出货管理 AI 员工",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "成都修茈科技有限公司",
   "description": "对话开单 → 确认执行 → 开始打印 → 出货记录审计建议。",
   "primary": false,

@@ -25,6 +25,7 @@ def test_cancelled_work_stays_charged_until_dequeued(query_pool):
     ready.wait(timeout=5)
     invoked = []
     try:
+
         def wave(_):
             futures = [recall.submit_dataset_query(invoked.append, 1) for _ in range(16)]
             done, pending = wait(futures, timeout=0.01)

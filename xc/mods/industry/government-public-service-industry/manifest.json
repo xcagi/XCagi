@@ -1,7 +1,7 @@
 {
   "id": "government-public-service-industry",
   "name": "政府与公共事业行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "独立基础配置；专业模块为待交付合同，非可执行功能。",
   "primary": false,
@@ -200,7 +200,12 @@
           "ref": "project",
           "maximum": "budget",
           "quantity": "amount"
-        }
+        },
+        "unique_fields": [
+          "project",
+          "voucher_ref"
+        ],
+        "allow_cancel_booking": true
       },
       {
         "id": "acceptance",
@@ -235,7 +240,8 @@
         ],
         "unique_fields": [
           "milestone"
-        ]
+        ],
+        "allow_cancel_booking": true
       }
     ]
   }
