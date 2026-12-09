@@ -263,3 +263,36 @@ async def test_attachment_parse_does_not_block_unrelated_http(tmp_path, monkeypa
         assert store.load_rows(artifact_id) == {"good": [["12"]]}
         _login(monkeypatch, user_id=22, tenant_id=7)
         assert (await client.get(f"/api/attachments/{artifact_id}")).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "store_method"),
+    [
+        ("GET", "/", "list_all"),
+        ("GET", f"/{ARTIFACT_ID}", "get"),
+        ("DELETE", f"/{ARTIFACT_ID}", "delete"),
+    ],
+)
+async def test_attachment_index_io_runs_outside_http_loop(
+    tmp_path, monkeypatch, method, url, store_method
+):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    _login(monkeypatch, user_id=11, tenant_id=7)
+    store = _store(tmp_path)
+    loop_thread = threading.get_ident()
+    original = getattr(ArtifactStore, store_method)
+    io_threads = []
+
+    def observe_io(self, *args):
+        io_threads.append(threading.get_ident())
+        return original(self, *args)
+
+    monkeypatch.setattr(ArtifactStore, store_method, observe_io)
+    app = FastAPI()
+    app.include_router(router)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://fixture") as client:
+        response = await client.request(method, f"/api/attachments{url}")
+    assert response.status_code == 200
+    assert len(io_threads) == 1 and io_threads[0] != loop_thread
+    assert bool(store.list_all()) == (method != "DELETE")
