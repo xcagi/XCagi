@@ -44,7 +44,7 @@ class RelayConfigStore:
             os.chmod(path, 0o600)
             data = json.loads(path.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else None
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             return None
 
     def read(self) -> JsonObject:
