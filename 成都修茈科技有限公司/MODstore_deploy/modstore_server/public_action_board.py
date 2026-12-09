@@ -586,9 +586,11 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
                             "public GitHub recent activity unavailable; issue lists retained "
                             "error=%s status=%s",
                             type(exc).__name__,
-                            exc.response.status_code
-                            if isinstance(exc, httpx.HTTPStatusError)
-                            else None,
+                            (
+                                exc.response.status_code
+                                if isinstance(exc, httpx.HTTPStatusError)
+                                else None
+                            ),
                         )
                 stage = "projection"
                 data = _github_issue_projection(rows, recent_rows=recent_rows)
@@ -624,9 +626,7 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
         data["stale"] = False
         _github_issue_cache = data
         cache_ttl = (
-            30.0
-            if data.get("trajectory_status") == "unavailable"
-            else _GITHUB_ISSUE_CACHE_TTL
+            30.0 if data.get("trajectory_status") == "unavailable" else _GITHUB_ISSUE_CACHE_TTL
         )
         _github_issue_expires = time.monotonic() + cache_ttl
         _github_issue_retry_at = 0.0
