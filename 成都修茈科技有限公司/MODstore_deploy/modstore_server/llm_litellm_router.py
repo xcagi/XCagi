@@ -19,7 +19,7 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from modstore_server.llm_gateway_contract import (
@@ -683,7 +683,8 @@ async def chat(
 
 
 def _stream_delta_events(
-    chunk: Any, pending_calls: Dict[int, Dict[str, Any]]
+    chunk: Any, pending_calls: Dict[int, Dict[str, Any]],
+    on_reasoning: Callable[[str], None] | None = None,
 ) -> List[Dict[str, Any]]:
     events: List[Dict[str, Any]] = []
     choices = getattr(chunk, "choices", None) or []
@@ -691,7 +692,14 @@ def _stream_delta_events(
         return events
     choice0 = choices[0]
     delta = getattr(choice0, "delta", None)
+    if on_reasoning and delta is not None:
+        trace = (getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                 or getattr(delta, "thinking", None))
+        if isinstance(trace, str) and trace:
+            on_reasoning(trace)
     content = getattr(delta, "content", None) if delta is not None else None
+    if on_reasoning is not None and content is not None and not isinstance(content, str):
+        raise ValueError("咨询模型返回了无法识别的正文格式")
     if content:
         events.append({"type": "delta", "delta": str(content)})
     tool_calls = getattr(delta, "tool_calls", None) if delta is not None else None
@@ -760,6 +768,8 @@ async def _stream_impl(
     tools: Optional[List[Dict[str, Any]]],
     tool_choice: Any,
     fallbacks: Optional[List[Dict[str, Any]]],
+    on_reasoning: Callable[[str], None] | None = None,
+    response_format: Optional[Dict[str, str]] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     from modstore_server.strategic_portfolio_usage import (
         require_call_reservation,
@@ -768,7 +778,7 @@ async def _stream_impl(
 
     budgeted = scope_active()
     require_manual_life_capability()
-    single_attempt = budgeted or manual_life_scope_active()
+    single_attempt = budgeted or manual_life_scope_active() or response_format is not None
     if budgeted:
         require_call_reservation(provider=provider, model=model)
     if single_attempt:
@@ -789,7 +799,8 @@ async def _stream_impl(
     reported_receipt: Dict[str, Any] = {}
     try:
         if budgeted or (
-            single_attempt and str(deployments[0]["litellm_params"]["model"]).startswith("openai/")
+            (manual_life_scope_active() or (response_format is not None and provider == "litellm"))
+            and str(deployments[0]["litellm_params"]["model"]).startswith("openai/")
         ):
             client = _budgeted_stream_client(
                 provider, model, deployments[0]["litellm_params"], reported_receipt
@@ -801,6 +812,7 @@ async def _stream_impl(
             tools=tools,
             tool_choice=tool_choice,
             stream=True,
+            **({"response_format": response_format} if response_format is not None else {}),
             stream_options={"include_usage": True},
             **(
                 {
@@ -848,7 +860,7 @@ async def _stream_impl(
                         else {}
                     ),
                 }
-            for event in _stream_delta_events(chunk, pending_calls):
+            for event in _stream_delta_events(chunk, pending_calls, on_reasoning):
                 yield event
     except asyncio.CancelledError:
         outcome = "cancelled"
@@ -880,6 +892,8 @@ def stream_events(
     tools: Optional[List[Dict[str, Any]]] = None,
     tool_choice: Any = None,
     fallbacks: Optional[List[Dict[str, Any]]] = None,
+    on_reasoning: Callable[[str], None] | None = None,
+    response_format: Optional[Dict[str, str]] = None,
 ) -> Optional[AsyncIterator[Dict[str, Any]]]:
     """返回 LiteLLM 流事件迭代器；不支持时返回 ``None`` 由调用方降级。"""
     from modstore_server.strategic_portfolio_usage import (
@@ -890,6 +904,8 @@ def stream_events(
     require_manual_life_capability()
     if scope_active():
         require_call_reservation(provider=provider, model=model)
+        fallbacks = []
+    if response_format is not None:
         fallbacks = []
     if _build_specs(provider, model, api_key, base_url, fallbacks) is None or not available():
         return None
@@ -903,6 +919,8 @@ def stream_events(
         tools=tools,
         tool_choice=tool_choice,
         fallbacks=fallbacks,
+        on_reasoning=on_reasoning,
+        response_format=response_format,
     )
 
 

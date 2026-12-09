@@ -7,9 +7,9 @@
         <strong>{{ step.action }}</strong>
         <ul>
           <li v-for="(item, ii) in step.items" :key="ii">
-            {{ kinds[item.kind] }} · {{ item.name }}
+            {{ item.status === 'ready' ? kinds[item.kind] : '实施范围' }} · {{ item.name }}
             <template v-if="item.status === 'ready'">（{{ item.package_id }} · v{{ item.version }}）</template>
-            <span v-else> · 待定制</span>
+            <span v-else> · 配置与交付方式待确认</span>
             <span v-if="results.get(si + '/' + ii)"> · {{ results.get(si + '/' + ii) }}</span>
           </li>
         </ul>
@@ -37,9 +37,11 @@ import { computed } from 'vue'
 const props = defineProps<{ manifest: SolutionManifest; receipt?: SolutionReceipt | null }>()
 const kinds = { foundation: '基础 Mod', system: '系统 Mod', industry: '行业 Mod', custom: '定制 Mod', employee: 'AI 员工' }
 const labels: Record<string, string> = {
-  verified: '桌面已核验配置', failed: '配置失败', pending: '待配置', pending_custom: '待定制交付',
+  verified: '桌面已核验配置', failed: '配置失败', pending: '待配置', pending_custom: '覆盖方式待确认',
 }
 const results = computed(() => new Map((props.receipt?.items || []).map(row => [
-  row.step_index + '/' + row.item_index, [labels[row.status] || '待核对', row.detail].filter(Boolean).join(' · '),
+  row.step_index + '/' + row.item_index,
+  row.status === 'pending_custom' && row.detail === '待定制交付签名版本。'
+    ? labels.pending_custom : [labels[row.status] || '待核对', row.detail].filter(Boolean).join(' · '),
 ])))
 </script>

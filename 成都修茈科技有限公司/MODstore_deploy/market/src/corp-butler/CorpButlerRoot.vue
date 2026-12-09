@@ -62,7 +62,8 @@
             <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : publicRole === 'x' ? '小X' : '小C' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
-              <p v-if="msg.isLoading" class="career-advisor-typing" role="status" aria-live="polite">{{ msg.content && msg.content !== '…' ? msg.content : '正在连接咨询服务…' }}<span aria-hidden="true"> •••</span></p>
+              <p v-if="msg.isLoading && msg.progressText && msg.content" class="career-advisor-streaming" aria-live="off">{{ msg.content }}</p>
+              <p v-else-if="msg.isLoading" class="career-advisor-typing" role="status">{{ msg.progressText || '正在连接咨询服务…' }}<span aria-hidden="true"> •••</span></p>
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
@@ -149,7 +150,13 @@
         <h2 id="career-configuration-title">企业系统配置方案</h2>
         <button type="button" aria-label="关闭系统配置" @click="closeSystemConfiguration">关闭</button>
       </header>
-      <div class="career-configuration-body career-advisor-markdown" v-html="renderMarkdown(configurationFor(configurationMessage))" />
+      <div class="career-configuration-body career-advisor-markdown">
+        <div v-html="renderMarkdown(dialogConfiguration.summary)" />
+        <details v-if="dialogConfiguration.details" class="advisor-plan-details">
+          <summary>查看配置明细</summary>
+          <div v-html="renderMarkdown(dialogConfiguration.details)" />
+        </details>
+      </div>
       <footer class="career-configuration-footer">
         <button type="button" class="career-advisor-text-action" @click="closeSystemConfiguration">继续咨询</button>
         <button type="button" class="career-advisor-send" @click="reviewConfigurationQuote">查看方案与报价</button>
@@ -167,6 +174,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { renderMarkdown } from '../utils/lightMarkdown'
+import { configurationView } from './configurationView'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
@@ -306,6 +314,8 @@ function configurationFor(message: AgentMessage | null | undefined): string {
   return start >= 0 && end > start ? message.content.slice(start + CONFIGURATION_MARKER.length, end).trim() : ''
 }
 
+const dialogConfiguration = computed(() => configurationView(configurationFor(configurationMessage.value)))
+
 async function openSystemConfiguration(message: AgentMessage) {
   if (publicRole.value !== 'x' || !configurationFor(message)) return
   configurationMessage.value = message
@@ -414,7 +424,7 @@ function onAdvisorKeydown(event: KeyboardEvent) {
 watch(
   () => {
     const last = advisorMessages.value[advisorMessages.value.length - 1]
-    return [advisorMessages.value.length, last?.content, last?.isLoading]
+    return [advisorMessages.value.length, last?.content, last?.progressText, last?.isLoading]
   },
   async () => {
     if (!isAdvisorPage) return

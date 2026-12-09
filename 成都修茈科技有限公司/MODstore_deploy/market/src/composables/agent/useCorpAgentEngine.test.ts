@@ -51,24 +51,47 @@ describe('useCorpAgentEngine', () => {
     expect(useAgentStore().messages.at(-1)?.content).toBe('公开咨询答复')
   })
 
-  it('exposes actual server progress before the validated answer without completing the turn', async () => {
-    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+  it.each(['/solutions.html', '/index.html'])('appends body fragments to the pending reply on %s', async pathname => {
+    vi.stubGlobal('location', { pathname, origin: 'https://example.com' } as Location)
     let resolveReply!: (reply: unknown) => void
     let progress!: (message: string) => void
-    vi.mocked(api.agentCorpChat).mockImplementationOnce((_payload, onProgress) => {
+    let content!: (text: string) => void
+    vi.mocked(api.agentCorpChat).mockImplementationOnce((_payload, onProgress, onContent) => {
       progress = onProgress!
+      content = onContent!
       return new Promise(resolve => { resolveReply = resolve })
     })
     const work = useCorpAgentEngine().handleInput('帮我设计企业方案')
     const store = useAgentStore()
-    await Promise.resolve()
+    const pending = store.messages.at(-1)!
     progress('正在分析需求并设计企业方案 · 4 秒')
-    expect(store.messages.at(-1)).toMatchObject({ content: '正在分析需求并设计企业方案 · 4 秒', isLoading: true })
+    expect(pending).toMatchObject({ content: '', progressText: '正在分析需求并设计企业方案 · 4 秒', isLoading: true })
+    content('可以先')
+    expect(pending.content).toBe('可以先')
+    progress('正在核对答复完整性 · 8 秒')
+    content('可以先核对订单。')
+    expect(store.messages.at(-1)).toMatchObject({ id: pending.id, content: '可以先核对订单。', isLoading: true })
     expect(store.isLoading).toBe(true)
-    resolveReply({ success: true, content: '核验后的完整答复' })
+    resolveReply({ success: true, content: '可以先核对订单。再列出差额。' })
     await work
-    expect(store.messages.at(-1)).toMatchObject({ content: '核验后的完整答复', isLoading: false })
+    expect(store.messages).toHaveLength(2)
+    expect(store.messages.at(-1)).toMatchObject({ id: pending.id, content: '可以先核对订单。再列出差额。', isLoading: false })
     expect(store.isLoading).toBe(false)
+  })
+
+  it('discards the unfinished body on stream failure and excludes it from the next request', async () => {
+    vi.mocked(api.agentCorpChat).mockImplementationOnce(async (_payload, _progress, delta) => {
+      delta!('未完成的正文')
+      throw new ApiError('本轮咨询未完成', 503)
+    })
+    const engine = useCorpAgentEngine()
+    await engine.handleInput('上一次问题')
+    const failed = useAgentStore().messages.at(-1)!
+    expect(failed.isError).toBe(true)
+    expect(failed.content).not.toContain('未完成的正文')
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce({ success: true, content: '已完成。' })
+    await engine.handleInput('新问题')
+    expect(vi.mocked(api.agentCorpChat).mock.calls[1][0].messages).toEqual([{ role: 'user', content: '新问题' }])
   })
 
   it('uses only the existing public reception path for guest customer support on solutions', async () => {
@@ -223,7 +246,10 @@ describe('useCorpAgentEngine', () => {
     vi.mocked(api.agentCorpChat).mockImplementationOnce(() => new Promise(done => { resolve = done }))
     const engine = useCorpAgentEngine()
     const pending = engine.handleInput('已清除的问题')
+    const signal = vi.mocked(api.agentCorpChat).mock.calls[0][3]!
+    expect(signal.aborted).toBe(false)
     useAgentStore().clearMessages()
+    expect(signal.aborted).toBe(true)
     vi.mocked(api.agentCorpChat).mockResolvedValueOnce({ success: true, content: '新的回答' })
     await engine.handleInput('新的问题')
     resolve({ success: true, content: '迟来的旧答复' })

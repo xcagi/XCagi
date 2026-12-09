@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -94,10 +94,10 @@ def _verified_market_manifest(item, package, *, require_signature=False):
     return manifest
 
 
-def build_solution_manifest(db: Session, requirements: str, *, owner_id: int | None = None) -> dict:
+def build_solution_manifest(db: Session, requirements: str, *, owner_id: int | None = None, candidates=None) -> dict:
     from modstore_server.solution_manifest import build_manifest
 
-    return build_manifest(db, requirements, owner_id=owner_id)
+    return build_manifest(db, requirements, owner_id=owner_id, candidates=candidates)
 
 
 def advisor_catalog_items(db: Session | None, conversation: list[str]) -> list[dict[str, str]]:
@@ -286,6 +286,34 @@ def public_business_advice(model_text: str, question: str) -> str:
         if filtered.strip() or not line.strip():
             advice.append(filtered)
     return "\n".join(advice).strip()
+
+
+def stream_commercial_advice(question: str, publish: Callable[[str], None]) -> Callable[[str], None]:
+    """Release only completed sentences accepted by the same commercial text filters."""
+    from modstore_server.account_license_plans import reject_conflicting_software_quote
+
+    received = ""
+    shown = ""
+    boundaries = "。！？；;\n"
+
+    def accept(piece: str) -> None:
+        nonlocal received, shown
+        received += piece
+        if not any(mark in piece for mark in boundaries):
+            return
+        end = max(received.rfind(mark) for mark in boundaries) + 1
+        complete = received[:end]
+        advice = public_business_advice(complete, question)
+        if not advice or not advice.startswith(shown) or advice == shown:
+            return
+        try:
+            reject_conflicting_software_quote(advice)
+        except RuntimeError:
+            return
+        publish(("" if shown else "\n\n") + advice[len(shown):])
+        shown = advice
+
+    return accept
 
 
 def public_commercial_answer(advice: str, question: str) -> str:

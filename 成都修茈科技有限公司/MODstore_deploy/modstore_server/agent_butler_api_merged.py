@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import re
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from typing import Any, Callable, Dict
 
 from modstore_server.account_license_plans import (
@@ -20,6 +20,7 @@ from modstore_server.agent_butler_models import (
     _public_final_answer,
     _public_reply_looks_cut_off,
     _public_solution_intent,
+    public_stream_prefix,
     _require_complete_butler_reply,
     _validate_public_corp_messages,
     AllHandsReportDTO,
@@ -888,25 +889,47 @@ async def butler_cs_ssot_retrieve(
     }
 
 
-async def _semantic_solution_requirements(db, questions: list[str]) -> tuple[str, tuple[int, ...]]:
+async def _semantic_solution_requirements(
+    db, questions: list[str], preview: Callable[[str], None] | None = None,
+) -> tuple[str, tuple[int, ...], dict]:
     """Reuse public consultation credentials, never give the planner execution tools."""
-    from modstore_server.solution_capabilities import public_capability_context
-    from modstore_server.solution_manifest import parse_semantic_plan, semantic_planning_messages
+    from modstore_server.solution_capabilities import public_capability_context, public_planning_catalog
+    from modstore_server.solution_manifest import (
+        parse_semantic_plan, semantic_planning_messages, streaming_workflow_intro,
+    )
 
-    messages = semantic_planning_messages(questions, capabilities=public_capability_context(db, questions))
+    catalog = public_planning_catalog(db)
+    context = public_capability_context(db, questions, catalog=catalog)
+    messages = semantic_planning_messages(questions, capabilities=context)
+    if preview is not None:
+        messages[0]["content"] += "\n为便于分段核对，方案 JSON 请先列 summary_steps、再列 context_sources，最后列 steps。"
+
+    def read_step(parts: list[str], reasoning: str) -> None:
+        if preview is None or "}" not in parts[-1]:
+            return
+        partial = "".join(parts)
+        if _looks_like_public_draft(partial):
+            return
+        summary = streaming_workflow_intro(questions, partial)
+        if summary and not (reasoning and (reasoning[:24] in partial or reasoning[:24] in summary)):
+            preview(summary)
+
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
         async with asyncio.timeout(90):
             for budget in (4096, 8192):
-                raw = await _facade().chat_dispatch(
+                raw = await _public_model_attempt(
                     provider, api_key=api_key, base_url=base_url, model=model,
-                    messages=messages, max_tokens=budget,
-                    response_format={"type": "json_object"}, forbid_reasoning_fallback=True,
+                    messages=messages, max_tokens=budget, response_format={"type": "json_object"},
+                    on_delta=None, read_plan=read_step if preview is not None else None,
                 )
                 try:
-                    return parse_semantic_plan(questions, _public_final_answer(raw))
+                    requirements, summary = parse_semantic_plan(questions, _public_final_answer(raw))
+                    return requirements, summary, catalog[0]
                 except (RuntimeError, ValueError):
-                    # Retry from the same original requirements, never publish a partial draft.
+                    if preview is not None:
+                        preview("")
+                    # Retry from the same original requirements.
                     messages = [
                         {**messages[0], "content": messages[0]["content"] + "\n上一轮未满足结构或需求覆盖校验，请完整重做。"},
                         *messages[1:],
@@ -919,7 +942,7 @@ async def _semantic_solution_requirements(db, questions: list[str]) -> tuple[str
 
 
 def _render_public_solution(
-    db, requirements: str, summary_steps: tuple[int, ...], *, include_terms: bool, question: str,
+    db, requirements: str, summary_steps: tuple[int, ...], candidates: dict, *, include_terms: bool, question: str,
 ) -> dict:
     from modstore_server.solution_advisor_catalog import build_solution_manifest, public_commercial_answer
     from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
@@ -929,12 +952,99 @@ def _render_public_solution(
     # but must never turn a visitor's prose into a public installation plan.
     if not requirements.startswith(_PLAN_HEADER + "\n") or "\n" + _PLAN_STEPS + "\n" not in requirements:
         raise _facade().HTTPException(503, "本轮尚未生成完整业务方案，请重试。")
-    draft = build_solution_manifest(db, requirements)
+    draft = build_solution_manifest(db, requirements, candidates=candidates)
     terms = public_commercial_answer("", question) if include_terms else ""
-    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms)
+    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms,
+                          candidates=candidates)
     return {"success": True, "content": text, "message": text,
             "manifest_draft": draft, "manifest_requirements": requirements,
             "answer_source": "semantic_solution"}
+
+
+async def _public_model_attempt(
+    provider, *, on_delta: Callable[[str], None] | None,
+    read_plan: Callable[[list[str], str], None] | None = None, **kwargs,
+):
+    if on_delta is None and read_plan is None:
+        return await _facade().chat_dispatch(provider, **kwargs, forbid_reasoning_fallback=True)
+
+    content = []
+    reasoning = ""
+    pending = ""
+    first = True
+    finish = None
+
+    def remember_reasoning(part: str) -> None:
+        nonlocal reasoning
+        reasoning += part
+
+    async with aclosing(_facade().chat_dispatch_stream(
+        provider, **kwargs, on_reasoning=remember_reasoning,
+    )) as events:
+        async for event in events:
+            kind = event.get("type")
+            if kind in ("error", "toolcall"):
+                return {"ok": False}
+            if kind == "finish":
+                finish = event.get("finish_reason")
+            elif kind == "delta" and isinstance(event.get("delta"), str):
+                piece = event["delta"]
+                content.append(piece)
+                if read_plan is not None:
+                    read_plan(content, reasoning.strip())
+                    continue
+                pending += piece
+                if first:
+                    pending = pending.lstrip()
+                visible = public_stream_prefix(pending, reasoning.strip(), first=first)
+                if visible and on_delta is not None:
+                    on_delta(visible)
+                    first = False
+                    pending = pending[len(visible):]
+    return {"ok": True, "content": "".join(content), "reasoning_trace": reasoning, "finish_reason": finish}
+
+
+async def _public_planned_answer(db, user_turns, include_terms, progress, on_delta, on_reset):
+    from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable
+    from modstore_server.solution_manifest import PlanClarification, WorkflowTooLarge, reviewed_workflow_intro
+
+    shown = ""
+
+    def preview(summary: str) -> None:
+        nonlocal shown
+        # Purchase claims and amounts must wait for the catalog and price checks.
+        if summary and (_looks_like_public_draft(summary) or re.search(
+            r"[¥￥$]|(?:\d|[一二三四五六七八九十百千万])\s*(?:元|块钱)|买断|起价|已授权|已购买", summary,
+        )):
+            return
+        if shown and not summary.startswith(shown):
+            if on_reset is not None:
+                on_reset()
+            shown = ""
+        if len(summary) > len(shown):
+            on_delta(summary[len(shown):])
+        shown = summary
+
+    try:
+        progress("planning")
+        if on_delta is None:
+            requirements, summary, candidates = await _semantic_solution_requirements(db, user_turns)
+        else:
+            requirements, summary, candidates = await _semantic_solution_requirements(db, user_turns, preview)
+            preview(reviewed_workflow_intro(requirements, summary))
+            # Flush the reviewed business recommendation before the synchronous
+            # catalog and pricing queries. No product or price is published here.
+            await asyncio.sleep(0)
+        progress("matching")
+        return _render_public_solution(db, requirements, summary, candidates, include_terms=include_terms, question=user_turns[-1])
+    except PlanClarification as exc:
+        preview("")
+        text = str(exc)
+        return {"success": True, "content": text, "message": text}
+    except WorkflowTooLarge as exc:
+        raise _facade().HTTPException(422, str(exc)) from exc
+    except CatalogLookupUnavailable as exc:
+        raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
 
 
 @_facade().router.post("/corp-chat")
@@ -951,6 +1061,8 @@ async def butler_corp_chat(
 async def _run_public_corp_chat(
     request, body: CorpChatDTO, db, authorization: str | None,
     progress: Callable[[str], None] = lambda _phase: None,
+    on_delta: Callable[[str], None] | None = None,
+    on_reset: Callable[[], None] | None = None,
 ):
     _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
     _validate_public_corp_messages(body)
@@ -966,6 +1078,7 @@ async def _run_public_corp_chat(
         public_business_advice,
         public_commercial_answer,
         public_terms_fallback,
+        stream_commercial_advice,
         wants_catalog_price,
     )
 
@@ -997,7 +1110,7 @@ async def _run_public_corp_chat(
     include_terms = bool(commerce_question or (recent and re.search(r"试跑|试用|体验|演示|售后|保障|退款", recent[-1])))
     if body.page_id == "solutions":
         from modstore_server.solution_manifest import (
-            PlanClarification, WorkflowTooLarge, requests_enterprise_plan, requests_workflow,
+            requests_enterprise_plan, requests_workflow,
         )
 
         # Both explicit enterprise requests and the older workflow/Mod-list
@@ -1007,18 +1120,7 @@ async def _run_public_corp_chat(
             requests_enterprise_plan(recent[-1], user_turns[:-1]) or requests_workflow(recent[-1])
         ))
         if latest and latest.role == "user" and planning_requested:
-            try:
-                progress("planning")
-                requirements, summary = await _semantic_solution_requirements(db, user_turns)
-                progress("matching")
-                return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
-            except PlanClarification as exc:
-                text = str(exc)
-                return {"success": True, "content": text, "message": text}
-            except WorkflowTooLarge as exc:
-                raise _facade().HTTPException(422, str(exc)) from exc
-            except CatalogLookupUnavailable as exc:
-                raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
+            return await _public_planned_answer(db, user_turns, include_terms, progress, on_delta, on_reset)
 
         # Compound software/implementation questions must not be hijacked by
         # the employee/Mod-only quote shortcut.
@@ -1051,6 +1153,30 @@ async def _run_public_corp_chat(
         raise _facade().HTTPException(400, "messages 须包含至少一条 user 消息")
     if include_terms:
         msgs[0]["content"] += "\n\n服务端将在正式答复前展示当前软件收费事实。请重点回答其余实际业务问题，不重复报价，不承诺未知服务。"
+    preview_sent = False
+
+    def publish(piece: str) -> None:
+        nonlocal preview_sent
+        if on_delta is not None and piece:
+            preview_sent = True
+            on_delta(piece)
+
+    def reset_preview() -> None:
+        nonlocal preview_sent
+        if preview_sent and on_reset is not None:
+            on_reset()
+        preview_sent = False
+
+    def model_preview():
+        if on_delta is None:
+            return None
+        if include_terms:
+            # Vendor claims are sourced from official terms. Model-generated
+            # operational advice is checked at each completed sentence.
+            publish(public_commercial_answer("", recent[-1]))
+            return stream_commercial_advice(recent[-1], publish)
+        return publish
+
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
         async with asyncio.timeout(90):
@@ -1058,14 +1184,14 @@ async def _run_public_corp_chat(
             token_budget = max(3072 if advisor else 2048, body.max_tokens or 2048)
             retry_budget = 8192 if advisor else 4096
             progress("answering")
-            raw_response = await _facade().chat_dispatch(
+            raw_response = await _public_model_attempt(
                 provider,
                 api_key=api_key,
                 base_url=base_url,
                 model=model,
                 messages=msgs,
                 max_tokens=token_budget,
-                forbid_reasoning_fallback=True,
+                on_delta=model_preview(),
             )
             finish = str(raw_response.get("finish_reason") or "").lower()
             cut_off = finish in {"length", "max_tokens"} or (
@@ -1073,20 +1199,21 @@ async def _run_public_corp_chat(
                 and _public_reply_looks_cut_off(raw_response.get("content"))
             )
             if cut_off and token_budget < retry_budget:
+                reset_preview()
                 progress("retrying")
                 # Restart from the question and trusted inputs. Omit the partial text and trace.
                 retry_messages = [
                     {**msgs[0], "content": msgs[0]["content"] + "\n请精简篇幅，一次完整答完本轮所有问题。"},
                     *msgs[1:],
                 ]
-                raw_response = await _facade().chat_dispatch(
+                raw_response = await _public_model_attempt(
                     provider,
                     api_key=api_key,
                     base_url=base_url,
                     model=model,
                     messages=retry_messages,
                     max_tokens=retry_budget,
-                    forbid_reasoning_fallback=True,
+                    on_delta=model_preview(),
                 )
             if not raw_response.get("ok") and not raw_response.get("finish_reason") and not raw_response.get("reasoning_trace"):
                 raise _facade().HTTPException(503, "官网咨询助手暂不可用，请稍后重试。")
@@ -1094,33 +1221,24 @@ async def _run_public_corp_chat(
             text = _public_final_answer(raw_response)
     except _facade().HTTPException as exc:
         if exc.status_code == 503 and commerce_question:
+            reset_preview()
             return public_terms_fallback(commerce_question)
         raise
     except TimeoutError as exc:
         if commerce_question:
+            reset_preview()
             return public_terms_fallback(commerce_question)
         raise _facade().HTTPException(504, "本轮咨询超时，请重试。") from exc
     except RECOVERABLE_ERRORS as exc:
         # Never log the provider's error body or reasoning trace here.
         _facade().logger.warning("corp-chat LLM failed (%s)", type(exc).__name__)
         if commerce_question:
+            reset_preview()
             return public_terms_fallback(commerce_question)
         raise _facade().HTTPException(503, "本轮未收到完整答复，请重试。") from exc
     if body.page_id == "solutions" and latest and latest.role == "user" and _public_solution_intent(text):
-        from modstore_server.solution_manifest import PlanClarification, WorkflowTooLarge
-
-        try:
-            progress("planning")
-            requirements, summary = await _semantic_solution_requirements(db, user_turns)
-            progress("matching")
-            return _render_public_solution(db, requirements, summary, include_terms=include_terms, question=recent[-1])
-        except PlanClarification as exc:
-            text = str(exc)
-            return {"success": True, "content": text, "message": text}
-        except WorkflowTooLarge as exc:
-            raise _facade().HTTPException(422, str(exc)) from exc
-        except CatalogLookupUnavailable as exc:
-            raise _facade().HTTPException(503, "本轮方案目录暂不可用，请稍后重试。") from exc
+        reset_preview()
+        return await _public_planned_answer(db, user_turns, include_terms, progress, on_delta, on_reset)
     if include_terms:
         advice = public_business_advice(text, recent[-1])
         try:
@@ -1147,38 +1265,67 @@ async def butler_corp_chat_stream(
     db: _facade().Session = _facade().Depends(_facade().get_db),
     authorization: str | None = _facade().Header(default=None),
 ):
-    """Stream actual processing stages and heartbeats, not unchecked model drafts."""
+    """Stream public answer fragments, processing stages, and the checked final result."""
     api = _facade()
 
     def frame(event: dict) -> str:
         return f"data: {api.json.dumps(event, ensure_ascii=False)}\n\n"
 
     async def events():
-        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+
+        def progress(stage: str) -> None:
+            queue.put_nowait(("progress", stage))
+
+        def emit_delta(text: str) -> None:
+            if text:
+                queue.put_nowait(("delta", text))
+
+        def reset() -> None:
+            queue.put_nowait(("reset", ""))
+
         started = asyncio.get_running_loop().time()
         phase = "connected"
+        sent: list[str] = []
         # A connection event is not a claim that the request passed validation.
         yield frame({"type": "progress", "phase": phase, "elapsed_seconds": 0})
         task = asyncio.create_task(asyncio.wait_for(
-            _run_public_corp_chat(request, body, db, authorization, queue.put_nowait),
+            _run_public_corp_chat(request, body, db, authorization, progress, on_delta=emit_delta, on_reset=reset),
             timeout=100,
         ))
         task.add_done_callback(lambda _: queue.put_nowait(None))
         try:
             while True:
                 try:
-                    next_phase = await asyncio.wait_for(queue.get(), timeout=4)
+                    async with asyncio.timeout(4):
+                        event = await queue.get()
                 except TimeoutError:
-                    next_phase = phase
-                if next_phase is None:
+                    event = ("progress", phase)
+                if event is None:
                     break
-                phase = next_phase
+                kind, value = event
+                if kind == "delta":
+                    sent.append(value)
+                    yield frame({"type": "delta", "text": value})
+                    continue
+                if kind == "reset":
+                    sent.clear()
+                    yield frame({"type": "reset"})
+                    continue
+                phase = value
                 yield frame({
                     "type": "progress", "phase": phase,
                     "elapsed_seconds": int(asyncio.get_running_loop().time() - started),
                 })
             result = await task
-            # The same authoritative JSON result is released exactly once after validation.
+            # Checked catalog/plan sections may become available only after generation.
+            final_text = result.get("content", "")
+            prefix = "".join(sent)
+            if not final_text.startswith(prefix):
+                yield frame({"type": "reset"})
+                prefix = ""
+            if suffix := final_text[len(prefix):]:
+                yield frame({"type": "delta", "text": suffix})
             yield frame({"type": "result", "result": result})
         except api.HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, str) else "本轮咨询未完成，请重试。"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from contextlib import aclosing, suppress
 from functools import wraps
 from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional
@@ -19,6 +20,7 @@ from modstore_server.llm_chat_providers import (
 )
 from modstore_server.llm_chat_providers import chat_google as chat_google
 from modstore_server.llm_chat_providers import chat_openai_compatible as chat_openai_compatible
+from modstore_server.llm_chat_providers import stream_native_consultation
 from modstore_server.llm_chat_providers import stream_openai_compatible as stream_openai_compatible
 from modstore_server.llm_gateway_contract import gateway_body
 from modstore_server.llm_key_resolver import (
@@ -191,6 +193,12 @@ def _strategic_budgeted_stream(invoke):
         from modstore_server.strategic_portfolio_usage import dispatch_budgeted_stream, scope_active
 
         require_manual_life_capability()
+        if kwargs.get("response_format") is not None and (
+            provider not in OAI_COMPAT_OPENAI_STYLE_PROVIDERS
+            or (provider == "minimax" and is_minimax_token_plan_key(kwargs["api_key"]))
+        ):
+            yield {"type": "error", "status": 422, "error": "当前供应商协议不支持原生 response_format"}
+            return
         if scope_active() and (
             provider not in OAI_COMPAT_OPENAI_STYLE_PROVIDERS
             or (provider == "minimax" and is_minimax_token_plan_key(kwargs["api_key"]))
@@ -200,11 +208,15 @@ def _strategic_budgeted_stream(invoke):
                 raise PortfolioError("this provider has no metered streaming tool adapter")
             result = await chat_dispatch(
                 provider,
+                forbid_reasoning_fallback=kwargs.get("on_reasoning") is not None,
                 **{
                     key: kwargs.get(key)
                     for key in ("api_key", "base_url", "model", "messages", "max_tokens")
                 },
             )
+            trace = result.get("reasoning_trace")
+            if kwargs.get("on_reasoning") and isinstance(trace, str) and trace:
+                kwargs["on_reasoning"](trace)
             async for event in _events_from_completion(result):
                 yield event
             return
@@ -518,6 +530,8 @@ async def chat_dispatch_stream(
     tools: Optional[List[Dict[str, Any]]] = None,
     tool_choice: Any = None,
     fallbacks: Optional[List[Dict[str, Any]]] = None,
+    on_reasoning: Callable[[str], None] | None = None,
+    response_format: Optional[Dict[str, str]] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     require_manual_life_capability()
     if isinstance(api_key, PlatformApiKey) and api_key.configuration["provider"] != provider:
@@ -535,7 +549,8 @@ async def chat_dispatch_stream(
             "error": "图文多模态输入仅支持 OpenAI 兼容接口；请切换供应商或使用纯文本。",
         }
         return
-    if provider == "minimax" and is_minimax_token_plan_key(api_key):
+    token_plan = provider == "minimax" and is_minimax_token_plan_key(api_key)
+    if token_plan and on_reasoning is None:
 
         async def _minimax():
             result = await chat_dispatch(
@@ -554,7 +569,7 @@ async def chat_dispatch_stream(
                 yield ev
         return
     # LiteLLM Router 流式：重试、冷却与 fallback；不可用时降级到原有 provider 适配。
-    if not (provider == "minimax" and is_minimax_token_plan_key(api_key)):
+    if not token_plan:
         from modstore_server.llm_litellm_router import stream_events as router_stream_events
 
         routed_events = router_stream_events(
@@ -567,12 +582,29 @@ async def chat_dispatch_stream(
             tools=tools,
             tool_choice=tool_choice,
             fallbacks=fallbacks,
+            on_reasoning=on_reasoning,
+            response_format=response_format,
         )
         if routed_events is not None:
             async with aclosing(_with_processing_status(routed_events)) as events:
                 async for ev in events:
                     yield ev
             return
+    if on_reasoning is not None and (token_plan or provider in {"anthropic", "google"}):
+        if token_plan:
+            native_base = minimax_anthropic_base_url(
+                base_url, prefer_base=isinstance(api_key, PlatformApiKey) and api_key.managed
+            )
+            api_key = normalize_minimax_api_key(api_key)
+        else:
+            native_base = "https://api.anthropic.com"
+        source = stream_native_consultation(
+            provider, native_base, api_key, model, messages, max_tokens, on_reasoning
+        )
+        async with aclosing(_with_processing_status(source)) as events:
+            async for event in events:
+                yield event
+        return
     if provider in OAI_COMPAT_OPENAI_STYLE_PROVIDERS:
         b = _normalize_openai_base(provider, base_url, api_key)
         async with aclosing(
@@ -586,6 +618,8 @@ async def chat_dispatch_stream(
                     max_tokens=max_tokens,
                     tools=tools,
                     tool_choice=tool_choice,
+                    on_reasoning=on_reasoning,
+                    response_format=response_format,
                 )
             )
         ) as events:

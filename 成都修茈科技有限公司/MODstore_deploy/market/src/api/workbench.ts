@@ -355,9 +355,17 @@ const CORP_PROGRESS_LABELS: Record<string, string> = {
   validating: '正在核对答复完整性',
 }
 
-async function corpChatWithProgress(payload: CorpChatPayload, onProgress: (message: string) => void): Promise<unknown> {
+async function streamCorpChat(
+  payload: CorpChatPayload,
+  onProgress?: (message: string) => void,
+  onContent?: (text: string) => void,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 105_000)
+  const abort = () => controller.abort()
+  if (signal?.aborted) abort()
+  else signal?.addEventListener('abort', abort, { once: true })
+  const timeout = setTimeout(abort, 105_000)
   try {
     const response = await authenticatedStreamResponse('/api/agent/butler/corp-chat/stream', {
       method: 'POST',
@@ -370,6 +378,7 @@ async function corpChatWithProgress(payload: CorpChatPayload, onProgress: (messa
     }
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
+    let content = ''
     let buffer = ''
     try {
       while (true) {
@@ -385,8 +394,14 @@ async function corpChatWithProgress(payload: CorpChatPayload, onProgress: (messa
           if (event.type === 'progress') {
             const label = CORP_PROGRESS_LABELS[event.phase]
             if (label && Number.isFinite(event.elapsed_seconds) && event.elapsed_seconds >= 0) {
-              onProgress(label + ' · ' + Math.floor(event.elapsed_seconds) + ' 秒')
+              onProgress?.(label + ' · ' + Math.floor(event.elapsed_seconds) + ' 秒')
             }
+          } else if (event.type === 'delta' && typeof event.text === 'string') {
+            content += event.text
+            onContent?.(content)
+          } else if (event.type === 'reset') {
+            content = ''
+            onContent?.(content)
           } else if (event.type === 'result' && event.result && typeof event.result === 'object') {
             return event.result
           } else if (event.type === 'error') {
@@ -400,18 +415,24 @@ async function corpChatWithProgress(payload: CorpChatPayload, onProgress: (messa
     }
     throw new ApiError('本轮未收到完整答复，请重试。', 503, { detail: '本轮未收到完整答复，请重试。' })
   } catch (error) {
-    if (controller.signal.aborted) throw new ApiError('本轮咨询超时，请重试。', 408)
+    if (controller.signal.aborted && !signal?.aborted) throw new ApiError('本轮咨询超时，请重试。', 408)
     throw error
   } finally {
     clearTimeout(timeout)
+    signal?.removeEventListener('abort', abort)
     controller.abort()
   }
 }
 
 export const butler = {
-  agentCorpChat: (payload: CorpChatPayload, onProgress?: (message: string) => void) => onProgress
-    ? corpChatWithProgress(payload, onProgress)
-    : req('/api/agent/butler/corp-chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 100_000 }),
+  agentCorpChat: (
+    payload: CorpChatPayload,
+    onProgress?: (message: string) => void,
+    onContent?: (text: string) => void,
+    signal?: AbortSignal,
+  ) => onProgress || onContent
+    ? streamCorpChat(payload, onProgress, onContent, signal)
+    : req('/api/agent/butler/corp-chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 100_000, signal }),
   agentCorpIntakeFill: (payload: { message: string; current_draft?: Record<string, unknown>; page_summary?: string; advisor_context?: string }) =>
     req('/api/agent/butler/corp-intake-fill', { method: 'POST', body: JSON.stringify(payload) }),
   agentButlerChat: (payload: { messages: unknown[]; request_id: string; conversation_id?: number | null; page_context?: string }, signal?: AbortSignal) =>

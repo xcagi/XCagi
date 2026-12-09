@@ -23,6 +23,7 @@ const apiMock = vi.hoisted(() => ({
 
 const routerMock = vi.hoisted(() => ({
   push: vi.fn(),
+  replace: vi.fn(),
 }))
 
 const routeMock = vi.hoisted(() => ({
@@ -200,6 +201,35 @@ afterEach(() => {
 })
 
 describe('AI store view coverage', () => {
+  it('completes short catalog pages and distinguishes an unavailable catalog from a verified empty one', async () => {
+    const wrapper = mount(AiStoreView, globalMount)
+    await flushPromises()
+    const vm = wrapper.vm as UnsafeTestValue
+    const first = storeItem()
+    const second = storeItem({ id: 11 })
+    apiMock.catalog.mockResolvedValueOnce({ items: [first], total: 2 })
+      .mockResolvedValueOnce({ items: [second], total: 2 })
+    await vm.loadItems()
+    expect(vm.items.map((item: { id: number }) => item.id)).toEqual([first.id, second.id])
+    expect(apiMock.catalog.mock.lastCall?.[3]).toBe(1)
+
+    for (const reply of [{ ok: false }, { items: [{}], total: 1 }, { items: [], total: 1 }, { items: [], total: -1 }]) {
+      apiMock.catalog.mockResolvedValueOnce(reply)
+      await vm.loadItems()
+      expect(vm.err).toContain('商品目录')
+      expect(vm.items).toEqual([])
+    }
+    apiMock.catalog.mockResolvedValueOnce({ items: [first], total: 2 })
+      .mockResolvedValueOnce({ items: [first], total: 2 })
+    await vm.loadItems()
+    expect(vm.err).toContain('商品目录')
+    apiMock.catalog.mockResolvedValueOnce({ items: [], total: 0 })
+    await vm.loadItems()
+    expect(vm.err).toBe('')
+    expect(vm.total).toBe(0)
+    wrapper.unmount()
+  })
+
   it('covers labels, filters, nav themes, saved state, like, download and attach flows', async () => {
     vi.useFakeTimers()
     routeMock.query = { attachModId: 'mod_1' }
@@ -210,7 +240,7 @@ describe('AI store view coverage', () => {
 
     expect(vm.artifactLabel('employee_pack')).toBe('AI 员工包')
     expect(vm.artifactLabel('unknown')).toBe('unknown')
-    expect(vm.materialCategoryLabel('ai_employee')).toBe('AI 员工')
+    expect(vm.materialCategoryLabel('ai_employee')).toBe('员工')
     expect(vm.licenseScopeLabel('enterprise')).toBe('企业级')
     expect(vm.complianceStatusLabel('under_review')).toBe('投诉处理中')
     expect(vm.securityLabel('confidential')).toBe('保密')
@@ -279,6 +309,7 @@ describe('AI store view coverage', () => {
   })
 
   it('covers AI store unauthenticated and API failure branches', async () => {
+    routeMock.query = { nav: 'all', attachModId: 'mod_1' }
     const wrapper = mount(AiStoreView, globalMount)
     await flushPromises()
     const vm = wrapper.vm as UnsafeTestValue
@@ -335,6 +366,7 @@ describe('AI store view coverage', () => {
   })
 
   it('covers AI store delist guard, cancel, success and failure branches', async () => {
+    routeMock.query = { nav: 'all' }
     const wrapper = mount(AiStoreView, globalMount)
     await flushPromises()
     const vm = wrapper.vm as UnsafeTestValue
@@ -371,14 +403,16 @@ describe('AI store view coverage', () => {
     await vm.attachCardToMod({ ...vm.items[0], artifact: 'workflow' })
     expect(vm.err).toContain('AI 员工包')
 
-    vm.items = [
+    const groupedItems = [
       storeItem({ id: 101, pkg_id: 'word-full-read-employee', name: 'Word 读取员' }),
       storeItem({ id: 102, pkg_id: 'json-report-employee', name: 'JSON 报告员' }),
       storeItem({ id: 103, pkg_id: 'emp_customer_service', name: '客服员工' }),
     ]
     vm.setStoreNav('office')
+    vm.items = groupedItems
     expect(vm.displayGroups.some((g: { items: unknown[] }) => g.items.length)).toBe(true)
     vm.setStoreNav('office_aux')
+    vm.items = groupedItems
     expect(vm.displayGroups.some((g: { items: unknown[] }) => g.items.length)).toBe(true)
 
     apiMock.catalog.mockResolvedValueOnce({
@@ -386,6 +420,7 @@ describe('AI store view coverage', () => {
       total: 2,
     })
     vm.setStoreNav('office')
+    await vm.$nextTick()
     await vm.loadItems()
     expect(vm.items.map((it: { pkg_id: string }) => it.pkg_id)).toEqual(['word-full-read-employee'])
 
@@ -394,13 +429,14 @@ describe('AI store view coverage', () => {
       total: 2,
     })
     vm.setStoreNav('office_aux')
+    await vm.$nextTick()
     await vm.loadItems()
     expect(vm.items.map((it: { pkg_id: string }) => it.pkg_id)).toEqual(['json-report-employee'])
     expect(vm.officeAuxNavBadge).toBe('1')
 
     apiMock.catalog.mockRejectedValueOnce(new Error('badge down'))
     await vm.refreshOfficeAuxNavBadge()
-    expect(vm.officeAuxNavBadge).toBe('0')
+    expect(vm.officeAuxNavBadge).toBe('')
 
     apiMock.catalog.mockRejectedValueOnce(new ApiError('too many', 429))
     await vm.loadItems()

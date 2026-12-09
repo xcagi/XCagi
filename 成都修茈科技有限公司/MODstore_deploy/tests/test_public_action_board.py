@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
+import pytest
+
 from modstore_server.public_action_board import (
     _clean_public_text,
     build_public_action_board,
@@ -354,6 +357,75 @@ def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(mon
             assert board._github_issue_cache is None
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("stage", "failure", "limited", "stale"), [
+    ("open_issues", httpx.ReadTimeout("private input"), False, False),
+    ("recent_updates", 403, True, True),
+    ("open_issues", 403, False, False),
+    ("projection", ValueError("private input"), False, False),
+])
+def test_public_github_failure_logs_correlate_with_http_response(
+    monkeypatch, caplog, stage, failure, limited, stale,
+):
+    import asyncio
+    import time
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from modstore_server import public_action_board as board
+    from modstore_server.api.middleware import request_id_middleware
+    from modstore_server.public_action_board_api import router
+    from modstore_server.structured_logging import StructuredJsonFormatter
+
+    async def fail(client):
+        if isinstance(failure, Exception):
+            raise failure
+        response = httpx.Response(
+            failure, headers={"X-RateLimit-Remaining": "0"} if limited else {},
+            text="private response", request=httpx.Request("GET", "https://example.org/private-query"),
+        )
+        response.raise_for_status()
+
+    async def ok(client):
+        return []
+
+    def bad_projection(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(board, "_github_issue_lock", asyncio.Lock())
+    monkeypatch.setattr(board, "_github_issue_retry_at", 0)
+    monkeypatch.setattr(board, "_github_issue_expires", time.monotonic() - 1)
+    cached = {"generated_at": "fixture"} if isinstance(failure, int) else None
+    monkeypatch.setattr(board, "_github_issue_cache", cached)
+    monkeypatch.setattr(board, "_fetch_public_github_issues", fail if stage == "open_issues" else ok)
+    monkeypatch.setattr(board, "_fetch_public_github_recent_updates", fail if stage == "recent_updates" else ok)
+    if stage == "projection":
+        monkeypatch.setattr(board, "_github_issue_projection", bad_projection)
+
+    app = FastAPI()
+    app.middleware("http")(request_id_middleware)
+    app.include_router(router)
+    headers = {"X-Request-Id": "board-1176"} if limited else {}
+    with TestClient(app) as client:
+        result = client.get("/api/public/action-board?source=github", headers=headers)
+    assert result.status_code == 200
+    if stale:
+        assert result.json()["data"] == {"generated_at": "fixture", "stale": True}
+    else:
+        assert result.json() == {"ok": False, "error": "github_issues_unavailable", "data": None}
+    [record] = [item for item in caplog.records if item.name == board.__name__]
+    entry = json.loads(StructuredJsonFormatter().format(record))
+    rid = result.headers["X-Request-Id"]
+    assert rid and entry["request_id"] == rid
+    message = entry["message"]
+    assert f"request_id={rid} stage={stage}" in message
+    category = type(failure).__name__ if isinstance(failure, Exception) else "HTTPStatusError"
+    status = failure if isinstance(failure, int) else None
+    disposition = "stale" if stale else "unavailable"
+    assert f"error={category} status={status} rate_limited={limited} cache={disposition}" in message
+    assert "private" not in message
 
 
 def test_world_will_goal_panel_and_count_share_github_issue_projection():

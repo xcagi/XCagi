@@ -32,7 +32,14 @@ vi.mock('../composables/agent/useCorpAgentEngine', () => ({
       store.addMessage({ id: 'corp-msg-1', role: 'user', content: question, timestamp: 1 })
       if (question === '食品厂方案') {
         store.addMessage({ id: 'corp-msg-2', role: 'assistant', timestamp: 2,
-          content: '先试生产批次。\n## 系统配置清单\n\n**系统 MOD**\n- MES 生产执行管理 · 待核实\n\n## 实施明细\n\n1. 核对工单',
+          content: [
+            '先试生产批次。', '## 系统配置清单', '', '**标准基础系统**', '- 标准版自带轻量 ERP。',
+            '', '**本次选配**', '- 已匹配现有候选 1 项（MES 生产执行管理），版本及费用待核实。',
+            '', '**待确认范围**', '- 有 33 项业务能力需核实覆盖范围。',
+            '', '### 配置明细', '', '**系统 MOD**', '- MES 生产执行管理 · 现有配置候选',
+            '', '**待核实的业务能力**', ...Array.from({ length: 33 }, (_, i) => '- 待核对规则 ' + (i + 1)),
+            '', '## 实施明细', '', '1. 核对工单',
+          ].join('\n'),
           manifestRequirements: question })
       } else {
         store.addMessage({ id: 'corp-msg-2', role: 'assistant', content: '您可以先了解考勤整理。', timestamp: 2 })
@@ -122,6 +129,35 @@ describe('public reception', () => {
       await wrapper.get('[data-consultation-role-switch]').trigger('click')
       expect(store.messages.map(m => m.content)).toEqual(['安装方法'])
       expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('小C草稿')
+    } finally {
+      wrapper.unmount()
+      history.replaceState({}, '', originalPath)
+      target.remove()
+    }
+  })
+
+  it('shows the body in the same bubble while it is still arriving, then enables final answer actions', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.append(target)
+    history.replaceState({}, '', '/solutions.html')
+    const { store, wrapper } = visit()
+    try {
+      store.addMessage({ id: 'corp-msg-live', role: 'assistant', timestamp: 1, isLoading: true,
+        progressText: '正在生成答复', content: '' })
+      await nextTick()
+      const bubble = () => wrapper.findAll('.career-advisor-bubble').at(-1)!
+      expect(bubble().get('[role="status"]').text()).toContain('正在生成答复')
+      store.messages.at(-1)!.content = '先看<img src="x">'
+      await nextTick()
+      expect(bubble().get('.career-advisor-streaming').text()).toBe('先看<img src="x">')
+      expect(bubble().find('img').exists()).toBe(false)
+      expect(bubble().find('button').exists()).toBe(false)
+      store.updateLastMessage({ content: '先看**订单**。', isLoading: false })
+      await nextTick()
+      expect(bubble().get('.career-advisor-markdown strong').text()).toBe('订单')
+      expect(bubble().get('button').text()).toBe('整理业务需求')
     } finally {
       wrapper.unmount()
       history.replaceState({}, '', originalPath)
@@ -254,8 +290,14 @@ describe('public reception', () => {
       expect(wrapper.get('.career-advisor-bubble .career-advisor-markdown').text()).not.toContain('MES 生产执行管理')
       const panel = wrapper.get('.career-advisor-solution-body .advisor-solution-cards')
       expect(panel.text()).toContain('系统配置清单')
-      expect(panel.text()).toContain('系统 MOD')
-      expect(panel.text()).toContain('MES 生产执行管理 · 待核实')
+      expect(panel.text()).toContain('MES 生产执行管理')
+      expect(panel.text()).toContain('有 33 项业务能力需核实覆盖范围')
+      expect(panel.text()).not.toContain('待核对规则 33')
+      const details = wrapper.get<HTMLDetailsElement>('dialog details')
+      expect(details.element.open).toBe(false)
+      expect(details.get('summary').text()).toBe('查看配置明细')
+      expect(details.text()).toContain('待核对规则 33')
+      expect(details.text()).toContain('MES 生产执行管理 · 现有配置候选')
       expect(panel.text()).toContain('核对工单')
       expect(panel.text()).not.toContain('先试生产批次。')
       await wrapper.get('dialog [aria-label="关闭系统配置"]').trigger('click')
@@ -267,7 +309,7 @@ describe('public reception', () => {
       await wrapper.get('dialog .career-advisor-send').trigger('click')
       expect(wrapper.find('dialog').exists()).toBe(false)
       expect(applyAdvisorSummary).not.toHaveBeenCalled()
-      expect(wrapper.get('.career-advisor-plan .advisor-solution-cards').text()).toContain('MES 生产执行管理 · 待核实')
+      expect(wrapper.get('.career-advisor-plan .advisor-solution-cards').text()).toContain('MES 生产执行管理')
       await wrapper.get('.career-advisor-plan').trigger('submit')
       expect(applyAdvisorSummary).toHaveBeenCalledWith('食品厂方案', 'workflow')
       expect(prefillAdvisorDraft).toHaveBeenCalledTimes(1)

@@ -26,6 +26,7 @@ if [[ ! -f "${READ_SCRIPT}" ]]; then
   exit 1
 fi
 
+SOURCE_LAYERS="$("${PYTHON}" "${ROOT}/app/mod_source_layout.py")"
 IDS_JSON="$("${PYTHON}" "${READ_SCRIPT}" "${SKU}")"
 while IFS= read -r mod_id; do
   [[ -n "${mod_id}" ]] && IDS+=("${mod_id}")
@@ -45,13 +46,12 @@ for mod_id in "${IDS[@]}"; do
   done
   [[ "${skip}" -eq 1 ]] && continue
   src="${MODS_ROOT}/${mod_id}"
-  # 编辑源按 industry/ bridge/ employees/ tools/ 分层
-  for layer in industry bridge employees tools; do
+  while IFS= read -r layer; do
     if [[ -d "${MODS_ROOT}/${layer}/${mod_id}" ]]; then
       src="${MODS_ROOT}/${layer}/${mod_id}"
       break
     fi
-  done
+  done <<< "${SOURCE_LAYERS}"
   if [[ ! -d "${src}" && -d "${ROOT}/XCAGI/mods/${mod_id}" ]]; then
     # 兼容已有的平铺安装目录。
     src="${ROOT}/XCAGI/mods/${mod_id}"

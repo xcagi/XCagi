@@ -42,12 +42,13 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { configurationView } from './configurationView'
 
 const props = defineProps<{ content: string }>()
 const configMarker = '\n## 系统配置清单\n'
 const detailsMarker = '\n## 实施明细\n'
 const summaryLabels = ['建议做什么', '您可以这样验收', '后续安排']
-const configLabels = ['标准基础系统', '基础 MOD', '系统 MOD', '行业 MOD', '定制 MOD', 'AI 员工', '待补充的业务能力']
+const configLabels = ['标准基础系统', '目录状态', '本次选配', '待确认范围', '工期参考', '基础 MOD', '系统 MOD', '行业 MOD', '定制 MOD', 'AI 员工', '待补充的业务能力']
 
 // A display-only projection of server-authored sections. Never use preview
 // text as the requirements, pricing, or installation manifest.
@@ -83,11 +84,12 @@ const costs = computed(() => {
 const groups = computed(() => {
   const value = normalized.value
   const start = value.indexOf(configMarker)
-  const end = value.indexOf(detailsMarker, start + configMarker.length)
-  if (start < 0 || end <= start) return []
+  const details = value.indexOf(detailsMarker, start + configMarker.length)
+  if (start < 0 || details <= start) return []
+  const configuration = configurationView(value.slice(start + configMarker.length, details))
   const result: { label: string; items: string[] }[] = []
   let current: { label: string; items: string[] } | undefined
-  for (const line of value.slice(start + configMarker.length, end).split('\n')) {
+  for (const line of configuration.summary.split('\n')) {
     const heading = line.match(/^\*\*(.+)\*\*$/)?.[1]
     if (heading) {
       current = configLabels.includes(heading) ? { label: heading, items: [] } : undefined

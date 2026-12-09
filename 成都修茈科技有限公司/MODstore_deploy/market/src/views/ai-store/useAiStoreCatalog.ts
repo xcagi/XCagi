@@ -216,10 +216,31 @@ export function useAiStoreCatalog() {
         const res = await api.catalog(query, artifact, pageSize, offset, industry, securityLevel,
           materialCategory || (type === 'employee' ? 'ai_employee' : 'mod_asset'), licenseScope, cacheBust, collection)
         if (generation !== loadGeneration) return
-        const page = (res.items || []) as AiStoreItem[]
-        for (const item of page) seen.set(item.id, item)
+        if (!Array.isArray(res?.items) || res.ok === false) {
+          throw new Error('商品目录暂时无法读取，请刷新重试')
+        }
+        const page = res.items as AiStoreItem[]
+        const expected = res.total
+        const previousCount = seen.size
+        for (const item of page) {
+          const id = item?.id
+          if (!(typeof id === 'string' && id.trim()) && !(Number.isSafeInteger(id) && Number(id) > 0)) {
+            throw new Error('商品目录缺少有效的商品编号，请刷新重试')
+          }
+          seen.set(id, item)
+        }
         offset += page.length
-        if (!page.length || page.length < pageSize || (typeof res.total === 'number' && offset >= res.total)) break
+        if (expected !== undefined) {
+          if (!Number.isSafeInteger(expected) || expected < offset) {
+            throw new Error('商品目录数量不一致，请刷新重试')
+          }
+          if (seen.size === expected) break
+        } else if (page.length < pageSize) {
+          break
+        }
+        if (seen.size === previousCount) {
+          throw new Error('商品目录分页不完整，请刷新重试')
+        }
       }
       let list = [...seen.values()].filter(item => classifyMarketItem(item) === type).map(item => ({
         ...item,

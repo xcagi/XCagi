@@ -5,9 +5,10 @@ vi.mock('./shared', () => ({
   req: vi.fn(() => Promise.resolve({})),
   authHeaders: vi.fn(() => ({ Authorization: 'Bearer test' })),
   requestBlob: vi.fn(() => Promise.resolve(new Blob())),
+  requestStreamResponse: vi.fn(),
 }))
 
-import { req, requestBlob } from './shared'
+import { req, requestBlob, requestStreamResponse } from './shared'
 
 const mReq = vi.mocked(req)
 const mBlob = vi.mocked(requestBlob)
@@ -337,6 +338,59 @@ describe('customerService API', () => {
 describe('butler API', () => {
   beforeEach(() => {
     mReq.mockClear()
+  })
+
+  it('delivers UTF-8 body deltas before the result, across fragmented and combined SSE frames', async () => {
+    let send!: ReadableStreamDefaultController<Uint8Array>
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { send = controller } })
+    vi.mocked(requestStreamResponse).mockResolvedValueOnce(new Response(stream, {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }))
+    const encoder = new TextEncoder()
+    const frame = (event: unknown) => 'data: ' + JSON.stringify(event) + '\r\n\r\n'
+    const previews: string[] = []
+    let sawFirst!: () => void
+    const first = new Promise<void>(resolve => { sawFirst = resolve })
+    const answer = butler.agentCorpChat({ messages: [] }, undefined, text => {
+      previews.push(text)
+      sawFirst()
+    })
+    const bytes = encoder.encode(frame({ type: 'delta', text: '你好' }))
+    const split = bytes.indexOf(encoder.encode('你')[0]) + 1
+    send.enqueue(bytes.slice(0, split))
+    send.enqueue(bytes.slice(split))
+    await first
+    expect(previews).toEqual(['你好'])
+    const result = { content: '你好，欢迎。', success: true }
+    send.enqueue(encoder.encode(frame({ type: 'reset' }) + frame({ type: 'delta', text: '您好' })
+      + frame({ type: 'delta', text: '，欢迎。' }) + frame({ type: 'result', result })))
+    send.close()
+    await expect(answer).resolves.toEqual(result)
+    expect(previews).toEqual(['你好', '', '您好', '您好，欢迎。'])
+  })
+
+  it('aborts the public fetch when the visitor stops a turn', async () => {
+    const controller = new AbortController()
+    let transportSignal!: AbortSignal
+    vi.mocked(requestStreamResponse).mockImplementationOnce(async (_path, options) =>
+      new Promise((_resolve, reject) => {
+        transportSignal = options!.signal!
+        transportSignal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      }))
+    const answer = butler.agentCorpChat({ messages: [] }, undefined, vi.fn(), controller.signal)
+    expect(transportSignal.aborted).toBe(false)
+    controller.abort()
+    await expect(answer).rejects.toMatchObject({ name: 'AbortError' })
+    expect(transportSignal.aborted).toBe(true)
+  })
+
+  it('treats EOF after a delta as an incomplete reply', async () => {
+    vi.mocked(requestStreamResponse).mockResolvedValueOnce(new Response('data: {"type":"delta","text":"部分正文"}\n\n', {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }))
+    const onContent = vi.fn()
+    await expect(butler.agentCorpChat({ messages: [] }, undefined, onContent)).rejects.toMatchObject({ status: 503 })
+    expect(onContent).toHaveBeenCalledWith('部分正文')
   })
 
   it('agentButlerChat', async () => {

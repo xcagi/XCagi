@@ -42,8 +42,12 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
     }
     const pending = agentStore.messages[agentStore.messages.length - 1]
     if (!pending?.isLoading) return
+    const controller = new AbortController()
+    agentStore.requestController = controller
     agentStore.isLoading = true
     agentStore.setMode('thinking')
+    pending.content = ''
+    pending.progressText = '正在连接咨询服务…'
 
     const context: AgentContext = {
       route: pathname,
@@ -58,12 +62,16 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
       const result = intake ? await executeCorpIntakeMatch(intake, context) : null
       const reply = result?.assistantReply ? { content: result.assistantReply } : await tryCorpLlmChat(
         text || '请根据我附带的图片说明一下', pageId, context.pageSummary, context.history, imageDataUrl,
-        pageId === 'solutions' || publicSupport ? message => {
-          if (generation === agentStore.conversationGeneration) agentStore.updateMessage(pending.id, { content: message })
-        } : undefined,
+        message => {
+          if (generation === agentStore.conversationGeneration) pending.progressText = message
+        },
+        content => {
+          if (generation === agentStore.conversationGeneration) pending.content = content
+        },
+        controller.signal,
       )
       if (generation !== agentStore.conversationGeneration) return
-      agentStore.updateMessage(pending.id, { ...reply, isLoading: false })
+      agentStore.updateMessage(pending.id, { ...reply, progressText: undefined, isLoading: false })
       agentStore.setMode('idle')
     } catch (error) {
       if (generation !== agentStore.conversationGeneration) return
@@ -81,10 +89,13 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
         : pageId === 'solutions'
           ? '咨询暂不可用，请稍后重试，或在本页提交需求。'
           : '这次咨询暂时没有收到答复，请稍后重试。您也可以查看[官网价格](/pricing.html)、[产品介绍](/services.html)，或[联系顾问](/solutions.html)。'
-      agentStore.updateMessage(pending.id, { content, isLoading: false, isError: true })
+      agentStore.updateMessage(pending.id, { content, progressText: undefined, isLoading: false, isError: true })
       agentStore.setMode('error')
     } finally {
-      if (generation === agentStore.conversationGeneration) agentStore.isLoading = false
+      if (generation === agentStore.conversationGeneration) {
+        agentStore.requestController = null
+        agentStore.isLoading = false
+      }
     }
   }
 
@@ -222,6 +233,8 @@ async function tryCorpLlmChat(
   history: AgentMessage[],
   imageDataUrl?: string | null,
   onProgress?: (message: string) => void,
+  onContent?: (text: string) => void,
+  signal?: AbortSignal,
 ): Promise<Pick<AgentMessage, 'content' | 'manifestRequirements'>> {
   const userSize = Array.from(userText).length
   if (userSize > MAX_PUBLIC_QUESTION_LENGTH || (imageDataUrl?.length || 0) > 7 * 1024 * 1024) {
@@ -237,7 +250,7 @@ async function tryCorpLlmChat(
     page_id: pageId,
     page_context: pageContext,
     visitor_id: visitorId,
-  }, onProgress)) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown; answer_source?: unknown }
+  }, onProgress, onContent, signal)) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown; answer_source?: unknown }
 
   const text = (res?.content || res?.message || '').trim()
   if (res?.success === false || !text || isPublicAssistantDraft(text)) throw new Error(INCOMPLETE_REPLY)

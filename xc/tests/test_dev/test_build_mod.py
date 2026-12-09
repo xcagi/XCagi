@@ -111,3 +111,28 @@ def test_build_inside_source_excludes_its_own_output(tmp_path: Path) -> None:
     with zipfile.ZipFile(package) as archive:
         assert archive.namelist() == ["manifest.json"]
     assert package.read_bytes() == before
+
+
+@pytest.mark.parametrize("layer", ["foundation", "system", "industry", "custom"])
+def test_sdk_and_builder_resolve_the_same_package_in_each_business_layer(
+    tmp_path, monkeypatch, layer
+):
+    from app.mod_sdk.mod_source_paths import mod_source_dir
+    from tests.test_mods.test_mod_ed25519_signing import _gen_keypair, _trust_only, _write_priv_pem
+
+    private, _, public = _gen_keypair()
+    _trust_only(monkeypatch, public)
+    private_key = Path(_write_priv_pem(private, tmp_path / "key.pem"))
+    monkeypatch.setattr(builder, "REPO_ROOT", tmp_path)
+    source = tmp_path / "mods" / layer / "example"
+    source.mkdir(parents=True)
+    (source / "manifest.json").write_text(
+        json.dumps({"id": "example", "name": "Example", "version": "1.0.0"})
+    )
+    assert mod_source_dir("example", repo_root=tmp_path) == source
+    selected = builder._resolve_src("example", None)
+    assert selected == source
+    package, meta = builder.build_xcemp(selected, tmp_path / "dist", sign=True, private_key=private_key)
+    assert meta["sign"] and "META-INF/signature.json" in meta["files"]
+    assert package.name == "example-1.0.0.xcmod"
+    assert meta["id"] == "example"

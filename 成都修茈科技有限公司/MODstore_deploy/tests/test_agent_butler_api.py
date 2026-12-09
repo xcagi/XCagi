@@ -1180,17 +1180,19 @@ def test_public_automation_capability_does_not_require_market_or_model(client, m
 
 
 @pytest.mark.asyncio
-async def test_public_consultation_progress_arrives_before_checked_result(monkeypatch, mock_db):
+async def test_public_consultation_streams_body_before_checked_result(monkeypatch, mock_db):
     from fastapi import Request
     from modstore_server import agent_butler_api_merged as implementation
 
     release = asyncio.Event()
 
-    async def pending(request, body, db, authorization, progress):
-        progress("planning")
+    async def pending(request, body, db, authorization, progress, on_delta, on_reset):
+        progress("answering")
+        on_delta("核验")
         await release.wait()
-        progress("matching")
-        return {"success": True, "content": "核验后的方案"}
+        on_delta("后的\n方案")
+        progress("validating")
+        return {"success": True, "content": "核验后的\n方案"}
 
     monkeypatch.setattr(implementation, "_run_public_corp_chat", pending)
     request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
@@ -1204,12 +1206,14 @@ async def test_public_consultation_progress_arrives_before_checked_result(monkey
 
     try:
         assert decode(await anext(events))["phase"] == "connected"
-        assert decode(await asyncio.wait_for(anext(events), 1))["phase"] == "planning"
+        assert decode(await asyncio.wait_for(anext(events), 1))["phase"] == "answering"
+        assert decode(await asyncio.wait_for(anext(events), 1)) == {"type": "delta", "text": "核验"}
         assert not release.is_set()
         release.set()
-        assert decode(await asyncio.wait_for(anext(events), 1))["phase"] == "matching"
+        assert decode(await asyncio.wait_for(anext(events), 1)) == {"type": "delta", "text": "后的\n方案"}
+        assert decode(await asyncio.wait_for(anext(events), 1))["phase"] == "validating"
         assert decode(await asyncio.wait_for(anext(events), 1)) == {
-            "type": "result", "result": {"success": True, "content": "核验后的方案"},
+            "type": "result", "result": {"success": True, "content": "核验后的\n方案"},
         }
         with pytest.raises(StopAsyncIteration):
             await anext(events)
@@ -1223,7 +1227,7 @@ async def test_public_consultation_stream_failure_has_no_result(monkeypatch, moc
     from fastapi import HTTPException, Request
     from modstore_server import agent_butler_api_merged as implementation
 
-    async def fail(*args):
+    async def fail(*args, **kwargs):
         raise HTTPException(429, "咨询过于频繁")
 
     monkeypatch.setattr(implementation, "_run_public_corp_chat", fail)
@@ -1233,3 +1237,213 @@ async def test_public_consultation_stream_failure_has_no_result(monkeypatch, moc
     frames = [json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator]
     assert frames[-1] == {"type": "error", "status": 429, "detail": "咨询过于频繁"}
     assert not any(frame["type"] == "result" for frame in frames)
+
+
+@pytest.mark.asyncio
+async def test_public_consultation_stream_disconnect_cancels_generation(monkeypatch, mock_db):
+    from fastapi import Request
+    from modstore_server import agent_butler_api_merged as implementation
+
+    cancelled = asyncio.Event()
+
+    async def pending(*args, on_delta, on_reset):
+        try:
+            on_delta("正在输出的正文")
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat", pending)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+    body = implementation.CorpChatDTO(messages=[{"role": "user", "content": "了解一下"}])
+    response = await implementation.butler_corp_chat_stream(request, body, db=mock_db, authorization=None)
+    events = response.body_iterator
+    try:
+        assert json.loads((await anext(events)).removeprefix("data: "))["phase"] == "connected"
+        first = await asyncio.wait_for(anext(events), timeout=1)
+        assert json.loads(first.removeprefix("data: ")) == {"type": "delta", "text": "正在输出的正文"}
+    finally:
+        await events.aclose()
+    assert cancelled.is_set()
+
+
+async def _public_reply_events(
+    monkeypatch, db, provider_stream, *, page="solutions", question="如何准备业务资料？", completion=None,
+):
+    from fastapi import Request
+    from modstore_server import agent_butler_api as butler
+    from modstore_server import agent_butler_api_merged as implementation
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("openai", "test", "test-key", None))
+    monkeypatch.setattr(butler, "_build_corp_messages", lambda *args, **kwargs: [
+        {"role": "system", "content": "公开咨询"}, {"role": "user", "content": question},
+    ])
+    monkeypatch.setattr(butler, "chat_dispatch_stream", provider_stream)
+    monkeypatch.setattr(butler, "chat_dispatch", completion or AsyncMock(side_effect=AssertionError("unexpected completion")))
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+    body = implementation.CorpChatDTO(page_id=page, messages=[{"role": "user", "content": question}])
+    response = await implementation.butler_corp_chat_stream(request, body, db=db, authorization=None)
+    return response.body_iterator
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page", ["solutions", "home"])
+async def test_public_model_body_is_visible_while_upstream_is_open(monkeypatch, mock_db, page):
+    release = asyncio.Event()
+    opening = "您可以先准备一份样例单据，列出希望核验的字段。\n"
+    ending = "再补充一条需要人工复核的异常记录。"
+
+    async def upstream(*args, **kwargs):
+        yield {"type": "delta", "delta": opening[:7]}
+        yield {"type": "delta", "delta": opening[7:]}
+        await release.wait()
+        yield {"type": "delta", "delta": ending}
+        yield {"type": "finish", "finish_reason": "stop"}
+
+    events = await _public_reply_events(monkeypatch, mock_db, upstream, page=page)
+    try:
+        while True:
+            frame = await asyncio.wait_for(anext(events), timeout=1)
+            first = json.loads(frame.removeprefix("data: "))
+            if first["type"] != "progress":
+                break
+        assert first["type"] == "delta" and first["text"]
+        assert opening.startswith(first["text"])
+        assert not release.is_set()
+        release.set()
+        rest = [json.loads(frame.removeprefix("data: ")) async for frame in events]
+    finally:
+        release.set()
+        await events.aclose()
+
+    assert first["text"] + "".join(e["text"] for e in rest if e["type"] == "delta") == opening + ending
+    assert rest[-1]["type"] == "result" and rest[-1]["result"]["content"] == opening + ending
+    assert sum(e["type"] == "result" for e in rest) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunks, private_marker", [
+    (["<thi", "nk>private-thought</think>您好。"], "<thi"),
+    (["We ne", "ed to answer the private request."], "We ne"),
+    (["您可以先整理现有表格。\nAna", "lysis: private-notes"], "Ana"),
+    (["可以先记录。\nInternal thoughts", " \n\t", ": private"], "Internal"),
+    (["<thİ", "nk>private</think>"], "<thİ"),
+])
+async def test_public_model_split_draft_is_never_sent(monkeypatch, mock_db, chunks, private_marker):
+    async def upstream(*args, **kwargs):
+        for chunk in chunks:
+            yield {"type": "delta", "delta": chunk}
+        yield {"type": "finish", "finish_reason": "stop"}
+
+    events = await _public_reply_events(monkeypatch, mock_db, upstream)
+    frames = [json.loads(frame.removeprefix("data: ")) async for frame in events]
+    assert frames[-1]["type"] == "error" and frames[-1]["status"] == 503
+    wire_text = "".join(e["text"] for e in frames if e["type"] == "delta")
+    assert private_marker not in wire_text and "private" not in wire_text
+    assert not any(e["type"] == "result" for e in frames)
+
+
+@pytest.mark.parametrize("pieces", [
+    ("温度 <", " 30°C。请记录。"),
+    ("A <br", "> B。"),
+    ("We need ", "a table of orders."),
+    ("Let’s craft the ", "inventory sheet."),
+    ("[", "查看安装说明](/download)。"),
+])
+def test_public_stream_continues_after_benign_marker_lookalikes(pieces):
+    from modstore_server.agent_butler_models import public_stream_prefix
+
+    sent = pending = ""
+    for piece in pieces:
+        pending += piece
+        visible = public_stream_prefix(pending, "", first=not sent)
+        sent += visible
+        pending = pending[len(visible):]
+    assert sent == "".join(pieces)
+
+
+@pytest.mark.asyncio
+async def test_public_stream_never_sends_reasoning_echo_as_body(monkeypatch, mock_db):
+    private = "这里是模型私有的分析过程，应当保留在供应商响应内部。"
+
+    async def upstream(*args, on_reasoning, **kwargs):
+        on_reasoning(private)
+        yield {"type": "delta", "delta": private[:5]}
+        yield {"type": "delta", "delta": private[5:]}
+        yield {"type": "finish", "finish_reason": "stop"}
+
+    events = await _public_reply_events(monkeypatch, mock_db, upstream)
+    frames = [json.loads(frame.removeprefix("data: ")) async for frame in events]
+    assert frames[-1]["type"] == "error" and frames[-1]["status"] == 503
+    assert not any(e["type"] == "delta" for e in frames)
+
+
+@pytest.mark.asyncio
+async def test_public_stream_does_not_publish_unverified_commercial_quote(monkeypatch, mock_db):
+    async def upstream(*args, **kwargs):
+        yield {"type": "delta", "delta": "买断价格为 "}
+        yield {"type": "delta", "delta": "9800 元。"}
+        yield {"type": "finish", "finish_reason": "stop"}
+
+    events = await _public_reply_events(
+        monkeypatch, mock_db, upstream, page="home", question="买断多少钱，如何部署？",
+        completion=AsyncMock(return_value={"ok": True, "content": "买断价格为 9800 元。", "finish_reason": "stop"}),
+    )
+    frames = [json.loads(frame.removeprefix("data: ")) async for frame in events]
+    assert frames[-1]["type"] == "error" and frames[-1]["status"] == 503
+    assert "9800" not in "".join(e["text"] for e in frames if e["type"] == "delta")
+
+
+@pytest.mark.asyncio
+async def test_public_stream_resets_visible_truncated_attempt_before_retry(monkeypatch, mock_db):
+    attempts = 0
+    final = "请核对单号和日期。"
+
+    async def upstream(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            yield {"type": "delta", "delta": "可以先整理样例资料。\n"}
+            yield {"type": "finish", "finish_reason": "length"}
+        else:
+            yield {"type": "delta", "delta": final}
+            yield {"type": "finish", "finish_reason": "stop"}
+
+    events = await _public_reply_events(monkeypatch, mock_db, upstream)
+    frames = [json.loads(frame.removeprefix("data: ")) async for frame in events]
+    assert attempts == 2
+    events = [e for e in frames if e["type"] != "progress"]
+    reset = next(i for i, e in enumerate(events) if e == {"type": "reset"})
+    assert any(e["type"] == "delta" and e["text"] for e in events[:reset])
+    assert "".join(e["text"] for e in events[reset + 1:] if e["type"] == "delta") == final
+    assert events[-1]["type"] == "result" and events[-1]["result"]["content"] == final
+
+
+@pytest.mark.asyncio
+async def test_public_stream_semantic_intent_only_sends_customer_facing_plan(monkeypatch, mock_db):
+    from modstore_server import agent_butler_api_merged as implementation
+    from modstore_server.solution_manifest import parse_semantic_plan, reviewed_workflow_intro
+
+    async def upstream(*args, **kwargs):
+        yield {"type": "delta", "delta": "  {"}
+        yield {"type": "delta", "delta": '"intent": "enterprise_plan"}'}
+        yield {"type": "finish", "finish_reason": "stop"}
+
+    question = "如何准备业务资料？"
+    plan = {"context_sources": [], "steps": [{
+        "action": "核对业务单据字段", "input": "样例单据", "output": "字段清单",
+        "acceptance": "每张单据有可核对的编号", "search_terms": ["单据核对"],
+        "requires": [], "sources": [1],
+    }]}
+    parsed = parse_semantic_plan([question], json.dumps(plan))
+    text = reviewed_workflow_intro(*parsed) + "\n\n请准备业务单据以核对字段。"
+    checked = {"success": True, "content": text, "manifest_draft": {"items": []}}
+    monkeypatch.setattr(implementation, "_semantic_solution_requirements", AsyncMock(return_value=(*parsed, {})))
+    monkeypatch.setattr(implementation, "_render_public_solution", lambda *args, **kwargs: checked)
+    events = await _public_reply_events(monkeypatch, mock_db, upstream, question=question)
+    frames = [json.loads(frame.removeprefix("data: ")) async for frame in events]
+    deltas = "".join(e["text"] for e in frames if e["type"] == "delta")
+    assert "{" not in deltas and "enterprise_plan" not in deltas
+    assert deltas == text
+    assert frames[-1]["type"] == "result" and frames[-1]["result"]["manifest_draft"] == checked["manifest_draft"]
