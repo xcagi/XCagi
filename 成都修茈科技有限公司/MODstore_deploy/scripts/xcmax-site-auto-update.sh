@@ -583,17 +583,19 @@ pip_sync() {
 
 java_payment_build() {
   if [[ "${XCMAX_SKIP_JAVA_BUILD:-0}" == "1" ]]; then
+    log "XCMAX_SKIP_JAVA_BUILD=1，显式跳过 Java 支付构建"
     return 0
   fi
   local jdir="${MODSTORE_ROOT}/java_payment_service"
   if [[ ! -f "${jdir}/pom.xml" ]]; then
-    return 0
+    log "ERROR: Java 支付构建缺少 pom.xml"
+    return 1
   fi
   if ! command -v mvn >/dev/null 2>&1; then
-    log "WARN: 未找到 mvn，跳过 Java 支付构建"
-    return 0
+    log "ERROR: 未找到 mvn，无法构建 Java 支付服务"
+    return 1
   fi
-  (cd "$jdir" && mvn -q -DskipTests package >>"$LOG" 2>&1)
+  (cd "$jdir" && mvn -q -DskipTests package >>"$LOG" 2>&1) || return 1
   log "Java payment-service 已构建"
 }
 
@@ -775,7 +777,7 @@ if [[ "$backend_changed" == true ]] || paths_changed \
 fi
 
 if paths_changed "^${MODSTORE_PREFIX}/java_payment_service/"; then
-  java_payment_build || log "WARN: java build 失败"
+  java_payment_build || { log "ERROR: Java 支付构建失败，保留旧 SHA 并等待重试"; exit 1; }
 fi
 
 if paths_changed "^${MODSTORE_PREFIX}/(docker-compose\\.yml|Dockerfile)"; then
