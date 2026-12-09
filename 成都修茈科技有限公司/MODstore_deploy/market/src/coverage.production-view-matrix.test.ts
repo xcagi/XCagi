@@ -91,6 +91,7 @@ import ButlerProgressOverlay from './components/floating-agent/ButlerProgressOve
 import CustomerServiceActionCard from './components/customer-service/CustomerServiceActionCard.vue'
 import VibeCodeSkillPanel from './components/workbench/VibeCodeSkillPanel.vue'
 import FloatingAgentBall from './components/floating-agent/FloatingAgentBall.vue'
+import PanelHeader from './components/floating-agent/floating-agent-panel/PanelHeader.vue'
 import ConsumptionTierControl from './components/workbench/ConsumptionTierControl.vue'
 import EmployeeSixDimPanel from './components/workbench/EmployeeSixDimPanel.vue'
 import UnifiedWorkbenchView from './views/UnifiedWorkbenchView.vue'
@@ -212,6 +213,26 @@ describe('reachable production view matrix', () => {
       configurable: true,
       value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [] })) },
     })
+  })
+
+  it.each([
+    { corpMode: true, reception: true, expected: '小 C · 在线接待' },
+    { corpMode: true, expected: '小 C · 在线接待' },
+    { publicReceptionLabel: true, expected: '小 C · 在线接待' },
+    { expected: '小C助理' },
+  ])('keeps floating assistant labels consistent: $expected', async ({ expected, ...props }) => {
+    const ball = await mountSurface(FloatingAgentBall, '/', props)
+    expect(ball.get('.butler-ball__label').text()).toBe(expected)
+    expect(ball.attributes('aria-label')).toBe(expected)
+    expect(ball.attributes('title')).toBe(expected)
+    ball.unmount()
+    const header = await mountSurface(PanelHeader, '/', { corpMode: false, brandLogoUrl: '', ...props })
+    expect(header.get('.panel-head__title').text()).toBe(expected)
+    header.unmount()
+    const panel = await mountSurface(FloatingAgentPanel, '/', { handleInput: vi.fn(async () => undefined), ...props })
+    expect(panel.attributes('aria-label')).toBe(expected === '小C助理' ? 'AI 数字管家' : expected)
+    expect(panel.getComponent({ name: 'PanelHeader' }).props('publicReceptionLabel')).toBe(expected !== '小C助理')
+    panel.unmount()
   })
 
   it.each(surfaces)('mounts the real %s surface', async (_name, component, props) => {

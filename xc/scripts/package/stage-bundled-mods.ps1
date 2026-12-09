@@ -18,7 +18,7 @@ foreach ($id in $parsedIds) {
   $ids += [string]$id
 }
 
-$excludeAlways = @('taiyangniao-pro', 'sz-qsm-pro', '_employees', 'industry-solutions')
+$excludeAlways = @('taiyangniao-pro', 'sz-qsm-pro', 'sunbird-attendance-custom', '_employees', 'industry-solutions')
 
 if (Test-Path $stageDir) {
   Remove-Item $stageDir -Recurse -Force
