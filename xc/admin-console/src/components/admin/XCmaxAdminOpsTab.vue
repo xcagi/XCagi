@@ -15,9 +15,14 @@
     <div v-show="section === 'health'" class="admin-card">
       <div class="card-header">
         <h3>编制与健康</h3>
-        <span class="status-badge" :class="roster?.deliverable ? 'badge-ok' : 'badge-warn'">
-          {{ roster?.deliverable ? '正常' : roster?.verified ? '待处理' : '待核实' }}
-        </span>
+        <div class="health-statuses">
+          <span class="status-badge" :class="staffingReady ? 'badge-ok' : 'badge-warn'">
+            {{ staffingReady ? '编制就绪' : roster?.verified ? '编制待补齐' : '编制待核实' }}
+          </span>
+          <span class="status-badge" :class="staffingReady && roster?.deliverable ? 'badge-ok' : 'badge-warn'">
+            {{ staffingReady && roster?.deliverable ? '交付就绪' : roster?.verified ? '交付待处理' : '交付待核实' }}
+          </span>
+        </div>
       </div>
       <dl class="card-info">
         <dt>计划编制</dt>
@@ -29,6 +34,12 @@
         <dt>编制缺口</dt>
         <dd>{{ roster?.verified ? missingCatalog.length : '待核实' }}</dd>
       </dl>
+      <p v-if="roster && !(staffingReady && roster.deliverable)" class="empty-hint">
+        {{ roster.blockers.length ? '交付阻塞原因：' : '交付状态尚未确认具体原因，请刷新核实。' }}
+      </p>
+      <ul v-if="roster?.blockers.length" class="ops-missing-list">
+        <li v-for="(blocker, index) in roster.blockers" :key="index">{{ blockerLabel(blocker.code) }} · {{ blocker.count }} 项</li>
+      </ul>
       <ul v-if="missingCatalog.length" class="ops-missing-list">
         <li v-for="id in missingCatalog" :key="id">{{ id }}</li>
       </ul>
@@ -104,7 +115,29 @@ const dispatchText = ref('日更编排检查')
 const dispatchResult = ref('')
 
 type RosterRow = { id: string; in_catalog: boolean | null; local_installed: boolean }
-const roster = ref<{ rows: RosterRow[]; verified: boolean; deliverable: boolean } | null>(null)
+type DeliveryBlocker = { code: string; count: number }
+const roster = ref<{ rows: RosterRow[]; verified: boolean; deliverable: boolean; blockers: DeliveryBlocker[] } | null>(null)
+const staffingReady = computed(() => Boolean(roster.value?.verified
+  && roster.value.rows.length > 0
+  && roster.value.rows.every(row => row.in_catalog === true && row.local_installed)))
+
+function blockerLabel(code: string) {
+  const labels: Record<string, string> = {
+    REMOTE_STAFFING_UNVERIFIED: '远端编制未核实',
+    CHANGE_REQUESTS_UNVERIFIED: '变更审批状态未核实',
+    REMOTE_STAFFING_GAP: '目录编制缺岗',
+    LOCAL_EMPLOYEE_PACK_MISSING: '本地员工包缺失',
+    PENDING_CHANGE_REQUESTS: '待审变更申请',
+  }
+  return Object.prototype.hasOwnProperty.call(labels, code) ? labels[code] : '其他交付阻塞'
+}
+
+function isDeliveryBlocker(raw: unknown): raw is DeliveryBlocker {
+  if (!raw || typeof raw !== 'object') return false
+  const blocker = raw as Partial<DeliveryBlocker>
+  return typeof blocker.code === 'string' && blocker.code.length > 0
+    && typeof blocker.count === 'number' && Number.isSafeInteger(blocker.count) && blocker.count > 0
+}
 const missingCatalog = computed(() => roster.value?.verified
   ? roster.value.rows.filter(row => row.in_catalog === false).map(row => row.id) : [])
 const missingLocal = computed(() => roster.value?.verified
@@ -132,7 +165,8 @@ async function readRoster() {
     throw new Error('编制状态暂时无法核实')
   }
   const verified = data?.remote_verified === true && rows.every(row => row.in_catalog !== null)
-  roster.value = { rows, verified, deliverable: verified && data?.deliverable === true }
+  const blockers = Array.isArray(data?.blockers) ? data.blockers.filter(isDeliveryBlocker) : []
+  roster.value = { rows, verified, deliverable: verified && data?.deliverable === true && blockers.length === 0, blockers }
 }
 
 async function updateStaffing(action: 'onboard' | 'install') {
@@ -285,6 +319,13 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 12px;
+}
+
+.health-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .card-header h3 {
