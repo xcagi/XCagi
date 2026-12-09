@@ -95,7 +95,7 @@ describe('immediate customer profile facts', () => {
     expect(advisorProfileFromContext('我每天核对库存。我不再核对库存。')).toEqual({ roleSummary: '' })
   })
 
-  it.each([
+  it.each<[string, ReturnType<typeof advisorProfileFromContext>]>([
     ["我每天核对库存，整理订单。\n\n我不再核对库存。", {"roleSummary":"整理订单"}],
     ["我每天核对库存，整理订单。\n\n我不再核对库存，是整理考勤。", {"roleSummary":"整理订单，是整理考勤"}],
     ["我每天核对库存，整理订单。\n\n我不再处理采购。", {"roleSummary":"我每天核对库存，整理订单"}],
