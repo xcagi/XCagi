@@ -856,14 +856,14 @@ def test_public_employee_name_in_configuration(
     assert "仅内部可见的岗位" not in str(candidates) + str(lines)
 
 
-
-def test_budget_fallback_uses_business_facts_and_catalog_prices():
+@pytest.mark.parametrize("separator, amount", [("，", "5,000"), (",", "5,000"), ("，", "5，000")])
+def test_budget_fallback_uses_business_facts_and_catalog_prices(separator, amount):
     from modstore_server.solution_advisor_catalog import (
         asks_software_terms,
         public_terms_fallback,
     )
 
-    question = "我们是15人五金批发公司，出货单用Excel，还要核对库存和考勤，5,000预算。"
+    question = f"我们是15人五金批发公司，出货单用Excel，还要核对库存和考勤{separator}{amount}预算。"
     assert asks_software_terms([question])
     result = public_terms_fallback(question)
     content = result["content"]
@@ -879,7 +879,10 @@ def test_budget_fallback_uses_business_facts_and_catalog_prices():
 
 @pytest.mark.parametrize(
     "question",
-    ["库存预算 3000-5000 元", "五金批发预算 3000 元，考勤预算 5000 元", "只有预算 5000 元"],
+    [
+        "库存预算 3000-5000 元", "五金批发预算 3000 元，考勤预算 5000 元", "只有预算 5000 元",
+        "库存 12,34预算", "库存 12，34预算", "库存 5000.123预算", "库存 5000,000预算",
+    ],
 )
 def test_budget_fallback_does_not_guess_ambiguous_or_nonbusiness_amounts(question):
     from modstore_server.solution_advisor_catalog import public_terms_fallback
