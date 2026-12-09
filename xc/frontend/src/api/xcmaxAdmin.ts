@@ -176,7 +176,7 @@ export const xcmaxAdminApi = {
   startDeployPush(body: Record<string, unknown>) {
     return api.post<{ data?: DeployJobData; message?: string }>('/api/xcmax/admin/deploy/push', body)
   },
-  getDeployJob(jobId: string) {
-    return api.get<{ data?: DeployJobData; message?: string }>(`/api/xcmax/admin/deploy/jobs/${encodeURIComponent(jobId)}`)
+  getDeployJob(jobId: string, signal?: AbortSignal) {
+    return api.get<{ data?: DeployJobData; message?: string }>(`/api/xcmax/admin/deploy/jobs/${encodeURIComponent(jobId)}`, {}, { signal, timeoutMs: 15_000, retry: false })
   },
 }

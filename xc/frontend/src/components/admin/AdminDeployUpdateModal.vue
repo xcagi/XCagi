@@ -101,7 +101,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Modal from '@/components/Modal.vue'
 import { xcmaxAdminApi, type DeployCheckData, type DeployJobData } from '@/api/xcmaxAdmin'
 
@@ -116,6 +116,13 @@ const pushing = ref(false)
 const jobSteps = ref<DeployJobData['steps']>([])
 const jobError = ref('')
 const pollTimer = ref<number | null>(null)
+let observation = 0
+let pollRequest: AbortController | null = null
+let disposed = false
+
+function isCurrent(epoch: number) {
+  return !disposed && props.modelValue && observation === epoch
+}
 
 const opts = ref({
   include_backend: true,
@@ -164,9 +171,22 @@ function stopPoll() {
     window.clearInterval(pollTimer.value)
     pollTimer.value = null
   }
+  pollRequest?.abort()
+  pollRequest = null
 }
 
-async function runCheck() {
+function endObservation() {
+  observation++
+  stopPoll()
+  pushing.value = false
+}
+
+onBeforeUnmount(() => {
+  disposed = true
+  endObservation()
+})
+
+async function runCheck(epoch = observation) {
   checkLoading.value = true
   checkError.value = ''
   try {
@@ -174,21 +194,28 @@ async function runCheck() {
       data?: DeployCheckData
       message?: string
     }
+    if (!isCurrent(epoch)) return
     if (!res?.data) throw new Error(res?.message || '检测失败')
     checkData.value = res.data
   } catch (e) {
+    if (!isCurrent(epoch)) return
     checkError.value = e instanceof Error ? e.message : String(e)
     checkData.value = null
   } finally {
-    checkLoading.value = false
+    if (isCurrent(epoch)) checkLoading.value = false
   }
 }
 
-async function pollJob(jobId: string) {
+function pollJob(jobId: string, epoch: number) {
+  if (!isCurrent(epoch)) return
   stopPoll()
   pollTimer.value = window.setInterval(async () => {
+    if (!isCurrent(epoch) || pollTimer.value === null || pollRequest) return
+    const request = new AbortController()
+    pollRequest = request
     try {
-      const res = (await xcmaxAdminApi.getDeployJob(jobId)) as { data?: DeployJobData }
+      const res = (await xcmaxAdminApi.getDeployJob(jobId, request.signal)) as { data?: DeployJobData }
+      if (!isCurrent(epoch) || request.signal.aborted) return
       const job = res?.data
       if (!job) return
       jobSteps.value = job.steps || []
@@ -196,22 +223,29 @@ async function pollJob(jobId: string) {
         pushing.value = false
         jobError.value = ''
         stopPoll()
-        await runCheck()
-        emit('done')
+        await runCheck(epoch)
+        if (isCurrent(epoch)) emit('done')
       } else if (job.status === 'error') {
         pushing.value = false
         jobError.value = job.error || '推送失败'
         stopPoll()
       }
     } catch (e) {
+      if (!isCurrent(epoch) || request.signal.aborted) return
       pushing.value = false
       jobError.value = e instanceof Error ? e.message : String(e)
       stopPoll()
+    } finally {
+      if (pollRequest === request) pollRequest = null
     }
   }, 1200)
 }
 
 async function startPush(openCustom: boolean) {
+  if (disposed || !props.modelValue || pushing.value) return
+  const epoch = ++observation
+  stopPoll()
+  checkLoading.value = false
   if (openCustom) customOpen.value = true
   pushing.value = true
   jobError.value = ''
@@ -221,11 +255,13 @@ async function startPush(openCustom: boolean) {
       data?: DeployJobData
       message?: string
     }
+    if (!isCurrent(epoch)) return
     const jobId = res?.data?.job_id
     if (!jobId) throw new Error(res?.message || '未收到任务 ID')
     jobSteps.value = res.data?.steps || []
-    await pollJob(jobId)
+    pollJob(jobId, epoch)
   } catch (e) {
+    if (!isCurrent(epoch)) return
     pushing.value = false
     jobError.value = e instanceof Error ? e.message : String(e)
   }
@@ -245,7 +281,7 @@ watch(
       jobError.value = ''
       void runCheck()
     } else {
-      stopPoll()
+      endObservation()
     }
   },
 )

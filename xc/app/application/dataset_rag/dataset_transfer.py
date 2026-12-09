@@ -41,6 +41,7 @@ class DatasetTransfer:
     ) -> dict[str, Any]:
         """Export a portable dataset snapshot (documents, chunks, synonyms)."""
         from app.application.dataset_rag.document_acl import document_read_filter
+        from app.application.dataset_rag.portable_backup import validate_portable_capacity
 
         dataset_key = _clean_key(dataset_id, default="default")
         context = _coerce_access_context(access_context)
@@ -107,6 +108,15 @@ class DatasetTransfer:
                 # Some early worksheet snapshots have only chunk rows, with a
                 # source document reference but no document record.
                 chunks.append({**_chunk_to_dict(chunk, public=True), "standalone": True})
+            try:
+                validate_portable_capacity(len(documents), len(chunks))
+            except ValueError as exc:
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "error_code": "dataset_export_too_large",
+                    "message": str(exc),
+                }
             synonyms = normalize_synonyms((state.index or {}).get("synonyms"))
             qa_pairs = (
                 scoped_qa_pairs(state.index, tenant_key)

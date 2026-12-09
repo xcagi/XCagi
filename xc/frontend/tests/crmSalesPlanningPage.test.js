@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { mount } from '../../mods/xcagi-crm-sales-planning/frontend/runtime/index.js'
+import { mount } from '../../mods/system/xcagi-crm-sales-planning/frontend/runtime/index.js'
 
 it('修订时携带读到的版本；保存后读取汇总，撤去编辑权后仅显示历史', async () => {
   const root = document.createElement('main')

@@ -223,7 +223,7 @@ def test_crm_requires_host_sdk_and_never_sells_the_api(tmp_path, monkeypatch):
     from app.infrastructure.mods.manifest import parse_manifest, validate_dependencies
     from app.mod_sdk import crm_workspace, industry_baseline
 
-    folder = ROOT / "mods" / CRM
+    folder = ROOT / "mods" / "system" / CRM
     raw = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     metadata = parse_manifest(str(folder))
     assert metadata is not None

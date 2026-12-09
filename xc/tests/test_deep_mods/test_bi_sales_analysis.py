@@ -16,7 +16,7 @@ from app.mod_sdk.mods_bus import import_mod_backend_py
 from tests.fixtures.finance_ledger import ledger_storage
 
 MOD_ID = "xcagi-bi"
-MOD_DIR = Path(__file__).resolve().parents[2] / "mods" / MOD_ID
+MOD_DIR = Path(__file__).resolve().parents[2] / "mods" / "system" / MOD_ID
 DAY = date(2026, 12, 5)
 
 

@@ -1,7 +1,7 @@
 """考勤转换相关能力（SDK re-export）。
 
 供 ``attendance-industry`` Mod 及 legacy ``taiyangniao-pro`` 使用。考勤转换引擎的
-唯一正本是 ``xc/mods/attendance-industry/backend/attendance_engine/``
+唯一正本是 ``xc/mods/system/attendance-industry/backend/attendance_engine/``
 ；本模块通过
 mods root 解析加载它（仓库与打包桌面端同源），未安装时降级为显式 RuntimeError。
 """
@@ -22,8 +22,9 @@ def ensure_attendance_engine_on_path() -> str:
     """
     from app.infrastructure.mods import mod_manager as _mm
 
-    for root in _mm._all_mods_roots(_mm._default_mods_root()):
-        backend = _mm._backend_path_for_mod(os.path.join(root, _ENGINE_MOD_ID))
+    source = _mm.get_mod_manager().resolve_mod_directory(_ENGINE_MOD_ID)
+    if source:
+        backend = _mm._backend_path_for_mod(source)
         if os.path.isdir(backend):
             if backend not in sys.path:
                 sys.path.insert(0, backend)

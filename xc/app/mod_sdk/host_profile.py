@@ -365,6 +365,8 @@ def edition_legacy_routes_enabled(edition: str | None = None) -> bool:
 
 def scan_workflow_employee_catalog_from_mods(mods_root: Path | None = None) -> dict[str, Any]:
     """扫描 mods 目录补充 workflow_employee_catalog（运行时）。"""
+    from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
     doc = dict(load_workflow_employee_catalog())
     root = mods_root
     if root is None:
@@ -383,10 +385,14 @@ def scan_workflow_employee_catalog_from_mods(mods_root: Path | None = None) -> d
             continue
         wf = wf_list[0] if wf_list else {}
         cfg = data.get("config") if isinstance(data.get("config"), dict) else {}
+        mod_id = str(data.get("id") or manifest_path.parent.name)
+        employee_id = str(wf.get("id") or cfg.get("employee_id") or "")
+        if is_retired_duty_employee_id(employee_id) or is_retired_duty_employee_id(mod_id):
+            continue
         entries.append(
             {
-                "mod_id": str(data.get("id") or manifest_path.parent.name),
-                "employee_id": str(wf.get("id") or cfg.get("employee_id") or ""),
+                "mod_id": mod_id,
+                "employee_id": employee_id,
                 "label": str(wf.get("label") or data.get("name") or ""),
                 "panel_title": wf.get("panel_title"),
                 "panel_summary": wf.get("panel_summary"),

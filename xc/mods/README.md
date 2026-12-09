@@ -18,21 +18,21 @@ python xc/scripts/dev/mods_ssot.py check
 
 业务 Mod 只分基础、系统、行业、定制四类：基础 Mod 提供表格、文档、打印、数据转换等可复用能力；系统 Mod 提供 ERP、考勤等跨行业业务系统；行业 Mod 提供行业专属模块与通用模块组合；定制 Mod 提供特定客户专属模块与规则。四类共用原框架和模块实现，按原权限及合同交付。宿主核心、员工包、技术桥接与目录结构不是额外的业务 Mod 类型。市场一级分类仍仅模块、员工。
 
-## 现有物理目录分层（兼容布局）
+## 源码目录
 
-下表记录现存源码布局，不代表产品分类。`attendance-industry` 按职责属于系统 Mod；`industry/` 下客户专属包按定制 Mod 治理。迁移须保留 manifest ID、依赖、历史订单、数据和授权，先迁移调用方并回归，禁止只为改目录而重建运行时。
+业务 Mod 的基础、系统、行业、定制分类分别使用 `foundation/`、`system/`、`industry/`、`custom/`。目前完成定类的系统包和客户包已经迁入对应目录，manifest ID 用于依赖、商品及授权关联。编辑源通过 `mods_ssot.py` 检查唯一 ID，旧安装导出使用 `XCAGI/mods/<id>`。
 
-编辑源按用途分层组织（Mod id 仍是目录名，运行时导出到 `XCAGI/mods/<id>` 保持平铺）：
-
-| 目录 | 层 | 成员 |
+| 目录 | 职责 | 成员 |
 |---|---|---|
-| `industry/` | 行业包（manifest 含 `industry` 块）与客户定制 | `accessories-packaging-industry`、`coating-industry`、`sz-qsm-pro`、`taiyangniao-pro`、`sunbird-attendance-custom` |
-| `bridge/` | 宿主能力桥接（见 `app/mod_sdk/host_profile_defaults.py`） | 9 个 `xcagi-*-bridge` |
-| `employees/` | 员工房子（承载工作流员工） | `xcagi-core-workflow-employees`、`lan-gate-ai-employee` |
-| `tools/` | 工具 Mod | `kellai`、`xcagi-planner-excel-tools` |
-| `_employees/` | 员工家具（employee pack，非 Mod） | 各员工包 |
+| `system/` | 跨行业业务系统 | `attendance-industry` 和 13 个 `xcagi-*` 系统包 |
+| `industry/` | 行业业务包 | 62 个行业模块 |
+| `custom/` | 客户专属模块 | `sz-qsm-pro`、`taiyangniao-pro`、`sunbird-attendance-custom` |
+| `bridge/` | 宿主能力桥接 | 按现有宿主 profile 管理 |
+| `employees/` | 工作流员工模块 | `xcagi-core-workflow-employees`、`lan-gate-ai-employee` 等 |
+| `tools/` | 独立工具 | `kellai`、`xcagi-planner-excel-tools` |
+| `_employees/` | 员工包 | 各独立 employee pack |
 
-发现逻辑同时兼容平铺（旧安装目录 / `XCAGI/mods/`）与分层两种布局；新增 Mod 请放入对应层。
+源码定位、签名构建、桌面暂存和市场发布共用分层目录清单。历史平铺安装通过既有安装路径读取。
 
 ### OA 办公自动化（`xcagi-oa`）
 

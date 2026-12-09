@@ -16,7 +16,7 @@ def attendance_client(mod_accounts, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", str(mod_accounts.root / "current-main"))
     source = (
         Path(__file__).resolve().parents[2]
-        / "mods/attendance-industry/backend/management_routes.py"
+        / "mods/system/attendance-industry/backend/management_routes.py"
     )
     spec = importlib.util.spec_from_file_location("isolated_attendance_management", source)
     module = importlib.util.module_from_spec(spec)

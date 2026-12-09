@@ -26,10 +26,19 @@ def boundary(monkeypatch, tmp_path):
     payload = {"csv_text": "id\n1\n1\n \n", "key_columns": ["id"]}
     actor = {"tenant_id": "A", "_actor_authorization": {"mod_id": "", "session_row_id": 1}}
     control = SimpleNamespace(
-        owner="tenant:A", allowed=True, ready=True, imports=0, reads=0, receipt_override=None
+        owner="tenant:A", allowed=True, ready=True, imports=0, reads=0, receipt_override=None,
+        employee_installed=True,
     )
     directory = tmp_path / "receipt"
     directory.mkdir()
+    employee_directory = tmp_path / "employee-receipt"
+    employee_directory.mkdir()
+
+    def verify_employee(_):
+        if not control.employee_installed:
+            raise PermissionError("employee not installed")
+
+    monkeypatch.setattr(bridge, "_verified_employee", verify_employee)
     audit = load("mods/tools/xcagi-data-key-audit/backend/audit.py", "audit_boundary")
     worker = load(
         "mods/_employees/data-key-audit-employee/backend/employees/data_key_audit_employee.py",
@@ -79,14 +88,15 @@ def boundary(monkeypatch, tmp_path):
     stub(
         "app.infrastructure.mods.install_receipts",
         _root=lambda _: tmp_path,
-        _state_dir=lambda *_: directory,
+        _state_dir=lambda _, mid: employee_directory if mid == bridge.EMPLOYEE_ID else directory,
         state_lock=state_lock,
         read_verified_install=read,
     )
     stub("app.mod_sdk.mods_bus", import_mod_backend_py=import_backend)
     stub("app.fastapi_routes.domains.agent.route_support", request_runtime_context=lambda _: actor)
     return SimpleNamespace(
-        payload=payload, actor=actor, control=control, directory=directory, worker=worker, audit=audit
+        payload=payload, actor=actor, control=control, directory=directory,
+        employee_directory=employee_directory, worker=worker, audit=audit,
     )
 
 
@@ -98,7 +108,7 @@ def test_http_consumes_single_authorized_receipt_and_audits(boundary):
     assert boundary.control.reads == boundary.control.imports == 1
 
 
-@pytest.mark.parametrize("change", ["owner", "allowed", "ready"])
+@pytest.mark.parametrize("change", ["owner", "allowed", "ready", "employee_installed"])
 def test_employee_reauthorizes_after_admission(boundary, change):
     assert bridge.employee_admission_denial(bridge.EMPLOYEE_ID, boundary.actor) is None
     setattr(boundary.control, change, "tenant:B" if change == "owner" else False)
@@ -227,3 +237,13 @@ def test_receipt_preserves_exact_valid_module_result(boundary, raw, keys):
     assert bridge.audit_request(None, payload) == expected
     run = bridge.employee_audit_runner(boundary.actor)
     assert boundary.worker.run(payload, {"run_data_key_audit": run})["items"] == [expected]
+
+
+def test_employee_install_lock_busy_then_recovers_without_affecting_manual_audit(boundary):
+    run = bridge.employee_audit_runner(boundary.actor)
+    with state_lock(boundary.employee_directory):
+        failed = boundary.worker.run(boundary.payload, {"run_data_key_audit": run})
+        assert not failed["ok"] and failed["error_code"] == "data_key_audit_install_unavailable"
+        assert boundary.control.imports == 0
+        assert bridge.audit_request(None, boundary.payload)["verdict"] == "review_required"
+    assert boundary.worker.run(boundary.payload, {"run_data_key_audit": run})["ok"]

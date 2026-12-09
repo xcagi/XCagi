@@ -110,7 +110,7 @@ def compiler_release(tmp_path: Path) -> tuple[Path, str, Path]:
         text=True,
         check=True,
     ).stdout.strip()
-    source = REPO_ROOT / "FHD/frontend"
+    source = REPO_ROOT / "xc/frontend"
     frontend = tmp_path / "release/FHD/frontend"
     frontend.mkdir(parents=True)
     for name in ("package.json", "package-lock.json"):
@@ -165,7 +165,7 @@ def test_runtime_mod_compiler_rejects_unusable_release(
 
 def test_private_mod_compiler_is_retained_and_verified_before_release_promotion() -> None:
     script = release_source()
-    install = script.index('npm ci --prefix "$BUILD_ROOT/FHD/frontend"')
+    install = script.index('npm ci --prefix "$BUILD_ROOT/xc/frontend"')
     prepared_probe = script.index('verify_runtime_mod_compiler "$BUILD_ROOT"')
     promoted_probe = script.index('verify_runtime_mod_compiler "$FINAL_ROOT"')
     assert "--include=dev --include=optional" in script[install:prepared_probe]
@@ -226,14 +226,14 @@ def test_immutable_release_is_exact_sha_atomic_and_rolls_back() -> None:
     assert 'MODSTORE_RUNTIME_DIR="$BUILD_ROOT/.runtime-build"' in script
     assert "MODSTORE_INSECURE_EMPTY_JWT" not in script
     assert ".[web,knowledge,evolution-metrics,governance,llm-router]" in script
-    assert '"$BUILD_ROOT/packages/retort_engine"' in script
-    assert '"$BUILD_ROOT/packages/xcagi_common"' in script
+    assert '"$BUILD_ROOT/xc/packages/retort_engine"' in script
+    assert '"$BUILD_ROOT/xc/packages/xcagi_common"' in script
     assert (
         "retort-engine[evolution]>=0.4.0,<0.5"
         in pyproject["project"]["optional-dependencies"]["governance"]
     )
     assert (
-        '"$BUILD_ROOT/FHD/packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres"'
+        '"$BUILD_ROOT/xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres"'
         in script
     )
     assert 'load_repository_module("retort_engine.evolution_workflow")' in script
@@ -245,7 +245,7 @@ def test_immutable_release_is_exact_sha_atomic_and_rolls_back() -> None:
     assert "node scripts/install-native-bindings.mjs" in script
     assert script.index("--ignore-scripts") < script.index("npm run build")
     media = script.index(
-        '"$RUNTIME_NODE_BIN" "$BUILD_ROOT/scripts/dev/materialize_media_assets.mjs" marketing'
+        '"$RUNTIME_NODE_BIN" "$BUILD_ROOT/xc/scripts/dev/materialize_media_assets.mjs" marketing'
     )
     assert script.index("npm run build") < media < script.index('chmod -R a-w "$BUILD_ROOT"')
     assert '|| fail "cannot reconstruct checksum-pinned public site media"' in script

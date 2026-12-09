@@ -97,7 +97,7 @@ def test_host_alias_returns_only_units_owned_by_the_current_session(tmp_path, mo
 
 def test_shipment_units_route_returns_real_attendance_departments(tmp_path, monkeypatch) -> None:
     backend_dir = (
-        Path(__file__).resolve().parents[2] / "mods" / "industry" / "taiyangniao-pro" / "backend"
+        Path(__file__).resolve().parents[2] / "mods" / "custom" / "taiyangniao-pro" / "backend"
     )
     db_path = tmp_path / "taiyangniao.db"
     with sqlite3.connect(db_path) as conn:

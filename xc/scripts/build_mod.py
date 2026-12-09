@@ -55,7 +55,7 @@ def _resolve_src(mod_id: str | None, src: Path | None) -> Path:
         *(REPO_ROOT / "mods" / layer / mod_id for layer in MOD_SOURCE_LAYERS),
     ]
     for c in candidates:
-        if c.is_dir():
+        if (c / "manifest.json").is_file():
             return c.resolve()
     raise SystemExit(f"未找到 mod 目录：{mod_id}（已检查 {[str(c) for c in candidates]}")
 

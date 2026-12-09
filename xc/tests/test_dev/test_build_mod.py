@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,20 @@ def test_missing_artifact_defaults_to_mod_and_uses_xcmod(tmp_path: Path) -> None
     package, meta = builder.build_xcemp(source, tmp_path / "dist")
     assert package.suffix == ".xcmod"
     assert meta["artifact"] == "mod"
+
+
+def test_cli_builds_without_host_site_packages(tmp_path: Path) -> None:
+    source = tmp_path / "sample-mod"
+    source.mkdir()
+    (source / "manifest.json").write_text(
+        json.dumps({"id": "sample-mod", "name": "Sample", "version": "1.0.0"})
+    )
+    output = tmp_path / "dist"
+    subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT), "--src", str(source), "--out", str(output)],
+        check=True,
+    )
+    assert (output / "sample-mod-1.0.0.xcmod").is_file()
 
 
 def test_employee_pack_uses_xcemp(tmp_path: Path) -> None:
@@ -75,6 +91,7 @@ def test_package_is_reproducible_across_mtime_and_output_directory(tmp_path: Pat
 def test_resolves_employee_package_in_original_or_management_root(tmp_path, monkeypatch, directory):
     pack = tmp_path / directory / "_employees" / "worker"
     pack.mkdir(parents=True)
+    (pack / "manifest.json").write_text('{"id":"worker"}')
     monkeypatch.setattr(builder, "REPO_ROOT", tmp_path)
     assert builder._resolve_src("worker", None) == pack
     explicit = tmp_path / "explicit"
@@ -129,6 +146,7 @@ def test_sdk_and_builder_resolve_the_same_package_in_each_business_layer(
     (source / "manifest.json").write_text(
         json.dumps({"id": "example", "name": "Example", "version": "1.0.0"})
     )
+    (tmp_path / "mods/example/__pycache__").mkdir(parents=True)
     assert mod_source_dir("example", repo_root=tmp_path) == source
     selected = builder._resolve_src("example", None)
     assert selected == source

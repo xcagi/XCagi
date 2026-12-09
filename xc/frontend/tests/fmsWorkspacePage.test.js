@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest'
-import {mount} from '../../mods/xcagi-fms/frontend/runtime/index.js'
+import {mount} from '../../mods/system/xcagi-fms/frontend/runtime/index.js'
 
 const dashboard = {
   total_revenue: 100, total_cost: 40, gross_profit: 60, gross_margin_pct: 60, total_payable: 20,

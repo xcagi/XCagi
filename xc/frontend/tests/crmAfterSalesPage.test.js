@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '../../mods/xcagi-crm-after-sales/frontend/runtime/index.js'
+import { mount } from '../../mods/system/xcagi-crm-after-sales/frontend/runtime/index.js'
 
 function response(body) {
   return { ok: true, json: async () => body }

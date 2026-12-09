@@ -1,77 +1,21 @@
 import asyncio
-import hashlib
 import json
-import zipfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
 
+from tests.fixtures.solution_catalog import (
+    CUSTOMER_QUESTION as CUSTOMER_QUESTION,
+    _semantic_fixture as _semantic_fixture,
+    catalogue as catalogue,
+)
 from tests.test_catalog_auto_publish import signing_key as signing_key
 
 from modstore_server.agent_butler_api import ButlerMessageDTO, CorpChatDTO, butler_corp_chat
-from modstore_server.models import CatalogItem, User
+from modstore_server.models import CatalogItem
 from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable, build_solution_manifest
 from modstore_server.solution_manifest import WorkflowTooLarge, requests_workflow, workflow_actions
-
-
-@pytest.fixture
-def catalogue(tmp_path, monkeypatch, signing_key):
-    from app.infrastructure.mods.package_signing import sign_members
-
-    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
-    engine = create_engine("sqlite://")
-    User.__table__.create(engine)
-    CatalogItem.__table__.create(engine)
-    root = tmp_path / "files"
-    root.mkdir()
-    packages = []
-    with Session(engine) as db:
-        for mid, name, extra in (
-            ("xcagi-wms", "WMS 仓储管理", {"scope": "global"}),
-            ("finance-test", "FMS 财务管理", {"mod_category": "system", "tags": ["逐单核对实收差额"]}),
-            ("procurement-test", "采购管理", {"mod_category": "system"}),
-            ("service-test", "客服专员", {"artifact": "employee_pack"}),
-            ("apparel-test", "服装电商", {"industry": {"id": "服装电商"}}),
-            ("parcel-industry", "快递配送行业包", {"industry": {"id": "快递配送"}}),
-            ("table-summary", "表格汇总", {"mod_category": "foundation"}),
-            ("reconcile-employee", "对账专员", {"artifact": "employee_pack"}),
-            ("unclassified", "特殊整理", {}),
-            ("private-hide", "甲公司归档", {"scope": "account"}),
-            ("test-bundle", "旧组合", {"artifact": "bundle"}),
-            ("broken-release", "损坏归档", {"mod_category": "foundation"}),
-            ("unsigned-old", "未签名归档", {"mod_category": "foundation"}),
-            ("unsafe-version", "失效版本", {"mod_category": "foundation", "version": "1/escape"}),
-            ("changed-archive", "登记摘要失效", {"mod_category": "foundation"}),
-            ("table-read-a", "读取表格 A", {"mod_category": "foundation", "tags": ["试验读取"]}),
-            ("table-read-b", "读取表格 B", {"mod_category": "foundation", "tags": ["试验读取"]}),
-        ):
-            manifest = {"id": mid, "name": name, "version": "1.3.1", "artifact": "mod", "public_listing": True, **extra}
-            archive = root / (mid + ".zip")
-            with zipfile.ZipFile(archive, "w") as file:
-                data = json.dumps(manifest).encode()
-                members = [("manifest.json", data)]
-                file.writestr("manifest.json", data)
-                if mid != "unsigned-old":
-                    file.writestr("META-INF/signature.json", sign_members(members, manifest, signing_key))
-                if mid == "changed-archive":
-                    file.writestr("unapproved.txt", "file added after signing")
-            sha = hashlib.sha256(archive.read_bytes()).hexdigest()
-            packages.append({**manifest, "stored_filename": archive.name, "sha256": sha})
-            db.add(CatalogItem(pkg_id=mid, name=name, version=manifest["version"], artifact=manifest["artifact"],
-                               description="支持试验读取" if "tags" in manifest else "",
-                               is_public=True, compliance_status="approved",
-                               price={"xcagi-wms": 1000, "finance-test": 1200, "procurement-test": 800,
-                                      "service-test": 500, "apparel-test": 100}.get(mid, 0),
-                               stored_filename=archive.name, sha256=sha))
-            if mid == "broken-release":
-                archive.write_bytes(b"changed after listing")
-        db.commit()
-        (tmp_path / "packages.json").write_text(json.dumps({"packages": packages}))
-        yield db
-    engine.dispose()
 
 
 def test_original_steps_exact_types_versions_and_gaps(catalogue):
@@ -166,35 +110,6 @@ def test_trust_rotation_and_ambiguous_release_fail_closed(catalogue, monkeypatch
     monkeypatch.setattr(trusted_keys, "TRUSTED_MOD_PUBLIC_KEYS_PEM", ())
     result = build_solution_manifest(catalogue, "WMS 仓储管理")
     assert result["steps"][0]["items"][0]["status"] == "pending_custom"
-
-
-# A real customer does not need to know the implementation's trigger words.
-CUSTOMER_QUESTION = (
-    "我开了一家服装电商公司，有20个员工、3个网店和一个仓库。"
-    "现在订单、库存、采购、财务都是分开管理的，经常出现库存对不上、发货错误、利润算不清楚的问题。"
-    "客服每天也有很多重复工作。\n\n"
-    "我想把这些业务统一起来，尽可能交给AI员工处理，你们能帮我设计一套方案吗？预算1万元左右。"
-)
-
-
-def _semantic_fixture(questions):
-    from modstore_server.solution_manifest import planning_sources
-
-    count = len(planning_sources(questions))
-    steps = []
-    for index, (action, terms) in enumerate((
-        ("复用已有ERP接收三个网店订单，核对库存和出货", ["WMS 仓储管理"]),
-        ("核对采购需求和收货", ["采购管理"]),
-        ("汇总收入、成本和利润", ["finance-test"]),  # The source catalog also contains an FMS with this display name.
-        ("将重复咨询交给对应岗位，异常转人工", ["客服专员"]),
-        ("核对服装电商专属需求与已有模块的差异", ["服装电商"]),
-    ), 1):
-        steps.append({
-            "action": action, "input": "脱敏业务数据", "output": "经核对的处理清单",
-            "acceptance": "逐项核对业务结果并确认异常", "search_terms": terms,
-            "sources": [min(index, count)], "requires": [index - 1] if index > 1 else [],
-        })
-    return {"steps": steps, "context_sources": list(range(1, count + 1))}
 
 
 @pytest.mark.asyncio
@@ -471,102 +386,6 @@ def test_verified_catalogue_cost_compares_with_latest_budget(catalogue):
     assert "您的预算是" not in " ".join(lines)
 
 
-def test_semantic_composition_keeps_multiple_system_mods_and_explicit_gap(catalogue):
-    from modstore_server.solution_manifest import semantic_requirements, workflow_reply
-
-    questions = ["打通仓库、采购和财务，再按公司规则生成利润分析。"]
-    plan = {"context_sources": [], "steps": [{
-        "action": "关联入库、采购和财务记录，按利润规则汇总",
-        "input": "采购单、库存流水及财务明细", "output": "利润分析表",
-        "acceptance": "每笔记录可追溯，合计金额一致",
-        "search_terms": ["xcagi-wms", "procurement-test", "finance-test", "客户利润计算规则"],
-        "sources": [1], "requires": [],
-    }]}
-    requirements = semantic_requirements(questions, json.dumps(plan, ensure_ascii=False))
-    draft = build_solution_manifest(catalogue, requirements)
-    items = draft["steps"][0]["items"]
-    assert [item["package_id"] for item in items if item["status"] == "ready"] == [
-        "xcagi-wms", "procurement-test", "finance-test",
-    ]
-    assert items[-1] == {"kind": "custom", "status": "pending_custom", "name": "客户利润计算规则"}
-    reply = workflow_reply(draft, db=catalogue, requirements=requirements)
-    assert "可供选用：WMS 仓储管理" in reply and "待核实的功能：客户利润计算规则" in reply
-    assert "3,000 元" in reply
-    assert "MXE1-" not in reply
-
-
-def test_public_capability_terms_resolve_to_baseline_release_or_review(catalogue, monkeypatch, tmp_path):
-    from modstore_server import solution_capabilities as caps
-    from modstore_server.enterprise_solution_manifest import SolutionManifest
-    from modstore_server.solution_manifest import build_manifest, semantic_requirements, workflow_reply
-
-    monkeypatch.setattr(caps, "_host_source_root", lambda: tmp_path)
-    candidates, _ = caps.public_planning_catalog(catalogue)
-    # Registry metadata can change ahead of its signed release.
-    candidates["finance-test"]["tags"].append("尚未发布的新算法")
-    candidates["finance-shadow"] = {**candidates["finance-test"], "id": "finance-shadow", "tags": []}
-    suggestions = caps.configuration_term_index(candidates, {})
-    assert suggestions["逐单核对实收差额"] == "finance-test"
-    assert suggestions["试验读取"] is None
-    steps = [
-        ["商品档案", "基础库存"],       # Ordinary ERP scope.
-        ["finance-test", "库存台账"],  # Explicit ID selects the signed release.
-        ["试验读取"],                  # Both table readers declare this capability.
-        ["尚未发布的新算法"],          # This label exists only in planning metadata.
-        ["跨店库存实时同步"],          # Specific integration, beyond the standard ledger.
-        ["逐单核对实收差额"],          # A tag alone can suggest but never bind a product.
-        ["FMS 财务管理"],             # A source-only homonym also makes the name ambiguous.
-    ]
-    plan = {"context_sources": [], "steps": [{
-        "action": "核对经办记录", "input": "业务明细", "output": "核对记录", "acceptance": "记录一致",
-        "search_terms": terms, "sources": [1], "requires": [],
-    } for terms in steps]}
-    requirements = semantic_requirements(["同步业务记录并核对差额"], json.dumps(plan, ensure_ascii=False))
-    draft = build_manifest(catalogue, requirements, candidates=candidates)
-    SolutionManifest.model_validate(draft)
-    assert [item["package_id"] for step in draft["steps"] for item in step["items"]
-            if item["status"] == "ready"] == ["finance-test"]
-    assert draft["steps"][0]["items"][0]["name"] == "复用标准版轻量 ERP（产品档案、基础库存）"
-    assert [item["status"] for item in draft["steps"][1]["items"]] == ["ready"]
-    assert [step["items"][0]["name"] for step in draft["steps"][2:]] == [terms[0].casefold() for terms in steps[2:]]
-    details = workflow_reply(draft)
-    assert "标准版基础能力：产品档案、基础库存" in details
-    assert "待核实的功能：复用标准版" not in details
-
-
-def test_public_capability_projection_does_not_offer_private_or_source_only_install(catalogue, monkeypatch, tmp_path):
-    from modstore_server import solution_capabilities as caps
-    from modstore_server.solution_manifest import semantic_requirements
-
-    root = tmp_path / "xc"
-    for mid, scope, public in (
-        ("source-only", "global", True),
-        ("account-secret", "account", True),
-        ("unpublished-secret", "global", False),
-    ):
-        directory = root / "mods" / "system" / mid
-        directory.mkdir(parents=True)
-        (directory / "manifest.json").write_text(json.dumps({
-            "id": mid, "artifact": "mod", "name": mid, "version": "1.0.0",
-            "scope": scope, "public_listing": public, "mod_category": "system",
-        }), encoding="utf-8")
-    monkeypatch.setattr(caps, "_host_source_root", lambda: root)
-    question = "请设计库存采购财务方案"
-    context = caps.public_capability_context(catalogue, [question])
-    candidates = {item["id"]: item for item in context["candidates"]}
-    assert {"xcagi-wms", "finance-test", "procurement-test", "source-only"} <= candidates.keys()
-    assert not {"private-hide", "account-secret", "unpublished-secret"} & candidates.keys()
-    assert "尚未核实可交付" in candidates["source-only"]["source"]
-    plan = {"context_sources": [], "steps": [{
-        "action": "同步订单与库存", "input": "订单", "output": "库存表",
-        "acceptance": "记录一致", "search_terms": ["source-only"],
-        "sources": [1], "requires": [],
-    }]}
-    requirements = semantic_requirements([question], json.dumps(plan, ensure_ascii=False))
-    items = build_solution_manifest(catalogue, requirements)["steps"][0]["items"]
-    assert items == [{"kind": "custom", "status": "pending_custom", "name": "source-only"}]
-
-
 @pytest.mark.asyncio
 async def test_food_factory_summary_keeps_quote_and_all_steps(catalogue, monkeypatch):
     import modstore_server.agent_butler_api as facade
@@ -655,56 +474,6 @@ def test_customer_view_preserves_batch_codes_and_service_terms(catalogue):
     assert "autonomy-gap-analyst" not in reply and "LOT-010" in summary
     assert "查看官方收费和服务条款" in summary and "试用服务的具体条款" in details
 
-
-
-def test_configuration_selects_real_system_and_separates_unpublished_candidates(catalogue, monkeypatch, tmp_path):
-    from modstore_server import solution_capabilities as caps
-    from modstore_server.solution_manifest import semantic_requirements, workflow_reply
-
-    root = tmp_path / "configuration-source"
-    (root / "config").mkdir(parents=True)
-    (root / "config" / "industry_baseline.json").write_text(json.dumps({
-        "system_mod_ids": ["xcagi-wms", "xcagi-mes", "xcagi-qms"],
-        "onboarding_open_industry_ids": ["食品制造"],
-        "industry_packages": {"食品制造": {"mod_id": "food-beverage-industry", "product_name": "食品饮料制造行业包"}},
-    }), encoding="utf-8")
-    (root / "config" / "industry_presets.json").write_text(json.dumps({
-        "company_industry_catalog": {"options": [{"id": "食品制造", "name": "食品与饮料制造", "aliases": ["食品加工"]}]},
-    }), encoding="utf-8")
-    for pid, name, visible in (("xcagi-mes", "MES 生产执行管理", True), ("xcagi-qms", "QMS 质量管理", False)):
-        path = root / "mods" / pid
-        path.mkdir(parents=True)
-        (path / "manifest.json").write_text(json.dumps({
-            "id": pid, "name": name, "artifact": "mod", "scope": "global",
-            "public_listing": visible, "version": "1.0.0",
-        }), encoding="utf-8")
-    monkeypatch.setattr(caps, "_host_source_root", lambda: root)
-    question = "食品厂的生产仓储和批次追溯方案"
-    plan = {"context_sources": [], "steps": [{
-        "action": "登记生产批次并核对库存", "input": "工单和库存", "output": "批次记录",
-        "acceptance": "批次与库存一致",
-        "search_terms": ["仓储管理", "生产管理", "食品加工", "自有配方规则"],
-        "sources": [1], "requires": [],
-    }]}
-    requirements = semantic_requirements([question], json.dumps(plan))
-    manifest = build_solution_manifest(catalogue, requirements)
-    ready = [item for item in manifest["steps"][0]["items"] if item["status"] == "ready"]
-    assert [item["package_id"] for item in ready] == ["xcagi-wms"]
-    text = workflow_reply(manifest, db=catalogue, requirements=requirements)
-    config = text.split("\n## 系统配置清单\n")[1].split("\n## 实施明细\n")[0]
-    assert "WMS 仓储管理" in config and "1,000 元" in config
-    assert "MES 生产执行管理 · 现有配置候选" in config
-    assert "食品饮料制造行业包 · 现有配置候选" in config
-    assert "QMS 质量管理" not in config
-    assert "自有配方规则" in config
-    summary, details = config.split("### 配置明细")
-    assert "标准版自带" in summary and "WMS 仓储管理" in summary and "工期参考" in summary
-    assert "已核验可选模块或员工 1 项" in summary and "已匹配现有候选 2 项" in summary
-    assert "有 1 项业务能力需核实覆盖范围" in summary and "自有配方规则" not in summary
-    assert "**待核实的业务能力**" in details and "自有配方规则" in details
-    assert "**定制 MOD**" not in details and "**基础 MOD**" not in details
-    assert config.count("/market/catalog/") == 1
-    assert build_solution_manifest(catalogue, requirements) == manifest
 
 
 @pytest.mark.asyncio
@@ -812,105 +581,3 @@ async def test_discarded_enterprise_attempt_clears_reviewed_prefix(monkeypatch):
     assert len(seen) == 2 and step["action"] in seen[0] and seen[1] is None
     assert result == {"success": True, "content": clarification, "message": clarification}
     assert attempts == 2
-
-
-@pytest.mark.asyncio
-async def test_public_proposal_keeps_unsigned_market_candidate_in_configuration_only(catalogue, monkeypatch):
-    import modstore_server.agent_butler_api as facade
-    from modstore_server import solution_capabilities as caps
-
-    monkeypatch.setattr(caps, "_host_source_root", lambda: None)
-    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
-    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
-    plan = {"context_sources": [], "steps": [{
-        "action": "核对采购订单并归档", "input": "采购单", "output": "归档记录", "acceptance": "可按单号查看",
-        "search_terms": ["采购订单", "unsigned-old", "自有归档规则"], "sources": [1], "requires": [],
-    }]}
-    dispatch = AsyncMock(return_value={"ok": True, "finish_reason": "stop", "content": json.dumps(plan)})
-    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
-    request = CorpChatDTO(page_id="solutions", messages=[ButlerMessageDTO(role="user", content="请设计采购归档方案")])
-    result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
-    prompt = json.loads(dispatch.await_args.kwargs["messages"][1]["content"])["capability_candidates"]
-    assert "unsigned-old" in {row["id"] for row in prompt["candidates"]}
-    assert "采购订单" in prompt["standard_erp_capabilities"]
-    configuration = result["content"].split("\n## 系统配置清单\n")[1].split("\n## 实施明细\n")[0]
-    assert "未签名归档 · 现有配置候选" in configuration and "本次可复用：采购订单" in configuration
-    assert "**待核实的业务能力**\n- 自有归档规则" in configuration
-    assert "/market/catalog/" not in configuration
-    assert all("package_id" not in item for step in result["manifest_draft"]["steps"] for item in step["items"])
-    assert build_solution_manifest(catalogue, result["manifest_requirements"]) == result["manifest_draft"]
-
-
-def test_qualified_live_planner_terms_suggest_systems_without_quoting(catalogue, monkeypatch):
-    from modstore_server import solution_capabilities as caps
-    from modstore_server.solution_manifest import build_manifest, semantic_requirements
-
-    monkeypatch.setattr(caps, "_host_source_root", lambda: None)
-    candidates = {
-        pid: {"id": pid, "name": name, "type": "system", "tags": []}
-        for pid, name in (("xcagi-wms", "WMS 仓储管理"), ("xcagi-mes", "MES 生产管理"), ("xcagi-qms", "QMS 质量管理"))
-    }
-    terms = ["WMS库存盘点", "MES生产工单", "QMS来料检验", "MES 来料检验", "WMS自有温控接口", "SCM补货计划"]
-    plan = {"context_sources": [], "steps": [{
-        "action": "核对食品厂仓储、车间与质检能力", "input": "现有台账", "output": "配置方案", "acceptance": "逐项核对",
-        "search_terms": terms, "sources": [1], "requires": [],
-    }]}
-    requirements = semantic_requirements(["请设计仓储、车间和来料检验方案"], json.dumps(plan))
-    manifest = build_manifest(catalogue, requirements, candidates=candidates)
-    # The fixture includes a signed WMS. A combined phrase alone is advisory.
-    assert all("package_id" not in item for step in manifest["steps"] for item in step["items"])
-    configuration = "\n".join(caps._configuration_lines(manifest, {}, {}, candidates=candidates))
-    for row in candidates.values():
-        assert row["name"] + " · 现有配置候选" in configuration
-    unresolved = configuration.partition("**待核实的业务能力**")[2]
-    assert all(term.casefold() in unresolved for term in terms[3:])
-    assert all(term.casefold() not in unresolved for term in terms[:3])
-    assert "/market/catalog/" not in configuration
-
-
-def test_explicit_employee_survives_omission_from_live_planner_terms(catalogue, monkeypatch):
-    from modstore_server import solution_capabilities as caps
-    from modstore_server.solution_manifest import build_manifest, semantic_requirements, workflow_reply
-
-    monkeypatch.setattr(caps, "_host_source_root", lambda: None)
-    employee = {"id": "excel-generate-employee", "name": "Excel 生成员", "type": "employee", "tags": []}
-    candidates = {employee["id"]: employee}
-    task = {"action": "整理业务数据", "input": "台账", "output": "清单", "acceptance": "数据一致",
-            "search_terms": ["冷链采集接口"], "sources": [1], "requires": []}
-    plan = json.dumps({"context_sources": [], "steps": [task]})
-    requirements = semantic_requirements(["还想用 Excel 生成员出表，同时评估冷链采集接口"], plan)
-    draft = build_manifest(catalogue, requirements, candidates=candidates)
-    text = workflow_reply(draft, db=catalogue, requirements=requirements, candidates=candidates)
-    assert "Excel 生成员 · 您点名的岗位" in text and "完整模块与岗位目录暂未载入" in text
-    assert all("package_id" not in item for step in draft["steps"] for item in step["items"])
-    assert caps._requested_employee_ids("想用Excel生成员出表。后来决定不用Excel生成员", candidates) == set()
-    assert caps._requested_employee_ids("已有 Excel 生成员，想用其他岗位", candidates) == set()
-    duplicate = {**employee, "id": "other-workbook"}
-    assert not caps._requested_employee_ids("请用 Excel 生成员", {**candidates, duplicate["id"]: duplicate})
-
-
-@pytest.mark.parametrize(("registry_title", "source_title", "expected"), [
-    ("来料验收员", "物料检验员", "来料验收员"),
-    ("service-test", "物料检验员", "物料检验员"),
-    ("service-test", None, "岗位名称待核实的 AI 员工"),
-])
-def test_public_employee_name_in_configuration(catalogue, monkeypatch, registry_title, source_title, expected):
-    from modstore_server import solution_capabilities as caps
-
-    pid = "service-test"
-    item = catalogue.query(CatalogItem).filter_by(pkg_id=pid).one()
-    item.name = pid
-    catalogue.flush()
-    store = caps.load_store(strict=True)
-    record = next(entry for entry in store["packages"] if entry["id"] == pid)
-    record.update(name=registry_title, employee={"label": "仅内部可见的岗位"})
-    monkeypatch.setattr(caps, "load_store", lambda **_: store)
-    source = {pid: {"name": source_title}} if source_title else {}
-    monkeypatch.setattr(caps, "public_configuration_candidates", lambda: source)
-
-    candidates, _ = caps.public_planning_catalog(catalogue)
-    step = {"action": "能力：service-test；工作：安排验收", "items": []}
-    lines = caps._configuration_lines({"steps": [step]}, {}, {}, candidates=candidates)
-    assert any(f"- {expected} · 现有配置候选" in line for line in lines)
-    assert "仅内部可见的岗位" not in str(candidates) + str(lines)

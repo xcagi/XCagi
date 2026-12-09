@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from tests.fixtures.backend_ci_isolation import isolated_login_host_db as isolated_login_host_db
 
 MOD_BACKEND = (
-    Path(__file__).resolve().parents[2] / "mods" / "attendance-industry" / "backend"
+    Path(__file__).resolve().parents[2] / "mods" / "system" / "attendance-industry" / "backend"
 )
 
 

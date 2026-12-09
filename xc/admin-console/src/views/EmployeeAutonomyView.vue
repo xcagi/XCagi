@@ -33,9 +33,9 @@
           <small v-else-if="runtimeKnown">调度账本未读取，失败及停摆数量待核实</small>
         </article>
         <article class="metric-card" :class="ledgerKnown ? numberValue(runtimeSummary.actionable_never_run) ? 'degraded' : 'healthy' : 'unknown'">
-          <span>定时履职</span>
+          <span>定时岗位回执</span>
           <strong>{{ ledgerKnown ? `${numberValue(employeeDuty.observed_cron_count)} / ${numberValue(employeeDuty.registered_cron_count)}` : '待核实' }}</strong>
-          <small v-if="ledgerKnown">未运行 {{ numberValue(runtimeSummary.actionable_never_run) }} · 审批保留 {{ numberValue(employeeDuty.approval_required_count) }}</small>
+          <small v-if="ledgerKnown">仅统计已注册定时岗位 · 未运行 {{ numberValue(runtimeSummary.actionable_never_run) }} · 审批保留 {{ numberValue(employeeDuty.approval_required_count) }}</small>
         </article>
         <article class="metric-card" :class="coverageKnown ? coverage.workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
           <span>能力证明</span>
@@ -67,7 +67,8 @@
           <div v-if="neverRunEmployeeIds.length" class="employee-tags">
             <span v-for="employeeId in neverRunEmployeeIds" :key="employeeId" :title="employeeId">{{ employeeLabel(employeeId) }}</span>
           </div>
-          <div v-else class="empty compact">{{ Array.isArray(employeeDutyDetails.never_run_employee_ids) ? '所有已注册定时岗位均有运行回执' : '定时岗位回执尚待核实' }}</div>
+          <div v-else class="empty compact">{{ !Array.isArray(employeeDutyDetails.never_run_employee_ids) ? '定时岗位回执尚待核实' : employeeDuty.registered_cron_count === 0 ? '暂无已注册定时岗位' : employeeDuty.registered_cron_count > 0 && employeeDuty.observed_cron_count === employeeDuty.registered_cron_count ? '所有已注册定时岗位均有运行回执' : '定时岗位回执尚待核实' }}</div>
+          <small>定时调度回执不等于任务成功或全量员工能力证明{{ coverageKnown ? `（全部 ${coverage.planned_count} 岗）` : '' }}。</small>
         </article>
 
         <article class="card consistency-card">

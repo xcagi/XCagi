@@ -19,7 +19,7 @@ from app.mod_sdk.host_profile import get_protected_client_mod_ids
 from app.mod_sdk.industry_seed import open_industry_seed_mod_ids
 
 MOD_ID = "xcagi-pms"
-SOURCE = Path(__file__).resolve().parents[2] / "mods" / MOD_ID
+SOURCE = Path(__file__).resolve().parents[2] / "mods" / "system" / MOD_ID
 
 
 def test_pms_is_optional_and_needs_the_supported_workspace_generation(monkeypatch):

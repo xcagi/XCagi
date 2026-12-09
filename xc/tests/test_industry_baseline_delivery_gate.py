@@ -235,24 +235,33 @@ def test_delivery_progress_sync_and_industry_gate_read_one_file(monkeypatch, tmp
 
 
 @pytest.mark.parametrize(
-    ("filename", "load"),
+    ("filename", "load", "clear_cache"),
     [
-        ("customer_delivery.json", customer_delivery.load_customer_delivery_document),
-        ("industry_baseline.json", industry_baseline.load_industry_baseline_document),
+        (
+            "customer_delivery.json",
+            customer_delivery.load_customer_delivery_document,
+            customer_delivery.load_customer_delivery_document.cache_clear,
+        ),
+        ("industry_baseline.json", industry_baseline.load_industry_baseline_document, None),
     ],
 )
 @pytest.mark.parametrize("value", [["unexpected"], "unexpected", 1, True])
 def test_non_object_config_uses_same_defaults_as_missing_config(
-    tmp_path, monkeypatch, filename, load, value
+    tmp_path, monkeypatch, filename, load, clear_cache, value
 ):
     config = tmp_path / "config"
     config.mkdir()
     monkeypatch.setenv("XCAGI_FHD_ROOT", str(tmp_path))
-    load.cache_clear()
+    # The industry loader already tracks the file identity and modification stamp.
+    # Clear only the customer loader's public process-wide cache.
+    if clear_cache is not None:
+        clear_cache()
     try:
         default = load()
         (config / filename).write_text(json.dumps(value), encoding="utf-8")
-        load.cache_clear()
+        if clear_cache is not None:
+            clear_cache()
         assert load() == default
     finally:
-        load.cache_clear()
+        if clear_cache is not None:
+            clear_cache()

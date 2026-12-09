@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '../../mods/xcagi-oa/frontend/runtime/index.js'
+import { mount } from '../../mods/system/xcagi-oa/frontend/runtime/index.js'
 
 const ok = (data, rest = {}) => Response.json({ success: true, data, ...rest })
 const route = business_type => ({ id: 9, flow_key: business_type + '-review', flow_name: '主管审批', business_type })

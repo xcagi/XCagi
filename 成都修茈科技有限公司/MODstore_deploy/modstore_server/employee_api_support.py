@@ -39,28 +39,31 @@ def _employee_download_jobs_root() -> Path:
 
 
 def _resolve_taiyangniao_backend(input_data: Dict[str, Any]) -> None:
-    """注入太阳鸟 pro 的 backend 路径（Linux 部署常用 MODSTORE_REPO_ROOT/mods/industry/taiyangniao-pro/backend）。"""
+    """从指定路径、同仓定制源码或历史安装位置解析太阳鸟 backend。"""
     if input_data.get("taiyangniao_backend_path") or input_data.get("source_backend_path"):
         return
     tb = (os.environ.get("TAIYANGNIAO_BACKEND_PATH") or "").strip()
-    if not tb:
-        rr = (os.environ.get("MODSTORE_REPO_ROOT") or "").strip()
-        if rr:
-            cand = Path(rr).expanduser() / "mods" / "industry" / "taiyangniao-pro" / "backend"
-            if cand.is_dir():
-                tb = str(cand)
-    if not tb:
-        here = Path(__file__).resolve().parent
-        deploy_root = here.parent
-        for cand in (
-            deploy_root.parent / "mods" / "industry" / "taiyangniao-pro" / "backend",
-            deploy_root / "mods" / "industry" / "taiyangniao-pro" / "backend",
-        ):
-            if cand.is_dir():
-                tb = str(cand)
-                break
     if tb:
         input_data["taiyangniao_backend_path"] = tb
+        return
+    roots = []
+    rr = (os.environ.get("MODSTORE_REPO_ROOT") or "").strip()
+    if rr:
+        configured = Path(rr).expanduser()
+        roots.extend((configured, configured / "xc", configured / "FHD"))
+    deploy_root = Path(__file__).resolve().parents[1]
+    roots.extend((
+        deploy_root.parent.parent / "xc",
+        deploy_root.parent.parent / "FHD",
+        deploy_root.parent,
+        deploy_root,
+    ))
+    for root in roots:
+        for relative in ("mods/custom", "mods/industry", "mods", "XCAGI/mods"):
+            candidate = root / relative / "taiyangniao-pro" / "backend"
+            if candidate.is_dir():
+                input_data["taiyangniao_backend_path"] = str(candidate)
+                return
 
 
 _ARTIFACT_OUTPUT_SUFFIXES = (

@@ -103,7 +103,7 @@ def installed_fms(trusted_actor, tmp_path, monkeypatch):
     monkeypatch.setattr(
         "app.infrastructure.mods.trusted_keys.load_trusted_public_keys", lambda: [key.public_key()]
     )
-    source = Path(__file__).resolve().parents[1] / "mods" / MOD
+    source = Path(__file__).resolve().parents[1] / "mods" / "system" / MOD
     package = ModPackage(str(source)).create_package(
         str(tmp_path / "packages"), include_signature=True, private_key=str(pem)
     )

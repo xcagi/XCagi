@@ -29,6 +29,15 @@ class PortableBackup:
     qa_pairs: list[dict[str, str]]
 
 
+MAX_PORTABLE_DOCUMENTS = 5000
+MAX_PORTABLE_CHUNKS = 50000
+
+
+def validate_portable_capacity(document_count: int, chunk_count: int) -> None:
+    if document_count > MAX_PORTABLE_DOCUMENTS or chunk_count > MAX_PORTABLE_CHUNKS:
+        raise ValueError("export is too large (max 5000 documents / 50000 chunks)")
+
+
 def parse_portable_backup(data: Any, *, dataset_key: str, actor_tenant: str) -> PortableBackup:
     if not isinstance(data, dict):
         raise ValueError("expected backup object")
@@ -39,8 +48,7 @@ def parse_portable_backup(data: Any, *, dataset_key: str, actor_tenant: str) -> 
     chunks_payload = data.get("chunks")
     if not isinstance(documents_payload, list) or not isinstance(chunks_payload, list):
         raise ValueError("payload must contain documents and chunks lists")
-    if len(documents_payload) > 5000 or len(chunks_payload) > 50000:
-        raise ValueError("export is too large (max 5000 documents / 50000 chunks)")
+    validate_portable_capacity(len(documents_payload), len(chunks_payload))
     synonyms = normalize_synonyms(data.get("synonyms"))
     raw_qa = data.get("qa_pairs", [])
     qa_pairs = normalize_qa_pairs(raw_qa)

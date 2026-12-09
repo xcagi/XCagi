@@ -11,6 +11,8 @@ import re
 from contextlib import aclosing, suppress
 from typing import Any, Callable, Dict
 
+from modstore_server.solution_advisor_catalog import _render_public_solution
+
 from modstore_server.account_license_plans import (
     public_software_price_summary,
     reject_conflicting_software_quote as _reject_conflicting_software_quote,
@@ -947,26 +949,6 @@ async def _semantic_solution_requirements(
     except RECOVERABLE_ERRORS as exc:
         raise _facade().HTTPException(503, "本轮未收到完整企业方案，请重试。") from exc
     raise _facade().HTTPException(503, "本轮企业方案结构或需求覆盖不完整，请重试。")
-
-
-def _render_public_solution(
-    db, requirements: str, summary_steps: tuple[int, ...], candidates: dict, *, include_terms: bool, question: str,
-) -> dict:
-    from modstore_server.solution_advisor_catalog import build_solution_manifest, public_commercial_answer
-    from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
-
-    # Public proposals must come from the validated semantic planner. The
-    # legacy delimiter parser remains available for historical/admin handoffs
-    # but must never turn a visitor's prose into a public installation plan.
-    if not requirements.startswith(_PLAN_HEADER + "\n") or "\n" + _PLAN_STEPS + "\n" not in requirements:
-        raise _facade().HTTPException(503, "本轮尚未生成完整业务方案，请重试。")
-    draft = build_solution_manifest(db, requirements, candidates=candidates)
-    terms = public_commercial_answer("", question) if include_terms else ""
-    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms,
-                          candidates=candidates)
-    return {"success": True, "content": text, "message": text,
-            "manifest_draft": draft, "manifest_requirements": requirements,
-            "answer_source": "semantic_solution"}
 
 
 async def _public_model_attempt(

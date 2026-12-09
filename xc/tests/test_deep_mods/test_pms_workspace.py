@@ -17,7 +17,7 @@ from app.mod_sdk.mods_bus import import_mod_backend_py
 
 MOD = "xcagi-pms"
 BASE = f"/api/mod/{MOD}/workspace"
-SOURCE = Path(__file__).resolve().parents[2] / "mods" / MOD
+SOURCE = Path(__file__).resolve().parents[2] / "mods" / "system" / MOD
 
 PROJECT = {"name": "新仓启用", "manager": "张经理", "start_on": "2026-12-01", "due_on": "2026-12-30"}
 MILESTONE = {

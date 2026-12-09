@@ -43,7 +43,7 @@ def workspace(mod_accounts, signed_runtime_mod, monkeypatch):
             db.query(LoginSession).filter_by(
                 session_id=f"mod-session-{uid}"
             ).one().entitled_mod_ids_json = json.dumps([MOD])
-    source = signed_runtime_mod.install(mod_id=MOD, source=XC / "mods" / MOD, owner="")
+    source = signed_runtime_mod.install(mod_id=MOD, source=XC / "mods" / "system" / MOD, owner="")
     mark_runtime_loaded(MOD, mods_root=str(signed_runtime_mod.root), api_registered=True)
     entry = import_mod_backend_py(str(source), MOD, "blueprints")
     app = FastAPI()

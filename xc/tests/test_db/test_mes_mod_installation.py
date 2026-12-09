@@ -117,7 +117,7 @@ def test_signed_install_plan_issue_receive_replay_and_revocation(
 
     try:
         assert client.get(API + "/orders").status_code == 404
-        package = ModPackage(str(ROOT / "mods" / MOD)).create_package(
+        package = ModPackage(str(ROOT / "mods" / "system" / MOD)).create_package(
             str(tmp_path / "packages"), include_signature=True, private_key=str(signing_key)
         )
         with request_entitlement_scope():

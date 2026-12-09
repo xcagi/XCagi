@@ -339,3 +339,23 @@ def public_terms_fallback(question: str) -> dict[str, Any]:
         )
     text = "个性化业务分析本轮暂时不可用。\n\n" + public_commercial_answer(advice, question)
     return {"success": True, "content": text, "message": text, "answer_source": "official_terms_fallback"}
+
+
+def _render_public_solution(
+    db, requirements: str, summary_steps: tuple[int, ...], candidates: dict, *, include_terms: bool, question: str,
+) -> dict:
+    from modstore_server.agent_butler_api import HTTPException
+    from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
+
+    # Public proposals must come from the validated semantic planner. The
+    # legacy delimiter parser remains available for historical/admin handoffs
+    # but must never turn a visitor's prose into a public installation plan.
+    if not requirements.startswith(_PLAN_HEADER + "\n") or "\n" + _PLAN_STEPS + "\n" not in requirements:
+        raise HTTPException(503, "本轮尚未生成完整业务方案，请重试。")
+    draft = build_solution_manifest(db, requirements, candidates=candidates)
+    terms = public_commercial_answer("", question) if include_terms else ""
+    text = workflow_reply(draft, db=db, requirements=requirements, summary_steps=summary_steps, commercial_terms=terms,
+                          candidates=candidates)
+    return {"success": True, "content": text, "message": text,
+            "manifest_draft": draft, "manifest_requirements": requirements,
+            "answer_source": "semantic_solution"}

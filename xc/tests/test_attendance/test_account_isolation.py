@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 MOD_BACKEND = (
-    Path(__file__).resolve().parents[2] / "mods" / "attendance-industry" / "backend"
+    Path(__file__).resolve().parents[2] / "mods" / "system" / "attendance-industry" / "backend"
 )
 
 

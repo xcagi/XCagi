@@ -299,6 +299,27 @@ describe('ChatView functions – generateSessionId', () => {
     localStorage.clear()
   })
 
+  it('管理端进入对话使用新 ID，不自动恢复旧会话，任务深链除外', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    try {
+      writeAiSessionIdToStorage('old-unknown-conversation')
+      const first = await mountChatView()
+      const firstId = (first.wrapper.vm as any).currentSessionId
+      expect(firstId).not.toBe('old-unknown-conversation')
+      expect(getActiveConversation).not.toHaveBeenCalled()
+      expect(mockChatViewApi.restoreLatestOwnedSession).not.toHaveBeenCalled()
+      first.wrapper.unmount()
+      const second = await mountChatView()
+      expect((second.wrapper.vm as any).currentSessionId).not.toBe(firstId)
+      second.wrapper.unmount()
+      const task = await mountChatView({ workspaceConversationId: 'explicit-task' })
+      expect((task.wrapper.vm as any).currentSessionId).toBe('explicit-task')
+      task.wrapper.unmount()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('空白首页会拉回本账号最近一条会话', async () => {
     const { wrapper } = await mountChatView()
     expect(mockChatViewApi.restoreLatestOwnedSession).toHaveBeenCalled()

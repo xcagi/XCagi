@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from app.mod_sdk.duty_roster import current_workflow_employees
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from ..artifact_constants import ARTIFACT_BUNDLE, normalize_artifact
@@ -91,7 +92,7 @@ def metadata_to_api_dict(m: ModMetadata) -> Payload:
             "runtime": dict(m.frontend_runtime),
         },
         "menu_overrides": list(m.frontend_menu_overrides) if m.frontend_menu_overrides else [],
-        "workflow_employees": list(m.workflow_employees) if m.workflow_employees else [],
+        "workflow_employees": current_workflow_employees(m.workflow_employees or []),
         "comms_exports": list(m.comms_exports) if m.comms_exports else [],
     }
     if art == ARTIFACT_BUNDLE:

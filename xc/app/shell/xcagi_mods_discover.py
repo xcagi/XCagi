@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from app.mod_sdk.duty_roster import current_workflow_employees, is_retired_duty_employee_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,8 @@ def read_manifest_dicts() -> list[dict[str, Any]]:
             logger.warning("skip manifest %s: root must be object", mf)
             continue
         mid = str(raw.get("id") or folder_id).strip() or folder_id
+        if is_retired_duty_employee_id(folder_id) or is_retired_duty_employee_id(mid):
+            continue
         name = str(raw.get("name") or raw.get("title") or mid).strip() or mid
         item: dict[str, Any] = {
             "id": mid,
@@ -171,7 +174,7 @@ def read_manifest_dicts() -> list[dict[str, Any]]:
             item["menu"] = menu
         wf = raw.get("workflow_employees")
         if isinstance(wf, list) and wf:
-            cleaned = [x for x in wf if isinstance(x, dict)]
+            cleaned = current_workflow_employees([x for x in wf if isinstance(x, dict)])
             if cleaned:
                 item["workflow_employees"] = cleaned
         # shell_* / library_blurb：顶层 snake_case、顶层 camelCase，或 frontend.*（与 menu 的写法一致）

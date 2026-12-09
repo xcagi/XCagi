@@ -97,13 +97,13 @@ def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client)
     ],
 )
 def test_runtime_release_requires_host_scoped_entry_and_routes(property, value):
-    manifest = json.loads((ROOT / "xc/mods" / SUPPORT / "manifest.json").read_text())
+    manifest = json.loads((ROOT / "xc/mods/system" / SUPPORT / "manifest.json").read_text())
     manifest["frontend"]["runtime"][property] = value
     assert validate_manifest_dict(manifest)
 
 
 def test_store_review_rejects_runtime_without_compiled_entry():
-    manifest = json.loads((ROOT / "xc/mods" / SUPPORT / "manifest.json").read_text())
+    manifest = json.loads((ROOT / "xc/mods/system" / SUPPORT / "manifest.json").read_text())
     package = io.BytesIO()
     with zipfile.ZipFile(package, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))

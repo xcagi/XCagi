@@ -3,10 +3,10 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/utils/apiBase'
 
-import AttendanceWorkspaceView from '../../../mods/attendance-industry/frontend/views/AttendanceWorkspaceView.vue'
-import { modMenu, modRoutes } from '../../../mods/attendance-industry/frontend/routes.js'
+import AttendanceWorkspaceView from '../../../mods/system/attendance-industry/frontend/views/AttendanceWorkspaceView.vue'
+import { modMenu, modRoutes } from '../../../mods/system/attendance-industry/frontend/routes.js'
 import { ATTENDANCE_INDUSTRY_MOD_FALLBACK_MENU, buildAttendanceIndustryModStub } from '@/constants/sunbirdClientMod'
-import manifest from '../../../mods/attendance-industry/manifest.json'
+import manifest from '../../../mods/system/attendance-industry/manifest.json'
 
 vi.mock('@/utils/apiBase', () => ({ apiFetch: vi.fn() }))
 

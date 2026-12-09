@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '../../../mods/xcagi-wms/frontend/runtime/index.js'
+import { mount } from '../../../mods/system/xcagi-wms/frontend/runtime/index.js'
 
 const source = { id: 7, kind: 'pick', product_id: 2, product_name: '纸箱', warehouse_id: 3,
   warehouse_name: '东库', location_name: 'A-02', batch_no: 'B1', quantity: '10.25', unit: '件' }
