@@ -98,8 +98,8 @@ def industry_choice_error(industry_id: str, user: Any) -> str:
         return "行业分类配置不可用，请恢复后重试"
     systems = doc.get("system_mod_ids")
     legacy = doc.get("legacy_only_industry_ids")
-    if not systems or not doc.get("industries") or any(
-        not isinstance(group, list) or
+    if not doc.get("industries") or any(
+        not isinstance(group, list) or not group or
         any(not isinstance(item, str) or not item or item != item.strip() for item in group)
         for group in (systems, legacy)
     ):
