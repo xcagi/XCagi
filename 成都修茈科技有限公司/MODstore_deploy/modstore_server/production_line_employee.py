@@ -564,7 +564,7 @@ def _handoff_fields(queue, expected, target):
     }
 
 
-def _read_handoff(db, queue, expected, step):
+def _read_handoff(db, queue, expected, step) -> dict[str, Any]:
     _require(
         queue.status == "awaiting_host"
         and not queue.dispatched_run_id
@@ -614,7 +614,7 @@ def read_management_handoff(queue_id: int) -> dict:
         return _read_handoff(db, queue, expected, expected["production_step_id"])
 
 
-def _defer_management_dispatch(queue_id, expected, step, result):
+def _defer_management_dispatch(queue_id, expected, step, result: dict[str, Any]) -> dict[str, Any]:
     with get_session_factory()() as db:
         queue = db.get(PendingBriefTask, queue_id)
         _require(queue is not None, "production_handoff_not_found")
@@ -634,8 +634,8 @@ def _defer_management_dispatch(queue_id, expected, step, result):
             and queue.completed_at is None,
             "production_handoff_identity_mismatch",
         )
-        queue.status = "awaiting_host"
-        queue.dispatched_result_json = _json(_handoff_fields(queue, expected, target))
+        cast(Any, queue).status = "awaiting_host"
+        cast(Any, queue).dispatched_result_json = _json(_handoff_fields(queue, expected, target))
         # Validate the full binding before preserving the first receipt; replays never rewrite it.
         result = _read_handoff(db, queue, expected, step)
         db.commit()

@@ -406,3 +406,124 @@ def test_handoff_read_requires_real_admin_dependency(tmp_path, monkeypatch):
         assert client.get(state.route + "/handoff").status_code == 403
     with get_session_factory()() as db:
         assert db.get(EmployeeSuggestion, state.suggestion_id).status == "pending"
+
+
+def test_candidate_and_original_receipt_are_encrypted_without_plaintext_staging(
+    tmp_path, monkeypatch
+):
+    state = _evolution_case(tmp_path, monkeypatch)
+    write_bytes, write_text = Path.write_bytes, Path.write_text
+
+    def guarded_bytes(path, data):
+        assert path.name != "candidate.xcemp", "candidate must remain in memory before encryption"
+        return write_bytes(path, data)
+
+    def guarded_text(path, data, *args, **kwargs):
+        assert path.name != "receipt.json", "private receipt must not be staged as plaintext"
+        return write_text(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_bytes", guarded_bytes)
+    monkeypatch.setattr(Path, "write_text", guarded_text)
+    handoff = employee_autonomy_service.approve_suggestion(
+        state.suggestion_id, approved_by_user_id=state.admin_id
+    )
+    assert handoff["status"] == "awaiting_host" and handoff["ok"] is False
+    artifact_path = state.runtime / handoff["artifact_ref"]
+    envelope = json.loads(artifact_path.read_text())
+    assert set(envelope) == {"schema", "ciphertext"}
+    assert envelope["schema"] == "retort.private_json.encrypted/v1"
+    private = load_repository_module("retort_engine.secure_artifacts")
+    artifact = private.read_private_json(artifact_path, allow_legacy=False)
+    assert set(artifact["files"]) == {"candidate.xcemp", "receipt.json"}
+    original = json.loads(base64.b64decode(artifact["files"]["receipt.json"]))
+    assert original["handoff"] == handoff
+    assert original["source_pack"]["sha256"] == hashlib.sha256(state.original).hexdigest()
+    assert execute_approved_evolution(state.suggestion_id, prepare=False) == handoff
+    with get_session_factory()() as db:
+        row = db.get(EmployeeSuggestion, state.suggestion_id)
+        assert row.approved_by_user_id == state.admin_id and row.approved_at is not None
+        assert row.status == "awaiting_host"
+        assert db.query(EmployeeExecutionMetric).count() == 0
+
+
+@pytest.mark.parametrize("encryption_key", [None, "not-a-fernet-key"])
+def test_candidate_is_not_published_when_private_encryption_is_unavailable(
+    tmp_path, monkeypatch, encryption_key
+):
+    state = _evolution_case(tmp_path, monkeypatch)
+    monkeypatch.delenv("MODSTORE_LLM_MASTER_KEY", raising=False)
+    if encryption_key is None:
+        monkeypatch.delenv("RETORT_ARTIFACT_MASTER_KEY")
+    else:
+        monkeypatch.setenv("RETORT_ARTIFACT_MASTER_KEY", encryption_key)
+    denied = employee_autonomy_service.approve_suggestion(
+        state.suggestion_id, approved_by_user_id=state.admin_id
+    )
+    assert denied == {"ok": False, "error": "curator_candidate_not_verified"}
+    assert not [path for path in (state.runtime / "retort-evidence").rglob("*") if path.is_file()]
+    with get_session_factory()() as db:
+        row = db.get(EmployeeSuggestion, state.suggestion_id)
+        assert row.status == "approved" and row.approved_by_user_id == state.admin_id
+        assert row.approved_at is not None
+        assert "curator_handoff" not in json.loads(row.payload_json)
+        assert db.query(EmployeeExecutionMetric).count() == 0
+
+
+@pytest.mark.parametrize("defect", ["invalid_zip", "different_manifest"])
+def test_in_memory_candidate_readback_still_rejects_unbound_archive(tmp_path, monkeypatch, defect):
+    state = _evolution_case(tmp_path, monkeypatch)
+
+    def corrupt(*args):
+        candidate, manifest = _candidate_archive(*args)
+        if defect == "invalid_zip":
+            candidate = b"invalid candidate archive"
+        else:
+            manifest = {**manifest, "name": "a different candidate"}
+        return candidate, manifest
+
+    monkeypatch.setattr("modstore_server.employee_evolution_dispatch._candidate_archive", corrupt)
+    denied = employee_autonomy_service.approve_suggestion(
+        state.suggestion_id, approved_by_user_id=state.admin_id
+    )
+    assert denied == {"ok": False, "error": "candidate_archive_readback_failed"}
+    assert not [path for path in (state.runtime / "retort-evidence").rglob("*") if path.is_file()]
+    with get_session_factory()() as db:
+        assert db.get(EmployeeSuggestion, state.suggestion_id).status == "approved"
+        assert db.query(EmployeeExecutionMetric).count() == 0
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("PRIVATE internal database detail", "curator_handoff_unverified"),
+        ({"detail": "PRIVATE internal candidate"}, "curator_handoff_unverified"),
+        ("curator_approval_required", "curator_approval_required"),
+        ("evolution_record_mismatch", "evolution_record_mismatch"),
+    ],
+)
+def test_handoff_read_exposes_only_controlled_errors(
+    tmp_path, monkeypatch, caplog, error, expected
+):
+    state = _evolution_case(tmp_path, monkeypatch)
+
+    def unavailable(suggestion_id, *, prepare):
+        assert suggestion_id == state.suggestion_id and prepare is False
+        return {"ok": False, "error": error}
+
+    monkeypatch.setattr(
+        "modstore_server.employee_evolution_dispatch.execute_approved_evolution", unavailable
+    )
+    with TestClient(state.app) as client:
+        response = client.get(state.route + "/handoff")
+    assert response.status_code == 409 and response.json() == {"detail": expected}
+    assert "PRIVATE" not in response.text + caplog.text
+    records = [
+        record
+        for record in caplog.records
+        if record.message == "Employee evolution handoff unavailable"
+    ]
+    assert records and records[-1].suggestion_id == state.suggestion_id
+    assert records[-1].reason_code == expected
+    with get_session_factory()() as db:
+        assert db.get(EmployeeSuggestion, state.suggestion_id).status == "pending"
+        assert db.query(EmployeeExecutionMetric).count() == 0

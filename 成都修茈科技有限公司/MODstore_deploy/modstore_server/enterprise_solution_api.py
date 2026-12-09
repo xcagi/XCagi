@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -42,6 +43,8 @@ from modstore_server.solution_manifest import WorkflowTooLarge
 from modstore_server.solution_reception import review_questionnaire, verified_solution_reception
 from modstore_server.work_order_api import _append_event
 from modstore_server.work_order_core import derive_wo_id
+
+logger = logging.getLogger(__name__)
 
 
 def _private_response(response: Response) -> None:
@@ -324,11 +327,26 @@ def admin_solution(sid: int, db: MarketDB, admin: Admin):
         bound_id = json.loads(lead.meta_json or "{}").get("market_user_id")
         if not bound_id or bound_id == candidate.id:
             draft_owner_id = candidate.id
+    draft: dict | None
     try:
         draft = _manifest_draft(db, lead.message or "", draft_owner_id)
         draft_error = ""
     except (WorkflowTooLarge, solution_advisor_catalog.CatalogLookupUnavailable) as exc:
-        draft, draft_error = None, str(exc)
+        draft = None
+        if isinstance(exc, WorkflowTooLarge):
+            reason = "solution_scope_review_required"
+            draft_error = "方案草稿暂不可用，请核对需求范围或分阶段规划。"
+        else:
+            reason = "solution_catalog_unavailable"
+            draft_error = "商品目录暂不可用，请稍后重试。"
+        logger.warning(
+            "Enterprise solution draft unavailable",
+            extra={
+                "submission_id": sid,
+                "reason_code": reason,
+                "exception_type": type(exc).__name__,
+            },
+        )
     return {
         "manifest_draft": draft,
         "manifest_draft_error": draft_error,

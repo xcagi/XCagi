@@ -25,9 +25,7 @@ def _simulate_execute_file(
     )
     from modstore_server.services.employee import get_default_employee_client
 
-    session_dir = (
-        MODSTORE_ROOT / "var" / "employee_uploads" / str(user_id) / uuid.uuid4().hex
-    )
+    session_dir = MODSTORE_ROOT / "var" / "employee_uploads" / str(user_id) / uuid.uuid4().hex
     session_dir.mkdir(parents=True, exist_ok=True)
     dest = session_dir / filename
     dest.write_bytes(payload)
@@ -47,18 +45,14 @@ def _simulate_execute_file(
         if not isinstance(result, dict):
             return {"ok": False, "error": "result not dict"}
         llm_text = _collect_llm_context_text(session_dir, result)
-        downloads = _persist_employee_outputs_for_download(
-            user_id, session_dir, dest, result
-        )
+        downloads = _persist_employee_outputs_for_download(user_id, session_dir, dest, result)
         out = dict(result)
         out["llm_context_text"] = llm_text
         out["output_downloads"] = downloads
         inner = result.get("result") if isinstance(result.get("result"), dict) else {}
         outputs = inner.get("outputs") if isinstance(inner.get("outputs"), list) else []
         dp_ok = any(
-            isinstance(o, dict)
-            and o.get("handler") == "direct_python"
-            and o.get("ok") is True
+            isinstance(o, dict) and o.get("handler") == "direct_python" and o.get("ok") is True
             for o in outputs
         )
         has_doc = any(
@@ -66,8 +60,7 @@ def _simulate_execute_file(
             for d in downloads
         )
         has_report_html = any(
-            isinstance(d, dict)
-            and "quantitative_report.html" in str(d.get("filename") or "")
+            isinstance(d, dict) and "quantitative_report.html" in str(d.get("filename") or "")
             for d in downloads
         )
         if employee_id == "json-report-employee":
@@ -122,7 +115,7 @@ def main() -> int:
     if not word_res.get("ok"):
         print(
             json.dumps(
-                {"ok": False, "stage": "word", "error": word_res.get("error")},
+                {"ok": False, "stage": "word", "error": "employee_execution_failed"},
                 ensure_ascii=False,
                 indent=2,
             )
@@ -131,33 +124,26 @@ def main() -> int:
 
     try:
         json_payload = _json_bytes_from_word_result(word_res)
-    except RECOVERABLE_ERRORS as exc:
+    except RECOVERABLE_ERRORS:
         print(
             json.dumps(
-                {"ok": False, "stage": "prepare_json", "error": str(exc)},
+                {"ok": False, "stage": "prepare_json", "error": "document_json_unavailable"},
                 ensure_ascii=False,
                 indent=2,
             )
         )
         return 1
 
-    report_res = _simulate_execute_file(
-        "json-report-employee", json_payload, "document_full.json"
-    )
+    report_res = _simulate_execute_file("json-report-employee", json_payload, "document_full.json")
     downloads = report_res.get("output_downloads") or []
     has_html = any(
-        isinstance(d, dict)
-        and "quantitative_report.html" in str(d.get("filename") or "")
+        isinstance(d, dict) and "quantitative_report.html" in str(d.get("filename") or "")
         for d in downloads
     )
-    inner = (
-        report_res.get("result") if isinstance(report_res.get("result"), dict) else {}
-    )
+    inner = report_res.get("result") if isinstance(report_res.get("result"), dict) else {}
     outputs = inner.get("outputs") if isinstance(inner.get("outputs"), list) else []
     report_dp_ok = any(
-        isinstance(o, dict)
-        and o.get("handler") == "direct_python"
-        and o.get("ok") is True
+        isinstance(o, dict) and o.get("handler") == "direct_python" and o.get("ok") is True
         for o in outputs
     )
     ok = has_html and (report_dp_ok or bool(report_res.get("ok")))
@@ -168,7 +154,7 @@ def main() -> int:
                 "word_downloads": len(word_res.get("output_downloads") or []),
                 "report_downloads": len(downloads),
                 "has_quantitative_report_html": has_html,
-                "error": report_res.get("error"),
+                "error": None if ok else "report_generation_failed",
             },
             ensure_ascii=False,
             indent=2,

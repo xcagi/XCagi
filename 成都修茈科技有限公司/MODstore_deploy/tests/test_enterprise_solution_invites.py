@@ -101,6 +101,58 @@ def business(tmp_path, monkeypatch):
     return client, sid, auth, sf, receive
 
 
+@pytest.mark.parametrize(
+    ("failure", "message", "reason"),
+    [
+        (
+            api.WorkflowTooLarge,
+            "方案草稿暂不可用，请核对需求范围或分阶段规划。",
+            "solution_scope_review_required",
+        ),
+        (
+            api.solution_advisor_catalog.CatalogLookupUnavailable,
+            "商品目录暂不可用，请稍后重试。",
+            "solution_catalog_unavailable",
+        ),
+    ],
+)
+def test_admin_draft_failure_preserves_case_without_exposing_exception(
+    business, monkeypatch, caplog, failure, message, reason
+):
+    client, sid, auth, sf, receive = business
+    receive()
+    with sf() as db:
+        lead = db.get(LandingContactSubmission, sid)
+        original = lead.message, lead.meta_json
+        assert db.get(EnterpriseSolution, sid) is None
+
+    def unavailable(*args, **kwargs):
+        raise failure("PRIVATE internal provider and database details")
+
+    monkeypatch.setattr(api.solution_advisor_catalog, "build_solution_manifest", unavailable)
+    response = client.get(f"{ROOT}/admin/{sid}", headers=auth["admin"][1])
+    assert response.status_code == 200
+    result = response.json()
+    assert result["ok"] is True and result["manifest_draft"] is None
+    assert result["manifest_draft_error"] == message
+    assert result["reception"]["status"] == "assessed"
+    assert result["reception"]["requirements"] == original[0]
+    assert "PRIVATE" not in response.text + caplog.text
+    records = [
+        record
+        for record in caplog.records
+        if record.message == "Enterprise solution draft unavailable"
+    ]
+    assert records and records[-1].submission_id == sid
+    assert records[-1].reason_code == reason
+    assert records[-1].exception_type == failure.__name__
+    assert records[-1].exc_info is None
+    with sf() as db:
+        lead = db.get(LandingContactSubmission, sid)
+        assert (lead.message, lead.meta_json) == original
+        assert db.get(EnterpriseSolution, sid) is None
+
+
 def test_parallel_intake_receipt_stays_separate_from_formal_handoff(business):
     from modstore_server.solution_reception import _original, solution_followup_fields
 

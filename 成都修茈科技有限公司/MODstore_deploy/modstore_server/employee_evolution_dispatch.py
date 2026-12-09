@@ -7,7 +7,6 @@ import hashlib
 import io
 import json
 import os
-import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, cast
@@ -294,9 +293,9 @@ def completed_curator_receipt(db, suggestion: EmployeeSuggestion) -> dict[str, A
 
 def execute_approved_evolution(suggestion_id: int, *, prepare: bool = True) -> dict[str, Any]:
     """Prepare a private candidate; its formal curator runs only in the host's task."""
-    from modstore_server.catalog_store import market_archive_path, read_package_manifest_from_zip
+    from modstore_server.catalog_store import market_archive_path
     from modstore_server.employee_runtime import load_employee_pack_resolved
-    from modstore_server.retort_github_workspace import _retain_artifact
+    from modstore_server.retort_github_workspace import _retain_artifact_files
 
     receipt_id = _receipt_id(suggestion_id)
     with run_lock(receipt_id), get_session_factory()() as db:
@@ -364,24 +363,27 @@ def execute_approved_evolution(suggestion_id: int, *, prepare: bool = True) -> d
             artifact_sha = hashlib.sha256(candidate).hexdigest()
             source_pack = {key: pack[key] for key in ("pack_id", "version", "sha256")}
             handoff = _handoff_fields(suggestion, record, source_pack, manifest, artifact_sha)
-            with tempfile.TemporaryDirectory(prefix="curator-evolution-") as staging:
-                root = Path(staging)
-                artifact = root / "candidate.xcemp"
-                artifact.write_bytes(candidate)
-                if read_package_manifest_from_zip(artifact) != manifest:
+            try:
+                with zipfile.ZipFile(io.BytesIO(candidate)) as package:
+                    readback = json.loads(
+                        package.read(f"{record.employee_id}/manifest.json").decode("utf-8")
+                    )
+                if readback != manifest:
                     raise CuratorCandidateDenied("candidate_archive_readback_failed")
-                (root / "receipt.json").write_text(
-                    json_dumps(
-                        {
-                            "source_pack": source_pack,
-                            "handoff": handoff,
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-                reference = _retain_artifact(receipt_id, artifact_sha, root)
-                if reference != handoff["artifact_ref"]:
-                    raise CuratorCandidateDenied("candidate_archive_readback_failed")
+            except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CuratorCandidateDenied("candidate_archive_readback_failed") from exc
+            reference = _retain_artifact_files(
+                receipt_id,
+                artifact_sha,
+                {
+                    "candidate.xcemp": candidate,
+                    "receipt.json": json_dumps(
+                        {"source_pack": source_pack, "handoff": handoff}
+                    ).encode("utf-8"),
+                },
+            )
+            if reference != handoff["artifact_ref"]:
+                raise CuratorCandidateDenied("candidate_archive_readback_failed")
         except RECOVERABLE_ERRORS as exc:
             error = (
                 str(exc)

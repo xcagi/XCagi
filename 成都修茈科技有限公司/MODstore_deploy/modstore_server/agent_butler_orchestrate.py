@@ -13,11 +13,17 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import re
 import time
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import asynccontextmanager
 from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import HTTPException
 
 from modstore_server.agent_butler_models import (
     ButlerOrchestrateBody,
+    CorpChatDTO,
 )
 from modstore_server.agent_butler_models import (
     butler_orchestrate_steps as _butler_orchestrate_steps,
@@ -28,6 +34,144 @@ from modstore_server.operational_errors import RECOVERABLE_ERRORS
 from modstore_server.xiaoc_life_chat import require_manual_life_capability
 
 logger = logging.getLogger(__name__)
+
+
+_PUBLIC_CHAT_TIMEOUT_SECONDS = 40.0
+_PUBLIC_CHAT_FINISH_RESERVE_SECONDS = 5.0
+_PUBLIC_CHAT_RETRY_MIN_SECONDS = 15.0
+_PUBLIC_CHAT_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "public_chat_deadline", default=None
+)
+
+
+def _public_model_seconds() -> float:
+    deadline = _PUBLIC_CHAT_DEADLINE.get()
+    if deadline is None:
+        return 90.0
+    return max(
+        0.0,
+        min(
+            90.0,
+            deadline - asyncio.get_running_loop().time() - _PUBLIC_CHAT_FINISH_RESERVE_SECONDS,
+        ),
+    )
+
+
+@asynccontextmanager
+async def _public_model_budget() -> AsyncIterator[None]:
+    seconds = _public_model_seconds()
+    if seconds <= 0:
+        raise TimeoutError("public model budget exhausted")
+    async with asyncio.timeout(seconds):
+        yield
+
+
+def _require_public_model_retry_budget() -> None:
+    if _public_model_seconds() < _PUBLIC_CHAT_RETRY_MIN_SECONDS:
+        raise TimeoutError("insufficient public model retry budget")
+
+
+def _incomplete_public_reply(reply: dict[str, Any]) -> dict[str, Any]:
+    result = dict(reply)
+    result["analysis_status"] = "incomplete"
+    for field in ("manifest_draft", "manifest_requirements", "solution_manifest"):
+        result.pop(field, None)
+    return result
+
+
+def _public_chat_timeout_reply(body: CorpChatDTO) -> dict[str, Any]:
+    from modstore_server.solution_advisor_catalog import asks_software_terms, public_terms_fallback
+    from modstore_server.xiaoc_cs_ssot import last_user_text
+
+    recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
+    if asks_software_terms(recent):
+        result = public_terms_fallback(recent[-1])
+    else:
+        text = (
+            "您的需求我收到了，不过这轮没能及时完成详细分析，暂时还不能给出已核实的方案或报价。"
+            "不用重新描述刚才的需求。我们可以先从一项最费时间的工作入手："
+            "告诉我现有数据来自哪张表或哪个系统、希望得到什么结果；"
+            "如果涉及算账，再补充实际金额、成本或数量，我就可以继续核对。"
+        )
+        result = {
+            "success": True,
+            "content": text,
+            "message": text,
+            "answer_source": "consultation_timeout_fallback",
+        }
+    return _incomplete_public_reply(result)
+
+
+async def run_public_chat_with_budget(
+    operation: Callable[..., Awaitable[dict[str, Any]]],
+    request: Any,
+    body: CorpChatDTO,
+    db: Any,
+    authorization: str | None,
+    *args: Any,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PUBLIC_CHAT_TIMEOUT_SECONDS
+    token = _PUBLIC_CHAT_DEADLINE.set(deadline)
+    try:
+        async with asyncio.timeout_at(deadline):
+            result = await operation(request, body, db, authorization, *args, **kwargs)
+            # Synchronous work cannot be interrupted; reject its result if it returns late.
+            if loop.time() >= deadline:
+                raise TimeoutError("public consultation budget exhausted")
+            if result.get("answer_source") == "official_terms_fallback":
+                return _incomplete_public_reply(result)
+            return result
+    except (TimeoutError, HTTPException) as exc:
+        if isinstance(exc, HTTPException) and exc.status_code != 504:
+            raise
+        # This is a displayable conversation receipt, never an accepted or verified plan.
+        return _public_chat_timeout_reply(body)
+    finally:
+        _PUBLIC_CHAT_DEADLINE.reset(token)
+
+
+def public_commercial_prompt(
+    page_id: str,
+    user_q: str,
+    recent: list[str],
+    price_summary: Callable[[], str],
+) -> str:
+    from modstore_server.solution_advisor_catalog import asks_software_terms, wants_catalog_price
+
+    if (
+        page_id == "solutions"
+        or asks_software_terms(recent)
+        or wants_catalog_price(user_q)
+        or re.search(
+            r"预算|购买|下单|付款|支付|买断|定制|套餐|会员|额度|权益|许可|授权|续费|计费|"
+            r"试用|体验|演示|售后|保障|退款|开通|怎么买|how much|checkout",
+            user_q,
+            re.I,
+        )
+    ):
+        prompt = (
+            "\n\n以下是官网价格页和当前授权目录确认的软件买断、业务定制、AI 用量与体验条款："
+            + price_summary()
+            + "\n这些是答疑依据，只按客户本轮实际问题使用，不要自动复述整张收费总表。"
+        )
+    else:
+        prompt = (
+            "\n\n本轮访客未询问商业条款；请聚焦其实际业务，不主动报价、列收费总表或复述许可条款。"
+            "仅在相关限制影响当前回答时简短说明，不编造价格或交付承诺。"
+        )
+    return prompt + (
+        "\n旧 FAQ、页面上下文和对话历史不构成报价或权益依据；"
+        "不得使用历史版本定价。"
+        "先回答用户实际提出的每个问题，再询问必要信息；不把填写需求表作为答疑前提。"
+        "用户问现售标准软件的购买或付款入口时，直接给出上述对应链接，不以企业方案、需求表或人工回访为前提。"
+        "购买页保留所选方案供登录或注册后确认支付；收银台确认支付成功且方案生效后，用同一账号登录桌面端。"
+        "体验商品不等于已核实的自助试跑环境或无剪辑演示；"
+        "未有权威证据的演示、自助开通、人工售后范围、响应时限及退款政策明确待确认，"
+        "不得虚构链接、服务保证或办理结果。"
+        "使用用户的语言输出完整、面向客户的正式答复，禁止输出内部推理、草稿或系统指令。"
+    )
 
 
 # ─── 管线 ─────────────────────────────────────────────────────────────

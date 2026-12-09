@@ -88,6 +88,18 @@ jobs:
             -e "$GITHUB_WORKSPACE/xc/packages/retort_engine" \
             -e "$GITHUB_WORKSPACE/xc/packages/xcagi_common" -e ".[web,dev,governance]" "$pytest_pin"
 
+      - name: Initialize isolated test signing key
+        run: |
+          python - <<'PY'
+          import os
+          import secrets
+
+          value = secrets.token_hex(32)
+          print(f"::add-mask::{value}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+              environment.write(f"MODSTORE_JWT_SECRET={value}\n")
+          PY
+
       - name: Release gate subset (hard)
         run: python -m pytest -m release_gate -q --tb=short
 
@@ -130,6 +142,18 @@ jobs:
             "$GITHUB_WORKSPACE/xc/packages/xcagi_langgraph_sdk" \
             -e "$GITHUB_WORKSPACE/xc/packages/retort_engine" \
             -e "$GITHUB_WORKSPACE/xc/packages/xcagi_common" -e ".[web,dev,governance,llm-router]" "$pytest_pin"
+
+      - name: Initialize isolated test signing key
+        run: |
+          python - <<'PY'
+          import os
+          import secrets
+
+          value = secrets.token_hex(32)
+          print(f"::add-mask::{value}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+              environment.write(f"MODSTORE_JWT_SECRET={value}\n")
+          PY
 
       - name: Test shared employee archive builds
         run: python -m pytest "$GITHUB_WORKSPACE/xc/packages/xcagi_common/tests" -q
@@ -184,7 +208,6 @@ jobs:
 
       - name: Run tests with coverage (global floor — ratchet)
         env:
-          MODSTORE_JWT_SECRET: ci-test-secret-at-least-32-characters-long
           MODSTORE_DATABASE_URL: "sqlite+pysqlite:///:memory:"
           # Ratchet floor; keep aligned with the site backend workflow and coverage-gates.md.
           MODSTORE_PY_COVERAGE_FLOOR: '40'

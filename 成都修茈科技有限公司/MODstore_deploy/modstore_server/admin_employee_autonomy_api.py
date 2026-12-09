@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
@@ -42,6 +43,8 @@ from modstore_server.models import (
     get_session_factory,
 )
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/admin/employee-autonomy", tags=["admin-employee-autonomy"])
 
@@ -180,7 +183,25 @@ def read_employee_evolution_handoff(
 
     out = execute_approved_evolution(suggestion_id, prepare=False)
     if out.get("status") != "awaiting_host":
-        raise HTTPException(409, str(out.get("error") or "curator_handoff_unverified"))
+        public_errors = {
+            "curator_approval_required": "curator_approval_required",
+            "evolution_record_mismatch": "evolution_record_mismatch",
+            "curator_handoff_not_pending": "curator_handoff_not_pending",
+            "curator_handoff_unverified": "curator_handoff_unverified",
+            "curator_receipt_unverified": "curator_receipt_unverified",
+            "curator_management_contract_unavailable": "curator_management_contract_unavailable",
+        }
+        error = out.get("error")
+        reason = (
+            public_errors.get(error, "curator_handoff_unverified")
+            if isinstance(error, str)
+            else "curator_handoff_unverified"
+        )
+        logger.warning(
+            "Employee evolution handoff unavailable",
+            extra={"suggestion_id": suggestion_id, "reason_code": reason},
+        )
+        raise HTTPException(409, reason)
     return out
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import tomllib
 from importlib.metadata import version
 from pathlib import Path
@@ -622,11 +623,16 @@ def test_usage_conversion_does_not_swallow_programming_assertions():
 def test_cache_credential_fingerprint_is_keyed_and_rotation_sensitive(monkeypatch):
     monkeypatch.setattr(router_mod, "_CACHE_FINGERPRINT_KEY", b"a" * 32)
     first = router_mod._key_fingerprint("dummy-credential-one")
+    assert first == hmac.new(b"a" * 32, b"dummy-credential-one", "sha256").hexdigest()
     assert first == router_mod._key_fingerprint("dummy-credential-one")
     assert first != router_mod._key_fingerprint("dummy-credential-two")
     assert "dummy-credential" not in first
     monkeypatch.setattr(router_mod, "_CACHE_FINGERPRINT_KEY", b"b" * 32)
     assert first != router_mod._key_fingerprint("dummy-credential-one")
+    assert (
+        router_mod._key_fingerprint("dummy-credential-one")
+        == hmac.new(b"b" * 32, b"dummy-credential-one", "sha256").hexdigest()
+    )
 
 
 @pytest.mark.asyncio

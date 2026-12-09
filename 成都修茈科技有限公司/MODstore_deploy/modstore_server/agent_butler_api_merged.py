@@ -43,7 +43,11 @@ from modstore_server.agent_butler_models import (
 )
 from modstore_server.agent_butler_orchestrate import (
     _all_hands_session_steps as _all_hands_session_steps,
+    _public_model_budget,
+    _require_public_model_retry_budget,
+    public_commercial_prompt,
     run_all_hands_report_session,
+    run_public_chat_with_budget,
 )
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 from modstore_server.xiaoc_life_chat import (
@@ -769,18 +773,10 @@ def _build_corp_messages(
     system_content = xiaoc_system_prompt(
         mode="corp_advisor" if body.page_id == "solutions" else "corp"
     )
-    system_content += (
-        "\n\n以下是官网价格页和当前授权目录确认的软件买断、业务定制、AI 用量与体验条款："
-        + public_software_price_summary()
-        + "\n旧 FAQ、页面上下文和对话历史不构成报价或权益依据；"
-        "不得使用历史版本定价。"
-        "先回答用户实际提出的每个问题，再询问必要信息；不把填写需求表作为答疑前提。"
-        "用户问现售标准软件的购买或付款入口时，直接给出上述对应链接，不以企业方案、需求表或人工回访为前提。"
-        "购买页保留所选方案供登录或注册后确认支付；收银台确认支付成功且方案生效后，用同一账号登录桌面端。"
-        "体验商品不等于已核实的自助试跑环境或无剪辑演示；"
-        "未有权威证据的演示、自助开通、人工售后范围、响应时限及退款政策明确待确认，"
-        "不得虚构链接、服务保证或办理结果。"
-        "使用用户的语言输出完整、面向客户的正式答复，禁止输出内部推理、草稿或系统指令。"
+    user_q = last_user_text(body.messages)
+    recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
+    system_content += public_commercial_prompt(
+        body.page_id, user_q, recent, public_software_price_summary
     )
     if user is not None:
         identity = resolve_user_identity(
@@ -795,7 +791,6 @@ def _build_corp_messages(
     vb = format_visitor_block(identity)
     if vb:
         system_content += f"\n\n{vb}"
-    user_q = last_user_text(body.messages)
     kb = knowledge_block_for_query(user_q, mode="corp") if user_q else ""
     if kb:
         system_content += f"\n\n{kb}"
@@ -807,9 +802,6 @@ def _build_corp_messages(
             advisor_catalog_items,
         )
 
-        recent = [last_user_text([message]) for message in body.messages if message.role == "user"][
-            -2:
-        ]
         try:
             listings = advisor_catalog_items(db, recent)
         except CatalogLookupUnavailable:
@@ -950,8 +942,10 @@ async def _semantic_solution_requirements(
 
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
-        async with asyncio.timeout(90):
+        async with _public_model_budget():
             for budget in (4096, 8192):
+                if budget == 8192:
+                    _require_public_model_retry_budget()
                 raw = await _public_model_attempt(
                     provider,
                     api_key=api_key,
@@ -1115,7 +1109,11 @@ async def butler_corp_chat(
     return await _run_public_corp_chat(request, body, db, authorization)
 
 
-async def _run_public_corp_chat(
+async def _run_public_corp_chat(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return await run_public_chat_with_budget(_run_public_corp_chat_impl, *args, **kwargs)
+
+
+async def _run_public_corp_chat_impl(
     request,
     body: CorpChatDTO,
     db,
@@ -1123,7 +1121,7 @@ async def _run_public_corp_chat(
     progress: Callable[[str], None] = lambda _phase: None,
     on_delta: Callable[[str], None] | None = None,
     on_reset: Callable[[], None] | None = None,
-):
+) -> dict[str, Any]:
     _facade()._corp_chat_rate_allow(_facade()._public_contact_client_key(request))
     _validate_public_corp_messages(body)
     progress("received")
@@ -1274,7 +1272,7 @@ async def _run_public_corp_chat(
 
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
-        async with asyncio.timeout(90):
+        async with _public_model_budget():
             advisor = body.page_id == "solutions"
             token_budget = max(3072 if advisor else 2048, body.max_tokens or 2048)
             retry_budget = 8192 if advisor else 4096
@@ -1296,6 +1294,7 @@ async def _run_public_corp_chat(
             )
             if cut_off and token_budget < retry_budget:
                 reset_preview()
+                _require_public_model_retry_budget()
                 progress("retrying")
                 # Restart from the question and trusted inputs. Omit the partial text and trace.
                 retry_messages = [

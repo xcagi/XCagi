@@ -27,6 +27,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -98,6 +102,52 @@ def test_published_source_workflow_enforces_coverage_floor():
     text = _read_required(CI_BACKEND_SOURCE)
     assert "--cov-fail-under" in text
     assert f"MODSTORE_PY_COVERAGE_FLOOR: '{EXPECTED_COVERAGE_FLOOR}'" in text
+
+
+@pytest.mark.parametrize("workflow", [CI_BACKEND_SOURCE, CI_BACKEND_RUNNING])
+def test_ci_test_signing_keys_are_random_masked_and_shared_only_within_each_job(workflow, tmp_path):
+    document = yaml.safe_load(_read_required(workflow))
+    assert "MODSTORE_JWT_SECRET" not in document.get("env", {})
+    keys = set()
+    for name in ("release-gate", "modstore-backend-test"):
+        job = document["jobs"][name]
+        assert "MODSTORE_JWT_SECRET" not in job.get("env", {})
+        steps = job["steps"]
+        initializers = [
+            (index, step)
+            for index, step in enumerate(steps)
+            if step.get("name") == "Initialize isolated test signing key"
+        ]
+        assert len(initializers) == 1
+        index, initialize = initializers[0]
+        assert "if" not in initialize and not initialize.get("continue-on-error", False)
+        first_test = next(
+            position
+            for position, step in enumerate(steps)
+            if "python -m pytest" in step.get("run", "")
+        )
+        assert index < first_test
+        assert all("MODSTORE_JWT_SECRET" not in step.get("env", {}) for step in steps)
+        command = initialize["run"].splitlines()
+        assert command[0] == "python - <<'PY'" and command[-1] == "PY"
+        for attempt in range(2):
+            environment_file = tmp_path / f"{name}-{attempt}.env"
+            completed = subprocess.run(
+                [sys.executable, "-c", "\n".join(command[1:-1])],
+                env={**os.environ, "GITHUB_ENV": str(environment_file)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assignments = environment_file.read_text(encoding="utf-8").splitlines()
+            assert len(assignments) == 1
+            key_name, value = assignments[0].split("=", 1)
+            assert key_name == "MODSTORE_JWT_SECRET"
+            assert re.fullmatch(r"[0-9a-f]{64}", value)
+            assert completed.stdout == f"::add-mask::{value}\n"
+            assert not completed.stderr
+            keys.add(value)
+    assert len(keys) == 4
 
 
 @pytest.mark.parametrize("workflow", [CI_BACKEND_SOURCE, CI_BACKEND_RUNNING])

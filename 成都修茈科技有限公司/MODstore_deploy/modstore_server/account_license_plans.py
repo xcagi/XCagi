@@ -185,27 +185,30 @@ def public_personal_experience_summary() -> str:
     plan = account_license_plan(PERSONAL_PLAN_ID) or {}
     amount = plan.get("amount_cents")
     if type(amount) is not int or amount != 0 or plan.get("license_type") != "free":
-        return "本轮未能核实个人免费体验授权，请查看[官网价格说明](/pricing.html)。"
-    description = plan.get("description") or ""
-    raw_features = plan.get("features")
-    features = (
-        [s for s in raw_features if isinstance(s, str) and s.strip()]
-        if isinstance(raw_features, list)
-        else []
+        return "我暂时没能确认个人版的免费体验权益，您可以先看看[官网价格说明](/pricing.html)。"
+    quota = plan.get("quota_cents")
+    quota_note = (
+        f"验证邮箱后，如果活动还有预算，您还可以领取 {quota / 100:g} 元 AI 额度。"
+        if type(quota) is int and quota > 0
+        else ""
     )
-    scope = "；".join(["不含企业业务模块", *features])
     return (
-        f"**个人免费体验**：¥0，{description}{scope}。"
-        "[免费体验个人版](/market/account-plans?plan=saas-personal-free&source=official-site)。"
+        "**个人免费体验**：¥0，您可以先下载 XCAGI，和小C聊聊，体验基础聊天和记忆功能。"
+        "个人版不能使用企业业务模块，也不能使用任何 Mod；"
+        "如果想体验公司的业务，可以考虑企业体验版，付费 Mod 需要另购。"
+        + quota_note
+        + "[免费体验个人版](/market/account-plans?plan=saas-personal-free&source=official-site)"
     )
 
 
 def public_site_demo_summary() -> str:
     """Reference the published homepage control; do not claim live acceptance."""
     return (
-        "**产品演示**：[官网首页](/#home-workspace-preview)桌面工作台旁设有“播放演示”入口。"
-        "演示资源可用时点击播放；若暂时无法播放，可查看工作台原图。"
-        "这是普通产品展示，不等同于已验收的无剪辑业务演示或自助试跑环境。"
+        "想先看看 XCAGI 用起来是什么样？打开[官网首页](/#home-workspace-preview)，"
+        "在桌面工作台旁点一下“播放演示”就行。"
+        "如果视频暂时打不开，您也可以先点开工作台图片，看看实际界面。"
+        "这里是普通产品介绍，不是已通过验收的无剪辑业务演示。"
+        "如果您想看完整的业务演示，或者用自己的数据试跑，还需要另行确认能否安排。"
     )
 
 

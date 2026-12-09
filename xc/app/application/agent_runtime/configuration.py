@@ -370,9 +370,17 @@ def _qualified_settings(
                 current = _check_qualification_receipt(route, previous, diagnostic=diagnostic)
                 if current != previous:
                     _write_private(attempt, json.dumps(current))
-                raise _qualification_failure(
-                    current, retry_hint=retry_hint, receipt_problem=diagnostic.get("reason", "")
-                )
+                # Only explicit retry may probe after receipt reconciliation.
+                # The probe must still produce valid qualification evidence.
+                if not (
+                    retry
+                    and current.get("pending_request_id") is None
+                    and current.get("error_code") == "runtime_qualification_receipt_unavailable"
+                ):
+                    raise _qualification_failure(
+                        current, retry_hint=retry_hint, receipt_problem=diagnostic.get("reason", "")
+                    )
+                previous = current
             if (
                 previous
                 and not retry

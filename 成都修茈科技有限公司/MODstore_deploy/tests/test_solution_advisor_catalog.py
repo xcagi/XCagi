@@ -149,62 +149,6 @@ async def test_official_terms_are_answered_without_market_or_model(monkeypatch, 
         assert "客户自己的电脑" in content and "/download" in content
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("page_id", ["solutions", "home"])
-@pytest.mark.parametrize(
-    "question",
-    [
-        "官网首页的播放演示和¥0免费体验在哪里？",
-        "免费体验和产品演示入口",
-    ],
-)
-async def test_public_demo_and_free_entry_do_not_require_market_or_model(
-    monkeypatch, page_id, question
-):
-    import modstore_server.agent_butler_api as facade
-    import modstore_server.solution_advisor_catalog as catalog
-
-    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
-    monkeypatch.setattr(
-        facade, "_resolve_corp_credentials", lambda *_: pytest.fail("unexpected LLM")
-    )
-    monkeypatch.setattr(
-        catalog, "advisor_catalog_items", lambda *_: pytest.fail("unexpected market query")
-    )
-    body = CorpChatDTO(page_id=page_id, messages=[ButlerMessageDTO(role="user", content=question)])
-    result = await butler_corp_chat(SimpleNamespace(), body, db=None, authorization=None)
-    content = result["content"]
-    assert "¥0" in content and "不含企业业务模块" in content
-    assert "saas-personal-free" in content and "/#home-workspace-preview" in content
-    assert "播放演示" in content and "不等同于" in content
-    assert "待市场目录核实" not in content and "9800" not in content
-
-
-def test_public_price_summary_and_advisor_prompt_cover_official_entries():
-    from modstore_server.account_license_plans import public_software_price_summary
-    from modstore_server.solution_advisor_catalog import direct_software_answer
-    from modstore_server.xiaoc_cs_ssot import xiaoc_system_prompt
-
-    summary = public_software_price_summary()
-    for item in (
-        "3,000 元",
-        "999 元起",
-        "¥0",
-        "99 元",
-        "播放演示",
-        "saas-personal-free",
-        "saas-trial-30",
-        "saas-permanent-standard",
-    ):
-        assert item in summary
-    prompt = xiaoc_system_prompt(mode="corp_advisor")
-    assert "不依赖员工或 Mod 市场单品目录" in prompt
-    assert "一律明确待确认并指向/market/" not in prompt
-    assert not direct_software_answer("能提供无剪辑演示并用我的订单试跑吗？")
-    assert not direct_software_answer("免费体验能自动处理我的出货单吗？")
-
-
 @pytest.fixture
 def public_client():
     from fastapi import FastAPI

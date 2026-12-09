@@ -50,9 +50,7 @@ def _simulate_execute_file(
     from modstore_server.services.employee import get_default_employee_client
 
     repo_root = MODSTORE_ROOT
-    session_dir = (
-        repo_root / "var" / "employee_uploads" / str(user_id) / uuid.uuid4().hex
-    )
+    session_dir = repo_root / "var" / "employee_uploads" / str(user_id) / uuid.uuid4().hex
     session_dir.mkdir(parents=True, exist_ok=True)
     dest = session_dir / filename
     dest.write_bytes(payload)
@@ -72,9 +70,7 @@ def _simulate_execute_file(
         if not isinstance(result, dict):
             return {"ok": False, "error": "result not dict", "raw": str(result)[:500]}
         llm_text = _collect_llm_context_text(session_dir, result)
-        downloads = _persist_employee_outputs_for_download(
-            user_id, session_dir, dest, result
-        )
+        downloads = _persist_employee_outputs_for_download(user_id, session_dir, dest, result)
         out = dict(result)
         out["llm_context_chars"] = len(llm_text or "")
         out["llm_context_preview"] = (llm_text or "")[:400]
@@ -82,9 +78,7 @@ def _simulate_execute_file(
         inner = result.get("result") if isinstance(result.get("result"), dict) else {}
         outputs = inner.get("outputs") if isinstance(inner.get("outputs"), list) else []
         dp_ok = any(
-            isinstance(o, dict)
-            and o.get("handler") == "direct_python"
-            and o.get("ok") is True
+            isinstance(o, dict) and o.get("handler") == "direct_python" and o.get("ok") is True
             for o in outputs
         )
         has_real_context = bool(llm_text.strip()) and "### outputs/" in llm_text
@@ -115,26 +109,25 @@ def main() -> int:
     for pack_id, fname, kind in READ_PACKS:
         try:
             payload = _fixture_bytes(kind)
-        except RECOVERABLE_ERRORS as exc:
+        except RECOVERABLE_ERRORS:
             rows.append(
-                {"pack_id": pack_id, "ok": False, "stage": "fixture", "error": str(exc)}
+                {"pack_id": pack_id, "ok": False, "stage": "fixture", "error": "fixture_failed"}
             )
             all_ok = False
             continue
         res = _simulate_execute_file(pack_id, payload, fname)
+        context_chars = res.get("llm_context_chars", 0)
         row = {
             "pack_id": pack_id,
             "ok": bool(res.get("ok")),
-            "llm_context_chars": res.get("llm_context_chars", 0),
+            "llm_context_chars": (
+                context_chars if type(context_chars) is int and context_chars >= 0 else 0
+            ),
             "downloads": len(res.get("output_downloads") or []),
-            "error": res.get("error"),
-            "preview": res.get("llm_context_preview"),
+            "error": None if res.get("ok") else "employee_execution_failed",
         }
         if not row["ok"]:
             all_ok = False
-            err_outputs = res.get("outputs") if isinstance(res, dict) else None
-            if err_outputs:
-                row["outputs_tail"] = json.dumps(err_outputs, ensure_ascii=False)[:600]
         rows.append(row)
 
     print(json.dumps({"ok": all_ok, "rows": rows}, ensure_ascii=False, indent=2))

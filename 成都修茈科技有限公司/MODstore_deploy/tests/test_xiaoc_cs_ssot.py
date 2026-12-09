@@ -436,6 +436,17 @@ def test_public_reception_and_advisor_have_distinct_consultation_roles():
     ):
         assert expected in reception
     for expected in (
+        "先接住访客刚说的具体事情",
+        "最多问一个必要问题",
+        "答完不要只甩链接",
+        "不要套用示例中访客没说过的事实",
+        "访客自行发送",
+        "不为推销而追问",
+    ):
+        assert expected in reception
+        if expected != "最多问一个必要问题":
+            assert expected not in advisor
+    for expected in (
         "每轮最多问一个必要问题",
         "最小合适路径",
         "当前核实的公开目录",

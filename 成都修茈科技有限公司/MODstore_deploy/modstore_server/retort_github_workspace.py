@@ -606,7 +606,17 @@ def verify_execution(request_id, state):
     return result
 
 
-def _retain_artifact(request_id, artifact_digest, root):
+def _retain_artifact(request_id, artifact_digest, root) -> str:
+    files = {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    return _retain_artifact_files(request_id, artifact_digest, files)
+
+
+def _retain_artifact_files(request_id: str, artifact_digest: str, files: dict[str, bytes]) -> str:
+    """Encrypt original evidence bytes before any persistent write."""
     from uuid import UUID
 
     from modstore_server.infrastructure.private_asset_storage import (
@@ -622,11 +632,7 @@ def _retain_artifact(request_id, artifact_digest, root):
     private = load_repository_module("retort_engine.secure_artifacts")
     payload = {
         "artifact_digest": artifact_digest,
-        "files": {
-            path.relative_to(root).as_posix(): base64.b64encode(path.read_bytes()).decode()
-            for path in root.rglob("*")
-            if path.is_file()
-        },
+        "files": {name: base64.b64encode(content).decode() for name, content in files.items()},
     }
     private.write_private_json(target, payload)
     if private.read_private_json(target, allow_legacy=False) != payload:

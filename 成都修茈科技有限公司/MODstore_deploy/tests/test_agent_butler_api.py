@@ -1661,3 +1661,321 @@ async def test_public_stream_semantic_intent_only_sends_customer_facing_plan(mon
         frames[-1]["type"] == "result"
         and frames[-1]["result"]["manifest_draft"] == checked["manifest_draft"]
     )
+
+
+def _assert_incomplete_public_receipt(result):
+    assert result["success"] is True  # A displayable reply, not an accepted plan.
+    assert result["analysis_status"] == "incomplete"
+    assert result["content"] == result["message"]
+    assert not {"manifest_draft", "manifest_requirements", "solution_manifest"}.intersection(result)
+
+
+@pytest.mark.asyncio
+async def test_public_chat_deadline_is_shared_and_cancels_late_work(monkeypatch, mock_db):
+    from modstore_server import agent_butler_api_merged as implementation
+    from modstore_server import agent_butler_orchestrate as budget
+
+    stopped = asyncio.Event()
+    monkeypatch.setattr(budget, "_PUBLIC_CHAT_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(budget, "_PUBLIC_CHAT_FINISH_RESERVE_SECONDS", 0.01)
+
+    async def pending(*args):
+        assert 0 < budget._public_model_seconds() <= 0.1
+        try:
+            await asyncio.sleep(2)
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat_impl", pending)
+    body = implementation.CorpChatDTO(
+        page_id="solutions",
+        messages=[{"role": "user", "content": "我们做五金批发，需要算账和核对库存"}],
+    )
+    result = await implementation._run_public_corp_chat(None, body, mock_db, None)
+    _assert_incomplete_public_receipt(result)
+    assert result["answer_source"] == "consultation_timeout_fallback"
+    assert "不用重新描述" in result["content"]
+    assert stopped.is_set()
+    assert budget._PUBLIC_CHAT_DEADLINE.get() is None
+
+
+@pytest.mark.asyncio
+async def test_public_model_budget_does_not_restart_on_planner_transfer():
+    from modstore_server import agent_butler_orchestrate as budget
+
+    deadline = asyncio.get_running_loop().time() + 6
+    token = budget._PUBLIC_CHAT_DEADLINE.set(deadline)
+    try:
+        assert 0 < budget._public_model_seconds() <= 1
+        assert budget._public_model_seconds() < budget._PUBLIC_CHAT_RETRY_MIN_SECONDS
+    finally:
+        budget._PUBLIC_CHAT_DEADLINE.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+async def test_public_chat_deadline_finishes_json_and_sse_without_a_late_plan(
+    monkeypatch, mock_db, stream
+):
+    from fastapi import Request
+
+    from modstore_server import agent_butler_api_merged as implementation
+    from modstore_server import agent_butler_orchestrate as budget
+
+    stopped = asyncio.Event()
+    monkeypatch.setattr(budget, "_PUBLIC_CHAT_TIMEOUT_SECONDS", 0.05)
+    opening = "先检查一份现有业务记录。"
+
+    async def pending(*args, on_delta=None, **kwargs):
+        try:
+            if on_delta is not None:
+                on_delta(opening)
+            await asyncio.sleep(2)
+            return {"success": True, "content": "late-plan", "manifest_draft": {"items": []}}
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat_impl", pending)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+    body = implementation.CorpChatDTO(
+        page_id="solutions", messages=[{"role": "user", "content": "如何准备业务资料？"}]
+    )
+    if stream:
+        response = await implementation.butler_corp_chat_stream(
+            request, body, db=mock_db, authorization=None
+        )
+        frames = [
+            json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator
+        ]
+        assert not any(frame["type"] == "error" for frame in frames)
+        assert sum(frame["type"] == "result" for frame in frames) == 1
+        assert frames[-1]["type"] == "result"
+        result = frames[-1]["result"]
+        reset = next(index for index, frame in enumerate(frames) if frame["type"] == "reset")
+        assert any(frame.get("text") == opening for frame in frames[:reset])
+        final_text = "".join(
+            frame["text"] for frame in frames[reset + 1 :] if frame["type"] == "delta"
+        )
+        assert final_text == result["content"]
+    else:
+        result = await implementation.butler_corp_chat(
+            request, body, db=mock_db, authorization=None
+        )
+    _assert_incomplete_public_receipt(result)
+    assert result["answer_source"] == "consultation_timeout_fallback"
+    assert "late-plan" not in result["content"]
+    assert stopped.is_set()
+    assert budget._PUBLIC_CHAT_DEADLINE.get() is None
+
+
+@pytest.mark.asyncio
+async def test_public_chat_discards_synchronous_result_returned_after_deadline(
+    monkeypatch, mock_db
+):
+    import time
+
+    from modstore_server import agent_butler_api_merged as implementation
+    from modstore_server import agent_butler_orchestrate as budget
+
+    monkeypatch.setattr(budget, "_PUBLIC_CHAT_TIMEOUT_SECONDS", 0.01)
+
+    async def late(*args):
+        time.sleep(0.03)
+        return {
+            "success": True,
+            "content": "late-plan",
+            "message": "late-plan",
+            "answer_source": "semantic_solution",
+            "manifest_draft": {"items": []},
+            "manifest_requirements": "late requirements",
+            "solution_manifest": {"verified": True},
+        }
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat_impl", late)
+    body = implementation.CorpChatDTO(messages=[{"role": "user", "content": "如何核对业务单据？"}])
+    result = await implementation._run_public_corp_chat(None, body, mock_db, None)
+    _assert_incomplete_public_receipt(result)
+    assert result["answer_source"] == "consultation_timeout_fallback"
+    assert "late-plan" not in result["content"]
+    assert budget._PUBLIC_CHAT_DEADLINE.get() is None
+
+
+@pytest.mark.asyncio
+async def test_public_chat_external_cancellation_is_not_a_successful_reply(monkeypatch, mock_db):
+    from modstore_server import agent_butler_api_merged as implementation
+    from modstore_server import agent_butler_orchestrate as budget
+
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    restored = []
+
+    async def pending(*args):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat_impl", pending)
+    body = implementation.CorpChatDTO(messages=[{"role": "user", "content": "整理业务资料"}])
+
+    async def request():
+        try:
+            return await implementation._run_public_corp_chat(None, body, mock_db, None)
+        finally:
+            restored.append(budget._PUBLIC_CHAT_DEADLINE.get())
+
+    task = asyncio.create_task(request())
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert stopped.is_set()
+    assert restored == [None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["answer", "planner"])
+async def test_public_model_retries_require_the_remaining_shared_budget(
+    monkeypatch, mock_db, stage
+):
+    from fastapi import Request
+
+    from modstore_server import agent_butler_api as butler
+    from modstore_server import agent_butler_api_merged as implementation
+    from modstore_server import agent_butler_orchestrate as budget
+
+    monkeypatch.setattr(budget, "_PUBLIC_CHAT_TIMEOUT_SECONDS", 6.0)
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("openai", "test", "test-key", None)
+    )
+    monkeypatch.setattr(
+        butler,
+        "_build_corp_messages",
+        lambda body, *args, **kwargs: [
+            {"role": "system", "content": "公开咨询"},
+            {"role": "user", "content": body.messages[-1].content},
+        ],
+    )
+    completion = AsyncMock(
+        return_value={"ok": True, "content": "未完成的正文", "finish_reason": "length"}
+    )
+    monkeypatch.setattr(butler, "chat_dispatch", completion)
+    question = "如何准备业务资料？"
+    if stage == "planner":
+        monkeypatch.setattr(
+            "modstore_server.solution_capabilities.public_planning_catalog", lambda *_: ({}, {})
+        )
+        monkeypatch.setattr(
+            "modstore_server.solution_capabilities.public_capability_context",
+            lambda *args, **kwargs: {},
+        )
+        monkeypatch.setattr(
+            "modstore_server.solution_manifest.semantic_planning_messages",
+            lambda *args, **kwargs: [{"role": "system", "content": "规划业务流程"}],
+        )
+        completion.return_value = {"ok": True, "content": "{}", "finish_reason": "stop"}
+
+        async def plan(*args):
+            await implementation._semantic_solution_requirements(mock_db, [question])
+            pytest.fail("an incomplete first plan must not pass validation")
+
+        monkeypatch.setattr(implementation, "_run_public_corp_chat_impl", plan)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+    body = implementation.CorpChatDTO(
+        page_id="solutions", messages=[{"role": "user", "content": question}]
+    )
+    result = await implementation._run_public_corp_chat(request, body, mock_db, None)
+    _assert_incomplete_public_receipt(result)
+    assert result["answer_source"] == "consultation_timeout_fallback"
+    assert completion.await_count == 1
+    assert completion.await_args.kwargs["max_tokens"] == (4096 if stage == "planner" else 3072)
+    assert budget._PUBLIC_CHAT_DEADLINE.get() is None
+
+
+@pytest.mark.asyncio
+async def test_public_planner_timeout_preserves_verified_terms_without_manifest(
+    monkeypatch, mock_db
+):
+    from fastapi import HTTPException
+
+    from modstore_server import agent_butler_api_merged as implementation
+
+    async def timed_out(*args):
+        raise HTTPException(504, "企业方案规划超时")
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat_impl", timed_out)
+    body = implementation.CorpChatDTO(
+        page_id="solutions",
+        messages=[{"role": "user", "content": "五金批发算账，企业软件买断多少钱？"}],
+    )
+    result = await implementation._run_public_corp_chat(None, body, mock_db, None)
+    _assert_incomplete_public_receipt(result)
+    assert result["answer_source"] == "official_terms_fallback"
+    assert "saas-trial-30" in result["content"]
+    assert "saas-permanent-standard" in result["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403, 429, 503])
+async def test_public_chat_budget_does_not_turn_non_timeout_errors_into_success(
+    monkeypatch, mock_db, status
+):
+    from fastapi import HTTPException
+
+    from modstore_server import agent_butler_api_merged as implementation
+    from modstore_server import agent_butler_orchestrate as budget
+
+    denied = HTTPException(status, "original refusal")
+
+    async def reject(*args):
+        raise denied
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat_impl", reject)
+    body = implementation.CorpChatDTO(
+        page_id="solutions", messages=[{"role": "user", "content": "五金批发算账"}]
+    )
+    with pytest.raises(HTTPException) as error:
+        await implementation._run_public_corp_chat(None, body, mock_db, None)
+    assert error.value is denied
+    assert budget._PUBLIC_CHAT_DEADLINE.get() is None
+
+
+@pytest.mark.asyncio
+async def test_public_inner_model_timeout_marks_official_terms_incomplete(monkeypatch, mock_db):
+    from fastapi import Request
+
+    from modstore_server import agent_butler_api as butler
+    from modstore_server import agent_butler_api_merged as implementation
+
+    monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("openai", "test", "test-key", None)
+    )
+    monkeypatch.setattr(
+        butler,
+        "_build_corp_messages",
+        lambda body, *args, **kwargs: [
+            {"role": "system", "content": "公开咨询"},
+            {"role": "user", "content": body.messages[-1].content},
+        ],
+    )
+    completion = AsyncMock(side_effect=TimeoutError("model time exhausted"))
+    monkeypatch.setattr(butler, "chat_dispatch", completion)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+    body = implementation.CorpChatDTO(
+        page_id="home",
+        messages=[
+            {
+                "role": "user",
+                "content": "999定制和3000买断收费边界？能试跑、看无剪辑演示吗？售后保障是什么？",
+            }
+        ],
+    )
+    result = await implementation.butler_corp_chat(request, body, db=mock_db, authorization=None)
+    completion.assert_awaited_once()
+    _assert_incomplete_public_receipt(result)
+    assert result["answer_source"] == "official_terms_fallback"
+    assert "saas-trial-30" in result["content"]
+    assert "saas-permanent-standard" in result["content"]

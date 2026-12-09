@@ -41,7 +41,10 @@ def main() -> int:
     mf_path = pack_dir / "manifest.json"
     if not mf_path.is_file():
         print(
-            json.dumps({"ok": False, "error": f"missing {mf_path}"}, ensure_ascii=False)
+            json.dumps(
+                {"ok": False, "pkg_id": PKG_ID, "error": "manifest_missing"},
+                ensure_ascii=False,
+            )
         )
         return 1
 
@@ -64,9 +67,7 @@ def main() -> int:
         if not admin:
             admin = db.query(User).order_by(User.id.asc()).first()
         if not admin:
-            print(
-                json.dumps({"ok": False, "error": "no user in db"}, ensure_ascii=False)
-            )
+            print(json.dumps({"ok": False, "error": "no user in db"}, ensure_ascii=False))
             return 2
         author_id = int(admin.id)
 
@@ -77,7 +78,15 @@ def main() -> int:
             align_errs = package_manifest_alignment_errors(rec, tmp_path)
             if align_errs:
                 print(
-                    json.dumps({"ok": False, "errors": align_errs}, ensure_ascii=False)
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "pkg_id": PKG_ID,
+                            "error": "manifest_alignment_failed",
+                            "error_count": len(align_errs),
+                        },
+                        ensure_ascii=False,
+                    )
                 )
                 return 1
             saved = append_package(rec, tmp_path)
@@ -110,7 +119,6 @@ def main() -> int:
                     "ok": True,
                     "pkg_id": PKG_ID,
                     "catalog_item_id": row.id,
-                    "stored_filename": saved.get("stored_filename"),
                 },
                 ensure_ascii=False,
             )

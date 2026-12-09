@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
@@ -80,9 +81,11 @@ async def test_ddg_fallback_retries_alternate_host(
         async def get(self, url: str, **kwargs):  # type: ignore[no-untyped-def]
             self.calls.append(url)
             req = httpx.Request("GET", url)
-            if url.startswith("https://duckduckgo.com/html/"):
+            parsed = urlparse(url)
+            endpoint = (parsed.scheme, parsed.netloc, parsed.path)
+            if endpoint == ("https", "duckduckgo.com", "/html/"):
                 raise httpx.ConnectTimeout("primary blocked")
-            if url.startswith("https://html.duckduckgo.com/html/"):
+            if endpoint == ("https", "html.duckduckgo.com", "/html/"):
                 html = """
                 <a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com">Example</a>
                 <div class="result__snippet">hello world</div>
@@ -95,7 +98,11 @@ async def test_ddg_fallback_retries_alternate_host(
 
     out = await rt.duckduckgo_html_search("hello", max_results=5)
     assert out and out[0]["url"] == "https://example.com"
-    assert any("html.duckduckgo.com" in u for u in fake.calls)
+    assert any(
+        (parsed.scheme, parsed.netloc, parsed.path) == ("https", "html.duckduckgo.com", "/html/")
+        and parse_qs(parsed.query) == {"q": ["hello"]}
+        for parsed in map(urlparse, fake.calls)
+    )
 
 
 def test_request_error_fragment_falls_back_to_exception_type() -> None:
@@ -137,9 +144,16 @@ async def test_web_search_free_tier_uses_searx_when_ddg_empty(
         async def get(self, url: str, **kwargs):  # type: ignore[no-untyped-def]
             self.calls.append(url)
             req = httpx.Request("GET", url)
-            if "duckduckgo" in url:
+            parsed = urlparse(url)
+            endpoint = (parsed.scheme, parsed.netloc, parsed.path)
+            if endpoint in {
+                ("https", "duckduckgo.com", "/html/"),
+                ("https", "html.duckduckgo.com", "/html/"),
+                ("https", "lite.duckduckgo.com", "/lite/"),
+            }:
                 return httpx.Response(200, request=req, text="<html></html>")
-            if "sx.test" in url:
+            if endpoint == ("https", "sx.test", "/search"):
+                assert kwargs["params"]["q"] == "q"
                 payload = {
                     "results": [
                         {
@@ -159,4 +173,7 @@ async def test_web_search_free_tier_uses_searx_when_ddg_empty(
     assert err is None
     assert via == "searxng"
     assert results and results[0]["url"] == "https://example.org/x"
-    assert any("sx.test" in u for u in fake.calls)
+    assert any(
+        (parsed.scheme, parsed.netloc, parsed.path) == ("https", "sx.test", "/search")
+        for parsed in map(urlparse, fake.calls)
+    )
