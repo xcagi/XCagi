@@ -49,7 +49,7 @@
     var s = board.summary || {}
     var items = board.items
     var stamp = new Date(data.generated_at)
-    meta.textContent = (data.stale ? '同步暂缓 · 最近已验证数据 · ' : 'GitHub Issue · ') + '共 ' + items.length + ' 条开放 · ' +
+    meta.textContent = (data.stale ? '同步暂缓 · 最近已验证数据 · ' : data.trajectory_status === 'unavailable' ? 'Issue 清单已同步 · 最近动态暂缓 · ' : 'GitHub Issue · ') + '共 ' + items.length + ' 条开放 · ' +
       (isNaN(stamp.getTime()) ? '只读公开' : '同步于 ' + stamp.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }))
     sum.innerHTML =
       card(accent === 'patch' ? 'is-p0' : 'is-blue', items.length, '开放 Issue') +
@@ -87,7 +87,7 @@
       fetchBoard('/api/public/action-board?source=github')
         .then(function (data) {
           renderBoard(boardKey, accent, data)
-          window.setTimeout(refresh, data.stale ? 30000 : 60000)
+          window.setTimeout(refresh, data.stale || data.trajectory_status === 'unavailable' ? 30000 : 60000)
         })
         .catch(function () {
           renderBoard(boardKey, accent, null)

@@ -478,6 +478,7 @@ def _github_issue_projection(
         "breakpoints": board("断点清单", "patch", patches),
         "goals": board("工作目标", "update", goals),
         "trajectory_source": "github_recent_updates",
+        "trajectory_status": "available" if recent_rows is not None else "unavailable",
         "trajectory": _github_recent_trajectory(recent_rows or []),
     }
 
@@ -565,7 +566,30 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
                 ) as client:
                     rows = await _fetch_public_github_issues(client)
                     stage = "recent_updates"
-                    recent_rows = await _fetch_public_github_recent_updates(client)
+                    try:
+                        recent_rows = await _fetch_public_github_recent_updates(client)
+                    except (httpx.HTTPError, TimeoutError) as exc:
+                        # The complete open-issue lists are independent of the
+                        # optional activity ticker. Degrade only transient
+                        # activity failures; visibility and payload errors fail
+                        # the whole board below.
+                        if not _github_issue_transient(exc):
+                            raise
+                        now = time.monotonic()
+                        if _github_issue_cache is not None and now < stale_until:
+                            # Preserve the existing bounded stale snapshot contract
+                            # when one is available; otherwise retain the fresh,
+                            # complete open-issue lists without the activity ticker.
+                            raise
+                        recent_rows = None
+                        logger.warning(
+                            "public GitHub recent activity unavailable; issue lists retained "
+                            "error=%s status=%s",
+                            type(exc).__name__,
+                            exc.response.status_code
+                            if isinstance(exc, httpx.HTTPStatusError)
+                            else None,
+                        )
                 stage = "projection"
                 data = _github_issue_projection(rows, recent_rows=recent_rows)
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
@@ -599,6 +623,11 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
             raise
         data["stale"] = False
         _github_issue_cache = data
-        _github_issue_expires = time.monotonic() + _GITHUB_ISSUE_CACHE_TTL
+        cache_ttl = (
+            30.0
+            if data.get("trajectory_status") == "unavailable"
+            else _GITHUB_ISSUE_CACHE_TTL
+        )
+        _github_issue_expires = time.monotonic() + cache_ttl
         _github_issue_retry_at = 0.0
         return data

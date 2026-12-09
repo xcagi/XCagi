@@ -156,6 +156,17 @@ test('customer value projection uses bounded factual topics, not raw titles or u
   assert.match(root.innerHTML,/查看完整已知问题/)
   assert.doesNotMatch(root.innerHTML,/#123|<script>|javascript:|RAG/)
 })
+test('an unavailable recent-activity feed does not hide complete issue lists',()=>{
+  const api=customerApi(),data={...customerBoard(),trajectory_status:'unavailable',trajectory:[]},root={}
+  const projected=api.project(data)
+  assert.equal(projected.trajectoryUnavailable,true)
+  assert.equal(projected.plans.items.length,1)
+  api.renderHall(data,root)
+  assert.match(root.innerHTML,/最近研发动态暂未同步/)
+  assert.match(root.innerHTML,/产品发展计划/)
+  assert.match(root.innerHTML,/待改进事项/)
+  assert.match(api.renderHome(data),/最近研发动态暂未同步/)
+})
 test('customer summaries disclose stale or absent evidence and team fallback never invents live work',()=>{
   const api=customerApi(),root={}
   assert.match(api.renderHome(null),/产品进展暂未同步/)

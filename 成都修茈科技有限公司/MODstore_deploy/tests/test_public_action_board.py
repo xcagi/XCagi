@@ -150,7 +150,7 @@ def test_home_trajectory_uses_only_live_github_updates_and_refreshes():
     assert "最近已核验的研发记录" in script
     assert "window.setTimeout(refresh, delay)" in script
     assert "existing.outerHTML = html" in script
-    assert "world-will-ticker.js?v=20261208customer" in page
+    assert "world-will-ticker.js?v=20261209board1176" in page
 
 
 def test_recent_trajectory_uses_real_update_times_and_explicit_merge_evidence():
@@ -293,7 +293,7 @@ def test_download_issue_pages_do_not_fallback_to_digest():
     ):
         page = (company_root / name).read_text(encoding="utf-8")
         assert f'data-board="{board}"' in page
-        assert "download-action-board.js?v=20261207goals" in page
+        assert "download-action-board.js?v=20261209board1176" in page
 
 
 def test_public_github_board_stale_then_recover(monkeypatch):
@@ -352,6 +352,101 @@ def test_public_github_board_stale_then_recover(monkeypatch):
         assert recovered["stale"] is False
         assert recovered["breakpoints"]["items"][0]["number"] == 3
         assert recovered["trajectory"][0]["number"] == 3
+
+    asyncio.run(run())
+
+
+def test_public_github_board_recent_timeout_keeps_issue_lists_and_recovers(monkeypatch):
+    import asyncio
+    import time
+
+    import httpx
+
+    from modstore_server import public_action_board as board
+
+    async def run():
+        monkeypatch.setattr(board, "_github_issue_lock", asyncio.Lock())
+        monkeypatch.setattr(board, "_github_issue_cache", None)
+        monkeypatch.setattr(board, "_github_issue_expires", 0.0)
+        monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
+        issue_calls = 0
+        recent_calls = 0
+
+        async def fetch_issues(client):
+            nonlocal issue_calls
+            issue_calls += 1
+            return [{"number": 1, "state": "open", "title": "public", "labels": []}]
+
+        async def fetch_recent(client):
+            nonlocal recent_calls
+            recent_calls += 1
+            if recent_calls == 1:
+                raise httpx.ReadTimeout("recent activity slow")
+            return [
+                {
+                    "number": 9,
+                    "state": "closed",
+                    "title": "real merged work",
+                    "updated_at": "2026-12-09T10:00:00Z",
+                    "pull_request": {"merged_at": "2026-12-09T09:00:00Z"},
+                }
+            ]
+
+        monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_issues)
+        monkeypatch.setattr(board, "_fetch_public_github_recent_updates", fetch_recent)
+
+        degraded = await board.build_public_github_issue_board()
+        assert degraded["stale"] is False
+        assert degraded["trajectory_status"] == "unavailable"
+        assert degraded["trajectory"] == []
+        assert degraded["breakpoints"]["summary"]["total"] == 0
+        assert degraded["goals"]["summary"]["total"] == 1
+        assert degraded["goals"]["items"][0]["number"] == 1
+        assert 0 < board._github_issue_expires - time.monotonic() <= 30
+
+        cached = await board.build_public_github_issue_board()
+        assert cached["trajectory_status"] == "unavailable"
+        assert issue_calls == 1
+
+        monkeypatch.setattr(board, "_github_issue_expires", 0.0)
+        recovered = await board.build_public_github_issue_board()
+        assert recovered["trajectory_status"] == "available"
+        assert recovered["trajectory"][0]["number"] == 9
+        assert recovered["stale"] is False
+        assert recent_calls == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_public_github_board_recent_visibility_errors_are_not_degraded(monkeypatch, status):
+    import asyncio
+
+    import httpx
+    import pytest
+
+    from modstore_server import public_action_board as board
+
+    async def run():
+        monkeypatch.setattr(board, "_github_issue_lock", asyncio.Lock())
+        monkeypatch.setattr(board, "_github_issue_cache", None)
+        monkeypatch.setattr(board, "_github_issue_expires", 0.0)
+        monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
+
+        async def fetch_issues(client):
+            return [{"number": 1, "state": "open", "title": "public", "labels": []}]
+
+        async def fetch_recent(client):
+            response = httpx.Response(
+                status, request=httpx.Request("GET", board._GITHUB_ISSUES_URL)
+            )
+            response.raise_for_status()
+
+        monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_issues)
+        monkeypatch.setattr(board, "_fetch_public_github_recent_updates", fetch_recent)
+        with pytest.raises(httpx.HTTPStatusError):
+            await board.build_public_github_issue_board()
+        assert board._github_issue_cache is None
 
     asyncio.run(run())
 
@@ -486,7 +581,7 @@ def test_world_will_goal_panel_and_count_share_github_issue_projection():
     script = (company_root / "world-will.js").read_text(encoding="utf-8")
     board = (company_root / "download-action-board.js").read_text(encoding="utf-8")
     page = (company_root / "world-will.html").read_text(encoding="utf-8")
-    assert "world-will.js?v=20261208customer" in page
+    assert "world-will.js?v=20261209board1176" in page
     assert '<details class="customer-technical-details" id="technical-records">' in page
     assert 'id="hall-customer-progress"' in page
     assert 'id="hall-customer-team"' in page
@@ -502,4 +597,4 @@ def test_world_will_goal_panel_and_count_share_github_issue_projection():
     assert "board.goals" not in script
     assert "goals_total" not in script
     assert "window.setInterval(loadGoals, 60000)" in script
-    assert "window.setTimeout(refresh, data.stale ? 30000 : 60000)" in board
+    assert "data.stale || data.trajectory_status === 'unavailable' ? 30000 : 60000" in board
