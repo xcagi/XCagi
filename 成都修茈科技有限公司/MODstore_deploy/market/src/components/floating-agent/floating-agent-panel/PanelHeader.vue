@@ -11,6 +11,7 @@ defineProps<{
   corpMode: boolean
   brandLogoUrl: string
   reception?: boolean
+  publicReceptionLabel?: boolean
   readAloud?: boolean
   activityAvailable?: boolean
   activityOpen?: boolean
@@ -37,7 +38,7 @@ defineEmits<{
       decoding="async"
     />
     <div class="panel-head__titles">
-      <span class="panel-head__title">{{ reception ? CORP_RECEPTION_NAME : '小C助理' }}</span>
+      <span class="panel-head__title">{{ (reception || corpMode || publicReceptionLabel) ? CORP_RECEPTION_NAME : '小C助理' }}</span>
     </div>
   </div>
   <div class="panel-head__actions" @pointerdown.stop>

@@ -7,13 +7,14 @@
     <AgentSuggestionToast :suggestion="isOpen ? null : currentSuggestion" @dismiss="dismiss" @open-panel="agentStore.openPanel()" />
 
     <!-- 悬浮球 -->
-    <FloatingAgentBall :is-speaking="isSpeaking" :male-avatar="props.maleAvatar" />
+    <FloatingAgentBall :is-speaking="isSpeaking" :male-avatar="props.maleAvatar" :public-reception-label="props.publicReceptionLabel" />
 
     <!-- 对话面板 -->
     <Transition name="panel-pop">
       <FloatingAgentPanel
         v-if="isOpen"
         :handle-input="handleInput"
+        :public-reception-label="props.publicReceptionLabel"
         :activity-owner="props.activityOwner"
         :activity-ticket="props.activityTicket"
         :activity-component="XiaoCWorkActivity"
@@ -48,7 +49,7 @@ import FloatingAgentPanel from './FloatingAgentPanel.vue'
 import ButlerProgressOverlay from './ButlerProgressOverlay.vue'
 
 const XiaoCWorkActivity = defineAsyncComponent(() => import('./XiaoCWorkActivity.vue'))
-const props = defineProps<{ maleAvatar?: boolean; activityOwner?: number; activityTicket?: number }>()
+const props = defineProps<{ maleAvatar?: boolean; activityOwner?: number; activityTicket?: number; publicReceptionLabel?: boolean }>()
 
 const agentStore = useAgentStore()
 const { isOpen, showPermissionDialog, orchestrationSession } = storeToRefs(agentStore)
