@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 from app.application.dataset_rag.access_policy import (
@@ -81,12 +83,57 @@ def document_visible_to(
     return True
 
 
+def document_read_filter(
+    dataset_id: str, access_context: DatasetAccessContext | dict[str, Any] | None,
+) -> Callable[[dict[str, Any] | None], bool]:
+    """Combine the document ACL with the live local source grant for this read."""
+    from app.application.local_file_access.service import DATASET_ID
+
+    if dataset_id != DATASET_ID:
+        return lambda metadata: document_visible_to(metadata, access_context)
+
+    @lru_cache(maxsize=64)
+    def active_grants(tenant: int) -> frozenset[int]:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.db.models.local_file import LocalFileGrant
+        from app.db.session import get_db
+        from app.infrastructure.tenant_scope import tenant_scope
+
+        try:
+            with tenant_scope(tenant), get_db() as db:
+                rows = db.query(LocalFileGrant.id).filter(
+                    LocalFileGrant.tenant_id == tenant, LocalFileGrant.is_active.is_(True)
+                )
+                return frozenset(row.id for row in rows)
+        except (SQLAlchemyError, OSError):
+            return frozenset()
+
+    def visible(metadata: dict[str, Any] | None) -> bool:
+        if not document_visible_to(metadata, access_context):
+            return False
+        if not metadata or metadata.get("local_file") is not True:
+            return True
+        tenant = str(metadata.get("tenant_id", ""))
+        grant = metadata.get("grant_id")
+        if not (tenant.isascii() and tenant.isdecimal() and 0 < len(tenant) <= 19):
+            return False
+        tenant_id = int(tenant)
+        return (
+            0 < tenant_id < 2**63 and type(grant) is int and grant in active_grants(tenant_id)
+        )
+
+    return visible
+
+
 def filter_chunks_by_acl(
     chunks: list[Any],
     access_context: DatasetAccessContext | dict[str, Any] | None,
+    *, dataset_id: str = "",
 ) -> list[Any]:
+    visible = document_read_filter(dataset_id, access_context)
     return [
         chunk
         for chunk in chunks
-        if document_visible_to(getattr(chunk, "metadata", None) or {}, access_context)
+        if visible(getattr(chunk, "metadata", None))
     ]

@@ -394,3 +394,131 @@ def test_authorized_real_http_failure_and_restart_preserve_identity(tmp_path, mo
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "ack",
+    [
+        "empty",
+        "zero_warning",
+        "partial",
+        "malformed",
+        "oversize",
+        "negative",
+        "overcount",
+        "redirect",
+        "retry_503",
+    ],
+)
+def test_real_collector_acknowledgement_controls_durable_batch(tmp_path, monkeypatch, caplog, ack):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+        ExportTraceServiceResponse,
+    )
+
+    from app.infrastructure.llm.otlp_http_ack import _MAX_ACK_BYTES
+
+    seen = []
+    sentinel = "private-collector-message"
+
+    class Collector(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = ExportTraceServiceRequest.FromString(
+                self.rfile.read(int(self.headers["Content-Length"]))
+            )
+            seen.append(
+                [
+                    s.span_id
+                    for r in request.resource_spans
+                    for scope in r.scope_spans
+                    for s in scope.spans
+                ]
+            )
+            message = ExportTraceServiceResponse()
+            status = 200
+            if ack in {"partial", "zero_warning", "negative", "overcount"}:
+                message.partial_success.error_message = sentinel
+                message.partial_success.rejected_spans = {
+                    "partial": 1,
+                    "zero_warning": 0,
+                    "negative": -1,
+                    "overcount": 3,
+                }[ack]
+            body = message.SerializeToString()
+            if ack == "malformed":
+                body = b"\xff"
+            if ack == "oversize":
+                body = b"a" * (_MAX_ACK_BYTES + 1)
+            if ack == "retry_503" and len(seen) == 1:
+                status = 503
+            if ack == "redirect":
+                status = 302
+            self.send_response(status, sentinel)
+            self.send_header("Content-Type", "application/x-protobuf")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Retry-After", "30")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("XCAGI_OTLP_ENDPOINT", f"http://127.0.0.1:{server.server_port}")
+    first, restarted = TraceStore(tmp_path), TraceStore(tmp_path)
+    full = ack in {"empty", "zero_warning", "retry_503"}
+    try:
+        for identity in ["b", "d"]:
+            first.record(_span(identity * 16))
+        first.flush()
+        assert len(first.query()) == 2
+        assert len(seen) == 1 and len(set(seen[0])) == 2
+        assert first.delivery_health()["pending"] == int(ack == "retry_503") * 2
+        first.stop()
+        restarted.start()
+        restarted.flush()
+        for identity in ["b", "d"]:
+            restarted.record(_span(identity * 16))
+        restarted.flush()
+        assert len(seen) == (2 if ack == "retry_503" else 1)
+        if len(seen) == 2:
+            assert seen[0] == seen[1]
+        health = restarted.delivery_health()
+        assert health["pending"] == 0
+        assert bool(health["last_success"]) == full
+        assert health["unconfirmed_batches"] == int(not full)
+        assert health["collector_rejected_spans"] == int(ack == "partial")
+        assert health["unknown_ack_batches"] == int(not full and ack != "partial")
+        checkpoint = list(tmp_path.rglob("acknowledged.json"))
+        assert bool(checkpoint) == full
+        if not full:
+            saved = json.loads(next(tmp_path.rglob("unconfirmed.json")).read_text())
+            assert len(saved) == 1 and len(saved[0]["members"]) == 2
+            assert saved[0]["rejected"] == (1 if ack == "partial" else None)
+            assert sentinel not in repr(saved)
+        assert sentinel not in caplog.text
+    finally:
+        first.stop()
+        restarted.stop()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_restart_parks_interrupted_export_without_second_dispatch(stores, tmp_path):
+    first, _ = stores(False)
+    first.record(_span())
+    first.flush()
+    path = next(tmp_path.rglob("*.pending"))
+    trace_delivery._write(path.parent / "inflight.json", [path.stem])
+    restarted, transport = stores()
+    restarted.start()
+    restarted.flush()
+    transport.export.assert_not_called()
+    assert not path.exists()
+    assert restarted.delivery_health()["unknown_ack_batches"] == 1

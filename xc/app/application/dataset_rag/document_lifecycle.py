@@ -20,6 +20,7 @@ from app.application.dataset_rag.access_policy import (
 from app.application.dataset_rag.chunk_context import section_metadata
 from app.application.dataset_rag.document_acl import (
     ACL_METADATA_KEY,
+    document_read_filter,
     document_visible_to,
     normalize_document_acl,
 )
@@ -760,6 +761,7 @@ class DocumentLifecycle:
         )
         if denied is not None:
             return denied
+        visible = document_read_filter(dataset_key, access_context)
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             if state is None:
@@ -773,8 +775,8 @@ class DocumentLifecycle:
             if (
                 from_doc is None
                 or to_doc is None
-                or not document_visible_to(from_doc.metadata, access_context)
-                or not document_visible_to(to_doc.metadata, access_context)
+                or not visible(from_doc.metadata)
+                or not visible(to_doc.metadata)
             ):
                 return {
                     "success": False,

@@ -200,6 +200,7 @@ jobs:
           done
 
       - name: Dispatch the verified product candidate
+        id: dispatch_build
         if: steps.changelog.outputs.skip != 'true' && steps.prepare.outputs.skipped != 'true'
         env:
           PRODUCT_VERSION: ${{ steps.prepare.outputs.version }}
@@ -209,17 +210,20 @@ jobs:
           set -euo pipefail
           : "${PRODUCT_VERSION:?Prepared product version is required}"
           : "${SOURCE_SHA:?The successfully pushed candidate SHA is required}"
-          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f "source_sha=$SOURCE_SHA" -f ios_signing_mode=xcode-managed)
+          args=(-f ref=main -f "inputs[version]=$PRODUCT_VERSION" -f "inputs[source_sha]=$SOURCE_SHA" -f "inputs[ios_signing_mode]=xcode-managed")
           if tuple=$(python3 xc/scripts/release/ios_candidate_versions.py); then
             IFS=$'\t' read -r marketing_version build_number <<< "$tuple"
-            args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
+            args+=(-f "inputs[ios_marketing_version]=$marketing_version" -f "inputs[ios_build_number]=$build_number")
             echo "iOS $PRODUCT_VERSION 使用已批准的 App Store 版本 ${marketing_version}（构建 ${build_number}）。" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::iOS BLOCKED — $PRODUCT_VERSION 缺少已批准的 App Store 版本与构建号。"
             echo "iOS BLOCKED — 产品版本末段会在进位时归零，也可能小于已归档 IPA 的构建号。请在本产品的 ios_candidate_versions 或 NIGHTLY_IOS_CANDIDATE_VERSIONS 中填写已分配的版本；其余平台继续构建。" >> "$GITHUB_STEP_SUMMARY"
           fi
-          args+=(-f "windows_signing_mode=${WINDOWS_SIGNING_MODE:-unsigned}")
-          gh workflow run build-all-packages.yml "${args[@]}"
+          args+=(-f "inputs[windows_signing_mode]=${WINDOWS_SIGNING_MODE:-unsigned}")
+          dispatch=$(gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+            "repos/$REPO/actions/workflows/build-all-packages.yml/dispatches" "${args[@]}")
+          build=$(jq -er '.workflow_run_id | select(type == "number" and . >= 1 and . == floor)' <<< "$dispatch")
+          printf 'run_id=%s\n' "$build" >> "$GITHUB_OUTPUT"
           echo "已触发 Build All Packages：$PRODUCT_VERSION" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish the verified build through the relay
@@ -228,18 +232,12 @@ jobs:
           steps.changelog.outputs.skip != 'true' && steps.prepare.outputs.skipped != 'true'
         env:
           SOURCE_SHA: ${{ steps.publish_candidate.outputs.source_sha }}
+          DISPATCHED_RUN_ID: ${{ steps.dispatch_build.outputs.run_id }}
         run: |
           set -euo pipefail
           : "${SOURCE_SHA:?The verified candidate SHA is required}"
-          build=""
-          for attempt in $(seq 1 30); do
-            build=$(gh run list --repo "$REPO" --workflow build-all-packages.yml --limit 20 \
-              --json databaseId,headSha \
-              --jq "[.[] | select(.headSha == \"$SOURCE_SHA\")] | sort_by(.databaseId) | last | .databaseId // empty")
-            [[ -n "$build" ]] && break
-            sleep 10
-          done
-          [[ -n "$build" ]] || { echo "::error::No build run found for $SOURCE_SHA"; exit 1; }
+          build=${DISPATCHED_RUN_ID:?The build dispatch receipt is required}
+          [[ "$build" =~ ^[1-9][0-9]*$ ]]
           echo "Waiting for build $build" >> "$GITHUB_STEP_SUMMARY"
           # Publish only what the manifest accepted; a failed or cancelled build
           # leaves the live pointer untouched.
