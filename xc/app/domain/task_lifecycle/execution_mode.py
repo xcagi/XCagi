@@ -71,6 +71,7 @@ _QUOTED_TEXT = re.compile(
 _MODE_TRANSITION = re.compile(r"但是|不过|但|然后|并(?:且)?(?=请|立即|直接|开始|按方案|执行方案)")
 _MODE_CLAUSE = re.compile(r"[^，。；！？,;!?\n]+[！？?]?")
 _WAIT_FOR_AUTHORIZATION = re.compile(r"(?:等待?|待).{0,10}(?:确认|同意|授权|批准|审批)")
+_DEFERRED_CONDITION = re.compile(r"(?:.{2,}[后前]|之后|以后|之前|以前)(?:再|才|方可)?$")
 _CURRENT_AUTHORIZATION = re.compile(r"现在|本轮|本次|这次|确认|同意|授权|批准")
 # Require a complete, bounded directive instead of guessing from arbitrary prose.
 _EXECUTE_SUFFIX = re.compile(r"(?:(?:这个|当前|该|本)?(?:方案|计划))?\s*(?:吧)?[！!]?")
@@ -94,7 +95,9 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
     wait_end = 0
     for part in _MODE_CLAUSE.finditer(unquoted):
         clause = part.group().strip()
-        if clause.startswith(("如果", "若", "除非", "只有", "假设", "倘若", "要是")):
+        if clause.startswith(("如果", "若", "除非", "只有", "假设", "倘若", "要是")) or (
+            _DEFERRED_CONDITION.search(clause)
+        ):
             # A hypothetical condition is not proof of authorization in this turn.
             mode, waiting, conditional = "plan", True, True
             continue
