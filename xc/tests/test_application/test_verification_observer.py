@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import threading
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -94,14 +93,16 @@ def test_slow_sql_original_receipt_does_not_block_a_second_verification(
     runtime.queue.finish(
         second.run_id, "second-original", "blocked", execution_count=claim.execution_count
     )
-    entered, release, observed_second = threading.Event(), threading.Event(), threading.Event()
+    run_ids = (runtime.run.run_id, second.run_id)
+    entered = {run_id: threading.Event() for run_id in run_ids}
+    release = {run_id: threading.Event() for run_id in run_ids}
+    readers = {}
 
     def read(**kwargs):
-        if kwargs["run"].run_id == runtime.run.run_id:
-            entered.set()
-            release.wait(timeout=5)
-        else:
-            observed_second.set()
+        run_id = kwargs["run"].run_id
+        readers[run_id] = threading.current_thread()
+        entered[run_id].set()
+        release[run_id].wait()
         return _verified(**kwargs)
 
     monkeypatch.setattr(
@@ -113,10 +114,17 @@ def test_slow_sql_original_receipt_does_not_block_a_second_verification(
     original_calls = [item.to_dict() for item in second.tool_calls]
     try:
         dispatcher._recover_outcomes()
-        assert entered.wait(timeout=2) and observed_second.wait(timeout=2)
-        deadline = time.monotonic() + 3
-        while runtime.repo.get(second.run_id).status != "queued" and time.monotonic() < deadline:
-            time.sleep(0.01)
+        scan = dispatcher._outcome_workers["verification"].thread
+        assert scan is not None
+        scan.join(timeout=30)
+        assert not scan.is_alive(), "The verification scan did not finish submitting its reads"
+        # Either SQL row may be observed first. Both original reads must be
+        # active before the second one is allowed to finish.
+        for run_id in run_ids:
+            assert entered[run_id].wait(timeout=10), f"Original readback did not start: {run_id}"
+        release[second.run_id].set()
+        readers[second.run_id].join(timeout=10)
+        assert not readers[second.run_id].is_alive()
         assert runtime.repo.get(second.run_id).status == "queued"
         assert runtime.queue.get(second.run_id).state == "queued"
         assert runtime.repo.get(runtime.run.run_id).metadata[KEY]["status"] == "observing"
@@ -128,7 +136,8 @@ def test_slow_sql_original_receipt_does_not_block_a_second_verification(
             item["cost_units"] for item in original_calls
         )
     finally:
-        release.set()
+        for gate in release.values():
+            gate.set()
         dispatcher.stop(timeout=5)
 
 

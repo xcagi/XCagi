@@ -15,11 +15,14 @@ vi.mock('@/api/xcmaxMarketProxy', () => ({ default: { selfMaintenanceRuntimeStat
 vi.mock('@/utils/appDialog', () => ({ appAlert: mocks.alert }))
 const snapshot = {
   healthy: false,
+  outbox_failed_count: 2,
+  inbox_pending_count: 7,
   local_cursor: 22917,
   remote_cursor: 9013,
   outbox_count: 22917,
   conflict_count: 0,
   last_sync_at: '2026-08-03',
+  last_received_at: '2026-08-05',
 }
 const eventSource = vi.fn(function () {
   this.close = vi.fn()
@@ -97,11 +100,11 @@ describe('admin status observations', () => {
     expect(syncStatus.value.outboxCount).toBeUndefined()
     mocks.get.mockResolvedValueOnce({ success: true, data: snapshot })
     await loadSyncStatus()
-    expect(syncStatus.value.outboxCount).toBe(22917)
+    expect(syncStatus.value).toMatchObject({ outboxCount: 22917, outboxFailedCount: 2, inboxPendingCount: 7, lastReceivedAt: '2026-08-05' })
     mocks.get.mockRejectedValueOnce(new Error('offline'))
     const pending = loadSyncStatus()
     expect(syncStatus.value.state).toBe('loading')
-    expect(syncStatus.value.lastSyncAt).toBeUndefined()
+    expect(syncStatus.value.lastReceivedAt).toBeUndefined()
     await pending
     expect(syncStatus.value.state).toBe('error')
     expect(syncStatus.value.localCursor).toBeUndefined()

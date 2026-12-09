@@ -6,14 +6,18 @@ import hashlib
 import json
 import logging
 import uuid
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from copy import deepcopy
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.application.workflow.approval_service import ApprovalPersistenceError
 from app.application.workflow.workflow_types import normalize_workflow_risk
 from app.utils.json_safe import json_safe
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+if TYPE_CHECKING:
+    from app.application.agent_orchestrator.run_models import AgentRun
+
 
 ERP_CAPABILITY_TOOL_NAME = "execute_erp_capability"
 logger = logging.getLogger(__name__)
@@ -307,12 +311,25 @@ def _approval_scope_required(tool_id: str, action: str, request_id: str) -> str:
     )
 
 
+def _capability_digest(context: dict[str, Any], actor_id: str, key: str) -> str:
+    session_id = str(context.get("conversation_id") or context.get("session_id") or "").strip()
+    identity = [
+        str(context.get("tenant_id") or ""),
+        actor_id,
+        session_id or str(context.get("parent_run_id") or context.get("run_id") or ""),
+        key,
+        str(context.get("call_id") or "").strip(),
+    ]
+    return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+
+
 def execute_registered_capability(
     args: dict[str, Any] | None,
     *,
     workspace_root: str | None = None,
     runtime_context: dict[str, Any] | None = None,
     require_approval: bool = False,
+    prepare_params: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
 ) -> str:
     """Bind real actor ownership for admission, approval persistence and execution."""
     from app.infrastructure.auth.agent_mod_scope import validate_actor_context
@@ -347,6 +364,34 @@ def execute_registered_capability(
             }
         )
     with owned_tenant_scope(int(tenant)) if tenant else tenant_scope(None):
+        if prepare_params is not None:
+            from app.application.agent_orchestrator.unified_task import (
+                UnifiedTaskConflictError,
+                prepare_task_request_params,
+            )
+
+            key = str(context.get("idempotency_key") or "").strip()
+            user = str(context.get("user_id") or "").strip()
+            if not (tenant and user and key and args):
+                return json.dumps({"success": False, "error_code": "task_identity_required"})
+            try:
+                params, options["existing_run"] = prepare_task_request_params(
+                    task_id="task_erp_" + _capability_digest(context, user, key)[:40],
+                    tool_id=args["tool_id"],
+                    action=args["action"],
+                    runtime_context=context,
+                    prepare_params=prepare_params,
+                )
+            except UnifiedTaskConflictError:
+                return json.dumps(
+                    {
+                        "success": False,
+                        "error_code": "task_idempotency_conflict",
+                        "request_id": key,
+                        "retryable": False,
+                    }
+                )
+            args = {**args, "params": params}
         return _execute_registered_capability(args, **options)
 
 
@@ -356,6 +401,7 @@ def _execute_registered_capability(
     workspace_root: str | None = None,
     runtime_context: dict[str, Any] | None = None,
     require_approval: bool = False,
+    existing_run: AgentRun | None = None,
 ) -> str:
     """Execute a registered product operation through risk and approval gates."""
 
@@ -437,17 +483,7 @@ def _execute_registered_capability(
                 {"success": False, "error": "删除操作身份或请求标识无效"},
                 ensure_ascii=False,
             )
-    identity = json.dumps(
-        [
-            str(context.get("tenant_id") or ""),
-            actor_id,
-            session_id or str(context.get("parent_run_id") or context.get("run_id") or ""),
-            key,
-            call_id,
-        ],
-        ensure_ascii=False,
-    )
-    digest = hashlib.sha256(identity.encode()).hexdigest()
+    digest = _capability_digest(context, actor_id, key)
     task_id = f"task_erp_{digest[:40]}"
     parent_task = str(context.get("task_id") or "")
     if parent_task and parent_task != task_id:
@@ -529,7 +565,9 @@ def _execute_registered_capability(
                     },
                     ensure_ascii=False,
                 )
-        if legacy_run is not None:
+        if existing_run is not None:
+            publication = UnifiedTaskResult(run=existing_run, deduplicated=True)
+        elif legacy_run is not None:
             publication = UnifiedTaskResult(run=legacy_run, deduplicated=True)
         else:
             options: dict[str, Any] = {

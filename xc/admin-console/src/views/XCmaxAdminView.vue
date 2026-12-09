@@ -127,7 +127,9 @@
             <dt>本地游标</dt><dd>{{ syncStatus.localCursor ?? '—' }}</dd>
             <dt>已拉取服务器游标</dt><dd>{{ syncStatus.remoteCursor ?? '—' }}</dd>
             <dt>待发送</dt><dd>{{ syncStatus.outboxCount != null ? `${syncStatus.outboxCount} 条` : '—' }}</dd>
-            <dt>最近收到变更</dt><dd>{{ syncStatus.lastSyncAt || '—' }}</dd>
+            <dt>发送失败</dt><dd>{{ syncStatus.outboxFailedCount ?? '—' }}</dd>
+            <dt>已收待应用</dt><dd>{{ syncStatus.inboxPendingCount ?? '—' }}</dd>
+            <dt>最近收到变更</dt><dd>{{ syncStatus.lastReceivedAt || '—' }}</dd>
             <dt>冲突数</dt><dd>{{ syncStatus.conflictCount ?? '—' }}</dd>
           </dl>
           <div class="card-actions">
