@@ -174,6 +174,8 @@ def test_employee_admission_rejects_specialized_dispatch(boundary, handler):
         "bool_count",
         "false_pass",
         "missing_count",
+        "short_count",
+        "long_count",
         "modified",
         "mutation",
         "raw_csv",
@@ -200,6 +202,14 @@ def test_receipt_rejects_stale_or_malformed_result_then_recovers(boundary, kind)
             "wrong_keys": {"key_columns": ["site", "id"]},
             "overlap": {"missing_key_records": [2]},
             "bool_count": {"record_count": True},
+            "short_count": {
+                "record_count": 2,
+                "missing_key_records": [],
+                "duplicate_groups": [],
+                "duplicate_record_count": 0,
+                "verdict": "pass",
+            },
+            "long_count": {"record_count": 4},
             "false_pass": {"verdict": "pass"},
             "modified": {"source_modified": True},
             "raw_csv": {"raw_csv": current["csv_text"]},
@@ -221,6 +231,17 @@ def test_receipt_rejects_stale_or_malformed_result_then_recovers(boundary, kind)
     expected = boundary.audit.audit(payload)
     assert bridge.audit_request(None, dict(payload)) == expected
     assert boundary.worker.run(dict(payload), {"run_data_key_audit": run})["items"] == [expected]
+
+
+@pytest.mark.parametrize("raw", ["id\n", 'id\n"unterminated'])
+def test_receipt_rejects_success_for_unparseable_or_empty_source(boundary, raw):
+    payload = {"csv_text": raw, "key_columns": ["id"]}
+    result = boundary.audit.audit({"csv_text": "id\n1", "key_columns": ["id"]})
+    result["source_sha256"] = bridge.hashlib.sha256(
+        bridge.json.dumps([raw, ["id"]], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    with pytest.raises(bridge.AuditReceiptError):
+        bridge._verify_receipt(bridge._receipt_source(payload), result)
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -175,6 +177,17 @@ def _verify_receipt(source: tuple[str, list[str]] | None, result: dict) -> None:
         result["duplicate_record_count"] != duplicates
         or result.get("verdict") != ("review_required" if seen else "pass")
     ):
+        raise AuditReceiptError(error)
+
+    # Bind record cardinality to the original CSV, not just to the reported
+    # ordinals. Quoted multiline fields must count as one data record.
+    try:
+        reader = csv.reader(io.StringIO(raw.removeprefix("\ufeff"), newline=""), strict=True)
+        next(reader, None)
+        actual_count = sum(1 for _ in reader)
+    except csv.Error:
+        raise AuditReceiptError(error) from None
+    if actual_count != count:
         raise AuditReceiptError(error)
 
 
