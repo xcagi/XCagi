@@ -95,6 +95,24 @@ def test_one_original_order_from_contact_to_desktop(
                                       is_public=True))
     (catalog / "packages.json").write_text(json.dumps({"packages": packages}))
     requirement = "请列出流程和模块清单：入库核对，然后批次追溯，最后按客户专属模板生成标签"
+    # The public advisor now always plans semantically, even when the customer
+    # supplies explicit steps. Stub only the model; keep all real catalog,
+    # contact, approval, installation and receipt paths exercised below.
+    async def public_plan_model(*args, **kwargs):
+        assert kwargs["response_format"] == {"type": "json_object"}
+        return {"ok": True, "finish_reason": "stop", "content": json.dumps({
+            "context_sources": [],
+            "steps": [
+                {"action": "入库核对", "input": "入库单", "output": "核对记录",
+                 "acceptance": "单据一致", "search_terms": ["入库核对"], "sources": [1], "requires": []},
+                {"action": "批次追溯", "input": "核对记录", "output": "批次记录",
+                 "acceptance": "批次可追溯", "search_terms": ["批次追溯"], "sources": [1], "requires": [1]},
+                {"action": "按客户专属模板生成标签", "input": "批次记录", "output": "标签",
+                 "acceptance": "符合客户模板", "search_terms": ["标签生成"], "sources": [1], "requires": [2]},
+            ],
+        }, ensure_ascii=False)}
+    monkeypatch.setattr(agent_butler_api, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    monkeypatch.setattr(agent_butler_api, "chat_dispatch", public_plan_model)
     operator_id, customer_id = 15, 17
     subject = "fixture-company-17"
     with models.get_session_factory()() as db:
@@ -170,7 +188,8 @@ def test_one_original_order_from_contact_to_desktop(
         draft = _ok(market.post("/api/agent/butler/corp-chat", json={
             "page_id": "solutions", "messages": [{"role": "user", "content": requirement}],
         }, headers={"X-CSRF-Token": market.cookies["csrf_token"]}))
-        assert draft["manifest_requirements"] == requirement
+        assert requirement in draft["manifest_requirements"]
+        assert draft["answer_source"] == "semantic_solution"
         proposal = draft["manifest_draft"]
         proposed = [item for step in proposal["steps"] for item in step["items"]]
         assert [(i["kind"], i["status"]) for i in proposed] == [
