@@ -68,120 +68,10 @@ class RuntimeSetupError(RuntimePolicyError):
         super().__init__(message)
 
 
-def _check_qualification_receipt(
-    route: ModelRoute, previous: dict, *, diagnostic: dict | None = None
-) -> dict:
-    """Refresh an unresolved setup attempt only through its original receipt key."""
+from app.application.agent_runtime.receipt_reconciliation import (
+    _check_qualification_receipt,
+)
 
-    def unresolved(reason: str, receipt: dict) -> dict:
-        if diagnostic is not None:
-            diagnostic["reason"] = reason
-        return receipt
-
-    def release(reason: str) -> dict:
-        """Past the receipt deadline an explicit terminal can no longer recover."""
-        if diagnostic is not None:
-            diagnostic["reason"] = reason
-        return {
-            **previous,
-            "pending_request_id": None,
-            "error_code": "runtime_qualification_receipt_unavailable",
-            "receipt_timeout_released": True,
-        }
-
-    def terminal_expired() -> bool:
-        return time.time() >= previous.get("pending_receipt_until", float("inf"))
-
-    key = previous.get("pending_request_id")
-    if (
-        route.gateway_kind != "market"
-        or not isinstance(key, str)
-        or not re.fullmatch(r"[a-f0-9]{32}", key)
-    ):
-        return unresolved("invalid_binding", previous)
-    url = httpx.URL(route.base_url)
-    prefix = url.raw_path.rstrip(b"/").removesuffix(b"/v1")
-    url = url.copy_with(raw_path=prefix + f"/api/llm/chat/requests/{key}".encode())
-    pending = (
-        {**previous, "error_code": "runtime_qualification_receipt_unknown"}
-        if time.time() >= previous.get("pending_receipt_until", float("inf"))
-        else previous
-    )
-    try:
-        with httpx_sync_client(timeout=3, follow_redirects=False, trust_env=False) as client:
-            response = client.get(url, headers={"Authorization": f"Bearer {route.token()}"})
-            response.raise_for_status()
-            payload = response.json()
-    except httpx.TimeoutException:
-        return unresolved("read_timeout", pending)
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in {401, 403}:
-            reason = "access_denied"
-        elif status == 404:
-            return release("not_found") if terminal_expired() else unresolved("not_found", pending)
-        elif status >= 500:
-            reason = "read_unavailable"
-        else:
-            reason = "invalid_response"
-        return unresolved(reason, pending)
-    except httpx.HTTPError:
-        return unresolved("read_unavailable", pending)
-    except ValueError:
-        return unresolved("invalid_response", pending)
-    if not isinstance(payload, dict):
-        return unresolved("invalid_response", pending)
-    if payload.get("client_request_id") != key:
-        return unresolved("identity_mismatch", pending)
-    # A status label alone (including a legacy age-derived failure) is not a receipt.
-    state = payload.get("state")
-    if state != "completed":
-        if state in ("processing", "settling"):
-            return unresolved(state, pending)
-        reason = "not_found" if state == "not_found" else "terminal_unverified"
-        # Expired end-state receipts stay visible, but must stop blocking the task.
-        return release(reason) if terminal_expired() else unresolved(reason, pending)
-    rejection = payload.get("rejection")
-    if isinstance(rejection, dict):
-        if rejection.get("code") not in (
-            "CODEX_UPSTREAM_QUOTA_EXHAUSTED",
-            "CODEX_UPSTREAM_CONTEXT_LIMIT",
-        ) or any(
-            rejection.get(field) != value
-            for field, value in {
-                "provider": route.provider_id,
-                "model": route.model.removeprefix(route.provider_id + "/"),
-                "response_model": route.response_model,
-                "config_revision": route.config_revision,
-                "key_source": route.key_source,
-                "billing_status": "byok" if route.key_source == "user_override" else "released",
-            }.items()
-        ):
-            return unresolved("proof_unverified", pending)
-    else:
-        from app.infrastructure.xiaox.model_gateway import response_usage
-        from app.infrastructure.xiaox.qualification import _market_receipt, _QualificationError
-
-        terminal = payload.get("response")
-        if (
-            not isinstance(terminal, dict)
-            or terminal.get("status") not in ("completed", "failed", "incomplete")
-            or terminal.get("model") != route.response_model
-            or response_usage(terminal) is None
-        ):
-            return unresolved("proof_unverified", pending)
-        try:
-            _market_receipt(terminal, route, key)
-        except _QualificationError:
-            return unresolved("proof_unverified", pending)
-    quota = isinstance(rejection, dict) and rejection["code"] == "CODEX_UPSTREAM_QUOTA_EXHAUSTED"
-    return {
-        **previous,
-        "pending_request_id": None,
-        "error_code": "runtime_model_quota_exhausted"
-        if quota
-        else "runtime_qualification_receipt_unavailable",
-    }
 
 
 def _account_connection(owner: str) -> Connection:
@@ -367,8 +257,8 @@ def _qualified_settings(
                     _write_private(attempt, json.dumps(current))
                 # Only explicit retry may probe after receipt reconciliation.
                 # The probe must still produce valid qualification evidence.
-                # A receipt released by its own deadline needs no operator retry:
-                # the original settlement is terminal and can never be recovered.
+                # A receipt released by its deadline is terminal, so retry is
+                # implicit and never replays the original paid request.
                 if not (
                     current.get("pending_request_id") is None
                     and current.get("error_code") == "runtime_qualification_receipt_unavailable"

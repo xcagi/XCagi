@@ -165,6 +165,12 @@ def test_receipt_read_failure_exposes_only_safe_diagnostic(
         configuration, "httpx_sync_client",
         lambda **kwargs: httpx.Client(transport=httpx.MockTransport(respond), **kwargs),
     )
+    from app.application.agent_runtime import receipt_reconciliation
+
+    monkeypatch.setattr(
+        receipt_reconciliation, "httpx_sync_client",
+        lambda **kwargs: httpx.Client(transport=httpx.MockTransport(respond), **kwargs),
+    )
     diagnostic = {}
     assert configuration._check_qualification_receipt(
         settings.route, previous, diagnostic=diagnostic

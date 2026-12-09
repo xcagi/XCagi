@@ -93,6 +93,13 @@ def account(monkeypatch, tmp_path):
         "httpx_sync_client",
         lambda **kwargs: httpx.Client(transport=httpx.MockTransport(response), **kwargs),
     )
+    from app.application.agent_runtime import receipt_reconciliation
+
+    monkeypatch.setattr(
+        receipt_reconciliation,
+        "httpx_sync_client",
+        lambda **kwargs: httpx.Client(transport=httpx.MockTransport(response), **kwargs),
+    )
     monkeypatch.setattr(
         configuration,
         "_account_connection",
@@ -212,9 +219,10 @@ def test_qualification_conflict_reads_only_original_receipt(account, prefix, key
     assert retry.value.code == account.error_code
     attempt.write_text(json.dumps({**original, "pending_receipt_until": 0}))
     status = configuration.get_account_runtime_status("41")
-    assert status["qualification"] == "blocked" and status["retry_required"] is False
-    assert status["error_code"] == "runtime_qualification_receipt_unknown"
-    assert json.loads(attempt.read_text())["pending_request_id"] == key
+    assert status["qualification"] == "failed" and status["retry_required"] is True
+    assert status["error_code"] == "runtime_qualification_receipt_unavailable"
+    assert json.loads(attempt.read_text())["pending_request_id"] is None
+    attempt.write_text(json.dumps(original))
     account.receipt.update(
         state="completed",
         rejection={
