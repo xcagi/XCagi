@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { mount } from '../../mods/system/xcagi-oa/frontend/runtime/index.js'
 
 const ok = (data, rest = {}) => Response.json({ success: true, data, ...rest })
@@ -29,6 +33,44 @@ function submitLeave() {
   set('end_date', '2026-12-12')
   btn('提交申请').click()
 }
+
+it.each(['xcagi-crm', 'xcagi-crm-after-sales', 'xcagi-crm-sales-planning', 'xcagi-oa'])(
+  'rebuilds %s byte-for-byte after source relocation and a change of working directory', modId => {
+    const host = resolve(process.cwd(), '..')
+    const builder = join(host, 'scripts/dev/build-runtime-mod-frontend.mjs')
+    const original = join(host, 'mods/system', modId)
+    const expected = new Map(readdirSync(join(original, 'frontend/runtime')).map(name =>
+      [name, readFileSync(join(original, 'frontend/runtime', name))]))
+    const temporary = mkdtempSync(join(tmpdir(), 'runtime-build-regression-'))
+    const compile = (source, cwd) => {
+      const built = spawnSync(process.execPath, [builder, source], { cwd, encoding: 'utf8' })
+      expect(built.status, built.stderr).toBe(0)
+      return JSON.parse(built.stdout)
+    }
+    try {
+      for (const layer of ['', 'system']) {
+        const source = join(temporary, 'xc/mods', layer, modId)
+        cpSync(original, source, { recursive: true })
+        for (const cwd of [dirname(host), temporary]) {
+          rmSync(join(source, 'frontend/runtime'), { recursive: true, force: true })
+          const built = compile(source, cwd)
+          expect(built.outputs.sort()).toEqual([...expected.keys()].map(name => `frontend/runtime/${name}`).sort())
+          for (const [name, bytes] of expected) {
+            expect(readFileSync(join(source, 'frontend/runtime', name)).equals(bytes), name).toBe(true)
+          }
+        }
+        if (modId === 'xcagi-oa') {
+          appendFileSync(join(source, 'frontend/src/fields.js'), '\nexport const sourceChange = "relocated-source-change"\n')
+          appendFileSync(join(source, 'frontend/src/index.js'), '\nexport { sourceChange } from "./fields"\n')
+          compile(source, temporary)
+          expect(readFileSync(join(source, 'frontend/runtime/index.js'), 'utf8')).toContain('relocated-source-change')
+        }
+      }
+    } finally {
+      rmSync(temporary, { recursive: true, force: true })
+    }
+  }, 30_000,
+)
 
 describe('installed OA workspace', () => {
   it('keeps the same request key after a lost acknowledgement, preserves the form and opens the receipt', async () => {

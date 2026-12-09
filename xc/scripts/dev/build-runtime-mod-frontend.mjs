@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /** Compile a self-contained Mod entry before packaging/signing it. */
 import { createRequire } from 'node:module'
-import { readFile, mkdir } from 'node:fs/promises'
+import { readFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { dirname, resolve, relative, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
 
 const fhd = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const require = createRequire(resolve(fhd, 'frontend/package.json'))
@@ -43,7 +44,7 @@ const vueSfc = {
     })
   },
 }
-const result = await build({
+const options = {
   entryPoints: [source], outfile: output, bundle: true, format: 'esm',
   platform: 'browser', target: 'es2022', metafile: true, write: false,
   ...(runtime.compiler === 'vue' && {
@@ -53,7 +54,29 @@ const result = await build({
     legalComments: 'inline',
     define: { 'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
   }),
-})
+}
+// Keep the original package-relative source names in shared signed JS/CSS bundles.
+// The checkout layout and the caller's working directory are not package inputs.
+// Account-scoped deliveries retain their separately versioned compiler contract.
+let workspace, result
+try {
+  if (runtime.compiler !== 'vue' && manifest.scope !== 'account') {
+    if (typeof manifest.id !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(manifest.id)) {
+      throw new Error('Expected a local Mod identifier')
+    }
+    workspace = await mkdtemp(resolve(tmpdir(), 'xcagi-runtime-build-'))
+    const logicalRoot = resolve(workspace, 'xc/mods', manifest.id)
+    await mkdir(dirname(logicalRoot), { recursive: true })
+    await symlink(modRoot, logicalRoot, 'junction')
+    Object.assign(options, {
+      entryPoints: [resolve(logicalRoot, runtime.source)],
+      absWorkingDir: workspace, preserveSymlinks: true,
+    })
+  }
+  result = await build(options)
+} finally {
+  if (workspace) await rm(workspace, { recursive: true, force: true })
+}
 for (const entry of Object.values(result.metafile.outputs)) {
   if (entry.imports.some((item) => item.external)) throw new Error('Runtime Mod must bundle its dependencies; external imports are forbidden')
 }

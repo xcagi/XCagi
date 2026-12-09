@@ -203,6 +203,7 @@ jobs:
           tests/test_data_key_audit_execution_boundary.py
           tests/test_data_key_audit_signed_installation.py
           tests/test_infrastructure/test_mod_install_receipts.py
+          tests/test_infrastructure/test_mod_manager_component_boundaries.py
           tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile
           tests/test_infrastructure/test_mod_runtime_lifecycle.py
           tests/test_infrastructure/test_mod_bundle_lifecycle.py
@@ -401,7 +402,10 @@ jobs:
       - name: Verify desktop support bundles against the intake size limit
         run: uv run --no-sync pytest -q tests/test_desktop/test_support_bundle_attachment_budget.py
       - name: Verify desktop backup failure preserves recovery points
-        run: uv run --no-sync pytest -q tests/test_desktop_backup_scheduler.py tests/test_desktop_backup_retention.py
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_desktop_backup_scheduler.py tests/test_desktop_backup_retention.py
+          tests/test_restore_sqlite_databases.py tests/test_desktop_db_resilience.py
       - name: Verify desktop migration CLI backup gate
         run: >-
           uv run --no-sync pytest -q
@@ -925,6 +929,9 @@ jobs:
         run: npx --no-install playwright test public-trust-pages.spec.ts public-trust-market.spec.ts --workers=1 --reporter=list
       - name: Verify product entries and enterprise chat permissions
         run: npm run test:product-entries
+        working-directory: xc/frontend
+      - name: Verify furniture receipt timeouts and original acknowledgement recovery
+        run: npm test -- src/components/industry/FurnitureInstallationReceipt.test.js src/components/industry/FurnitureInstallationReceipt.lifecycle.test.js --maxWorkers=2
         working-directory: xc/frontend
       - run: npm run build
         working-directory: xc/admin-console

@@ -126,6 +126,10 @@ def configure_desktop_environment(
         marker = root / "config" / _DB_RECOVERY_MARKER
         try:
             recovery = recover_if_corrupt(root)
+            if recovery["action"] == "check_unavailable":
+                os.environ["XCAGI_DESKTOP_DB_RECOVERY"] = "check_unavailable"
+                # RuntimeError is deliberately outside RECOVERABLE_ERRORS.
+                raise RuntimeError(f"desktop database health check unavailable: {recovery['detail']}")
             if recovery["action"] == "corrupt_no_backup":
                 os.environ["XCAGI_DESKTOP_DB_RECOVERY"] = "corrupt_no_backup"
                 logging.getLogger(__name__).error(

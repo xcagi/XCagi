@@ -104,9 +104,22 @@ class ModDiscovery:
                 mod_path = self._ports.child(root, cid, directory=True)
                 if mod_path and self._ports.child(mod_path, "manifest.json", directory=False):
                     return mod_path
-                # 分层容器：root/<layer>/<cid>
-                for entry, layered_path in _mod_dir_candidates(root):
-                    if entry == cid and self._ports.child(
+                # Resolve only this identity, rather than inspecting every
+                # package manifest for each runtime capability/trace lookup.
+                if cid.startswith(("_", ".")):
+                    continue
+                try:
+                    layers = sorted(os.listdir(root))
+                except OSError:
+                    continue
+                for layer in layers:
+                    if layer.startswith(("_", ".")):
+                        continue
+                    parent = self._ports.child(root, layer, directory=True)
+                    if not parent or os.path.isfile(os.path.join(parent, "manifest.json")):
+                        continue
+                    layered_path = self._ports.child(parent, cid, directory=True)
+                    if layered_path and self._ports.child(
                         layered_path, "manifest.json", directory=False
                     ):
                         return layered_path
