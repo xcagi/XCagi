@@ -7,7 +7,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case
+from sqlalchemy import case, text
 
 from app.db.models.tenant import Tenant
 from app.db.models.user import Session as UserSession
@@ -143,7 +143,15 @@ def provision_trial_for_user(*, user_id: int, username: str, display_name: str =
     code_base = _slug_code(username)
 
     with get_db() as db:
-        user = db.query(User).filter(User.id == int(user_id)).first()
+        # SQLite ignores FOR UPDATE; reserve its writer before the first read.
+        # PostgreSQL serializes initializers for this account on the original user row.
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            db.execute(text("BEGIN IMMEDIATE"))
+        user_query = db.query(User).filter(User.id == int(user_id))
+        if dialect == "postgresql":
+            user_query = user_query.with_for_update()
+        user = user_query.first()
         if not user:
             return None
         if user.tenant_id:
