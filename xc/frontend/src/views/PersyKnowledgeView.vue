@@ -510,7 +510,17 @@
               </div>
               <p v-if="gapMessage" role="status">{{ gapMessage }}</p>
             </template>
-            <div v-else-if="answerText" class="recall-answer">{{ answerText }}</div>
+            <div v-else-if="answerText" class="recall-answer">
+              <template v-if="answerSegments.length">
+                <template v-for="(segment, index) in answerSegments" :key="index">{{ segment.text }}<button
+                  v-if="segment.citation?.document_id && segment.citation.dataset_id"
+                  type="button" class="evidence-open"
+                  :aria-label="`查看引用 ${segment.citation.index} 的原文`"
+                  @click="openCitedDocument(segment.citation)"
+                >[{{ segment.citation.index }}]</button><span v-else-if="segment.citation">[{{ segment.citation.index }}]</span></template>
+              </template>
+              <template v-else>{{ answerText }}</template>
+            </div>
             <div v-if="answerText && !queryMessage" class="recall-feedback" aria-label="答案反馈">
               <button
                 type="button"
@@ -612,6 +622,7 @@
 </template>
 
 <script setup lang="ts">
+import type { KnowledgeBaseCitation } from '@/api/knowledgeBase'
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import PersyKnowledgeGraph from '@/components/persy/PersyKnowledgeGraph.vue'
 import PersyImportDrawer from '@/components/persy/PersyImportDrawer.vue'
@@ -911,6 +922,7 @@ const {
   queryMessage,
   queryError,
   answerText,
+  answerSegments,
   lastQuery,
   resultChunks,
   recallState,
@@ -938,6 +950,13 @@ const {
 function openDocument(doc: KnowledgeBaseDocument): void {
   selectDocument(doc)
   void openSourceChunks(doc)
+}
+
+function openCitedDocument(citation: KnowledgeBaseCitation): void {
+  if (!citation.document_id || !citation.dataset_id) return
+  inspectorTab.value = 'chunks'
+  mobileInspectorOpen.value = true
+  void openSourceChunks({ document_id: citation.document_id, source: citation.source_url || citation.source }, citation.dataset_id)
 }
 
 function openRecallChunk(chunk: { source?: string; metadata?: Record<string, unknown> }): void {

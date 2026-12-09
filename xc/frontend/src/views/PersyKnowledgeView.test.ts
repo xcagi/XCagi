@@ -395,6 +395,25 @@ describe('PersyKnowledgeView', () => {
     expect(wrapper.get('.api-key-list').text()).toContain('已回收')
   })
 
+  it('opens a repeated inline reference in its own dataset and reports a revoked source', async () => {
+    mocks.query.mockResolvedValueOnce({
+      success: true, dataset_id: 'persy-knowledge', answer: '甲😀。', chunks: [],
+      citations: [{ index: 2, dataset_id: 'source-kb', document_id: 'same-id', source: '条款' }],
+      answer_citation_occurrences: [{ index: 2, offset: 2 }, { index: 2, offset: 2 }],
+    })
+    mocks.documentChunks.mockResolvedValueOnce({ success: false, chunks: [], message: '原文访问权限已撤销' })
+    const wrapper = await mountKnowledge()
+    await wrapper.get('input[aria-label="向 Persy 提问"]').setValue('续约流程')
+    await wrapper.get('.ask-dock').trigger('submit')
+    await flushPromises()
+    const answer = wrapper.get('.recall-answer')
+    expect(answer.text()).toBe('甲😀[2][2]。')
+    await answer.findAll('button')[1].trigger('click')
+    await flushPromises()
+    expect(mocks.documentChunks).toHaveBeenCalledWith('source-kb', 'same-id', { limit: 50 })
+    expect(wrapper.get('.chunk-panel').text()).toContain('原文访问权限已撤销')
+  })
+
   it('opens the original document chunks from an evidence row', async () => {
     const wrapper = await mountKnowledge()
     await wrapper.get('input[aria-label="向 Persy 提问"]').setValue('续约流程')

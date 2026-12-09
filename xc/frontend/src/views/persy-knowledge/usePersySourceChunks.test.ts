@@ -70,6 +70,15 @@ describe('usePersySourceChunks', () => {
     expect(state.chunks.value.map((chunk) => chunk.text)).toEqual(['第一块', '第二块', '第三块'])
   })
 
+  it('reads every cited page from the source dataset and keeps cross-dataset previews read-only', async () => {
+    documentChunks.mockResolvedValue({ success: true, can_manage_chunks: true, total: 2, chunks: [{ text: '原文' }] })
+    const state = usePersySourceChunks({ activeDatasetId: activeDatasetId() })
+    await state.open({ document_id: 'shared-id' }, 'source-dataset')
+    await state.loadMore()
+    expect(documentChunks.mock.calls.map(call => call[0])).toEqual(['source-dataset', 'source-dataset'])
+    expect(state.canManage.value).toBe(false)
+  })
+
   it('reports load failures without throwing', async () => {
     documentChunks.mockRejectedValue(new Error('network down'))
 

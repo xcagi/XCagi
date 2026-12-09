@@ -43,6 +43,30 @@ def _resolve_max_context_chars(requested: int | None) -> int:
     return _clamp(int(raw))
 
 
+def _cited_answer(
+    tracker: CitationTracker, raw: str, result: dict[str, Any], *, used_fallback: bool
+) -> dict[str, Any]:
+    if used_fallback:
+        # The quoted question and excerpt can contain literal bracketed numbers.
+        prefix = raw.removesuffix("[1]")
+        raw = tracker.CITE_PATTERN.sub("", prefix) + "[1]"
+    answer, citations, occurrences = tracker.attach_with_occurrences(raw)
+    sources = []
+    for citation in citations:
+        source = _citation_to_dict(citation)
+        # Multi-query sets dataset_id on each pooled row from its authorized query.
+        dataset = (result["chunks"][citation.index - 1].get("dataset_id")
+                   if result.get("dataset_ids") else result.get("dataset_id"))
+        if dataset:
+            source["dataset_id"] = dataset
+        sources.append(source)
+    return {
+        "answer": answer,
+        "citations": sources,
+        "answer_citation_occurrences": occurrences,
+    }
+
+
 class DatasetAnswers:
     def __init__(
         self,
@@ -522,7 +546,7 @@ class DatasetAnswers:
             yield {"event": "delta", "data": {"text": refusal}}
             yield {
                 "event": "done",
-                "data": {"answer": refusal, "citations": [], "no_answer": True},
+                "data": {"answer": refusal, "citations": [], "answer_citation_occurrences": [], "no_answer": True},
             }
             return
         prompt, tracker, retrieved = prepared
@@ -537,17 +561,16 @@ class DatasetAnswers:
                     continue
                 pieces.append(str(piece))
                 yield {"event": "delta", "data": {"text": str(piece)}}
-        if not pieces:
-            tracker = CitationTracker(retrieved_chunks=retrieved)
+        used_fallback = not pieces
+        if used_fallback:
+            tracker = CitationTracker(retrieved_chunks=retrieved[:1])
             fallback = _deterministic_answer(query_text, retrieved)
             pieces.append(fallback)
             yield {"event": "delta", "data": {"text": fallback}}
-        clean_answer, citations = tracker.attach_citations("".join(pieces))
         yield {
             "event": "done",
             "data": {
-                "answer": clean_answer,
-                "citations": [_citation_to_dict(citation) for citation in citations],
+                **_cited_answer(tracker, "".join(pieces), result, used_fallback=used_fallback),
                 "context_chars": result.get("context_chars", 0),
                 "context_truncated": bool(result.get("context_truncated")),
             },
@@ -563,6 +586,7 @@ class DatasetAnswers:
         if not result.get("success"):
             result.setdefault("answer", "")
             result.setdefault("citations", [])
+            result["answer_citation_occurrences"] = []
             result.setdefault("raw", "")
             return result
         prepared = self._prepare_answer_prompt(result, max_context_chars=max_context_chars)
@@ -570,6 +594,7 @@ class DatasetAnswers:
             # 没有候选或证据覆盖率低于门槛时明确拒答，避免模型用无关片段编造答案。
             result["answer"] = "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
             result["citations"] = []
+            result["answer_citation_occurrences"] = []
             result["raw"] = ""
             result["no_answer"] = True
             result.setdefault("answer_grounded", False)
@@ -580,11 +605,10 @@ class DatasetAnswers:
 
             llm_call = get_kb_answer_llm_call()
         raw_answer = llm_call(str(result.get("query") or ""), prompt) if llm_call else ""
-        if not raw_answer:
-            tracker = CitationTracker(retrieved_chunks=retrieved)
+        used_fallback = not raw_answer
+        if used_fallback:
+            tracker = CitationTracker(retrieved_chunks=retrieved[:1])
             raw_answer = _deterministic_answer(str(result.get("query") or ""), retrieved)
-        clean_answer, citations = tracker.attach_citations(raw_answer)
-        result["answer"] = clean_answer
+        result.update(_cited_answer(tracker, raw_answer, result, used_fallback=used_fallback))
         result["raw"] = raw_answer
-        result["citations"] = [_citation_to_dict(c) for c in citations]
         return result
