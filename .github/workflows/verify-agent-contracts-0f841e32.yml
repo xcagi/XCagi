@@ -19,10 +19,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '8dac3a569c3d031b28323b7bd2bdce263839faea'
+          ref: '50c5e1f1694b7586a1d02ed93593d76b733dc0e2'
           persist-credentials: false
       - name: Verify source commit
-        run: test "$(git rev-parse HEAD)" = "8dac3a569c3d031b28323b7bd2bdce263839faea"
+        run: test "$(git rev-parse HEAD)" = "50c5e1f1694b7586a1d02ed93593d76b733dc0e2"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -90,13 +90,13 @@ jobs:
           if not controls:
               evidence = json.loads((output / "wg10.json").read_text())
               assert evidence["contracts_passed"] is True and evidence["tracked_source_dirty"] is False
-              assert evidence["source_sha"] == "8dac3a569c3d031b28323b7bd2bdce263839faea", evidence["source_sha"]
+              assert evidence["source_sha"] == "50c5e1f1694b7586a1d02ed93593d76b733dc0e2", evidence["source_sha"]
           PYTHON
       - name: Preserve exact-source contract evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: agent-cross-module-contracts-${{ matrix.suite }}-8dac3a56-${{ github.run_id }}-${{ github.run_attempt }}
+          name: agent-cross-module-contracts-${{ matrix.suite }}-50c5e1f1-${{ github.run_id }}-${{ github.run_attempt }}
           path: xc/test_reports/agent-cross-module-contracts/
           if-no-files-found: error
           retention-days: 7
