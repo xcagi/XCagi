@@ -10,7 +10,8 @@ from app.infrastructure.memory import semantic_projection
 
 
 @pytest.mark.parametrize("space", ["semantic", "legacy_hash"])
-@pytest.mark.parametrize("prefix", 
+@pytest.mark.parametrize(
+    "prefix",
     ["personal-memory:v1:", "enterprise-memory:v1:", "global-preference:v1:"],
 )
 @pytest.mark.parametrize("top_k", [1, 3])
