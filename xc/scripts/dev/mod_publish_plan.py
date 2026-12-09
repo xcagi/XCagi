@@ -9,6 +9,8 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
@@ -223,11 +225,7 @@ def verify_required_checks(
 
 def public_source_filter(root: Path) -> Callable[[str, dict[str, Any]], bool]:
     """Use the publication policy before building or uploading any source archive."""
-    # Both direct CLI execution and imports from the host test suite use this module.
-    if __package__:
-        from .publish_modstore import _duty_employee_ids, public_manifest_allowed
-    else:
-        from publish_modstore import _duty_employee_ids, public_manifest_allowed
+    from scripts.dev.publish_modstore import _duty_employee_ids, public_manifest_allowed
 
     duty_ids = _duty_employee_ids(root / "xc/config/duty_roster.json")
 
@@ -242,6 +240,146 @@ def public_source_filter(root: Path) -> Callable[[str, dict[str, Any]], bool]:
     return eligible
 
 
+
+def public_inventory(root: Path, source_sha: str) -> list[dict[str, str]]:
+    """Read every canonical public source manifest at the exact main SHA."""
+    if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+        raise ValueError("source_sha must be an exact 40-character lowercase SHA")
+    if run(root, "git", "rev-parse", "HEAD") != source_sha:
+        raise ValueError("checkout HEAD does not match source_sha")
+    run(root, "git", "merge-base", "--is-ancestor", source_sha, "refs/remotes/origin/main")
+    run(root, "git", "diff", "--exit-code", source_sha, "--", "xc/config/duty_roster.json")
+    eligible = public_source_filter(root)
+    tracked = set(
+        run(root, "git", "ls-tree", "-r", "--name-only", source_sha, "--", *ROOTS).splitlines()
+    )
+    ids = {
+        PurePosixPath(source).name
+        for path in tracked
+        if (source := source_root(path)) and path == f"{source}/manifest.json"
+    }
+    rows = []
+    for pkg_id in sorted(ids):
+        canonical = next(
+            source for source in source_candidates(pkg_id)
+            if f"{source}/manifest.json" in tracked
+        )
+        if not canonical.startswith("xc/mods/"):
+            continue
+        manifest = json.loads(run(root, "git", "show", f"{source_sha}:{canonical}/manifest.json"))
+        if not isinstance(manifest, dict) or manifest.get("id") != pkg_id:
+            raise ValueError("canonical manifest identity does not match its source")
+        if not eligible(canonical, manifest):
+            continue
+        version(manifest.get("version"))
+        rows.append({
+            "id": pkg_id, "source": canonical, "version": manifest["version"],
+            "artifact": str(manifest.get("artifact") or "mod").strip().lower(),
+        })
+    return rows
+
+
+def read_public_category(
+    base: str, category: str, read_json: Callable[[str], dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Read a complete category or fail; a partial scan is not an empty catalog."""
+    expected_type = {"mod_asset": "module", "ai_employee": "employee"}[category]
+    rows: dict[str, dict[str, Any]] = {}
+    item_ids: set[int] = set()
+    total = None
+    for _ in range(100):
+        query = urllib.parse.urlencode({
+            "material_category": category, "limit": 100, "offset": len(rows)
+        })
+        page = read_json(f"{base}/api/market/catalog?{query}")
+        reported, items = page.get("total"), page.get("items")
+        if (
+            type(reported) is not int
+            or not 0 <= reported <= 10000
+            or (total is not None and reported != total)
+            or not isinstance(items, list)
+            or len(items) > 100
+            or len(rows) + len(items) > reported
+        ):
+            raise ValueError("invalid or changing catalog pagination")
+        total = reported
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError("invalid catalog product")
+            pkg_id, item_id = item.get("pkg_id"), item.get("id")
+            item_version = item.get("version")
+            if (
+                not isinstance(pkg_id, str) or not pkg_id.strip()
+                or pkg_id != pkg_id.strip() or pkg_id in rows
+                or type(item_id) is not int or item_id <= 0 or item_id in item_ids
+                or not isinstance(item_version, str) or not item_version.strip()
+                or item.get("material_category") != category
+                or item.get("product_type") != expected_type
+                or item.get("compliance_status") != "approved"
+            ):
+                raise ValueError("invalid, duplicate or misclassified catalog product")
+            rows[pkg_id] = {
+                "catalog_id": item_id, "market_version": item_version,
+                "product_type": expected_type,
+            }
+            item_ids.add(item_id)
+        if len(rows) == total:
+            return rows
+        if not items:
+            raise ValueError("catalog ended before its reported total")
+    raise ValueError("catalog pagination budget exhausted")
+
+
+def reconcile_public_inventory(
+    inventory: list[dict[str, str]], base: str, read_json: Callable[[str], dict[str, Any]]
+) -> dict[str, Any]:
+    """Produce a transient read-only receipt, never a second catalog or a publish matrix."""
+    from scripts.dev.publish_modstore import PublishError
+
+    parsed = urllib.parse.urlsplit(base)
+    if (
+        parsed.scheme != "https" or not parsed.hostname
+        or parsed.username or parsed.password or parsed.path not in ("", "/")
+        or parsed.query or parsed.fragment
+    ):
+        raise ValueError("catalog base must be an HTTPS origin")
+    base = base.rstrip("/")
+    catalog: dict[str, dict[str, Any]] = {}
+    categories: dict[str, dict[str, Any]] = {}
+    for category in ("mod_asset", "ai_employee"):
+        try:
+            found = read_public_category(base, category, read_json)
+        except (PublishError, ValueError):
+            categories[category] = {"state": "unknown"}
+            continue
+        if catalog.keys() & found.keys() or (
+            {row["catalog_id"] for row in catalog.values()}
+            & {row["catalog_id"] for row in found.values()}
+        ):
+            categories = {key: {"state": "unknown"} for key in ("mod_asset", "ai_employee")}
+            catalog = {}
+            break
+        categories[category] = {"state": "read", "count": len(found)}
+        catalog.update(found)
+    complete = all(
+        categories.get(key, {}).get("state") == "read"
+        for key in ("mod_asset", "ai_employee")
+    )
+    rows = []
+    for source in inventory:
+        item = catalog.get(source["id"])
+        if item is None:
+            status = "not_visible" if complete else "unknown"
+        elif source["artifact"] == "employee_pack" and item["product_type"] != "employee":
+            status = "category_mismatch"
+        elif item["market_version"] != source["version"]:
+            status = "different_version"
+        else:
+            status = "listed_exact" if complete else "observed_exact"
+        rows.append({**source, **(item or {}), "status": status})
+    return {"complete": complete, "categories": categories, "inventory": rows}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-sha", required=True)
@@ -250,12 +388,40 @@ def main() -> int:
     parser.add_argument("--base-sha", default="", help="Exact prior main SHA for push planning")
     parser.add_argument("--public-only", action="store_true")
     parser.add_argument("--plan-only", action="store_true", help="Discovery only; not release authorization")
+    parser.add_argument("--inventory-only", action="store_true", help="Reconcile all public canonical sources with the existing public catalog; never publish")
+    parser.add_argument("--catalog-base", default="", help="HTTPS origin for read-only inventory reconciliation")
     parser.add_argument("--wait-seconds", type=int, default=0)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     root = Path(run(Path.cwd(), "git", "rev-parse", "--show-toplevel"))
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository):
         raise ValueError("invalid repository")
+    if args.inventory_only:
+        if (
+            not args.plan_only or not args.public_only or not args.catalog_base
+            or args.mod_id or args.base_sha
+        ):
+            raise ValueError("inventory-only requires public-only, plan-only and catalog-base; no mod-id or base-sha")
+        from scripts.dev.publish_modstore import _request_json
+
+        report = reconcile_public_inventory(
+            public_inventory(root, args.source_sha),
+            args.catalog_base,
+            lambda url: _request_json(url, opener=urllib.request.urlopen, timeout=15),
+        )
+        receipt = {
+            "source_sha": args.source_sha, "plan_only": True, "inventory_only": True,
+            **report,
+        }
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(receipt, indent=2) + "\n")
+        print(json.dumps({
+            "inventory_only": True, "complete": report["complete"],
+            "source_count": len(report["inventory"]),
+        }))
+        return 0 if report["complete"] else 1
+    if args.catalog_base:
+        raise ValueError("catalog-base is only allowed for inventory-only")
     rows = discover(
         root,
         args.source_sha,
