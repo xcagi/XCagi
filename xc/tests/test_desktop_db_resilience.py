@@ -237,6 +237,78 @@ def test_recovery_failure_after_lock_acquisition_keeps_original_failure(tmp_path
     assert recover_if_corrupt(tmp_path)["action"] == "corrupt_no_backup"
 
 
+@pytest.mark.parametrize(
+    "stage", ["ok", "skipped", "restored", "check_unavailable", "corrupt_no_backup"]
+)
+def test_migration_unlock_error_preserves_recovery_outcome(tmp_path, monkeypatch, stage):
+    from app.desktop_runtime import migrate
+    from app.utils import process_lock
+
+    _reset_desktop_env(monkeypatch)
+    dirs = ensure_desktop_dirs(tmp_path)
+    db = dirs["data"] / "xcagi.db"
+    marker = tmp_path / "config" / "database-recovery-required"
+    corrupt = b"not a sqlite database file !!! corruption"
+
+    if stage in {"ok", "check_unavailable"}:
+        _create_test_db(db)
+        original = db.read_bytes()
+    elif stage in {"restored", "corrupt_no_backup"}:
+        db.write_bytes(corrupt)
+        if stage == "restored":
+            _create_test_db(dirs["backups"] / "xcagi-verified.db")
+
+    unlock = process_lock._unlock
+
+    def fail_migration_unlock(handle):
+        if Path(handle.name).name == migrate._MIGRATION_LOCK_NAME:
+            raise OSError("migration lock release unavailable")
+        unlock(handle)
+
+    def unavailable(_path):
+        raise PermissionError("health check unavailable")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(process_lock, "_unlock", fail_migration_unlock)
+        if stage == "check_unavailable":
+            fault.setattr(migrate, "_quick_check_ok", unavailable)
+        if stage == "corrupt_no_backup":
+            assert recover_if_corrupt(tmp_path)["action"] == "corrupt_no_backup"
+        else:
+            with pytest.raises(RuntimeError, match="database health check unavailable"):
+                configure_desktop_environment(tmp_path)
+            assert os.environ["XCAGI_DESKTOP_DB_RECOVERY"] == "check_unavailable"
+
+    evidence = list(dirs["data"].glob("xcagi.db.corrupt-*"))
+    if stage in {"restored", "corrupt_no_backup"}:
+        assert len(evidence) == 1
+        assert evidence[0].read_bytes() == corrupt
+    else:
+        assert not evidence
+
+    if stage == "corrupt_no_backup":
+        assert not db.exists()
+        assert marker.exists()
+        return
+
+    assert not marker.exists()
+    if stage == "skipped":
+        assert not db.exists()
+        assert recover_if_corrupt(tmp_path)["action"] == "skipped"
+    else:
+        if stage in {"ok", "check_unavailable"}:
+            assert db.read_bytes() == original
+        with closing(sqlite3.connect(db)) as verified:
+            assert verified.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
+                ("alice",), ("bob",),
+            ]
+            assert verified.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert recover_if_corrupt(tmp_path)["action"] == "ok"
+    configure_desktop_environment(tmp_path)
+    assert not marker.exists()
+    assert "XCAGI_DESKTOP_DB_RECOVERY" not in os.environ
+
+
 def test_recover_if_corrupt_recovers_from_backup(tmp_path, monkeypatch):
     """库损坏时能从最近的备份恢复。"""
     _reset_desktop_env(monkeypatch)
