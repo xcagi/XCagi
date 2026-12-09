@@ -5,18 +5,26 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from logging import Logger
+from typing import cast
 
 from sqlalchemy.engine import Connection, Engine
+
+from app.db.bootstrap.orm_tables import _serialized_schema_bind
 
 
 @contextmanager
 def _seed_transaction(real_engine: Engine) -> Iterator[Connection]:
-    """Take the SQLite write reservation before reading seed existence.
+    """Serialize default seeds before reading their existence.
 
     Separate read-then-insert transactions can both see an empty RBAC table,
     then race to insert identical unique permissions. Holding BEGIN IMMEDIATE
     through the read and the whole seed makes concurrent startup idempotent.
+    PostgreSQL shares the original schema advisory lock and bounded wait.
     """
+    if real_engine.dialect.name == "postgresql":
+        with _serialized_schema_bind(real_engine) as bind:
+            yield cast(Connection, bind)
+        return
     with real_engine.begin() as conn:
         if real_engine.dialect.name == "sqlite" and real_engine.url.database not in (
             None,

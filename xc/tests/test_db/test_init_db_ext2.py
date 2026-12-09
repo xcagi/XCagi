@@ -118,10 +118,12 @@ class TestEnsurePostgresqlAuthBootstrapDeep:
             patch("app.db.init_db._resolve_auth_bootstrap_engine", return_value=mock_engine),
             patch("sqlalchemy.inspect", side_effect=[mock_insp_1, mock_insp_2]),
             patch("app.db.init_db._seed_default_admin_user"),
+            patch("app.db.init_db._seed_postgresql_rbac_defaults") as rbac_seed,
         ):
             ensure_postgresql_auth_bootstrap(mock_engine)
             # users table created (1 begin call); sessions also created (1 begin call)
             assert mock_engine.begin.call_count >= 2
+            rbac_seed.assert_called_once_with(mock_engine)
 
     def test_creates_sessions_table_when_users_exists(self):
         from app.db.init_db import ensure_postgresql_auth_bootstrap
@@ -139,8 +141,10 @@ class TestEnsurePostgresqlAuthBootstrapDeep:
             patch("app.db.init_db._resolve_auth_bootstrap_engine", return_value=mock_engine),
             patch("sqlalchemy.inspect", side_effect=[mock_insp_1, mock_insp_2]),
             patch("app.db.init_db._seed_default_admin_user"),
+            patch("app.db.init_db._seed_postgresql_rbac_defaults") as rbac_seed,
         ):
             ensure_postgresql_auth_bootstrap(mock_engine)
+            rbac_seed.assert_called_once_with(mock_engine)
         # users already present (no users DDL), sessions missing -> exactly one
         # begin() for the CREATE TABLE sessions
         mock_engine.begin.assert_called_once()

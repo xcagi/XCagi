@@ -525,7 +525,11 @@ class TestServiceBridgeRespondRequestProcessing:
         mock_db = MagicMock()
         mock_req = MagicMock()
         mock_req.source_instance_name = "Test"
-        mock_req.to_dict.return_value = {"id": 1, "status": "processing"}
+        mock_req.to_dict.return_value = {
+            "id": 1,
+            "status": "processing",
+            "source_instance_name": "Test",
+        }
         mock_db.query.return_value.filter.return_value.first.return_value = mock_req
         body = ServiceRequestRespond(response="working on it", status="processing")
         with patch("app.fastapi_routes.service_bridge.get_db", return_value=_mock_db_ctx(mock_db)):
@@ -537,7 +541,11 @@ class TestServiceBridgeRespondRequestProcessing:
         mock_db = MagicMock()
         mock_req = MagicMock()
         mock_req.source_instance_name = "Test"
-        mock_req.to_dict.return_value = {"id": 1, "status": "closed"}
+        mock_req.to_dict.return_value = {
+            "id": 1,
+            "status": "closed",
+            "source_instance_name": "Test",
+        }
         mock_db.query.return_value.filter.return_value.first.return_value = mock_req
         body = ServiceRequestRespond(response="done", status="closed")
         with patch("app.fastapi_routes.service_bridge.get_db", return_value=_mock_db_ctx(mock_db)):

@@ -189,25 +189,34 @@ def test_construction_evidence_dedup_and_verification_gate(workspace):
 
 def test_renovation_revision_and_receipt_constraints(workspace):
     client, base, sections = workspace("装修设计")
-    designs, work, receipts = (base + "/" + key for key in (
-        "designs", "construction", "renovation_receipts"
-    ))
+    designs, work, receipts = (
+        base + "/" + key for key in ("designs", "construction", "renovation_receipts")
+    )
     design = new_record(sections["designs"], "D1", customer_ref="C1", site="S1", revision="V1")
     assert client.post(designs, json=design).status_code == 201
     assert client.post(designs, json={**design, "code": "DUP"}).status_code == 409
     assert client.post(designs, json=design).status_code == 201
-    assert client.post(designs, json=new_record(
-        sections["designs"], "D2", customer_ref="C1", site="S1", revision="V2"
-    )).status_code == 201
+    assert (
+        client.post(
+            designs,
+            json=new_record(sections["designs"], "D2", customer_ref="C1", site="S1", revision="V2"),
+        ).status_code
+        == 201
+    )
     for code in ("W1", "W2"):
-        assert client.post(work, json=new_record(
-            sections["construction"], code, design="D1"
-        )).status_code == 201
+        assert (
+            client.post(
+                work, json=new_record(sections["construction"], code, design="D1")
+            ).status_code
+            == 201
+        )
 
     def receipt(code, work_order, evidence_ref):
         return new_record(
-            sections["renovation_receipts"], code,
-            work_order=work_order, evidence_ref=evidence_ref,
+            sections["renovation_receipts"],
+            code,
+            work_order=work_order,
+            evidence_ref=evidence_ref,
         )
 
     def advance(url, code, revision):
@@ -230,4 +239,7 @@ def test_renovation_revision_and_receipt_constraints(workspace):
     reopened, _, _ = workspace("装修设计")
     assert len(reopened.get(designs).json()["records"]) == 2
     assert len(reopened.get(receipts).json()["records"]) == 3
-    assert next(row for row in reopened.get(work).json()["records"] if row["code"] == "W1")["stage"] == 2
+    assert (
+        next(row for row in reopened.get(work).json()["records"] if row["code"] == "W1")["stage"]
+        == 2
+    )
