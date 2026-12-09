@@ -579,12 +579,15 @@ class DatasetRetrieval:
                     "chunks": [],
                     "total": 0,
                 }
-            # Keep the document and its chunk references from the same snapshot.
-            # Do not copy unrelated documents or scan chunks for denied previews.
+            if state.chunks_by_document is None:
+                state.group_chunks()
+            # Take a self-consistent preview at this lock acquisition. Later
+            # renumbering, ACL updates and rebuilds can mutate the live objects.
+            document = replace(document, metadata=dict(document.metadata or {}))
             chunks = [
-                chunk
-                for chunk in state.chunks
-                if str((chunk.metadata or {}).get("document_id") or "") == doc_key
+                replace(chunk, metadata=dict(chunk.metadata or {}))
+                for chunk in state.chunks_by_document.get(doc_key, ())
+                if document_visible_to(chunk.metadata, access_context)
             ]
         can_manage = (
             (context := _coerce_access_context(access_context)) is not None
@@ -596,11 +599,7 @@ class DatasetRetrieval:
             is None
         )
         selected = sorted(
-            (
-                chunk
-                for chunk in chunks
-                if document_visible_to(chunk.metadata, access_context)
-            ),
+            chunks,
             key=lambda item: (item.char_start, item.chunk_index),
         )
         start = max(0, int(offset))
