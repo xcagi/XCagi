@@ -99,15 +99,54 @@ class CitationTracker:
 
     def format_for_prompt_with_count(self, *, max_chars: int = 3000) -> tuple[str, int]:
         """Return the prompt and number of evidence entries actually emitted."""
+        prompt, count, _, _ = self.format_for_prompt_with_stats(
+            max_chars=max_chars,
+            max_excerpt_chars=120,
+            max_source_chars=None,
+        )
+        return prompt, count
+
+    def format_for_prompt_with_stats(
+        self,
+        *,
+        max_chars: int = 3000,
+        max_excerpt_chars: int | None = 120,
+        max_source_chars: int | None = None,
+    ) -> tuple[str, int, int, bool]:
+        """Return (prompt, visible_count, emitted_excerpt_chars, was_truncated)."""
         if not self._chunks:
-            return "", 0
+            return "", 0, 0, False
+        budget = max(0, int(max_chars))
         lines = ["【参考资料】（请在回答中用 [1][2] 等标注来源）："]
+        current_len = len(lines[0])
+        emitted_excerpt_chars = 0
+        was_truncated = False
         for i, c in enumerate(self._chunks, start=1):
             src = c.source_url or (f"chunk_{c.chunk_index}" if c.chunk_index else "source")
+            if max_source_chars is not None and len(src) > max_source_chars:
+                src = src[: max(1, max_source_chars - 1)] + "…"
             page_info = f", 第{c.page}页" if c.page is not None else ""
-            excerpt = c.text[:120].replace("\n", " ")
-            line = f"  [{i}] {src}{page_info}: {excerpt}"
-            if len("\n".join([*lines, line])) > max(0, int(max_chars)):
+            raw_excerpt = c.text.replace("\n", " ")
+            excerpt = raw_excerpt
+            if max_excerpt_chars is not None and len(excerpt) > max_excerpt_chars:
+                excerpt = excerpt[:max_excerpt_chars]
+                was_truncated = True
+            prefix = f"  [{i}] {src}{page_info}: "
+            line = f"{prefix}{excerpt}"
+            next_len = current_len + 1 + len(line)
+            if next_len > budget:
+                avail = budget - current_len - 1 - len(prefix)
+                if max_excerpt_chars is None and avail >= 2 and len(excerpt) > avail:
+                    excerpt = excerpt[: avail - 1] + "…"
+                    line = f"{prefix}{excerpt}"
+                    lines.append(line)
+                    current_len += 1 + len(line)
+                    emitted_excerpt_chars += len(excerpt)
+                was_truncated = True
                 break
             lines.append(line)
-        return ("\n".join(lines) if len(lines) > 1 else "", len(lines) - 1)
+            current_len = next_len
+            emitted_excerpt_chars += len(excerpt)
+        if len(lines) <= 1:
+            return "", 0, 0, was_truncated or bool(self._chunks)
+        return "\n".join(lines), len(lines) - 1, emitted_excerpt_chars, was_truncated

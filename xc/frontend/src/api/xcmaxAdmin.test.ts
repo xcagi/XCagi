@@ -126,7 +126,7 @@ describe('xcmaxAdminApi', () => {
   it('checkDeployUpdates calls GET /api/xcmax/admin/deploy/check', async () => {
     await xcmaxAdminApi.checkDeployUpdates()
     const api = (await import('./core')).default
-    expect(api.get).toHaveBeenCalledWith('/api/xcmax/admin/deploy/check')
+    expect(api.get).toHaveBeenCalledWith('/api/xcmax/admin/deploy/check', {}, { signal: undefined, timeoutMs: 15_000, retry: false })
   })
 
   it('startDeployPush calls POST /api/xcmax/admin/deploy/push', async () => {
@@ -139,6 +139,6 @@ describe('xcmaxAdminApi', () => {
   it('getDeployJob calls GET with jobId', async () => {
     await xcmaxAdminApi.getDeployJob('job-123')
     const api = (await import('./core')).default
-    expect(api.get).toHaveBeenCalledWith('/api/xcmax/admin/deploy/jobs/job-123')
+    expect(api.get).toHaveBeenCalledWith('/api/xcmax/admin/deploy/jobs/job-123', {}, { signal: undefined, timeoutMs: 15_000, retry: false })
   })
 })
