@@ -4,28 +4,31 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px 8px;
+  min-width: 0;
+  max-width: 100%;
   margin-bottom: 10px;
 }
 
 .sidebar-status-mods-row .status-indicator {
   margin-bottom: 0;
-  flex-shrink: 0;
+  flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
 }
 
+/* 部署及授权状态共用徽标；空间不足时整条换行，文字仍可完整显示。 */
 .sidebar-update-chip {
-  display: inline-flex;
-  align-items: center;
-  max-width: 132px;
-  margin-left: 6px;
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
   padding: 2px 6px;
   border-radius: 4px;
   font-size: 10px;
   line-height: 1.35;
   font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   vertical-align: middle;
   border: 1px solid transparent;
 }

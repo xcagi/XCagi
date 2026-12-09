@@ -513,6 +513,7 @@ const ensureSidebarExpandedForTutorial = () => {
 
 const scheduleSidebarAutoCollapse = () => {
   clearSidebarCollapseTimer()
+  // The administrator needs a stable navigation surface across routes and idle periods.
   if (adminConsoleSpa || document.documentElement.classList.contains('xcagi-electron')) return
   if (isAnyTutorialActive.value) return
   if (!isSidebarFeatureEnabled.value || sidebarCollapsed.value) return
@@ -542,7 +543,7 @@ const onSidebarMouseEnter = () => {
 }
 
 const onHoverTriggerEnter = () => {
-  if (!isSidebarFeatureEnabled.value || !sidebarCollapsed.value) return
+  if (adminConsoleSpa || !isSidebarFeatureEnabled.value || !sidebarCollapsed.value) return
   clearSidebarHoverTimer()
   sidebarHoverTimer = window.setTimeout(() => {
     sidebarCollapsed.value = false
@@ -579,6 +580,7 @@ const onViewportChange = (event) => {
     stopSidebarResize()
     return
   }
+  if (adminConsoleSpa) restoreWorkspaceSidebarPreference()
   scheduleSidebarAutoCollapse()
 }
 
