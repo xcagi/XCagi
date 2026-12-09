@@ -162,9 +162,13 @@ def semantic_planning_messages(questions: list[str], *, capabilities: dict | Non
             "不默认安装行业或系统Mod；已被替换的需求保留原文但按最新约束执行，按最新预算、现有系统、优先级分阶段实施，"
             "逐步明确输入、动作、产出、验收、前置环节；按需列业务能力和员工岗位检索词，明确哪些能力复用现有系统、哪些需要扩展，而非编造商品。"
             "明确列出本方案实际选用的系统Mod、行业Mod、基础Mod和AI员工，不要只输出业务岗位名称。"
+            "员工选配须对应客户业务动作及产出。小X自身的选型、编方案和排期不需要给客户配置员工；"
+            "仅在客户有相应业务任务时推荐治理或能力评估岗位。"
             "search_terms中优先填写候选目录中实际对应的准确id（可同时选择多个同类Mod）或准确名称；"
             "对照standard_erp_capabilities，普通档案、单据和库存台账使用对应标准能力名称；"
             "候选模块或员工可覆盖的部分填写对应候选id，仅将剩余业务规则写成待核对的能力短语。"
+            "例如客户说WMS库存盘点，若目录列出了对应WMS候选，填写该候选的原始id，库存盘点写进工作动作。"
+            "客户明确要求使用目录中的具体员工时，保留该岗位的准确id。候选岗位的工作必须与客户需求相符。"
             "每个未被候选覆盖的必要业务能力仍须用具体短语单独列入search_terms，不要遗漏。"
             "现有轻量ERP能够覆盖的采购、销售、客户、供应商、基础库存不必重复购买；仅为实际业务缺口选专业系统。"
             "不得编造商品id；没有候选时只列真实业务能力短语，在action中说明拟实施方式。"
@@ -617,7 +621,11 @@ def _public_manifest_costs(db, manifest: dict, requirements: str, *, candidates=
         from modstore_server.solution_capabilities import public_planning_catalog
 
         candidates, _ = public_planning_catalog(db)
-    return lines, product_lines, _configuration_lines(manifest, selected, pins, candidates=candidates)
+    original = requirements.split("\n" + _PLAN_STEPS + "\n", 1)[0]
+    customer_text = "\n".join(line for line in original.splitlines() if line.startswith("> "))
+    return lines, product_lines, _configuration_lines(
+        manifest, selected, pins, candidates=candidates, customer_text=customer_text,
+    )
 
 
 def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
