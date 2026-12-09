@@ -6,12 +6,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests.fixtures.industry_entry import installed_entry
-
 from app.infrastructure.auth import dependencies
 from app.infrastructure.mods.mod_auth import ModContext
 from app.mod_sdk import construction_business, owner_workspace
 from app.mod_sdk.industry_seed import industry_mod_id_for
+from tests.fixtures.industry_entry import installed_entry
 
 ROOT = Path(__file__).resolve().parents[1]
 # Ancestors use their existing IDs. The final two nodes are the business record and its evidence.
@@ -73,6 +72,9 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
     # A second job and its successfully verified evidence cannot satisfy the first.
     assert client.post(work_url, json=new_record(sections[current], "OTHER")).status_code == 201
     assert client.post(receipt_url, json=new_record(sections[receipts], "R-OTHER", **{link: "OTHER"})).status_code == 201
+    if industry == "建筑工程":
+        assert advance(receipts, "R-OTHER", 1).status_code == 409
+        assert advance(current, "OTHER", 1).status_code == 200
     assert advance(receipts, "R-OTHER", 1).status_code == 200
     assert advance(current, current, 1).status_code == 200
     assert advance(current, current, 2).status_code == 409
@@ -98,7 +100,8 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
         parent = chain[-3]
         assert advance(parent, parent, 1).status_code == 200
         assert advance(parent, parent, 2).status_code == 409  # OTHER is still outstanding.
-        assert advance(current, "OTHER", 1).status_code == 200
+        if industry != "建筑工程":
+            assert advance(current, "OTHER", 1).status_code == 200
         assert advance(current, "OTHER", 2).status_code == 200
         assert advance(parent, parent, 2).status_code == 200
         assert client.post(work_url, json=new_record(sections[current], "LATE")).status_code == 409
@@ -119,3 +122,31 @@ def test_project_dates_allow_one_day_and_reject_inverted_period(workspace):
     end = url + "/projects/advance"
     assert client.patch(end, json={"revision": 1}).status_code == 200
     assert client.patch(end, json={"revision": 2}).status_code == 409
+
+def test_construction_evidence_dedup_and_verification_gate(workspace):
+    client, base, sections = workspace("建筑工程")
+    assert client.post(base + "/projects", json=new_record(sections["projects"])).status_code == 201
+    work_url, receipt_url = base + "/construction", base + "/construction_receipts"
+    for code in ("W1", "W2"):
+        assert client.post(work_url, json=new_record(sections["construction"], code)).status_code == 201
+    receipt = new_record(sections["construction_receipts"], "R1", work_order="W1", evidence_ref="E1")
+    original = client.post(receipt_url, json=receipt)
+    assert original.status_code == 201
+    assert client.post(receipt_url, json=receipt).json() == original.json()
+    assert client.post(receipt_url, json={**receipt, "code": "DUP"}).status_code == 409
+    assert client.patch(receipt_url + "/R1/advance", json={"revision": 1}).status_code == 409
+    assert client.get(receipt_url).json()["records"][0]["revision"] == 1
+    assert client.post(receipt_url, json=new_record(
+        sections["construction_receipts"], "R2", work_order="W1", evidence_ref="E2"
+    )).status_code == 201
+    assert client.post(receipt_url, json=new_record(
+        sections["construction_receipts"], "R3", work_order="W2", evidence_ref="E1"
+    )).status_code == 201
+    assert client.patch(work_url + "/W1/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(receipt_url + "/R1/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(work_url + "/W1/advance", json={"revision": 2}).status_code == 409
+    assert client.patch(receipt_url + "/R2/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(work_url + "/W1/advance", json={"revision": 2}).status_code == 200
+    assert client.post(receipt_url, json=receipt).json()["stage"] == 1
+    reopened, _, _ = workspace("建筑工程")
+    assert len(reopened.get(receipt_url).json()["records"]) == 3
