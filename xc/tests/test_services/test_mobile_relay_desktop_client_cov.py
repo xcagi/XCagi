@@ -272,8 +272,11 @@ class TestStartPoller:
 
 
 class TestStopPoller:
+    @pytest.fixture(autouse=True)
+    def isolated_stop_event(self, monkeypatch):
+        monkeypatch.setattr(_module, "_STOP_EVENT", threading.Event())
+
     def test_sets_stop_event(self):
-        _module._STOP_EVENT.clear()
         stop_desktop_relay_poller()
         assert _module._STOP_EVENT.is_set()
 
