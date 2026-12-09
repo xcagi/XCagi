@@ -1,12 +1,19 @@
 """Bounded ACK observations must reach older requests without replaying writes."""
 
+import json
 import sqlite3
 from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
+from app.application.codex_super_employee_service import CodexSuperEmployeeService
 from app.application.super_employee.messages import MessageSynchronizer
+from app.application.super_employee.profiles import CODEX_PROFILE
+from app.application.super_employee_service import SuperEmployeeService
 from app.domain.super_employee import DISPATCHER_MESSAGE_KIND
 from app.infrastructure.persistence.super_employee_history_index import HistoryIndex, RecoveryRows
 
@@ -129,3 +136,143 @@ def test_fallback_cursors_are_isolated_by_history_path_and_owner(tmp_path):
     assert round_ids("b", 7) == first
     assert round_ids("a", 8) == first
     assert round_ids("a", 7) == [1]
+
+
+@pytest.mark.parametrize(
+    "status,flag,remote,expected",
+    [
+        ("dispatch_pending", True, "completed", "dispatch_pending"),
+        ("dispatch_pending", True, "merged", "dispatch_pending"),
+        ("dispatch_pending", False, "completed", "dispatch_pending"),
+        ("dispatch_unknown", True, "completed", "dispatch_unknown"),
+        ("dispatch_unknown", False, "merged", "dispatch_unknown"),
+        ("dispatching", False, "completed", "dispatch_unknown"),
+        ("running", True, "completed", "dispatch_unknown"),
+        ("running", False, "completed", "completed"),
+        ("running", False, "merged", "merged"),
+        ("running", False, "failed", "failed"),
+    ],
+)
+def test_remote_parent_cannot_complete_unconfirmed_original_request(
+    tmp_path, status, flag, remote, expected
+):
+    service = SuperEmployeeService(CODEX_PROFILE, storage_root=tmp_path)
+    row = {
+        **_row("original", status=status),
+        "task_id": "task-original",
+        "reconciliation_required": flag,
+        "body": "old",
+    }
+    task = {"id": "task-original", "status": remote}
+    assert service._sync.refresh_dispatcher_row(row, task)
+    assert row["status"] == expected
+    assert row["task_status"] == remote
+    if expected == "dispatch_pending":
+        assert "部分设备尚未派发" in row["body"]
+    elif expected == "dispatch_unknown":
+        assert "待核对" in row["body"]
+    else:
+        assert row["body"] == service._sync.para_task_status_reply(task)
+    assert row["reconciliation_required"] is flag
+    assert row["user_id"] == 7 and row["dispatch_request_id"] == "original"
+    assert not service._sync.refresh_dispatcher_row(row, task)
+
+
+@pytest.mark.parametrize("status", ["dispatch_pending", "dispatch_unknown", "running"])
+def test_original_indexed_history_preserves_dispatch_state_after_real_http_read(
+    tmp_path, monkeypatch, status
+):
+    calls = []
+    task = {
+        "id": "task-original",
+        "status": "completed",
+        "subtasks": [{"id": "sub-first", "status": "completed", "device_id": "first"}],
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append((self.command, self.path, self.headers.get("Authorization")))
+            body = json.dumps({"task": task}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            calls.append((self.command, self.path, self.headers.get("Authorization")))
+            self.send_error(405)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv(
+        "XCMAX_CODEX_SUPER_EMPLOYEE_PARA_API_URL", f"http://127.0.0.1:{server.server_port}"
+    )
+    monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_PARA_TOKEN", "synthetic-history-token")
+
+    def fresh_service():
+        return CodexSuperEmployeeService(
+            storage_root=tmp_path,
+            http_client_factory=lambda: httpx.Client(trust_env=False),
+        )
+
+    service = fresh_service()
+    original = service._messages.message_row(
+        user_id=7,
+        role="system",
+        body="original dispatch receipt",
+        created_at="2026-12-09T00:00:00Z",
+        request_id="original-request",
+        status=status,
+        extra={
+            "kind": DISPATCHER_MESSAGE_KIND,
+            "dispatcher": "para_api",
+            "task_id": "task-original",
+            "reconciliation_required": status != "running",
+        },
+    )
+    foreign = {**original, "id": "foreign", "user_id": 8, "task_id": "foreign-task"}
+    service._messages.append_messages([original, foreign])
+    observed = []
+    try:
+        for _ in range(2):
+            service = fresh_service()
+            synchronize = service._sync.sync_para_task_updates
+
+            def observe(*, user_id, rows):
+                observed.append(isinstance(rows, RecoveryRows))
+                return synchronize(user_id=user_id, rows=rows)
+
+            monkeypatch.setattr(service._sync, "sync_para_task_updates", observe)
+            page = service.list_messages(user_id=7)
+            row = next(item for item in page if item["kind"] == DISPATCHER_MESSAGE_KIND)
+            expected = "completed" if status == "running" else status
+            assert row["status"] == expected
+            assert row["task_status"] == "completed"
+            assert row["dispatch_request_id"] == "original-request"
+            if status == "dispatch_pending":
+                assert "部分设备尚未派发" in row["body"]
+            elif status == "dispatch_unknown":
+                assert "待核对" in row["body"]
+            else:
+                assert "任务已完成" in row["body"]
+            results = [item for item in page if item["kind"] == CODEX_PROFILE.result_kind]
+            assert len(results) == 1 and results[0]["status"] == "completed"
+            rows = service._messages.read_all_message_rows()
+            assert next(item for item in rows if item["user_id"] == 8) == foreign
+            assert len(rows) == 3
+            assert not list(service._messages.outbox_dir.glob("*.json"))
+        # Fully terminal history is served from the original index without another sync.
+        assert observed == ([True] if status == "running" else [True, True])
+        assert calls and all(
+            call == ("GET", "/api/tasks/task-original", "Bearer synthetic-history-token")
+            for call in calls
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

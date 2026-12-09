@@ -431,6 +431,32 @@ class RoutingScope:
     mod_id: str
 
 
+def _route_setup_unavailable(settings: RuntimeSettings, attempt: dict[str, Any]) -> bool:
+    """Exclude a bound failed setup without resolving or replaying its original request."""
+    route = settings.route
+    assert route is not None
+    if (
+        attempt.get("route_identity") != route.identity
+        or attempt.get("host_identity") != qualification_host_identity()
+    ):
+        return False
+    # The journal belongs to this account, model configuration and host. A pending
+    # qualification request is not a business run, and excluding its route from
+    # NEW tasks neither proves its outcome nor releases its original wallet hold.
+    return bool(attempt.get("pending_request_id")) or (
+        attempt.get("state") == "failed"
+        and attempt.get("error_code")
+        in {
+            "runtime_model_quota_exhausted",
+            "runtime_model_request_conflict",
+            "runtime_model_rate_limited",
+            "runtime_model_gateway_unavailable",
+            "runtime_qualification_receipt_pending",
+            "runtime_qualification_receipt_unknown",
+        }
+    )
+
+
 def account_task_routes(
     owner: str,
     settings: RuntimeSettings,
@@ -487,10 +513,12 @@ def account_task_routes(
                 candidate.require_capabilities(routing_request.required_capabilities)
             assert candidate.qualification_file is not None
             attempt_path = candidate.qualification_file.with_name("setup-attempt.json")
-            if attempt_path.exists() and qualification_refresh_due(
-                read_qualification_attempt(attempt_path, candidate.qualification_file)
-            ):
-                continue
+            if attempt_path.exists():
+                attempt = read_qualification_attempt(attempt_path, candidate.qualification_file)
+                if _route_setup_unavailable(candidate, attempt) or qualification_refresh_due(
+                    attempt
+                ):
+                    continue
             try:
                 replace(settings, authorized_fallbacks=(*primary_fallbacks, candidate))
                 primary_fallbacks.append(candidate)
@@ -508,28 +536,18 @@ def account_task_routes(
             break
     if not fallbacks:
         return settings
-    try:
-        settings.require_qualified()
-    except RuntimePolicyError:
-        attempt = read_qualification_attempt(
-            settings.qualification_file.with_name("setup-attempt.json"), settings.qualification_file
-        )
-        if not (
-            attempt.get("state") == "failed"
-            and attempt.get("route_identity") == route.identity
-            and attempt.get("host_identity") == qualification_host_identity()
-            and attempt.get("error_code")
-            in {
-                "runtime_model_quota_exhausted",
-                "runtime_model_request_conflict",
-                "runtime_model_rate_limited",
-                "runtime_model_gateway_unavailable",
-            }
-        ):
-            return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
-        # A confirmed refusal removes only the unqualified primary from this new task.
+    attempt = read_qualification_attempt(
+        settings.qualification_file.with_name("setup-attempt.json"), settings.qualification_file
+    )
+    if _route_setup_unavailable(settings, attempt):
+        # Even a previous PASS cannot make a currently unsettled setup healthy.
+        # Only the candidate list for this independent new task changes.
         candidates = fallbacks
     else:
+        try:
+            settings.require_qualified()
+        except RuntimePolicyError:
+            return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
         if routing_request is None:
             return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
         candidates = [settings, *fallbacks]

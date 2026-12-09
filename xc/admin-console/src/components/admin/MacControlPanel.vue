@@ -28,7 +28,12 @@
       <p v-for="sub in selected.execution.subtasks || []" :key="sub.id">{{ sub.device_name }} · {{ statusLabel(sub.status) }}</p>
       <section v-if="selected.execution.reports?.length"><h4>执行器答复与证据</h4><details v-for="report in selected.execution.reports.filter(r => r.report)" :key="report.event_id"><summary>{{ report.received_at }} · {{ report.applied ? '当前尝试' : '历史回执' }}</summary><pre class="report">{{ report.report }}</pre></details></section>
       <section v-if="selected.facts"><h4>客户工单事实</h4><p>读取时间：{{ stamp(selected.facts.observed_at) }}</p><article v-for="ticket in selected.facts.tickets" :key="ticket.id"><p v-if="ticket.error">工单 {{ ticket.id }}：证据读取失败，状态待核实。</p><p v-else>{{ ticket.title }} · 工单：{{ statusLabel(ticket.status) }} · 交付阶段：{{ ticket.resolution.state || '待核对' }} · 安装回执 {{ ticket.receipt_counts.install_receipts }} 条</p><p v-if="!ticket.error && ticket.delivery_verification">客户验收：{{ ticket.delivery_verification.customer_acceptance === 'accepted' ? '已确认' : '待确认' }} · 运行与业务证据：{{ ticket.delivery_verification.runtime_business_verified ? '已核验' : '尚未齐全' }} · 交付：{{ ticket.delivery_verification.completed ? '业务系统已完成交付' : '尚未完成闭环' }}</p><small v-for="receipt in ticket.delivery_verification?.receipts || []" :key="receipt.receipt_id">回执 {{ receipt.receipt_id }} · {{ receipt.stage }} · 版本 {{ receipt.version }} · 宿主提交 {{ receipt.host_sha || '未提供' }}</small></article></section>
-      <details><summary>任务事件（{{ events.length }}）</summary><ol><li v-for="event in events" :key="event.id">{{ stamp(event.created_at) }} · {{ label(event.state) }}</li></ol></details><button v-if="!['execution_completed', 'failed', 'cancelled'].includes(selected.state)" @click="cancel">请求取消</button>
+      <details class="task-events"><summary>任务事件（本批 {{ events.length }} 条）</summary>
+        <DataTable :key="selected.id + ':' + (events[0]?.id || 0)" :columns="eventColumns" :data="events" :loading="eventLoading" :has-more="false" height="360px">
+          <template #cell-created_at="{ value }">{{ stamp(value) }}</template><template #cell-state="{ value }">{{ label(value) }}</template>
+        </DataTable>
+        <nav aria-label="任务事件历史"><button :disabled="eventLoading || !eventHasPrevious" @click="inspect(selected.id, 'previous')">较早事件</button><span>按批查看完整任务历史</span><button :disabled="eventLoading || !eventHasMore" @click="inspect(selected.id, 'next')">后续事件</button></nav>
+      </details><button v-if="!['execution_completed', 'failed', 'cancelled'].includes(selected.state)" @click="cancel">请求取消</button>
     </article>
   </section>
 </template>
@@ -38,12 +43,15 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watc
 import { getApiBase } from '@/utils/apiBase'
 import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import { statusLabel } from '../../utils/statusLabel'
-import { cancelTask, lookupControlRequest, readFleet, readTask, readTasks, submitControlTask, type ControlTask, type Fleet } from '../../../../frontend/src/api/macControl'
+import DataTable from '../../../../frontend/src/components/DataTable.vue'
+import { cancelTask, lookupControlRequest, readFleet, readTask, readTasks, submitControlTask, type ControlEvent, type ControlTask, type Fleet } from '../../../../frontend/src/api/macControl'
 
 const fleet = ref<Fleet | null>(null)
 const tasks = ref<ControlTask[]>([])
 const selected = ref<ControlTask | null>(null)
-const events = ref<Array<{ id: number; state: string; created_at: number }>>([])
+const events = ref<ControlEvent[]>([])
+const eventColumns = [{ key: 'created_at', label: '时间' }, { key: 'state', label: '状态' }]
+const eventHasPrevious = ref(false), eventHasMore = ref(false), eventLoading = ref(false)
 const draft = ref(''), target = ref('mac'), mode = ref('review'), error = ref('')
 const ticketId = ref('')
 const verifyWindows = ref(false)
@@ -69,6 +77,7 @@ function cancelReadObservation() {
   detailController = undefined
   detailRequest++
   loading.value = false
+  eventLoading.value = false
 }
 function resumeObservation() {
   const resumed = !observing
@@ -107,7 +116,7 @@ async function refresh() {
     fleet.value = f
     tasks.value = t.tasks
     error.value = ''
-    if (selected.value) await inspect(selected.value.id)
+    if (selected.value && !eventLoading.value) await inspect(selected.value.id)
   } catch (e) {
     if (current === generation && observing && refreshController === controller && !controller.signal.aborted) error.value = e instanceof Error ? e.message : '读取失败'
   } finally {
@@ -118,29 +127,59 @@ async function refresh() {
     }
   }
 }
-async function inspect(id: string) {
+function resetEvents() {
+  events.value = []
+  eventHasPrevious.value = false
+  eventHasMore.value = false
+}
+async function inspect(id: string, direction: 'refresh' | 'previous' | 'next' = 'refresh') {
   if (!observing || !pendingStorage.value) return
   detailController?.abort()
   const controller = new AbortController()
   detailController = controller
   const request = ++detailRequest
-  let accumulated = selected.value?.id === id ? [...events.value] : []
+  const sameTask = selected.value?.id === id
+  const existing = sameTask ? events.value : []
+  const replace = !sameTask || direction !== 'refresh'
+  const before = sameTask && direction === 'previous' ? existing[0]?.id : undefined
+  const after = sameTask && direction !== 'previous' ? existing.at(-1)?.id || 0 : 0
+  eventLoading.value = true
   try {
-    for (let page = 0; page < 5; page++) {
-      const after = accumulated.at(-1)?.id || 0
-      const detail = await readTask(id, after, controller.signal)
-      if (request !== detailRequest || !observing || controller.signal.aborted) return
-      selected.value = detail.task
-      const known = new Set(accumulated.map(event => event.id))
-      accumulated = [...accumulated, ...detail.events.filter(event => !known.has(event.id))]
-      events.value = accumulated
-      if (detail.events.length < 200 || accumulated.at(-1)?.id === after) break
+    const detail = await readTask(id, after, controller.signal, before)
+    if (request !== detailRequest || !observing || controller.signal.aborted) return
+    selected.value = detail.task
+    const additions: ControlEvent[] = []
+    if (detail.events.length) {
+      const known = new Set(replace ? [] : existing.map(event => event.id))
+      for (const event of detail.events) {
+        if ((!replace && event.id <= after) || known.has(event.id)) continue
+        known.add(event.id)
+        additions.push(event)
+      }
     }
+    if (replace) {
+      if (detail.events.length || !sameTask) {
+        events.value = additions.slice(0, 200)
+        eventHasPrevious.value = detail.has_previous ?? (sameTask && direction === 'next')
+        eventHasMore.value = detail.has_more ?? detail.events.length === 200
+      } else if (direction === 'next') eventHasMore.value = false
+      else eventHasPrevious.value = false
+    } else if (detail.events.length) {
+      const capacity = 200 - existing.length
+      if (capacity > 0 && additions.length) events.value = [...existing, ...additions.slice(0, capacity)]
+      eventHasMore.value = additions.length > capacity || detail.has_more === true
+    } else {
+      eventHasMore.value = false
+    }
+    error.value = ''
   }
   catch (e) { if (request === detailRequest && observing && !controller.signal.aborted) error.value = e instanceof Error ? e.message : '读取任务失败' }
   finally {
     controller.abort()
-    if (detailController === controller) detailController = undefined
+    if (detailController === controller) {
+      detailController = undefined
+      eventLoading.value = false
+    }
   }
 }
 async function recoverRequest() {
@@ -160,7 +199,7 @@ async function recoverRequest() {
     }
     detailRequest++
     selected.value = task
-    events.value = []
+    resetEvents()
     if (draft.value.trim() === original.text && target.value === original.target && mode.value === original.mode &&
         String(ticketId.value || '') === String(original.ticketId || '') && Boolean(verifyWindows.value) === Boolean(original.verifyWindows)) {
       draft.value = ''
@@ -194,7 +233,7 @@ async function submit() {
       throw new Error('宿主未返回任务编号，请用原请求核对受理结果')
     }
     detailRequest++
-    events.value = []
+    resetEvents()
     selected.value = result.task
     draft.value = ''
     pending.value = null
@@ -222,7 +261,7 @@ watch(pendingStorage, storageKey => {
   fleet.value = null
   tasks.value = []
   selected.value = null
-  events.value = []
+  resetEvents()
   pending.value = null
   draft.value = ''
   error.value = ''

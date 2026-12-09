@@ -23,10 +23,14 @@ export interface EmployeeStatusResponse extends Record<string, unknown> {
 
 export const employees = {
   listEmployees: () => req<EmployeeRow[]>('/api/employees/'),
-  getEmployeeStatus: (employeeId: string) => req<EmployeeStatusResponse>(`/api/employees/${encodeURIComponent(employeeId)}/status`),
-  getEmployeeManifest: async (employeeId: string): Promise<EmployeeManifestResponse> => {
+  getEmployeeStatus: (employeeId: string, options?: Pick<RequestInit, 'signal'>) => {
+    const path = `/api/employees/${encodeURIComponent(employeeId)}/status`
+    return options ? req<EmployeeStatusResponse>(path, options) : req<EmployeeStatusResponse>(path)
+  },
+  getEmployeeManifest: async (employeeId: string, options?: Pick<RequestInit, 'signal'>): Promise<EmployeeManifestResponse> => {
     try {
-      return await req<EmployeeManifestResponse>(`/api/employees/${encodeURIComponent(employeeId)}/manifest`)
+      const path = `/api/employees/${encodeURIComponent(employeeId)}/manifest`
+      return await (options ? req<EmployeeManifestResponse>(path, options) : req<EmployeeManifestResponse>(path))
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e || '')
       if (msg.includes('404') || msg.includes('不存在') || msg.includes('Not Found')) {

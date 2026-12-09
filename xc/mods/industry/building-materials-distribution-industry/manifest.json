@@ -1,7 +1,7 @@
 {
   "id": "building-materials-distribution-industry",
   "name": "建材家居流通行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "建材家居流通行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
   "primary": false,
@@ -223,7 +223,13 @@
             "label": "凭据日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "delivery",
+          "evidence_ref"
+        ],
+        "verify_parent_started": "delivery",
+        "allow_cancel_booking": true
       }
     ]
   },

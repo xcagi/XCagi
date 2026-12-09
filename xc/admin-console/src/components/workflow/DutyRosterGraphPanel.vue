@@ -222,7 +222,9 @@ const {
 } = core
 const gov = useDutyLoopGovernance(state, core)
 const { loopStatusLabel } = gov
-const diag = useDutyLoopDiagnosis(state, core, gov, { load })
+const diag = useDutyLoopDiagnosis(state, core, gov, {
+  load: async () => { if (isInlineLayout.value || props.open) await load() },
+})
 const { loopParticipantList, selectedLoopParticipant, selectedLoopTimelineSummary, selectedLoopContext } = diag
 const allhands = useDutyAllHands(state, panels, { focusEmployee })
 const {

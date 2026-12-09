@@ -24,6 +24,20 @@ describe('employees api', () => {
     expect(req).toHaveBeenCalledWith('/api/employees/emp%2F1/status')
   })
 
+  it.each(['Status', 'Manifest'] as const)('forwards the same %s observation signal', async resource => {
+    vi.mocked(req).mockResolvedValue({})
+    const options = { signal: new AbortController().signal }
+    await employees[`getEmployee${resource}`]('emp/1', options)
+    expect(req).toHaveBeenCalledWith(`/api/employees/emp%2F1/${resource.toLowerCase()}`, options)
+    expect(vi.mocked(req).mock.calls.at(-1)?.[1]).toBe(options)
+  })
+
+  it('does not convert a cancelled manifest read into a missing employee fallback', async () => {
+    const failure = new DOMException('Observation stopped', 'AbortError')
+    vi.mocked(req).mockRejectedValue(failure)
+    await expect(employees.getEmployeeManifest('emp1', { signal: new AbortController().signal })).rejects.toBe(failure)
+  })
+
   it('getEmployeeManifest returns manifest on success', async () => {
     vi.mocked(req).mockResolvedValue({
       pack_id: 'emp1',
