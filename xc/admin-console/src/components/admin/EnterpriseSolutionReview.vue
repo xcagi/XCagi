@@ -11,6 +11,12 @@
       <template v-if="record.reception?.requirements">
         <p>原需求</p><p class="multiline">{{ record.reception.requirements }}</p>
       </template>
+      <details v-if="record.reception?.confirmed_questionnaire && Object.keys(record.reception.confirmed_questionnaire).length">
+        <summary>客户提交的业务问卷</summary>
+        <dl><template v-for="(value, field) in record.reception.confirmed_questionnaire" :key="field">
+          <dt>{{ field }}</dt><dd class="multiline">{{ value }}</dd>
+        </template></dl>
+      </details>
       <template v-if="record.reception?.review">
         <p>生态伙伴评估</p>
         <p class="multiline">{{ record.reception.review.scope }}</p>
@@ -56,7 +62,7 @@ type Review = {
   manifest_draft_error?: string
   target?: { market_user_id: number; enterprise_subject_id: string; enterprise_legal_name: string }
   reception?: {
-    status?: string; message?: string; requirements?: string; partner_run_id?: string
+    status?: string; message?: string; requirements?: string; confirmed_questionnaire?: Record<string, string>; partner_run_id?: string
     review?: { scope?: string; acceptance?: string; dependencies?: string }
   }
 }

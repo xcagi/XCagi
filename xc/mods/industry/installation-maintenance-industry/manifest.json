@@ -1,7 +1,7 @@
 {
   "id": "installation-maintenance-industry",
   "name": "工程安装维保行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "工程安装维保行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
   "primary": false,
@@ -92,6 +92,9 @@
             "field": "equipment",
             "optional": true
           }
+        ],
+        "unique_fields": [
+          "serial"
         ]
       },
       {
@@ -192,6 +195,12 @@
             "label": "处理方案",
             "type": "text"
           }
+        ],
+        "complete_with": [
+          {
+            "section": "repair_receipts",
+            "field": "repair_order"
+          }
         ]
       },
       {
@@ -224,6 +233,51 @@
             "label": "凭据日期",
             "type": "date"
           }
+        ],
+        "unique_fields": [
+          "install_order",
+          "evidence_ref"
+        ]
+      },
+      {
+        "id": "repair_receipts",
+        "label": "维修复验凭据",
+        "states": [
+          "待核对",
+          "已核对"
+        ],
+        "fields": [
+          {
+            "key": "repair_order",
+            "label": "维修工单编号",
+            "type": "text",
+            "ref": "repairs",
+            "requires_open": true
+          },
+          {
+            "key": "evidence_ref",
+            "label": "原始复验凭据编号",
+            "type": "text"
+          },
+          {
+            "key": "verification",
+            "label": "复验合格依据",
+            "type": "text"
+          },
+          {
+            "key": "reviewer",
+            "label": "核对人代号",
+            "type": "text"
+          },
+          {
+            "key": "recorded",
+            "label": "凭据日期",
+            "type": "date"
+          }
+        ],
+        "unique_fields": [
+          "repair_order",
+          "evidence_ref"
         ]
       }
     ]

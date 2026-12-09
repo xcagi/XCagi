@@ -431,6 +431,17 @@ def test_public_reception_and_advisor_have_distinct_consultation_roles():
     advisor = xiaoc_system_prompt(mode="corp_advisor")
     for expected in ("带着需求找小X", "/solutions.html#online-consultation", "不要强制跳转", "售后问题"):
         assert expected in reception
+    for expected in (
+        "先接住访客刚说的具体事情",
+        "答完不要只甩链接",
+        "不要套用示例中访客没说过的事实",
+        "访客自行发送",
+        "不为推销而追问",
+    ):
+        assert expected in reception
+        assert expected not in advisor
+    assert "最多问一个必要问题" in reception
+    assert "最多问一个必要问题" in advisor
     for expected in ("每轮最多问一个必要问题", "最小合适路径", "当前核实的公开目录", "验收方式", "停止销售引导"):
         assert expected in advisor
     for mode in ("corp", "corp_advisor"):

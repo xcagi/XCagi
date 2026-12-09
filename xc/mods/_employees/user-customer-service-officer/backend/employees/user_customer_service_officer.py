@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Dict, Optional
 
 
@@ -83,6 +85,13 @@ def run(payload: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     sources = (
         ticket.get("knowledge_sources") if isinstance(ticket.get("knowledge_sources"), list) else []
     )
+    reviewed = {}
+    if action == "audit_ticket_grounding" and "confirmed_questionnaire" in ticket:
+        questionnaire = ticket["confirmed_questionnaire"]
+        if not isinstance(questionnaire, dict) or not all(isinstance(v, str) for v in questionnaire.values()):
+            return _failed("问卷业务字段无效", "invalid_solution_intake")
+        encoded = json.dumps(questionnaire, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        reviewed["questionnaire_sha256"] = hashlib.sha256(encoded).hexdigest()
     issues: list[dict[str, str]] = []
     if not ticket_id or not issue:
         issues.append({"code": "missing_ticket_context", "path": "ticket"})
@@ -101,10 +110,12 @@ def run(payload: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         "ticket_id": ticket_id,
         "severity": severity,
         "grounded_source_count": len(sources),
+        **reviewed,
         "issues": issues,
         "ready_for_response_draft": not issues,
         "evidence": (
             ["input.ticket.issue", "input.ticket.knowledge_sources"]
+            + (["input.ticket.confirmed_questionnaire"] if reviewed else [])
             if isinstance((payload or {}).get("ticket"), dict)
             else ["input.incident_or_customer_ticket"]
         ),

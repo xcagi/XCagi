@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { renderMarkdown, stripInternalMarkers } from './lightMarkdown'
+import { renderMarkdown, streamingMarkdownSource, stripInternalMarkers } from './lightMarkdown'
 
 describe('lightMarkdown.renderMarkdown', () => {
   it('keeps original code and entity text at the HTML output boundary', () => {
@@ -198,5 +198,27 @@ describe('lightMarkdown.stripInternalMarkers', () => {
     const out = stripInternalMarkers('摘要<<<PLAN_OPTIONS>>')
     expect(out).toBe('摘要')
     expect(out).not.toContain('PLAN_OPTIONS')
+  })
+})
+
+describe('streaming Markdown preview', () => {
+  it('buffers incomplete syntax and renders complete price lines immediately', () => {
+    const raw = '## 当前官方收费与服务边界\n\n- **软件许可：¥3,000** [购买](/pricing.html)'
+    for (let i = 1; i <= raw.length; i++) {
+      const doc = new DOMParser().parseFromString(renderMarkdown(streamingMarkdownSource(raw.slice(0, i))), 'text/html')
+      expect(doc.body.textContent).not.toMatch(/##|\*\*|\[购买|\/pricing\.html/)
+    }
+    const html = renderMarkdown(streamingMarkdownSource(raw))
+    expect(html).toContain('<h2')
+    expect(html).toContain('<li')
+    expect(html).toContain('<strong>软件许可：¥3,000</strong>')
+    expect(html).toContain('href="/pricing.html"')
+  })
+  it('keeps ordinary text live, and waits for an unfinished code fence', () => {
+    expect(streamingMarkdownSource('普通咨询文字')).toBe('普通咨询文字')
+    const fence = String.fromCharCode(96).repeat(3)
+    expect(streamingMarkdownSource('前文\n' + fence + 'ts\n**literal')).toBe('前文')
+    const closed = '前文\n' + fence + 'ts\n**literal\n' + fence
+    expect(streamingMarkdownSource(closed)).toBe(closed)
   })
 })

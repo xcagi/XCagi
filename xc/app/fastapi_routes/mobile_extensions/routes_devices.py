@@ -19,6 +19,7 @@ from app.application.mobile_extensions.protocols import (
     NowCall,
     UserDependency,
 )
+from app.domain.shared_services.mobile_push_binding import normalize_push_provider
 from app.fastapi_routes.mobile_extensions.models import (
     DeviceRegisterBody,
 )
@@ -102,7 +103,7 @@ class DeviceRoutes:
             from app.db.models.mobile_device import MobileDeviceToken
 
             token = (body.push_token or body.fcm_token).strip()
-            provider = (body.push_provider or "fcm").strip().lower()[:16]
+            provider = normalize_push_provider(body.push_provider)
             if not token:
                 return JSONResponse(
                     format_mobile_response(None, "缺少 push_token", success=False, code=400),
@@ -238,7 +239,9 @@ class DeviceRoutes:
                         MobileNotificationOutbox.recipient_scope == scope,
                         MobileNotificationOutbox.delivered.is_(False),
                     )
-                    .order_by(MobileNotificationOutbox.created_at.asc(), MobileNotificationOutbox.id.asc())
+                    .order_by(
+                        MobileNotificationOutbox.created_at.asc(), MobileNotificationOutbox.id.asc()
+                    )
                     .limit(limit)
                     .all()
                 )

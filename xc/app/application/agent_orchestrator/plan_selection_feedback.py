@@ -266,7 +266,7 @@ def selection_outcome(run: AgentRun) -> dict[str, Any]:
                 and execution_result_proven_not_executed(call.output)
                 and _binding_valid(
                     run,
-                    step,
+                    found_step,
                     call,
                     run.metadata.get("runtime_context") or {},
                     call.metadata.get("verification_contract"),

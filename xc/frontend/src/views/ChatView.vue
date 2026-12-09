@@ -434,7 +434,7 @@ function generateSessionId(): string {
 
 const initialWorkspaceSessionId = resolveWorkspaceSessionId(props)
 const openedScope = resolveChatStorageScope()
-const openedStoredId = isDurableChatScope(openedScope) ? readAiSessionIdFromStorage() : ''
+const openedStoredId = !adminConsole && isDurableChatScope(openedScope) ? readAiSessionIdFromStorage() : ''
 const currentSessionId = ref(initialWorkspaceSessionId || openedStoredId || generateSessionId())
 const messageSessionKey = computed(() => JSON.stringify([currentSessionId.value, modsStore.activeModId, productReadAccountEpoch.value]))
 if (!initialWorkspaceSessionId && isDurableChatScope(openedScope) && !openedStoredId) writeAiSessionIdToStorage(currentSessionId.value)
@@ -887,6 +887,8 @@ let voiceWarmTimer: number | undefined
 let restoreGeneration = 0
 let restoreActive = true
 async function restoreOwnedConversation() {
+  // The admin home is a fresh conversation. Only explicit history/task selection may resume an old one.
+  if (adminConsole) return
   const generation = ++restoreGeneration
   const scope = chatScope.value
   const mod = modsStore.activeModId
@@ -948,7 +950,8 @@ onMounted(() => {
 watch(() => [chatScope.value, modsStore.activeModId, productReadAccountEpoch.value], (_, previous) => {
   const workspaceSession = resolveWorkspaceSessionId(props)
   if (previous) {
-    currentSessionId.value = workspaceSession || readAiSessionIdFromStorage() || generateSessionId()
+    currentSessionId.value = workspaceSession || (!adminConsole && readAiSessionIdFromStorage()) || generateSessionId()
+    if (adminConsole && !workspaceSession && isDurableChatScope(chatScope.value)) writeAiSessionIdToStorage(currentSessionId.value)
     if (workspaceSession && isDurableChatScope(chatScope.value) && shellReady?.value !== false) void syncSessionMessages().catch(() => undefined)
   }
   void restoreOwnedConversation()

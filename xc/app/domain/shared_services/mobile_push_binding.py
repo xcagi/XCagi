@@ -11,6 +11,11 @@ from app.db.models.mobile_device import MobileDeviceToken
 from app.db.models.user import Session, User
 
 
+def normalize_push_provider(provider: str | None) -> str:
+    """Use the same default after trimming at registration and delivery."""
+    return (provider or "").strip().lower() or "fcm"
+
+
 def endpoint_id(provider, token):
     return hashlib.sha256((provider + "\0" + token).encode()).hexdigest()
 
@@ -48,7 +53,7 @@ def lock_bindings(db, *keys):
 
 def bind_installation(db, body, owner, session_id, now, *, is_expired):
     token = (body.push_token or body.fcm_token).strip()
-    provider = (body.push_provider or "fcm").strip().lower()
+    provider = normalize_push_provider(body.push_provider)
     if (
         not token
         or len(token) > 512
@@ -136,7 +141,7 @@ def eligible(db, row, *, is_expired):
     if not getattr(row, "binding_hash", None):
         # Before an installation has migrated, the transport is only an opaque wakeup.
         return True
-    provider = str(row.push_provider or "fcm").strip().lower()
+    provider = normalize_push_provider(row.push_provider)
     token = str(row.push_token or row.fcm_token or "").strip()
     if row.endpoint_hash != endpoint_id(provider, token):
         return False
