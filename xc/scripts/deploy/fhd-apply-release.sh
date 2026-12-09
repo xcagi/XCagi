@@ -420,6 +420,22 @@ if [[ "${FHD_SKIP_PIP:-0}" != "1" ]]; then
   deploy_emit pip ok
 fi
 
+if [[ -f "$DEPLOY_ROOT/scripts/deploy/sync_orm_schema.py" ]]; then
+  if [[ -r /root/fhd-full.env ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    . /root/fhd-full.env
+    set +a
+  fi
+  deploy_emit schema_sync started "python=${FHD_SERVICE_PYTHON:-/usr/bin/python3}"
+  if ! PYTHONPATH="$DEPLOY_ROOT" "${FHD_SERVICE_PYTHON:-/usr/bin/python3}" \
+      "$DEPLOY_ROOT/scripts/deploy/sync_orm_schema.py"; then
+    deploy_emit schema_sync failed
+    exit 1
+  fi
+  deploy_emit schema_sync ok
+fi
+
 if [[ "${FHD_RUN_MIGRATIONS:-0}" == "1" && -f "$DEPLOY_ROOT/alembic.ini" ]]; then
   log "ERROR: autonomous db migration requested; autonomy boundary must block it"
   if autonomy_evaluate_action "db_migration" "migration:${TARBALL_SHA256:0:16}"; then
