@@ -587,3 +587,147 @@ def test_verified_attachment_group_has_distinct_citations_and_is_all_or_nothing(
     blocked = verifier.verify()
     assert not blocked["accepted"] and blocked["error_code"] == "goal_file_source_unavailable"
     assert len(verifier.requests) == 1
+
+
+@pytest.mark.parametrize("expiry", ["resume", "last_batch", "independent"])
+def test_batched_history_source_is_rechecked_before_completion(verifier, monkeypatch, expiry):
+    from app.application.agent_runtime import conversation_attachments
+    from app.application.agent_runtime.goal_verification_batches import verify_runtime_goal
+    from app.application.agent_runtime.verification_budget import JOB_KEY
+    from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
+    from app.domain.task_lifecycle.goal_review_models import goal_review_spans
+    from app.infrastructure.xiaox.binding import XiaoxBinding
+    from tests.fixtures.xiaox_goal_review import cite_review_sources
+
+    view = {
+        "upload_id": "conversation-upload:fixture",
+        "source_run_id": "original-fixture",
+        "name": "inventory.csv",
+        "sha256": "a" * 64,
+        "coverage": {"truncated": False},
+        "text": "label,count\ngreen,23\norange,12",
+    }
+    valid = True
+    monkeypatch.setattr(
+        conversation_attachments, "recalled_attachment_view", lambda *_: view if valid else None
+    )
+    independent = expiry == "independent"
+    verifier.run.message = "Write a greeting." if independent else "What is the breakdown?"
+    verifier.run.metadata["runtime_goal_contract"] = build_goal_contract(
+        verifier.run,
+        context_evidence=[
+            {
+                "source": "conversation_uploads",
+                "entries": [{key: view[key] for key in ("upload_id", "source_run_id", "name")}],
+                "verified_read": view,
+            }
+        ],
+        review_at_delivery=True,
+    )
+    verifier.freeze({"source": verifier.run.message, "kind": "reply"})
+    verifier.rows = []
+    verifier.output = "Welcome." if independent else "Green: 23. Orange: 12."
+    candidate = goal(verifier.run.message, kind="reply", evidence_ids=["response"])
+    if independent:
+        candidate["file_basis"] = "independent"
+    else:
+        candidate.update(
+            file_basis="complete",
+            file_citations=[
+                {"source_block_id": "s2", "response_block_id": "r1"},
+                {"source_block_id": "s3", "response_block_id": "r1"},
+            ],
+        )
+    assessment = cite_review_sources(
+        review(candidate),
+        goal_review_spans(
+            verifier.run.metadata["runtime_goal_contract"], goal_answers(verifier.run)
+        ),
+    )
+    verifier.replies = [response(assessment)]
+    saved = None
+
+    def progress(value):
+        nonlocal valid, saved
+        if value["state"] == "batch_completed":
+            saved = value["batch_checkpoint"]
+            if expiry != "resume":
+                valid = False
+
+    def verify():
+        return verify_runtime_goal(
+            XiaoxBinding(verifier.run),
+            verifier.config,
+            rows=verifier.rows,
+            output=verifier.output,
+            on_progress=progress,
+        )
+
+    report = verify()
+    assert saved is not None
+    if expiry == "resume":
+        assert report["accepted"]
+        verifier.run.metadata[JOB_KEY] = {"batch_checkpoint": saved}
+        valid = False
+        report = verify()
+    assert report["accepted"] is independent
+    assert verifier.classify(report)[0] == ("completed" if independent else "blocked")
+    assert len(verifier.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("live", "cited", "expected"),
+    [(False, True, False), (True, True, True), (False, False, True), (True, False, True)],
+)
+def test_compensation_uses_current_history_evidence(monkeypatch, live, cited, expected):
+    from types import SimpleNamespace
+
+    from app.application.agent_runtime import goal_verification_task as task
+    from app.domain.task_lifecycle import agent_runtime_contract as contract_module
+
+    evidence = {"file": {"text": "green,23"}}
+    citations = (
+        [{"evidence_id": "file", "source_excerpt": "green,23", "response_excerpt": "Green: 23"}]
+        if cited
+        else []
+    )
+    report = {
+        "verifier_version": task.VERIFIER_VERSION,
+        "status": "needs_work",
+        "accepted": False,
+        "review": {"goals": [{"status": "unmet", "file_citations": citations}]},
+    }
+    report["report_digest"] = canonical_digest(report)
+    run = SimpleNamespace(
+        status="running",
+        metadata={
+            task.JOB_KEY: {
+                "state": "needs_work",
+                "version": task.VERIFIER_VERSION,
+                "output": "Green: 23",
+                "job_id": "job",
+                "report_digest": report["report_digest"],
+            },
+            "runtime_goal_verification": report,
+            "runtime_goal_contract": {},
+            "runtime_context": {"live": live},
+        },
+    )
+    monkeypatch.setattr(task, "_identity", lambda *_: {"job_id": "job"})
+    monkeypatch.setattr(task, "review_input_identity", lambda _: "identity")
+    monkeypatch.setattr(task, "model_unsettled", lambda _: False)
+    monkeypatch.setattr(task, "goal_answers", lambda _: [])
+    monkeypatch.setattr(task, "goal_evidence_snapshot", lambda *_: {})
+    monkeypatch.setattr(
+        task,
+        "live_goal_file_evidence",
+        lambda _run, context, *_: (evidence if context["live"] else {}, set()),
+    )
+    # Keep the actual compensation citation check; isolate its broader schema
+    # and frozen source construction to exercise this caller's live boundary.
+    monkeypatch.setattr(contract_module, "validate_goal_review", lambda raw, *a, **kw: (raw, []))
+    monkeypatch.setattr(contract_module, "runtime_file_evidence", lambda *_: evidence)
+
+    assert task.compensable_verification(run, []) is expected
+    if not live and cited:
+        assert contract_module.valid_compensation_review(report["review"], {}, {}, "Green: 23")
