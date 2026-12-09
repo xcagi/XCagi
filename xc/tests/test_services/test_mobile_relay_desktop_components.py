@@ -700,10 +700,54 @@ def test_config_component_corrupt_primary_keeps_last_good_backup(tmp_path):
     store.write({**original, "pairing_code": "654321"})
     path.write_text("", encoding="utf-8")
 
-    store.write({"relay_id": "new", "desktop_token": "new-private"})
+    store.write({**original, "pairing_code": "123456"})
 
     backup = path.with_name(path.name + ".bak")
     assert json.loads(backup.read_text(encoding="utf-8")) == original
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"relay_id": "new"},
+        {"desktop_token": "new-private"},
+        {"relay_base_url": "https://other.invalid/"},
+    ],
+)
+@pytest.mark.parametrize("damaged", [False, True])
+def test_config_component_does_not_restore_previous_binding(tmp_path, change, damaged):
+    path, store = _private_config_store(tmp_path)
+    original = {"relay_id": "old", "desktop_token": "old-private"}
+    store.write(original)
+    store.write({**original, "paired": True})
+    if damaged:
+        path.write_bytes(b"\xff")
+    updated = {**original, **change}
+    store.write(updated)
+    assert store.read() == updated
+    path.write_bytes(b"\xff")
+    _, reopened = _private_config_store(tmp_path)
+    assert reopened.read() == {}
+
+
+def test_config_component_backup_invalidation_failure_blocks_new_binding(monkeypatch, tmp_path):
+    path, store = _private_config_store(tmp_path)
+    original = {"relay_id": "old", "desktop_token": "old-private"}
+    store.write(original)
+    store.write({**original, "paired": True})
+    previous = path.read_bytes()
+    backup = path.with_name(path.name + ".bak")
+    unlink = type(path).unlink
+
+    def deny_backup(self, *args, **kwargs):
+        if self == backup:
+            raise PermissionError("synthetic backup invalidation failure")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "unlink", deny_backup)
+    with pytest.raises(PermissionError, match="synthetic backup invalidation failure"):
+        store.write({**original, "relay_id": "new"})
+    assert path.read_bytes() == previous
 
 
 def test_independent_executor_waits_for_correlated_result_with_fake_clock():
