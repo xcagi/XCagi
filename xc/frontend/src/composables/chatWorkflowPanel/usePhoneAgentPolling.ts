@@ -2,7 +2,7 @@
  * useChatWorkflowPanel 拆分：电话员工（phone-agent）状态拉取与轮询。
  */
 import { getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated } from 'vue'
-import { apiFetch } from '@/utils/apiBase'
+import { apiFetch, MOD_PROBE_API_TIMEOUT_MS } from '@/utils/apiBase'
 import { captureAuthSession } from '@/utils/authSessionCache'
 import { listPhoneAgentEmployeeIds } from '@/utils/modWorkflowEmployees'
 import type { useModsStore } from '@/stores/mods'
@@ -33,6 +33,7 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
   let phoneAgentPollTimer: number | null = null
   let generation = 0
   let pollInFlight = false
+  let activePollRead: AbortController | null = null
 
   /** 所有已启用的电话类员工（manifest 含 phone_agent API）；无 manifest 时不算启用 */
   function getEnabledPhoneEmployeeIds(): string[] {
@@ -75,7 +76,7 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
     }
   }
 
-  async function fetchPhoneAgentStatusPayload(empId: string): Promise<PhoneAgentStatusPayload> {
+  async function fetchPhoneAgentStatusPayload(empId: string, controller = new AbortController()): Promise<PhoneAgentStatusPayload> {
     const base = getPhoneAgentApiBase(empId).replace(/\/+$/, '')
     const lastPolledAt = Date.now()
     if (!base) {
@@ -86,9 +87,13 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
       }
     }
     const ch = resolvePhoneChannelByEmployee(empId)
+    const timeout = window.setTimeout(() => {
+      controller.abort(new DOMException('电话员工状态读取超时', 'AbortError'))
+    }, MOD_PROBE_API_TIMEOUT_MS)
     try {
-      const r = await fetchPhoneEndpoint(`${base}/status?channel=${ch}`)
+      const r = await fetchPhoneEndpoint(`${base}/status?channel=${ch}`, { signal: controller.signal })
       const j = await r.json().catch(() => ({}))
+      controller.signal.throwIfAborted()
       if (r.ok && j?.success === true && j?.data && typeof j.data === 'object' && !Array.isArray(j.data)) {
         return { ...j.data, lastPolledAt } as PhoneAgentStatusPayload
       }
@@ -104,11 +109,24 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
     } catch (e) {
       const err = e instanceof Error ? e.message : String(e)
       return { lastPolledAt, running: false, fetchError: err }
+    } finally {
+      window.clearTimeout(timeout)
+    }
+  }
+
+  async function readPollStatus(empId: string) {
+    const controller = new AbortController()
+    activePollRead = controller
+    try {
+      return await fetchPhoneAgentStatusPayload(empId, controller)
+    } finally {
+      activePollRead = null
     }
   }
 
   function stopPhoneAgentStatusPoll() {
     generation++
+    activePollRead?.abort()
     if (phoneAgentPollTimer != null) {
       window.clearInterval(phoneAgentPollTimer)
       phoneAgentPollTimer = null
@@ -135,14 +153,14 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
           getPhoneAgentApiBase(empId).replace(/\/+$/, '') === base &&
           resolvePhoneChannelByEmployee(empId) === ch
         if (!isCurrent()) continue
-        let ps = await fetchPhoneAgentStatusPayload(empId)
+        let ps = await readPollStatus(empId)
         if (!isCurrent()) continue
         // Only an explicit, healthy stopped receipt can trigger recovery.
         if (!ps.fetchError && ps.running === false && !ps.phone_agent_manager_load_failed &&
           !ps.phone_agent_get_status_failed && !ps.phone_agent_status_route_failed) {
           await requestPhoneAgentStart(empId)
           if (!isCurrent()) continue
-          ps = await fetchPhoneAgentStatusPayload(empId)
+          ps = await readPollStatus(empId)
         }
         if (isCurrent()) deps.onStatusUpdate(empId, ps)
       }
