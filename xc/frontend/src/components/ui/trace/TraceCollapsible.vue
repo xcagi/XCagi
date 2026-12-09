@@ -17,10 +17,7 @@ const actualOpen = computed({
   },
 })
 const forwarded = computed(() => {
-  const delegated = { ...props }
-  delete delegated.class
-  delete delegated.open
-  delete delegated.defaultOpen
+  const { class: _class, open: _open, defaultOpen: _defaultOpen, ...delegated } = props
   return delegated
 })
 </script>

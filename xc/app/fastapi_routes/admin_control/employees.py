@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.application.admin_control.protocols import ErrorPolicy
 
@@ -21,7 +22,7 @@ class LocalEmployees:
 
         if not _session_id_from_request(request):
             return JSONResponse({"success": False, "message": "请先登录"}, status_code=401)
-        return build_local_duty_graph_health()
+        return await run_in_threadpool(build_local_duty_graph_health)
 
     async def local_employee_cron_jobs(self, request: Request):
         """本机员工定时任务列表（管理端点火状态）。"""

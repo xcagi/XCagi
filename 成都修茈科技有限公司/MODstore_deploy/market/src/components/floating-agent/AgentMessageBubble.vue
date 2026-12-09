@@ -5,13 +5,12 @@
     </div>
 
     <div v-else-if="msg.role === 'assistant'" class="bubble bubble--assistant" :class="{ 'bubble--error': msg.isError }" :role="msg.isError ? 'alert' : undefined">
-      <div v-if="msg.isLoading && msg.progressText && msg.content" class="bubble-streaming" aria-live="off">{{ msg.content }}</div>
+      <div v-if="msg.isLoading && msg.progressText && msg.content" class="bubble-text bubble-streaming" aria-live="off" v-html="renderButlerBubbleHtml(msg.content, true)" />
       <span v-else-if="msg.isLoading && msg.progressText" role="status">{{ msg.progressText }}</span>
       <template v-else-if="msg.isLoading">
         <span class="bubble-dots" role="status" aria-label="正在思考"><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /></span>
       </template>
       <template v-else>
-        <!-- Simple markdown: convert \n to <br> and **bold** -->
         <!-- eslint-disable-next-line vue/no-v-html -->
         <div class="bubble-text" v-html="renderText(msg.content)" />
       </template>
@@ -196,7 +195,16 @@ function formatTime(ts: number): string {
   }
 }
 
-.bubble-streaming { white-space: pre-wrap; }
+.bubble-text :deep(.md-p) { margin: 0 0 6px; }
+.bubble-text :deep(.md-p:last-child) { margin-bottom: 0; }
+.bubble-text :deep(.md-h) { margin: 8px 0 5px; font-size: 1em; font-weight: 700; line-height: 1.4; }
+.bubble-text :deep(.md-h1), .bubble-text :deep(.md-h2) { font-size: 1.1em; }
+.bubble-text :deep(.md-list) { margin: 4px 0 6px; padding-inline-start: 1.4em; }
+.bubble-text :deep(ul.md-list) { list-style: disc outside; }
+.bubble-text :deep(ol.md-list) { list-style: decimal outside; }
+.bubble-text :deep(.md-li) { margin: 2px 0; display: list-item; }
+.bubble-text :deep(.md-table-wrap) { overflow-x: auto; }
+.bubble-text :deep(.md-quote) { border-inline-start: 2px solid currentColor; padding-inline-start: 8px; margin: 6px 0; }
 
 .bubble-text :deep(strong) {
   font-weight: 700;

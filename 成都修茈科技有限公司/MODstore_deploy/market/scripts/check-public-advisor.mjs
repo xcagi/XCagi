@@ -103,7 +103,7 @@ try {
 
   await page.locator('#career-advisor-input').fill('官网首页的播放演示和¥0免费体验在哪里？')
   const entries = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
-  check(/¥0/.test(entries.text) && /不含企业业务模块/.test(entries.text) && /播放演示/.test(entries.text), 'free personal license and homepage video in direct answer')
+  check(/¥0/.test(entries.text) && /个人版不能使用企业业务模块/.test(entries.text) && /不能使用任何 Mod/.test(entries.text) && /如果视频暂时打不开/.test(entries.text) && /播放演示/.test(entries.text), 'free personal license and homepage video in direct answer')
   const free = entries.reply.getByRole('link', { name: '免费体验个人版' })
   const demo = entries.reply.getByRole('link', { name: '官网首页' })
   await free.waitFor()

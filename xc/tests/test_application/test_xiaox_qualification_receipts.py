@@ -173,3 +173,29 @@ def test_receipt_read_failure_exposes_only_safe_diagnostic(
     assert projected["receipt_problem"] == reason
     assert "PRIVATE" not in str(projected)
     assert attempt.read_bytes() == original and len(account.attempts) == 1
+
+
+def test_explicit_retry_reconciles_and_requalifies_in_one_call(account, unresolved_receipt):
+    _, attempt = unresolved_receipt
+    account.receipt["rejection"]["code"] = "CODEX_UPSTREAM_CONTEXT_LIMIT"
+    account.succeeds = True
+    account.pending_request_id = None
+
+    qualified = configuration.get_account_runtime_settings("41", retry=True)
+
+    assert qualified.require_qualified() == qualified.route
+    assert len(account.attempts) == 2
+    assert json.loads(attempt.read_text())["pending_request_id"] is None
+    assert json.loads(attempt.read_text())["state"] == "passed"
+    configuration.get_account_runtime_settings("41", retry=True)
+    assert len(account.attempts) == 2
+
+
+def test_explicit_retry_does_not_reprobe_reconciled_quota_exhaustion(account, unresolved_receipt):
+    _, attempt = unresolved_receipt
+    account.succeeds = True
+    with pytest.raises(configuration.RuntimeSetupError) as error:
+        configuration.get_account_runtime_settings("41", retry=True)
+    assert error.value.code == "runtime_model_quota_exhausted"
+    assert len(account.attempts) == 1
+    assert json.loads(attempt.read_text())["pending_request_id"] is None
