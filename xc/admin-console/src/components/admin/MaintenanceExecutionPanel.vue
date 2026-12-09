@@ -1,11 +1,11 @@
 <template>
   <section class="maintenance card" aria-label="自治与维护执行">
     <header><div><h3>自治与维护执行</h3></div><button :disabled="loading" @click="load">刷新状态</button></header>
-    <p role="status">{{ loading ? '正在读取维护状态…' : connected ? '执行服务已连接' : '执行服务未连接或尚未配置' }} · {{ environment }}</p>
+    <p role="status">{{ loading ? '正在读取维护状态…' : connected === null ? '维护执行服务连接状态尚未核实' : connected ? '执行服务已连接' : '尚未配置维护任务' }} · {{ environment }}</p>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <p v-if="message" role="status">{{ message }}</p>
     <div class="actions"><button v-for="task in tasks" :key="task.action" :disabled="busy || !connected" @click="run(task)">申请{{ task.label }}</button></div>
-    <p v-if="!loading && !tasks.length">暂无可用维护任务。</p>
+    <p v-if="!loading && connected === true && !tasks.length">暂无可用维护任务。</p>
     <h4>待审批</h4>
     <p v-if="!pending.length">{{ connected ? '当前没有待审批维护任务。' : '待审批状态尚未核实。' }}</p>
     <div v-for="item in pending" :key="item.action_id" class="approval">
@@ -39,7 +39,7 @@ type Task = { action: string; label: string }
 type Execution = Task & { id: string; status: string; started_at?: string; recovery: string }
 const tasks = ref<Task[]>([]), executions = ref<Execution[]>([])
 const pending = ref<Array<{ action_id: string; label: string }>>([])
-const connected = ref(false), loading = ref(false), busy = ref(false), cancelling = ref(false)
+const connected = ref<boolean | null>(null), loading = ref(false), busy = ref(false), cancelling = ref(false)
 const environment = ref('环境尚未核实'), error = ref(''), message = ref('')
 const evidenceOpen = ref(false), evidenceLoading = ref(false), evidenceError = ref('')
 const evidence = ref<{ id: string; status: string; entries: Record<string, string>[] } | null>(null)
@@ -64,12 +64,12 @@ async function load() {
   try {
     const data = await api.get<{ ok: boolean; connected: boolean; environment: string; tasks: Task[]; executions: Execution[]; pending: Array<{ action_id: string; label: string }> }>(`${prefix}/maintenance`)
     if (current !== request) return
-    if (!data.ok || !Array.isArray(data.tasks) || !Array.isArray(data.executions) || !Array.isArray(data.pending)) throw new Error('维护状态返回不完整')
+    if (data?.ok !== true || typeof data.connected !== 'boolean' || typeof data.environment !== 'string' || !Array.isArray(data.tasks) || !Array.isArray(data.executions) || !Array.isArray(data.pending)) throw new Error('维护状态返回不完整')
     connected.value = data.connected; environment.value = data.environment
     tasks.value = data.tasks; executions.value = data.executions; pending.value = data.pending; error.value = ''; return true
   } catch (cause) {
     if (current !== request) return
-    connected.value = false; tasks.value = []; executions.value = []; pending.value = []
+    connected.value = null; environment.value = '环境尚未核实'; tasks.value = []; executions.value = []; pending.value = []
     error.value = cause instanceof Error ? cause.message : '维护状态读取失败，请重新读取。'; return false
   } finally { if (current === request) loading.value = false }
 }

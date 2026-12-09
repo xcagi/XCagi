@@ -18,6 +18,7 @@ from modstore_server.solution_advisor_catalog import (
     _terms,
     _verified_market_manifest,
 )
+from modstore_server.solution_capabilities import _configuration_lines
 
 _PLAN_REQUEST = re.compile(
     r"(?:流程|方案).{0,10}(?:设计|清单|用哪些|配置哪些)|(?:设计|规划|梳理).{0,10}流程|"
@@ -517,68 +518,6 @@ def _budget_amount(requirements: str) -> Decimal | None:
 
 def _yuan(amount: Decimal) -> str:
     return f"{amount:,.2f}".rstrip("0").rstrip(".") + " 元"
-
-
-def _configuration_lines(manifest: dict, selected: dict, pins: dict) -> list[str]:
-    """Show a read-only configuration projection, never a second install manifest."""
-    from modstore_server.solution_capabilities import public_configuration_aliases, public_configuration_candidates
-
-    groups = {kind: [] for kind in _LABELS}
-    aliases = public_configuration_aliases()
-    candidates = public_configuration_candidates()
-    by_name = {}
-    for pid, row in candidates.items():
-        by_name.setdefault(row["name"].casefold(), set()).add(pid)
-    seen = set(pins)
-    unresolved = []
-
-    def display_name(name: str, pid: str, kind: str) -> str:
-        if not name or name.casefold() == pid.casefold() or re.fullmatch(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", name):
-            return "AI 员工（查看详情）" if kind == "employee" else "模块（查看详情）"
-        return _customer_text(name)
-    for pid, item in pins.items():
-        row = selected[pid]
-        name = display_name(item["name"], pid, item["kind"])
-        groups[item["kind"]].append(
-            f"- [{name}](/market/catalog/{row.id}) · {_yuan(row.price)} · 制品已核验，授权待确认"
-        )
-    for step in manifest["steps"]:
-        for item in step["items"]:
-            if item["status"] == "ready":
-                continue
-            for term in _semantic_terms(step["action"]):
-                if aliases.get(term) in pins or any(term == key or term == pin["name"].casefold() for key, pin in pins.items()):
-                    continue
-                # A known source/baseline candidate is not a published offer.
-                exact = by_name.get(term, set())
-                pid = term if term in candidates else (next(iter(exact)) if len(exact) == 1 else aliases.get(term))
-                if pid and pid in candidates:
-                    if pid not in seen:
-                        row = candidates[pid]
-                        kind = row["type"]
-                        if kind in groups:
-                            name = display_name(row["name"], pid, kind)
-                            groups[kind].append(f"- {name} · 现有配置候选，可交付版本及费用待核实")
-                            seen.add(pid)
-                elif not _SAFE_ID.fullmatch(term) and term not in unresolved:
-                    unresolved.append(term)
-    lines = ["", "## 系统配置清单", "",
-             "**标准基础系统**",
-             "- 新企业默认轻量 ERP（采购、销售、产品、客户、供应商、库存）；已有系统优先复用或接入，不强制重复安装。"]
-    for kind, label in (("foundation", "基础 MOD"), ("system", "系统 MOD"), ("industry", "行业 MOD"),
-                        ("custom", "定制 MOD"), ("employee", "AI 员工")):
-        lines.extend(["", f"**{label}**"])
-        if groups[kind]:
-            lines.extend(groups[kind])
-        elif kind == "custom":
-            lines.append("- 无已确认定制商品；差异功能待评估。")
-        else:
-            lines.append("- 暂无已选或可核实的配置项，不代表需要另行购买。")
-    if unresolved:
-        lines.extend(["", "**待补充的业务能力**", "- " + "、".join(_customer_text(term) for term in unresolved)])
-    lines.extend(["", "配置候选与已核验商品分开显示。只有已核验商品进入正式报价的安装清单；"
-                  "购买、安装与授权均按原企业交付流程确认。"])
-    return lines
 
 
 def _public_manifest_costs(db, manifest: dict, requirements: str) -> tuple[list[str], list[str], list[str]]:

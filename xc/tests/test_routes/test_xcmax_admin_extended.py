@@ -449,6 +449,13 @@ class TestSyncStatusRoute:
             data = response.json()
             assert data["success"] is True
             assert data["data"]["healthy"] is False
+            for key in (
+                "outbox_count",
+                "outbox_failed_count",
+                "inbox_pending_count",
+                "conflict_count",
+            ):
+                assert data["data"][key] is None
 
 
 class TestSyncChangesRoute:
