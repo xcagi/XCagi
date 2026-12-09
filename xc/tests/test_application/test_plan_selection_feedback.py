@@ -25,9 +25,11 @@ from app.application.agent_orchestrator.result_verification import (
 )
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall
 from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract, canonical_digest
 from tests.fixtures.result_verification import _passed, _receipt
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 def selected_run(monkeypatch, *, case_id="case-1", policy="policy-1", parent_message="Create A"):
@@ -229,6 +231,58 @@ def test_definite_no_effect_failure_has_a_bound_negative_label(monkeypatch):
     assert row["brier_score"] == pytest.approx(0.64)
     run.tool_calls[0].params["name"] = "another-entity"
     assert selection_outcome(run)["success"] is None
+
+
+@pytest.mark.parametrize("read_prefix", [False, True], ids=["first", "middle"])
+def test_failed_selected_step_with_pending_successor_enters_learning_history(
+    monkeypatch, admission_sessions, read_prefix
+):
+    run = failed_run(monkeypatch)
+    failed_call_id = run.tool_calls[0].call_id
+    if read_prefix:
+        with_read_prefix(run)
+    successor = AgentStep(node_id="notify", tool_id="custom_business", action="notify")
+    run.steps.append(successor)
+    proposal = run.metadata["plan_revision"]["history"][-1]["proposal"]
+    proposal["replacements"]["old"].append(successor.node_id)
+    proposal["nodes"].append({"node_id": successor.node_id})
+    run.metadata["plan_selection"]["selected_revision_digest"] = canonical_digest(proposal)
+    seal(run)
+
+    SQLAlchemyAgentRunRepository(session_factory=admission_sessions).save(run)
+    repository = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    stored = repository.get(run.run_id)
+    events = []
+    monkeypatch.setattr(
+        "app.mod_sdk.neuro_bus_runtime.publish_neuro_event_runtime",
+        lambda *args: events.append(args) or True,
+    )
+    propose_selection_learning(repository, stored)
+    candidate = stored.metadata["selection_learning"]
+    assert candidate["source"]["success"] is False
+    assert candidate["automatically_applied"] is False
+    assert len(events) == 1
+    assert events[0][1]["action"] == "propose"
+    history = selection_history(repository, selected_run(monkeypatch))
+    assert [row["run_id"] for row in history["outcomes"]] == [run.run_id]
+    assert history["calibration"]["labeled"] == 1
+    assert history["calibration"]["success_rate"] == 0
+
+    failed_call = next(call for call in stored.tool_calls if call.call_id == failed_call_id)
+    failed_call.params["name"] = "another-entity"
+    with pytest.raises(SelectionFeedbackBlocked, match="selection_result_unverified"):
+        selection_learning_candidate(stored)
+
+
+@pytest.mark.parametrize("read_after_failure", [False, True], ids=["failed-last", "failed-first"])
+def test_failed_selected_step_with_completed_read_keeps_negative_label(
+    monkeypatch, read_after_failure
+):
+    run = failed_run(monkeypatch)
+    with_read_prefix(run)
+    if read_after_failure:
+        run.steps.reverse()
+    assert selection_outcome(run)["success"] is False
 
 
 def test_historical_failed_attempt_does_not_override_current_selected_effect(monkeypatch):
