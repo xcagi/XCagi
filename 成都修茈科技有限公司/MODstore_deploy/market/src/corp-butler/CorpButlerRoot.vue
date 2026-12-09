@@ -40,7 +40,7 @@
               @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
             <span>{{ publicRole === 'x' ? 'AI 企业解决方案架构师' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
-          <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">清空咨询</button>
+          <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">{{ publicRole === 'x' ? '清空咨询和业务草稿' : '清空咨询' }}</button>
           <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
         </header>
 
@@ -62,7 +62,7 @@
             <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : publicRole === 'x' ? '小X' : '小C' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
-              <p v-if="msg.isLoading && msg.progressText && msg.content" class="career-advisor-streaming" aria-live="off">{{ msg.content }}</p>
+              <div v-if="msg.isLoading && msg.progressText && msg.content" class="career-advisor-markdown career-advisor-streaming" aria-live="off" v-html="renderMarkdown(streamingMarkdownSource(msg.content))" />
               <p v-else-if="msg.isLoading" class="career-advisor-typing" role="status">{{ msg.progressText || '正在连接咨询服务…' }}<span aria-hidden="true"> •••</span></p>
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
@@ -78,6 +78,7 @@
               </div>
             </div>
           </article>
+          <SolutionIntakeFollowup v-if="receiptId && hasMarketToken && publicRole === 'x'" :receipt-id="receiptId" />
         </div>
 
         <div class="career-advisor-composer">
@@ -130,7 +131,7 @@
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。小X负责设计业务流程、配置模块和AI员工；您只需确认业务方向和最终报价。</p>
         </div>
         <footer class="career-advisor-solution-footer">
-          <a href="#full-inquiry">直接填写企业需求</a>
+          <a href="#full-inquiry">查看同步的企业需求向导</a>
         </footer>
       </aside>
       <aside v-else class="career-advisor-solution" aria-labelledby="support-ticket-title">
@@ -173,13 +174,13 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { renderMarkdown } from '../utils/lightMarkdown'
+import { renderMarkdown, streamingMarkdownSource } from '../utils/lightMarkdown'
 import { configurationView } from './configurationView'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
 import { bindHomeReceptionDock } from './corpHomeReceptionDock'
-import { getBridge, type ContactIntakeState } from './contactIntakeBridge'
+import { advisorProfileFromContext, getBridge, type ContactIntakeState } from './contactIntakeBridge'
 import { api } from '../api'
 import { bindCorpReceptionSession, claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
 import { initialConsultationRole, supportLoginHref, type ConsultationRole } from './consultationRole'
@@ -187,6 +188,7 @@ import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
 import type { AgentMessage } from '../types/agent'
 import CustomerServiceWorkspace from './CustomerServiceWorkspace.vue'
+import SolutionIntakeFollowup from '../components/SolutionIntakeFollowup.vue'
 import AdvisorSolutionCards from './AdvisorSolutionCards.vue'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
@@ -223,6 +225,7 @@ const supportOpened = ref(activeRole.value === 'c' && hasMarketToken.value)
 const publicRole = ref<ConsultationRole>(activeRole.value === 'c' && !hasMarketToken.value ? 'c' : 'x')
 const loginHref = isAdvisorPage ? supportLoginHref(location.search) : ''
 const publicHistories: Record<ConsultationRole, AgentMessage[] | null> = { x: null, c: null }
+let liveAdvisorEpoch = 0
 let stopPublicBinding = isAdvisorPage
   ? bindCorpReceptionSession(agentStore, publicRole.value === 'x' ? 'advisor' : 'reception')
   : undefined
@@ -252,6 +255,7 @@ const advisorPrompts = computed(() => publicRole.value === 'x'
 
 function selectRole(next: ConsultationRole) {
   if (!isAdvisorPage || next === activeRole.value || agentStore.isLoading) return
+  liveAdvisorEpoch += 1
   const nextPublicRole = next === 'c' && !hasMarketToken.value ? 'c' : 'x'
   closeSystemConfiguration()
   if (nextPublicRole !== publicRole.value) {
@@ -273,8 +277,15 @@ function selectRole(next: ConsultationRole) {
   history.replaceState(history.state, '', url.pathname + url.search + url.hash)
 }
 
+const receiptId = ref(0)
+function onSolutionReceived(event: Event) {
+  const id = (event as CustomEvent<unknown>).detail
+  if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) receiptId.value = id
+}
 function invalidateSupportOwner() {
+  receiptId.value = 0
   if (!isAdvisorPage) return
+  liveAdvisorEpoch += 1
   // Never keep authenticated work orders mounted across identity replacement.
   supportOpened.value = false
   hasMarketToken.value = false
@@ -439,12 +450,38 @@ const planSummary = ref('')
 const reviewedPlanMessage = ref<AgentMessage | null>(null)
 const reviewingWorkflow = ref(false)
 let reviewedCustomerContext = ''
+let advisorDraftRequest: { context: string; epoch: number; promise: Promise<Partial<ContactIntakeState>> } | undefined
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
 const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
 
+function loadAdvisorDraft(context: string): Promise<Partial<ContactIntakeState>> {
+  const epoch = liveAdvisorEpoch
+  if (advisorDraftRequest?.context === context && advisorDraftRequest.epoch === epoch) return advisorDraftRequest.promise
+  if (Array.from(context).length > MAX_PUBLIC_REPLY_LENGTH) return Promise.reject(new Error('咨询内容超出预填容量'))
+  // Chat and confirmation share the same extraction, including an in-flight
+  // response. Opening the questionnaire must not restart a model request.
+  const promise = api.agentCorpIntakeFill({
+    message: '从客户已提供的信息整理业务问卷', advisor_context: context,
+  }, AbortSignal.timeout(12_000)).then(value => {
+    const res = value as { success?: boolean; draft?: Partial<ContactIntakeState> }
+    if (epoch !== liveAdvisorEpoch || activeRole.value !== 'x' || publicRole.value !== 'x'
+        || res.success !== true || !res.draft || typeof res.draft !== 'object' || Array.isArray(res.draft)) {
+      throw new Error('预填未完成或咨询已变化')
+    }
+    return res.draft
+  }).catch(error => {
+    if (advisorDraftRequest?.promise === promise) advisorDraftRequest = undefined
+    throw error
+  })
+  advisorDraftRequest = { context, epoch, promise }
+  return promise
+}
+
 function clearAdvisor() {
+  receiptId.value = 0
+  liveAdvisorEpoch += 1
   closeSystemConfiguration()
   agentStore.clearMessages()
   editingFailureId.value = ''
@@ -509,15 +546,7 @@ function transferAdvisorPlan() {
   reviewingPlan.value = false
   const context = reviewedCustomerContext
   if (context && form.prefillAdvisorDraft) {
-    void form.prefillAdvisorDraft(async () => {
-      if (Array.from(context).length > MAX_PUBLIC_REPLY_LENGTH) throw new Error('咨询内容超出预填容量')
-      const res = await api.agentCorpIntakeFill({
-        message: '从客户已提供的信息整理业务问卷',
-        advisor_context: context,
-      }) as { success?: boolean; draft?: Partial<ContactIntakeState> }
-      if (res.success !== true || !res.draft) throw new Error('预填未完成')
-      return res.draft
-    })
+    void form.prefillAdvisorDraft(() => loadAdvisorDraft(context), advisorProfileFromContext(context))
   }
 }
 
@@ -529,6 +558,7 @@ async function submitAdvisor() {
 }
 
 async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
+  const epoch = ++liveAdvisorEpoch
   const failed = failedAdvisorTurn.value
   const retry = failed && (failed.reply.id === replacedFailureId || failed.question.content === message)
   if (failed && retry) {
@@ -542,6 +572,16 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
   scrollAdvisorLog()
   await request
   const reply = agentStore.messages.at(-1)
+  if (isAdvisorPage && activeRole.value === 'x' && publicRole.value === 'x' && epoch === liveAdvisorEpoch
+      && reply?.id === pendingId && reply?.role === 'assistant' && !reply.isLoading && !reply.isError) {
+    const form = getBridge()
+    const context = agentStore.messages.filter(turn => turn.role === 'user' && !turn.isError && !turn.isLoading)
+      .map(turn => turn.content.trim()).filter(Boolean).join('\n\n')
+    if (context && Array.from(context).length <= MAX_PUBLIC_REPLY_LENGTH && form?.prefillLiveAdvisorDraft) {
+      // Do not await extraction in the conversation path or navigate away from chat.
+      void form.prefillLiveAdvisorDraft(() => loadAdvisorDraft(context), advisorProfileFromContext(context))
+    }
+  }
   if (activeRole.value === 'x' && publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
     await openSystemConfiguration(reply)
   }
@@ -665,6 +705,7 @@ onMounted(() => {
   if (isAdvisorPage) {
     document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
     callbackMessageField()?.addEventListener('input', markCallbackEdited)
+    window.addEventListener('xc-solution-received', onSolutionReceived)
     window.addEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
     window.addEventListener('storage', supportOwnerStorageChanged)
   }
@@ -675,8 +716,11 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  liveAdvisorEpoch += 1
+  advisorDraftRequest = undefined
   stopHomeDock?.()
   stopPublicBinding?.()
+  window.removeEventListener('xc-solution-received', onSolutionReceived)
   window.removeEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
   window.removeEventListener('storage', supportOwnerStorageChanged)
   document.getElementById('consultation-tab-human')?.removeEventListener('click', prepareCallback)

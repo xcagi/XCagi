@@ -433,8 +433,8 @@ export const butler = {
   ) => onProgress || onContent
     ? streamCorpChat(payload, onProgress, onContent, signal)
     : req('/api/agent/butler/corp-chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 100_000, signal }),
-  agentCorpIntakeFill: (payload: { message: string; current_draft?: Record<string, unknown>; page_summary?: string; advisor_context?: string }) =>
-    req('/api/agent/butler/corp-intake-fill', { method: 'POST', body: JSON.stringify(payload) }),
+  agentCorpIntakeFill: (payload: { message: string; current_draft?: Record<string, unknown>; page_summary?: string; advisor_context?: string }, signal?: AbortSignal) =>
+    req('/api/agent/butler/corp-intake-fill', { method: 'POST', body: JSON.stringify(payload), signal }),
   agentButlerChat: (payload: { messages: unknown[]; request_id: string; conversation_id?: number | null; page_context?: string }, signal?: AbortSignal) =>
     req('/api/agent/butler/chat', { method: 'POST', body: JSON.stringify(payload), signal }),
   agentButlerChatStream: (payload: { messages: unknown[]; request_id: string; conversation_id?: number | null; page_context?: string }, signal?: AbortSignal) =>

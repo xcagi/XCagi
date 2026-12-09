@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from typing import Any
 
 EMPLOYEE_ID = "ecosystem-partner-onboard-officer"
@@ -40,6 +43,35 @@ def run(payload: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     """Audit a supplied partner profile; never provisions tenants or SSO."""
 
     data = dict(payload or {})
+    solution_action = data.get("action") in ("review_solution_intake", "assess_solution_scope")
+    questionnaire = data.get("confirmed_questionnaire", {}) if solution_action else {}
+    if not isinstance(questionnaire, dict) or not all(isinstance(v, str) for v in questionnaire.values()):
+        return _failure("问卷业务字段无效", "invalid_solution_intake")
+    reviewed = {}
+    if questionnaire:
+        encoded = json.dumps(questionnaire, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        reviewed["questionnaire_sha256"] = hashlib.sha256(encoded).hexdigest()
+    if data.get("action") == "review_solution_intake":
+        requirements = data.get("requirements")
+        known = data.get("known_fields")
+        source = data.get("solution_source")
+        if not (isinstance(requirements, str) and requirements.strip() and isinstance(known, list)
+                and isinstance(source, dict) and source.get("requirements_sha256")):
+            return _failure("缺少已确认的需求或工单", "incomplete_solution_intake")
+        # The questionnaire has explicit answers. For free-form requests, ask
+        # only for relevant implementation facts without an identifiable answer.
+        requirements += "\n" + "\n".join(questionnaire[key] for key in
+                ("日常在忙", "最想改善", "流程步骤", "最费时间/易出错", "补充") if key in questionnaire)
+        needs_system = re.search(r"对接|集成|打通|同步|接口|integration", requirements, re.I)
+        named_system = re.search(r"ERP|WMS|CRM|MES|SAP|金蝶|用友|企微|钉钉|不.{0,3}(?:需|用).{0,3}(?:对接|集成|同步|接口)", requirements, re.I)
+        deadline = re.search(r"(?:[0-9一二三四五六七八九十两]+[个 ]?[天周月季度年]|本周|下周|下月|本月|月底|年底|明年|下季度|未定|待定|暂未确定|不急)", requirements)
+        needs_sample = re.search(r"模板|单据|报表|标签|表格|导入|文件格式|template|spreadsheet", requirements, re.I)
+        supplied_sample = re.search(r"(?:样例|示例|样本|样式)(?:说明)?[：:]\s*[^（(—\s]|(?<![a-z0-9])(?:xlsx?|csv|pdf|json)(?![a-z0-9])", requirements, re.I)
+        checks = (("integration", needs_system and not named_system), ("schedule", not deadline),
+                  ("sample", needs_sample and not supplied_sample))
+        return {"ok": True, "status": "intake_reviewed", "solution_source": source, **reviewed,
+                "missing_fields": [key for key, needed in checks if needed and key not in known],
+                "read_only": True, "side_effects": []}
     if data.get("action") == "assess_solution_scope":
         review = data.get("review") or {}
         source = data.get("solution_source") or {}
@@ -55,8 +87,9 @@ def run(payload: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
             return _failure("缺少原需求、客服回执或交付评估材料", "incomplete_solution_brief")
         assessment = "\n".join(("交付范围：" + review["scope"], "验收标准：" + review["acceptance"],
                                 "资源与依赖：" + review["dependencies"]))
-        return {"ok": True, "status": "assessed", "assessment": assessment,
+        return {"ok": True, "status": "assessed", "assessment": assessment, **reviewed,
                 "customer_service_run_id": data["customer_service_run_id"],
+                **({"customer_answers": data["customer_answers"]} if data.get("customer_answers") else {}),
                 "requirements_sha256": source["requirements_sha256"],
                 "read_only": True, "side_effects": []}
     if str(data.get("action") or "audit_partner_readiness") != "audit_partner_readiness":
