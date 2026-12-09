@@ -10,12 +10,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.mod_source_layout import MOD_SOURCE_LAYERS
+
 logger = logging.getLogger(__name__)
 
 STORE_COLLECTION_WORKFLOW_EMPLOYEE = "workflow_employee"
 
 AUX_EMPLOYEE_PACK_MOD_IDS: tuple[str, ...] = ("lan-gate-ai-employee",)
-MOD_SOURCE_LAYERS = ("industry", "bridge", "employees", "tools")
 
 
 def is_aux_employee_pack_mod_id(mod_id: str) -> bool:
@@ -51,7 +52,7 @@ def _repo_mod_seed_dirs(*, include_mods_root: bool = True) -> list[Path]:
 
 
 def _mod_seed_bases(root: Path) -> list[Path]:
-    """平铺 mods 根 + 一层分层容器（industry/bridge/employees/tools）。"""
+    """平铺 mods 根及编辑源的一层分类目录。"""
     bases = [root]
     for layer in MOD_SOURCE_LAYERS:
         sub = root / layer
