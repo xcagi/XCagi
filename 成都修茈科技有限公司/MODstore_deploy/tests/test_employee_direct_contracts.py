@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 from modstore_server.duty_burn_in_handlers import bind_reviewed_burn_in_handlers
+from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
+from modstore_server.duty_workforce_contracts import resolve_reviewed_duty_employee_root
 from modstore_server.employee_executor import (
     _action_direct_python,
     _actions_real,
@@ -12,16 +17,16 @@ from modstore_server.employee_executor import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EMPLOYEE_ROOT = REPO_ROOT / "FHD" / "mods" / "_employees"
-ADMIN_EMPLOYEE_ROOT = REPO_ROOT / "FHD" / "mods_admin" / "_employees"
+
+
+@pytest.fixture(autouse=True)
+def _employee_sdk_path(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "xc"))
 
 
 def _employee_dir(employee_id: str) -> Path:
-    for root in (EMPLOYEE_ROOT, ADMIN_EMPLOYEE_ROOT):
-        candidate = root / employee_id
-        if candidate.is_dir():
-            return candidate
-    return EMPLOYEE_ROOT / employee_id
+    owner = MANAGEMENT_SKILL_OWNERS.get(employee_id, employee_id)
+    return resolve_reviewed_duty_employee_root(owner)
 
 
 ADDITIONAL_DIRECT_WORKERS = {
@@ -59,7 +64,15 @@ DIRECT_WORKER_VERSIONS["test-qa-runner"] = "2.0.3"
 
 
 def _load_worker(employee_id: str, module_name: str):
-    path = _employee_dir(employee_id) / "backend" / "employees" / f"{module_name}.py"
+    root = _employee_dir(employee_id)
+    manifest = _manifest(employee_id)
+    if employee_id in MANAGEMENT_SKILL_OWNERS:
+        assert manifest["module"] == module_name
+        root = REPO_ROOT / "xc" / "mods" / "employees" / f"store-{employee_id}"
+    path = root / "backend" / "employees" / f"{module_name}.py"
+    if employee_id in MANAGEMENT_SKILL_OWNERS:
+        assert path.resolve() == path
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == manifest["module_sha256"]
     spec = importlib.util.spec_from_file_location(f"test_{module_name}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -68,7 +81,13 @@ def _load_worker(employee_id: str, module_name: str):
 
 
 def _manifest(employee_id: str) -> dict:
-    return json.loads((_employee_dir(employee_id) / "manifest.json").read_text(encoding="utf-8"))
+    root = _employee_dir(employee_id)
+    path = root / "manifest.json"
+    if employee_id in MANAGEMENT_SKILL_OWNERS:
+        path = root / "management_skills" / employee_id / "contract.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert manifest["id"] == MANAGEMENT_SKILL_OWNERS.get(employee_id, employee_id)
+    return manifest
 
 
 def test_interview_contract_produces_structured_read_only_gap_report() -> None:
@@ -372,6 +391,11 @@ def test_read_only_burn_in_executes_reviewed_sources_not_stale_catalog(
         "security-secrets-guard",
         "test-qa-runner",
     ):
+        owner = MANAGEMENT_SKILL_OWNERS.get(employee_id, employee_id)
+        if owner != employee_id:
+            with pytest.raises(RuntimeError, match="not in reviewed duty contracts"):
+                resolve_reviewed_duty_employee_root(employee_id)
+        employee_id = owner
         manifest = _manifest(employee_id)
         direct = manifest["employee_config_v2"]["actions"]["direct_python"]
         result = _action_direct_python(

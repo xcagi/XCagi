@@ -57,7 +57,7 @@ def admin_client(tmp_path, monkeypatch):
 
 def test_change_request_approve_applies_file(admin_client):
     client, tmp_path = admin_client
-    rel = "MODstore_deploy/modstore_server/api/_pytest_cr/note.py"
+    rel = "成都修茈科技有限公司/MODstore_deploy/modstore_server/api/_pytest_cr/note.py"
     target = tmp_path / rel
     target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -65,9 +65,7 @@ def test_change_request_approve_applies_file(admin_client):
         defer_write_as_change_request,
     )
 
-    cid = defer_write_as_change_request(
-        "modstore-backend-api", str(tmp_path), rel, "approved-content"
-    )
+    cid = defer_write_as_change_request("top-architect", str(tmp_path), rel, "approved-content")
     r = client.post(f"/api/admin/change-requests/{cid}/approve")
     assert r.status_code == 200, r.text
     assert target.read_text(encoding="utf-8") == "approved-content"
@@ -79,7 +77,7 @@ def test_change_request_approve_cannot_certify_unvalidated_file(
 ):
     client, tmp_path = admin_client
     monkeypatch.setenv("MODSTORE_CR_NARROW_CI_ENABLED", enabled)
-    rel = f"MODstore_deploy/modstore_server/api/_pytest_cr/{name}"
+    rel = f"成都修茈科技有限公司/MODstore_deploy/modstore_server/api/_pytest_cr/{name}"
     target = tmp_path / rel
     target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -88,9 +86,7 @@ def test_change_request_approve_cannot_certify_unvalidated_file(
     )
     from modstore_server.models import EmployeeChangeRequest, get_session_factory
 
-    cid = defer_write_as_change_request(
-        "modstore-backend-api", str(tmp_path), rel, "approved-content"
-    )
+    cid = defer_write_as_change_request("top-architect", str(tmp_path), rel, "approved-content")
     response = client.post(f"/api/admin/change-requests/{cid}/approve")
     assert response.status_code == 400
     assert "file_bound_narrow_ci" in response.json()["detail"]

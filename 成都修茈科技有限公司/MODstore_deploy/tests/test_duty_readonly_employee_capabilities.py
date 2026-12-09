@@ -2,26 +2,15 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from pathlib import Path
 from types import ModuleType
 
 import pytest
 
 from modstore_server.duty_workforce_burnin import assess_burn_in_eligibility
 from modstore_server.duty_workforce_contracts import workforce_contract_map
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-EMPLOYEE_ROOT = REPO_ROOT / "FHD" / "mods" / "_employees"
-ADMIN_EMPLOYEE_ROOT = REPO_ROOT / "FHD" / "mods_admin" / "_employees"
-
-
-def _employee_dir(employee_id: str) -> Path:
-    for root in (EMPLOYEE_ROOT, ADMIN_EMPLOYEE_ROOT):
-        candidate = root / employee_id
-        if candidate.is_dir():
-            return candidate
-    return EMPLOYEE_ROOT / employee_id
-
+from tests.test_employee_direct_contracts import _employee_dir
+from tests.test_employee_direct_contracts import _employee_sdk_path as _employee_sdk_path
+from tests.test_employee_direct_contracts import _load_worker, _manifest
 
 EMPLOYEES = {
     "code-validator": "code_validator",
@@ -41,18 +30,9 @@ EMPLOYEES = {
 }
 
 
-def _manifest(employee_id: str) -> dict:
-    return json.loads((_employee_dir(employee_id) / "manifest.json").read_text(encoding="utf-8"))
-
-
 def _module(employee_id: str) -> ModuleType:
     module_name = EMPLOYEES.get(employee_id) or employee_id.replace("-", "_")
-    path = _employee_dir(employee_id) / "backend" / "employees" / f"{module_name}.py"
-    spec = importlib.util.spec_from_file_location(f"test_{module_name}", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_worker(employee_id, module_name)
 
 
 @pytest.mark.parametrize("employee_id", sorted(EMPLOYEES))
@@ -78,8 +58,19 @@ def test_reviewed_fixture_executes_real_read_only_capability(employee_id: str) -
     assert output["side_effects"] == []
     assert set(direct["output_schema"]["required"]).issubset(output)
 
-    contract = workforce_contract_map()[employee_id]
-    eligibility = assess_burn_in_eligibility(employee_id, contract, manifest)
+    owner = manifest["id"]
+    contract = workforce_contract_map()[owner]
+    if owner != employee_id:
+        contract = contract["skills"][employee_id]
+    eligibility = assess_burn_in_eligibility(owner, contract, manifest)
+    if employee_id in {"delivery-receipt-officer", "enterprise-adoption-officer"}:
+        assert eligibility["eligible"] is False
+        assert eligibility["reason"] == (
+            "prohibited_semantics:deploy"
+            if employee_id == "delivery-receipt-officer"
+            else "prohibited_semantics:customer-service"
+        )
+        return
     assert eligibility["eligible"] is True
     assert eligibility["reason"] == (
         "eligible_medium_read_only_direct_python"

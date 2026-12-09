@@ -175,10 +175,44 @@ jobs:
           # Ratchet floor; keep aligned with the site backend workflow and coverage-gates.md.
           MODSTORE_PY_COVERAGE_FLOOR: '40'
           MODSTORE_EMAIL_DEBUG: '1'
+          MODSTORE_JWT_SECRET: ci-test-secret-at-least-32-characters-long
         run: |
           python -m pytest tests/ -v --cov=modman --cov=modstore_server \
             --cov-report=term-missing --cov-report=xml \
             --cov-fail-under=${MODSTORE_PY_COVERAGE_FLOOR}
+
+      # coverage report --fail-under=80 (per-module); webhook_dispatcher uses WEBHOOK_DISPATCHER_COVERAGE_FLOOR.
+      - name: Critical modules coverage report (80% floor)
+        env:
+          WEBHOOK_DISPATCHER_COVERAGE_FLOOR: '60'
+        run: |
+          python <<'PY'
+          import os
+          import subprocess
+
+          modules_80 = [
+              "modstore_server/payment_orders.py",
+              "modstore_server/payment_contract.py",
+              "modstore_server/application/payment_gateway.py",
+              "modstore_server/eventing/contracts.py",
+              "modstore_server/webhook_api.py",
+          ]
+          for m in modules_80:
+              subprocess.run(
+                  ["coverage", "report", "--fail-under=80", f"--include={m}"],
+                  check=True,
+              )
+          floor = os.environ.get("WEBHOOK_DISPATCHER_COVERAGE_FLOOR", "60")
+          subprocess.run(
+              [
+                  "coverage",
+                  "report",
+                  f"--fail-under={floor}",
+                  "--include=modstore_server/webhook_dispatcher.py",
+              ],
+              check=True,
+          )
+          PY
       - name: Upload coverage report
         uses: codecov/codecov-action@v7
         with:

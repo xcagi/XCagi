@@ -437,7 +437,7 @@ def csv_employee(database, monkeypatch, tmp_path):
     from modstore_server.db.catalog import CatalogItem
 
     employee = "csv-generate-employee"
-    root = Path(__file__).resolve().parents[3] / "FHD" / "mods" / "_employees" / employee
+    root = Path(__file__).resolve().parents[3] / "xc" / "mods" / "_employees" / employee
     manifest = json.loads((root / "manifest.json").read_text())
     # The existing entrypoint/vendor are unchanged. The approved package adds
     # an explicit workspace policy, required by the strategic execution contract.
@@ -495,7 +495,7 @@ def csv_employee(database, monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "path", list(sys.path))
     # Direct action tests skip the production risk phase that initializes the
     # real FHD SDK host before loading the approved employee archive.
-    monkeypatch.setenv("XCAGI_FHD_RUNTIME_ROOT", str(Path(__file__).resolve().parents[3] / "FHD"))
+    monkeypatch.setenv("XCAGI_FHD_RUNTIME_ROOT", str(Path(__file__).resolve().parents[3] / "xc"))
     monkeypatch.setenv("XCAGI_AUTONOMY_DATA_DIR", str(tmp_path / "autonomy"))
     ensure_fhd_on_path()
     vendor_names = {name for name in sys.modules if name.startswith("csv_generate")}

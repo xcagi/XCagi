@@ -3,7 +3,7 @@
 import importlib.util
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -89,7 +89,9 @@ def test_postgres_expiry_and_credential_revocation(postgres_handoff):
     expired = service.issue_code(1, "/wallet", "wallet")
     with factory() as session:
         session.execute(
-            update(BrowserHandoffCode).values(expires_at=datetime.utcnow() - timedelta(seconds=1))
+            update(BrowserHandoffCode).values(
+                expires_at=datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
+            )
         )
         session.commit()
     with pytest.raises(ValueError):

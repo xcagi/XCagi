@@ -44,6 +44,7 @@ def _candidate_paths() -> List[Path]:
         / "market"
         / "public"
         / "download-runtime-inventory.json",
+        root / "xc" / "config" / "runtime_inventory.generated.json",
         root / "FHD" / "config" / "runtime_inventory.generated.json",
     ]
     for raw in (

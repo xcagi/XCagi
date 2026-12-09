@@ -30,9 +30,10 @@ def _fhd_root() -> Path | None:
                 return p
     here = Path(__file__).resolve()
     for parent in here.parents:
-        trial = parent / "FHD"
-        if trial.is_dir() and (trial / "config" / "host_profiles").is_dir():
-            return trial
+        for name in ("xc", "FHD"):
+            trial = parent / name
+            if trial.is_dir() and (trial / "config" / "host_profiles").is_dir():
+                return trial
     return None
 
 
@@ -94,6 +95,7 @@ def _load_industry_presets_document() -> dict[str, Any]:
         pass
     deploy_root = Path(__file__).resolve().parents[2]
     for trial in (
+        deploy_root / "xc" / "config" / "industry_presets.json",
         deploy_root / "FHD" / "config" / "industry_presets.json",
         deploy_root / "config" / "industry_presets.json",
     ):
@@ -147,6 +149,7 @@ async def get_employee_registry_rules():
         except HTTPException:
             deploy_root = Path(__file__).resolve().parents[2]
             for trial in (
+                deploy_root / "xc" / "config" / "host_profiles" / "_base.json",
                 deploy_root / "FHD" / "config" / "host_profiles" / "_base.json",
                 deploy_root / "config" / "host_profiles" / "_base.json",
             ):

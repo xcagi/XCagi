@@ -75,9 +75,7 @@ def test_handler_execution_contract(outputs, expected):
 )
 @pytest.mark.parametrize("snapshot", [{"task_id": "p1"}, {"id": "p1"}, {"task": {"id": "p1"}}])
 def test_real_ledger_accepts_digest_evidence(tmp_path, completed, accepted, expected, snapshot):
-    checker = (
-        Path(__file__).resolve().parents[3] / "FHD/scripts/release/ticket_loop_ledger_check.py"
-    )
+    checker = Path(__file__).resolve().parents[3] / "xc/scripts/release/ticket_loop_ledger_check.py"
     spec = importlib.util.spec_from_file_location("ticket_ledger", checker)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

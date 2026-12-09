@@ -33,7 +33,7 @@ def test_production_requires_explicit_envs(monkeypatch):
 def test_force_remote_trigger_outlives_para_wait_budget():
     script = (
         Path(__file__).resolve().parents[3]
-        / "FHD"
+        / "xc"
         / "scripts"
         / "deploy"
         / "force_self_maintenance_remote.sh"

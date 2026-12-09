@@ -14,17 +14,18 @@ SSOT. The authored file lives at
 ``成都修茈科技有限公司/MODstore_deploy/.github/workflows/ci-backend-python.yml``
 and is published to the XCMAX repo root as
 ``.github/workflows/modstore-ci-backend-python.yml`` by
-``scripts/dev/publish_ci_workflows_to_root.py``. **GitHub Actions runs the root
+``xc/scripts/dev/publish_ci_workflows_to_root.py``. **GitHub Actions runs the root
 copy**, not the component copy. A previous version of this test only checked the
 ``成都修茈科技有限公司/.github/workflows/ci-backend-python.yml`` orphan, which is
 not what runs — giving a false "gate exists" signal while the running file had
 no ``--cov-fail-under`` at all. We now assert the *running root* file and the
-*published source* both carry the honest floor, and that all backend
+*published source* both carry the honest floor, and that these two current
 ``ci-backend-python.yml`` copies agree on it.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -34,7 +35,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent  # MODstore_deploy
 COMPANY_ROOT = REPO_ROOT.parent  # 成都修茈科技有限公司
 XCMAX_ROOT = COMPANY_ROOT.parent  # XCMAX repo root — where GitHub Actions runs
-WORKFLOWS = COMPANY_ROOT / ".github" / "workflows"
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI_BACKEND = WORKFLOWS / "ci-backend-python.yml"
 CI_MARKET = WORKFLOWS / "ci-market.yml"
 CI_JAVA = WORKFLOWS / "ci-payment-java.yml"
@@ -116,7 +117,7 @@ def test_native_training_replay_ci_requires_the_supported_sandbox(workflow):
         "PROMPTFOO_SANDBOX_ENTRY=$RUNNER_TEMP/xcagi-promptfoo/node_modules/"
         "@anthropic-ai/sandbox-runtime/dist/cli.js"
     ) in command
-    runtime = XCMAX_ROOT / "FHD/scripts/autonomy/runtime_tools/capability_trainer_deps"
+    runtime = XCMAX_ROOT / "xc/scripts/autonomy/runtime_tools/capability_trainer_deps"
     manifest = json.loads(_read_required(runtime / "package.json"))
     lock = json.loads(_read_required(runtime / "package-lock.json"))
     assert manifest["dependencies"]["@anthropic-ai/sandbox-runtime"] == "0.0.83"
@@ -132,21 +133,55 @@ def test_native_training_replay_ci_requires_the_supported_sandbox(workflow):
 
 
 def test_ci_backend_workflow_runs_python_tests():
-    text = _read_required(CI_BACKEND)
-    assert "pytest" in text
-    assert "MODSTORE_JWT_SECRET" in text
-    assert "--cov=modstore_server" in text
-    assert "--cov=modman" in text
-    assert "MODSTORE_PY_COVERAGE_FLOOR" in text
-    assert "--cov-fail-under" in text
-    assert "coverage report --fail-under=80" in text
-    assert "WEBHOOK_DISPATCHER_COVERAGE_FLOOR" in text
+    for workflow in (CI_BACKEND_SOURCE, CI_BACKEND_RUNNING):
+        text = _read_required(workflow)
+        assert "pytest" in text
+        assert "MODSTORE_JWT_SECRET" in text
+        assert "--cov=modstore_server" in text
+        assert "--cov=modman" in text
+        assert "MODSTORE_PY_COVERAGE_FLOOR" in text
+        assert "--cov-fail-under" in text
+        assert "coverage report --fail-under=80" in text
+        assert "WEBHOOK_DISPATCHER_COVERAGE_FLOOR" in text
+        job = yaml.safe_load(text)["jobs"]["modstore-backend-test"]
+        critical = next(
+            step
+            for step in job["steps"]
+            if step.get("name") == "Critical modules coverage report (80% floor)"
+        )
+        assert "if" not in critical and not critical.get("continue-on-error", False)
+        assert critical["env"]["WEBHOOK_DISPATCHER_COVERAGE_FLOOR"] == "60"
+        command = critical["run"].splitlines()
+        assert command[0] == "python <<'PY'" and command[-1] == "PY"
+        script = ast.parse("\n".join(command[1:-1]))
+        modules = next(
+            node.value
+            for node in script.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "modules_80"
+                for target in node.targets
+            )
+        )
+        assert ast.literal_eval(modules) == [
+            "modstore_server/payment_orders.py",
+            "modstore_server/payment_contract.py",
+            "modstore_server/application/payment_gateway.py",
+            "modstore_server/eventing/contracts.py",
+            "modstore_server/webhook_api.py",
+        ]
+        for module in (*ast.literal_eval(modules), "modstore_server/webhook_dispatcher.py"):
+            assert (REPO_ROOT / module).is_file()
+        assert '["coverage", "report", "--fail-under=80", f"--include={m}"]' in critical["run"]
+        assert '"--include=modstore_server/webhook_dispatcher.py"' in critical["run"]
+        assert 'f"--fail-under={floor}"' in critical["run"]
+        assert critical["run"].count("check=True") == 2
 
 
 def test_all_backend_workflow_copies_agree_on_floor():
-    """所有 ci-backend-python.yml 副本(组件孤儿 / 发布源 / 运行根)必须 floor 一致,避免再次漂移。"""
+    """当前发布源和运行根的 ci-backend-python.yml 必须 floor 一致,避免再次漂移。"""
     needle = f"MODSTORE_PY_COVERAGE_FLOOR: '{EXPECTED_COVERAGE_FLOOR}'"
-    for path in (CI_BACKEND, CI_BACKEND_SOURCE, CI_BACKEND_RUNNING):
+    for path in (CI_BACKEND_SOURCE, CI_BACKEND_RUNNING):
         text = _read_required(path)
         assert needle in text, f"{path} 的 coverage floor 与诚实值 {EXPECTED_COVERAGE_FLOOR} 不一致"
 

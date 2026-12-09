@@ -306,7 +306,7 @@ def promote_goal(
         risk="medium",
         source_refs=goal["evidence_refs"][:32],
     )
-    step_bindings = {}
+    step_bindings: dict[str, str] = {}
     opportunities = [opportunity.model_dump()]
     if body.step_allocations:
         profiles = {item.get("id") for item in _load_all_employee_profiles()}

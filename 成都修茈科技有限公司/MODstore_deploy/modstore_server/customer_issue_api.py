@@ -164,7 +164,10 @@ async def intake_customer_issue(
     if body.target_mod_id:
         # Runtime identity is trusted source configuration; the caller supplies
         # only the entitlement identity already checked against UserMod above.
-        catalog = Path(__file__).resolve().parents[3] / "FHD/config/customer_delivery.json"
+        root = Path(__file__).resolve().parents[3]
+        catalog = root / "xc/config/customer_delivery.json"
+        if not catalog.is_file():
+            catalog = root / "FHD/config/customer_delivery.json"
         if catalog.is_file():
             deliveries = json.loads(catalog.read_text(encoding="utf-8")).get("deliveries", [])
             delivery: dict[str, Any] = next(

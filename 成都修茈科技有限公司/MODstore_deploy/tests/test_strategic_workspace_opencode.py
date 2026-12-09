@@ -149,7 +149,7 @@ def _run_workspace_wire(
             env={
                 "PATH": os.environ["PATH"],
                 "WORKSPACE_LOOPBACK": f"http://127.0.0.1:{sock.getsockname()[1]}",
-                "WORKSPACE_RUNTIME_TOOLS": str(root / "FHD/scripts/autonomy/runtime_tools"),
+                "WORKSPACE_RUNTIME_TOOLS": str(root / "xc/scripts/autonomy/runtime_tools"),
                 "NODE_PATH": str(modules),
             },
             capture_output=True,

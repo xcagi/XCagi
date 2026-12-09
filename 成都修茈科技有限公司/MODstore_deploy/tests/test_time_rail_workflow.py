@@ -173,7 +173,7 @@ def test_sync_script_output_matches_schema():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[3]
-    graph_path = root / "FHD" / "config" / "time_rail_workflow_graph.json"
+    graph_path = root / "xc" / "config" / "time_rail_workflow_graph.json"
     if not graph_path.is_file():
         pytest.skip("time_rail_workflow_graph.json not generated yet")
     doc = json.loads(graph_path.read_text(encoding="utf-8"))

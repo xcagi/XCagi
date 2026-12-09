@@ -1,5 +1,5 @@
 {
-  "lines": 3000593,
+  "lines": 3000768,
   "updated": "2026-12-09",
-  "note": "授权人 @42433422（已核对仓库管理员权限），依据本轮“完成全部剩余工作”及此前整体修复后合入的任务授权，由 Codex 在 #1940 按 #1830 的既有 --update --force --reason 流程执行。具体数值由 Codex 对最终候选实测确定。原基线 2987037，当前主干 2fbb6564 为 2995612（既有增量 8575），本批集成再净增 4981，合计 3000593。其中本批此前功能及迁移集成净增 2362，本轮原质量门禁、路径及并发修复、既有模块职责归位、官网工作流来源校正和变更说明净增 2619。逐项来源及独立验证写入 #1940，主干合入仍须完整 CI 通过。"
+  "note": "PR #1940 follow-up to 3000593. Administrator @42433422 authorized completion of all remaining work and prior repair-and-merge task. Codex measured and selected 3000768 (+175 in this iteration, code +173 and docs +2) after independent review of current/legacy source lookup, active employee skill consumers, original five-module 80% and webhook 60% coverage gates, and exact step-binding types. Original baseline 2987037, existing main 2fbb6564 at 2995612 (+8575), integrated branch now +5156. Applied the documented #1830 --update --force --reason workflow. Exact value is a Codex implementation decision under task authorization. Complete CI and original review requirements remain prerequisites for merge."
 }

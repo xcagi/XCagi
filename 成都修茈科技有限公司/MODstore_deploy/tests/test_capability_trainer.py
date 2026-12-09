@@ -126,7 +126,7 @@ def test_existing_exam_workflow_uses_protected_main_change_discovery():
 
     root = Path(__file__).resolve().parents[3]
     for path in (
-        root / "FHD/.github/workflows/capability-trainer.yml",
+        root / "xc/.github/workflows/capability-trainer.yml",
         root / ".github/workflows/fhd-capability-trainer.yml",
     ):
         workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)

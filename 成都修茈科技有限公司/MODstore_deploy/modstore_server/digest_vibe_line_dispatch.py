@@ -71,9 +71,12 @@ def _six_line_map_path() -> Path:
     except RECOVERABLE_ERRORS:
         root = Path(__file__).resolve().parents[2]
     candidates = [
+        root / "xc" / "config" / "six_line_employee_map.json",
         root / "FHD" / "config" / "six_line_employee_map.json",
+        root.parent / "xc" / "config" / "six_line_employee_map.json",
         root.parent / "FHD" / "config" / "six_line_employee_map.json",
         Path.cwd() / "config" / "six_line_employee_map.json",
+        Path.cwd() / "xc" / "config" / "six_line_employee_map.json",
         Path.cwd() / "FHD" / "config" / "six_line_employee_map.json",
     ]
     for candidate in candidates:
