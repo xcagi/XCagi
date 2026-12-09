@@ -465,6 +465,9 @@ def test_inventory_reconciles_short_pages_and_real_empty_category():
     "bad",
     [
         {"ok": False, "total": 0, "items": []},
+        *({"ok": value, "total": 0, "items": []} for value in ("false", "true", 0, 1, None, [], {})),
+        [],
+        None,
         {"total": 1, "items": []},
         {"total": 0},
         {"total": True, "items": []},

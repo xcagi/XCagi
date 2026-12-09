@@ -249,6 +249,14 @@ class KnowledgeAdapter(TargetAdapter):
             raise EltError("ELT_KNOWLEDGE_INGEST_FAILED", "知识库写入未返回有效回执")
         return {
             "match_ref": document_id,
+            "index_receipt": {
+                "document_id": document_id,
+                "tenant_id": tenant_key,
+                "version": document["version"],
+                "chunk_count": document.get("chunk_count"),
+                "embedding_count": result.get("document_embedding_count"),
+                "vector_backend_sync_status": result.get("vector_backend_sync_status"),
+            },
             "after": {
                 "document_id": document_id,
                 "content_hash": stable,

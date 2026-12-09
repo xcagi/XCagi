@@ -1329,6 +1329,7 @@ class AutoIngestService:
                 "reason": decision.reason,
                 "match_ref": result.get("match_ref"),
                 "after": result.get("after"),
+                "index_receipt": result.get("index_receipt"),
                 "run_id": run_id,
                 "content_hash": content_hash,
                 "tenant_id": str(tenant_id_for_write()),

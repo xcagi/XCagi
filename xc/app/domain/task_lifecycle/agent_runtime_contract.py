@@ -659,6 +659,8 @@ def goal_report_coverage(
     output: str,
     answers: list[dict[str, Any]] | None,
     report: Any,
+    *,
+    file_evidence: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Re-evaluate a persisted report against the exact current host evidence."""
     result = {"completed": False, "required": 0, "verified": 0, "mode": "business", "errors": []}
@@ -689,7 +691,9 @@ def goal_report_coverage(
         ):
             result["errors"] = ["方案缺少宿主验证的交付记录"]
             return result
-        review, errors = validate_goal_review(report.get("review"), contract, snapshot, output)
+        review, errors = validate_goal_review(
+            report.get("review"), contract, snapshot, output, file_evidence=file_evidence
+        )
         # All final projections share the same frozen-obligation fence, including
         # cached reports, classification and independent outcome learning. The
         # local import avoids coupling module initialization to selection DTOs.

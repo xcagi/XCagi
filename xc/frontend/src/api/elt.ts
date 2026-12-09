@@ -3,6 +3,19 @@ import { apiFetch } from '@/utils/apiBase'
 
 export type EltAction = 'new' | 'update' | 'skip' | 'error'
 
+export type EltKnowledgeProgress = {
+  stage?: string
+  pct?: number
+  message?: string
+  error?: string
+  document_written?: boolean
+  rag_enabled?: boolean | null
+  embedding_count?: number | null
+  embedding_chunk_count?: number | null
+  index_status?: 'not_written' | 'unknown' | 'none' | 'partial' | 'complete'
+  vector_backend_sync_status?: 'synced' | 'failed' | 'disabled' | 'unverified'
+}
+
 export type EltFieldMapping = {
   source: string
   target: string
@@ -190,7 +203,7 @@ export const eltApi = {
     request<{
       batch_id: string
       status?: string
-      kb_progress?: { stage?: string; pct?: number; message?: string; error?: string }
+      kb_progress?: EltKnowledgeProgress
       business_progress?: { stage?: string; pct?: number; message?: string; error?: string }
       updated_at?: string
     }>(`/api/elt/auto-ingest/batches/${encodeURIComponent(batchId)}/progress`),

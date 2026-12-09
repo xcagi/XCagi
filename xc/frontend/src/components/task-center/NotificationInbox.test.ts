@@ -94,4 +94,86 @@ describe('NotificationInbox', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     expect(api.get).toHaveBeenCalledTimes(3)
   })
+
+  it('keeps 200 authorized notifications through 100 visible refreshes without reloading older pages', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const rows = Array.from({ length: 200 }, (_, i) => notice(200 - i, '通知' + (200 - i)))
+    const get = vi.mocked(api.get)
+    for (let i = 0; i < 4; i++) {
+      get.mockResolvedValueOnce(page(rows.slice(i * 50, (i + 1) * 50), i === 3 ? null : 151 - i * 50))
+    }
+    get.mockResolvedValue(page(rows))
+    const view = mount(NotificationInbox, { props: { scopeKey: 'tenant:1' } })
+    await flushPromises()
+    for (let i = 0; i < 3; i++) {
+      await view.findAll('button').find(item => item.text() === '更早通知')!.trigger('click')
+      await flushPromises()
+    }
+    expect(view.findAll('article')).toHaveLength(200)
+    for (let i = 0; i < 100; i++) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(view.findAll('article')).toHaveLength(200)
+    }
+    expect(get).toHaveBeenCalledTimes(104)
+    for (const call of get.mock.calls.slice(4)) {
+      expect(call[1]).toEqual({ limit: 200, before_id: undefined })
+    }
+  })
+
+  it('refreshes older read receipts and removes history no longer returned by the authorized endpoint', async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => notice(100 - i, '通知' + (100 - i)))
+    const refreshed = rows.filter(row => row.id !== 15).map(row => row.id === 20 ? notice(20, '通知20', true) : row)
+    vi.mocked(api.get)
+      .mockResolvedValueOnce(page(rows.slice(0, 50), 51))
+      .mockResolvedValueOnce(page(rows.slice(50)))
+      .mockResolvedValueOnce(page(refreshed))
+    const view = mount(NotificationInbox, { props: { scopeKey: 'tenant:1' } })
+    await flushPromises()
+    await view.findAll('button').find(item => item.text() === '更早通知')!.trigger('click')
+    await flushPromises()
+    await view.get('header button').trigger('click')
+    await flushPromises()
+    const articles = view.findAll('article')
+    expect(articles).toHaveLength(99)
+    expect(articles.some(item => item.get('strong').text() === '通知15')).toBe(false)
+    expect(articles.find(item => item.get('strong').text() === '通知20')!.get('span').text()).toBe('已读')
+    expect(api.get).toHaveBeenLastCalledWith(inbox, { limit: 100, before_id: undefined }, { signal: expect.any(AbortSignal) })
+  })
+
+  it('revalidates ranges beyond the server page limit and publishes only a complete refresh', async () => {
+    const rows = Array.from({ length: 300 }, (_, i) => notice(300 - i, '通知' + (300 - i)))
+    const get = vi.mocked(api.get)
+    for (let i = 0; i < 5; i++) {
+      get.mockResolvedValueOnce(page(rows.slice(i * 50, (i + 1) * 50), 251 - i * 50))
+    }
+    get.mockResolvedValueOnce(page(rows.slice(0, 200), 101))
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce(page(rows.slice(0, 200), 101))
+      .mockResolvedValueOnce(page(rows.slice(200, 250), 51))
+      .mockResolvedValueOnce(page(rows.slice(250)))
+    const view = mount(NotificationInbox, { props: { scopeKey: 'tenant:1' } })
+    await flushPromises()
+    for (let i = 0; i < 4; i++) {
+      await view.findAll('button').find(item => item.text() === '更早通知')!.trigger('click')
+      await flushPromises()
+    }
+    const refresh = view.get('header button')
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(view.findAll('article')).toHaveLength(250)
+    expect(view.get('[role="alert"]').text()).toContain('通知同步失败')
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(view.findAll('article')).toHaveLength(250)
+    expect(get.mock.calls.slice(-2).map(call => call[1])).toEqual([
+      { limit: 200, before_id: undefined },
+      { limit: 50, before_id: 101 },
+    ])
+    await view.findAll('button').find(item => item.text() === '更早通知')!.trigger('click')
+    await flushPromises()
+    expect(get.mock.calls.at(-1)?.[1]).toEqual({ limit: 50, before_id: 51 })
+    expect(view.findAll('article')).toHaveLength(300)
+  })
+
 })

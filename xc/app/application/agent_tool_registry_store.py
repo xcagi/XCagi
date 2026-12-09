@@ -126,6 +126,8 @@ CREATE TABLE IF NOT EXISTS calls (
   finished_at TEXT,
   result_json TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_permissions_active
+  ON permissions(tool_id, subject_type, subject_id, effect) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_tools_tenant ON tools(tenant_id, status);
 CREATE INDEX IF NOT EXISTS idx_calls_tool ON calls(tool_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_calls_tool_tenant ON calls(tool_id, tenant_id);

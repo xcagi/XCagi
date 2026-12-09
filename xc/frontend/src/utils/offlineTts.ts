@@ -70,6 +70,22 @@ function formatOfflineDownloadError(original: unknown, afterMirrorRetry: boolean
 }
 
 let pipelineSingleton: TtsPipeline | null = null
+let synthesisInFlight = false
+const synthesisWaiters = new Set<() => void>()
+
+function waitForSynthesisSlot(signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      synthesisWaiters.delete(wake)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const wake = () => { cleanup(); resolve() }
+    const onAbort = () => { cleanup(); reject(signal?.reason) }
+    synthesisWaiters.add(wake)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) onAbort()
+  })
+}
 let readyState: 'idle' | 'loading' | 'ready' | 'error' = 'idle'
 let lastError: unknown = null
 let progress = 0 // 0..1
@@ -245,8 +261,16 @@ export async function synthesizeOffline(text: string, signal?: AbortSignal): Pro
   const chunks: Float32Array[] = []
   let samplingRate = 16000
   for (const seg of segments) {
+    while (synthesisInFlight) await waitForSynthesisSlot(signal)
     signal?.throwIfAborted()
     const pending = pipelineSingleton(seg)
+    // Cancelling the caller does not stop the underlying ONNX inference.
+    synthesisInFlight = true
+    const release = () => {
+      synthesisInFlight = false
+      for (const wake of synthesisWaiters) wake()
+    }
+    void pending.then(release, release)
     const out = signal ? await new Promise<Awaited<typeof pending>>((resolve, reject) => {
       const onAbort = () => {
         signal.removeEventListener('abort', onAbort)

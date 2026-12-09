@@ -128,6 +128,49 @@ describe('offlineTts ensureOfflineReady and synthesis', () => {
       expect(synth).toHaveBeenCalledTimes(1)
     })
 
+    it.each([20, 100])('bounds model calls across %i cancelled restarts', async (restarts) => {
+      type Output = { audio: Float32Array; sampling_rate: number }
+      const finishes: Array<(value: Output) => void> = []
+      const synth = vi.fn(() => new Promise<Output>((resolve) => finishes.push(resolve)))
+      mockPipeline.mockResolvedValue(synth)
+      const { ensureOfflineReady, synthesizeOffline } = await importFresh()
+      await ensureOfflineReady()
+      let controller = new AbortController()
+      let result = synthesizeOffline('旧文本', controller.signal)
+      for (let i = 0; i < restarts; i++) {
+        const rejected = expect(result).rejects.toMatchObject({ name: 'AbortError' })
+        controller.abort()
+        await rejected
+        controller = new AbortController()
+        result = synthesizeOffline('最新文本', controller.signal)
+      }
+      expect(synth).toHaveBeenCalledTimes(1)
+      finishes[0]({ audio: new Float32Array([1]), sampling_rate: 16000 })
+      await vi.waitFor(() => expect(synth).toHaveBeenCalledTimes(2))
+      finishes[1]({ audio: new Float32Array([2]), sampling_rate: 16000 })
+      expect(Array.from((await result).audio)).toEqual([2])
+    })
+
+    it('releases the model slot on underlying rejection after cancellation', async () => {
+      let fail!: (error: Error) => void
+      const synth = vi.fn()
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+        .mockResolvedValueOnce({ audio: new Float32Array([3]), sampling_rate: 16000 })
+      mockPipeline.mockResolvedValue(synth)
+      const { ensureOfflineReady, synthesizeOffline } = await importFresh()
+      await ensureOfflineReady()
+      const controller = new AbortController()
+      const first = synthesizeOffline('旧文本', controller.signal)
+      const rejected = expect(first).rejects.toMatchObject({ name: 'AbortError' })
+      controller.abort()
+      await rejected
+      const next = synthesizeOffline('新文本')
+      expect(synth).toHaveBeenCalledTimes(1)
+      fail(new Error('model failed'))
+      expect(Array.from((await next).audio)).toEqual([3])
+      expect(synth).toHaveBeenCalledTimes(2)
+    })
+
     it('does not start synthesis when already cancelled', async () => {
       const synth = vi.fn()
       mockPipeline.mockResolvedValue(synth)
