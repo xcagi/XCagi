@@ -718,6 +718,50 @@ describe('admin login transition recovery', () => {
     return boot
   }
 
+  it('does not restart authenticated admin startup on protected menu navigation or back', async () => {
+    const boot = enterAdminFromLogin()
+    await settle()
+    expect(boot.appReady.value).toBe(true)
+    const authCalls = state.ensureAuth.mock.calls.length
+    const modCalls = state.mods.initialize.mock.calls.length
+    state.ensureAuth.mockReturnValue(new Promise(() => {}))
+    for (const [name, path] of [
+      ['market-overview', '/market-overview'],
+      ['delivery-center', '/delivery-center'],
+      ['chat', '/'],
+    ]) {
+      state.route.name = name
+      state.route.path = path
+      state.route.fullPath = path
+      state.route.meta = { title: name, requiresAdminAccount: true, hostAdmin: true }
+      await settle()
+      expect(boot.appReady.value).toBe(true)
+      expect(boot.startupVisible.value).toBe(false)
+    }
+    expect(state.ensureAuth).toHaveBeenCalledTimes(authCalls)
+    expect(state.mods.initialize).toHaveBeenCalledTimes(modCalls)
+    state.authEpoch.value++
+    expect(boot.appReady.value).toBe(false)
+    expect(boot.startupVisible.value).toBe(true)
+  })
+
+  it('admits only an authenticated hydrated admin shell even when optional catalog and page assets never finish', async () => {
+    state.mods.initialize.mockReturnValue(new Promise(() => {}))
+    state.loadFont.mockReturnValue(new Promise(() => {}))
+    state.account.workspaceHydrationReady = false
+    const boot = enterAdminFromLogin()
+    await settle()
+    expect(boot.startupVisible.value).toBe(true)
+    expect(state.mods.initialize).not.toHaveBeenCalled()
+    state.account.workspaceHydrationReady = true
+    await settle()
+    expect(state.mods.initialize).toHaveBeenCalled()
+    expect(boot.appReady.value).toBe(true)
+    expect(boot.startupVisible.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(boot.startupError.value).toBe('')
+  })
+
   it('bounds a hung auth read, keeps protection, and permits a fresh login transition', async () => {
     const old = deferred<{ ok: boolean; entitledModIds: string[] }>()
     state.ensureAuth.mockReturnValueOnce(old.promise)
