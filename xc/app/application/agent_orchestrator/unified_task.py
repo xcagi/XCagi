@@ -87,11 +87,6 @@ def scoped_tasks(
     include_archived: bool = False,
 ) -> list[Any]:
     result: list[Any] = []
-    scopes = (
-        orchestrator.list_run_scopes(user_id=principal.user_id)
-        if hasattr(orchestrator, "list_run_scopes")
-        else None
-    )
     offset = 0
     while len(result) < limit:
         page = orchestrator.list_tasks(
@@ -100,6 +95,15 @@ def scoped_tasks(
             limit=100,
             offset=offset,
             include_archived=include_archived,
+        )
+        if not page:
+            break
+        scopes = (
+            orchestrator.list_run_scopes(
+                user_id=principal.user_id, task_ids={task.task_id for task in page}
+            )
+            if hasattr(orchestrator, "list_run_scopes")
+            else None
         )
         result.extend(
             task for task in page if task_scope_matches(orchestrator, task, principal, scopes)

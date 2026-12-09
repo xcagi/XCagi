@@ -1547,8 +1547,12 @@ class SQLAlchemyAgentRunRepository:
         with self._session_scope(read_only=True) as db:
             return db.get_bind()
 
-    def list_run_scopes(self, *, user_id: str) -> dict[str, list[tuple[str, str, str]]]:
-        """Read current authorization scopes without hydrating unrelated payload fields."""
+    def list_run_scopes(
+        self, *, user_id: str, task_ids: set[str] | None = None
+    ) -> dict[str, list[tuple[str, str, str]]]:
+        """Read authorization scopes, including all attempts of each requested task."""
+        if task_ids is not None and not task_ids:
+            return {}
         user_id = str(user_id or "")
         self._ensure_schema()
         scopes: dict[str, list[tuple[str, str, str]]] = {}
@@ -1557,21 +1561,29 @@ class SQLAlchemyAgentRunRepository:
 
             if db.get_bind().dialect.name == "sqlite":
                 # 只解析任务归属字段，避免构建每条运行的完整对象。
-                rows = (
-                    db.query(
-                        AgentRunRecord.run_id,
-                        *_sqlite_identity_columns(
-                            AgentRunRecord.payload_json,
-                            "$.user_id",
-                            _TASK_ID_PATH,
-                            _TENANT_PATH,
-                            _MOD_PATH,
+                column = AgentRunRecord.payload_json
+                query = db.query(
+                    AgentRunRecord.run_id,
+                    *_sqlite_identity_columns(
+                        column, "$.user_id", _TASK_ID_PATH, _TENANT_PATH, _MOD_PATH
+                    ),
+                ).filter(AgentRunRecord.user_id == user_id)
+                if task_ids is not None:
+                    # Keep non-strict JSON and ambiguous scalar identities for the
+                    # existing Python mapper; only reject definite text mismatches.
+                    query = query.filter(
+                        case(
+                            (
+                                func.json_valid(column) == 1,
+                                or_(
+                                    func.json_extract(column, _TASK_ID_PATH).in_(sorted(task_ids)),
+                                    func.json_type(column, _TASK_ID_PATH).not_in(("text", "null")),
+                                ),
+                            ),
+                            else_=True,
                         )
                     )
-                    .filter(AgentRunRecord.user_id == user_id)
-                    .all()
-                )
-                for row in rows:
+                for row in query.yield_per(100):
                     if row.identity_json is None:
                         run = self._record_to_run(row)
                         if run is None or not (task_id := _explicit_task_id(run)):
@@ -1581,14 +1593,19 @@ class SQLAlchemyAgentRunRepository:
                         raw_user, raw_task, raw_tenant, raw_mod = json.loads(row.identity_json)
                         task_id = str(raw_task or "")
                         scope = (str(raw_user or ""), str(raw_tenant or ""), str(raw_mod or ""))
-                    if task_id:
+                    if task_id and (task_ids is None or task_id in task_ids):
                         scopes.setdefault(task_id, []).append(scope)
                 return scopes
-        for run in self.list_task_runs_for_user(user_id=user_id):
-            if task_id := _explicit_task_id(run):
-                scopes.setdefault(task_id, []).append(
-                    (run.user_id, tenant_id_of_run(run), mod_id_of_run(run))
-                )
+            # Preserve the non-SQLite mapper, but avoid hydrating all rows at once.
+            records = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == user_id)
+            for record in records.yield_per(100):
+                run = self._record_to_run(record)
+                if run is None or not (task_id := _explicit_task_id(run)):
+                    continue
+                if task_ids is None or task_id in task_ids:
+                    scopes.setdefault(task_id, []).append(
+                        (run.user_id, tenant_id_of_run(run), mod_id_of_run(run))
+                    )
         return scopes
 
     def recent_task_refs(
