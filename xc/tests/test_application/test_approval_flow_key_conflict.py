@@ -6,7 +6,7 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.application.approval_workspace.flow_catalog import FlowCatalog
@@ -53,5 +53,47 @@ def test_duplicate_flow_key_preserves_history(tmp_path, deleted):
             assert original.is_active is not deleted
             assert db.query(ApprovalFlow).count() == 2
             assert db.query(ApprovalFlowNode).filter_by(flow_id=flow_id).count() == 1
+    finally:
+        engine.dispose()
+
+def test_concurrent_flow_key_conflict_preserves_winner(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'flow-key-race.sqlite3'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(User(id=7, username="policy-owner", password="test", tenant_id=1))
+        db.commit()
+
+    audit = Mock()
+    body = {"flow": {"flow_key": "same", "flow_name": "Sample"}, "nodes": [{"approver_ids": [7]}]}
+    winner = []
+    first = True
+
+    @contextmanager
+    def session():
+        nonlocal first
+        with Session(engine) as db:
+            if first:
+                first = False
+
+                def create_winner(*_args):
+                    winner.append(catalog.create_flow(body, 7))
+
+                event.listen(db, "before_flush", create_winner, once=True)
+            yield db
+
+    catalog = FlowCatalog(
+        ApprovalRepository(session), audit, ApprovalFlow, ApprovalFlowNode, datetime.now
+    )
+    try:
+        conflict = catalog.create_flow(body, 7)
+        assert conflict.status_code == 409
+        assert "未占用" in json.loads(conflict.body)["message"]
+        assert len(winner) == 1 and winner[0]["success"]
+        audit.assert_called_once()
+        with Session(engine) as db:
+            original = db.query(ApprovalFlow).one()
+            assert original.id == winner[0]["data"]["id"]
+            assert original.flow_key == "same"
+            assert db.query(ApprovalFlowNode).filter_by(flow_id=original.id).count() == 1
     finally:
         engine.dispose()
