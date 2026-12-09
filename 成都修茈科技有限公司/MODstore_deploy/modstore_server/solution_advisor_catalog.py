@@ -212,7 +212,28 @@ _PUBLIC_ENTRY_REQUEST = re.compile(
 )
 
 
-def direct_software_answer(question: str) -> str:
+_CHECKOUT_FOLLOWUP = re.compile(
+    r"(?:(?:那|那么|请问|现在|我|我们|我现在|我们现在)?(?:可以|能否|能不能|是否|想|想要|要)?"
+    r"(?:直接)?(?:购买|付款|支付|下单|开通)(?:吗|么|呢)?"
+    r"|(?:那|那么|请问|现在)?(?:怎么|如何|在哪|在哪里|哪里|哪儿)(?:直接)?(?:购买|付款|支付|下单|开通)"
+    r"|(?:那|那么|请问)?(?:请|可以|能否|能不能)?(?:直接)?(?:给我|发我|发给我|提供)"
+    r"(?:两个|两条|这两个|这两条|对应的)?(?:官方的|官方)?(?:购买|付款|支付|下单|开通)(?:入口|链接)(?:吗|么|呢)?"
+    r")(?:(?:不需要|不用|无需|不必|是否需要|需要|要不要)(?:先)?(?:提交|填写|填)(?:企业|业务)?需求表(?:吗|么|呢)?)?"
+)
+
+
+def _previous_software_options(previous_answer: str) -> bool:
+    # Conversation text supplies only intent context, never prices or destinations.
+    return (
+        "saas-trial-30" in previous_answer and "saas-permanent-standard" in previous_answer
+    ) or (
+        "体验" in previous_answer and "买断" in previous_answer
+        and bool(re.search(r"(?<!\d)99(?!\d)", previous_answer))
+        and bool(re.search(r"(?<!\d)3[,，]?000(?!\d)", previous_answer))
+    )
+
+
+def direct_software_answer(question: str, *, previous_answer: str = "") -> str:
     """Handle the site's pricing controls and short, explicit plan questions offline."""
     question = re.sub(r"[\s？?。！!、，,]+", "", question).casefold()
     question = re.sub(
@@ -220,6 +241,8 @@ def direct_software_answer(question: str) -> str:
         r"(?:[¥￥\d]|元|软件|买断|体验版?|企业|付款|支付|下单|购买|开通|的|一个|一条)*(?:链接|入口))",
         "", question,
     )
+    if _CHECKOUT_FOLLOWUP.fullmatch(question) and _previous_software_options(previous_answer):
+        return public_software_price_summary(for_checkout=True)
     # A checkout request takes precedence over revising an earlier proposal.
     # Keep product selection, operational questions and payment support in consultation.
     if (
@@ -274,14 +297,39 @@ def market_price_clause(question: str) -> str:
     return ""
 
 
+# Only these exact, existing checkout destinations can be re-rendered from the
+# authoritative price summary. Never trust the model's link label or adjacent
+# price claims, even when it happened to provide a valid destination.
+_CHECKOUT_LINK = re.compile(
+    r"\]\((?:https://xiu-ci\.com)?/market/account-plans\?plan="
+    r"(saas-trial-30|saas-permanent-standard)(?:&source=official-site)?\)"
+)
+
+
+def _verified_checkout_blocks(model_text: str) -> dict[str, str]:
+    if not _CHECKOUT_LINK.search(model_text):
+        return {}
+    blocks = public_software_price_summary(for_checkout=True).split("\n\n")
+    verified = {}
+    for index, block in enumerate(blocks):
+        for match in _CHECKOUT_LINK.finditer(block):
+            heading = blocks[index - 1] if index else ""
+            verified[match.group(1)] = (
+                heading + "\n\n" + block if heading.startswith("## ") else block
+            )
+    return verified
+
+
 def public_business_advice(model_text: str, question: str) -> str:
     """Keep operational instructions and examples independently of vendor claims."""
     check_services = bool(_SERVICE_CONTEXT.search(question))
+    checkout_blocks = _verified_checkout_blocks(model_text)
+    emitted_checkout: set[str] = set()
     advice = []
     price_section = False
     pending_headings: list[tuple[int, str]] = []
     for line in model_text.splitlines():
-        if _HEADING.match(line):
+        if _HEADING.match(line) and not _CHECKOUT_LINK.search(line):
             level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
             while pending_headings and pending_headings[-1][0] >= level:
                 pending_headings.pop()
@@ -291,6 +339,19 @@ def public_business_advice(model_text: str, question: str) -> str:
             continue
         kept = []
         for sentence in re.split(r"(?<=[。！？；;])", line):
+            checkout_ids = [
+                match.group(1) for match in _CHECKOUT_LINK.finditer(sentence)
+                if match.group(1) in checkout_blocks
+            ]
+            if checkout_ids:
+                # Replace, rather than allow-list, the model's whole claim.
+                # This keeps each requested plan in the body while retaining
+                # the existing rejection of invented prices and unsafe links.
+                for plan_id in checkout_ids:
+                    if plan_id not in emitted_checkout:
+                        kept.append("\n\n" + checkout_blocks[plan_id] + "\n\n")
+                        emitted_checkout.add(plan_id)
+                continue
             if _PLAN_CLAIM.search(sentence):
                 continue
             if price_section and (_PRICE_ONLY.fullmatch(sentence) or _DENIAL_ONLY.fullmatch(sentence)):

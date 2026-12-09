@@ -30,6 +30,9 @@ describe('AgentChatHistory scroll continuity', () => {
     let height = 800
     Object.defineProperty(element, 'scrollHeight', { configurable: true, get: () => height })
     Object.defineProperty(element, 'clientHeight', { configurable: true, get: () => 200 })
+    const scroll = vi.spyOn(element, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+      if (typeof options === 'object') element.scrollTop = Math.min(options.top ?? 0, height - 200)
+    })
 
     element.scrollTop = 100
     await host.trigger('scroll')
@@ -44,14 +47,58 @@ describe('AgentChatHistory scroll continuity', () => {
     height = 900
     await wrapper.get('button[aria-label="查看最新消息"]').trigger('click')
     await flushPromises()
-    expect(element.scrollTop).toBe(900)
+    expect(element.scrollTop).toBe(700)
+    expect(scroll).toHaveBeenLastCalledWith({ top: 900, behavior: 'instant' })
     expect(wrapper.find('button[aria-label="查看最新消息"]').exists()).toBe(false)
 
     element.scrollTop = 100
     await host.trigger('scroll')
     store.addMessage(message('my-new-turn', 'user'))
+    // A user turn and its assistant placeholder may be appended in one tick.
+    store.addMessage({ ...message('new-placeholder'), isLoading: true })
     await flushPromises()
-    expect(element.scrollTop).toBe(900)
+    expect(element.scrollTop).toBe(700)
+    wrapper.unmount()
+  })
+
+  it('stays pinned through consecutive growing reply chunks and final rendering without a manual jump', async () => {
+    const store = useAgentStore()
+    store.messages = [message('question', 'user'), { ...message('reply'), isLoading: true }]
+    const wrapper = mount(AgentChatHistory, {
+      props: { corpMode: true },
+      global: { stubs: { AgentMessageBubble: true, AgentActionPreview: true, CorpWelcomeBoard: true } },
+    })
+    await flushPromises()
+    const host = wrapper.get('.chat-history')
+    const element = host.element as HTMLDivElement
+    let height = 400
+    Object.defineProperty(element, 'scrollHeight', { configurable: true, get: () => height })
+    Object.defineProperty(element, 'clientHeight', { configurable: true, get: () => 200 })
+    const scroll = vi.spyOn(element, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+      if (typeof options === 'object' && options.behavior === 'instant') {
+        element.scrollTop = Math.min(options.top ?? 0, height - 200)
+      }
+    })
+    element.scrollTop = 200
+    await host.trigger('scroll')
+
+    for (const chunk of ['第一段', '第二段', '第三段']) {
+      height += 160
+      store.updateLastMessage({ content: store.messages.at(-1)!.content + chunk.repeat(100), isLoading: true })
+      await flushPromises()
+      expect(scroll).toHaveBeenLastCalledWith({ top: height, behavior: 'instant' })
+      expect(element.scrollTop).toBe(height - 200)
+      // Simulate the scroll event a browser emits after the programmatic scroll.
+      await host.trigger('scroll')
+      expect(wrapper.find('button[aria-label="查看最新消息"]').exists()).toBe(false)
+    }
+
+    height += 80
+    store.updateLastMessage({ isLoading: false })
+    await flushPromises()
+    expect(element.scrollTop).toBe(height - 200)
+    await host.trigger('scroll')
+    expect(wrapper.find('button[aria-label="查看最新消息"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
