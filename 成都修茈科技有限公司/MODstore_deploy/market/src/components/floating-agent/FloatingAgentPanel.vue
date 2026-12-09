@@ -131,6 +131,7 @@ import { useWorkbenchTheme } from '../../composables/useWorkbenchTheme'
 import type { AgentHandleInputFn } from '../../composables/agent/agentEngineInjection'
 import { getActionLog } from '../../composables/agent/useActionExecutor'
 import { saveCorpBallPosition } from '../../corp-butler/corpBallPosition'
+import { assistantAvatarUrl } from '../../corp-butler/assistantAvatar'
 import { CORP_RECEPTION_NAME } from '../../content/siteKnowledge'
 import CorpAdvisorHandoff from './CorpAdvisorHandoff.vue'
 import AgentStatusBar from './AgentStatusBar.vue'
@@ -193,8 +194,8 @@ watch(focusFilesDrawer, (focus) => {
 })
 const { isLightTheme } = useWorkbenchTheme()
 const brandLogoUrl = computed(() => {
-  if (props.reception) return '/corp-butler/ai-butler-female-avatar-v1.png'
-  return props.corpMode ? '/corp-butler/brand-xc-logo.jpg' : `${import.meta.env.BASE_URL}brand-xc-logo.jpg`
+  if (props.reception || props.corpMode) return assistantAvatarUrl()
+  return `${import.meta.env.BASE_URL}brand-xc-logo.jpg`
 })
 
 const handleInput = props.handleInput

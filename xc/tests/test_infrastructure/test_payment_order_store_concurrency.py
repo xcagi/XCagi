@@ -124,3 +124,35 @@ def test_corrupt_ledger_preserved_after_lock_acquisition(tmp_path, monkeypatch):
             out_trade_no="first", plan_id="test-plan", amount_cents=700, amount_yuan="7.00"
         )
     assert path.read_bytes() == b"{invalid"
+
+
+def test_strict_list_orders_waits_for_in_flight_cross_process_write(tmp_path, monkeypatch):
+    """Issue #2017: strict reconciliation read must wait for an in-flight cross-process write."""
+    import threading
+
+    path = tmp_path / "orders.json"
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(path))
+    order_store.record_checkout_pending(
+        out_trade_no="seed", plan_id="test-plan", amount_cents=100, amount_yuan="1.00"
+    )
+    a = _worker(tmp_path, "A", "in-flight")
+    observed: list[list[dict]] = []
+    reader_done = threading.Event()
+    try:
+        assert _wait_for(tmp_path / "A.loaded")
+
+        def _strict_read() -> None:
+            observed.append(order_store.list_orders(require_complete=True, require_source=True))
+            reader_done.set()
+
+        reader = threading.Thread(target=_strict_read, daemon=True)
+        reader.start()
+        # Reader must block on the cross-process sidecar lock while writer A holds it.
+        assert not reader_done.wait(timeout=0.3)
+        (tmp_path / "release").touch()
+        assert reader_done.wait(timeout=10)
+        assert a.wait(timeout=15) == 0
+        assert {row["out_trade_no"] for row in observed[0]} == {"seed", "in-flight"}
+    finally:
+        _stop(a)
+

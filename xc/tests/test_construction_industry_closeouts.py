@@ -81,7 +81,7 @@ def test_work_cannot_close_without_its_own_verified_receipt(workspace, industry,
         ).status_code
         == 201
     )
-    if industry == "建筑工程":
+    if industry in ("建筑工程", "装修设计"):
         assert advance(receipts, "R-OTHER", 1).status_code == 409
         assert advance(current, "OTHER", 1).status_code == 200
     assert advance(receipts, "R-OTHER", 1).status_code == 200
@@ -185,3 +185,49 @@ def test_construction_evidence_dedup_and_verification_gate(workspace):
     assert client.post(receipt_url, json=receipt).json()["stage"] == 1
     reopened, _, _ = workspace("建筑工程")
     assert len(reopened.get(receipt_url).json()["records"]) == 3
+
+
+def test_renovation_revision_and_receipt_constraints(workspace):
+    client, base, sections = workspace("装修设计")
+    designs, work, receipts = (base + "/" + key for key in (
+        "designs", "construction", "renovation_receipts"
+    ))
+    design = new_record(sections["designs"], "D1", customer_ref="C1", site="S1", revision="V1")
+    assert client.post(designs, json=design).status_code == 201
+    assert client.post(designs, json={**design, "code": "DUP"}).status_code == 409
+    assert client.post(designs, json=design).status_code == 201
+    assert client.post(designs, json=new_record(
+        sections["designs"], "D2", customer_ref="C1", site="S1", revision="V2"
+    )).status_code == 201
+    for code in ("W1", "W2"):
+        assert client.post(work, json=new_record(
+            sections["construction"], code, design="D1"
+        )).status_code == 201
+
+    def receipt(code, work_order, evidence_ref):
+        return new_record(
+            sections["renovation_receipts"], code,
+            work_order=work_order, evidence_ref=evidence_ref,
+        )
+
+    def advance(url, code, revision):
+        return client.patch(f"{url}/{code}/advance", json={"revision": revision})
+
+    first = receipt("R1", "W1", "E1")
+    original = client.post(receipts, json=first)
+    assert original.status_code == 201
+    assert client.post(receipts, json=first).json() == original.json()
+    assert client.post(receipts, json=receipt("DUP", "W1", "E1")).status_code == 409
+    assert client.post(receipts, json=receipt("R2", "W1", "E2")).status_code == 201
+    assert client.post(receipts, json=receipt("R3", "W2", "E1")).status_code == 201
+    assert advance(receipts, "R1", 1).status_code == 409
+    assert advance(work, "W1", 1).status_code == 200
+    assert advance(receipts, "R1", 1).status_code == 200
+    assert advance(work, "W1", 2).status_code == 409
+    assert advance(receipts, "R2", 1).status_code == 200
+    assert advance(work, "W1", 2).status_code == 200
+    assert advance(receipts, "R3", 1).status_code == 409
+    reopened, _, _ = workspace("装修设计")
+    assert len(reopened.get(designs).json()["records"]) == 2
+    assert len(reopened.get(receipts).json()["records"]) == 3
+    assert next(row for row in reopened.get(work).json()["records"] if row["code"] == "W1")["stage"] == 2

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderMarkdown, streamingMarkdownSource, stripInternalMarkers } from './lightMarkdown'
+import { renderButlerBubbleHtml } from './butlerBubbleText'
 
 describe('lightMarkdown.renderMarkdown', () => {
   it('keeps original code and entity text at the HTML output boundary', () => {
@@ -32,6 +33,43 @@ describe('lightMarkdown.renderMarkdown', () => {
     const html = renderMarkdown('1. 一\n2. 二\n3. 三')
     expect(html).toContain('<ol class="md-list">')
     expect(html.match(/<li class="md-li">/g)?.length).toBe(3)
+  })
+
+  it.each([renderMarkdown, renderButlerBubbleHtml])('keeps blank-separated website steps in one ordered list', (render) => {
+    for (const source of [
+      '1. **整理出货单**\n\n2. 核对库存\n\n3. [试跑](/pricing.html)',
+      '1. **整理出货单**\n\n1. 核对库存\n\n1. [试跑](/pricing.html)',
+    ]) {
+      const doc = new DOMParser().parseFromString(render(source), 'text/html')
+      expect(doc.querySelectorAll('ol')).toHaveLength(1)
+      const list = doc.querySelector('ol')!
+      expect(list.start).toBe(1)
+      expect(Array.from(list.children, item => item.textContent)).toEqual(['整理出货单', '核对库存', '试跑'])
+      expect(list.querySelector('strong')?.textContent).toBe('整理出货单')
+      expect(list.querySelector('a')?.getAttribute('href')).toBe('/pricing.html')
+    }
+  })
+
+  it('preserves explicit starts after separate blocks and separates different list types', () => {
+    const doc = new DOMParser().parseFromString(
+      renderMarkdown('1. 第一步\n\n## 补充说明\n\n2. 第二步\n\n3. 第三步\n- 备注\n\n正文\n\n1. 新流程'),
+      'text/html',
+    )
+    expect(Array.from(doc.body.children, node => node.tagName)).toEqual(['OL', 'H2', 'OL', 'UL', 'P', 'OL'])
+    expect(Array.from(doc.querySelectorAll('ol'), list => list.start)).toEqual([1, 2, 1])
+    expect(doc.querySelectorAll('ol')[1].children).toHaveLength(2)
+  })
+
+  it.each([false, true])('keeps completed website steps grouped during streaming (compact=%s)', (compact) => {
+    const source = '1. 整理出货单\n\n2. 核对库存\n\n3. 试跑表格'
+    for (let end = 1; end <= source.length; end++) {
+      const prefix = source.slice(0, end)
+      const html = compact ? renderButlerBubbleHtml(prefix, true) : renderMarkdown(streamingMarkdownSource(prefix))
+      const doc = new DOMParser().parseFromString(html, 'text/html')
+      expect(doc.querySelectorAll('ol').length).toBeLessThanOrEqual(1)
+    }
+    const doc = new DOMParser().parseFromString(compact ? renderButlerBubbleHtml(source, true) : renderMarkdown(streamingMarkdownSource(source)), 'text/html')
+    expect(doc.querySelectorAll('ol > li')).toHaveLength(3)
   })
 
   it('renders fenced code block with language label', () => {

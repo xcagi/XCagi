@@ -1,7 +1,7 @@
 {
   "id": "interior-design-renovation-industry",
   "name": "装修设计行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "装修设计行业专属业务记录；通用客户、商品、库存、财务凭证仍归 ERP。",
   "primary": false,
@@ -80,6 +80,11 @@
             "label": "方案版本",
             "type": "text"
           }
+        ],
+        "unique_fields": [
+          "customer_ref",
+          "site",
+          "revision"
         ]
       },
       {
@@ -209,7 +214,12 @@
             "label": "凭据日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "work_order",
+          "evidence_ref"
+        ],
+        "verify_parent_started": "work_order"
       }
     ]
   },
