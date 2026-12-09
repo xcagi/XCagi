@@ -103,7 +103,11 @@
             <label v-else for="advisor-plan-summary">确认业务需求</label>
             <button type="button" class="career-advisor-text-action" @click="reviewingPlan = false">取消</button>
           </div>
-          <div v-if="reviewingWorkflow" ref="planView" tabindex="-1" class="career-advisor-markdown career-advisor-suggestion" v-html="renderAdvisorMarkdown(planPresentation, planSummary)" />
+          <div v-if="reviewingWorkflow" ref="planView" tabindex="-1">
+            <AdvisorSolutionCards :content="reviewedPlanMessage?.content ?? ''" />
+            <button v-if="configurationFor(reviewedPlanMessage)" type="button" class="career-advisor-text-action career-configuration-open"
+              @click="reviewedPlanMessage && openSystemConfiguration(reviewedPlanMessage)">查看完整系统配置</button>
+          </div>
           <textarea v-else id="advisor-plan-summary" ref="planInput" v-model="planSummary" :maxlength="MAX_PUBLIC_REPLY_LENGTH * 2" rows="7"></textarea>
           <p v-if="reviewingWorkflow" class="career-advisor-note">模块选型、定制判断、费用与技术核验由小X和修茈科技负责。您只需确认业务方向；正式报价及授权另行确认。</p>
           <button v-if="reviewingWorkflow" type="button" class="career-advisor-text-action" @click="returnToAdvisorChat">调整业务需求</button>
@@ -115,9 +119,10 @@
         <div v-else class="career-advisor-solution-body">
           <template v-if="latestAdvisorReply">
             <h3>{{ latestAdvisorReply.manifestRequirements ? '小X设计的企业解决方案' : '最近咨询建议' }}</h3>
-            <div class="career-advisor-suggestion career-advisor-markdown" v-html="renderAdvisorMarkdown(latestAdvisorReply.content, latestAdvisorReply.manifestRequirements)" />
+            <AdvisorSolutionCards v-if="latestAdvisorReply.manifestRequirements" :content="latestAdvisorReply.content" />
+            <p v-else>尚未生成企业方案。请继续在对话中描述业务目标，或整理业务需求进入需求表。</p>
             <button v-if="configurationFor(latestAdvisorReply)" type="button" class="career-advisor-text-action career-configuration-open"
-              @click="openSystemConfiguration(latestAdvisorReply)">查看系统配置</button>
+              @click="openSystemConfiguration(latestAdvisorReply)">查看完整系统配置</button>
             <button type="button" class="career-advisor-send" @click="reviewAdvisorPlan(latestAdvisorReply)">{{ latestAdvisorReply.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
           </template>
           <p v-else>在对话中描述企业现状、希望解决的问题和目标。小X负责设计业务流程、配置模块和AI员工；您只需确认业务方向和最终报价。</p>
@@ -171,6 +176,7 @@ import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { RECEPTION_OWNER_KEY } from '../infrastructure/storage/corpReceptionBoundary'
 import type { AgentMessage } from '../types/agent'
 import CustomerServiceWorkspace from './CustomerServiceWorkspace.vue'
+import AdvisorSolutionCards from './AdvisorSolutionCards.vue'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
 import { CORP_RECEPTION_GREETING } from '../content/siteKnowledge'
@@ -265,7 +271,7 @@ function invalidateSupportOwner() {
   xDraft.value = ''
   cDraft.value = ''
   planSummary.value = ''
-  planPresentation.value = ''
+  reviewedPlanMessage.value = null
   reviewingWorkflow.value = false
   reviewingPlan.value = false
 }
@@ -398,7 +404,7 @@ watch(
 )
 const reviewingPlan = ref(false)
 const planSummary = ref('')
-const planPresentation = ref('')
+const reviewedPlanMessage = ref<AgentMessage | null>(null)
 const reviewingWorkflow = ref(false)
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
@@ -413,7 +419,7 @@ function clearAdvisor() {
   if (publicRole.value === 'x') {
     reviewingPlan.value = false
     planSummary.value = ''
-    planPresentation.value = ''
+    reviewedPlanMessage.value = null
     reviewingWorkflow.value = false
     handoffError.value = ''
   }
@@ -422,7 +428,7 @@ function clearAdvisor() {
 async function reviewAdvisorPlan(message: AgentMessage) {
   reviewingWorkflow.value = Boolean(message.manifestRequirements)
   planSummary.value = message.manifestRequirements || message.content
-  planPresentation.value = reviewingWorkflow.value ? message.content : ''
+  reviewedPlanMessage.value = reviewingWorkflow.value ? { ...message } : null
   reviewingPlan.value = true
   advisorPane.value = 'plan'
   handoffError.value = planLength.value > MAX_PUBLIC_REPLY_LENGTH
