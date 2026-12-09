@@ -183,6 +183,7 @@ jobs:
           tests/test_consumer_service_bookings.py
           tests/test_business_services_industries.py
           tests/test_construction_industry_closeouts.py
+          tests/test_real_estate_collection_limits.py
           tests/test_installation_maintenance_receipts.py
           tests/test_civic_service_workflows.py
           tests/test_deep_mods/test_technology_workspace.py
@@ -432,6 +433,12 @@ jobs:
           tests/test_application/test_execution_mode.py
           tests/test_application/test_monthly_report_scheduler_contract.py
           tests/neuro/test_report_domain_handlers.py
+      - name: Verify durable dialogue settlement and execution lease recovery
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_dialogue_memory.py
+          tests/test_application/test_dialogue_memory_lock_cleanup.py
+          tests/test_application/test_dialogue_settlement_routes.py
       - name: Verify compatibility chat timeout contracts
         run: >-
           uv run --no-sync pytest -q
@@ -932,6 +939,15 @@ jobs:
           tests/test_site_backend_update_receipts.py
           tests/test_crm_module_release.py
           tests/test_immutable_release_contract.py::test_release_builds_the_public_advisor
+      - name: Verify private error handling and durable workbench retries
+        env:
+          MODSTORE_PYTEST_USE_SQLITE: '1'
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        run: >-
+          python -m pytest -q --tb=short
+          tests/test_employee_script_logging.py tests/test_employee_evolution_dispatch.py
+          tests/test_workbench_retry_intent_boundary.py
+          tests/test_workbench_components.py tests/test_workbench_session_logging.py
   web-builds:
     runs-on: ubuntu-latest
     timeout-minutes: 25

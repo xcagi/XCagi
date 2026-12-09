@@ -372,9 +372,29 @@ def test_chart_publisher_does_not_dump_private_results(monkeypatch, capsys, ok):
     assert output == {
         "ok": ok,
         "published": [
-            {"pkg_id": meta["pkg_id"], "ok": ok, "error_count": 1}
-            for meta in script.CHART_EMPLOYEES
+            {"item_index": index, "ok": ok, "error_count": 1}
+            for index in range(1, len(script.CHART_EMPLOYEES) + 1)
         ],
     }
     assert result == original
     assert publish.call_count == len(script.CHART_EMPLOYEES)
+
+
+def test_chart_publisher_keeps_metadata_out_of_diagnostics(monkeypatch, capsys):
+    script = _load_script(monkeypatch, "publish_kitten_chart_employees")
+    metadata = {**script.CHART_EMPLOYEES[0], "pkg_id": PRIVATE, "name": PRIVATE}
+    original = copy.deepcopy(metadata)
+    monkeypatch.setattr(script, "CHART_EMPLOYEES", [metadata])
+    publish = Mock(return_value={"ok": True, "stored_filename": PRIVATE})
+    monkeypatch.setattr(script, "_publish_one", publish)
+    _module(monkeypatch, "modstore_server.models", init_db=Mock())
+    _module(
+        monkeypatch, "modstore_server.market_catalog_api", _invalidate_market_catalog_caches=Mock()
+    )
+    assert script.main() == 0
+    assert _output(capsys) == {
+        "ok": True,
+        "published": [{"item_index": 1, "ok": True, "error_count": 0}],
+    }
+    publish.assert_called_once_with(metadata)
+    assert metadata == original

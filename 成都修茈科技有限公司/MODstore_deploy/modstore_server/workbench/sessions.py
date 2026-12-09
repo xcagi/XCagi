@@ -65,18 +65,25 @@ class SessionStore:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def persist(self, sid: str) -> None:
+    def persist(self, sid: str, *, required: bool = False) -> None:
+        """Persist a snapshot; admission callers can require a durable write."""
         session = self.data.get(sid)
         if not session:
+            if required:
+                raise ValueError("workbench snapshot is unavailable")
             return
         try:
             path = self.path_for(sid)
         except ValueError:
+            if required:
+                raise
             return
         try:
             self._write(path, session)
         except OSError as exc:
             _LOG.debug("workbench snapshot write failed (%s)", type(exc).__name__)
+            if required:
+                raise
 
     def load(self, sid: str) -> Payload | None:
         try:

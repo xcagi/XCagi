@@ -217,7 +217,11 @@ async def retry_workbench_session(
                 "script_result": None,
                 "_resume_checkpoint": checkpoint,
             }
-            ports.sessions.persist(new_sid)
+            try:
+                ports.sessions.persist(new_sid, required=True)
+            except (OSError, ValueError) as exc:
+                ports.sessions.data.pop(new_sid, None)
+                raise HTTPException(503, "暂时无法保存重试任务，请稍后重试") from exc
         _task = asyncio.create_task(
             ports.run_pipeline(new_sid, cast(int, user.id), old.get("planning_record") or {})
         )
@@ -225,8 +229,7 @@ async def retry_workbench_session(
         return {"session_id": new_sid, "status": "running", "resumed_from": failed_step}
     new_sid = uuid.uuid4().hex[:24]
     payload = old.get("planning_record") or {}
-    if not isinstance(payload, dict):
-        payload = {}
+    payload = dict(payload) if isinstance(payload, dict) else {}
     payload.setdefault("intent", old.get("intent", "employee"))
     payload.setdefault("brief", "")
     payload.setdefault("replace", True)
@@ -248,7 +251,11 @@ async def retry_workbench_session(
             "sandbox_report": None,
             "script_result": None,
         }
-        ports.sessions.persist(new_sid)
+        try:
+            ports.sessions.persist(new_sid, required=True)
+        except (OSError, ValueError) as exc:
+            ports.sessions.data.pop(new_sid, None)
+            raise HTTPException(503, "暂时无法保存重试任务，请稍后重试") from exc
     _task = asyncio.create_task(ports.run_pipeline(new_sid, cast(int, user.id), payload))
     _task.add_done_callback(ports.sessions.task_failsafe(new_sid))
     return {"session_id": new_sid, "status": "running"}

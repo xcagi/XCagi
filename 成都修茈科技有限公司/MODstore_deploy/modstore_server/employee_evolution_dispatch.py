@@ -28,6 +28,19 @@ from modstore_server.retort_evolution import run_lock
 _CURATOR = "employee-pack-curator"
 _SIGNATURE_MEMBER = "META-INF/signature.json"
 _MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
+_CANDIDATE_DENIAL_CODES = (
+    "employee_pack_source_integrity_failed",
+    "invalid_employee_pack_archive",
+    "employee_pack_identity_mismatch",
+    "invalid_prompt_change",
+    "employee_pack_baseline_changed",
+    "employee_pack_prompt_shape_unsupported",
+    "employee_pack_structured_prompt_changed",
+    "invalid_candidate_manifest",
+    "curator_management_contract_unavailable",
+    "installed_pack_archive_unavailable",
+    "candidate_archive_readback_failed",
+)
 
 
 class CuratorCandidateDenied(ValueError):
@@ -385,11 +398,12 @@ def execute_approved_evolution(suggestion_id: int, *, prepare: bool = True) -> d
             if reference != handoff["artifact_ref"]:
                 raise CuratorCandidateDenied("candidate_archive_readback_failed")
         except RECOVERABLE_ERRORS as exc:
-            error = (
-                str(exc)
-                if isinstance(exc, CuratorCandidateDenied)
-                else "curator_candidate_not_verified"
-            )
+            error = "curator_candidate_not_verified"
+            if isinstance(exc, CuratorCandidateDenied):
+                # Select a public constant; exception text never becomes API data.
+                error = next(
+                    (code for code in _CANDIDATE_DENIAL_CODES if exc.args == (code,)), error
+                )
             return {"ok": False, "error": error}
 
         receipt = {key: value for key, value in handoff.items() if key != "host_task_fields"}

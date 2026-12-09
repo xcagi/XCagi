@@ -58,10 +58,10 @@
 | verify_employee_contract.py | `scripts/dev/verify_employee_contract.py` | verify | no | stdlib |
 | verify_handoff_smoke.py | `scripts/dev/verify_handoff_smoke.py` | verify | no | stdlib |
 | verify_neuro_bus_prod.py | `scripts/dev/verify_neuro_bus_prod.py` | verify | no | stdlib |
-| verify_pg_history_upgrade.py | `scripts/dev/verify_pg_history_upgrade.py` | verify | no | stdlib |
+| verify_pg_history_upgrade.py | `scripts/dev/verify_pg_history_upgrade.py` | verify | no | Alembic, SQLAlchemy, PostgreSQL |
 | verify_shipment_excel_elt_closed_loop.py | `scripts/dev/verify_shipment_excel_elt_closed_loop.py` | verify | no | stdlib |
 | verify_surface_audit_demo_market.py | `scripts/dev/verify_surface_audit_demo_market.py` | verify | no | stdlib |
-| verify_tabular_migration_evidence.py | `scripts/dev/verify_tabular_migration_evidence.py` | verify | no | stdlib |
+| verify_tabular_migration_evidence.py | `scripts/dev/verify_tabular_migration_evidence.py` | verify（手动提供证据目录、候选/基线 SHA 及清单摘要） | no | stdlib |
 | verify_task_benchmark_evidence.py | `scripts/dev/verify_task_benchmark_evidence.py` | verify | no | stdlib |
 | verify_version_anchors.py | `scripts/dev/verify_version_anchors.py` | verify | yes | stdlib |
 | version_sync.py | `scripts/dev/version_sync.py` | normative | yes | stdlib |
