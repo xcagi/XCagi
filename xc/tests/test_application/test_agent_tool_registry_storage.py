@@ -1,5 +1,7 @@
 """A workspace switch reads its own initialized registry, including cached lists."""
 
+import sqlite3
+
 from app.application import agent_tool_lifecycle as service
 from app.application import agent_tool_registry_store as store
 from app.application.agent_tool_lifecycle import Actor
@@ -67,5 +69,57 @@ def test_large_queries_and_results_do_not_displace_small_entries(tmp_path, monke
 
         assert store._cached(("stale",), invalidated_during_build) == [3]
         assert len(store._CACHE) == 0
+    finally:
+        store.reset_for_tests(None)
+
+
+def test_active_permission_index_upgrades_existing_registry_and_tracks_revocation(tmp_path):
+    path = tmp_path / "permissions.sqlite"
+    # Recreate the preceding schema, including its existing historical records.
+    old_ddl = store._DDL.replace(
+        "CREATE INDEX IF NOT EXISTS idx_permissions_active\n"
+        "  ON permissions(tool_id, subject_type, subject_id, effect) WHERE revoked_at IS NULL;\n",
+        "",
+    )
+    with sqlite3.connect(path) as old:
+        old.executescript(old_ddl)
+        old.executemany(
+            "INSERT INTO permissions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                ("history", 22, "other", "role", "employee", "grant", "a", "t", "t", "t", "t"),
+                ("grant", 11, "target", "role", "employee", "grant", "a", "t", "t", None, None),
+                ("deny", 11, "target", "employee", "e", "deny", "a", "t", "t", "t", "t"),
+            ),
+        )
+    old.close()
+    store.reset_for_tests(str(path))
+    try:
+        conn = store._connect()
+        try:
+            plan = conn.execute(
+                "EXPLAIN QUERY PLAN SELECT 1 FROM permissions "
+                "WHERE tool_id = ? AND subject_type = ? AND subject_id = ? "
+                "AND effect = ? AND revoked_at IS NULL LIMIT 1",
+                ("target", "employee", "e", "deny"),
+            ).fetchall()
+            assert any("SEARCH" in row[3] and "idx_permissions_active" in row[3] for row in plan)
+            assert store._active_effect(conn, "target", "role", "employee", "grant")
+            assert not store._active_effect(conn, "target", "employee", "e", "deny")
+            assert not store._active_effect(conn, "other", "role", "employee", "grant")
+            conn.execute("UPDATE permissions SET revoked_at = NULL WHERE id = 'deny'")
+            assert store._active_effect(conn, "target", "employee", "e", "deny")
+            conn.execute("UPDATE permissions SET revoked_at = 't' WHERE id = 'grant'")
+            assert not store._active_effect(conn, "target", "role", "employee", "grant")
+            assert conn.execute("SELECT COUNT(*) FROM permissions").fetchone()[0] == 3
+        finally:
+            conn.close()
+        store.reset_for_tests(str(path))
+        conn = store._connect()
+        try:
+            assert not store._active_effect(conn, "target", "role", "employee", "grant")
+            assert store._active_effect(conn, "target", "employee", "e", "deny")
+            assert conn.execute("SELECT COUNT(*) FROM permissions").fetchone()[0] == 3
+        finally:
+            conn.close()
     finally:
         store.reset_for_tests(None)

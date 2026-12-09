@@ -1,7 +1,7 @@
 {
   "id": "management-consulting-industry",
   "name": "咨询与管理服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "咨询项目、顾问工时、咨询报告交付。",
   "primary": false,
@@ -131,7 +131,8 @@
             "label": "服务事项",
             "type": "text"
           }
-        ]
+        ],
+        "allow_cancel_booking": true
       },
       {
         "id": "reports",
@@ -163,7 +164,12 @@
             "label": "交付日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "project",
+          "evidence_ref"
+        ],
+        "allow_cancel_booking": true
       }
     ]
   }
