@@ -17,10 +17,10 @@
         <h3>编制与健康</h3>
         <div class="health-statuses">
           <span class="status-badge" :class="staffingReady ? 'badge-ok' : 'badge-warn'">
-            {{ staffingReady ? '编制就绪' : roster?.verified ? '编制待补齐' : '编制待核实' }}
+            {{ staffingReady ? '编制就绪' : roster?.catalogVerified ? '编制待补齐' : '编制待核实' }}
           </span>
           <span class="status-badge" :class="staffingReady && roster?.deliverable ? 'badge-ok' : 'badge-warn'">
-            {{ staffingReady && roster?.deliverable ? '交付就绪' : roster?.verified ? '交付待处理' : '交付待核实' }}
+            {{ staffingReady && roster?.deliverable ? '交付就绪' : roster?.deliveryVerified ? '交付待处理' : '交付待核实' }}
           </span>
         </div>
       </div>
@@ -28,11 +28,11 @@
         <dt>计划编制</dt>
         <dd>{{ roster?.rows.length ?? '待核实' }}</dd>
         <dt>已注册</dt>
-        <dd>{{ roster?.verified ? roster.rows.length - missingCatalog.length : '待核实' }}</dd>
+        <dd>{{ roster?.catalogVerified ? roster.rows.length - catalogGap.length : '待核实' }}</dd>
         <dt>本地已装</dt>
         <dd>{{ roster?.rows.filter(row => row.local_installed).length ?? '待核实' }}</dd>
         <dt>编制缺口</dt>
-        <dd>{{ roster?.verified ? missingCatalog.length : '待核实' }}</dd>
+        <dd>{{ roster?.catalogVerified ? catalogGap.length : '待核实' }}</dd>
       </dl>
       <p v-if="roster && !(staffingReady && roster.deliverable)" class="empty-hint">
         {{ roster.blockers.length ? '交付阻塞原因：' : '交付状态尚未确认具体原因，请刷新核实。' }}
@@ -40,8 +40,8 @@
       <ul v-if="roster?.blockers.length" class="ops-missing-list">
         <li v-for="(blocker, index) in roster.blockers" :key="index">{{ blockerLabel(blocker.code) }} · {{ blocker.count }} 项</li>
       </ul>
-      <ul v-if="missingCatalog.length" class="ops-missing-list">
-        <li v-for="id in missingCatalog" :key="id">{{ id }}</li>
+      <ul v-if="catalogGap.length" class="ops-missing-list">
+        <li v-for="id in catalogGap" :key="id">{{ id }}</li>
       </ul>
       <div class="staffing-actions">
         <button type="button" class="btn btn-secondary btn-sm" :disabled="loading || staffingBusy || !missingCatalog.length" @click="updateStaffing('onboard')">登记目录缺岗</button>
@@ -116,8 +116,8 @@ const dispatchResult = ref('')
 
 type RosterRow = { id: string; in_catalog: boolean | null; local_installed: boolean }
 type DeliveryBlocker = { code: string; count: number }
-const roster = ref<{ rows: RosterRow[]; verified: boolean; deliverable: boolean; blockers: DeliveryBlocker[] } | null>(null)
-const staffingReady = computed(() => Boolean(roster.value?.verified
+const roster = ref<{ rows: RosterRow[]; catalogVerified: boolean; verified: boolean; deliveryVerified: boolean; deliverable: boolean; blockers: DeliveryBlocker[] } | null>(null)
+const staffingReady = computed(() => Boolean(roster.value?.catalogVerified
   && roster.value.rows.length > 0
   && roster.value.rows.every(row => row.in_catalog === true && row.local_installed)))
 
@@ -138,8 +138,10 @@ function isDeliveryBlocker(raw: unknown): raw is DeliveryBlocker {
   return typeof blocker.code === 'string' && blocker.code.length > 0
     && typeof blocker.count === 'number' && Number.isSafeInteger(blocker.count) && blocker.count > 0
 }
-const missingCatalog = computed(() => roster.value?.verified
+const catalogGap = computed(() => roster.value?.catalogVerified
   ? roster.value.rows.filter(row => row.in_catalog === false).map(row => row.id) : [])
+// Keep the stricter write guard independent of read-only catalog evidence.
+const missingCatalog = computed(() => roster.value?.verified ? catalogGap.value : [])
 const missingLocal = computed(() => roster.value?.verified
   ? roster.value.rows.filter(row => row.in_catalog === true && !row.local_installed).map(row => row.id) : [])
 const installTarget = computed(() => missingLocal.value[0])
@@ -164,9 +166,15 @@ async function readRoster() {
     || new Set(rows.map(row => row.id)).size !== rows.length) {
     throw new Error('编制状态暂时无法核实')
   }
-  const verified = data?.remote_verified === true && rows.every(row => row.in_catalog !== null)
-  const blockers = Array.isArray(data?.blockers) ? data.blockers.filter(isDeliveryBlocker) : []
-  roster.value = { rows, verified, deliverable: verified && data?.deliverable === true && blockers.length === 0, blockers }
+  const catalogVerified = rows.length > 0 && rows.every(row => row.in_catalog !== null)
+    && (data?.catalog_verified === true || (data?.catalog_verified === undefined && data?.remote_verified === true))
+  const verified = catalogVerified && data?.remote_verified === true && data?.change_requests_verified !== false
+  const rawBlockers = data?.blockers
+  const blockers = Array.isArray(rawBlockers) ? rawBlockers.filter(isDeliveryBlocker) : []
+  const deliveryVerified = verified && Array.isArray(rawBlockers) && rawBlockers.every(isDeliveryBlocker)
+    && typeof data?.deliverable === 'boolean'
+  roster.value = { rows, catalogVerified, verified, deliveryVerified,
+    deliverable: deliveryVerified && data?.deliverable === true && blockers.length === 0, blockers }
 }
 
 async function updateStaffing(action: 'onboard' | 'install') {
