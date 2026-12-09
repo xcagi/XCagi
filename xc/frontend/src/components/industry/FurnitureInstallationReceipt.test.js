@@ -5,7 +5,7 @@ const form={code:'R1',evidence:'P1',label:row.subject,total:'6',damage:'1',incom
 describe('furniture installation receipt',()=>{
   it('balances integer classifications',()=>expect(buildReceipt(row,form)).toMatchObject({accepted:'3',rejected:'3'}))
   it('rejects a mismatched complete label',()=>expect(buildReceipt(row,{...form,label:'WRONG',damage:'0',incomplete:'0'})).toMatchObject({accepted:'0',rejected:'6'}))
-  it.each([{total:'0'},{total:'11'},{total:'1.5'},{damage:'-1'},{incomplete:'6'},{label:'WRONG'},{label:''},{code:'bad code'},{evidence:''}])('rejects invalid form %j',x=>expect(()=>buildReceipt(row,{...form,...x})).toThrow())
+  it.each([{total:'0'},{total:'11'},{total:'1.5'},{damage:'-1'},{incomplete:'6'},{label:'WRONG'},{label:''},{code:'bad code'},{code:undefined},{code:null},{evidence:''}])('rejects invalid form %j',x=>expect(()=>buildReceipt(row,{...form,...x})).toThrow())
   it.each([{unit:'kg'},{expected:'11'},{revision:2}])('rejects invalid original %j',x=>expect(()=>validateDetail({...row,...x},row.code)).toThrow())
   it('reconciles exact receipt, conflict and retry',()=>{
     const body=buildReceipt(row,form)

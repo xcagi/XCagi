@@ -8,7 +8,7 @@ const label = value => {
   return value
 }
 export function validateDetail(row, code) {
-  if (!row || !codePattern.test(code) || row.code !== code || !['件','套'].includes(row.unit) || !Array.isArray(row.receipts) || row.revision !== row.receipts.length + 1) throw new Error('原交接单无效')
+  if (!row || typeof code !== 'string' || !codePattern.test(code) || row.code !== code || !['件','套'].includes(row.unit) || !Array.isArray(row.receipts) || row.revision !== row.receipts.length + 1) throw new Error('原交接单无效')
   for (const key of ['subject','source_ref','receiver']) label(row[key])
   const [expected,accepted,rejected,outstanding] = ['expected','accepted','rejected','outstanding'].map(k=>quantity(row[k]))
   if (!expected || expected !== accepted + rejected + outstanding) throw new Error('原单数量不平衡')
@@ -16,7 +16,7 @@ export function validateDetail(row, code) {
 }
 export function buildReceipt(row, form) {
   validateDetail(row,row.code)
-  if (!codePattern.test(form.code)) throw new Error('回执编号无效')
+  if (typeof form.code !== 'string' || !codePattern.test(form.code)) throw new Error('回执编号无效')
   const evidence=label(form.evidence), actual=label(form.label)
   if (row.receipts.some(r=>r.code===form.code || r.evidence===evidence)) throw new Error('原回执编号或凭证已使用')
   const [total,damage,incomplete]=['total','damage','incomplete'].map(k=>quantity(form[k]))
