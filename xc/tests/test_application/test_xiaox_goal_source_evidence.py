@@ -673,3 +673,61 @@ def test_batched_history_source_is_rechecked_before_completion(verifier, monkeyp
     assert report["accepted"] is independent
     assert verifier.classify(report)[0] == ("completed" if independent else "blocked")
     assert len(verifier.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("live", "cited", "expected"),
+    [(False, True, False), (True, True, True), (False, False, True), (True, False, True)],
+)
+def test_compensation_uses_current_history_evidence(monkeypatch, live, cited, expected):
+    from types import SimpleNamespace
+
+    from app.application.agent_runtime import goal_verification_task as task
+    from app.domain.task_lifecycle import agent_runtime_contract as contract_module
+
+    evidence = {"file": {"text": "green,23"}}
+    citations = (
+        [{"evidence_id": "file", "source_excerpt": "green,23", "response_excerpt": "Green: 23"}]
+        if cited
+        else []
+    )
+    report = {
+        "verifier_version": task.VERIFIER_VERSION,
+        "status": "needs_work",
+        "accepted": False,
+        "review": {"goals": [{"status": "unmet", "file_citations": citations}]},
+    }
+    report["report_digest"] = canonical_digest(report)
+    run = SimpleNamespace(
+        status="running",
+        metadata={
+            task.JOB_KEY: {
+                "state": "needs_work",
+                "version": task.VERIFIER_VERSION,
+                "output": "Green: 23",
+                "job_id": "job",
+                "report_digest": report["report_digest"],
+            },
+            "runtime_goal_verification": report,
+            "runtime_goal_contract": {},
+            "runtime_context": {"live": live},
+        },
+    )
+    monkeypatch.setattr(task, "_identity", lambda *_: {"job_id": "job"})
+    monkeypatch.setattr(task, "review_input_identity", lambda _: "identity")
+    monkeypatch.setattr(task, "model_unsettled", lambda _: False)
+    monkeypatch.setattr(task, "goal_answers", lambda _: [])
+    monkeypatch.setattr(task, "goal_evidence_snapshot", lambda *_: {})
+    monkeypatch.setattr(
+        task,
+        "live_goal_file_evidence",
+        lambda _run, context, *_: (evidence if context["live"] else {}, set()),
+    )
+    # Keep the actual compensation citation check; isolate its broader schema
+    # and frozen source construction to exercise this caller's live boundary.
+    monkeypatch.setattr(contract_module, "validate_goal_review", lambda raw, *a, **kw: (raw, []))
+    monkeypatch.setattr(contract_module, "runtime_file_evidence", lambda *_: evidence)
+
+    assert task.compensable_verification(run, []) is expected
+    if not live and cited:
+        assert contract_module.valid_compensation_review(report["review"], {}, {}, "Green: 23")

@@ -426,7 +426,7 @@ def compensable_verification(run: Any, rows: list[dict]) -> bool:
         return False
     try:
         identity = _identity(run, rows, job["output"])
-        return (
+        if not (
             job.get("job_id") == identity["job_id"]
             and job.get("report_digest") == report.get("report_digest")
             and report.get("report_digest")
@@ -436,14 +436,15 @@ def compensable_verification(run: Any, rows: list[dict]) -> bool:
             and review_input_identity(report)
             == review_input_identity(job)
             == review_input_identity(identity)
-            and valid_compensation_review(
-                report["review"],
-                run.metadata["runtime_goal_contract"],
-                goal_evidence_snapshot(
-                    run.metadata["runtime_goal_contract"], rows, job["output"], goal_answers(run)
-                ),
-                job["output"],
-            )
+        ):
+            return False
+        contract = run.metadata["runtime_goal_contract"]
+        snapshot = goal_evidence_snapshot(contract, rows, job["output"], goal_answers(run))
+        file_evidence, _ = live_goal_file_evidence(
+            run, copy.deepcopy(run.metadata.get("runtime_context") or {}), contract, snapshot
+        )
+        return valid_compensation_review(
+            report["review"], contract, snapshot, job["output"], file_evidence=file_evidence
         )
     except (KeyError, TypeError, ValueError):
         return False
